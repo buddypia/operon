@@ -14,6 +14,10 @@ use crate::*;
 
 /// How many rows of folders the sheet shows before it scrolls.
 const FOLDER_PICKER_VISIBLE_ROWS: usize = 10;
+/// How many folders holding a project the sidebar offers (change 328).
+pub(crate) const FOLDER_PICKER_PROJECT_PLACES: usize = 6;
+/// The sidebar's width, beside the list.
+const FOLDER_PICKER_SIDEBAR_WIDTH: f32 = 180.0;
 
 /// Who opened the picker, and so what opening a folder does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,26 +119,45 @@ pub(crate) enum FolderTarget {
     Unreadable,
 }
 
+/// One child folder: its name, and when it last changed (seconds since the
+/// epoch), when the disk says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FolderEntry {
+    pub(crate) name: String,
+    pub(crate) modified: Option<u64>,
+}
+
 /// One folder read for one text. `input` is the text it was read for, so a
 /// listing that arrives late can be told from the one the field wants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FolderListing {
     pub(crate) input: String,
+    /// Whether hidden folders were asked for: a listing read for the other
+    /// choice is as stale as one read for other text.
+    pub(crate) hidden: bool,
     pub(crate) dir: PathBuf,
     pub(crate) partial: String,
     pub(crate) typed: PathBuf,
-    pub(crate) names: Vec<String>,
+    /// In name order, ignoring case.
+    pub(crate) entries: Vec<FolderEntry>,
     pub(crate) dir_state: FolderDirState,
     pub(crate) truncated: bool,
     pub(crate) target: FolderTarget,
 }
 
 /// Reads the folder `text` points into: its child folders whose names start
-/// with the partial, ignoring case. At most `limit` entries are read, counted
-/// on the open handle, and a listing that stopped there says so. Whether the
+/// with the partial, ignoring case, each with its modification time (a
+/// symlink's is its target's). Hidden folders come with `show_hidden` or a
+/// partial starting with `.`. At most `limit` entries are read, counted on
+/// the open handle, and a listing that stopped there says so. Whether the
 /// typed path is itself a folder is asked separately, so one past the ceiling
 /// still opens. Runs on a background thread.
-pub(crate) fn list_folder(text: &str, home: Option<&Path>, limit: usize) -> Option<FolderListing> {
+pub(crate) fn list_folder(
+    text: &str,
+    home: Option<&Path>,
+    limit: usize,
+    show_hidden: bool,
+) -> Option<FolderListing> {
     let input = split_folder_input(text, home)?;
     let typed = input.typed();
     let target = match fs::metadata(&typed) {
@@ -144,7 +167,7 @@ pub(crate) fn list_folder(text: &str, home: Option<&Path>, limit: usize) -> Opti
         Err(_) => FolderTarget::Unreadable,
     };
     let needle = input.partial.to_lowercase();
-    let mut names = Vec::new();
+    let mut found = Vec::new();
     let mut truncated = false;
     let dir_state = match fs::read_dir(&input.dir) {
         Ok(entries) => {
@@ -157,22 +180,34 @@ pub(crate) fn list_folder(text: &str, home: Option<&Path>, limit: usize) -> Opti
                     continue;
                 };
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') && !needle.starts_with('.') {
+                if name.starts_with('.') && !show_hidden && !needle.starts_with('.') {
                     continue;
                 }
                 if !name.to_lowercase().starts_with(&needle) {
                     continue;
                 }
-                let is_folder = entry.file_type().is_ok_and(|kind| {
-                    kind.is_dir()
-                        || (kind.is_symlink()
-                            && fs::metadata(entry.path()).is_ok_and(|target| target.is_dir()))
-                });
-                if is_folder {
-                    names.push(name);
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let metadata = if kind.is_dir() {
+                    entry.metadata().ok()
+                } else if kind.is_symlink() {
+                    fs::metadata(entry.path())
+                        .ok()
+                        .filter(|target| target.is_dir())
+                } else {
+                    continue;
+                };
+                if !kind.is_dir() && metadata.is_none() {
+                    continue;
                 }
+                let modified = metadata
+                    .and_then(|metadata| metadata.modified().ok())
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|since| since.as_secs());
+                found.push(FolderEntry { name, modified });
             }
-            names.sort_by_cached_key(|name| name.to_lowercase());
+            found.sort_by_cached_key(|entry| entry.name.to_lowercase());
             FolderDirState::Listed
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => FolderDirState::Missing,
@@ -180,10 +215,11 @@ pub(crate) fn list_folder(text: &str, home: Option<&Path>, limit: usize) -> Opti
     };
     Some(FolderListing {
         input: text.to_owned(),
+        hidden: show_hidden,
         dir: input.dir,
         partial: input.partial,
         typed,
-        names,
+        entries: found,
         dir_state,
         truncated,
         target,
@@ -192,14 +228,14 @@ pub(crate) fn list_folder(text: &str, home: Option<&Path>, limit: usize) -> Opti
 
 /// What Tab makes of the partial: the one name left, closed with `/`, or as
 /// much as every matching name shares. Nothing when that adds nothing.
-pub(crate) fn folder_completion(names: &[String], partial: &str) -> Option<String> {
-    let first = names.first()?;
-    if names.len() == 1 {
+pub(crate) fn folder_completion(entries: &[FolderEntry], partial: &str) -> Option<String> {
+    let first = &entries.first()?.name;
+    if entries.len() == 1 {
         return Some(format!("{first}/"));
     }
-    let shared = names[1..]
+    let shared = entries[1..]
         .iter()
-        .map(|name| {
+        .map(|FolderEntry { name, .. }| {
             first
                 .chars()
                 .zip(name.chars())
@@ -211,6 +247,158 @@ pub(crate) fn folder_completion(names: &[String], partial: &str) -> Option<Strin
     (shared > partial.chars().count()).then(|| first.chars().take(shared).collect())
 }
 
+/// What the rows are ordered by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderSortKey {
+    Name,
+    Modified,
+}
+
+/// The rows' order: a key and a direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FolderSort {
+    pub(crate) key: FolderSortKey,
+    pub(crate) descending: bool,
+}
+
+impl Default for FolderSort {
+    fn default() -> Self {
+        Self {
+            key: FolderSortKey::Name,
+            descending: false,
+        }
+    }
+}
+
+impl FolderSort {
+    /// A click on `key`'s heading: the key in use turns round; a new one
+    /// starts A to Z for names and newest first for dates, as Finder does.
+    pub(crate) fn toward(self, key: FolderSortKey) -> Self {
+        if self.key == key {
+            Self {
+                key,
+                descending: !self.descending,
+            }
+        } else {
+            Self {
+                key,
+                descending: key == FolderSortKey::Modified,
+            }
+        }
+    }
+}
+
+/// How the picker shows a folder, kept on the application while it runs so
+/// a sheet opened again looks the same. Not persisted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FolderPickerView {
+    pub(crate) sort: FolderSort,
+    pub(crate) show_hidden: bool,
+}
+
+/// The order of `entries` under `sort`, as indices. Ties, and folders with no
+/// time, fall back to name order; folders with no time go last either way.
+pub(crate) fn sorted_folder_rows(entries: &[FolderEntry], sort: FolderSort) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_cached_key(|&index| entries[index].name.to_lowercase());
+    match sort.key {
+        FolderSortKey::Name => {
+            if sort.descending {
+                order.reverse();
+            }
+        }
+        FolderSortKey::Modified => {
+            order.sort_by(|&a, &b| match (entries[a].modified, entries[b].modified) {
+                (Some(a), Some(b)) if sort.descending => b.cmp(&a),
+                (Some(a), Some(b)) => a.cmp(&b),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+        }
+    }
+    order
+}
+
+/// One row as the list draws it, built when a listing arrives or the view
+/// changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FolderRow {
+    pub(crate) name: String,
+    pub(crate) label: String,
+    /// How long ago it changed, or empty when the disk did not say.
+    pub(crate) age: String,
+}
+
+/// Which group of the sidebar a place is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderPlaceKind {
+    Usual,
+    Project,
+}
+
+/// A sidebar row: a folder one click away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FolderPlace {
+    pub(crate) kind: FolderPlaceKind,
+    pub(crate) label: String,
+    pub(crate) path: PathBuf,
+    /// The full path, as the tooltip says it.
+    pub(crate) tip: String,
+}
+
+/// The sidebar: the home folder and its Desktop, Documents and Downloads,
+/// then the folders holding a registered project, newest project first,
+/// distinct, at most `FOLDER_PICKER_PROJECT_PLACES`, none repeating a usual
+/// place. Reads nothing from disk: on macOS the four always exist, and
+/// asking would read Desktop, Documents and Downloads before the person
+/// pointed at them.
+pub(crate) fn folder_picker_places(projects: &[Project], home: Option<&Path>) -> Vec<FolderPlace> {
+    let mut places = Vec::new();
+    if let Some(home) = home {
+        for (icon, label, child) in [
+            (ICON_PLACE_HOME, tr("ホーム"), None),
+            (ICON_PLACE_DESKTOP, tr("デスクトップ"), Some("Desktop")),
+            (ICON_PLACE_DOCUMENTS, tr("書類"), Some("Documents")),
+            (ICON_PLACE_DOWNLOADS, tr("ダウンロード"), Some("Downloads")),
+        ] {
+            let path = child.map_or_else(|| home.to_path_buf(), |child| home.join(child));
+            places.push(FolderPlace {
+                kind: FolderPlaceKind::Usual,
+                label: format!("{icon}  {label}"),
+                tip: friendly_path(&path),
+                path,
+            });
+        }
+    }
+    let mut newest: Vec<&Project> = projects.iter().collect();
+    newest.sort_by_key(|project| std::cmp::Reverse(project.added_at));
+    let mut offered = 0;
+    for project in newest {
+        if offered == FOLDER_PICKER_PROJECT_PLACES {
+            break;
+        }
+        let Some(parent) = project.path.parent() else {
+            continue;
+        };
+        if parent.as_os_str().is_empty() || places.iter().any(|place| place.path == parent) {
+            continue;
+        }
+        let name = parent.file_name().map_or_else(
+            || parent.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        places.push(FolderPlace {
+            kind: FolderPlaceKind::Project,
+            label: format!("{ICON_FOLDER_CLOSED}  {name}"),
+            tip: friendly_path(parent),
+            path: parent.to_path_buf(),
+        });
+        offered += 1;
+    }
+    places
+}
+
 /// The sheet's state. Everything the frame draws is here already: `rows`,
 /// `location`, `note` and `question` are built when the text changes or a
 /// listing arrives, never while drawing.
@@ -220,7 +408,21 @@ pub(crate) struct FolderPicker {
     pub(crate) home: Option<PathBuf>,
     /// The listing for `input`, or nothing while it is being read.
     pub(crate) listing: Option<FolderListing>,
-    pub(crate) rows: Vec<String>,
+    pub(crate) rows: Vec<FolderRow>,
+    /// The column headings, with the order's arrow on the one in use.
+    pub(crate) headings: [String; 2],
+    /// The selected row, by name, so that a new order keeps it.
+    pub(crate) selected: Option<String>,
+    /// Field texts left by a move, for 「戻る」, and those 「戻る」 left, for 「進む」.
+    pub(crate) back: Vec<String>,
+    pub(crate) forward: Vec<String>,
+    pub(crate) places: Vec<FolderPlace>,
+    /// The folder the text points into, for marking the place being listed.
+    pub(crate) listed_dir: Option<PathBuf>,
+    /// A row the keyboard moved to, to bring into view on the next frame.
+    pub(crate) scroll_to: Option<usize>,
+    scroll_offset: f32,
+    view_height: f32,
     /// The folder being listed, as the location row shows it.
     pub(crate) location: String,
     /// The text is not a path: no listing is asked for it.
@@ -272,6 +474,57 @@ impl FolderPicker {
             FolderDirState::Listed => tr("一致するフォルダはありません。"),
         })
     }
+
+    /// Where the selected row is in the order shown.
+    fn selected_row(&self) -> Option<usize> {
+        let name = self.selected.as_deref()?;
+        self.rows.iter().position(|row| row.name == name)
+    }
+
+    /// The selected folder's path, while it is in the listing.
+    fn selected_path(&self) -> Option<PathBuf> {
+        let listing = self.listing.as_ref()?;
+        let name = self.selected.as_deref()?;
+        listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == name)
+            .then(|| listing.dir.join(name))
+    }
+
+    /// The rows and headings for the listing under `view`'s order.
+    fn rebuild_rows(&mut self, sort: FolderSort) {
+        let arrow = if sort.descending {
+            ICON_SORT_DESCENDING
+        } else {
+            ICON_SORT_ASCENDING
+        };
+        let heading = |key: FolderSortKey, label: &str| {
+            if sort.key == key {
+                format!("{label} {arrow}")
+            } else {
+                label.to_owned()
+            }
+        };
+        self.headings = [
+            heading(FolderSortKey::Name, tr("名前")),
+            heading(FolderSortKey::Modified, tr("変更日")),
+        ];
+        self.rows = match &self.listing {
+            Some(listing) => sorted_folder_rows(&listing.entries, sort)
+                .into_iter()
+                .map(|index| {
+                    let entry = &listing.entries[index];
+                    FolderRow {
+                        name: entry.name.clone(),
+                        label: format!("{ICON_FOLDER_CLOSED}  {}", entry.name),
+                        age: entry.modified.map(relative_time).unwrap_or_default(),
+                    }
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+    }
 }
 
 /// What the person did in the sheet this frame, acted on once it has drawn.
@@ -283,6 +536,14 @@ enum FolderPickerAct {
     Parent,
     Descend(usize),
     Finder,
+    Select(usize),
+    Move(isize),
+    DescendSelected,
+    Back,
+    Forward,
+    Place(usize),
+    Sort(FolderSortKey),
+    ToggleHidden,
 }
 
 fn picker_home() -> Option<PathBuf> {
@@ -305,12 +566,22 @@ impl OperonApp {
         }
         let home = picker_home();
         let input = folder_picker_start(&self.store.projects, home.as_deref());
+        let places = folder_picker_places(&self.store.projects, home.as_deref());
         self.folder_picker = Some(FolderPicker {
             target,
             input,
             home,
             listing: None,
             rows: Vec::new(),
+            headings: Default::default(),
+            selected: None,
+            back: Vec::new(),
+            forward: Vec::new(),
+            places,
+            listed_dir: None,
+            scroll_to: None,
+            scroll_offset: 0.0,
+            view_height: 0.0,
             location: String::new(),
             refused: false,
             at_root: false,
@@ -321,6 +592,11 @@ impl OperonApp {
             focus_field: true,
             caret_to_end: true,
         });
+        let sort = self.folder_picker_view.sort;
+        if let Some(picker) = self.folder_picker.as_mut() {
+            // The headings show while the first listing is still being read.
+            picker.rebuild_rows(sort);
+        }
         self.folder_picker_input_changed();
     }
 
@@ -336,6 +612,123 @@ impl OperonApp {
         self.folder_picker_input_changed();
     }
 
+    /// A move to another folder — going in, going up, a place, a drop — kept
+    /// for 「戻る」. Typing and Tab are not moves.
+    pub(crate) fn navigate_folder_picker(&mut self, text: String) {
+        let Some(picker) = self.folder_picker.as_mut() else {
+            return;
+        };
+        if picker.input != text {
+            picker.back.push(std::mem::take(&mut picker.input));
+            picker.forward.clear();
+        }
+        self.set_folder_picker_input(text);
+    }
+
+    /// 「戻る」 and ⌘[.
+    pub(crate) fn folder_picker_back(&mut self) {
+        let Some(picker) = self.folder_picker.as_mut() else {
+            return;
+        };
+        // A typed text can equal a remembered one: going there changes nothing.
+        let Some(previous) =
+            std::iter::from_fn(|| picker.back.pop()).find(|text| *text != picker.input)
+        else {
+            return;
+        };
+        picker.forward.push(std::mem::take(&mut picker.input));
+        self.set_folder_picker_input(previous);
+    }
+
+    /// 「進む」 and ⌘].
+    pub(crate) fn folder_picker_forward(&mut self) {
+        let Some(picker) = self.folder_picker.as_mut() else {
+            return;
+        };
+        let Some(next) =
+            std::iter::from_fn(|| picker.forward.pop()).find(|text| *text != picker.input)
+        else {
+            return;
+        };
+        picker.back.push(std::mem::take(&mut picker.input));
+        self.set_folder_picker_input(next);
+    }
+
+    /// A sidebar place was clicked: it is listed.
+    pub(crate) fn folder_picker_go_to_place(&mut self, index: usize) {
+        let Some(picker) = self.folder_picker.as_ref() else {
+            return;
+        };
+        let Some(place) = picker.places.get(index) else {
+            return;
+        };
+        let text = folder_input_text(&place.path, picker.home.as_deref());
+        self.navigate_folder_picker(text);
+    }
+
+    /// A row was clicked: it is selected, and nothing else changes.
+    pub(crate) fn folder_picker_select(&mut self, row: usize) {
+        let Some(picker) = self.folder_picker.as_mut() else {
+            return;
+        };
+        let Some(name) = picker.rows.get(row).map(|row| row.name.clone()) else {
+            return;
+        };
+        picker.selected = Some(name);
+        picker.question = None;
+        // The button took the keyboard; typing goes on in the field.
+        picker.focus_field = true;
+    }
+
+    /// ↑ and ↓: the selection moves by `step`, stopping at the ends; with
+    /// nothing selected, ↓ takes the first row and ↑ the last.
+    pub(crate) fn folder_picker_move(&mut self, step: isize) {
+        let Some(picker) = self.folder_picker.as_mut() else {
+            return;
+        };
+        let Some(last) = picker.rows.len().checked_sub(1) else {
+            return;
+        };
+        let row = match picker.selected_row() {
+            Some(row) => row.saturating_add_signed(step).min(last),
+            None if step > 0 => 0,
+            None => last,
+        };
+        picker.selected = Some(picker.rows[row].name.clone());
+        picker.question = None;
+        picker.scroll_to = Some(row);
+    }
+
+    /// ⌘↓: into the selected folder.
+    pub(crate) fn folder_picker_descend_selected(&mut self) {
+        let Some(picker) = self.folder_picker.as_ref() else {
+            return;
+        };
+        if let Some(row) = picker.selected_row() {
+            self.folder_picker_descend(row);
+        }
+    }
+
+    /// A column heading was clicked.
+    pub(crate) fn folder_picker_sort_by(&mut self, key: FolderSortKey) {
+        self.folder_picker_view.sort = self.folder_picker_view.sort.toward(key);
+        let sort = self.folder_picker_view.sort;
+        if let Some(picker) = self.folder_picker.as_mut() {
+            picker.rebuild_rows(sort);
+            // The heading took the keyboard; typing goes on in the field.
+            picker.focus_field = true;
+        }
+    }
+
+    /// 「隠しフォルダを表示」 and ⌘⇧.: the folder is read again.
+    pub(crate) fn folder_picker_toggle_hidden(&mut self) {
+        self.folder_picker_view.show_hidden = !self.folder_picker_view.show_hidden;
+        if let Some(picker) = self.folder_picker.as_mut() {
+            picker.focus_field = true;
+        }
+        self.folder_picker_input_changed();
+    }
+
     /// The field's text is new: what was known about the old text goes, a
     /// pending confirmation is withdrawn, and the new text's folder is asked.
     pub(crate) fn folder_picker_input_changed(&mut self) {
@@ -346,17 +739,22 @@ impl OperonApp {
         picker.rows.clear();
         picker.note = None;
         picker.question = None;
+        picker.selected = None;
+        picker.scroll_to = None;
         match split_folder_input(&picker.input, picker.home.as_deref()) {
             Some(input) => {
                 picker.refused = false;
                 picker.at_root = input.dir.parent().is_none();
                 // Rebuilt from its components, which drops the text's trailing `/`.
-                picker.location = friendly_path(&input.dir.components().collect::<PathBuf>());
+                let dir = input.dir.components().collect::<PathBuf>();
+                picker.location = friendly_path(&dir);
+                picker.listed_dir = Some(dir);
             }
             None => {
                 picker.refused = true;
                 picker.at_root = true;
                 picker.location.clear();
+                picker.listed_dir = None;
             }
         }
         self.request_folder_listing();
@@ -373,11 +771,13 @@ impl OperonApp {
         }
         let text = picker.input.clone();
         let home = picker.home.clone();
+        let show_hidden = self.folder_picker_view.show_hidden;
         self.spawn_background(BackgroundKey::FolderListing, move || {
             BackgroundResult::FolderListing(list_folder(
                 &text,
                 home.as_deref(),
                 FOLDER_PICKER_ENTRY_LIMIT,
+                show_hidden,
             ))
         });
     }
@@ -389,13 +789,11 @@ impl OperonApp {
         let Some(picker) = self.folder_picker.as_mut() else {
             return;
         };
+        let view = self.folder_picker_view;
         match listing {
-            Some(listing) if listing.input == picker.input => {
-                picker.rows = listing
-                    .names
-                    .iter()
-                    .map(|name| format!("{ICON_FOLDER_CLOSED}  {name}"))
-                    .collect();
+            Some(listing)
+                if listing.input == picker.input && listing.hidden == view.show_hidden =>
+            {
                 picker.note = listing.truncated.then(|| {
                     tf!(
                         "項目が多いため、先頭の {count} 件だけを読みました。パスを最後まで入力すれば開けます。",
@@ -403,6 +801,7 @@ impl OperonApp {
                     )
                 });
                 picker.listing = Some(listing);
+                picker.rebuild_rows(view.sort);
             }
             _ => self.request_folder_listing(),
         }
@@ -419,6 +818,10 @@ impl OperonApp {
         }
         if picker.question.is_some() {
             self.confirm_folder_creation();
+            return;
+        }
+        if let Some(path) = picker.selected_path() {
+            self.open_folder_from_picker(path);
             return;
         }
         let Some(listing) = &picker.listing else {
@@ -522,7 +925,7 @@ impl OperonApp {
         if listing.truncated {
             return;
         }
-        let Some(completed) = folder_completion(&listing.names, &listing.partial) else {
+        let Some(completed) = folder_completion(&listing.entries, &listing.partial) else {
             return;
         };
         let Some(stem) = picker.input.strip_suffix(listing.partial.as_str()) else {
@@ -533,7 +936,7 @@ impl OperonApp {
         self.set_folder_picker_input(format!("{stem}{slash}{completed}"));
     }
 
-    /// A row was clicked: that folder becomes the text, and is listed.
+    /// A row was double-clicked: that folder becomes the text, and is listed.
     pub(crate) fn folder_picker_descend(&mut self, row: usize) {
         let Some(picker) = self.folder_picker.as_ref() else {
             return;
@@ -541,11 +944,11 @@ impl OperonApp {
         let Some(listing) = &picker.listing else {
             return;
         };
-        let Some(name) = listing.names.get(row) else {
+        let Some(row) = picker.rows.get(row) else {
             return;
         };
-        let text = folder_input_text(&listing.dir.join(name), picker.home.as_deref());
-        self.set_folder_picker_input(text);
+        let text = folder_input_text(&listing.dir.join(&row.name), picker.home.as_deref());
+        self.navigate_folder_picker(text);
     }
 
     /// 「上のフォルダへ」: the folder above the one being listed.
@@ -561,32 +964,47 @@ impl OperonApp {
             return;
         };
         let text = folder_input_text(parent, home);
-        self.set_folder_picker_input(text);
+        self.navigate_folder_picker(text);
     }
 
     /// 「Finder で選ぶ…」: the macOS dialog the entry opened before change
-    /// 317, with the picker out of its way.
+    /// 317, with the picker out of its way until it answers.
     pub(crate) fn choose_folder_in_finder(&mut self) {
         let Some(picker) = self.folder_picker.take() else {
             return;
         };
         #[cfg(not(test))]
-        {
-            let selection = rfd::FileDialog::new()
-                .set_title(tr("プロジェクトフォルダを選択"))
-                .pick_folder();
-            match picker.target {
-                FolderPickerTarget::Projects => self.apply_project_folder_choice(selection),
-                FolderPickerTarget::LaunchSheet => self.apply_launch_project_folder(selection),
-                FolderPickerTarget::SessionColumn => self.apply_column_project_folder(selection),
-            }
-        }
+        let selection = rfd::FileDialog::new()
+            .set_title(tr("プロジェクトフォルダを選択"))
+            .pick_folder();
+        // The suite opens no dialog: it is cancelled, and says it was asked.
         #[cfg(test)]
-        {
+        let selection = {
             self.notice = Some(format!(
                 "choose_folder_in_finder_invoked {:?}",
                 picker.target
             ));
+            None
+        };
+        self.apply_finder_folder_choice(picker, selection);
+    }
+
+    /// The macOS dialog answered. Cancelled, the sheet comes back as it was
+    /// (change 328); a folder goes where the dialog's folder always went.
+    pub(crate) fn apply_finder_folder_choice(
+        &mut self,
+        mut picker: FolderPicker,
+        selection: Option<PathBuf>,
+    ) {
+        let Some(path) = selection else {
+            picker.focus_field = true;
+            self.folder_picker = Some(picker);
+            return;
+        };
+        match picker.target {
+            FolderPickerTarget::Projects => self.apply_project_folder_choice(Some(path)),
+            FolderPickerTarget::LaunchSheet => self.apply_launch_project_folder(Some(path)),
+            FolderPickerTarget::SessionColumn => self.apply_column_project_folder(Some(path)),
         }
     }
 
@@ -602,7 +1020,7 @@ impl OperonApp {
         let (folders, _) = dropped_project_folders(dropped);
         if let Some(folder) = folders.first() {
             let text = folder_input_text(folder, picker.home.as_deref());
-            self.set_folder_picker_input(text);
+            self.navigate_folder_picker(text);
         }
     }
 
@@ -688,6 +1106,33 @@ impl OperonApp {
             picker.focus_field = true;
         }
         let asking = picker.question.is_some();
+        // Finder's keys (change 328). Left to the IME during a conversion, and
+        // still while a question or a folder being made owns the sheet. The
+        // more specific chord is asked first: egui ignores an extra Shift.
+        let finder_key = if conversion || asking || picker.creating || escape || enter || tab {
+            None
+        } else {
+            ctx.input_mut(|input| {
+                let command = egui::Modifiers::COMMAND;
+                if input.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Period) {
+                    Some(FolderPickerAct::ToggleHidden)
+                } else if input.consume_key(command, egui::Key::ArrowDown) {
+                    Some(FolderPickerAct::DescendSelected)
+                } else if input.consume_key(command, egui::Key::ArrowUp) {
+                    Some(FolderPickerAct::Parent)
+                } else if input.consume_key(command, egui::Key::OpenBracket) {
+                    Some(FolderPickerAct::Back)
+                } else if input.consume_key(command, egui::Key::CloseBracket) {
+                    Some(FolderPickerAct::Forward)
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                    Some(FolderPickerAct::Move(1))
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                    Some(FolderPickerAct::Move(-1))
+                } else {
+                    None
+                }
+            })
+        };
         let mut act = None;
         if !picker.creating {
             if escape {
@@ -700,6 +1145,8 @@ impl OperonApp {
                 act = Some(FolderPickerAct::Submit);
             } else if tab {
                 act = Some(FolderPickerAct::Complete);
+            } else {
+                act = finder_key;
             }
         }
         let field_id = egui::Id::unique("folder-picker-path");
@@ -712,8 +1159,9 @@ impl OperonApp {
                 .set_char_range(Some(egui::text::CCursorRange::one(end)));
             egui::TextEdit::store_state(ctx, field_id, state);
         }
+        let view = self.folder_picker_view;
         let mut edited = false;
-        const WIDTH: f32 = 640.0;
+        const WIDTH: f32 = 820.0;
         egui::Area::new(egui::Id::unique("folder-picker"))
             .order(egui::Order::Foreground)
             .fixed_pos(egui::pos2(
@@ -748,67 +1196,221 @@ impl OperonApp {
                             );
                         });
                         ui.add_space(SPACE_SM);
-                        let field = ui.add_enabled(
-                            !picker.creating,
-                            egui::TextEdit::singleline(&mut picker.input)
-                                .id(field_id)
-                                .hint_text("~/path/to/project")
-                                .desired_width(f32::INFINITY)
-                                .lock_focus(true),
-                        );
-                        if picker.focus_field {
-                            picker.focus_field = false;
-                            field.request_focus();
-                        }
-                        edited = field.changed();
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(!picker.creating, |ui| {
+                                let elsewhere = |texts: &[String]| {
+                                    texts.iter().any(|text| *text != picker.input)
+                                };
+                                ui.add_enabled_ui(elsewhere(&picker.back), |ui| {
+                                    if small_icon_button(ui, palette, ICON_HISTORY_BACK, tr("戻る"))
+                                        .clicked()
+                                    {
+                                        act = Some(FolderPickerAct::Back);
+                                    }
+                                });
+                                ui.add_enabled_ui(elsewhere(&picker.forward), |ui| {
+                                    if small_icon_button(
+                                        ui,
+                                        palette,
+                                        ICON_HISTORY_FORWARD,
+                                        tr("進む"),
+                                    )
+                                    .clicked()
+                                    {
+                                        act = Some(FolderPickerAct::Forward);
+                                    }
+                                });
+                                ui.add_enabled_ui(!picker.at_root, |ui| {
+                                    if small_icon_button(
+                                        ui,
+                                        palette,
+                                        ICON_PARENT_FOLDER,
+                                        tr("上のフォルダへ"),
+                                    )
+                                    .clicked()
+                                    {
+                                        act = Some(FolderPickerAct::Parent);
+                                    }
+                                });
+                            });
+                            let field = ui.add_enabled(
+                                !picker.creating,
+                                egui::TextEdit::singleline(&mut picker.input)
+                                    .id(field_id)
+                                    .hint_text("~/path/to/project")
+                                    .desired_width(f32::INFINITY)
+                                    .lock_focus(true),
+                            );
+                            if picker.focus_field {
+                                picker.focus_field = false;
+                                field.request_focus();
+                            }
+                            edited = field.changed();
+                        });
                         if let Some(line) = picker.status_line() {
                             ui.label(RichText::new(line).color(palette.text_muted));
                         }
                         ui.add_space(SPACE_XS);
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(!picker.at_root && !picker.creating, |ui| {
-                                if small_icon_button(
-                                    ui,
-                                    palette,
-                                    ICON_PARENT_FOLDER,
-                                    tr("上のフォルダへ"),
-                                )
-                                .clicked()
-                                {
-                                    act = Some(FolderPickerAct::Parent);
-                                }
-                            });
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&picker.location).color(palette.text_muted),
-                                )
-                                .truncate(),
-                            );
-                        });
-                        let row = ui.spacing().interact_size.y;
-                        card_frame(palette).show(ui, |ui| {
-                            ui.add_enabled_ui(!picker.creating, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("folder-picker-rows")
-                                    .auto_shrink([false, false])
-                                    .max_height(row * FOLDER_PICKER_VISIBLE_ROWS as f32)
-                                    .show_rows(ui, row, picker.rows.len(), |ui, visible| {
-                                        ui.style_mut().wrap_mode =
-                                            Some(egui::TextWrapMode::Truncate);
-                                        if let (true, Some(line)) =
-                                            (picker.rows.is_empty(), picker.empty_line())
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&picker.location).color(palette.text_muted),
+                            )
+                            .truncate(),
+                        );
+                        let row = CONTROL_HEIGHT_SMALL;
+                        let row_full = row + ui.spacing().item_spacing.y;
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(FOLDER_PICKER_SIDEBAR_WIDTH);
+                                ui.add_enabled_ui(!picker.creating, |ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                                    ui.label(
+                                        RichText::new(tr("よく使う場所"))
+                                            .small()
+                                            .color(palette.text_muted),
+                                    );
+                                    let mut headed = false;
+                                    for (index, place) in picker.places.iter().enumerate() {
+                                        if place.kind == FolderPlaceKind::Project && !headed {
+                                            headed = true;
+                                            ui.add_space(SPACE_XS);
+                                            ui.label(
+                                                RichText::new(tr("プロジェクトの場所"))
+                                                    .small()
+                                                    .color(palette.text_muted),
+                                            );
+                                        }
+                                        let here = picker.listed_dir.as_deref()
+                                            == Some(place.path.as_path());
+                                        if ui
+                                            .add(
+                                                egui::Button::selectable(here, &place.label)
+                                                    .min_size(egui::vec2(
+                                                        FOLDER_PICKER_SIDEBAR_WIDTH,
+                                                        CONTROL_HEIGHT_SMALL,
+                                                    )),
+                                            )
+                                            .on_hover_text(&place.tip)
+                                            .clicked()
                                         {
-                                            ui.label(RichText::new(line).color(palette.text_muted));
+                                            act = Some(FolderPickerAct::Place(index));
                                         }
-                                        for index in visible {
-                                            if ui
-                                                .selectable_label(false, &picker.rows[index])
-                                                .clicked()
-                                            {
-                                                act = Some(FolderPickerAct::Descend(index));
-                                            }
+                                    }
+                                });
+                            });
+                            ui.vertical(|ui| {
+                                ui.add_enabled_ui(!picker.creating, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let [name, modified] = &picker.headings;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(name).color(palette.text_muted),
+                                                )
+                                                .frame(false)
+                                                .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL)),
+                                            )
+                                            .clicked()
+                                        {
+                                            act = Some(FolderPickerAct::Sort(FolderSortKey::Name));
                                         }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(modified)
+                                                                .color(palette.text_muted),
+                                                        )
+                                                        .frame(false)
+                                                        .min_size(egui::vec2(
+                                                            0.0,
+                                                            CONTROL_HEIGHT_SMALL,
+                                                        )),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    act = Some(FolderPickerAct::Sort(
+                                                        FolderSortKey::Modified,
+                                                    ));
+                                                }
+                                            },
+                                        );
                                     });
+                                    card_frame(palette).show(ui, |ui| {
+                                        let mut area = egui::ScrollArea::vertical()
+                                            .id_salt("folder-picker-rows")
+                                            .auto_shrink([false, false])
+                                            .max_height(
+                                                row_full * FOLDER_PICKER_VISIBLE_ROWS as f32,
+                                            );
+                                        if let Some(index) = picker.scroll_to.take() {
+                                            let top = index as f32 * row_full;
+                                            let bottom = top + row_full;
+                                            let offset = if top < picker.scroll_offset {
+                                                top
+                                            } else if bottom
+                                                > picker.scroll_offset + picker.view_height
+                                            {
+                                                bottom - picker.view_height
+                                            } else {
+                                                picker.scroll_offset
+                                            };
+                                            area = area.vertical_scroll_offset(offset);
+                                        }
+                                        let shown = area.show_rows(
+                                            ui,
+                                            row,
+                                            picker.rows.len(),
+                                            |ui, visible| {
+                                                ui.style_mut().wrap_mode =
+                                                    Some(egui::TextWrapMode::Truncate);
+                                                if let (true, Some(line)) =
+                                                    (picker.rows.is_empty(), picker.empty_line())
+                                                {
+                                                    ui.label(
+                                                        RichText::new(line)
+                                                            .color(palette.text_muted),
+                                                    );
+                                                }
+                                                let width = ui.available_width();
+                                                for index in visible {
+                                                    let entry = &picker.rows[index];
+                                                    let selected = picker.selected.as_deref()
+                                                        == Some(entry.name.as_str());
+                                                    let response = ui.add(
+                                                        egui::Button::selectable(
+                                                            selected,
+                                                            RichText::new(&entry.label)
+                                                                .color(palette.text_strong),
+                                                        )
+                                                        .right_text(
+                                                            RichText::new(&entry.age)
+                                                                .color(palette.text_muted),
+                                                        )
+                                                        .min_size(egui::vec2(
+                                                            width,
+                                                            CONTROL_HEIGHT_SMALL,
+                                                        )),
+                                                    );
+                                                    if response.double_clicked() {
+                                                        act = Some(FolderPickerAct::Descend(index));
+                                                    } else if response.clicked() {
+                                                        act = Some(FolderPickerAct::Select(index));
+                                                    }
+                                                }
+                                            },
+                                        );
+                                        picker.scroll_offset = shown.state.clamped_offset().y;
+                                        picker.view_height = shown.inner_rect.height();
+                                    });
+                                    let mut hidden = view.show_hidden;
+                                    if ui.checkbox(&mut hidden, tr("隠しフォルダを表示")).changed()
+                                    {
+                                        act = Some(FolderPickerAct::ToggleHidden);
+                                    }
+                                });
                             });
                         });
                         if let Some(note) = &picker.note {
@@ -838,6 +1440,8 @@ impl OperonApp {
                             );
                         } else {
                             let target = picker.target();
+                            // A selection is only ever a row of the listing shown.
+                            let chosen = picker.selected.is_some();
                             ui.horizontal(|ui| {
                                 if quiet_button(ui, palette, tr("Finder で選ぶ…")).clicked() {
                                     act = Some(FolderPickerAct::Finder);
@@ -845,16 +1449,17 @@ impl OperonApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let (icon, label) = if target == Some(FolderTarget::Missing)
-                                        {
-                                            (ICON_ADD, tr("フォルダを作成…"))
-                                        } else {
-                                            (ICON_FOLDER_OPEN, tr("開く"))
-                                        };
-                                        let ready = matches!(
-                                            target,
-                                            Some(FolderTarget::Folder | FolderTarget::Missing)
-                                        );
+                                        let (icon, label) =
+                                            if !chosen && target == Some(FolderTarget::Missing) {
+                                                (ICON_ADD, tr("フォルダを作成…"))
+                                            } else {
+                                                (ICON_FOLDER_OPEN, tr("開く"))
+                                            };
+                                        let ready = chosen
+                                            || matches!(
+                                                target,
+                                                Some(FolderTarget::Folder | FolderTarget::Missing)
+                                            );
                                         ui.add_enabled_ui(ready, |ui| {
                                             if primary_button(ui, palette, icon, label).clicked() {
                                                 act = Some(FolderPickerAct::Submit);
@@ -885,6 +1490,14 @@ impl OperonApp {
             Some(FolderPickerAct::Parent) => self.folder_picker_parent(),
             Some(FolderPickerAct::Descend(row)) => self.folder_picker_descend(row),
             Some(FolderPickerAct::Finder) => self.choose_folder_in_finder(),
+            Some(FolderPickerAct::Select(row)) => self.folder_picker_select(row),
+            Some(FolderPickerAct::Move(step)) => self.folder_picker_move(step),
+            Some(FolderPickerAct::DescendSelected) => self.folder_picker_descend_selected(),
+            Some(FolderPickerAct::Back) => self.folder_picker_back(),
+            Some(FolderPickerAct::Forward) => self.folder_picker_forward(),
+            Some(FolderPickerAct::Place(index)) => self.folder_picker_go_to_place(index),
+            Some(FolderPickerAct::Sort(key)) => self.folder_picker_sort_by(key),
+            Some(FolderPickerAct::ToggleHidden) => self.folder_picker_toggle_hidden(),
             None => {}
         }
     }

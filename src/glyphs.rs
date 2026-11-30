@@ -49,6 +49,16 @@ pub(crate) const ICON_FOLDER_CLOSED: &str = icons::FOLDER;
 pub(crate) const ICON_FOLDER_OPEN: &str = icons::FOLDER_OPEN;
 /// The folder above the one listed, in the folder picker.
 pub(crate) const ICON_PARENT_FOLDER: &str = icons::ARROW_UP;
+/// The folder picker's history and order (change 328).
+pub(crate) const ICON_HISTORY_BACK: &str = icons::CARET_LEFT;
+pub(crate) const ICON_HISTORY_FORWARD: &str = icons::CARET_RIGHT;
+pub(crate) const ICON_SORT_ASCENDING: &str = icons::CARET_UP;
+pub(crate) const ICON_SORT_DESCENDING: &str = icons::CARET_DOWN;
+/// The folder picker's usual places.
+pub(crate) const ICON_PLACE_HOME: &str = icons::HOUSE;
+pub(crate) const ICON_PLACE_DESKTOP: &str = icons::DESKTOP;
+pub(crate) const ICON_PLACE_DOCUMENTS: &str = icons::FILE_TEXT;
+pub(crate) const ICON_PLACE_DOWNLOADS: &str = icons::DOWNLOAD_SIMPLE;
 pub(crate) const ICON_EDIT: &str = icons::PENCIL_SIMPLE;
 pub(crate) const ICON_PREVIEW: &str = icons::EYE;
 pub(crate) const ICON_DIFF: &str = icons::GIT_DIFF;
@@ -162,6 +172,14 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_FOLDER_CLOSED", ICON_FOLDER_CLOSED),
     ("ICON_FOLDER_OPEN", ICON_FOLDER_OPEN),
     ("ICON_PARENT_FOLDER", ICON_PARENT_FOLDER),
+    ("ICON_HISTORY_BACK", ICON_HISTORY_BACK),
+    ("ICON_HISTORY_FORWARD", ICON_HISTORY_FORWARD),
+    ("ICON_SORT_ASCENDING", ICON_SORT_ASCENDING),
+    ("ICON_SORT_DESCENDING", ICON_SORT_DESCENDING),
+    ("ICON_PLACE_HOME", ICON_PLACE_HOME),
+    ("ICON_PLACE_DESKTOP", ICON_PLACE_DESKTOP),
+    ("ICON_PLACE_DOCUMENTS", ICON_PLACE_DOCUMENTS),
+    ("ICON_PLACE_DOWNLOADS", ICON_PLACE_DOWNLOADS),
     ("ICON_EDIT", ICON_EDIT),
     ("ICON_PREVIEW", ICON_PREVIEW),
     ("ICON_DIFF", ICON_DIFF),

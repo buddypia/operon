@@ -732,6 +732,9 @@ pub(crate) struct OperonApp {
     pub(crate) broadcast_sheet: Option<broadcast::BroadcastSheet>,
     /// The in-app folder picker, while it shows (change 317).
     pub(crate) folder_picker: Option<FolderPicker>,
+    /// The picker's order and hidden-folder choice, kept while the
+    /// application runs (change 328).
+    pub(crate) folder_picker_view: FolderPickerView,
     /// The reply being typed on each 要対応 row (change 279); never stored.
     pub(crate) waiting_reply_drafts: HashMap<Uuid, String>,
     /// The same sessions, longest-waiting first. Rebuilt only when someone
@@ -1315,6 +1318,7 @@ impl OperonApp {
             agent_snapshot_writer: None,
             broadcast_sheet: None,
             folder_picker: None,
+            folder_picker_view: FolderPickerView::default(),
             waiting_reply_drafts: HashMap::new(),
             attention_order: Vec::new(),
             terminal_focus_request: None,

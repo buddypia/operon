@@ -98899,9 +98899,12 @@ pub(crate) fn folder_317_listing_holds_child_folders_only() {
     std::os::unix::fs::symlink(root.join("afile"), root.join("aflink")).unwrap();
     let names = |partial: &str| {
         let text = format!("{}/{partial}", root.display());
-        list_folder(&text, None, FOLDER_PICKER_ENTRY_LIMIT)
+        list_folder(&text, None, FOLDER_PICKER_ENTRY_LIMIT, false)
             .expect("an absolute path is listed")
-            .names
+            .entries
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect::<Vec<_>>()
     };
     assert_eq!(names(""), ["alink", "Alpha", "apple", "beta"]);
     assert_eq!(names("a"), ["alink", "Alpha", "apple"]);
@@ -98920,15 +98923,15 @@ pub(crate) fn folder_317_listing_stops_at_its_entry_limit() {
         fs::create_dir_all(root.join(format!("d{index}"))).unwrap();
     }
     let text = format!("{}/", root.display());
-    let short = list_folder(&text, None, 3).unwrap();
+    let short = list_folder(&text, None, 3, false).unwrap();
     assert!(short.truncated, "three of six entries is not the folder");
-    assert_eq!(short.names.len(), 3);
-    let whole = list_folder(&text, None, 6).unwrap();
+    assert_eq!(short.entries.len(), 3);
+    let whole = list_folder(&text, None, 6, false).unwrap();
     assert!(!whole.truncated, "a folder read to its end is complete");
-    assert_eq!(whole.names.len(), 6);
+    assert_eq!(whole.entries.len(), 6);
     // A folder the listing never reached still opens when typed in full.
     for index in 0..6 {
-        let typed = list_folder(&format!("{text}d{index}"), None, 1).unwrap();
+        let typed = list_folder(&format!("{text}d{index}"), None, 1, false).unwrap();
         assert_eq!(typed.target, FolderTarget::Folder);
         assert!(typed.truncated);
     }
@@ -98972,7 +98975,8 @@ pub(crate) fn folder_317_listing_says_what_the_typed_path_is() {
     let root = temporary_directory("folder-317-r4").canonicalize().unwrap();
     fs::create_dir_all(root.join("here")).unwrap();
     fs::write(root.join("file.txt"), "x").unwrap();
-    let list = |rest: &str| list_folder(&format!("{}/{rest}", root.display()), None, 100).unwrap();
+    let list =
+        |rest: &str| list_folder(&format!("{}/{rest}", root.display()), None, 100, false).unwrap();
     let here = list("here");
     assert_eq!(here.target, FolderTarget::Folder);
     assert_eq!(here.dir_state, FolderDirState::Listed);
@@ -98990,7 +98994,7 @@ pub(crate) fn folder_317_listing_says_what_the_typed_path_is() {
     let deep = list("no/such/place");
     assert_eq!(deep.target, FolderTarget::Missing);
     assert_eq!(deep.dir_state, FolderDirState::Missing);
-    assert!(deep.names.is_empty());
+    assert!(deep.entries.is_empty());
 
     let locked = root.join("locked");
     fs::create_dir_all(locked.join("inside")).unwrap();
@@ -99000,7 +99004,7 @@ pub(crate) fn folder_317_listing_says_what_the_typed_path_is() {
         let denied = list("locked/");
         assert_eq!(denied.dir_state, FolderDirState::Unreadable);
         assert_eq!(denied.target, FolderTarget::Folder);
-        assert!(denied.names.is_empty());
+        assert!(denied.entries.is_empty());
     }
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     fs::remove_dir_all(&root).ok();
@@ -99270,7 +99274,8 @@ pub(crate) fn folder_317_rows_descend_and_tab_completes() {
     let frame = folder_317_laid_out(&mut app, &context);
     let row =
         drawn_text_rect(&frame, |text| text.contains("operon-site")).expect("the folder is a row");
-    click_at(&context, row.center(), |ctx| app.ui_folder_picker(ctx));
+    // Change 328: a click selects; a double-click goes in.
+    folder_328_double_click(&context, row.center(), |ctx| app.ui_folder_picker(ctx));
     assert_eq!(folder_317_input(&app), at("operon-site/"));
 
     folder_317_wait(&mut app, |app| {
@@ -99297,7 +99302,7 @@ pub(crate) fn folder_317_a_stale_listing_is_not_shown() {
     app.folder_picker.as_mut().unwrap().listing = None;
     app.folder_picker.as_mut().unwrap().rows.clear();
 
-    app.finish_folder_listing(list_folder(&old, None, 100));
+    app.finish_folder_listing(list_folder(&old, None, 100, false));
     let picker = app.folder_picker.as_ref().unwrap();
     assert_eq!(picker.listing, None, "the old folder is not shown");
     assert!(picker.rows.is_empty());
@@ -99306,14 +99311,14 @@ pub(crate) fn folder_317_a_stale_listing_is_not_shown() {
         "the field's own text is asked for"
     );
 
-    app.finish_folder_listing(list_folder(&now, None, 100));
+    app.finish_folder_listing(list_folder(&now, None, 100, false));
     let picker = app.folder_picker.as_ref().unwrap();
     assert_eq!(picker.rows.len(), 1);
-    assert!(picker.rows[0].ends_with("inside"));
+    assert!(picker.rows[0].label.ends_with("inside"));
     assert!(!app.background_tasks.contains(&BackgroundKey::FolderListing));
 
     app.folder_picker = None;
-    app.finish_folder_listing(list_folder(&now, None, 100));
+    app.finish_folder_listing(list_folder(&now, None, 100, false));
     assert!(app.folder_picker.is_none(), "a closed picker stays closed");
     fs::remove_dir_all(&root).ok();
 }
@@ -99369,13 +99374,14 @@ pub(crate) fn folder_317_finder_is_still_reachable() {
         let finder = drawn_text_rect(&frame, |text| text == tr("Finder で選ぶ…"))
             .expect("the sheet offers Finder");
         click_at(&context, finder.center(), |ctx| app.ui_folder_picker(ctx));
-        assert!(
-            app.folder_picker.is_none(),
-            "the picker gets out of the way"
-        );
         assert_eq!(
             app.notice.take(),
             Some(format!("choose_folder_in_finder_invoked {name}"))
+        );
+        // Change 328: the suite's dialog is cancelled, and the sheet is back.
+        assert!(
+            app.folder_picker.take().is_some(),
+            "a cancelled dialog returns to the picker"
         );
     }
     fs::remove_dir_all(&root).ok();
@@ -104980,4 +104986,694 @@ pub(crate) fn backlog_claim_from_a_subdirectory_of_a_working_copy_is_kept() {
     let taken = backlog_claim_in(&root, &repository, &[], &[]);
     assert_eq!(taken, Some(other), "作業中の項目が戻されました");
     discard_worktree_fixture(&root);
+}
+
+/// Change 328: a double-click at `position`, as two clicks a frame apart.
+fn folder_328_double_click(
+    context: &egui::Context,
+    position: egui::Pos2,
+    mut pass: impl FnMut(&egui::Context),
+) {
+    click_at(context, position, &mut pass);
+    click_at(context, position, &mut pass);
+}
+
+/// Change 328: one frame of the picker with `key` pressed under `modifiers`.
+fn folder_328_key(
+    app: &mut OperonApp,
+    context: &egui::Context,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) {
+    let _ = folder_317_frame(
+        app,
+        context,
+        vec![
+            egui::Event::ModifiersChanged(modifiers),
+            key_press(key, modifiers),
+        ],
+    );
+}
+
+/// Change 328: sets a folder's modification time, seconds since the epoch.
+fn folder_328_touch(path: &Path, seconds: u64) {
+    let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+    fs::File::open(path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(time))
+        .unwrap();
+}
+
+fn folder_328_selected(app: &OperonApp) -> Option<&str> {
+    app.folder_picker.as_ref().unwrap().selected.as_deref()
+}
+
+fn folder_328_row_names(app: &OperonApp) -> Vec<&str> {
+    app.folder_picker
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|row| row.name.as_str())
+        .collect()
+}
+
+/// A tree of three folders with distinct times: `beta` newest, `Alpha`
+/// oldest, `gamma` between.
+fn folder_328_tree(root: &Path) -> PathBuf {
+    let tree = root.join("tree");
+    for (folder, seconds) in [
+        ("Alpha", 1_000_000),
+        ("beta", 3_000_000),
+        ("gamma", 2_000_000),
+    ] {
+        fs::create_dir_all(tree.join(folder)).unwrap();
+        folder_328_touch(&tree.join(folder), seconds);
+    }
+    tree
+}
+
+/// Change 328, R1: a listing says when each folder changed.
+#[test]
+pub(crate) fn folder_328_listing_carries_modified_times() {
+    let root = temporary_directory("folder-328-r1").canonicalize().unwrap();
+    let tree = folder_328_tree(&root);
+    std::os::unix::fs::symlink(tree.join("beta"), tree.join("link")).unwrap();
+    let listing = list_folder(&format!("{}/", tree.display()), None, 100, false).unwrap();
+    let time = |name: &str| {
+        listing
+            .entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .unwrap_or_else(|| panic!("{name} is listed"))
+            .modified
+    };
+    assert_eq!(time("Alpha"), Some(1_000_000));
+    assert_eq!(time("beta"), Some(3_000_000));
+    assert_eq!(
+        time("link"),
+        Some(3_000_000),
+        "a symlink has its target's time"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R2: the rows order by name or date, either way round, and
+/// the order outlives the sheet.
+#[test]
+pub(crate) fn folder_328_rows_sort_by_name_or_modified() {
+    let entry = |name: &str, modified: Option<u64>| FolderEntry {
+        name: name.into(),
+        modified,
+    };
+    let entries = [
+        entry("beta", Some(3)),
+        entry("Alpha", Some(1)),
+        entry("none", None),
+        entry("gamma", Some(3)),
+    ];
+    let order = |key, descending| {
+        sorted_folder_rows(&entries, FolderSort { key, descending })
+            .into_iter()
+            .map(|index| entries[index].name.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order(FolderSortKey::Name, false),
+        ["Alpha", "beta", "gamma", "none"]
+    );
+    assert_eq!(
+        order(FolderSortKey::Name, true),
+        ["none", "gamma", "beta", "Alpha"]
+    );
+    assert_eq!(
+        order(FolderSortKey::Modified, false),
+        ["Alpha", "beta", "gamma", "none"],
+        "equal times by name, no time last"
+    );
+    assert_eq!(
+        order(FolderSortKey::Modified, true),
+        ["beta", "gamma", "Alpha", "none"]
+    );
+    let name = FolderSort::default();
+    assert_eq!(name.key, FolderSortKey::Name);
+    assert!(!name.descending);
+    let date = name.toward(FolderSortKey::Modified);
+    assert!(date.descending, "a date column starts newest first");
+    assert!(!date.toward(FolderSortKey::Modified).descending);
+    assert!(name.toward(FolderSortKey::Name).descending);
+    assert!(!date.toward(FolderSortKey::Name).descending);
+
+    let (mut app, root, _other) = folder_317_fixture("folder-328-r2");
+    let tree = folder_328_tree(&root);
+    let context = egui::Context::default();
+    app.choose_project_folder();
+    folder_317_type(&mut app, &format!("{}/", tree.display()));
+    assert_eq!(folder_328_row_names(&app), ["Alpha", "beta", "gamma"]);
+    let frame = folder_317_laid_out(&mut app, &context);
+    let heading = drawn_text_rect(&frame, |text| text == tr("変更日"))
+        .expect("the sheet draws the date heading");
+    click_at(&context, heading.center(), |ctx| app.ui_folder_picker(ctx));
+    assert_eq!(folder_328_row_names(&app), ["beta", "gamma", "Alpha"]);
+    let frame = folder_317_laid_out(&mut app, &context);
+    assert!(
+        drawn_text_rect(&frame, |text| text
+            == format!("{} {ICON_SORT_DESCENDING}", tr("変更日")))
+        .is_some(),
+        "the heading in use carries its arrow"
+    );
+    app.folder_picker_sort_by(FolderSortKey::Modified);
+    assert_eq!(folder_328_row_names(&app), ["Alpha", "gamma", "beta"]);
+    let row = &app.folder_picker.as_ref().unwrap().rows[0];
+    assert_eq!(
+        row.age,
+        relative_time(1_000_000),
+        "the row says how long ago"
+    );
+
+    app.close_folder_picker();
+    app.choose_project_folder();
+    folder_317_type(&mut app, &format!("{}/", tree.display()));
+    assert_eq!(
+        folder_328_row_names(&app),
+        ["Alpha", "gamma", "beta"],
+        "a sheet opened again keeps the order"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R3: a click selects; Enter opens the selection.
+#[test]
+pub(crate) fn folder_328_a_click_selects_and_enter_opens_it() {
+    let (mut app, root, other) = folder_317_fixture("folder-328-r3");
+    let context = egui::Context::default();
+    let typed = format!("{}/", root.display());
+    app.choose_project_folder();
+    folder_317_type(&mut app, &typed);
+    let frame = folder_317_laid_out(&mut app, &context);
+    let row = drawn_text_rect(&frame, |text| text.ends_with("  other")).expect("other is a row");
+    click_at(&context, row.center(), |ctx| app.ui_folder_picker(ctx));
+    assert_eq!(folder_328_selected(&app), Some("other"));
+    assert_eq!(folder_317_input(&app), typed, "the field stays");
+    assert_eq!(app.store.projects.len(), 1, "nothing is added by a click");
+
+    // Editing the field clears the selection.
+    folder_317_type(&mut app, &format!("{typed}o"));
+    assert_eq!(folder_328_selected(&app), None);
+
+    folder_317_type(&mut app, &typed);
+    // A fresh clock: two clicks on one row within a moment are a double-click.
+    let context = egui::Context::default();
+    let frame = folder_317_laid_out(&mut app, &context);
+    let row = drawn_text_rect(&frame, |text| text.ends_with("  other")).unwrap();
+    click_at(&context, row.center(), |ctx| app.ui_folder_picker(ctx));
+    assert_eq!(folder_328_selected(&app), Some("other"));
+    folder_328_key(&mut app, &context, egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        app.folder_picker.is_none(),
+        "Enter opens the selected folder"
+    );
+    assert_eq!(
+        app.selected_project().map(|project| project.path.clone()),
+        Some(other)
+    );
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(tr("プロジェクトを追加しました。"))
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R4: a double-click and ⌘↓ go into the folder.
+#[test]
+pub(crate) fn folder_328_double_click_and_command_down_go_in() {
+    let (mut app, root, _other) = folder_317_fixture("folder-328-r4");
+    let tree = folder_328_tree(&root);
+    fs::create_dir_all(tree.join("beta").join("inner")).unwrap();
+    let context = egui::Context::default();
+    app.choose_project_folder();
+    folder_317_type(&mut app, &format!("{}/", tree.display()));
+    let frame = folder_317_laid_out(&mut app, &context);
+    let row = drawn_text_rect(&frame, |text| text.ends_with("  beta")).unwrap();
+    folder_328_double_click(&context, row.center(), |ctx| app.ui_folder_picker(ctx));
+    assert_eq!(
+        folder_317_input(&app),
+        format!("{}/beta/", tree.display()),
+        "one level, not two"
+    );
+
+    folder_317_type(&mut app, &format!("{}/", tree.display()));
+    app.folder_picker_select(2);
+    assert_eq!(folder_328_selected(&app), Some("gamma"));
+    folder_328_key(
+        &mut app,
+        &context,
+        egui::Key::ArrowDown,
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(folder_317_input(&app), format!("{}/gamma/", tree.display()));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R5: ↑ ↓ move the selection; ⌘↑ goes up.
+#[test]
+pub(crate) fn folder_328_arrow_keys_move_the_selection() {
+    let (mut app, root, _other) = folder_317_fixture("folder-328-r5");
+    let tree = folder_328_tree(&root);
+    let context = egui::Context::default();
+    let press = |app: &mut OperonApp, key| {
+        folder_328_key(app, &context, key, egui::Modifiers::NONE);
+    };
+    app.choose_project_folder();
+    folder_317_type(&mut app, &format!("{}/", tree.display()));
+    let _ = folder_317_laid_out(&mut app, &context);
+    press(&mut app, egui::Key::ArrowDown);
+    assert_eq!(
+        folder_328_selected(&app),
+        Some("Alpha"),
+        "↓ takes the first"
+    );
+    press(&mut app, egui::Key::ArrowDown);
+    press(&mut app, egui::Key::ArrowDown);
+    press(&mut app, egui::Key::ArrowDown);
+    assert_eq!(
+        folder_328_selected(&app),
+        Some("gamma"),
+        "and stops at the end"
+    );
+    press(&mut app, egui::Key::ArrowUp);
+    assert_eq!(folder_328_selected(&app), Some("beta"));
+    app.folder_picker.as_mut().unwrap().selected = None;
+    press(&mut app, egui::Key::ArrowUp);
+    assert_eq!(folder_328_selected(&app), Some("gamma"), "↑ takes the last");
+
+    folder_328_key(
+        &mut app,
+        &context,
+        egui::Key::ArrowUp,
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(folder_317_input(&app), format!("{}/", root.display()));
+
+    // A selection off the visible rows scrolls into view.
+    let many = root.join("many");
+    for index in 0..40 {
+        fs::create_dir_all(many.join(format!("d{index:02}"))).unwrap();
+    }
+    folder_317_type(&mut app, &format!("{}/", many.display()));
+    let _ = folder_317_laid_out(&mut app, &context);
+    for _ in 0..30 {
+        press(&mut app, egui::Key::ArrowDown);
+    }
+    assert_eq!(folder_328_selected(&app), Some("d29"));
+    let frame = folder_317_laid_out(&mut app, &context);
+    assert!(
+        drawn_text_rect(&frame, |text| text.ends_with("  d29")).is_some(),
+        "the selected row is drawn"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R6: moves are retraced by 「戻る」 and 「進む」.
+#[test]
+pub(crate) fn folder_328_back_and_forward_retrace_moves() {
+    let (mut app, root, other) = folder_317_fixture("folder-328-r6");
+    fs::create_dir_all(other.join("deep")).unwrap();
+    let context = egui::Context::default();
+    let at_root = format!("{}/", root.display());
+    let at_other = format!("{}/", other.display());
+    let at_deep = format!("{}/deep/", other.display());
+    app.choose_project_folder();
+    folder_317_type(&mut app, &at_root);
+    let typed = app.folder_picker.as_ref().unwrap();
+    assert!(typed.back.is_empty(), "typing is not a move");
+
+    app.navigate_folder_picker(at_other.clone());
+    app.navigate_folder_picker(at_deep.clone());
+    app.folder_picker_parent();
+    assert_eq!(folder_317_input(&app), at_other);
+    folder_328_key(
+        &mut app,
+        &context,
+        egui::Key::OpenBracket,
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(folder_317_input(&app), at_deep, "⌘[ goes back");
+    app.folder_picker_back();
+    assert_eq!(folder_317_input(&app), at_other);
+    folder_328_key(
+        &mut app,
+        &context,
+        egui::Key::CloseBracket,
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(folder_317_input(&app), at_deep, "⌘] goes forward");
+
+    app.folder_picker_back();
+    app.navigate_folder_picker(at_root.clone());
+    assert!(
+        app.folder_picker.as_ref().unwrap().forward.is_empty(),
+        "a new move drops what was ahead"
+    );
+    app.folder_picker_forward();
+    assert_eq!(folder_317_input(&app), at_root);
+
+    // The buttons: 「戻る」 works, and 「進む」 is off with nothing ahead.
+    let frame = folder_317_laid_out(&mut app, &context);
+    let back = drawn_text_rect(&frame, |text| text == ICON_HISTORY_BACK).unwrap();
+    let forward = drawn_text_rect(&frame, |text| text == ICON_HISTORY_FORWARD).unwrap();
+    click_at(&context, forward.center(), |ctx| app.ui_folder_picker(ctx));
+    assert_eq!(folder_317_input(&app), at_root);
+    click_at(&context, back.center(), |ctx| app.ui_folder_picker(ctx));
+    assert_eq!(folder_317_input(&app), at_other);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R7: the sidebar offers the usual places and the projects'.
+#[test]
+pub(crate) fn folder_328_sidebar_lists_usual_and_project_places() {
+    let home = Path::new("/Users/me");
+    let project = |path: &str, added_at: u64| Project {
+        id: Uuid::new_v4(),
+        name: "p".into(),
+        path: PathBuf::from(path),
+        added_at,
+    };
+    let usual: Vec<PathBuf> = ["", "Desktop", "Documents", "Downloads"]
+        .iter()
+        .map(|child| {
+            if child.is_empty() {
+                home.to_path_buf()
+            } else {
+                home.join(child)
+            }
+        })
+        .collect();
+    let places = folder_picker_places(&[], Some(home));
+    assert_eq!(
+        places
+            .iter()
+            .map(|place| place.path.clone())
+            .collect::<Vec<_>>(),
+        usual
+    );
+    assert!(places
+        .iter()
+        .all(|place| place.kind == FolderPlaceKind::Usual));
+    for (place, label) in places.iter().zip([
+        tr("ホーム"),
+        tr("デスクトップ"),
+        tr("書類"),
+        tr("ダウンロード"),
+    ]) {
+        assert!(place.label.ends_with(label), "{}", place.label);
+    }
+    assert!(
+        folder_picker_places(&[], None).is_empty(),
+        "no home, no usual places"
+    );
+
+    let mut projects = vec![
+        project("/Users/me/dev/a", 1),
+        project("/Users/me/dev/b", 9),
+        project("/Users/me/b", 5),
+        project("/Users/me/Desktop/c", 4),
+        project("/work/x/y", 8),
+    ];
+    for index in 0..10 {
+        projects.push(project(&format!("/old/{index}/p"), 0));
+    }
+    let places = folder_picker_places(&projects, Some(home));
+    let project_places: Vec<_> = places
+        .iter()
+        .filter(|place| place.kind == FolderPlaceKind::Project)
+        .map(|place| place.path.display().to_string())
+        .collect();
+    assert_eq!(project_places.len(), FOLDER_PICKER_PROJECT_PLACES);
+    assert_eq!(
+        &project_places[..2],
+        ["/Users/me/dev", "/work/x"],
+        "newest first, distinct, no usual place again"
+    );
+    assert_eq!(FOLDER_PICKER_PROJECT_PLACES, 6);
+    for usual in ["/Users/me", "/Users/me/Desktop"] {
+        assert!(
+            !project_places.iter().any(|place| place == usual),
+            "{usual} is a usual place, not offered again"
+        );
+    }
+    let mut distinct = project_places.clone();
+    distinct.dedup();
+    assert_eq!(distinct, project_places, "each folder once");
+
+    // Clicking one lists it, and it is marked as the place being listed.
+    let (mut app, root, other) = folder_317_fixture("folder-328-r7");
+    let context = egui::Context::default();
+    app.choose_project_folder();
+    let picker = app.folder_picker.as_mut().unwrap();
+    picker.places.push(FolderPlace {
+        kind: FolderPlaceKind::Project,
+        label: format!("{ICON_FOLDER_CLOSED}  other-place"),
+        path: other.clone(),
+        tip: other.display().to_string(),
+    });
+    let frame = folder_317_laid_out(&mut app, &context);
+    assert!(drawn_text_rect(&frame, |text| text == tr("よく使う場所")).is_some());
+    assert!(drawn_text_rect(&frame, |text| text == tr("プロジェクトの場所")).is_some());
+    let place = drawn_text_rect(&frame, |text| text.ends_with("other-place")).unwrap();
+    click_at(&context, place.center(), |ctx| app.ui_folder_picker(ctx));
+    assert_eq!(
+        folder_317_input(&app),
+        folder_input_text(&other, app.folder_picker.as_ref().unwrap().home.as_deref())
+    );
+    assert_eq!(
+        app.folder_picker.as_ref().unwrap().listed_dir.as_deref(),
+        Some(other.as_path())
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R8: hidden folders show on request, and the choice stays.
+#[test]
+pub(crate) fn folder_328_hidden_folders_show_on_request() {
+    let (mut app, root, _other) = folder_317_fixture("folder-328-r8");
+    let tree = root.join("tree");
+    for folder in [".git", "src"] {
+        fs::create_dir_all(tree.join(folder)).unwrap();
+    }
+    let text = format!("{}/", tree.display());
+    let names = |listing: FolderListing| {
+        listing
+            .entries
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(list_folder(&text, None, 100, false).unwrap()),
+        ["src"]
+    );
+    assert_eq!(
+        names(list_folder(&text, None, 100, true).unwrap()),
+        [".git", "src"]
+    );
+
+    let context = egui::Context::default();
+    app.choose_project_folder();
+    folder_317_type(&mut app, &text);
+    assert_eq!(folder_328_row_names(&app), ["src"]);
+    folder_328_key(
+        &mut app,
+        &context,
+        egui::Key::Period,
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    );
+    assert!(app.folder_picker_view.show_hidden);
+    // A listing read for the old choice is not shown.
+    app.finish_folder_listing(list_folder(&text, None, 100, false));
+    assert!(app.folder_picker.as_ref().unwrap().listing.is_none());
+    folder_317_wait(&mut app, |app| {
+        app.folder_picker.as_ref().unwrap().listing.is_some()
+    });
+    assert_eq!(folder_328_row_names(&app), [".git", "src"]);
+
+    app.close_folder_picker();
+    app.choose_project_folder();
+    folder_317_type(&mut app, &text);
+    assert_eq!(
+        folder_328_row_names(&app),
+        [".git", "src"],
+        "the choice stays"
+    );
+    let frame = folder_317_laid_out(&mut app, &context);
+    let toggle = drawn_text_rect(&frame, |text| text == tr("隠しフォルダを表示")).unwrap();
+    click_at(&context, toggle.center(), |ctx| app.ui_folder_picker(ctx));
+    assert!(!app.folder_picker_view.show_hidden);
+    folder_317_wait(&mut app, |app| {
+        app.folder_picker.as_ref().unwrap().listing.is_some()
+    });
+    assert_eq!(folder_328_row_names(&app), ["src"]);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R9: a cancelled Finder returns to the sheet as it was.
+#[test]
+pub(crate) fn folder_328_a_cancelled_finder_returns_to_the_sheet() {
+    let (mut app, root, other) = folder_317_fixture("folder-328-r9");
+    let typed = format!("{}/", root.display());
+    app.choose_project_folder();
+    folder_317_type(&mut app, &format!("{}/", other.display()));
+    app.navigate_folder_picker(typed.clone());
+    folder_317_wait(&mut app, |app| {
+        app.folder_picker.as_ref().unwrap().listing.is_some()
+    });
+    app.folder_picker_select(0);
+    let selected = folder_328_selected(&app).map(str::to_owned);
+    assert!(selected.is_some());
+
+    let picker = app.folder_picker.take().unwrap();
+    app.apply_finder_folder_choice(picker, None);
+    let picker = app.folder_picker.as_ref().expect("the sheet is back");
+    assert_eq!(picker.input, typed);
+    assert!(picker.listing.is_some());
+    assert_eq!(picker.selected, selected);
+    assert_eq!(picker.back.len(), 1, "with its history");
+    assert_eq!(app.notice, None, "and nothing is said");
+    assert_eq!(app.store.projects.len(), 1);
+
+    // Chosen there, the folder goes where the dialog's always went.
+    let picker = app.folder_picker.take().unwrap();
+    app.apply_finder_folder_choice(picker, Some(other.clone()));
+    assert!(app.folder_picker.is_none());
+    assert_eq!(
+        app.selected_project().map(|project| project.path.clone()),
+        Some(other)
+    );
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(tr("プロジェクトを追加しました。"))
+    );
+
+    // The launch sheet's picker comes back as a launch-sheet picker.
+    app.launch_sheet_open = true;
+    app.choose_launch_project_folder();
+    let picker = app.folder_picker.take().unwrap();
+    app.apply_finder_folder_choice(picker, None);
+    assert_eq!(
+        app.folder_picker.as_ref().map(|picker| picker.target),
+        Some(FolderPickerTarget::LaunchSheet)
+    );
+    assert!(!app.launch_sheet_shows(), "and the sheet waits under it");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, R10: the new keys wait for a conversion, a question, and a
+/// folder being made.
+#[test]
+pub(crate) fn folder_328_new_keys_wait_for_the_ime_and_the_question() {
+    let (mut app, root, _other) = folder_317_fixture("folder-328-r10");
+    let tree = folder_328_tree(&root);
+    let context = egui::Context::default();
+    let text = format!("{}/", tree.display());
+    app.choose_project_folder();
+    folder_317_type(&mut app, &text);
+    let _ = folder_317_laid_out(&mut app, &context);
+    let all_keys = || {
+        vec![
+            key_press(egui::Key::ArrowDown, egui::Modifiers::NONE),
+            key_press(egui::Key::ArrowUp, egui::Modifiers::COMMAND),
+            key_press(egui::Key::OpenBracket, egui::Modifiers::COMMAND),
+            key_press(
+                egui::Key::Period,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            ),
+        ]
+    };
+    let preedit = egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: "にほん".into(),
+        active_range_chars: None,
+    });
+    let mut events = vec![preedit];
+    events.extend(all_keys());
+    let _ = folder_317_frame(&mut app, &context, events);
+    let picker = app.folder_picker.as_ref().unwrap();
+    assert_eq!(
+        picker.selected, None,
+        "in a conversion the keys are the IME's"
+    );
+    assert!(!app.folder_picker_view.show_hidden);
+    let _ = folder_317_frame(
+        &mut app,
+        &context,
+        vec![egui::Event::Ime(egui::ImeEvent::Commit(String::new()))],
+    );
+
+    for state in ["question", "creating"] {
+        folder_317_type(&mut app, &text);
+        let picker = app.folder_picker.as_mut().unwrap();
+        match state {
+            "question" => picker.question = Some("?".into()),
+            _ => picker.creating = true,
+        }
+        let _ = folder_317_frame(&mut app, &context, all_keys());
+        let picker = app.folder_picker.as_ref().unwrap();
+        assert_eq!(picker.selected, None, "{state}: no selection");
+        assert_eq!(picker.input, text, "{state}: no move");
+        assert!(!app.folder_picker_view.show_hidden, "{state}: no toggle");
+        let picker = app.folder_picker.as_mut().unwrap();
+        picker.question = None;
+        picker.creating = false;
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, F1 (empirical-verifier): the column headings were blank, and
+/// so could not be clicked, until the first listing arrived.
+#[test]
+pub(crate) fn folder_328_headings_show_before_the_listing() {
+    let (mut app, root, _other) = folder_317_fixture("folder-328-f1");
+    app.choose_project_folder();
+    let picker = app.folder_picker.as_ref().unwrap();
+    assert!(picker.listing.is_none());
+    assert_eq!(
+        picker.headings[0],
+        format!("{} {ICON_SORT_ASCENDING}", tr("名前"))
+    );
+    assert_eq!(picker.headings[1], tr("変更日"));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 328, F2 (empirical-verifier): typing back to a remembered folder
+/// left 「戻る」 on, and pressing it changed nothing.
+#[test]
+pub(crate) fn folder_328_back_skips_the_folder_already_shown() {
+    let (mut app, root, other) = folder_317_fixture("folder-328-f2");
+    let a = format!("{}/", root.display());
+    let b = format!("{}/", other.display());
+    let context = egui::Context::default();
+    app.choose_project_folder();
+    folder_317_type(&mut app, &a);
+    app.navigate_folder_picker(b.clone());
+    folder_317_type(&mut app, &a);
+    let frame = folder_317_laid_out(&mut app, &context);
+    let back = drawn_text_rect(&frame, |text| text == ICON_HISTORY_BACK).unwrap();
+    click_at(&context, back.center(), |ctx| app.ui_folder_picker(ctx));
+    assert_eq!(
+        folder_317_input(&app),
+        a,
+        "nothing that way: the button is off"
+    );
+    app.folder_picker_back();
+    assert_eq!(folder_317_input(&app), a);
+
+    app.navigate_folder_picker(b.clone());
+    app.navigate_folder_picker(a.clone());
+    folder_317_type(&mut app, &b);
+    app.folder_picker_back();
+    assert_eq!(
+        folder_317_input(&app),
+        a,
+        "a remembered text equal to the field is passed over"
+    );
+    fs::remove_dir_all(&root).ok();
 }
