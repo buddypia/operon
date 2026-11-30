@@ -37,6 +37,12 @@ MUTATIONS = {
         "        .find_map(|line| line.strip_prefix(\"PATH=\"))",
         "        .find_map(|line| line.split_once(\"PATH=\").map(|(_, path)| path))",
     ),
+    # The safety review's finding: the env dump passes through an owner-only directory.
+    "the environment's directory is readable by others": (
+        MAIN,
+        "            .mode(0o700)",
+        "            .mode(0o755)",
+    ),
     # Requirement 2.
     "the started-with PATH leads": (
         MAIN,

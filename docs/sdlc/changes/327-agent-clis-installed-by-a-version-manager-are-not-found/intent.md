@@ -18,8 +18,12 @@ Dock does not see the command search path the person's terminal has. It sees the
 system's short default plus four fixed folders. `claude` lives in one of those
 four, so it is found. `codex` installed through a version manager (mise) is not:
 an older copy left in Homebrew's folder is run instead (0.167.2 where the
-terminal runs 0.172.0). `agy`, whose folder only the shell profile adds, is
-reported as not found at all. The same holds for anything installed by nvm,
+terminal runs 0.172.0). `agy` resolves to a copy in `~/.local/bin`, skipping the
+wrapper the person's profile puts first on `PATH` (it switches the CLI's sign-in
+mode), so Operon's `agy` is not the terminal's. On a machine without such a copy,
+`agy`, whose folder only the shell profile adds, is not found at all. (Corrected
+on 2026-12-01: the first draft said `agy` was not found on this machine; the
+in-app proof showed the copy in `~/.local/bin`.) The same holds for anything installed by nvm,
 asdf, volta, pnpm, bun, or a profile-added folder.
 
 When asked how to fix it, the person answered: 「これはOSSだから俺の環境だけでなく

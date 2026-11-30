@@ -2,7 +2,7 @@
 
 - **Spec**: `./spec.md`
 - **Approved**: 2026-12-01
-- **Status**: approved
+- **Status**: done
 
 ## Files that change
 
@@ -71,3 +71,7 @@
   change names that feature (`a_change_that_alters_a_feature_updates_its_spec`).
 - A mutation for "a profile's stdout reaches the parser" was dropped: the
   design never reads stdout, so no single edit takes the claim away honestly.
+- The subprocess-safety review noted that the private directory took the
+  default mode, so an `env` dump (tokens included) could be listed by others
+  when `TMPDIR` is shared. It is now created `0700`; the read test checks the
+  mode, and the sweep has a mutation for it (13 mutations).

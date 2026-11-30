@@ -374,7 +374,15 @@ pub(crate) fn read_login_shell_path(
     timeout: Duration,
 ) -> Result<std::ffi::OsString, String> {
     let directory = std::env::temp_dir().join(format!("operon-shell-path-{}", Uuid::new_v4()));
-    fs::create_dir(&directory).map_err(|error| error.to_string())?;
+    // Owner-only: `env` prints every exported variable, tokens included, and
+    // `TMPDIR` may point somewhere other users can list.
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .map_err(|error| error.to_string())?;
+    }
     let file = directory.join("env");
     let mut command = Command::new(shell);
     command

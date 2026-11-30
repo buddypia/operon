@@ -8594,6 +8594,16 @@ pub(crate) fn login_shell_path_327_is_read_from_the_persons_shell() {
         path,
         std::ffi::OsString::from("/home/me/.local/share/mise/shims:/usr/bin:/bin")
     );
+    // The directory the environment passes through is the owner's alone: the
+    // profile records where it wrote, and the test reads its mode.
+    let mode_file = temporary_root().join(format!("operon-327-mode-{}", Uuid::new_v4()));
+    let shell = login_shell_path_327_fake_shell(&format!(
+        "ls -ld \"$(dirname \"${LOGIN_SHELL_RESOLVING_VARIABLE}\")\" > '{}'\nexport PATH=/x/bin",
+        mode_file.display()
+    ));
+    read_login_shell_path(&shell, Duration::from_secs(5)).expect("the shell's PATH");
+    let listing = fs::read_to_string(&mode_file).expect("the profile wrote the mode");
+    assert!(listing.starts_with("drwx------"), "{listing}");
     // Run through the real script and the real variable, so a rename of either
     // that the other did not follow fails here.
     assert!(login_shell_script().contains(LOGIN_SHELL_RESOLVING_VARIABLE));
