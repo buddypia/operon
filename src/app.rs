@@ -1003,6 +1003,7 @@ impl OperonApp {
     pub(crate) fn new_with_instance_locks(
         instance_locks: Vec<fs::File>,
         migration: MigrationOutcome,
+        command_path_notice: Option<String>,
     ) -> Self {
         let mut app = Self::new();
         app._instance_locks = instance_locks;
@@ -1014,6 +1015,14 @@ impl OperonApp {
                 tr("取り込んだメタデータをディスクに保存できたか、まだ確認できていません。再試行が終わるまで Operon を開いたままにしてください。")
                     .into(),
             );
+        }
+        // The login shell's PATH could not be read (change 327): said once, so a
+        // CLI found missing afterwards has its cause beside it.
+        if let Some(path_notice) = command_path_notice {
+            app.notice = Some(match app.notice {
+                Some(existing) => format!("{path_notice} {existing}"),
+                None => path_notice,
+            });
         }
         if let Some(migration_notice) = migration.notice {
             app.notice = Some(match app.notice {

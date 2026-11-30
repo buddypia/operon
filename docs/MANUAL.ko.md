@@ -77,8 +77,11 @@ bash scripts/package-macos.sh
 각 도구의 상태(머리글에 `n/6` 사용 가능), **도구 다시 확인** 버튼, 각 CLI의 설치 안내를 여는
 **설치 방법** 버튼을 쓸 수 있습니다.
 
-Finder에서 실행한 앱은 `PATH`가 짧지만, Operon은 스스로 `/opt/homebrew/bin`, `/usr/local/bin`,
-`~/.local/bin`, `~/.cargo/bin`을 `PATH`에 추가하므로 그 위치의 도구는 찾을 수 있습니다.
+Finder에서 실행한 앱은 `PATH`가 짧습니다. Operon은 VS Code처럼 시작할 때 한 번 로그인 셸
+(`$SHELL -i -l -c`, 최대 5초)에서 `PATH`를 읽으므로, 터미널에서 이름만으로 실행되는 CLI(mise, nvm,
+asdf, volta, pnpm, bun으로 설치한 것 포함)를 경로 설정 없이 같은 이름으로 찾습니다. 여기에
+`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`도 추가합니다. 실행 명령을
+전체 경로로 쓰면 그 경로를 그대로 사용합니다.
 
 ---
 
@@ -611,11 +614,13 @@ Operon은 대화를 찾아 복원하기 위해 각 에이전트 자체의 transc
 
 **"`tmux`가 필요합니다"** — `brew install tmux`로 설치한 뒤 **설정 → 에이전트**에서 **도구 다시 확인**을 누르세요.
 
-**에이전트를 찾을 수 없음("選んだ AI が見つかりません": 선택한 AI를 찾을 수 없습니다)** — CLI가 `PATH`에 있어야 합니다.
-Operon은 `PATH`에 더해 `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`을 찾습니다.
-그 밖의 위치(예: `nvm` 아래)에 설치한 CLI는 Finder에서 실행한 앱에서 보이지 않을 수 있습니다. 그 명령이
-동작하는 셸에서 Operon을 실행하거나(`open -a Operon` 또는 `cargo run --release`), CLI를 `~/.local/bin`에
-심볼릭 링크하세요. 그런 다음 **도구 다시 확인**을 누릅니다.
+**에이전트를 찾을 수 없음("選んだ AI が見つかりません": 선택한 AI를 찾을 수 없습니다)** — CLI가 로그인 셸의
+`PATH`에 있어야 합니다. 새 터미널에서 `command -v <CLI 이름>`으로 찾을 수 있는지 확인하세요. Operon은 그
+`PATH`를 시작할 때 한 번만 읽으므로, 프로필이 새로 추가하는 폴더에 CLI를 설치했다면 Operon을 다시
+시작하세요(**도구 다시 확인**은 이미 아는 폴더를 다시 찾습니다). 셸의 `PATH`를 읽지 못했다는 알림이
+나오면 프로필이 5초를 넘겼거나 실패한 것으로, 이때 Operon은 표준 위치만 찾습니다. 프로필에서
+`OPERON_RESOLVING_ENVIRONMENT`가 설정된 동안 무거운 줄을 건너뛰거나, 사용자 지정 실행 명령에 CLI의
+전체 경로를 쓰세요.
 
 **중복 실행 잠금** — 데이터 폴더를 사용할 수 있는 Operon은 하나뿐입니다. 두 번째를 실행하면
 **Operon이 이미 열려 있습니다**가 표시되므로 다른 쪽을 닫고 다시 시도하세요. 설치된 빌드와

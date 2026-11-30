@@ -405,6 +405,12 @@ pub(crate) fn session_variables(
 ) -> Vec<(&'static str, String)> {
     let mut variables = hook_variables(hooks);
     variables.extend(account.iter().cloned());
+    // The PATH `tool_available` checked the command against (change 327). A
+    // tmux server started earlier by another program keeps that program's
+    // PATH, which could run a different `codex` than the one Operon found.
+    if let Some(path) = std::env::var_os("PATH") {
+        variables.push(("PATH", path.to_string_lossy().into_owned()));
+    }
     variables
 }
 

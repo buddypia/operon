@@ -83,9 +83,12 @@ tool is listed with its status (the header reads `n/6` available), a
 **Recheck tools** button, and a **Setup** button that opens the vendor's
 instructions.
 
-Apps launched from Finder have a short `PATH`. Operon adds `/opt/homebrew/bin`,
-`/usr/local/bin`, `~/.local/bin`, and `~/.cargo/bin` for itself, so tools
-installed in those places are found.
+Apps launched from Finder have a short `PATH`. Like VS Code, Operon asks your
+login shell (`$SHELL -i -l -c`, at most 5 seconds) for its `PATH` once at
+startup, so a CLI your terminal runs by name — including ones installed through
+mise, nvm, asdf, volta, pnpm or bun — is found by the same name, with no path to
+set. It also adds `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, and
+`~/.cargo/bin`. A launch command written as a full path is run as written.
 
 ---
 
@@ -719,13 +722,15 @@ imported on first launch.
 **"`tmux` is required"** — Install it with `brew install tmux`, then press
 **Recheck tools** in **Settings → Agent**.
 
-**Agent not found / "選んだ AI が見つかりません"** — The CLI must be on `PATH`.
-Operon searches your `PATH` plus `/opt/homebrew/bin`, `/usr/local/bin`,
-`~/.local/bin`, and `~/.cargo/bin`. A CLI installed elsewhere (for example under
-`nvm`) may be invisible to an app opened from Finder: start Operon from a shell
-(`open -a Operon` from a terminal where the command works, or
-`cargo run --release`), or symlink the CLI into `~/.local/bin`. Then press
-**Recheck tools**.
+**Agent not found / "選んだ AI が見つかりません"** — The CLI must be on the `PATH`
+your login shell sets up; check that `command -v <cli>` finds it in a new
+terminal. Operon reads that `PATH` once at startup, so after installing a CLI
+into a folder your profile newly adds, restart Operon; **Recheck tools** looks
+again in the folders already known. If a notice says the shell's `PATH` could
+not be read, your profile took longer than 5 seconds or failed: Operon then
+searches only the standard places. A profile can skip slow lines while
+`OPERON_RESOLVING_ENVIRONMENT` is set, or you can write the CLI's full path in
+a custom launch command.
 
 **Single-instance lock** — Only one Operon may use the data folder. A second
 launch shows **Operon is already open**; close the other copy and try again. This

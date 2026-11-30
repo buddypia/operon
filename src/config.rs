@@ -30,6 +30,18 @@ pub(crate) const MANAGED_TMUX_LEGACY_PREFIX: &str = "xirp-copy-";
 /// and only went red — 22 tests — once the review gate began refusing those
 /// commits, which is the only reason anybody looked.
 pub(crate) const INHERITED_REPOSITORY_POINTERS: [&str; 2] = ["GIT_DIR", "GIT_WORK_TREE"];
+/// The shell asked for `PATH` when `$SHELL` is unset: the macOS default since
+/// Catalina (change 327).
+pub(crate) const LOGIN_SHELL_FALLBACK: &str = "/bin/zsh";
+/// How long a person's profile may take to start before Operon gives up on it
+/// and keeps the short Finder `PATH`. A hard bound: the read waits on no pipe.
+pub(crate) const LOGIN_SHELL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The most of the shell's `env` output read back.
+pub(crate) const LOGIN_SHELL_OUTPUT_MAX_BYTES: u64 = 256 * 1024;
+/// Names the file the shell writes its environment to, and lets a profile tell
+/// the read apart from an interactive start (as VS Code's
+/// `VSCODE_RESOLVING_ENVIRONMENT` does).
+pub(crate) const LOGIN_SHELL_RESOLVING_VARIABLE: &str = "OPERON_RESOLVING_ENVIRONMENT";
 pub(crate) const AGENTS: &[&str] = &["codex", "claude", "gemini", "custom"];
 /// `gemini` is retained as the persisted agent ID for backward compatibility.
 /// New sessions use Antigravity's current CLI executable.
