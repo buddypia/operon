@@ -1,7 +1,7 @@
 # Spec: retry a repeat crash with a growing pause, then stop and say so
 
 - **Intent**: `./intent.md`
-- **Status**: draft
+- **Status**: approved
 
 ## Requirements
 
