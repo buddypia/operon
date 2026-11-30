@@ -1,5 +1,5 @@
 # The evidence for change 327. Template: docs/sdlc/templates/verification.yaml.
-digest: "fa69fb08f3d6195e"
+digest: "ff48b13ee2e0e58d"
 
 obligations:
   - R1 empirical-test :: cargo test --locked login_shell_path_327_is_read_from_the_persons_shell

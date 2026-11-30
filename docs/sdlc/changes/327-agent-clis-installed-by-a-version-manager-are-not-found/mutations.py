@@ -79,8 +79,8 @@ MUTATIONS = {
     ),
     "the timeout is not enforced": (
         EXEC,
-        "        if now >= deadline {\n            let _ = child.kill();",
-        "        if false && now >= deadline {\n            let _ = child.kill();",
+        "        match poll_pause(poll_sleep, deadline) {\n            Some(next) => poll_sleep = next,\n            None => {\n                let _ = child.kill();",
+        "        match poll_pause(poll_sleep, deadline).or(Some(poll_sleep)) {\n            Some(next) => poll_sleep = next,\n            None => {\n                let _ = child.kill();",
     ),
     "the shell's stdout is a pipe a daemon can hold": (
         EXEC,

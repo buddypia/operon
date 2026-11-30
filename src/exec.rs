@@ -88,17 +88,14 @@ pub(crate) fn run_command_cancellable(
                 let _ = child.kill();
                 break child.wait()?;
             }
-            None => {
-                let now = Instant::now();
-                if now < deadline {
-                    thread::sleep(poll_sleep.min(deadline - now));
-                    poll_sleep = (poll_sleep * 2).min(Duration::from_millis(25));
-                } else {
+            None => match poll_pause(poll_sleep, deadline) {
+                Some(next) => poll_sleep = next,
+                None => {
                     timed_out = true;
                     let _ = child.kill();
                     break child.wait()?;
                 }
-            }
+            },
         }
     };
     let (stdout, stdout_truncated) = stdout_reader.join().unwrap_or_default();
@@ -169,18 +166,32 @@ pub(crate) fn run_command_silently_with_timeout(
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        let now = Instant::now();
-        if now >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(anyhow!(tf!(
-                "コマンドが {timeout} でタイムアウトしました",
-                timeout = format!("{timeout:?}")
-            )));
+        match poll_pause(poll_sleep, deadline) {
+            Some(next) => poll_sleep = next,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow!(tf!(
+                    "コマンドが {timeout} でタイムアウトしました",
+                    timeout = format!("{timeout:?}")
+                )));
+            }
         }
-        thread::sleep(poll_sleep.min(deadline - now));
-        poll_sleep = (poll_sleep * 2).min(Duration::from_millis(25));
     }
+}
+
+/// One step of a child's poll: sleeps `poll_sleep`, or less if `deadline` is
+/// nearer, and returns the next step, doubled up to 25 ms. `None` once the
+/// deadline has passed. The one sleep every poll here takes, so a fast command
+/// is never held to a floor (change 201, lesson 064).
+fn poll_pause(poll_sleep: Duration, deadline: Instant) -> Option<Duration> {
+    let now = Instant::now();
+    if now >= deadline {
+        return None;
+    }
+    thread::sleep(poll_sleep.min(deadline - now));
+    let poll_sleep = (poll_sleep * 2).min(Duration::from_millis(25));
+    Some(poll_sleep)
 }
 
 pub(crate) fn read_stream_limited(

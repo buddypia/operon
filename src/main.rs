@@ -373,7 +373,7 @@ pub(crate) fn read_login_shell_path(
     shell: &Path,
     timeout: Duration,
 ) -> Result<std::ffi::OsString, String> {
-    let directory = std::env::temp_dir().join(format!("operon-shell-path-{}", Uuid::new_v4()));
+    let directory = std::env::temp_dir().join(format!("{APP_NAME}-shell-path-{}", Uuid::new_v4()));
     // Owner-only: `env` prints every exported variable, tokens included, and
     // `TMPDIR` may point somewhere other users can list.
     {

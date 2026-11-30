@@ -75,3 +75,9 @@
   default mode, so an `env` dump (tokens included) could be listed by others
   when `TMPDIR` is shared. It is now created `0700`; the read test checks the
   mode, and the sweep has a mutation for it (13 mutations).
+- CI's full suite refused two things the named tests did not cover: the temp
+  directory's name began with the managed session prefix
+  (`the_session_prefix_is_written_in_exactly_one_place`), now `Operon-shell-path-`
+  via `APP_NAME`; and `src/exec.rs` may hold one `thread::sleep`
+  (`test_fast_subprocess_completes_without_25ms_polling_floor`), so both polls
+  now share `poll_pause`, with the same 1 ms first step doubling to 25 ms.
