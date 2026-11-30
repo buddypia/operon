@@ -8564,6 +8564,174 @@ pub(crate) fn includes_standard_macos_agent_install_locations_in_command_path() 
     assert!(candidates.contains(&PathBuf::from("/opt/homebrew/bin")));
     assert!(candidates.contains(&PathBuf::from("/usr/local/bin")));
 }
+
+/// A fake login shell for change 327: an executable script that plays the
+/// person's profile (`profile`, sh syntax) and then runs the `-c` command it is
+/// handed, the way `zsh -i -l -c` does.
+fn login_shell_path_327_fake_shell(profile: &str) -> PathBuf {
+    let directory = temporary_root().join(format!("operon-327-shell-{}", Uuid::new_v4()));
+    fs::create_dir_all(&directory).unwrap();
+    let shell = directory.join("zsh");
+    fs::write(
+        &shell,
+        format!("#!/bin/sh\n{profile}\nfor last; do :; done\neval \"$last\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_is_read_from_the_persons_shell() {
+    // A profile that adds a version manager's folder, prints a decoy `PATH=`
+    // line to stdout, and sets noclobber: only the exported value counts, and
+    // the redirect still lands.
+    let shell = login_shell_path_327_fake_shell(
+        "set -C\necho 'PATH=/decoy/bin'\nexport PATH=/home/me/.local/share/mise/shims:/usr/bin:/bin",
+    );
+    let path = read_login_shell_path(&shell, Duration::from_secs(5)).expect("the shell's PATH");
+    assert_eq!(
+        path,
+        std::ffi::OsString::from("/home/me/.local/share/mise/shims:/usr/bin:/bin")
+    );
+    // Run through the real script and the real variable, so a rename of either
+    // that the other did not follow fails here.
+    assert!(login_shell_script().contains(LOGIN_SHELL_RESOLVING_VARIABLE));
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_parses_only_the_path_record() {
+    let env = b"HOME=/home/me\nMANPATH=/usr/share/man\nPATH=/a/bin:/b/bin\nXPATH=/no\n";
+    assert_eq!(
+        parse_login_shell_path(env).as_deref(),
+        Some("/a/bin:/b/bin")
+    );
+    assert_eq!(parse_login_shell_path(b"HOME=/home/me\n"), None);
+    assert_eq!(parse_login_shell_path(b"PATH=\n"), None);
+    assert_eq!(parse_login_shell_path(b""), None);
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_merges_shell_first_without_duplicates() {
+    let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let merged = merged_command_path(
+        &paths(&["/mise/bin", "/usr/bin", "", "/opt/homebrew/bin"]),
+        &paths(&["/usr/bin", "/bin", "/started/only"]),
+        &paths(&["/opt/homebrew/bin", "/home/me/.local/bin"]),
+    );
+    assert_eq!(
+        merged,
+        paths(&[
+            "/mise/bin",
+            "/usr/bin",
+            "/opt/homebrew/bin",
+            "/bin",
+            "/started/only",
+            "/home/me/.local/bin",
+        ])
+    );
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_uses_flags_each_shell_accepts() {
+    for shell in ["/bin/zsh", "/bin/bash", "/opt/homebrew/bin/fish", "/bin/sh"] {
+        assert_eq!(login_shell_arguments(Path::new(shell)), ["-i", "-l", "-c"]);
+    }
+    for shell in ["/bin/tcsh", "/bin/csh"] {
+        assert_eq!(login_shell_arguments(Path::new(shell)), ["-i", "-c"]);
+    }
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_is_skipped_when_started_from_a_terminal() {
+    let started_with = vec![PathBuf::from("/chosen/bin"), PathBuf::from("/usr/bin")];
+    let fixed = vec![PathBuf::from("/opt/homebrew/bin")];
+    let (paths, notice) = resolve_command_path(true, &started_with, &fixed, || {
+        panic!("a terminal start must not run the shell")
+    });
+    assert_eq!(
+        paths,
+        vec![
+            PathBuf::from("/chosen/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+        ]
+    );
+    assert_eq!(notice, None);
+    // Not from a terminal, the shell's entries lead.
+    let (paths, notice) = resolve_command_path(false, &started_with, &fixed, || {
+        Ok("/mise/bin:/usr/bin".into())
+    });
+    assert_eq!(paths.first(), Some(&PathBuf::from("/mise/bin")));
+    assert_eq!(notice, None);
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_failure_keeps_todays_path_and_says_why() {
+    let started_with = vec![PathBuf::from("/usr/bin")];
+    let fixed = vec![PathBuf::from("/opt/homebrew/bin")];
+    // A shell whose profile writes no PATH, one that hangs, and one that does
+    // not exist: each keeps today's PATH and says why.
+    let silent = login_shell_path_327_fake_shell("exit 0");
+    let hanging = login_shell_path_327_fake_shell("sleep 30");
+    let missing = PathBuf::from("/nonexistent/operon-327/zsh");
+    for shell in [silent, hanging, missing] {
+        let started = Instant::now();
+        let (paths, notice) = resolve_command_path(false, &started_with, &fixed, || {
+            read_login_shell_path(&shell, Duration::from_millis(500))
+        });
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{shell:?} held startup"
+        );
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/opt/homebrew/bin")
+            ]
+        );
+        let notice = notice.unwrap_or_else(|| panic!("{shell:?} said nothing"));
+        assert!(
+            notice.contains("シェルの PATH を読み取れませんでした"),
+            "{notice}"
+        );
+    }
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_a_profile_daemon_cannot_hold_startup() {
+    // A profile that leaves a program running with the shell's descriptors.
+    // Reading through a pipe would wait for it; the file read must not.
+    let shell = login_shell_path_327_fake_shell("sleep 30 &\nexport PATH=/daemon/ok/bin:/usr/bin");
+    let started = Instant::now();
+    let path = read_login_shell_path(&shell, Duration::from_secs(5)).expect("the shell's PATH");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(path, std::ffi::OsString::from("/daemon/ok/bin:/usr/bin"));
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_sessions_carry_operons_path() {
+    let variables = session_variables(None, &[]);
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    assert!(
+        variables.contains(&("PATH", path.to_string_lossy().into_owned())),
+        "{variables:?}"
+    );
+}
+
+#[test]
+pub(crate) fn login_shell_path_327_a_full_path_is_used_as_written() {
+    // A launch command whose executable is a full path passes the gate and is
+    // checked at that path, whatever PATH holds.
+    assert!(is_safe_agent_command("/bin/sh -c"));
+    assert!(tool_available("/bin/sh"));
+    assert!(!tool_available("/nonexistent/operon-327/codex"));
+}
 #[test]
 pub(crate) fn saves_the_local_store_atomically_and_loads_it_back() {
     let root = temporary_root().join(format!("operon-store-{}", Uuid::new_v4()));

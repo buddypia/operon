@@ -17,6 +17,7 @@
 | `src/tests.rs` | the eight `login_shell_path_327_*` tests |
 | `docs/MANUAL.md`, `docs/MANUAL.ja.md`, `docs/MANUAL.ko.md` | §1 PATH paragraph and the troubleshooting entry |
 | `docs/features/app-shell/spec.md`, `brief.md` | behaviour row 3, the limitation line, tests |
+| `docs/features/session-lifecycle/spec.md` | a behaviour line: sessions carry Operon's `PATH` |
 | `docs/sdlc/changes/327-…/` | records, `verification.yaml`, `mutations.py` |
 
 ## Order of work
@@ -60,3 +61,13 @@
 
 ## Departures from the plan
 
+- Step 2's order was not kept: the tests were written beside the code, not
+  watched failing first. Each was then watched failing through the mutation
+  sweep instead — 12 mutations, one per claim, all caught.
+- Nine tests rather than eight: requirement 7 (a full path is used as written)
+  got its own.
+- `src/tmux.rs` belongs to the session-lifecycle feature too, so
+  `docs/features/session-lifecycle/spec.md` gained a behaviour line and the
+  change names that feature (`a_change_that_alters_a_feature_updates_its_spec`).
+- A mutation for "a profile's stdout reaches the parser" was dropped: the
+  design never reads stdout, so no single edit takes the claim away honestly.

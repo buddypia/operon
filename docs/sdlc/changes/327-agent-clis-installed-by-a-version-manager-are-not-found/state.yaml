@@ -52,7 +52,7 @@ state:
   risk: "high"
   readiness: "go"
   screen: "approved"
-  features: "app-shell"
+  features: "app-shell session-lifecycle"
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.

@@ -60,7 +60,7 @@ fn main() -> eframe::Result<()> {
     if arguments.first().map(String::as_str) == Some(AGENTS_CLI_SUBCOMMAND) {
         std::process::exit(run_agents_cli(&arguments[1..]));
     }
-    configure_command_path();
+    let command_path_notice = configure_command_path();
     let data_file = app_data_file();
     let instance_locks = match acquire_instance_locks(&data_file) {
         Ok(locks) => locks,
@@ -108,6 +108,7 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(OperonApp::new_with_instance_locks(
                 instance_locks,
                 migration,
+                command_path_notice,
             )))
         }),
     );
@@ -252,19 +253,163 @@ fn proportional_ui_font_chain() -> Vec<String> {
     ]
 }
 
-fn configure_command_path() {
-    let mut paths = std::env::var_os("PATH")
+/// Gives the process the `PATH` the person's terminal has (change 327).
+///
+/// An app opened from Finder or the Dock inherits launchd's short `PATH`, so a
+/// CLI installed through mise, nvm, asdf, volta, pnpm, bun, or a folder only a
+/// shell profile adds is invisible, and an older copy elsewhere may run in its
+/// place. Like VS Code and Zed, Operon asks the login shell once, at startup.
+/// Started from a terminal, the inherited `PATH` already is the shell's.
+/// Returns the notice to show when the shell could not be read.
+fn configure_command_path() -> Option<String> {
+    use std::io::IsTerminal;
+    let started_with = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
-    for candidate in command_path_candidates() {
-        if candidate.is_dir() && !paths.iter().any(|path| path == &candidate) {
-            paths.push(candidate);
-        }
-    }
+    let fixed = command_path_candidates()
+        .into_iter()
+        .filter(|candidate| candidate.is_dir())
+        .collect::<Vec<_>>();
+    let shell = login_shell();
+    let (paths, notice) = resolve_command_path(
+        std::io::stdin().is_terminal(),
+        &started_with,
+        &fixed,
+        || read_login_shell_path(&shell, LOGIN_SHELL_TIMEOUT),
+    );
     if let Ok(path) = std::env::join_paths(paths) {
-        // SAFETY: this runs once on the main thread before eframe or any worker thread starts.
+        // SAFETY: this runs once on the main thread before eframe or any worker
+        // thread starts. The shell read above spawns no thread
+        // (`run_command_silently_with_timeout` polls its child from this one),
+        // so the process is still single-threaded here.
         unsafe { std::env::set_var("PATH", path) };
     }
+    notice
+}
+
+/// The shell whose profile decides `PATH`: `$SHELL`, which launchd sets from
+/// the account even for an app opened from Finder, else the macOS default.
+fn login_shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|shell| shell.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(LOGIN_SHELL_FALLBACK))
+}
+
+/// Decides the process `PATH` from what it was started with, the fixed install
+/// folders that exist, and — only when not started from a terminal — the login
+/// shell's, read by `read`. The notice says why the shell's could not be used.
+pub(crate) fn resolve_command_path(
+    started_from_terminal: bool,
+    started_with: &[PathBuf],
+    fixed: &[PathBuf],
+    read: impl FnOnce() -> Result<std::ffi::OsString, String>,
+) -> (Vec<PathBuf>, Option<String>) {
+    if started_from_terminal {
+        return (merged_command_path(&[], started_with, fixed), None);
+    }
+    match read() {
+        Ok(path) => {
+            let shell = std::env::split_paths(&path).collect::<Vec<_>>();
+            (merged_command_path(&shell, started_with, fixed), None)
+        }
+        Err(reason) => (
+            merged_command_path(&[], started_with, fixed),
+            Some(tf!(
+                "シェルの PATH を読み取れませんでした（{reason}）。標準の場所（Homebrew など）だけで CLI を探します。",
+                reason = reason
+            )),
+        ),
+    }
+}
+
+/// The shell's entries in their order, then entries the process was started
+/// with that the shell lacked, then the fixed folders still missing. Empty
+/// entries are dropped; none appears twice.
+pub(crate) fn merged_command_path(
+    shell: &[PathBuf],
+    started_with: &[PathBuf],
+    fixed: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for path in shell.iter().chain(started_with).chain(fixed) {
+        if !path.as_os_str().is_empty() && !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    paths
+}
+
+/// The flags that make `shell` read the person's profile and run one command.
+/// csh and tcsh refuse `-l` beside other flags, so they get `-i -c` and read
+/// `.tcshrc`/`.cshrc` without `.login`.
+pub(crate) fn login_shell_arguments(shell: &Path) -> &'static [&'static str] {
+    let name = shell
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if matches!(name, "csh" | "tcsh") {
+        &["-i", "-c"]
+    } else {
+        &["-i", "-l", "-c"]
+    }
+}
+
+/// What the login shell runs: `env` into the file the resolving variable names.
+/// `env` prints the exported `PATH` colon-joined in every shell, fish included;
+/// the absolute path skips aliases and functions, and the redirect keeps
+/// whatever a profile prints away from the parser.
+pub(crate) fn login_shell_script() -> String {
+    format!("/usr/bin/env > \"${LOGIN_SHELL_RESOLVING_VARIABLE}\"")
+}
+
+/// Runs `shell` as a login, interactive shell and reads back its `PATH`.
+///
+/// The answer comes through a file in a private directory, named but not yet
+/// created so a profile's `noclobber` cannot refuse the redirect. The shell's
+/// own stdio is `/dev/null`: a profile may start a program that keeps it, and
+/// nothing here waits on it.
+pub(crate) fn read_login_shell_path(
+    shell: &Path,
+    timeout: Duration,
+) -> Result<std::ffi::OsString, String> {
+    let directory = std::env::temp_dir().join(format!("operon-shell-path-{}", Uuid::new_v4()));
+    fs::create_dir(&directory).map_err(|error| error.to_string())?;
+    let file = directory.join("env");
+    let mut command = Command::new(shell);
+    command
+        .args(login_shell_arguments(shell))
+        .arg(login_shell_script())
+        .env(LOGIN_SHELL_RESOLVING_VARIABLE, &file)
+        // oh-my-zsh reads this, as VS Code and `shell-env` set it: no update
+        // prompt inside a shell nobody is looking at.
+        .env("DISABLE_AUTO_UPDATE", "true");
+    let ran = run_command_silently_with_timeout(&mut command, timeout);
+    let mut bytes = Vec::new();
+    let read = fs::File::open(&file).and_then(|opened| {
+        opened
+            .take(LOGIN_SHELL_OUTPUT_MAX_BYTES)
+            .read_to_end(&mut bytes)
+    });
+    let _ = fs::remove_file(&file);
+    let _ = fs::remove_dir(&directory);
+    ran.map_err(|error| error.to_string())?;
+    let no_path = || tr("PATH の出力がありませんでした").to_owned();
+    read.map_err(|_| no_path())?;
+    parse_login_shell_path(&bytes)
+        .map(std::ffi::OsString::from)
+        .ok_or_else(no_path)
+}
+
+/// The value of the first line of `env` output that starts `PATH=`, when it is
+/// not empty. A multi-line value of another variable could fake one only by
+/// holding a line that starts `PATH=`.
+pub(crate) fn parse_login_shell_path(output: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(output)
+        .lines()
+        .find_map(|line| line.strip_prefix("PATH="))
+        .filter(|path| !path.trim().is_empty())
+        .map(str::to_owned)
 }
 
 fn command_path_candidates() -> Vec<PathBuf> {

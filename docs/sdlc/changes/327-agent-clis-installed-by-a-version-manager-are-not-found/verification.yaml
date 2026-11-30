@@ -1,0 +1,15 @@
+# The evidence for change 327. Template: docs/sdlc/templates/verification.yaml.
+digest: "310e976c6b6f6885"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked login_shell_path_327_is_read_from_the_persons_shell
+  - R2 empirical-test :: cargo test --locked login_shell_path_327_merges_shell_first_without_duplicates
+  - R3 empirical-test :: cargo test --locked login_shell_path_327_uses_flags_each_shell_accepts
+  - R4 empirical-test :: cargo test --locked login_shell_path_327_is_skipped_when_started_from_a_terminal
+  - R5 empirical-test :: cargo test --locked login_shell_path_327_failure_keeps_todays_path_and_says_why
+  - R6 empirical-test :: cargo test --locked login_shell_path_327_sessions_carry_operons_path
+  - R7 empirical-test :: cargo test --locked login_shell_path_327_a_full_path_is_used_as_written
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/327-agent-clis-installed-by-a-version-manager-are-not-found/mutations.py
+  - I2 empirical-test :: cargo test --locked includes_standard_macos_agent_install_locations_in_command_path
+  - I3 empirical-test :: cargo test --locked login_shell_path_327_parses_only_the_path_record
+  - I4 empirical-test :: cargo test --locked login_shell_path_327_a_profile_daemon_cannot_hold_startup

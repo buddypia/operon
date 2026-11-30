@@ -98,9 +98,9 @@ the shell read. Route `modify`.
   - The existing `unsafe { set_var }` stays one block; its SAFETY comment now
     also says the shell read spawns no thread, so the process is still
     single-threaded when `PATH` is written.
-- `src/main.rs::main` passes the notice to `OperonApp::new_with_instance_locks`,
+- `main` in `src/main.rs` passes the notice to `OperonApp::new_with_instance_locks`,
   which prepends it to `app.notice` like the migration notice.
-- `src/tmux.rs::session_variables` appends `("PATH", <process PATH>)`.
+- `session_variables` in `src/tmux.rs` appends `("PATH", <process PATH>)`.
 - No persisted shape changes. Nothing runs in the draw path.
 - External command: program `$SHELL` (or `/bin/zsh`), arguments above, timeout
   5 s, stdio null, result file read up to 256 KiB, once per app start.

@@ -145,6 +145,44 @@ pub(crate) fn run_command_with_timeout(command: &mut Command, timeout: Duration)
     Ok(output)
 }
 
+/// Runs `command` with stdin, stdout and stderr on `/dev/null`, killing it at
+/// `timeout` (change 327). For a child whose answer travels some other way —
+/// a file it writes — and whose own descriptors may be inherited by programs it
+/// starts and leaves running, as a person's shell profile can. Nothing here
+/// waits on a pipe, so the timeout is a hard bound, and no thread is spawned,
+/// so a caller that must stay single-threaded can use it.
+pub(crate) fn run_command_silently_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<std::process::ExitStatus> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for pointer in INHERITED_REPOSITORY_POINTERS {
+        command.env_remove(pointer);
+    }
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + timeout;
+    let mut poll_sleep = Duration::from_millis(1);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!(tf!(
+                "コマンドが {timeout} でタイムアウトしました",
+                timeout = format!("{timeout:?}")
+            )));
+        }
+        thread::sleep(poll_sleep.min(deadline - now));
+        poll_sleep = (poll_sleep * 2).min(Duration::from_millis(25));
+    }
+}
+
 pub(crate) fn read_stream_limited(
     mut reader: impl Read,
     limit: usize,
