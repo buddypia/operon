@@ -385,27 +385,142 @@ impl OperonApp {
         RelaunchAttempt::Launched
     }
 
-    /// Whether enough time has passed since the last automatic restoration of
-    /// `session_id` to allow another automatic recovery without crash-looping.
+    /// Automatic restores in `session_id`'s current streak as of `now`: none
+    /// before the first, and none again once the session has stayed up for
+    /// `AUTO_RESTORE_STABLE` since the last one (change 326).
+    pub(crate) fn auto_restore_streak_at(&self, session_id: Uuid, now: Instant) -> u32 {
+        match self.last_auto_restore.get(&session_id) {
+            Some(last) if now.saturating_duration_since(*last) < AUTO_RESTORE_STABLE => self
+                .auto_restore_streak
+                .get(&session_id)
+                .copied()
+                .unwrap_or(1),
+            _ => 0,
+        }
+    }
+
+    /// The pause after the `streak`-th automatic restore: the cooldown, doubled
+    /// for each restore before it (change 326).
+    pub(crate) fn auto_restore_pause(streak: u32) -> Duration {
+        AUTO_RESTORE_COOLDOWN.saturating_mul(1 << streak.saturating_sub(1).min(16))
+    }
+
+    /// Whether `session_id` may be restored automatically now: it has no
+    /// streak, or the pause after its last restore is over and retries remain.
     pub(crate) fn auto_restore_ready(&self, session_id: Uuid, now: Instant) -> bool {
-        self.last_auto_restore
-            .get(&session_id)
-            .is_none_or(|last| now.saturating_duration_since(*last) >= AUTO_RESTORE_COOLDOWN)
+        let streak = self.auto_restore_streak_at(session_id, now);
+        if streak == 0 {
+            return true;
+        }
+        streak <= AUTO_RESTORE_MAX_RETRIES
+            && self.last_auto_restore.get(&session_id).is_some_and(|last| {
+                now.saturating_duration_since(*last) >= Self::auto_restore_pause(streak)
+            })
     }
 
-    /// Records an automatic restore timestamp for `session_id` after pruning
-    /// removed sessions so `last_auto_restore` stays bounded by `store.sessions`.
+    /// Records an automatic restore of `session_id` at `now`, one more in its
+    /// streak, after pruning removed sessions so the maps stay bounded by
+    /// `store.sessions`.
     pub(crate) fn record_auto_restore(&mut self, session_id: Uuid, now: Instant) {
+        let streak = self.auto_restore_streak_at(session_id, now) + 1;
         let sessions = &self.store.sessions;
-        self.last_auto_restore
-            .retain(|known, _| sessions.iter().any(|session| session.id == *known));
+        let known = |id: &Uuid| sessions.iter().any(|session| session.id == *id);
+        self.last_auto_restore.retain(|id, _| known(id));
+        self.auto_restore_streak.retain(|id, _| known(id));
+        self.scheduled_auto_restore.retain(|id, _| known(id));
         self.last_auto_restore.insert(session_id, now);
+        self.auto_restore_streak.insert(session_id, streak);
+        self.scheduled_auto_restore.remove(&session_id);
     }
 
-    /// Clears the automatic-restore cooldown when the person explicitly starts
-    /// or resumes a session.
+    /// Clears the automatic-restore cooldown, streak, and any scheduled retry
+    /// when the person explicitly starts or resumes a session.
     pub(crate) fn clear_auto_restore_cooldown(&mut self, session_id: Uuid) {
         self.last_auto_restore.remove(&session_id);
+        self.auto_restore_streak.remove(&session_id);
+        self.scheduled_auto_restore.remove(&session_id);
+    }
+
+    /// A session that went down again inside its pause (change 326): tried
+    /// again when the pause is over, or, past the last retry, left stopped
+    /// with a banner that says how to bring it back.
+    pub(crate) fn schedule_auto_restore(&mut self, session_id: Uuid, name: &str, now: Instant) {
+        let streak = self.auto_restore_streak_at(session_id, now);
+        let Some(last) = self.last_auto_restore.get(&session_id).copied() else {
+            return;
+        };
+        if streak == 0 {
+            return;
+        }
+        if streak > AUTO_RESTORE_MAX_RETRIES {
+            self.scheduled_auto_restore.remove(&session_id);
+            self.brief_notice = None;
+            self.notice = Some(tf!(
+                "{name} は自動復元のあとも繰り返し終了したため、自動での復元を止めました。「再試行」か「再開」を押すと再開できます。",
+                name = name
+            ));
+            return;
+        }
+        if let Some(due) = last.checked_add(Self::auto_restore_pause(streak)) {
+            self.scheduled_auto_restore.insert(session_id, due);
+        }
+    }
+
+    /// Restores the scheduled sessions whose pause is over and that are still
+    /// down: a session the person started, stopped, or removed meanwhile, or
+    /// one with a pending cancellation, is dropped (change 326). Runs every
+    /// frame; an empty schedule costs one check.
+    pub(crate) fn run_scheduled_auto_restores(&mut self, now: Instant) {
+        // Without tmux nothing can be restored; the schedule waits for it.
+        if self.scheduled_auto_restore.is_empty() || !self.tools.tmux {
+            return;
+        }
+        let due = self
+            .scheduled_auto_restore
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        if due.is_empty() {
+            return;
+        }
+        let mut restore = Vec::new();
+        for id in due {
+            // A launch already under way decides the session; its retry waits
+            // for it rather than being lost.
+            if self.session_launch_running(id) {
+                continue;
+            }
+            self.scheduled_auto_restore.remove(&id);
+            if self.cancellation_pending(id) || self.setup_sessions.contains(&id) {
+                continue;
+            }
+            if let Some(session) = self.store.sessions.iter().find(|session| {
+                session.id == id
+                    && matches!(session.status, SessionStatus::Lost | SessionStatus::Failed)
+                    && self.can_auto_recover_session(session)
+            }) {
+                restore.push((id, session.name.clone()));
+            }
+        }
+        if restore.is_empty() {
+            return;
+        }
+        let mut persistent_notice = self.store_retry_pending;
+        self.restore_forced_sessions(restore.clone(), now, &mut persistent_notice);
+        // A retry that could not start the session counts as one of its
+        // retries: it is scheduled again after the next pause, or, past the
+        // last, stopped with the banner — never left down in silence.
+        for (id, name) in restore {
+            let still_down = self.store.sessions.iter().any(|session| {
+                session.id == id
+                    && matches!(session.status, SessionStatus::Lost | SessionStatus::Failed)
+            });
+            if still_down && self.last_auto_restore.get(&id) != Some(&now) {
+                self.record_auto_restore(id, now);
+                self.schedule_auto_restore(id, &name, now);
+            }
+        }
     }
 
     pub(crate) fn session_workspace_path(&self, session: &Session) -> PathBuf {
@@ -660,6 +775,8 @@ impl OperonApp {
             self.relaunch_remembered_sessions(vec![session_id], now, &mut persistent_notice);
         } else if self.auto_restore_ready(session_id, now) {
             self.restore_forced_sessions(vec![(session_id, name)], now, &mut persistent_notice);
+        } else {
+            self.schedule_auto_restore(session_id, &name, now);
         }
     }
 

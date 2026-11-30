@@ -39,8 +39,12 @@
 - App quit while a retry is scheduled: nothing is persisted for it; the next start
   takes the session through the existing start-up relaunch of open `Lost`/`Failed`
   tabs (change 303).
-- Store write failure during a scheduled restore: the existing restore path keeps
-  its persistent notice and the retry is not rescheduled — the store retry owns it.
+- A scheduled retry that cannot start the session — its conversation cannot be
+  reopened, the launch is refused, or the store write fails — counts as one of its
+  retries: it is scheduled again after the next pause, or past the last it stops
+  with the banner above. A launch still under way when the pause ends keeps the
+  retry waiting for it; so does tmux being unavailable. Pinned by
+  `auto_restore_326_a_retry_that_cannot_run_is_not_lost` (found in review).
 
 ## Design
 

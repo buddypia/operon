@@ -2,7 +2,7 @@
 
 - **Spec**: `./spec.md`
 - **Approved**: 2026-11-30
-- **Status**: approved
+- **Status**: done
 
 ## Files that change
 
@@ -48,3 +48,11 @@
   after the pause with the restore toast.
 
 ## Departures from the plan
+
+- The craft review found that a scheduled retry was dropped when it could not run
+  at its time (a launch under way, tmux missing, or a restore that did not start
+  the session), leaving the session down in silence. The run now keeps the entry
+  while a launch is under way or tmux is missing, and counts a restore that did not
+  start the session as a retry, scheduling the next or giving up with the banner.
+  `auto_restore_326_a_retry_that_cannot_run_is_not_lost` pins it (F1); the spec's
+  behaviour line for a failed scheduled restore changed to match.

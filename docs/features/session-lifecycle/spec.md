@@ -27,7 +27,7 @@
 - Persist failure after finding tmux gone keeps the session `Lost` and retries the save in the background.
 
 ## Invariants
-- `AUTO_RESTORE_COOLDOWN` is 15 seconds (`AUTO_RESTORE_COOLDOWN_SECONDS`): a second automatic restore of the same session inside it is refused and the session settles in `Failed`/`Lost`. A manual start or resume clears the cooldown.
+- Automatic restores of one session form a streak: the pause after the n-th is `AUTO_RESTORE_COOLDOWN_SECONDS × 2^(n-1)` (15, 30, 60, 120, 240 s). A crash inside the pause leaves the session `Failed`/`Lost` and schedules a retry for when the pause ends; the retry is dropped if by then the session is no longer down or has a pending cancellation, waits while a launch is under way, and a retry that does not start the session counts as one and schedules the next. After `AUTO_RESTORE_MAX_RETRIES` (5) retries a further crash is not retried and a persistent banner names the session. A crash `AUTO_RESTORE_STABLE_SECONDS` (300) or more after the last restore starts a new streak. A manual start or resume clears the streak and any scheduled retry. Pinned by `auto_restore_326_repeat_crash_is_retried_after_its_pause`, `auto_restore_326_pause_doubles_and_gives_up_after_five_retries`, `auto_restore_326_a_handled_session_drops_its_scheduled_retry`, `auto_restore_326_a_retry_that_cannot_run_is_not_lost`, `auto_restore_326_a_stable_run_starts_a_new_streak`.
 - Stop is recorded as intent before tmux is touched, so a crash or restart between the two still ends as `Cancelled`.
 - Retry never kills a live terminal and never proceeds when liveness is `Unknown`.
 - Every child process of these paths goes through `run_command_with_timeout` (5 s for kill-session).
@@ -46,7 +46,7 @@
   - `src/app.rs::stop_session`, `remove_session_record`, `start_ready_queued_sessions`: stop, delete, queue start.
   - `src/app/relaunch.rs::relaunch_kind`, `RelaunchKind`, `take_cli_kind`, `terminal_provenance`: what a gone session is restarted as.
   - `src/app/relaunch.rs::reconcile_observed_tmux_gone`, `auto_restore_after_resize_gone`, `relaunch_remembered_sessions`, `restore_forced_sessions`: first-look and mid-run restore.
-  - `src/app/relaunch.rs::auto_restore_ready`, `record_auto_restore`, `clear_auto_restore_cooldown`: the 15 s cooldown.
+  - `src/app/relaunch.rs::auto_restore_ready`, `record_auto_restore`, `clear_auto_restore_cooldown`, `schedule_auto_restore`, `run_scheduled_auto_restores`: the streak, its doubling pause, and the scheduled retry.
   - `src/app/relaunch.rs::restore_workspace_layout`, `workspace_layout_snapshot`, `save_workspace_layout_if_changed`: tab and split persistence.
   - `src/ui/session_tree.rs::WorkspaceLayout`, `load_workspace_layout`, `save_workspace_layout`: the saved layout types and file.
   - `src/cli.rs::check_transcript_resume_readiness`: transcript validation before resume.
@@ -69,6 +69,7 @@
   - `model_check_a_session_is_relaunched_only_at_its_first_stored_look`: relaunch only at the first look.
   - `status_291_midrun_crash_auto_restores_in_same_tab_with_toast`: mid-run crash restore.
   - `status_291_auto_restore_cooldown_stops_crash_loop_until_manual_retry`: 15 s cooldown.
+  - `auto_restore_326_repeat_crash_is_retried_after_its_pause`, `auto_restore_326_pause_doubles_and_gives_up_after_five_retries`, `auto_restore_326_a_handled_session_drops_its_scheduled_retry`, `auto_restore_326_a_retry_that_cannot_run_is_not_lost`, `auto_restore_326_a_stable_run_starts_a_new_streak`: the retry streak.
   - `status_291_clean_exit_and_stop_close_unpinned_tab_but_keep_pinned_and_history_open`: tab closing on clean exit or stop.
   - `pane_288_configure_tmux_suppresses_dead_pane_banner_and_keeps_scrollback`: no dead-pane footer.
   - `pane_288_clean_exit_reopens_interactive_session_as_shell`: clean exit leaves a shell.
@@ -82,6 +83,7 @@
 - Change 270: a relaunch restores tabs and splits from `workspace-layout.json` and restarts only sessions found gone at the first look; clean `/exit`, cancelled, and custom-command sessions are never restarted.
 - Change 288: a clean exit keeps the pane as a login shell and suppresses tmux's dead-pane footer; crashes restore in the same tab.
 - Change 291: automatic restore has a 15 s per-session cooldown so a crash loop ends in 要対応; clean exit and stop close unpinned tabs into 履歴.
+- Change 326: a crash inside the cooldown is retried after a doubling pause, five times at most, then stops with a banner, because a passing cause left unattended sessions stopped for good.
 - Change 303: a vanished pane must not loop output errors; adopted or untracked CLI terminals recover their conversation on crash.
 - Change 123: a tmux connect error must not block deleting a session.
 - Change 160: a launch must not fail when a second pty is unavailable.
