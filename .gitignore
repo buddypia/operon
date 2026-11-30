@@ -47,3 +47,6 @@
 
 # Python bytecode a script run leaves beside itself.
 __pycache__/
+
+# A product-map page a run wrote at the root; committed by mistake in 327 and 328.
+/map.html
