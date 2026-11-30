@@ -1,6 +1,6 @@
 # Intent: the folder picker lacks what a Finder user reaches for, and cancelling Finder loses the picker
 
-- **Status**: draft
+- **Status**: approved
 - **Opened**: 2026-12-01
 
 ## Problem

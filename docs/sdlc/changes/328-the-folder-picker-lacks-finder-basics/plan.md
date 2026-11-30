@@ -12,7 +12,7 @@
 | `src/app.rs` | The `folder_picker_view` field and its default. |
 | `src/glyphs.rs` | Eight `ICON_*` constants and their `ICON_VOCABULARY` entries. |
 | `src/i18n_tables.rs` | Rows in every table for every new string. |
-| `src/tests.rs` | The ten `folder_328_` tests; `folder_317_` tests follow the new `list_folder` argument, `entries`, `FolderRow`, the double-click descent (R9) and the Finder return (R12). |
+| `src/tests.rs` | The ten `folder_328_` tests; `folder_317_` tests follow the new `list_folder` argument, `entries`, `FolderRow`, the double-click descent (R9) and the Finder return (R12); `native_folder_picker_result_adds_a_project_and_cancel_is_non_mutating` is unchanged and must stay green. |
 | `DESIGN.md` | Only if a suite check asks for the new icons there. |
 | `docs/MANUAL.ja.md`, `docs/MANUAL.md`, `docs/MANUAL.ko.md` | The picker paragraph gains sorting, selection, keys, places and the Finder return. |
 | `docs/features/project-list/spec.md`, `docs/features/project-list/brief.md` | Behaviour 14 and 15 and the cancelled-dialog failure line rewritten; the new tests under `Pinned by`. |
@@ -45,6 +45,7 @@
 | The new arrow keys reach the field or a conversion | caret jumps, IME candidates lost | R10 test |
 | Sorting per frame | stutter on 5 000 rows | rows built only on listing / view change (Design); `.claude/rules/rust.md` review |
 | A stale listing for the old hidden setting is shown | hidden folders flicker back | listing compared on text and hidden flag (R8 test) |
+| The cancel notice of the handlers changes by accident | the projects page stops saying a dialog was cancelled | `native_folder_picker_result_adds_a_project_and_cancel_is_non_mutating` stays green |
 | The restored picker after Finder is drawn while the launch sheet is also drawn | two sheets | `launch_sheet_shows` already false while the picker exists; R9 test checks the launch target |
 
 ## Proof of completion

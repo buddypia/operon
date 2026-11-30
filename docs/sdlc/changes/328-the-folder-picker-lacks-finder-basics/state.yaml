@@ -44,19 +44,19 @@
 
 state:
   route: "modify"
-  stage: "plan"
-  status: "planning"
+  stage: "build"
+  status: "in-progress"
   attempts: "0 3"
   questions: "1 7"
   autonomy: "full"
   risk: "low"
-  readiness: "pending"
+  readiness: "go"
   screen: "approved"
   features: "project-list"
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Write spec.md and plan.md against intent.md and screen.md, then build."
+resume: "Build per plan.md order of work; tests folder_328_ first."
 
 # What "done" means for this change, and what decides it. A `machine` item names
 # a command; `.claude/hooks/gate-stop.sh` refuses a finish while one is pending.
@@ -77,9 +77,7 @@ resume: "Write spec.md and plan.md against intent.md and screen.md, then build."
 contract:
   three-gates: "machine pending bash .claude/hooks/gate-commit.sh"
   bands: "machine pending bash scripts/check-bands.sh"
-  release-binary: "machine pending does this change touch src/ except src/tests.rs,
-    Cargo.toml, or Cargo.lock? If so it makes /Applications/Operon.app stale and
-    ends with bash scripts/package-macos.sh. Answer when writing this contract"
+  release-binary: "machine pending required - src/app/folder_picker.rs, src/app.rs, src/glyphs.rs and src/i18n_tables.rs change; bash scripts/package-macos.sh from main after landing"
   guards-verified-by-mutation: "human pending each new guard watched failing"
 
 # The closed sets, written once. `every_state_file_names_a_route_and_a_stage_that_

@@ -1,7 +1,7 @@
 # Spec: the folder picker sorts, selects, goes back, offers usual places, and survives a cancelled Finder
 
 - **Intent**: `./intent.md`
-- **Status**: draft
+- **Status**: approved
 
 ## Requirements
 
@@ -49,8 +49,14 @@ Every test is in `src/tests.rs`.
    — `folder_328_hidden_folders_show_on_request`
 9. Cancelling the macOS dialog reached through 「Finder で選ぶ…」 brings the
    sheet back with the field's text, its listing, its selection and its
-   history, and says nothing. Choosing a folder there does what the dialog did
-   before (the sheet stays closed). — `folder_328_a_cancelled_finder_returns_to_the_sheet`
+   history, and says nothing: `apply_finder_folder_choice` restores the picker
+   on `None` and never calls the three `apply_*` handlers with it. Those
+   handlers (`apply_project_folder_choice`, `apply_launch_project_folder`,
+   `apply_column_project_folder`) keep their behaviour for `None`, and the
+   string 「プロジェクトの選択をキャンセルしました。」 keeps its rows, held by
+   `native_folder_picker_result_adds_a_project_and_cancel_is_non_mutating`.
+   Choosing a folder there does what the dialog did before (the sheet stays
+   closed). — `folder_328_a_cancelled_finder_returns_to_the_sheet`
 10. While a conversion is open in the field, or the creation question shows,
     or a folder is being made, none of the new keys acts.
     — `folder_328_new_keys_wait_for_the_ime_and_the_question`
@@ -85,8 +91,8 @@ Every test is in `src/tests.rs`.
 - **Interrupted**: closing the sheet drops its history, selection and listing;
   the order and the hidden-folder choice stay until the application quits.
 - **Finder**: cancelling the dialog returns to the sheet silently (requirement
-  9); the old notice 「プロジェクトの選択をキャンセルしました。」 is no longer
-  shown for it.
+  9); the notice 「プロジェクトの選択をキャンセルしました。」 is no longer
+  reached from it (the handler that shows it is unchanged).
 
 ## Design
 
@@ -144,12 +150,8 @@ where it lives today.
 
 ## Flagged concerns
 
-- **A click no longer goes into a folder** (change 317 R9). Answered by the
-  person's approval of the layout, which says 「クリック=選択 /
-  ダブルクリック・⌘↓=中へ」; `folder_317_rows_descend_and_tab_completes` is
-  updated to double-click.
-- **Clicking デスクトップ / 書類 / ダウンロード may make macOS ask once.**
-  Acceptable: the person pointed at it, the rule of change 317.
+- **A click no longer goes into a folder** (change 317 R9) — answered by the person's approval of the layout, which says 「クリック=選択 / ダブルクリック・⌘↓=中へ」; `folder_317_rows_descend_and_tab_completes` is updated to double-click.
+- **Clicking デスクトップ / 書類 / ダウンロード may make macOS ask once** — answered: acceptable, because the person pointed at it, the rule of change 317.
 
 ## Acceptance
 
