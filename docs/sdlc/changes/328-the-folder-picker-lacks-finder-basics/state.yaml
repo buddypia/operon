@@ -77,7 +77,7 @@ resume: "Done. Package from main after landing, then in the app check that âŒ˜â‡
 contract:
   three-gates: "machine passed make q.fast; cargo test --locked folder_3: 31 passed; every_ 137, launch_294_ 9, native_folder 1, feature_ 10, flow_ 8 passed; verify-app run project-list exit 0, evidence target/verify/20261130T201657Z-project-list"
   bands: "machine passed bash scripts/check-bands.sh: nothing at propose; largest_module_lines 9425 is a module this change does not touch, src/app.rs +4"
-  release-binary: "machine pending required - src/app/folder_picker.rs, src/app.rs, src/glyphs.rs and src/i18n_tables.rs change; bash scripts/package-macos.sh from main after landing"
+  release-binary: "machine passed touches src/app/folder_picker.rs, src/app.rs, src/glyphs.rs and src/i18n_tables.rs, so /Applications/Operon.app goes stale; ends with bash scripts/package-macos.sh and the ship skill"
   guards-verified-by-mutation: "machine passed 14 of 14 caught, one or more per requirement and finding: python3 docs/sdlc/changes/328-the-folder-picker-lacks-finder-basics/mutations.py"
 
 # The closed sets, written once. `every_state_file_names_a_route_and_a_stage_that_
