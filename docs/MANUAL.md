@@ -134,11 +134,18 @@ button, and — when available — the Claude usage indicator.
 
 On the **Project** page choose **Choose a project folder…** (⌘O) to open the
 **Open a project folder** sheet. Type a path (`~` works) and the folders that
-match are listed below; click a row to go into that folder, ↑ to go to the
-folder above. Tab completes a name and **Open** (Enter) adds the folder. A path
-that does not exist yet turns the button into **Create folder…**, which asks
-once and then creates an empty folder and adds it. **Choose in Finder…** opens
-the macOS dialog instead. The same sheet opens from **New project…** in the
+match are listed below. As in Finder, a click selects a row, a double-click
+(⌘↓) goes into that folder, and ⌘↑ goes to the folder above; ↑↓ move the
+selection, and **Open** (Enter) adds the selected folder (or, with nothing
+selected, the typed one). Tab completes a name. Click the **Name** or **Date
+modified** heading to sort, and again to reverse. The sidebar reaches Home,
+Desktop, Documents, Downloads and the folders that hold your projects; ‹ ›
+(⌘[ ⌘]) go back and forward, and **Show hidden folders** (⌘⇧.) lists folders
+starting with `.`. The order and the hidden-folder choice last until you quit.
+A path that does not exist yet turns the button into **Create folder…**, which
+asks once and then creates an empty folder and adds it. **Choose in Finder…**
+opens the macOS dialog instead; cancelling it brings you back to the sheet with
+the path you had. The same sheet opens from **New project…** in the
 **New Session** sheet. Dragging a folder from Finder into the window also adds
 it. **Scan a workspace…** imports every Git
 repository found up to three levels below a folder. **パスを手入力** (Enter a

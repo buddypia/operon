@@ -56,3 +56,18 @@
 - The built application shows the sheet as `screen.md` draws it.
 
 ## Departures from the plan
+
+- **「戻る」「進む」 sit beside the field, with 「上のフォルダへ」, not on the
+  location row.** `spec.md` Behaviour put them on the location row; the
+  layout the person approved (`screen.md`) draws `[‹][›][↑]` before the
+  field, and the person's picture wins. The location row now holds the path
+  alone.
+- **`folder_328_a_click_selects_and_enter_opens_it` uses a fresh egui
+  context for its second click**: two clicks on one row within egui's 0.3 s
+  are a double-click, which is the behaviour, so the test needs its own clock.
+- **The in-app run (`verify-app.py run project-list`) gained steps for the
+  sidebar, the headings and the hidden checkbox.** Pressing 「変更日」 through
+  the accessibility tree is not drawn until the window repaints, so the
+  driver re-sends it and the picture shows the order turned twice (oldest
+  first); one press turning it once is held by
+  `folder_328_rows_sort_by_name_or_modified`, which clicks the heading.
