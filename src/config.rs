@@ -100,6 +100,9 @@ pub(crate) const NOTICE_TOAST_SECONDS: u64 = 4;
 /// `Lost` instead of restarting in a loop (change 288).
 pub(crate) const AUTO_RESTORE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(AUTO_RESTORE_COOLDOWN_SECONDS);
+/// `AUTO_RESTORE_STABLE_SECONDS` as a duration (change 326).
+pub(crate) const AUTO_RESTORE_STABLE: std::time::Duration =
+    std::time::Duration::from_secs(AUTO_RESTORE_STABLE_SECONDS);
 /// The most paths the session file filter lists at once. A filter that
 /// matches more is asking to be narrowed, and a draw of every match would be
 /// the tree again without its folding.
@@ -771,6 +774,13 @@ pub(crate) const EMBEDDING_MODEL_DIRECTORY_NAME: &str = "models";
 /// session so an immediate crash loop stops and leaves the error output readable
 /// in its tab (change 291).
 pub(crate) const AUTO_RESTORE_COOLDOWN_SECONDS: u64 = 15;
+/// Retries after the first automatic restore of one streak, each after twice
+/// the previous pause (15, 30, 60, 120, 240 seconds); one more crash after the
+/// last of them stops automatic restore and says so (change 326).
+pub(crate) const AUTO_RESTORE_MAX_RETRIES: u32 = 5;
+/// A session that stays up this long after an automatic restore has recovered:
+/// its next crash starts a new streak (change 326).
+pub(crate) const AUTO_RESTORE_STABLE_SECONDS: u64 = 300;
 
 /// Upper bound on shaped row galleys kept inside a diff pane's frame cache so
 /// large repositories stay bounded in memory while keeping visible viewport rows

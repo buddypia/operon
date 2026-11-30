@@ -84,7 +84,7 @@ Settings. The projects, sessions, and agent output in them are a demo.
   reopened). A session that was running when Operon quit and whose terminal
   is gone at the next start — the Mac restarted, the tmux server died — or one
   that is force-killed or crashes while Operon is running starts again in its
-  own tab by itself (with a 15-second cooldown if it crashes right away): a CLI
+  own tab by itself (one that crashes again right away is retried after 15, 30, 60, 120 and 240 seconds, then left stopped with a notice): a CLI
   reopens its saved conversation (recovering its local conversation history
   when no ID had been saved yet), a terminal opens a shell in its folder, a
   CLI tab whose conversation cannot be restored stays stopped with its CLI and

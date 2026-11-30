@@ -1,0 +1,12 @@
+# The evidence for change 326. Template: docs/sdlc/templates/verification.yaml.
+digest: "652547ed403f2f64"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked auto_restore_326_repeat_crash_is_retried_after_its_pause
+  - R2 empirical-test :: cargo test --locked auto_restore_326_pause_doubles_and_gives_up_after_five_retries
+  - R3 empirical-test :: cargo test --locked auto_restore_326_a_handled_session_drops_its_scheduled_retry
+  - R4 empirical-test :: cargo test --locked auto_restore_326_a_stable_run_starts_a_new_streak
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/326-a-session-that-crashes-twice-stays-down/mutations.py
+  - I2 empirical-test :: cargo test --locked status_291_auto_restore_cooldown_stops_crash_loop_until_manual_retry
+  - I3 formal-model :: cargo test --locked model_check_pane_288_poll_transitions_and_cooldown
+  - F1 empirical-test :: cargo test --locked auto_restore_326_a_retry_that_cannot_run_is_not_lost

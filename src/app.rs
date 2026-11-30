@@ -885,6 +885,10 @@ pub(crate) struct OperonApp {
     /// Last automatic restoration timestamp per session, bounding repeat crash
     /// recoveries by `AUTO_RESTORE_COOLDOWN` (changes 288 and 291).
     pub(crate) last_auto_restore: HashMap<Uuid, Instant>,
+    /// Automatic restores in the current streak per session (change 326).
+    pub(crate) auto_restore_streak: HashMap<Uuid, u32>,
+    /// When a session that crashed inside its pause is tried again (change 326).
+    pub(crate) scheduled_auto_restore: HashMap<Uuid, Instant>,
     /// Open workspace tabs that an older build saved as `SessionStatus::Exited`
     /// and queued for shell conversion on the first poll (change 288).
     pub(crate) exited_tabs_on_load: HashSet<Uuid>,
@@ -1354,6 +1358,8 @@ impl OperonApp {
             relaunch_candidates: HashSet::new(),
             quiet_launches: HashSet::new(),
             last_auto_restore: HashMap::new(),
+            auto_restore_streak: HashMap::new(),
+            scheduled_auto_restore: HashMap::new(),
             exited_tabs_on_load: HashSet::new(),
             lost_tabs_on_load: HashSet::new(),
             terminal_capture_missing: HashSet::new(),
@@ -3912,6 +3918,11 @@ impl OperonApp {
                 relaunch.push(id);
             } else if forced_restoring {
                 forced_restore.push((id, self.store.sessions[idx].name.clone()));
+            } else if !first_look && can_auto_restore {
+                // Inside its pause: tried again when the pause is over, or
+                // past the last retry, left stopped and said so (change 326).
+                let name = self.store.sessions[idx].name.clone();
+                self.schedule_auto_restore(id, &name, poll_now);
             }
             if let Some(next) = next {
                 previous_store.get_or_insert_with(|| self.store.clone());
@@ -6849,6 +6860,7 @@ impl eframe::App for OperonApp {
         self.process_background_results();
         self.tick_knowledge();
         self.start_ready_queued_sessions();
+        self.run_scheduled_auto_restores(Instant::now());
         self.track_attention(Instant::now());
         self.track_working(Instant::now());
         self.track_dock_badge();

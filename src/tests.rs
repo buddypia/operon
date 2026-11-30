@@ -84073,6 +84073,272 @@ fn status_291_midrun_crash_auto_restores_in_same_tab_with_toast() {
     fs::remove_dir_all(&fixture.root).ok();
 }
 
+fn auto_restore_326_crash(app: &mut OperonApp, id: Uuid) {
+    relaunch_270_find_mut(app, id).status = SessionStatus::Active;
+    app.apply_session_poll(
+        vec![(
+            id,
+            TmuxObservation {
+                state: TmuxState::Dead,
+                exit_status: Some(1),
+            },
+        )],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+}
+
+fn auto_restore_326_give_up_notice(name: &str) -> String {
+    tf!(
+        "{name} は自動復元のあとも繰り返し終了したため、自動での復元を止めました。「再試行」か「再開」を押すと再開できます。",
+        name = name
+    )
+}
+
+#[test]
+fn auto_restore_326_repeat_crash_is_retried_after_its_pause() {
+    let mut fixture = relaunch_270_fixture("auto-restore-326-retry");
+    fixture.app.relaunch_candidates.clear();
+    let id = fixture.terminal;
+    fixture.app.workspace.open(WorkspaceTab::Session(id));
+    let restored_at = Instant::now() - Duration::from_secs(1);
+    fixture.app.record_auto_restore(id, restored_at);
+    fixture.app.notice = None;
+
+    auto_restore_326_crash(&mut fixture.app, id);
+    assert_eq!(
+        relaunch_270_find(&fixture.app, id).status,
+        SessionStatus::Failed,
+        "a crash inside the pause waits stopped, as before"
+    );
+    let start = BackgroundKey::SessionStart(id);
+    assert!(!fixture.app.background_tasks.contains(&start));
+    let due = *fixture
+        .app
+        .scheduled_auto_restore
+        .get(&id)
+        .expect("a crash inside the pause is scheduled, not dropped");
+    assert_eq!(due, restored_at + AUTO_RESTORE_COOLDOWN);
+
+    fixture
+        .app
+        .run_scheduled_auto_restores(due - Duration::from_millis(1));
+    assert!(
+        !fixture.app.background_tasks.contains(&start),
+        "nothing runs before the pause is over"
+    );
+    fixture.app.run_scheduled_auto_restores(due);
+    assert!(
+        fixture.app.background_tasks.contains(&start),
+        "the scheduled retry restores the session when its pause is over"
+    );
+    let name = relaunch_270_find(&fixture.app, id).name;
+    assert_eq!(
+        fixture.app.notice.as_deref(),
+        Some(
+            tf!(
+                "強制終了されたセッションを自動で復元しました: {name}",
+                name = name
+            )
+            .as_str()
+        )
+    );
+    assert!(!fixture.app.scheduled_auto_restore.contains_key(&id));
+    assert_eq!(fixture.app.auto_restore_streak.get(&id), Some(&2));
+    wait_for_background_task(&mut fixture.app, &start, Duration::from_secs(30));
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+#[test]
+fn auto_restore_326_pause_doubles_and_gives_up_after_five_retries() {
+    let mut fixture = relaunch_270_fixture("auto-restore-326-pause");
+    let id = fixture.terminal;
+    let name = relaunch_270_find(&fixture.app, id).name;
+    let mut at = Instant::now();
+    let mut pauses = Vec::new();
+    for _ in 0..AUTO_RESTORE_MAX_RETRIES {
+        fixture.app.record_auto_restore(id, at);
+        fixture.app.schedule_auto_restore(id, &name, at);
+        let due = *fixture
+            .app
+            .scheduled_auto_restore
+            .get(&id)
+            .expect("every crash before the last retry is scheduled");
+        assert!(!fixture
+            .app
+            .auto_restore_ready(id, due - Duration::from_millis(1)));
+        assert!(fixture.app.auto_restore_ready(id, due));
+        pauses.push(due - at);
+        at = due;
+    }
+    // The schedule the person chose on 2026-11-30.
+    assert_eq!(
+        pauses.iter().map(Duration::as_secs).collect::<Vec<_>>(),
+        vec![15, 30, 60, 120, 240]
+    );
+    assert_eq!(pauses[0], AUTO_RESTORE_COOLDOWN);
+
+    // The last retry ran, and the session crashed once more.
+    fixture.app.record_auto_restore(id, at);
+    fixture.app.scheduled_auto_restore.clear();
+    fixture.app.notice = None;
+    fixture.app.brief_notice = None;
+    fixture
+        .app
+        .schedule_auto_restore(id, &name, at + Duration::from_secs(1));
+    assert!(
+        !fixture.app.scheduled_auto_restore.contains_key(&id),
+        "no retry after the last one"
+    );
+    assert!(!fixture
+        .app
+        .auto_restore_ready(id, at + AUTO_RESTORE_STABLE - Duration::from_secs(1)));
+    assert_eq!(
+        fixture.app.notice.as_deref(),
+        Some(auto_restore_326_give_up_notice(&name).as_str())
+    );
+    assert!(
+        fixture.app.brief_notice.is_none(),
+        "giving up is a banner that stays, not a toast"
+    );
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+#[test]
+fn auto_restore_326_a_handled_session_drops_its_scheduled_retry() {
+    let mut fixture = relaunch_270_fixture("auto-restore-326-handled");
+    fixture.app.relaunch_candidates.clear();
+    let stopped = fixture.terminal;
+    let cancelling = fixture.alive;
+    let restarted = fixture.resumable;
+    let now = Instant::now();
+    for id in [stopped, cancelling, restarted] {
+        fixture.app.workspace.open(WorkspaceTab::Session(id));
+        fixture
+            .app
+            .record_auto_restore(id, now - Duration::from_secs(1));
+        fixture
+            .app
+            .schedule_auto_restore(id, "x", now - Duration::from_secs(1));
+        relaunch_270_find_mut(&mut fixture.app, id).status = SessionStatus::Failed;
+    }
+    assert_eq!(fixture.app.scheduled_auto_restore.len(), 3);
+    relaunch_270_find_mut(&mut fixture.app, stopped).status = SessionStatus::Cancelled;
+    fixture.app.store.pending_cancellations.push(cancelling);
+    fixture.app.clear_auto_restore_cooldown(restarted);
+    assert!(!fixture.app.scheduled_auto_restore.contains_key(&restarted));
+    assert!(!fixture.app.auto_restore_streak.contains_key(&restarted));
+
+    fixture
+        .app
+        .run_scheduled_auto_restores(now + Duration::from_secs(3600));
+    for id in [stopped, cancelling, restarted] {
+        assert!(
+            !fixture
+                .app
+                .background_tasks
+                .contains(&BackgroundKey::SessionStart(id)),
+            "a session the person handled is never restarted by a scheduled retry"
+        );
+    }
+    assert!(fixture.app.scheduled_auto_restore.is_empty());
+    assert_eq!(
+        relaunch_270_find(&fixture.app, stopped).status,
+        SessionStatus::Cancelled
+    );
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+/// Finding 1 of the craft review: a retry that cannot run at its time — a
+/// launch still under way, or a restore that does not start the session — was
+/// dropped, leaving the session down in silence.
+#[test]
+fn auto_restore_326_a_retry_that_cannot_run_is_not_lost() {
+    let mut fixture = relaunch_270_fixture("auto-restore-326-not-lost");
+    fixture.app.relaunch_candidates.clear();
+    let now = Instant::now();
+
+    // A launch under way: the retry waits for it.
+    let busy = fixture.terminal;
+    fixture
+        .app
+        .record_auto_restore(busy, now - Duration::from_secs(1));
+    fixture
+        .app
+        .schedule_auto_restore(busy, "x", now - Duration::from_secs(1));
+    relaunch_270_find_mut(&mut fixture.app, busy).status = SessionStatus::Failed;
+    fixture
+        .app
+        .background_tasks
+        .insert(BackgroundKey::SessionStart(busy));
+    fixture
+        .app
+        .run_scheduled_auto_restores(now + AUTO_RESTORE_COOLDOWN);
+    assert!(
+        fixture.app.scheduled_auto_restore.contains_key(&busy),
+        "a retry is kept while a launch is under way"
+    );
+    fixture
+        .app
+        .background_tasks
+        .remove(&BackgroundKey::SessionStart(busy));
+    fixture.app.scheduled_auto_restore.remove(&busy);
+
+    // A restore that cannot start the session: its conversation was never
+    // written, so the retry is counted and scheduled after the next pause.
+    let refused = fixture.no_transcript;
+    let name = relaunch_270_find(&fixture.app, refused).name;
+    fixture.app.workspace.open(WorkspaceTab::Session(refused));
+    fixture
+        .app
+        .record_auto_restore(refused, now - Duration::from_secs(1));
+    fixture
+        .app
+        .schedule_auto_restore(refused, &name, now - Duration::from_secs(1));
+    relaunch_270_find_mut(&mut fixture.app, refused).status = SessionStatus::Failed;
+    let due = fixture.app.scheduled_auto_restore[&refused];
+    fixture.app.run_scheduled_auto_restores(due);
+    assert_eq!(
+        relaunch_270_find(&fixture.app, refused).status,
+        SessionStatus::Failed
+    );
+    assert_eq!(fixture.app.auto_restore_streak.get(&refused), Some(&2));
+    assert_eq!(
+        fixture.app.scheduled_auto_restore.get(&refused),
+        Some(&(due + OperonApp::auto_restore_pause(2))),
+        "a refused retry is scheduled again after the next pause"
+    );
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+#[test]
+fn auto_restore_326_a_stable_run_starts_a_new_streak() {
+    let mut fixture = relaunch_270_fixture("auto-restore-326-stable");
+    fixture.app.relaunch_candidates.clear();
+    let id = fixture.terminal;
+    fixture.app.workspace.open(WorkspaceTab::Session(id));
+    let long_ago = Instant::now() - AUTO_RESTORE_STABLE;
+    for _ in 0..=AUTO_RESTORE_MAX_RETRIES {
+        fixture.app.record_auto_restore(id, long_ago);
+    }
+    assert_eq!(
+        fixture.app.auto_restore_streak.get(&id),
+        Some(&(AUTO_RESTORE_MAX_RETRIES + 1))
+    );
+
+    auto_restore_326_crash(&mut fixture.app, id);
+    let start = BackgroundKey::SessionStart(id);
+    assert!(
+        fixture.app.background_tasks.contains(&start),
+        "a crash after a stable run is restored at once"
+    );
+    assert_eq!(fixture.app.auto_restore_streak.get(&id), Some(&1));
+    assert!(!fixture.app.scheduled_auto_restore.contains_key(&id));
+    wait_for_background_task(&mut fixture.app, &start, Duration::from_secs(30));
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
 #[test]
 fn status_291_auto_restore_cooldown_stops_crash_loop_until_manual_retry() {
     let mut fixture = relaunch_270_fixture("status-291-cooldown");
