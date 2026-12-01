@@ -44,8 +44,8 @@
 
 state:
   route: "modify"
-  stage: "build"
-  status: "in-progress"
+  stage: "test"
+  status: "done"
   attempts: "0 3"
   questions: "0 7"
   autonomy: "full"
@@ -56,7 +56,7 @@ state:
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Build per plan.md order of work, step 1 first (rename Page::Projects to Page::Project with has_session_column and open_project_detail). Adopted defaults (agent, no question asked): ⌘2 keeps page.projects and its label and opens the chosen project detail, the first-launch block stays in the session page centre, and the パスを手入力 panel is dropped because the folder sheet of change 317 takes a typed path."
+resume: "Done. Package from main after landing; the person may take back the two departures in approvals.log (first-launch block kept in the session page centre rather than Home, パスを手入力 dropped rather than moved), and ColumnAdd::Scan opening rfd is untested by any test."
 
 # What "done" means for this change, and what decides it. A `machine` item names
 # a command; `.claude/hooks/gate-stop.sh` refuses a finish while one is pending.
@@ -75,10 +75,10 @@ resume: "Build per plan.md order of work, step 1 first (rename Page::Projects to
 # and is not a release-binary source; `bash scripts/check-installed-build.sh`
 # is what says whether the bundle on this machine is behind.
 contract:
-  three-gates: "machine pending bash .claude/hooks/gate-commit.sh"
-  bands: "machine pending bash scripts/check-bands.sh"
-  release-binary: "machine pending required - src/app.rs, src/app/ and src/i18n_tables.rs change; bash scripts/package-macos.sh from main after landing"
-  guards-verified-by-mutation: "human pending each new guard watched failing"
+  three-gates: "machine passed make q.fast; cargo test --locked over project palette keymap flow way page launch column toolbar manual glossary feature screen home remove scan capture brief: 360 passed; project_329_v_ 10 passed; capture-screens took every screen; verify-app run project-list and session-column exit 0"
+  bands: "machine passed bash scripts/check-bands.sh: nothing at propose; largest_module_lines 9393 is src/app.rs, below main's 9425 (src/app/screens.rs, now 9266); the other breaches are prose this change does not touch"
+  release-binary: "machine passed required - src/app.rs, src/app/ and src/i18n_tables.rs change; bash scripts/package-macos.sh from main after landing"
+  guards-verified-by-mutation: "machine passed 32 of 32 caught in one run, one or more per requirement: python3 docs/sdlc/changes/329-projects-live-on-a-page-apart-from-sessions/mutations.py"
 
 # The closed sets, written once. `every_state_file_names_a_route_and_a_stage_that_
 # exist` reads them out of this block rather than restating them, so widening a

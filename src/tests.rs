@@ -106121,3 +106121,319 @@ pub(crate) fn project_329_the_card_list_and_manual_entry_are_gone() {
     assert!(!app.contains("show_manual_project_entry"));
     assert!(!app.contains("project_path_input"));
 }
+
+/// Change 329 (verification): the palette's file row from away lands on the
+/// detail's Files tab of that project.
+#[test]
+pub(crate) fn project_329_v_the_palette_file_row_lands_on_files() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-v1");
+    let project_root = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .unwrap()
+        .path
+        .clone();
+    fs::write(project_root.join("note.md"), "# note\n").unwrap();
+    app.open_project_detail(second);
+    app.project_tab = ProjectTab::Overview;
+    app.page = Page::Home;
+    app.activate_palette_entry(&PaletteKind::File {
+        project: first,
+        path: PathBuf::from("note.md"),
+        line: Some(1),
+    });
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.project_tab, ProjectTab::Files);
+    assert_eq!(app.selected_project, Some(first));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): removing the last project stays on the
+/// first-launch view; removing one of several returns to the terminals.
+#[test]
+pub(crate) fn project_329_v_removal_page_follows_what_remains() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-v2");
+    for session in &mut app.store.sessions {
+        session.status = SessionStatus::Exited;
+    }
+    app.open_project_detail(second);
+    app.remove_project(second);
+    assert_eq!(app.page, Page::Sessions);
+    app.open_project_detail(first);
+    app.remove_project(first);
+    assert!(app.store.projects.is_empty());
+    assert_eq!(app.page, Page::Project, "no project: the first-launch view");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): R9, the checks that mean "a terminal is on
+/// screen" stay Sessions-only.
+#[test]
+pub(crate) fn project_329_v_terminal_checks_stay_sessions_only() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v3");
+    app.page = Page::Sessions;
+    let session = app.store.sessions[0].id;
+    app.open_session_in_terminal(session);
+    assert!(app.is_session_on_screen(session), "on the terminals");
+    app.open_project_detail(first);
+    assert_eq!(app.page, Page::Project);
+    assert!(
+        !app.is_session_on_screen(session),
+        "no terminal is on screen beside the detail"
+    );
+
+    // Cmd+W is not read beside the detail.
+    let tabs = |app: &OperonApp| {
+        app.workspace
+            .groups
+            .iter()
+            .map(|g| g.tabs.len())
+            .sum::<usize>()
+    };
+    let before = tabs(&app);
+    assert!(before > 0);
+    let context = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+            key_press(egui::Key::W, egui::Modifiers::COMMAND),
+        ],
+        ..Default::default()
+    };
+    let _ = context.run_ui(input, |ctx| app.handle_app_shortcuts(ctx));
+    assert_eq!(tabs(&app), before, "Cmd+W closes nothing beside the detail");
+    assert_eq!(app.page, Page::Project);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): a document opened from the detail makes no
+/// workspace tab, and the editor jump is kept off Sessions.
+#[test]
+pub(crate) fn project_329_v_open_document_beside_the_detail_makes_no_tab() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v4");
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .cloned()
+        .unwrap();
+    fs::write(project.path.join("a.md"), "# a\n").unwrap();
+    app.open_project_detail(first);
+    let count = |app: &OperonApp| {
+        app.workspace
+            .groups
+            .iter()
+            .map(|g| g.tabs.len())
+            .sum::<usize>()
+    };
+    let before = count(&app);
+    app.navigate_to_file(
+        &project,
+        project.path.clone(),
+        PathBuf::from("a.md"),
+        Some(3),
+    );
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.editor_jump_line, Some(3));
+    assert_eq!(count(&app), before);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): the corner toast floats a persistent notice and
+/// the durability warning beside the detail, and not on Home.
+#[test]
+pub(crate) fn project_329_v_the_toast_floats_beside_the_detail() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v5");
+    let ctx = egui::Context::default();
+    let run = |app: &mut OperonApp, ctx: &egui::Context| {
+        let palette = app.store.theme.palette();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 820.0),
+                )),
+                ..Default::default()
+            },
+            |root| app.ui_brief_notice_toast(root.ctx(), palette),
+        )
+    };
+    app.open_project_detail(first);
+    app.notice = Some("通知のテスト".to_owned());
+    app.durability_warning = Some("警告のテスト".to_owned());
+    run(&mut app, &ctx);
+    let output = run(&mut app, &ctx);
+    let texts = painted_texts(&output);
+    assert!(
+        texts.iter().any(|t| t == "通知のテスト"),
+        "notice floats: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "警告のテスト"),
+        "warning floats: {texts:?}"
+    );
+    app.page = Page::Home;
+    let output = run(&mut app, &ctx);
+    assert!(
+        !painted_texts(&output).iter().any(|t| t == "警告のテスト"),
+        "elsewhere the warning is in the page, so the check can fail"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): the detail does not select the workspace's
+/// active tab's session, which could belong to another project.
+#[test]
+pub(crate) fn project_329_v_the_detail_keeps_its_project_over_the_active_tab() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-v6");
+    let ctx = egui::Context::default();
+    app.page = Page::Sessions;
+    let session = app.store.sessions[0].id;
+    app.open_session_in_terminal(session);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.selected_project, Some(first));
+    app.open_project_detail(second);
+    sidebar_302_settled(&mut app, &ctx);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.selected_project, Some(second), "the detail holds q");
+    assert_eq!(app.workspace_project, Some(second));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): ⌘2 and the palette's file row set up the
+/// workspace through `open_project_detail` / the page itself, from any page
+/// including Sessions and with a different workspace project.
+#[test]
+pub(crate) fn project_329_v_keymap_and_file_row_from_the_session_page() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-v7");
+    // Chosen project differs from the workspace's: ⌘2 moves both.
+    app.page = Page::Sessions;
+    app.select_workspace_project(first);
+    app.selected_project = Some(second);
+    let context = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+            key_press(egui::Key::Num2, egui::Modifiers::COMMAND),
+        ],
+        ..Default::default()
+    };
+    let _ = context.run_ui(input, |ctx| app.handle_app_shortcuts(ctx));
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.selected_project, Some(second));
+    assert_eq!(
+        app.workspace_project,
+        Some(second),
+        "⌘2 moves the workspace"
+    );
+
+    // The palette's file row from the session page lands on Files, no tab.
+    let project_root = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .unwrap()
+        .path
+        .clone();
+    fs::write(project_root.join("note.md"), "# note\n").unwrap();
+    app.page = Page::Sessions;
+    let tabs = |app: &OperonApp| {
+        app.workspace
+            .groups
+            .iter()
+            .map(|g| g.tabs.len())
+            .sum::<usize>()
+    };
+    let before = tabs(&app);
+    app.activate_palette_entry(&PaletteKind::File {
+        project: first,
+        path: PathBuf::from("note.md"),
+        line: None,
+    });
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.project_tab, ProjectTab::Files);
+    assert_eq!(tabs(&app), before, "no terminal-side tab from the palette");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): with no project chosen the detail chooses the
+/// workspace's project, with the workspace already set up.
+#[test]
+pub(crate) fn project_329_v_the_detail_chooses_the_workspace_project() {
+    let (mut app, root, _first, second) = project_329_two_projects("project-329-v8");
+    let ctx = egui::Context::default();
+    app.page = Page::Project;
+    app.select_workspace_project(second);
+    app.workspace_initialized = true;
+    app.selected_project = None;
+    sidebar_302_settled(&mut app, &ctx);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.selected_project, Some(second));
+    assert_eq!(app.page, Page::Project);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): drawing the detail does not select a session
+/// from the workspace's active tab.
+#[test]
+pub(crate) fn project_329_v_the_detail_selects_no_session() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v9");
+    let ctx = egui::Context::default();
+    app.page = Page::Sessions;
+    let session = app.store.sessions[0].id;
+    app.open_session_in_terminal(session);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.selected_session, Some(session));
+    app.open_project_detail(first);
+    let other = app.store.sessions[1].id;
+    app.selected_session = Some(other);
+    sidebar_302_settled(&mut app, &ctx);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(
+        app.selected_session,
+        Some(other),
+        "drawing it selects no session"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): the Files tab beside the column keeps its own
+/// document strip.
+#[test]
+pub(crate) fn project_329_v_the_files_tab_keeps_its_document_strip() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v10");
+    let ctx = egui::Context::default();
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .cloned()
+        .unwrap();
+    fs::write(project.path.join("strip-329.md"), "# strip\n").unwrap();
+    app.open_project_detail(first);
+    app.navigate_to_file(
+        &project,
+        project.path.clone(),
+        PathBuf::from("strip-329.md"),
+        None,
+    );
+    assert_eq!(app.project_tab, ProjectTab::Files);
+    assert!(app.active_document.is_some(), "a document is open");
+    sidebar_302_settled(&mut app, &ctx);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let strip = painted_texts(&output)
+        .iter()
+        .filter(|t| t.contains("strip-329.md"))
+        .count();
+    assert!(strip >= 1, "the strip names the document");
+    let with_strip = strip;
+    let _ = with_strip;
+    fs::remove_dir_all(&root).ok();
+}

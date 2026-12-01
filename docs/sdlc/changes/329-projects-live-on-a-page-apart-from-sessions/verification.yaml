@@ -1,0 +1,22 @@
+# The evidence for change 329: one test per requirement of spec.md, the
+# empirical verifier's attacks on R4, R6, R8 and R9 (all held at 3ae8efe), the
+# flow map and documents that name the merged page, and the mutation sweep.
+digest: "f209557302232de0"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked project_329_the_toolbar_has_no_projects_tab
+  - R2 empirical-test :: cargo test --locked project_329_a_name_in_the_column_opens_its_detail
+  - R3 empirical-test :: cargo test --locked project_329_back_to_the_terminal_from_the_detail
+  - R4 empirical-test :: cargo test --locked project_329_every_way_in_opens_the_detail_on_the_session_page
+  - R5 empirical-test :: cargo test --locked project_329_several_folders_land_on_the_session_page
+  - R6 empirical-test :: cargo test --locked project_329_no_project_shows_the_first_launch_block
+  - R7 empirical-test :: cargo test --locked project_329_the_column_menu_offers_a_scan
+  - R8 empirical-test :: cargo test --locked project_329_a_heading_offers_removal_through_the_detail
+  - R9 empirical-test :: cargo test --locked project_329_the_column_works_the_same_beside_the_detail
+  - R10 empirical-test :: cargo test --locked project_329_the_card_list_and_manual_entry_are_gone
+  - I1 empirical-test :: cargo test --locked project_329_v_
+  - I2 empirical-test :: cargo test --locked screen_flow_reaches_every_page_and_every_way_resolves
+  - I3 empirical-test :: cargo test --locked every_way_with_words_lands_on_one_control_of_its_picture
+  - I4 empirical-test :: cargo test --locked feature_documents_are_in_their_language_and_name_real_code
+  - I5 empirical-test :: cargo test --locked switching_the_sheets_project_keeps_the_request_and_the_page
+  - I6 empirical-mutation :: python3 docs/sdlc/changes/329-projects-live-on-a-page-apart-from-sessions/mutations.py
