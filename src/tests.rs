@@ -7292,7 +7292,7 @@ pub(crate) fn the_brand_is_drawn_as_artwork_and_not_from_the_glyph_vocabulary() 
     // anywhere would let one of these two go back to text and still reach the
     // total. So the bodies are found wherever they are, and each is asked
     // separately. Lesson 014.
-    for function in ["ui_topbar", "ui_projects"] {
+    for function in ["ui_topbar", "ui_first_launch"] {
         let body = rust_function_body(function)
             .unwrap_or_else(|| panic!("{function} が src/ のどこにもありません"));
         assert!(
