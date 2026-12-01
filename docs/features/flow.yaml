@@ -63,13 +63,13 @@ screens:
     note: ツールバーとウィンドウ全体の土台もここから見える。
 
   - id: projects
-    title: プロジェクト
+    title: プロジェクトの詳細
     kind: page
     screen: projects
-    features: project-list
-    reach: プロジェクト
-    page: Projects
-    note: 一覧。フォルダの追加・スキャン・削除。
+    features: project-list session-column
+    reach: 新しいセッション; ターミナルだけ開く; 検索・操作; プロジェクトを開く
+    page: Project
+    note: セッションのページの中央に出る、選んだプロジェクトの詳細。左の列はそのまま残り、プロジェクトの一覧はこの列だけ。
 
   - id: project-overview
     title: 概要
@@ -140,7 +140,7 @@ screens:
     kind: page
     screen: session
     features: session-column needs-you status-detection session-lifecycle
-    reach: プロジェクト; セッション
+    reach: 検索・操作; セッションを開く
     page: Sessions
     image: 02-needs-you.png
     note: 左の一覧と、要対応を先頭に固定する行。
@@ -209,7 +209,7 @@ screens:
     kind: sheet
     screen: projects
     features: project-list new-session
-    reach: プロジェクト; フォルダを選択…
+    reach: 検索・操作; プロジェクトフォルダを選択…
     note: パスの入力とフォルダの一覧。まだ無いフォルダは確認のうえ作る。
 
   - id: palette
@@ -294,15 +294,32 @@ screens:
 
 ways:
 
+  - from: sessions
+    to: projects
+    click: 左の列のプロジェクト名
+    note: 名前を押すと、中央がそのプロジェクトの詳細に替わる。最後に開いていたタブで開く。
+
   - from: projects
     to: project-overview
-    click: プロジェクトの行
-    note: 行を押すとそのプロジェクトの概要タブが開く。
+    label: 概要
+
+  - from: projects
+    to: sessions
+    label: ターミナルに戻る
+    note: 左の列のセッションの行やツールバーのセッションでも戻る。
+
+  - from: sessions
+    to: projects
+    label: プロジェクトを削除
+    unseen: 左の列のプロジェクト名を右クリックしたときだけ出る。詳細が開き、削除の確認が出る。
 
   - from: projects
     to: folder-picker
     key: project.add
-    label: フォルダを選択…
+
+  - from: palette
+    to: folder-picker
+    label: プロジェクトフォルダを選択…
 
   - from: new-session
     to: folder-picker
@@ -332,7 +349,7 @@ ways:
   - from: home
     to: projects
     key: page.projects
-    label: プロジェクト
+    label: プロジェクトを開く
 
   - from: home
     to: sessions
@@ -398,7 +415,7 @@ ways:
   - from: sessions
     to: projects
     key: page.projects
-    label: プロジェクト
+    label: プロジェクトを開く
 
   - from: sessions
     to: settings
@@ -428,7 +445,7 @@ ways:
   - from: settings
     to: projects
     key: page.projects
-    label: プロジェクト
+    label: プロジェクトを開く
 
   - from: settings
     to: sessions
@@ -499,12 +516,6 @@ ways:
     label: 概要
 
   - from: project-overview
-    to: projects
-    label: プロジェクト
-    note: パンくず。
-    press: プロジェクト #2
-
-  - from: project-overview
     to: new-session
     label: 新しいセッション
 
@@ -561,7 +572,7 @@ ways:
   - from: palette
     to: projects
     label: プロジェクトを開く
-    note: 選択中のプロジェクトがあれば、その概要が開く。
+    note: 選択中のプロジェクトの詳細が、セッションのページの中央に開く。
 
   - from: palette
     to: sessions

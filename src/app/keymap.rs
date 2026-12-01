@@ -203,15 +203,18 @@ impl OperonApp {
             }
             for (action, page) in [
                 ("page.home", Page::Home),
-                ("page.projects", Page::Projects),
+                ("page.projects", Page::Project),
                 ("page.sessions", Page::Sessions),
                 ("page.settings", Page::Settings),
             ] {
                 if self.chord_pressed(ctx, action) {
-                    if page == Page::Projects {
-                        self.select_project(None);
+                    // 「プロジェクトを開く」 opens one: the column is the list
+                    // (change 329).
+                    if page == Page::Project {
+                        self.open_chosen_project_detail();
+                    } else {
+                        self.page = page;
                     }
-                    self.page = page;
                 }
             }
         }

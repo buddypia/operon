@@ -1,17 +1,18 @@
-//! The corner overlay: brief toasts on every page, and on the Sessions page
-//! the persistent notice and the durability warning too, so neither takes a
-//! row above the terminal workspace and moves it (change 289).
+//! The corner overlay: brief toasts on every page, and beside the session
+//! column the persistent notice and the durability warning too, so neither
+//! takes a row above the column and the terminals and moves them (change 289;
+//! the project detail joined the column in change 329).
 
 use crate::*;
 
 impl OperonApp {
     /// Corner overlay for transient toasts everywhere, and for persistent
-    /// notices and durability warnings on `Page::Sessions` so they never shift
-    /// the terminal workspace vertically.
+    /// notices and durability warnings beside the session column so they never
+    /// shift it vertically.
     pub(crate) fn ui_brief_notice_toast(&mut self, ctx: &egui::Context, palette: &Palette) {
-        let show_warning = self.page == Page::Sessions && self.durability_warning.is_some();
+        let show_warning = self.page.has_session_column() && self.durability_warning.is_some();
         let brief = notice_is_brief(&self.notice, &self.brief_notice);
-        let show_notice = self.notice.is_some() && (brief || self.page == Page::Sessions);
+        let show_notice = self.notice.is_some() && (brief || self.page.has_session_column());
         if !show_warning && !show_notice {
             return;
         }

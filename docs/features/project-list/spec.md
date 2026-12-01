@@ -1,14 +1,14 @@
 # Spec: プロジェクトの追加と一覧
 
 ## Behaviour
-1. The Projects page (`Page::Projects`, no project selected) draws `ui_projects`. With `store.projects` empty it is the first-run view: heading 「まずはプロジェクトを開いてください」, the buttons 「プロジェクトフォルダを選択…」 and 「ワークスペースをスキャン…」, a drag hint, and a checklist 「最初のセッションを始める前に」 with two rows (tmux; at least one coding agent among Codex, Claude, Antigravity). When either is missing a 「セットアップ手順を開く」 button goes to Settings → Agents. Pinned by `starts_with_onboarding_until_a_project_exists`.
-2. With projects, the page header 「プロジェクト」 carries 「フォルダを選択…」 (primary-chord ⌘O) and 「ワークスペースをスキャン…」. 「フォルダを選択…」, the first-run 「プロジェクトフォルダを選択…」, ⌘O and the palette's project action open the folder picker (behaviour 14), not the macOS dialog. Cards are listed newest-added first (`added_at` descending). Each card shows the name and the home-abbreviated path. Pinned by `folder_317_every_entry_opens_the_picker`.
-3. Clicking a card calls `select_project(Some(id))` and sets `project_tab = ProjectTab::Overview`.
-4. A card has two icon buttons (「Finder で表示」, 「プロジェクトを削除」) and the same two entries in its context menu.
-5. Choosing delete sets `pending_project_removal`; that row is replaced by a danger-bordered card 「「{name}」を Operon から削除しますか？」 with 「記録だけを削除します。ファイル・ブランチ・worktree は残ります。」, 「Operon から削除」 and 「キャンセル」. The same confirmation appears on the opened project's page header via 「削除…」. Pinned by `the_project_list_offers_inline_deletion_and_confirmation`.
-6. 「パスを手入力」 toggles a group with two single-line inputs: the project path (button 「追加」, Enter submits) and the workspace path (「Git リポジトリを含むワークスペース（スキャン深さ: 3）」, button 「スキャン」).
-7. Adding a folder (`register_project_folder`): the path must be a directory, is canonicalised, and the name is its last component. A folder already registered (same canonical path) is not duplicated: that project is selected, the page becomes Projects and the notice is 「そのプロジェクトは追加済みのため、開きました。」. A new project is persisted; on success it is selected, the Overview tab opens, notice 「プロジェクトを追加しました。」. Pinned by `a_projects_stored_path_is_canonical`.
-8. Dropping folders from Finder (`add_dropped_folders`) adds each one; non-folders are counted and ignored. With more than one folder, or any rejected/duplicate one, the page returns to the list and the notice states how many were added, how many were registered/unsaveable and how many were not folders. Dropping no folder says 「Finder からフォルダをドロップすると追加できます。」. Pinned by `accepts_only_finder_folders_from_a_drop`.
+1. `Page::Project` is the session page with a project's detail in its centre (change 329); the toolbar has no page for projects and the session column is the one list of them (`docs/features/session-column/spec.md` behaviour 14). With `store.projects` empty it is where the app starts (`initial_page`) and its centre is the first-run view (`ui_first_launch`): heading 「まずはプロジェクトを開いてください」, the buttons 「プロジェクトフォルダを選択…」 and 「ワークスペースをスキャン…」, a drag hint, and a checklist 「最初のセッションを始める前に」 with two rows (tmux; at least one coding agent among Codex, Claude, Antigravity). When either is missing a 「セットアップ手順を開く」 button goes to Settings → Agents. Pinned by `starts_with_onboarding_until_a_project_exists`, `project_329_no_project_shows_the_first_launch_block`.
+2. The first-run 「プロジェクトフォルダを選択…」, the column's 「プロジェクトを追加…」, ⌘O and the palette's 「プロジェクトフォルダを選択…」 open the folder picker (behaviour 14), not the macOS dialog. 「ワークスペースをスキャン…」 is in the first-run view, the column's + and empty-space menu, and the palette. Pinned by `folder_317_every_entry_opens_the_picker`, `project_329_the_column_menu_offers_a_scan`.
+3. A project's detail opens through `open_project_detail`: a project name in the column, the palette's 「プロジェクトを開く」 and project rows, ⌘2 (`open_chosen_project_detail`: the selected project, else the workspace's, else the first), 「プロジェクトを開く」 in the history, and adding a folder. It selects the project and makes it the workspace's, keeping the tab the detail last showed. 「ターミナルに戻る」 above the header, a session row, or the toolbar's 「セッション」 returns to the terminals. There is no card list and no 「パスを手入力」. Pinned by `project_329_a_name_in_the_column_opens_its_detail`, `project_329_every_way_in_opens_the_detail_on_the_session_page`, `project_329_back_to_the_terminal_from_the_detail`, `project_329_the_card_list_and_manual_entry_are_gone`.
+4. A project name's secondary click in the column offers 「プロジェクトを削除」, which opens that project's detail with the removal confirmation shown. Pinned by `project_329_a_heading_offers_removal_through_the_detail`.
+5. Choosing delete sets `pending_project_removal`; the detail's header is followed by a danger-bordered card 「このプロジェクトを Operon から削除しますか？」 with 「記録だけを削除します。ファイル・ブランチ・worktree は残ります。」, 「Operon から削除」 and 「キャンセル」. The header's 「削除…」 shows the same confirmation. Removing the open project returns to the session page while projects remain, and to the first-run view when none does. Pinned by `the_project_detail_offers_deletion_and_confirmation`.
+6. Several folders dropped at once, and a workspace scan that imports into an empty store, land on the session page with the column listing them. Pinned by `project_329_several_folders_land_on_the_session_page`.
+7. Adding a folder (`register_project_folder`): the path must be a directory, is canonicalised, and the name is its last component. A folder already registered (same canonical path) is not duplicated: that project's detail opens and the notice is 「そのプロジェクトは追加済みのため、開きました。」. A new project is persisted; on success its detail opens on the Overview tab, notice 「プロジェクトを追加しました。」. Pinned by `a_projects_stored_path_is_canonical`.
+8. Dropping folders from Finder (`add_dropped_folders`) adds each one; non-folders are counted and ignored. With more than one folder, or any rejected/duplicate one, the page is the session page and the notice states how many were added, how many were registered/unsaveable and how many were not folders. Dropping no folder says 「Finder からフォルダをドロップすると追加できます。」. Pinned by `accepts_only_finder_folders_from_a_drop`.
 9. Workspace scan (`import_workspace`): the input must be a directory (else 「ワークスペースフォルダを選んでください。」); it runs as a background task keyed `WorkspaceScan`, depth 3, and finishes in `finish_workspace_import`. New repositories are named by their path relative to the scanned folder; repositories already registered are skipped. The notice reports the count imported, or that none was found within 3 levels, with a truncation wording when the visit limit was hit. Pinned by `workspace_scan_stops_at_its_global_visit_limit`.
 10. `scan_git_repositories` returns sorted repository roots. A directory holding `.git` is a result and is not descended into; symlinks are not followed; `.git`, `node_modules`, `target`, `.next` are skipped. Pinned by `scans_only_git_repositories_in_workspace`.
 11. `remove_project` deletes the project, its session records, native-session references and CLI handoffs from the store, then persists. It never touches files, branches or worktrees on disk. Selection and caches that referenced the project are cleared. Pinned by `test_remove_project_cleans_session_selection_and_path_cache`, `project_removal_waits_for_an_inflight_worktree_mutation`.
@@ -21,7 +21,7 @@
 17. The session page's column opens the picker with `FolderPickerTarget::SessionColumn` (its + menu, a right-click on its empty space or a project name, and its empty state's 「プロジェクトを追加…」). A folder opened there is registered as behaviour 7 does, but the page stays the session page, and the project is unfolded in the column and made the workspace's project (`apply_column_project_folder`, `docs/features/session-column/spec.md` behaviour 16). Pinned by `column_319_a_project_added_from_the_column_stays_on_the_session_page`, `column_319_a_registered_folder_is_unfolded_and_chosen`.
 
 ## States
-- Empty: first-run view above; the manual-entry group is still offered.
+- Empty: first-run view above, in the centre of the session page beside the column's 「プロジェクトがありません」.
 - Not a folder: 「既存のフォルダを選んでください。」 and nothing is added.
 - macOS dialog cancelled for the workspace scan: 「ワークスペースの選択をキャンセルしました。」. Cancelled from the picker's 「Finder で選ぶ…」: the picker comes back and nothing is said (change 328). The in-app picker cancelled: nothing is said.
 - Picker, text that is not a path: 「/ または ~ で始まるパスを入力してください。」, no listing asked, primary off. A file: 「これはフォルダではありません。」, primary off. Pinned by `folder_317_a_relative_path_or_a_file_opens_nothing`.
@@ -52,10 +52,13 @@
 `python3 scripts/verify-app.py run project-list` starts the built application apart from the person's data, follows these steps, and keeps a picture and the window's tree for each (change 314). One `verb words` per line; the words are what the screen shows.
 
     start project
-    click プロジェクト
+    click 検索・操作
+    click プロジェクトを開く
     see verify-demo
+    see ターミナルに戻る
     shot projects
-    click フォルダを選択…
+    click 検索・操作
+    click プロジェクトフォルダを選択…
     see プロジェクトフォルダを開く
     see Finder で選ぶ…
     see よく使う場所
@@ -67,7 +70,8 @@
 
 ## Code and tests
 - Symbols:
-- `src/app/screens.rs::ui_projects`: first-run view, list, cards, delete confirmation, manual entry, then the opened project's header and tab row.
+- `src/app/screens.rs::ui_project_centre`, `ui_first_launch`, `ui_project_detail`: the centre of `Page::Project`: the first-run view, or 「ターミナルに戻る」, the header, the delete confirmation and the tab row.
+- `src/app.rs::open_project_detail`, `open_chosen_project_detail`, `Page::has_session_column`: the ways into the detail (change 329).
 - `src/app.rs::try_add_project_path`: add or open an existing project and set the notice.
 - `src/app.rs::add_dropped_folders`: drop handling and the summary notice.
 - `src/app.rs::import_workspace` and `finish_workspace_import`: scan task and its import and notice.
@@ -85,7 +89,9 @@
 - `accepts_only_finder_folders_from_a_drop`: drops keep folders and count the rest.
 - `scans_only_git_repositories_in_workspace`: scan results and depth.
 - `workspace_scan_stops_at_its_global_visit_limit`: the visit ceiling and truncation flag.
-- `the_project_list_offers_inline_deletion_and_confirmation`: delete button, context menu, in-place confirmation.
+- `the_project_detail_offers_deletion_and_confirmation`: the detail's removal confirmation.
+- `project_329_a_name_in_the_column_opens_its_detail`, `project_329_every_way_in_opens_the_detail_on_the_session_page`, `project_329_back_to_the_terminal_from_the_detail`: the ways into the detail and back.
+- `project_329_the_column_menu_offers_a_scan`, `project_329_a_heading_offers_removal_through_the_detail`: scan and removal in the column's menus.
 - `project_removal_waits_for_an_inflight_worktree_mutation`: removal refused during worktree work.
 - `test_remove_project_cleans_session_selection_and_path_cache`: selection and caches cleared on removal.
 - `a_projects_stored_path_is_canonical`: stored path is canonical.
@@ -94,12 +100,13 @@
 - `launch_294_not_a_folder_leaves_the_sheet_as_it_was`: a non-folder changes nothing.
 
 ## Decisions inherited
-- Change 044: delete lives on the card and in its context menu, confirmed in place, because a confirmation that leaves the list loses where the person was.
+- Change 044: delete was confirmed in place on the card; since change 329 it is confirmed in the detail, which the column's 「プロジェクトを削除」 opens.
 - Change 093: seven tabs, counts only where a count is information (changes, worktrees, PRs, knowledge), computed from caches.
 - Change 158: a project with no sessions offers to start one instead of an empty page.
 - Change 166: an empty project says the start once, not twice.
 - Change 294: a folder that is not yet a project can be registered from the launch sheet through the same registration as this page.
 - Change 317: one in-app picker for typing, walking and creating a project folder, opened from this page and the launch sheet; one level listed rather than a tree, creation confirmed and never `git init`; the macOS dialog kept behind 「Finder で選ぶ…」.
-- Change 311: the session column opens projects folded; this page stays the full list.
+- Change 311: the session column opens projects folded.
+- Change 329: projects no longer have a page of their own. The column is the one list, a name opens the detail in the centre, scan and removal moved to the column's menus, and the card list and 「パスを手入力」 went: the picker of change 317 takes a typed path.
 - Change 034: documents belong to a root, not to a project, so a project's folder is not the only place a file may live.
 - Change 092: the launch form moved out of the Overview tab into its own sheet.

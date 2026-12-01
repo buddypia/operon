@@ -1,9 +1,9 @@
-//! What the session page's column can add (change 319): a new session, or a
-//! project, from the + beside the column's heading, a right-click on the
-//! column's empty space, or a right-click on a project's heading. A project
-//! added here stays on the session page, unfolded in the column and chosen as
-//! the workspace's project, rather than taking the window to the projects
-//! page as the other entries do.
+//! What the session page's column can add (change 319): a new session, a
+//! project, or the projects a workspace scan finds (change 329), from the +
+//! beside the column's heading, a right-click on the column's empty space, or
+//! a right-click on a project's heading. A project added here stays in the
+//! column, unfolded and chosen as the workspace's project, rather than opening
+//! its detail as the other entries do.
 //!
 //! A child of `src/app.rs`, like `launch_menu.rs`, so that neither `app.rs`
 //! nor `screens.rs` grows past its size band.
@@ -17,6 +17,9 @@ pub(crate) enum ColumnAdd {
     Session,
     /// 「プロジェクトを追加…」: the folder picker, for the column.
     Project,
+    /// 「ワークスペースをスキャン…」: the Git repositories under a folder, as the
+    /// first-launch block offers (change 329: it was the projects page's).
+    Scan,
 }
 
 impl ColumnAdd {
@@ -24,6 +27,7 @@ impl ColumnAdd {
         match self {
             ColumnAdd::Session => tr("新しいセッション…"),
             ColumnAdd::Project => tr("プロジェクトを追加…"),
+            ColumnAdd::Scan => tr("ワークスペースをスキャン…"),
         }
     }
 }
@@ -35,7 +39,8 @@ pub(crate) fn column_add_menu_id() -> egui::Id {
 }
 
 /// What the + and the empty space offer, top to bottom.
-pub(crate) const COLUMN_ADD_CHOICES: [ColumnAdd; 2] = [ColumnAdd::Session, ColumnAdd::Project];
+pub(crate) const COLUMN_ADD_CHOICES: [ColumnAdd; 3] =
+    [ColumnAdd::Session, ColumnAdd::Project, ColumnAdd::Scan];
 
 impl OperonApp {
     /// Acts on a choice from any of the column's menus.
@@ -43,6 +48,7 @@ impl OperonApp {
         match choice {
             ColumnAdd::Session => self.open_new_session(),
             ColumnAdd::Project => self.open_folder_picker(FolderPickerTarget::SessionColumn),
+            ColumnAdd::Scan => self.choose_workspace_folder(),
         }
     }
 
@@ -85,8 +91,14 @@ impl OperonApp {
             // register_project_folder has said why.
             Err(_) => return,
         };
-        self.page = Page::Sessions;
-        self.select_workspace_project(project_id);
+        // Beside a project's detail, the added one's detail; otherwise the
+        // terminals, as from the column it always was (change 329).
+        if self.page == Page::Project {
+            self.open_project_detail(project_id);
+        } else {
+            self.page = Page::Sessions;
+            self.select_workspace_project(project_id);
+        }
         self.notice = Some(notice.into());
         if !self.session_arrangement.unfolded.contains(&project_id) {
             // Says so itself when the order file cannot be written.

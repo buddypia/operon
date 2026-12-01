@@ -4982,7 +4982,7 @@ pub(crate) fn the_copy_button_hands_over_a_command_each_cli_can_run() {
 #[test]
 pub(crate) fn starts_with_onboarding_until_a_project_exists() {
     let empty = Store::default();
-    assert_eq!(initial_page(&empty), Page::Projects);
+    assert_eq!(initial_page(&empty), Page::Project);
 
     let with_project = Store {
         projects: vec![Project {
@@ -7292,7 +7292,7 @@ pub(crate) fn the_brand_is_drawn_as_artwork_and_not_from_the_glyph_vocabulary() 
     // anywhere would let one of these two go back to text and still reach the
     // total. So the bodies are found wherever they are, and each is asked
     // separately. Lesson 014.
-    for function in ["ui_topbar", "ui_projects"] {
+    for function in ["ui_topbar", "ui_first_launch"] {
         let body = rust_function_body(function)
             .unwrap_or_else(|| panic!("{function} が src/ のどこにもありません"));
         assert!(
@@ -9889,7 +9889,7 @@ pub(crate) fn opening_worktrees_from_a_session_action_selects_its_project() {
     app.open_project_worktrees(project_id);
 
     assert_eq!(app.selected_project, Some(project_id));
-    assert_eq!(app.page, Page::Projects);
+    assert_eq!(app.page, Page::Project);
     assert_eq!(app.project_tab, ProjectTab::Worktrees);
     fs::remove_dir_all(root).unwrap();
 }
@@ -37968,7 +37968,7 @@ pub(crate) fn test_open_terminal_target_worktree_switching_cache_isolation() {
         path: "src/lib.rs".into(),
         line: Some(42),
     });
-    assert_eq!(app.page, Page::Projects);
+    assert_eq!(app.page, Page::Project);
     let active_doc = app.active_document.as_ref().unwrap();
     assert_eq!(
         active_doc.root,
@@ -40285,7 +40285,7 @@ pub(crate) fn a_document_rooted_outside_the_project_is_not_offered_a_diff() {
         added_at: 0,
     };
     app.store.projects.push(project.clone());
-    app.page = Page::Projects;
+    app.page = Page::Project;
     app.selected_project = Some(project.id);
     app.project_tab = ProjectTab::Files;
 
@@ -41379,8 +41379,10 @@ pub(crate) fn git_command_scrubs_inherited_git_environment_variables() {
     assert!(env_removals.contains(&"GIT_COMMON_DIR".to_string()));
     fs::remove_dir_all(&root).ok();
 }
+/// Change 044's confirmation, in the project's detail since change 329 took
+/// the card list away.
 #[test]
-pub(crate) fn the_project_list_offers_inline_deletion_and_confirmation() {
+pub(crate) fn the_project_detail_offers_deletion_and_confirmation() {
     let root = temporary_directory("proj-list-del");
     let proj_dir = root.join("my-project");
     fs::create_dir_all(&proj_dir).unwrap();
@@ -41404,7 +41406,7 @@ pub(crate) fn the_project_list_offers_inline_deletion_and_confirmation() {
     let draw = |app: &mut OperonApp| {
         let output = context.run_ui(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                app.ui_projects(ui);
+                app.ui_project_centre(ui);
             });
         });
         output
@@ -41417,6 +41419,7 @@ pub(crate) fn the_project_list_offers_inline_deletion_and_confirmation() {
             .collect::<Vec<String>>()
     };
 
+    app.open_project_detail(project_id);
     let labels = draw(&mut app);
     assert!(labels.iter().any(|l| l.contains("my-project")));
     assert_eq!(app.pending_project_removal, None);
@@ -41425,7 +41428,7 @@ pub(crate) fn the_project_list_offers_inline_deletion_and_confirmation() {
     let labels_pending = draw(&mut app);
     assert!(labels_pending
         .iter()
-        .any(|l| l.contains("「my-project」を Operon から削除しますか？")));
+        .any(|l| l.contains("このプロジェクトを Operon から削除しますか？")));
     assert!(labels_pending.iter().any(|l| l.contains("Operon から削除")));
     assert!(labels_pending.iter().any(|l| l.contains("キャンセル")));
 
@@ -45361,8 +45364,8 @@ pub(crate) fn test_session_file_tree_expand_collapse_state() {
     assert!(shapes_reopened.iter().any(|s| s.contains("sub")));
     assert!(shapes_reopened.iter().any(|s| s.contains("deep.rs")));
 
-    // 7. Verify shared expansion state with Page::Projects
-    fixture.app.page = Page::Projects;
+    // 7. Verify shared expansion state with Page::Project
+    fixture.app.page = Page::Project;
     fixture.app.project_tab = ProjectTab::Files;
     assert!(fixture
         .app
@@ -47316,11 +47319,13 @@ pub(crate) fn test_titlebar_controls_and_traffic_lights_do_not_drag_or_maximize(
     );
     assert!(!app.window_maximized);
 
-    // 2. Nav tab interaction: clicking on the "プロジェクト" nav tab, found
-    // where the last frame drew it rather than at a typed coordinate.
+    // 2. Nav tab interaction: clicking on the "セッション" nav tab (change
+    // 329 took プロジェクト off the toolbar), found where the last frame drew
+    // it rather than at a typed coordinate.
     app.page = Page::Home;
-    let nav_pos = drawn_text_rect(&output_dbl, |text| text.ends_with("プロジェクト"))
-        .expect("the projects tab is drawn")
+    let sessions_tab = format!("{ICON_SHOW}  {}", tr("セッション"));
+    let nav_pos = drawn_text_rect(&output_dbl, |text| text == sessions_tab)
+        .expect("the sessions tab is drawn")
         .center();
     let mut raw_input = egui::RawInput::default();
     raw_input.screen_rect = Some(egui::Rect::from_min_size(
@@ -47346,8 +47351,8 @@ pub(crate) fn test_titlebar_controls_and_traffic_lights_do_not_drag_or_maximize(
     let output_nav = ctx.run_ui(raw_input, |ctx| {
         app.ui_topbar(ctx);
     });
-    // Click was handled by nav tab, switching page to Projects
-    assert_eq!(app.page, Page::Projects);
+    // Click was handled by nav tab, switching page to Sessions
+    assert_eq!(app.page, Page::Sessions);
     let cmds_nav = &output_nav.viewport_output[&egui::ViewportId::ROOT].commands;
     assert!(!cmds_nav.contains(&egui::ViewportCommand::Maximized(true)));
     assert!(!cmds_nav.contains(&egui::ViewportCommand::StartDrag));
@@ -48040,8 +48045,9 @@ pub(crate) fn test_titlebar_adversarial_comprehensive_matrix() {
         "Home tab must not StartDrag"
     );
 
-    // 2. Projects nav tab
-    let proj_pos = tab_at("プロジェクト");
+    // 2. Sessions nav tab (change 329 took プロジェクト off the toolbar)
+    let proj_pos = tab_at(&format!("{ICON_SHOW}  {}", tr("セッション")));
+    app.page = Page::Home;
     let click_proj = render_frame(
         &mut app,
         4.0,
@@ -48064,8 +48070,8 @@ pub(crate) fn test_titlebar_adversarial_comprehensive_matrix() {
     );
     assert_eq!(
         app.page,
-        Page::Projects,
-        "Projects tab click must navigate to Projects"
+        Page::Sessions,
+        "Sessions tab click must navigate to Sessions"
     );
     assert!(!click_proj.viewport_output[&egui::ViewportId::ROOT]
         .commands
@@ -48076,14 +48082,14 @@ pub(crate) fn test_titlebar_adversarial_comprehensive_matrix() {
         !dbl_proj.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::Maximized(true)),
-        "Projects tab must not maximize"
+        "Sessions tab must not maximize"
     );
     let drag_proj = simulate_drag_with_btn(&mut app, proj_pos, egui::PointerButton::Primary, 6.0);
     assert!(
         !drag_proj.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::StartDrag),
-        "Projects tab must not StartDrag"
+        "Sessions tab must not StartDrag"
     );
 
     // 3. Traffic lights inset area (x = 35.0, 26.0)
@@ -49732,6 +49738,10 @@ pub(crate) fn switching_the_sheets_project_keeps_the_request_and_the_page() {
         added_at: 0,
     };
     app.store.projects.push(other.clone());
+    // A page without the session column: the fixture's empty store started
+    // on `Page::Project`, which since change 329 draws the column and so
+    // switches the column's project as the sheet opens.
+    app.page = Page::Home;
     let session = Uuid::new_v4();
     app.selected_session = Some(session);
     app.session_library_open = true;
@@ -49838,7 +49848,7 @@ pub(crate) fn the_worktree_tabs_new_session_opens_the_sheet_there() {
             },
         ]),
     );
-    app.page = Page::Projects;
+    app.page = Page::Project;
     app.project_tab = ProjectTab::Worktrees;
     let context = egui::Context::default();
     let mut pass = |ctx: &egui::Context| {
@@ -50152,7 +50162,7 @@ pub(crate) fn page_shortcuts_do_not_reach_past_the_launch_sheet() {
         ..Default::default()
     };
     let _ = context.run_ui(input, |ctx| app.handle_app_shortcuts(ctx));
-    assert_eq!(app.page, Page::Projects, "⌘2 still goes to Projects");
+    assert_eq!(app.page, Page::Project, "⌘2 still goes to Projects");
     fs::remove_dir_all(&root).ok();
 }
 
@@ -50270,7 +50280,7 @@ pub(crate) fn tab_counts_come_from_the_caches() {
 pub(crate) fn the_tab_row_draws_its_counts() {
     let (mut app, project, root) = launch_screen_fixture("tab-row");
     seed_tab_caches(&mut app, &project, &root);
-    app.page = Page::Projects;
+    app.page = Page::Project;
     let context = egui::Context::default();
     let mut draw = || {
         context.run_ui(
@@ -50282,7 +50292,7 @@ pub(crate) fn the_tab_row_draws_its_counts() {
                 ..Default::default()
             },
             |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| app.ui_projects(ui));
+                egui::CentralPanel::default().show(ctx, |ui| app.ui_project_centre(ui));
             },
         )
     };
@@ -53214,12 +53224,12 @@ pub(crate) fn opening_a_waiting_session_that_is_not_running_asks_for_no_focus() 
 pub(crate) fn the_next_waiting_chord_with_an_empty_queue_changes_nothing() {
     let root = temporary_directory("attention-empty");
     let (mut app, first, _second) = app_with_two_sessions(&root);
-    app.page = Page::Projects;
+    app.page = Page::Project;
     app.selected_session = Some(first);
     app.track_attention(Instant::now());
     assert!(app.attention_order.is_empty());
     app.open_next_waiting_session();
-    assert_eq!(app.page, Page::Projects);
+    assert_eq!(app.page, Page::Project);
     assert_eq!(app.selected_session, Some(first));
     assert_eq!(app.terminal_focus_request, None);
     assert_eq!(
@@ -56547,7 +56557,7 @@ pub(crate) fn a_session_rows_menus_offer_stop_and_remove() {
     let unread: fn(&OperonApp, Uuid) -> bool = |app, id| app.is_session_unread(id);
     let renaming: fn(&OperonApp, Uuid) -> bool = |app, id| app.renaming_session == Some(id);
     let worktrees: fn(&OperonApp, Uuid) -> bool =
-        |app, _| app.page == Page::Projects && app.project_tab == ProjectTab::Worktrees;
+        |app, _| app.page == Page::Project && app.project_tab == ProjectTab::Worktrees;
     for (item, done) in [
         ("未読にする", unread),
         ("名前を変更", renaming),
@@ -68772,7 +68782,7 @@ fn workspace_project_picker_history_does_not_mark_a_hidden_terminal_read() {
     app.select_session(first);
     let ctx = egui::Context::default();
     workspace_pointer_frame(&mut app, &ctx, Vec::new());
-    app.page = Page::Projects;
+    app.page = Page::Project;
     app.select_project(Some(other));
     assert_eq!(app.selected_session, None);
     app.unread_sessions.insert(first);
@@ -71566,7 +71576,7 @@ pub(crate) fn session_column_project_heading_keeps_its_operations() {
         "open_project_session_setup(project.id)",
         "Some(ColumnDrag::Project(project.id))",
         "targets.push(project.id,",
-        "select_workspace_project(project_id)",
+        "open_detail = Some(project_id)",
     ] {
         assert!(
             column.contains(needle),
@@ -77167,7 +77177,7 @@ fn relaunch_270_fixture(label: &str) -> Relaunch270 {
     };
     let mut app = OperonApp::from_state(data_file, store, tools, None);
     app.selected_session = Some(ids.5);
-    app.page = Page::Projects;
+    app.page = Page::Project;
     Relaunch270 {
         root,
         app,
@@ -77275,7 +77285,7 @@ pub(crate) fn sessions_running_at_the_quit_come_back_when_their_terminal_is_gone
         Some(fixture.alive),
         "再開で選択が動きました"
     );
-    assert_eq!(app.page, Page::Projects, "再開で画面が切り替わりました");
+    assert_eq!(app.page, Page::Project, "再開で画面が切り替わりました");
     assert_eq!(
         relaunch_270_find(app, fixture.claude_without_id).status,
         SessionStatus::Lost
@@ -77427,7 +77437,7 @@ pub(crate) fn the_relaunch_says_how_many_sessions_it_reopened() {
         "再開の失敗で起動ダイアログが開きました"
     );
     assert_eq!(fixture.app.selected_session, Some(fixture.alive));
-    assert_eq!(fixture.app.page, Page::Projects);
+    assert_eq!(fixture.app.page, Page::Project);
 
     // A quiet launch that succeeds keeps the notice, the selection, and the
     // page — even for the session that is selected.
@@ -77455,7 +77465,7 @@ pub(crate) fn the_relaunch_says_how_many_sessions_it_reopened() {
     assert_eq!(fixture.app.selected_session, Some(fixture.terminal));
     assert_eq!(
         fixture.app.page,
-        Page::Projects,
+        Page::Project,
         "静かな起動の完了で画面が切り替わりました"
     );
     fs::remove_dir_all(&fixture.root).ok();
@@ -78523,7 +78533,7 @@ pub(crate) fn shortcut_272_command_t_opens_a_terminal_like_the_plus() {
             .contains("tmux が必要")
     };
 
-    for page in [Page::Sessions, Page::Home, Page::Projects] {
+    for page in [Page::Sessions, Page::Home, Page::Project] {
         app.page = page;
         app.notice = None;
         shortcut_272_frame(
@@ -85838,7 +85848,7 @@ pub(crate) fn tui_perf_292_session_workspace_steady_frame_and_module_budget() {
                         app.ui_workspace_projects(ui);
                     });
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    app.ui_tab_workspace(ui);
+                    app.ui_tab_workspace(ui, false);
                 });
             },
         );
@@ -86871,7 +86881,7 @@ pub(crate) fn launch_294_folder_dropped_on_the_sheet_becomes_its_project() {
     assert_eq!(app.store.projects.len(), 3);
     assert_eq!(
         app.page,
-        Page::Projects,
+        Page::Project,
         "without the sheet a drop is as before"
     );
     fs::remove_dir_all(&root).ok();
@@ -97090,8 +97100,10 @@ pub(crate) fn screen_flow_reaches_every_page_and_every_way_resolves() {
                 actions.contains(key),
                 "{from} → {to}: 操作 {key} はキー割り当てにありません"
             );
-            // A page key lands on its page and nowhere else: `page.projects`
-            // goes to the screen whose `page:` is `Projects`.
+            // A page key lands on its page and nowhere else: `page.sessions`
+            // goes to the screen whose `page:` is `Sessions`. `page.projects`
+            // kept its id when change 329 made the page `Project`, because a
+            // keymap file names the id, so a plural `s` is not a difference.
             if let Some(name) = key.strip_prefix("page.") {
                 let landed = screens
                     .iter()
@@ -97099,8 +97111,8 @@ pub(crate) fn screen_flow_reaches_every_page_and_every_way_resolves() {
                     .and_then(|screen| screen.get("page"))
                     .map(|page| page.to_lowercase());
                 assert_eq!(
-                    landed.as_deref(),
-                    Some(name),
+                    landed.as_deref().map(|page| page.trim_end_matches('s')),
+                    Some(name.trim_end_matches('s')),
                     "{from} → {to}: {key} はこのページへ行きません"
                 );
             }
@@ -99060,7 +99072,9 @@ pub(crate) fn folder_317_every_entry_opens_the_picker() {
     let screens =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/screens.rs"))
             .expect("screens.rs is read");
-    assert_eq!(screens.matches("self.choose_project_folder()").count(), 3);
+    // The first-launch button and the palette (change 329 took the projects
+    // page's header button with the page).
+    assert_eq!(screens.matches("self.choose_project_folder()").count(), 2);
     for source in [
         "src/app.rs",
         "src/app/screens.rs",
@@ -99090,7 +99104,7 @@ pub(crate) fn folder_317_opening_a_typed_folder_adds_the_project() {
         app.selected_project().map(|project| project.path.clone()),
         Some(other.clone())
     );
-    assert_eq!(app.page, Page::Projects);
+    assert_eq!(app.page, Page::Project);
     assert_eq!(
         app.notice.as_deref(),
         Some(tr("プロジェクトを追加しました。"))
@@ -105675,5 +105689,751 @@ pub(crate) fn folder_328_back_skips_the_folder_already_shown() {
         a,
         "a remembered text equal to the field is passed over"
     );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329: one pass of the toolbar alone.
+fn project_329_toolbar(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |root| app.ui_topbar(root),
+    )
+}
+
+/// Change 329: the column's fixture with a second, sessionless project `q`.
+fn project_329_two_projects(label: &str) -> (OperonApp, PathBuf, Uuid, Uuid) {
+    let root = temporary_directory(label);
+    let (mut app, _first, _second) = app_with_two_sessions(&root);
+    let first = app.store.projects[0].id;
+    let other = root.join("q");
+    fs::create_dir_all(&other).unwrap();
+    let second = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: second,
+        path: other,
+        name: "q".to_owned(),
+        added_at: now(),
+    });
+    app.show_session_inspector = false;
+    (app, root, first, second)
+}
+
+/// Change 329, R1: the toolbar has ホーム and セッション, セッション is current
+/// beside a project's detail, and pressing it brings the terminals back.
+#[test]
+pub(crate) fn project_329_the_toolbar_has_no_projects_tab() {
+    let (mut app, _project, root) = launch_screen_fixture("project-329-r1");
+    app.page = Page::Project;
+    let ctx = egui::Context::default();
+    project_329_toolbar(&mut app, &ctx, Vec::new());
+    let output = project_329_toolbar(&mut app, &ctx, Vec::new());
+    let projects = format!("{ICON_PROJECT}  {}", tr("プロジェクト"));
+    assert!(
+        !painted_texts(&output).contains(&projects),
+        "no プロジェクト tab in the toolbar"
+    );
+    let sessions = format!("{ICON_SHOW}  {}", tr("セッション"));
+    let drawn = column_319_texts(&output, |t| t == sessions);
+    let palette = app.store.theme.palette();
+    assert!(
+        drawn
+            .iter()
+            .any(|(_, _, ink)| *ink == palette.selected_ink()),
+        "セッション is current beside the detail: {drawn:?}"
+    );
+    let at = drawn[0].0.center();
+    for pressed in [true, false] {
+        project_329_toolbar(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+    }
+    assert_eq!(app.page, Page::Sessions);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329, R2: a name in the column opens that project's detail, and the
+/// detail holds the project across frames.
+#[test]
+pub(crate) fn project_329_a_name_in_the_column_opens_its_detail() {
+    let (mut app, root, _first, second) = project_329_two_projects("project-329-r2");
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let at = column_rect(&output, "q")
+        .expect("q is in the column")
+        .center();
+    sidebar_302_click(&mut app, &ctx, at, egui::PointerButton::Primary);
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.selected_project, Some(second));
+    assert_eq!(app.workspace_project, Some(second));
+    let output = sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.selected_project, Some(second), "the detail holds q");
+    let texts = painted_texts(&output);
+    assert!(texts.iter().any(|t| t == tr("ターミナルに戻る")));
+    assert!(
+        column_rect(&output, "q").is_some(),
+        "the column stays beside the detail"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329, R3: 「ターミナルに戻る」 and a session row both bring the
+/// terminals back.
+#[test]
+pub(crate) fn project_329_back_to_the_terminal_from_the_detail() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-r3");
+    let ctx = egui::Context::default();
+    app.open_project_detail(first);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    assert!(
+        !painted_texts(&output)
+            .iter()
+            .any(|t| t.contains("プロジェクト /")),
+        "no breadcrumb back to a list"
+    );
+    column_319_click(&mut app, &ctx, tr("ターミナルに戻る"));
+    assert_eq!(app.page, Page::Sessions);
+
+    app.open_project_detail(first);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let at = column_rect(&output, "first")
+        .expect("a session row is in the column")
+        .center();
+    sidebar_302_click(&mut app, &ctx, at, egui::PointerButton::Primary);
+    assert_eq!(app.page, Page::Sessions, "a session row opens its terminal");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329, R4: every way into a project opens its detail beside the
+/// column, with the workspace on the same project.
+#[test]
+pub(crate) fn project_329_every_way_in_opens_the_detail_on_the_session_page() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-r4");
+    let opened = |app: &OperonApp, id: Uuid| {
+        app.page == Page::Project
+            && app.selected_project == Some(id)
+            && app.workspace_project == Some(id)
+    };
+
+    // ⌘2 on the column's chosen project; the binding is still there.
+    assert!(Keymap::defaults().chord_for("page.projects").is_some());
+    app.page = Page::Home;
+    app.select_workspace_project(second);
+    let context = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+            key_press(egui::Key::Num2, egui::Modifiers::COMMAND),
+        ],
+        ..Default::default()
+    };
+    let _ = context.run_ui(input, |ctx| app.handle_app_shortcuts(ctx));
+    assert!(opened(&app, second), "⌘2 opens the chosen project");
+
+    // The palette: its action, and a project row.
+    app.page = Page::Home;
+    app.selected_project = None;
+    app.workspace_project = None;
+    app.activate_palette_entry(&PaletteKind::Action("Open Projects"));
+    assert!(opened(&app, first), "with none chosen, the first");
+    app.page = Page::Home;
+    app.activate_palette_entry(&PaletteKind::Project(second));
+    assert!(opened(&app, second), "a palette row opens its project");
+
+    // The session menu's worktree.
+    app.page = Page::Home;
+    app.open_project_worktrees(first);
+    assert!(opened(&app, first));
+    assert_eq!(app.project_tab, ProjectTab::Worktrees);
+
+    // A folder added, and one added again.
+    let added = root.join("added");
+    fs::create_dir_all(&added).unwrap();
+    app.page = Page::Home;
+    assert!(app.add_project_path(added.clone()));
+    let new = app.store.projects.last().unwrap().id;
+    assert!(opened(&app, new), "an added project opens");
+    assert_eq!(app.project_tab, ProjectTab::Overview);
+    app.page = Page::Settings;
+    assert!(!app.add_project_path(added.clone()));
+    assert!(opened(&app, new), "a re-added project opens");
+
+    // The column's picker: beside a detail, the added one's detail;
+    // otherwise the terminals, as change 319 decided.
+    let beside = root.join("beside");
+    fs::create_dir_all(&beside).unwrap();
+    app.open_project_detail(first);
+    app.apply_column_project_folder(Some(beside));
+    let beside_id = app.store.projects.last().unwrap().id;
+    assert!(opened(&app, beside_id), "from the detail, the added detail");
+    let terminals = root.join("terminals");
+    fs::create_dir_all(&terminals).unwrap();
+    app.page = Page::Sessions;
+    app.apply_column_project_folder(Some(terminals));
+    assert_eq!(app.page, Page::Sessions);
+
+    // A file opened from away lands on the detail's Files tab, not in a
+    // terminal-side tab.
+    let file = root.join("note.md");
+    fs::write(&file, "# note\n").unwrap();
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .cloned()
+        .unwrap();
+    app.page = Page::Home;
+    let tabs_before = app
+        .workspace
+        .groups
+        .iter()
+        .map(|g| g.tabs.len())
+        .sum::<usize>();
+    app.navigate_to_file(&project, root.clone(), PathBuf::from("note.md"), Some(1));
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.project_tab, ProjectTab::Files);
+    assert_eq!(
+        app.workspace
+            .groups
+            .iter()
+            .map(|g| g.tabs.len())
+            .sum::<usize>(),
+        tabs_before,
+        "no workspace tab for a file opened from away"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329, R5: several folders dropped, and a scan into an empty list,
+/// land on the terminals: the column lists them.
+#[test]
+pub(crate) fn project_329_several_folders_land_on_the_session_page() {
+    let (mut app, _project, root) = launch_screen_fixture("project-329-r5");
+    let one = root.join("one");
+    let two = root.join("two");
+    fs::create_dir_all(&one).unwrap();
+    fs::create_dir_all(&two).unwrap();
+    app.page = Page::Home;
+    app.route_dropped_folders(vec![dropped_file(one), dropped_file(two)]);
+    assert_eq!(app.store.projects.len(), 3);
+    assert_eq!(app.page, Page::Sessions);
+
+    let scan_root = temporary_directory("project-329-r5-scan");
+    let workspace = scan_root.join("workspace");
+    let repo = workspace.join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let mut empty = test_app(scan_root.join("store-v2.json"));
+    empty.page = Page::Project;
+    empty.finish_workspace_import(workspace, vec![repo], false);
+    assert_eq!(empty.store.projects.len(), 1);
+    assert_eq!(empty.page, Page::Sessions);
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&scan_root).ok();
+}
+
+/// Change 329, R6: with no project the detail is the first-launch block, and
+/// with projects but none chosen it chooses one.
+#[test]
+pub(crate) fn project_329_no_project_shows_the_first_launch_block() {
+    assert_eq!(initial_page(&Store::default()), Page::Project);
+    let root = temporary_directory("project-329-r6");
+    let mut app = test_app(root.join("store-v2.json"));
+    app.page = initial_page(&app.store);
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let texts = painted_texts(&output);
+    for text in [
+        tr("まずはプロジェクトを開いてください"),
+        tr("プロジェクトフォルダを選択…"),
+        tr("ワークスペースをスキャン…"),
+        tr("最初のセッションを始める前に"),
+        tr("プロジェクトがありません"),
+    ] {
+        assert!(texts.iter().any(|t| t == text), "{text} is drawn");
+    }
+
+    let (mut app, root2, first, _second) = project_329_two_projects("project-329-r6b");
+    app.page = Page::Project;
+    app.selected_project = None;
+    app.workspace_project = None;
+    sidebar_302_settled(&mut app, &ctx);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.selected_project, Some(first), "the detail chooses one");
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&root2).ok();
+}
+
+/// Change 329, R7: the column's + offers a scan, from the one list both its
+/// menus draw.
+#[test]
+pub(crate) fn project_329_the_column_menu_offers_a_scan() {
+    assert!(COLUMN_ADD_CHOICES.contains(&ColumnAdd::Scan));
+    assert_eq!(ColumnAdd::Scan.label(), tr("ワークスペースをスキャン…"));
+    let (mut app, root, _first, _second) = project_329_two_projects("project-329-r7");
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let plus = column_319_heading_plus(&output);
+    sidebar_302_click(&mut app, &ctx, plus, egui::PointerButton::Primary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    assert!(
+        painted_texts(&menu)
+            .iter()
+            .any(|t| t == tr("ワークスペースをスキャン…")),
+        "the + menu offers a scan"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329, R8: a heading's right-click offers removal, which asks in the
+/// detail; a removed project leaves the detail for the terminals.
+#[test]
+pub(crate) fn project_329_a_heading_offers_removal_through_the_detail() {
+    let (mut app, root, _first, second) = project_329_two_projects("project-329-r8");
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let at = column_rect(&output, "q")
+        .expect("q is in the column")
+        .center();
+    sidebar_302_click(&mut app, &ctx, at, egui::PointerButton::Secondary);
+    column_319_click(&mut app, &ctx, tr("プロジェクトを削除"));
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.selected_project, Some(second));
+    assert_eq!(app.pending_project_removal, Some(second));
+    let output = sidebar_302_settled(&mut app, &ctx);
+    assert!(painted_texts(&output)
+        .iter()
+        .any(|t| t == tr("このプロジェクトを Operon から削除しますか？")));
+    app.remove_project(second);
+    assert!(app.store.projects.iter().all(|p| p.id != second));
+    assert_eq!(app.page, Page::Sessions, "the terminals, while one is left");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329, R9: beside the detail the column works as beside the
+/// terminals — a held drag is not cancelled by the page, a notice floats
+/// rather than taking a row — and the inspector docks are hidden.
+#[test]
+pub(crate) fn project_329_the_column_works_the_same_beside_the_detail() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-r9");
+    for session in &mut app.store.sessions {
+        session.status = SessionStatus::Exited;
+    }
+    app.ports_scanned_at = Some(Instant::now());
+    app.last_session_refresh = Instant::now();
+    let context = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let held = egui::pos2(40.0, 200.0);
+    for (page, kept) in [(Page::Project, true), (Page::Home, false)] {
+        app.page = page;
+        app.workspace_column_drag = Some(ColumnDrag::Project(first));
+        let _ = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 820.0),
+                )),
+                events: vec![
+                    egui::Event::PointerMoved(held),
+                    egui::Event::PointerButton {
+                        pos: held,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| app_frame(&mut app, ctx, &mut frame),
+        );
+        assert_eq!(
+            app.workspace_column_drag.is_some(),
+            kept,
+            "{page:?}: a held drag is the column's to end"
+        );
+        app.workspace_column_drag = None;
+    }
+
+    let ctx = egui::Context::default();
+    app.open_project_detail(first);
+    app.notice = Some("通知のテスト".to_owned());
+    let output = sidebar_302_settled(&mut app, &ctx);
+    assert!(
+        !painted_texts(&output).iter().any(|t| t == "通知のテスト"),
+        "beside the column a notice takes no row"
+    );
+    app.page = Page::Home;
+    let output = sidebar_302_settled(&mut app, &ctx);
+    assert!(
+        painted_texts(&output).iter().any(|t| t == "通知のテスト"),
+        "elsewhere it does, so the check above can fail"
+    );
+    app.notice = None;
+
+    app.show_session_inspector = true;
+    app.page = Page::Sessions;
+    let session = app.store.sessions[0].id;
+    app.open_session_in_terminal(session);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    assert!(
+        painted_texts(&output)
+            .iter()
+            .any(|t| t.contains(tr("会話"))),
+        "the inspector shows beside the terminals"
+    );
+    app.open_project_detail(first);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    assert!(
+        !painted_texts(&output)
+            .iter()
+            .any(|t| t.contains(tr("会話"))),
+        "and not beside the detail"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329, R10: the card list and the manual path panel are drawn
+/// nowhere.
+#[test]
+pub(crate) fn project_329_the_card_list_and_manual_entry_are_gone() {
+    let screens = include_str!("app/screens.rs");
+    assert!(!screens.contains("\"project-row\""), "no project card");
+    assert!(!screens.contains("パスを手入力"), "no manual path panel");
+    let app = include_str!("app.rs");
+    assert!(!app.contains("show_manual_project_entry"));
+    assert!(!app.contains("project_path_input"));
+}
+
+/// Change 329 (verification): the palette's file row from away lands on the
+/// detail's Files tab of that project.
+#[test]
+pub(crate) fn project_329_v_the_palette_file_row_lands_on_files() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-v1");
+    let project_root = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .unwrap()
+        .path
+        .clone();
+    fs::write(project_root.join("note.md"), "# note\n").unwrap();
+    app.open_project_detail(second);
+    app.project_tab = ProjectTab::Overview;
+    app.page = Page::Home;
+    app.activate_palette_entry(&PaletteKind::File {
+        project: first,
+        path: PathBuf::from("note.md"),
+        line: Some(1),
+    });
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.project_tab, ProjectTab::Files);
+    assert_eq!(app.selected_project, Some(first));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): removing the last project stays on the
+/// first-launch view; removing one of several returns to the terminals.
+#[test]
+pub(crate) fn project_329_v_removal_page_follows_what_remains() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-v2");
+    for session in &mut app.store.sessions {
+        session.status = SessionStatus::Exited;
+    }
+    app.open_project_detail(second);
+    app.remove_project(second);
+    assert_eq!(app.page, Page::Sessions);
+    app.open_project_detail(first);
+    app.remove_project(first);
+    assert!(app.store.projects.is_empty());
+    assert_eq!(app.page, Page::Project, "no project: the first-launch view");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): R9, the checks that mean "a terminal is on
+/// screen" stay Sessions-only.
+#[test]
+pub(crate) fn project_329_v_terminal_checks_stay_sessions_only() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v3");
+    app.page = Page::Sessions;
+    let session = app.store.sessions[0].id;
+    app.open_session_in_terminal(session);
+    assert!(app.is_session_on_screen(session), "on the terminals");
+    app.open_project_detail(first);
+    assert_eq!(app.page, Page::Project);
+    assert!(
+        !app.is_session_on_screen(session),
+        "no terminal is on screen beside the detail"
+    );
+
+    // Cmd+W is not read beside the detail.
+    let tabs = |app: &OperonApp| {
+        app.workspace
+            .groups
+            .iter()
+            .map(|g| g.tabs.len())
+            .sum::<usize>()
+    };
+    let before = tabs(&app);
+    assert!(before > 0);
+    let context = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+            key_press(egui::Key::W, egui::Modifiers::COMMAND),
+        ],
+        ..Default::default()
+    };
+    let _ = context.run_ui(input, |ctx| app.handle_app_shortcuts(ctx));
+    assert_eq!(tabs(&app), before, "Cmd+W closes nothing beside the detail");
+    assert_eq!(app.page, Page::Project);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): a document opened from the detail makes no
+/// workspace tab, and the editor jump is kept off Sessions.
+#[test]
+pub(crate) fn project_329_v_open_document_beside_the_detail_makes_no_tab() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v4");
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .cloned()
+        .unwrap();
+    fs::write(project.path.join("a.md"), "# a\n").unwrap();
+    app.open_project_detail(first);
+    let count = |app: &OperonApp| {
+        app.workspace
+            .groups
+            .iter()
+            .map(|g| g.tabs.len())
+            .sum::<usize>()
+    };
+    let before = count(&app);
+    app.navigate_to_file(
+        &project,
+        project.path.clone(),
+        PathBuf::from("a.md"),
+        Some(3),
+    );
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.editor_jump_line, Some(3));
+    assert_eq!(count(&app), before);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): the corner toast floats a persistent notice and
+/// the durability warning beside the detail, and not on Home.
+#[test]
+pub(crate) fn project_329_v_the_toast_floats_beside_the_detail() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v5");
+    let ctx = egui::Context::default();
+    let run = |app: &mut OperonApp, ctx: &egui::Context| {
+        let palette = app.store.theme.palette();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 820.0),
+                )),
+                ..Default::default()
+            },
+            |root| app.ui_brief_notice_toast(root.ctx(), palette),
+        )
+    };
+    app.open_project_detail(first);
+    app.notice = Some("通知のテスト".to_owned());
+    app.durability_warning = Some("警告のテスト".to_owned());
+    run(&mut app, &ctx);
+    let output = run(&mut app, &ctx);
+    let texts = painted_texts(&output);
+    assert!(
+        texts.iter().any(|t| t == "通知のテスト"),
+        "notice floats: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "警告のテスト"),
+        "warning floats: {texts:?}"
+    );
+    app.page = Page::Home;
+    let output = run(&mut app, &ctx);
+    assert!(
+        !painted_texts(&output).iter().any(|t| t == "警告のテスト"),
+        "elsewhere the warning is in the page, so the check can fail"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): the detail does not select the workspace's
+/// active tab's session, which could belong to another project.
+#[test]
+pub(crate) fn project_329_v_the_detail_keeps_its_project_over_the_active_tab() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-v6");
+    let ctx = egui::Context::default();
+    app.page = Page::Sessions;
+    let session = app.store.sessions[0].id;
+    app.open_session_in_terminal(session);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.selected_project, Some(first));
+    app.open_project_detail(second);
+    sidebar_302_settled(&mut app, &ctx);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.selected_project, Some(second), "the detail holds q");
+    assert_eq!(app.workspace_project, Some(second));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): ⌘2 and the palette's file row set up the
+/// workspace through `open_project_detail` / the page itself, from any page
+/// including Sessions and with a different workspace project.
+#[test]
+pub(crate) fn project_329_v_keymap_and_file_row_from_the_session_page() {
+    let (mut app, root, first, second) = project_329_two_projects("project-329-v7");
+    // Chosen project differs from the workspace's: ⌘2 moves both.
+    app.page = Page::Sessions;
+    app.select_workspace_project(first);
+    app.selected_project = Some(second);
+    let context = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+            key_press(egui::Key::Num2, egui::Modifiers::COMMAND),
+        ],
+        ..Default::default()
+    };
+    let _ = context.run_ui(input, |ctx| app.handle_app_shortcuts(ctx));
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.selected_project, Some(second));
+    assert_eq!(
+        app.workspace_project,
+        Some(second),
+        "⌘2 moves the workspace"
+    );
+
+    // The palette's file row from the session page lands on Files, no tab.
+    let project_root = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .unwrap()
+        .path
+        .clone();
+    fs::write(project_root.join("note.md"), "# note\n").unwrap();
+    app.page = Page::Sessions;
+    let tabs = |app: &OperonApp| {
+        app.workspace
+            .groups
+            .iter()
+            .map(|g| g.tabs.len())
+            .sum::<usize>()
+    };
+    let before = tabs(&app);
+    app.activate_palette_entry(&PaletteKind::File {
+        project: first,
+        path: PathBuf::from("note.md"),
+        line: None,
+    });
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.project_tab, ProjectTab::Files);
+    assert_eq!(tabs(&app), before, "no terminal-side tab from the palette");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): with no project chosen the detail chooses the
+/// workspace's project, with the workspace already set up.
+#[test]
+pub(crate) fn project_329_v_the_detail_chooses_the_workspace_project() {
+    let (mut app, root, _first, second) = project_329_two_projects("project-329-v8");
+    let ctx = egui::Context::default();
+    app.page = Page::Project;
+    app.select_workspace_project(second);
+    app.workspace_initialized = true;
+    app.selected_project = None;
+    sidebar_302_settled(&mut app, &ctx);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.selected_project, Some(second));
+    assert_eq!(app.page, Page::Project);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): drawing the detail does not select a session
+/// from the workspace's active tab.
+#[test]
+pub(crate) fn project_329_v_the_detail_selects_no_session() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v9");
+    let ctx = egui::Context::default();
+    app.page = Page::Sessions;
+    let session = app.store.sessions[0].id;
+    app.open_session_in_terminal(session);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.selected_session, Some(session));
+    app.open_project_detail(first);
+    let other = app.store.sessions[1].id;
+    app.selected_session = Some(other);
+    sidebar_302_settled(&mut app, &ctx);
+    sidebar_302_settled(&mut app, &ctx);
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(
+        app.selected_session,
+        Some(other),
+        "drawing it selects no session"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 329 (verification): the Files tab beside the column keeps its own
+/// document strip.
+#[test]
+pub(crate) fn project_329_v_the_files_tab_keeps_its_document_strip() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-329-v10");
+    let ctx = egui::Context::default();
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == first)
+        .cloned()
+        .unwrap();
+    fs::write(project.path.join("strip-329.md"), "# strip\n").unwrap();
+    app.open_project_detail(first);
+    app.navigate_to_file(
+        &project,
+        project.path.clone(),
+        PathBuf::from("strip-329.md"),
+        None,
+    );
+    assert_eq!(app.project_tab, ProjectTab::Files);
+    assert!(app.active_document.is_some(), "a document is open");
+    sidebar_302_settled(&mut app, &ctx);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let strip = painted_texts(&output)
+        .iter()
+        .filter(|t| t.contains("strip-329.md"))
+        .count();
+    assert!(strip >= 1, "the strip names the document");
+    let with_strip = strip;
+    let _ = with_strip;
     fs::remove_dir_all(&root).ok();
 }
