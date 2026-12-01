@@ -44,19 +44,19 @@
 
 state:
   route: "modify"
-  stage: "plan"
-  status: "planning"
+  stage: "build"
+  status: "in-progress"
   attempts: "0 3"
   questions: "0 7"
   autonomy: "full"
   risk: "low"
-  readiness: "pending"
-  screen: "pending"
+  readiness: "go"
+  screen: "approved"
   features: "project-list project-overview session-column keybindings app-shell palette"
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Write spec.md and screen.md, run the readiness gate, then plan.md. Adopted defaults (agent, no question asked): ⌘2 keeps page.projects and its label and opens the chosen project's detail on the session page, and the パスを手入力 panel is dropped because the folder sheet of change 317 takes a typed path."
+resume: "Build per plan.md order of work, step 1 first (rename Page::Projects to Page::Project with has_session_column and open_project_detail). Adopted defaults (agent, no question asked): ⌘2 keeps page.projects and its label and opens the chosen project detail, the first-launch block stays in the session page centre, and the パスを手入力 panel is dropped because the folder sheet of change 317 takes a typed path."
 
 # What "done" means for this change, and what decides it. A `machine` item names
 # a command; `.claude/hooks/gate-stop.sh` refuses a finish while one is pending.
