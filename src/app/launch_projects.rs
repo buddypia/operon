@@ -70,7 +70,7 @@ pub(crate) fn launch_project_choices(
 
 impl OperonApp {
     /// Makes `path` a project, or finds the project it already is. Navigates
-    /// nowhere: the projects page and the launch sheet each decide that.
+    /// nowhere: its callers and the launch sheet each decide that.
     pub(crate) fn register_project_folder(
         &mut self,
         path: PathBuf,
@@ -140,7 +140,7 @@ impl OperonApp {
             && self.restore_progress.is_none()
     }
 
-    /// Dropped folders: the sheet's while it shows, the projects page's
+    /// Dropped folders: the sheet's while it shows, added as projects
     /// otherwise.
     pub(crate) fn route_dropped_folders(&mut self, dropped: Vec<egui::DroppedFileHandle>) {
         if self.folder_picker.is_some() {

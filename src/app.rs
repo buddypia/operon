@@ -493,9 +493,7 @@ pub(crate) struct OperonApp {
     pub(crate) agent_filter: [bool; 4],
     pub(crate) git_selected_file: Option<String>,
     pub(crate) selected_file: Option<PathBuf>,
-    pub(crate) project_path_input: String,
     pub(crate) workspace_scan_input: String,
-    pub(crate) show_manual_project_entry: bool,
     pub(crate) goal_input: String,
     pub(crate) session_name_input: String,
     pub(crate) selected_agent: String,
@@ -1189,9 +1187,7 @@ impl OperonApp {
             agent_filter: [false; 4],
             git_selected_file: None,
             selected_file: None,
-            project_path_input: String::new(),
             workspace_scan_input: String::new(),
-            show_manual_project_entry: false,
             goal_input: String::new(),
             session_name_input: String::new(),
             selected_agent,
@@ -4540,16 +4536,13 @@ impl OperonApp {
         let project_id = match self.register_project_folder(path) {
             Ok(RegisteredProject::New(project_id)) => project_id,
             Ok(RegisteredProject::Existing(existing_id)) => {
-                self.select_project(Some(existing_id));
-                self.page = Page::Projects;
+                self.open_project_detail(existing_id);
                 self.notice = Some(tr("そのプロジェクトは追加済みのため、開きました。").into());
                 return ProjectAddition::Declined;
             }
             Err(declined) => return declined,
         };
-        self.select_project(Some(project_id));
-        self.project_path_input.clear();
-        self.page = Page::Projects;
+        self.open_project_detail(project_id);
         self.project_tab = ProjectTab::Overview;
         self.notice = Some(tr("プロジェクトを追加しました。").into());
         ProjectAddition::Added
@@ -4573,8 +4566,9 @@ impl OperonApp {
         }
         let duplicates_or_failed = folder_count.saturating_sub(added);
         if folder_count > 1 || rejected_count > 0 || duplicates_or_failed > 0 {
-            self.select_project(None);
-            self.page = Page::Projects;
+            // The column lists what was added; there is no list page to land on
+            // (change 329).
+            self.page = Page::Sessions;
             self.notice = Some(if let Some(error) = save_error {
                 tf!(
                     "{added} 件のプロジェクトフォルダを追加しました。{error}",
@@ -4673,7 +4667,8 @@ impl OperonApp {
         }
         self.workspace_scan_input.clear();
         if was_empty {
-            self.page = Page::Projects;
+            // The column lists what was found (change 329).
+            self.page = Page::Sessions;
             self.select_project(None);
         }
         self.notice = Some(if imported == 0 {
@@ -4733,12 +4728,17 @@ impl OperonApp {
             return;
         }
         // Capture this before select_project clears selected_session: project
-        // selection now follows terminal focus as well as the Projects page.
+        // selection follows terminal focus as well as the project detail.
         let selected_removed = self
             .selected_session
             .is_some_and(|id| self.store.sessions.iter().all(|session| session.id != id));
         self.select_project(None);
         self.project_workspaces.remove(&project_id);
+        // The detail of a project that is gone has nothing to show; the
+        // terminals do, while any project is left (change 329).
+        if self.page == Page::Project && !self.store.projects.is_empty() {
+            self.page = Page::Sessions;
+        }
         if self.workspace_project == Some(project_id) {
             self.workspace = WorkspaceTabs::default();
             self.workspace_project = None;
@@ -6069,7 +6069,7 @@ impl OperonApp {
     pub(crate) fn open_project_session_setup(&mut self, project_id: Uuid) {
         let workspace_context = self.selected_session;
         self.select_project(Some(project_id));
-        if self.page == Page::Sessions {
+        if self.page.has_session_column() {
             // select_project resets the launch draft. Preserve the old
             // workspace's terminal context before saving its tab layout.
             self.set_terminal_session_context(workspace_context);
@@ -6147,9 +6147,38 @@ impl OperonApp {
     }
 
     pub(crate) fn open_project_worktrees(&mut self, project_id: Uuid) {
-        self.select_project(Some(project_id));
+        self.open_project_detail(project_id);
         self.project_tab = ProjectTab::Worktrees;
-        self.page = Page::Projects;
+    }
+
+    /// Show a project's detail beside the session column, on the tab it was
+    /// last on (change 329). Every way into a project comes here, so the
+    /// detail and the workspace's tabs always name the same project: the
+    /// terminals that come back afterwards are that project's.
+    pub(crate) fn open_project_detail(&mut self, project_id: Uuid) {
+        // select_project clears the selected session; keep it as the previous
+        // project's context before its tabs are put away.
+        let workspace_context = self.selected_session;
+        self.select_project(Some(project_id));
+        self.set_terminal_session_context(workspace_context);
+        self.select_workspace_project(project_id);
+        self.page = Page::Project;
+    }
+
+    /// ⌘2 and the palette's 「プロジェクトを開く」: the column's chosen project,
+    /// else the first. With no project the detail page shows the first-launch
+    /// block.
+    pub(crate) fn open_chosen_project_detail(&mut self) {
+        let known = |id: &Uuid| self.store.projects.iter().any(|project| project.id == *id);
+        let chosen = self
+            .selected_project
+            .filter(known)
+            .or(self.workspace_project.filter(known))
+            .or_else(|| self.store.projects.first().map(|project| project.id));
+        match chosen {
+            Some(project_id) => self.open_project_detail(project_id),
+            None => self.page = Page::Project,
+        }
     }
 
     pub(crate) fn open_new_session(&mut self) {
@@ -6912,7 +6941,7 @@ impl eframe::App for OperonApp {
         }
         self.ui_topbar(root);
         // A delayed history click belongs to the page where it was made.
-        if self.page != Page::Sessions {
+        if !self.page.has_session_column() {
             self.pending_history_open = None;
             if self.is_any_drag_active() {
                 self.dock_resize_drag = false;
@@ -6972,18 +7001,11 @@ impl OperonApp {
     pub(crate) fn ui_central_panel(&mut self, root: &mut egui::Ui, palette: &Palette) {
         egui::CentralPanel::default().show(root, |ui| {
             ui.style_mut().spacing.item_spacing = egui::vec2(10.0, 10.0);
-            // Two screens hold something that is as wide as it is and take the
-            // whole window edge to edge: the session workspace, which is a
-            // terminal, and the editor, which is a file tree beside a page of
-            // code. Every other page is inset by a gutter and takes the rest.
-            let full_width = self.page == Page::Sessions
-                || (self.page == Page::Projects
-                    && self.project_tab == ProjectTab::Files
-                    // The tab a person left the last project on is remembered,
-                    // so this has to check that there is a project open —
-                    // otherwise the project list itself would be drawn at full
-                    // width and, worse, outside the scroll area it needs.
-                    && self.selected_project.is_some());
+            // The session column's pages take the whole window edge to edge:
+            // the terminals are as wide as they are, and a project's detail
+            // beside the column scrolls itself (change 329). Every other page
+            // is inset by a gutter and takes the rest.
+            let full_width = self.page.has_session_column();
             let content_width = if full_width {
                 ui.available_width()
             } else {
@@ -7002,9 +7024,10 @@ impl OperonApp {
                         // until the retry clears it, so it has no close button
                         // and wears the warning edge. An ordinary notice is the
                         // result of something the person just did, and closes.
-                        // On Sessions both float over the corner instead, so
-                        // neither ever shifts the terminal workspace.
-                        if self.page != Page::Sessions {
+                        // Beside the session column both float over the corner
+                        // instead, so neither ever shifts the column or the
+                        // terminals.
+                        if !self.page.has_session_column() {
                             if let Some(warning) = self.durability_warning.as_deref() {
                                 banner(ui, palette, ICON_ATTENTION, palette.warning, |ui| {
                                     ui.label(RichText::new(warning).size(13.5).color(palette.text));
@@ -7040,17 +7063,15 @@ impl OperonApp {
                                 self.notice = None;
                             }
                         }
-                        // The two full-width screens also scroll themselves —
-                        // the terminal sticks to the bottom of its own buffer,
-                        // and the editor scrolls its tree and its text
-                        // separately. Wrapping either in the page's scroll
-                        // area would give it an unbounded height and take its
-                        // scrolling away.
-                        if full_width {
-                            match self.page {
-                                Page::Sessions => self.ui_terminal_workspace(ui),
-                                _ => self.ui_projects(ui),
-                            }
+                        // The session column's pages scroll themselves — the
+                        // column and the terminals each in their own area, a
+                        // project's detail in the centre. Wrapping them in the
+                        // page's scroll area would give them an unbounded
+                        // height and take their scrolling away.
+                        if self.page == Page::Project {
+                            self.ui_project_workspace(ui);
+                        } else if full_width {
+                            self.ui_terminal_workspace(ui);
                         } else {
                             egui::ScrollArea::vertical()
                                 .auto_shrink([false, false])
@@ -7058,8 +7079,8 @@ impl OperonApp {
                                     ui.set_min_width(ui.available_width());
                                     match self.page {
                                         Page::Home => self.ui_home(ui),
-                                        Page::Projects => self.ui_projects(ui),
-                                        Page::Sessions => self.ui_terminal_workspace(ui),
+                                        // Drawn above, at full width.
+                                        Page::Project | Page::Sessions => {}
                                         Page::Settings => self.ui_settings(ui),
                                     }
                                 });
@@ -7073,7 +7094,7 @@ impl OperonApp {
 
 pub(crate) fn initial_page(store: &Store) -> Page {
     if store.projects.is_empty() {
-        Page::Projects
+        Page::Project
     } else {
         Page::Home
     }
@@ -7358,9 +7379,21 @@ pub(crate) fn launch_progress_title(progress: &LaunchProgress) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Home,
-    Projects,
+    /// The session page with one project's detail in its centre instead of
+    /// the terminals (change 329: it was a page of its own, beside the column
+    /// that already listed the same projects).
+    Project,
     Sessions,
     Settings,
+}
+
+impl Page {
+    /// Whether the page is drawn with the session column on its left: the
+    /// terminals, and a project's detail beside them (change 329). A check
+    /// that means "the terminals are on screen" asks for `Page::Sessions`.
+    pub(crate) fn has_session_column(self) -> bool {
+        matches!(self, Page::Sessions | Page::Project)
+    }
 }
 
 impl OpenDocument {
@@ -9133,7 +9166,7 @@ impl OperonApp {
             }
         }
         if self.page != Page::Sessions {
-            self.page = Page::Projects;
+            self.page = Page::Project;
         }
         self.selected_project = Some(project.id);
         self.project_tab = ProjectTab::Files;

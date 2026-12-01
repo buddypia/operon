@@ -1,6 +1,6 @@
 //! The in-app folder picker (change 317): one sheet in which a project's
 //! folder is typed as a path, walked to by clicking, or created when it does
-//! not exist yet. The projects page and the launch sheet both open it, and
+//! not exist yet. ⌘O, the session column and the launch sheet open it, and
 //! the macOS dialog stays one button away.
 //!
 //! Nothing here touches the disk in a frame. `list_folder` reads a folder on
@@ -22,7 +22,8 @@ const FOLDER_PICKER_SIDEBAR_WIDTH: f32 = 180.0;
 /// Who opened the picker, and so what opening a folder does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderPickerTarget {
-    /// The projects page, ⌘O, the palette: the folder is added and opened.
+    /// ⌘O, the palette, the first-launch button: the folder is added and its
+    /// detail opened beside the session column (change 329).
     Projects,
     /// The launch sheet: the folder becomes the sheet's project in place.
     LaunchSheet,
@@ -1022,11 +1023,6 @@ impl OperonApp {
             let text = folder_input_text(folder, picker.home.as_deref());
             self.navigate_folder_picker(text);
         }
-    }
-
-    pub(crate) fn add_project(&mut self) {
-        let path = PathBuf::from(self.project_path_input.trim());
-        self.add_project_path(path);
     }
 
     /// 「フォルダを選択…」, ⌘O and the palette's project action.

@@ -1,7 +1,7 @@
 # Spec: プロジェクトの概要とエージェント設定
 
 ## Behaviour
-1. `ProjectTab::Overview` (「概要」) is the first tab and the one a project opens on (project list click, `try_add_project_path`). `ui_overview` draws it. Pinned by `the_project_page_has_six_tabs`.
+1. `ProjectTab::Overview` (「概要」) is the first tab and the one a newly added project opens on (`try_add_project_path`); the detail otherwise keeps the tab it last showed (change 329). `ui_overview` draws it. Pinned by `the_project_page_has_six_tabs`.
 2. On first draw for a project, `ui_overview` requests the git changes snapshot and the worktree list if their caches have no entry for it; it does not re-request each frame.
 3. Three tiles in three columns: 「セッション」 (count of every session record of the project, any status), 「未コミットの変更」 (number of files in the changes snapshot) and 「worktree」 (number of worktrees, main included). A tile whose cache is missing or errored shows 「—」. Pinned by `the_overview_tab_summarises_the_project`.
 4. 「新しいセッション」 calls `open_project_session_setup(project.id)`, opening the launch sheet with this project chosen.

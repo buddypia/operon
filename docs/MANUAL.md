@@ -75,7 +75,7 @@ Apple Developer ID certificate and notarization.
 
 ### First run
 
-With no projects added, the **Project** page shows **Start by opening a project**
+With no projects added, the middle of the **Session** page shows **Start by opening a project**
 and a checklist, **Before starting your first session**, with two rows: `tmux`
 and a coding agent (one or more of Codex, Claude Code, Antigravity). If either is
 missing, **Open the setup steps** takes you to **Settings → Agent**, where each
@@ -106,13 +106,10 @@ set. It also adds `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, and
   **Antigravity CLI (agy)**, or a custom command. (Internally Antigravity is
   stored under the older id `gemini`; the app and these docs call it Antigravity.)
 
-The window has a toolbar and four pages:
+The window has a toolbar and three pages:
 
 - **Home** (⌘1) — what is running now, what is waiting for you, recent
   sessions, and a start button per project.
-- **Project** (⌘2) — your projects. Opening one shows its tabs: **Overview**,
-  **Changes**, **worktree**, **PR**, **Files**, **Agent settings**, and
-  **Knowledge**.
 - **Session** (⌘3) — three columns. On the left, the projects with their live
   sessions, the status tiles, and **History**. In the middle, tab groups holding
   session terminals and files; drag a tab to an edge to split, up to four
@@ -120,7 +117,12 @@ The window has a toolbar and four pages:
   **Changes**). **History** swaps the middle for past sessions and
   conversations. The **+** beside the left column's heading, or a right-click
   on the column's empty space or a project's name, starts a new session or
-  adds a project without leaving the page.
+  adds, scans for, or removes a project without leaving the page. The left
+  column is the list of projects: click a project's name (or press ⌘2,
+  **Open project**) and the middle becomes that project's detail, with its
+  tabs **Overview**, **Changes**, **worktree**, **PR**, **Files**, **Agent
+  settings**, and **Knowledge**. **Back to terminal** or a session row returns
+  to the terminals.
 - **Settings** (⌘,).
 
 The toolbar holds **New session** (⌘N), **Search & actions** (⌘K), the Settings
@@ -132,7 +134,7 @@ button, and — when available — the Claude usage indicator.
 
 ### Add a project
 
-On the **Project** page choose **Choose a project folder…** (⌘O) to open the
+From the **+** of the **Session** page's left column choose **Add project…** (⌘O) to open the
 **Open a project folder** sheet. Type a path (`~` works) and the folders that
 match are listed below. As in Finder, a click selects a row, a double-click
 (⌘↓) goes into that folder, and ⌘↑ goes to the folder above; ↑↓ move the
@@ -147,9 +149,8 @@ asks once and then creates an empty folder and adds it. **Choose in Finder…**
 opens the macOS dialog instead; cancelling it brings you back to the sheet with
 the path you had. The same sheet opens from **New project…** in the
 **New Session** sheet. Dragging a folder from Finder into the window also adds
-it. **Scan a workspace…** imports every Git
-repository found up to three levels below a folder. **パスを手入力** (Enter a
-path manually) lets you type an absolute path.
+it. **Scan a workspace…**, in the same **+** menu, imports every Git
+repository found up to three levels below a folder.
 
 ### Start a session
 
@@ -418,7 +419,7 @@ sessions of its project. Every managed session has Operon's executable in
 
 ## 5. Git, diffs, files, and the editor
 
-Open a project and use its tabs.
+Click a project's name in the **Session** page's left column to open its detail, and use its tabs.
 
 ### Changes
 
@@ -626,7 +627,7 @@ Knowledge is stored in Operon's data folder on this Mac
 | ⌘N | **New session** | |
 | ⌘J | Next session that needs you | Longest wait first; the keyboard goes to its terminal. The toolbar's **要対応 N** (Needs you N) does the same |
 | ⌥⌘B | Show or hide the side panel | |
-| ⌘1 / ⌘2 / ⌘3 | **Home** / **Project** / **Session** | ⌘2 returns to the project list |
+| ⌘1 / ⌘2 / ⌘3 | **Home** / **Open project** / **Session** | ⌘2 opens the chosen project's detail in the middle of the Session page |
 | ⌘, | **Settings** | |
 | ⌘O | Choose a project folder | |
 | ⌘F | Find in the terminal | Enter = next, ⇧Enter = previous, Esc closes. Nothing typed reaches the agent |

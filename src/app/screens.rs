@@ -103,21 +103,18 @@ impl OperonApp {
                         self.page = Page::Home;
                     }
                     ui.add_space(SPACE_MD);
+                    // No プロジェクト tab: a project's detail opens beside the
+                    // session column, so セッション is current on both
+                    // (change 329).
                     for (page, icon, label) in [
                         (Page::Home, ICON_TREE_MAIN, tr("ホーム")),
-                        (Page::Projects, ICON_PROJECT, tr("プロジェクト")),
                         (Page::Sessions, ICON_SHOW, tr("セッション")),
                     ] {
-                        let tab_res = nav_tab(ui, palette, icon, label, self.page == page);
+                        let current = self.page == page
+                            || (page == Page::Sessions && self.page.has_session_column());
+                        let tab_res = nav_tab(ui, palette, icon, label, current);
                         register_control(tab_res.rect);
                         if tab_res.clicked() {
-                            // Clicking the tab you are already on returns to
-                            // that tab's root, which is what a nav tab does
-                            // everywhere else — the breadcrumb above the
-                            // project detail is the other way back.
-                            if page == Page::Projects {
-                                self.select_project(None);
-                            }
                             self.page = page;
                         }
                     }
@@ -128,8 +125,8 @@ impl OperonApp {
                             self.page = Page::Settings;
                         }
                         // One "+" in the window, and it starts a session: the
-                        // project picker it used to be is on the Projects
-                        // page, ⌘O, and a drop. The chord is read from the
+                        // project picker it used to be is the column's +,
+                        // ⌘O, and a drop. The chord is read from the
                         // keymap, so a rebound key is the key it shows.
                         let new_session_label = match self.keymap.chord_for("session.new") {
                             Some(chord) => {
@@ -563,7 +560,7 @@ impl OperonApp {
                 self.page = Page::Sessions;
                 self.session_library_open = true;
             }
-            PaletteKind::Action("Open Projects") => self.page = Page::Projects,
+            PaletteKind::Action("Open Projects") => self.open_chosen_project_detail(),
             PaletteKind::Action("Open Sessions") => self.page = Page::Sessions,
             PaletteKind::Action("Open Settings") => self.page = Page::Settings,
             PaletteKind::Action("Add a project") => self.choose_project_folder(),
@@ -572,10 +569,7 @@ impl OperonApp {
             PaletteKind::Action("Send to idle agents") => self.open_broadcast_sheet(),
             PaletteKind::Action(_) => {}
             PaletteKind::Session(session_id) => self.open_session_in_terminal(*session_id),
-            PaletteKind::Project(project_id) => {
-                self.select_project(Some(*project_id));
-                self.page = Page::Projects;
-            }
+            PaletteKind::Project(project_id) => self.open_project_detail(*project_id),
             PaletteKind::File {
                 project,
                 path,
@@ -595,7 +589,7 @@ impl OperonApp {
                         .map(|d| d.root.clone())
                         .unwrap_or_else(|| proj.path.clone());
                     self.select_project(Some(proj.id));
-                    self.page = Page::Projects;
+                    self.page = Page::Project;
                     self.navigate_to_file(&proj, root, path.clone(), *line);
                 }
             }
@@ -1178,331 +1172,137 @@ impl OperonApp {
         }
     }
 
-    pub(crate) fn ui_projects(&mut self, ui: &mut egui::Ui) {
-        let palette = self.store.theme.palette();
-        if self.selected_project().is_none() {
-            let first_run = self.store.projects.is_empty();
-            if first_run {
-                ui.add_space(26.0);
-                ui.vertical_centered(|ui| {
-                    // A build whose bundled mark will not decode draws no mark
-                    // and keeps its heading: an empty state that cannot say
-                    // what to do next is worse than one without a logo.
-                    if let Some(mark) = brand_mark_image(ui.ctx(), 48.0) {
-                        ui.add(mark);
-                    }
-                    ui.heading(tr("まずはプロジェクトを開いてください"));
-                    ui.label(
-                        RichText::new(tr("フォルダを選ぶと、その中で AI を起動できます。"))
-                            .color(palette.text),
-                    );
-                    ui.add_space(14.0);
-                    if ui
-                        .add_sized(
-                            [240.0, CONTROL_HEIGHT],
-                            egui::Button::new(
-                                RichText::new(tr("プロジェクトフォルダを選択…")).strong(),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.choose_project_folder();
-                    }
-                    ui.add_space(4.0);
-                    if ui
-                        .add_sized(
-                            [240.0, CONTROL_HEIGHT],
-                            egui::Button::new(tr("ワークスペースをスキャン…")),
-                        )
-                        .clicked()
-                    {
-                        self.choose_workspace_folder();
-                    }
-                    ui.add_space(10.0);
-                    // The chord is read from the keymap, so a rebound key is
-                    // the key it names.
-                    let hint = match self.keymap.chord_for("project.add") {
-                        Some(chord) => tf!(
-                            "Finder からフォルダをここにドラッグすることもできます · {chord}",
-                            chord = chord_label(chord)
-                        ),
-                        None => {
-                            tr("Finder からフォルダをここにドラッグすることもできます").to_owned()
-                        }
-                    };
-                    ui.label(RichText::new(hint).small().color(palette.text_muted));
-                });
-                ui.add_space(24.0);
-                ui.vertical_centered(|ui| {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(380.0);
-                        ui.label(RichText::new(tr("最初のセッションを始める前に")).strong());
-                        readiness_row(
-                            ui,
-                            self.tools.tmux,
-                            "tmux",
-                            tr("セッション実行に必須"),
-                            palette,
-                        );
-                        readiness_row(
-                            ui,
-                            self.tools.available_agent_count() > 0,
-                            tr("コーディングエージェント"),
-                            if self.tools.available_agent_count() > 0 {
-                                tr("1 つ以上インストール済み")
-                            } else {
-                                tr("Codex・Claude・Antigravity のいずれかが必要です")
-                            },
-                            palette,
-                        );
-                        if (!self.tools.tmux || self.tools.available_agent_count() == 0)
-                            && ui.button(tr("セットアップ手順を開く")).clicked()
-                        {
-                            self.open_settings(SettingsSection::Agents);
-                        }
-                        ui.label(
-                            RichText::new(tr("信頼できるフォルダでのみ起動してください。"))
-                                .small()
-                                .color(palette.accent_soft),
-                        );
-                    });
-                });
+    /// The centre of the session page while it shows a project (change 329:
+    /// the detail was a page of its own). With no project chosen it chooses
+    /// the column's; with none at all it shows the first-launch block. The
+    /// Files tab scrolls its tree and text itself, so it takes the centre
+    /// directly; the other tabs scroll here, inset like any page.
+    pub(crate) fn ui_project_centre(&mut self, ui: &mut egui::Ui) {
+        let Some(project) = self.selected_project().cloned() else {
+            if self.store.projects.is_empty() {
+                egui::ScrollArea::vertical()
+                    .id_salt("project-first-launch")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.ui_first_launch(ui));
             } else {
-                let mut choose_folder = false;
-                let mut scan_workspace = false;
-                page_header(
-                    ui,
-                    palette,
-                    tr("プロジェクト"),
-                    Some(tr(
-                        "開くか、フォルダをこのウィンドウにドロップしてください。",
-                    )),
-                    |ui| {
-                        // Secondary: the toolbar's 「新しいセッション」 is this
-                        // page's one primary action too.
-                        if icon_text_button(ui, ICON_ADD, tr("フォルダを選択…")).clicked()
-                        {
-                            choose_folder = true;
-                        }
-                        if secondary_button(ui, tr("ワークスペースをスキャン…")).clicked()
-                        {
-                            scan_workspace = true;
-                        }
-                    },
-                );
-                if choose_folder {
-                    self.choose_project_folder();
-                }
-                if scan_workspace {
-                    self.choose_workspace_folder();
-                }
-                let mut projects = self.store.projects.clone();
-                projects.sort_by_key(|project| std::cmp::Reverse(project.added_at));
-                for project in projects {
-                    if self.pending_project_removal == Some(project.id) {
-                        card_frame(palette)
-                            .stroke(egui::Stroke::new(1.0_f32, palette.danger))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(tf!(
-                                        "「{name}」を Operon から削除しますか？",
-                                        name = &project.name
-                                    ))
-                                    .strong()
-                                    .color(palette.text_strong),
-                                );
-                                ui.label(
-                                    RichText::new(tr(
-                                        "記録だけを削除します。ファイル・ブランチ・worktree は残ります。",
-                                    ))
-                                    .size(12.5)
-                                    .color(palette.text_muted),
-                                );
-                                ui.add_space(SPACE_SM);
-                                ui.horizontal(|ui| {
-                                    let remove_res = ui.add(
-                                        egui::Button::new(
-                                            RichText::new(tr("Operon から削除"))
-                                                .color(readable_text_on(palette.danger, palette)),
-                                        )
-                                        .fill(palette.danger)
-                                        .stroke(egui::Stroke::NONE)
-                                        .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
-                                    );
-                                    paint_button_focus(ui, &remove_res, palette);
-                                    if remove_res.clicked() {
-                                        self.remove_project(project.id);
-                                    }
-                                    if secondary_button(ui, tr("キャンセル")).clicked() {
-                                        self.pending_project_removal = None;
-                                    }
-                                });
-                            });
-                        ui.add_space(SPACE_SM);
-                        continue;
-                    }
-
-                    let mut removal_requested = false;
-                    let mut reveal_requested = false;
-                    let row =
-                        clickable_card(ui, palette, ("project-row", project.id), true, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(ICON_PROJECT)
-                                        .size(20.0)
-                                        .color(palette.accent_text),
-                                );
-                                ui.add_space(SPACE_XS);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if small_icon_button(
-                                            ui,
-                                            palette,
-                                            ICON_CLOSE,
-                                            tr("プロジェクトを削除"),
-                                        )
-                                        .clicked()
-                                        {
-                                            removal_requested = true;
-                                        }
-                                        if small_icon_button(
-                                            ui,
-                                            palette,
-                                            ICON_OPEN_EXTERNAL,
-                                            tr("Finder で表示"),
-                                        )
-                                        .clicked()
-                                        {
-                                            reveal_requested = true;
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::top_down(egui::Align::LEFT),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(&project.name)
-                                                        .size(14.0)
-                                                        .strong()
-                                                        .color(palette.text_strong),
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(friendly_path(&project.path))
-                                                            .size(12.0)
-                                                            .color(palette.text_muted),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            },
-                                        );
-                                    },
-                                );
-                            });
-                        });
-                    let mut menu_remove = false;
-                    let mut menu_reveal = false;
-                    row.response.context_menu(|ui| {
-                        if ui.button(tr("Finder で表示")).clicked() {
-                            menu_reveal = true;
-                            ui.close();
-                        }
-                        if ui.button(tr("プロジェクトを削除")).clicked() {
-                            menu_remove = true;
-                            ui.close();
-                        }
-                    });
-                    if removal_requested || menu_remove {
-                        self.pending_project_removal = Some(project.id);
-                    } else if reveal_requested || menu_reveal {
-                        let path = project.path.clone();
-                        self.request_system_action(tr("Finder で表示"), move || {
-                            reveal_path(&path)
-                        });
-                    } else if row.response.clicked() {
-                        self.select_project(Some(project.id));
-                        self.project_tab = ProjectTab::Overview;
-                    }
-                    ui.add_space(SPACE_SM);
-                }
-            }
-
-            ui.add_space(14.0);
-            let manual_label = if self.show_manual_project_entry {
-                tf!(
-                    "{ICON_DISCLOSURE_OPEN} パスを手入力",
-                    ICON_DISCLOSURE_OPEN = ICON_DISCLOSURE_OPEN
-                )
-            } else {
-                tf!(
-                    "{ICON_DISCLOSURE_CLOSED} パスを手入力",
-                    ICON_DISCLOSURE_CLOSED = ICON_DISCLOSURE_CLOSED
-                )
-            };
-            let mut manual_clicked = false;
-            if first_run {
-                ui.vertical_centered(|ui| {
-                    manual_clicked = secondary_button(ui, manual_label).clicked();
-                });
-            } else {
-                manual_clicked = secondary_button(ui, manual_label).clicked();
-            }
-            if manual_clicked {
-                self.show_manual_project_entry = !self.show_manual_project_entry;
-            }
-            if self.show_manual_project_entry {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(tr("プロジェクトフォルダ"));
-                    ui.horizontal(|ui| {
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.project_path_input)
-                                .hint_text("/absolute/path/to/project")
-                                .desired_width(520.0),
-                        );
-                        let submit = response.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        if ui.button(tr("追加")).clicked() || submit {
-                            self.add_project();
-                        }
-                    });
-                    ui.label(tr("Git リポジトリを含むワークスペース（スキャン深さ: 3）"));
-                    ui.horizontal(|ui| {
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.workspace_scan_input)
-                                .hint_text("/absolute/path/to/workspace")
-                                .desired_width(520.0),
-                        );
-                        let submit = response.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        if ui.button(tr("スキャン")).clicked() || submit {
-                            self.import_workspace();
-                        }
-                    });
-                });
+                self.open_chosen_project_detail();
+                ui.ctx().request_repaint();
             }
             return;
+        };
+        if self.project_tab == ProjectTab::Files {
+            self.ui_project_detail(ui, &project);
+            return;
         }
-        let project = self.selected_project().cloned().unwrap();
-        // A breadcrumb rather than a back button: it says where this page sits
-        // as well as how to leave it, which a lone arrow does not.
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SPACE_XS;
-            if quiet_button(
-                ui,
-                palette,
-                tf!("{ICON_BACK}  プロジェクト", ICON_BACK = ICON_BACK),
-            )
-            .clicked()
-            {
-                self.select_project(None);
+        egui::ScrollArea::vertical()
+            .id_salt("project-detail")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let available = ui.available_width();
+                let width = page_column_width(available);
+                ui.horizontal_top(|ui| {
+                    ui.add_space((available - width) / 2.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        self.ui_project_detail(ui, &project);
+                    });
+                });
+            });
+    }
+
+    /// What a person with no project sees first: the folder to open and what
+    /// a first session needs.
+    pub(crate) fn ui_first_launch(&mut self, ui: &mut egui::Ui) {
+        let palette = self.store.theme.palette();
+        ui.add_space(26.0);
+        ui.vertical_centered(|ui| {
+            // A build whose bundled mark will not decode draws no mark
+            // and keeps its heading: an empty state that cannot say
+            // what to do next is worse than one without a logo.
+            if let Some(mark) = brand_mark_image(ui.ctx(), 48.0) {
+                ui.add(mark);
             }
-            ui.label(RichText::new("/").size(12.5).color(palette.text_faint));
+            ui.heading(tr("まずはプロジェクトを開いてください"));
             ui.label(
-                RichText::new(&project.name)
-                    .size(12.5)
-                    .color(palette.text_muted),
+                RichText::new(tr("フォルダを選ぶと、その中で AI を起動できます。"))
+                    .color(palette.text),
             );
+            ui.add_space(14.0);
+            if ui
+                .add_sized(
+                    [240.0, CONTROL_HEIGHT],
+                    egui::Button::new(RichText::new(tr("プロジェクトフォルダを選択…")).strong()),
+                )
+                .clicked()
+            {
+                self.choose_project_folder();
+            }
+            ui.add_space(4.0);
+            if ui
+                .add_sized(
+                    [240.0, CONTROL_HEIGHT],
+                    egui::Button::new(tr("ワークスペースをスキャン…")),
+                )
+                .clicked()
+            {
+                self.choose_workspace_folder();
+            }
+            ui.add_space(10.0);
+            // The chord is read from the keymap, so a rebound key is
+            // the key it names.
+            let hint = match self.keymap.chord_for("project.add") {
+                Some(chord) => tf!(
+                    "Finder からフォルダをここにドラッグすることもできます · {chord}",
+                    chord = chord_label(chord)
+                ),
+                None => tr("Finder からフォルダをここにドラッグすることもできます").to_owned(),
+            };
+            ui.label(RichText::new(hint).small().color(palette.text_muted));
         });
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_min_width(380.0);
+                ui.label(RichText::new(tr("最初のセッションを始める前に")).strong());
+                readiness_row(
+                    ui,
+                    self.tools.tmux,
+                    "tmux",
+                    tr("セッション実行に必須"),
+                    palette,
+                );
+                readiness_row(
+                    ui,
+                    self.tools.available_agent_count() > 0,
+                    tr("コーディングエージェント"),
+                    if self.tools.available_agent_count() > 0 {
+                        tr("1 つ以上インストール済み")
+                    } else {
+                        tr("Codex・Claude・Antigravity のいずれかが必要です")
+                    },
+                    palette,
+                );
+                if (!self.tools.tmux || self.tools.available_agent_count() == 0)
+                    && ui.button(tr("セットアップ手順を開く")).clicked()
+                {
+                    self.open_settings(SettingsSection::Agents);
+                }
+                ui.label(
+                    RichText::new(tr("信頼できるフォルダでのみ起動してください。"))
+                        .small()
+                        .color(palette.accent_soft),
+                );
+            });
+        });
+    }
+
+    /// A project's header and its seven tabs. 「ターミナルに戻る」 stands where
+    /// the breadcrumb back to the card list stood: the column is the list.
+    pub(crate) fn ui_project_detail(&mut self, ui: &mut egui::Ui, project: &Project) {
+        let palette = self.store.theme.palette();
+        if quiet_button(ui, palette, tr("ターミナルに戻る")).clicked() {
+            self.page = Page::Sessions;
+        }
         ui.add_space(SPACE_XS);
         let mut remove_requested = false;
         page_header(
@@ -1588,13 +1388,13 @@ impl OperonApp {
         });
         tab_bar_rule(ui, palette);
         match self.project_tab {
-            ProjectTab::Overview => self.ui_overview(ui, &project),
-            ProjectTab::Git => self.ui_git(ui, &project),
-            ProjectTab::Worktrees => self.ui_worktrees(ui, &project),
-            ProjectTab::PullRequests => self.ui_pull_requests(ui, &project),
-            ProjectTab::Files => self.ui_files(ui, &project),
-            ProjectTab::AgentSettings => self.ui_agent_settings(ui, &project),
-            ProjectTab::Knowledge => self.ui_knowledge(ui, &project),
+            ProjectTab::Overview => self.ui_overview(ui, project),
+            ProjectTab::Git => self.ui_git(ui, project),
+            ProjectTab::Worktrees => self.ui_worktrees(ui, project),
+            ProjectTab::PullRequests => self.ui_pull_requests(ui, project),
+            ProjectTab::Files => self.ui_files(ui, project),
+            ProjectTab::AgentSettings => self.ui_agent_settings(ui, project),
+            ProjectTab::Knowledge => self.ui_knowledge(ui, project),
         }
     }
 
@@ -4780,8 +4580,7 @@ impl OperonApp {
                         });
                         if icon_button(ui, palette, ICON_SHOW, tr("プロジェクトを開く")).clicked()
                         {
-                            self.select_project(Some(project.id));
-                            self.page = Page::Projects;
+                            self.open_project_detail(project.id);
                         }
                     });
                     ui.add_space(4.0);
@@ -6930,11 +6729,19 @@ impl OperonApp {
     /// The session workspace: the terminal in the middle and every panel on
     /// the edge it is docked to (change 145).
     pub(crate) fn ui_terminal_workspace(&mut self, ui: &mut egui::Ui) {
-        self.ui_tab_workspace(ui);
+        self.ui_tab_workspace(ui, false);
+    }
+
+    /// The session column with the chosen project's detail in the centre
+    /// (change 329), for `Page::Project`.
+    pub(crate) fn ui_project_workspace(&mut self, ui: &mut egui::Ui) {
+        self.ui_tab_workspace(ui, true);
     }
 
     /// The central workspace shares one navigation model for sessions and files.
-    pub(crate) fn ui_tab_workspace(&mut self, ui: &mut egui::Ui) {
+    /// `project_detail` puts the chosen project's detail in the centre in place
+    /// of the terminals; the column and the docks are the same either way.
+    pub(crate) fn ui_tab_workspace(&mut self, ui: &mut egui::Ui, project_detail: bool) {
         self.take_launch_menu_escape(ui);
         if !self.session_library_open
             || ui.input(|input| input.pointer.any_pressed() || input.key_pressed(egui::Key::Escape))
@@ -6966,7 +6773,9 @@ impl OperonApp {
             self.workspace_initialized = true;
         }
         self.sync_workspace_live_sessions();
-        if !self.session_library_open {
+        // Beside a project's detail no terminal is on screen, and choosing
+        // the active tab's session could choose another project's.
+        if !self.session_library_open && !project_detail {
             if let Some(WorkspaceTab::Session(id)) = self.workspace.active().cloned() {
                 if self.selected_session != Some(id) {
                     self.select_session(id);
@@ -6999,9 +6808,11 @@ impl OperonApp {
                 .iter()
                 .any(|project| project.id == session.project_id)
         });
-        let views =
-            (self.show_session_inspector && !self.session_library_open && selected.is_some())
-                .then_some(has_project);
+        let views = (self.show_session_inspector
+            && !self.session_library_open
+            && !project_detail
+            && selected.is_some())
+        .then_some(has_project);
         self.dock_area = Some(area);
         let rects = self.dock.rects(area, views);
         let center = rects.center;
@@ -7083,6 +6894,11 @@ impl OperonApp {
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
         );
         body.shrink_clip_rect(center);
+        if project_detail {
+            self.ui_project_centre(&mut body);
+            self.ui_dock_drop(ui, area, palette);
+            return;
+        }
         if self.session_library_open {
             if self.workspace_divider_drag
                 || self.workspace_drag.is_some()
@@ -7610,6 +7426,8 @@ impl OperonApp {
         let mut pin = None;
         let mut close = None;
         let mut start_in = None;
+        let mut open_detail = None;
+        let mut remove_from = None;
         if !view_cache.has_any_projects {
             ui.label(RichText::new(tr("プロジェクトがありません")).weak());
             if secondary_button(ui, ColumnAdd::Project.label()).clicked() {
@@ -7660,8 +7478,8 @@ impl OperonApp {
                     let unfolded = project.unfolded;
                     let selected = self.selected_project == Some(project_id);
                     // A heading, not a card (change 245): the project groups
-                    // its sessions here, and is a destination only on the
-                    // Projects page, so no fill makes it look like one.
+                    // its sessions here; its name opens the detail beside
+                    // the column, and no fill makes it look like a card.
                     let card = egui::Frame::new()
                         .inner_margin(egui::Margin::symmetric(SPACE_XS as i8, 0))
                         .show(ui, |ui| {
@@ -7761,9 +7579,25 @@ impl OperonApp {
                                                     {
                                                         column_add = Some(ColumnAdd::Project);
                                                     }
+                                                    // Removal asks in the detail,
+                                                    // where the project is shown
+                                                    // whole (change 329).
+                                                    if quiet_button(
+                                                        ui,
+                                                        palette,
+                                                        tr("プロジェクトを削除"),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        remove_from = Some(project_id);
+                                                        ui.close();
+                                                    }
                                                 });
+                                                // The name opens the project's
+                                                // detail beside the column
+                                                // (change 329).
                                                 if response.clicked() {
-                                                    self.select_workspace_project(project_id);
+                                                    open_detail = Some(project_id);
                                                 }
                                                 if response.hovered() && drag.is_none() {
                                                     ui.ctx()
@@ -8061,6 +7895,13 @@ impl OperonApp {
         }
         if let Some(project) = start_in {
             self.open_project_session_setup(project);
+        }
+        if let Some(project) = open_detail {
+            self.open_project_detail(project);
+        }
+        if let Some(project) = remove_from {
+            self.open_project_detail(project);
+            self.pending_project_removal = Some(project);
         }
         if let Some(choice) = column_add {
             self.apply_column_add(choice);
