@@ -261,6 +261,9 @@ pub(crate) fn sort_column_projects<P: std::borrow::Borrow<Project>>(
     arrange_by(&arrangement.projects, projects, |project| {
         project.borrow().id
     });
+    // 「未分類」 heads the column whatever the order file says (change 330);
+    // a stable sort keeps everything else as arranged.
+    projects.sort_by_key(|project| !project.borrow().is_unsorted());
 }
 
 /// One project's sessions in the column: newest first, then as arranged.
@@ -1644,6 +1647,21 @@ pub(crate) fn filter_scanned_paths(paths: &[PathBuf], query: &str, limit: usize)
 }
 
 impl OperonApp {
+    /// The project whose files and changes the inspector offers for
+    /// `session`, if any. A session at the 「未分類」 home folder, where it
+    /// started or after a move, offers only its conversation: its files and
+    /// changes would be a scan of the whole home folder (change 330).
+    pub(crate) fn inspector_project(&self, session: &Session) -> Option<Uuid> {
+        if session_runs_at_home(session, &self.store.projects) {
+            return None;
+        }
+        self.store
+            .projects
+            .iter()
+            .find(|project| project.id == session.project_id)
+            .map(|project| project.id)
+    }
+
     /// One edge's group of views: its tab row and the view `shown`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ui_session_inspector(
@@ -1656,12 +1674,7 @@ impl OperonApp {
         width: f32,
         height: f32,
     ) {
-        let project_id = self
-            .store
-            .projects
-            .iter()
-            .find(|project| project.id == session.project_id)
-            .map(|project| project.id);
+        let project_id = self.inspector_project(session);
         let is_worktree = self
             .store
             .projects

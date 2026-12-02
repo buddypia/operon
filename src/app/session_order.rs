@@ -24,6 +24,9 @@ pub(crate) struct SidebarRowData {
 #[derive(Clone, Debug)]
 pub(crate) struct SidebarProjectData {
     pub(crate) id: Uuid,
+    /// The 「未分類」 group (change 330): first, not a drag handle, its +
+    /// starts at the home folder, and its name opens no detail.
+    pub(crate) unsorted: bool,
     pub(crate) name: String,
     pub(crate) path: PathBuf,
     pub(crate) unfolded: bool,
@@ -82,6 +85,57 @@ fn hash_session_origin(origin: Option<SessionOrigin>, h: &mut impl Hasher) {
         }
         Some(SessionOrigin::Adopted) => 3u8.hash(h),
         Some(SessionOrigin::PlainTerminal) => 4u8.hash(h),
+    }
+}
+
+impl Project {
+    /// Whether this is the 「未分類」 project of change 330, which holds the
+    /// sessions started without choosing a project. It is never offered,
+    /// counted or scanned as a project. Here rather than in `src/models.rs`:
+    /// the store's shape does not change, only how the column reads a record.
+    pub(crate) fn is_unsorted(&self) -> bool {
+        self.id == UNSORTED_PROJECT_ID
+    }
+}
+
+/// Every project the person registered: the store's, without the 「未分類」
+/// one (change 330), which is never offered, counted or scanned as a project.
+pub(crate) fn registered_projects(projects: &[Project]) -> impl Iterator<Item = &Project> + Clone {
+    projects.iter().filter(|project| !project.is_unsorted())
+}
+
+/// Whether `session` may change project (change 330): one running in a git
+/// worktree may not, since landing and pull requests act on its branch in its
+/// own project's repository. It runs at a project's folder when it has no
+/// `worktree_path` or that path is some registered project's folder.
+pub(crate) fn session_can_move(session: &Session, projects: &[Project]) -> bool {
+    session.branch.is_none()
+        && session
+            .worktree_path
+            .as_ref()
+            .is_none_or(|path| projects.iter().any(|project| &project.path == path))
+}
+
+/// Whether `session` runs at the 「未分類」 home folder (change 330): filed
+/// there, or moved out of it and still running where it started. Its files
+/// and changes would be a scan of the whole home folder.
+pub(crate) fn session_runs_at_home(session: &Session, projects: &[Project]) -> bool {
+    projects
+        .iter()
+        .filter(|project| project.is_unsorted())
+        .any(|unsorted| {
+            session.project_id == unsorted.id
+                || session.worktree_path.as_ref() == Some(&unsorted.path)
+        })
+}
+
+/// What a person reads for `project`: 「未分類」 in the running language for
+/// the unsorted one, whatever language created its record.
+pub(crate) fn project_display_name(project: &Project) -> String {
+    if project.is_unsorted() {
+        tr("未分類").to_owned()
+    } else {
+        project.name.clone()
     }
 }
 
@@ -196,7 +250,7 @@ impl OperonApp {
         let mut pinned_set: HashSet<Uuid> =
             self.session_arrangement.pinned.iter().copied().collect();
         let _ = &pinned_set;
-        let has_any_projects = !refs.is_empty();
+        let has_any_projects = refs.iter().any(|project| !project.is_unsorted());
         let mut has_matches = false;
         let mut projects = Vec::with_capacity(refs.len());
         for project in refs {
@@ -256,7 +310,8 @@ impl OperonApp {
             let unfolded = filtering || self.session_arrangement.unfolded.contains(&project.id);
             projects.push(SidebarProjectData {
                 id: project.id,
-                name: project.name.clone(),
+                unsorted: project.is_unsorted(),
+                name: project_display_name(project),
                 path: project.path.clone(),
                 unfolded,
                 group_counts,
@@ -264,6 +319,22 @@ impl OperonApp {
             });
         }
         pinned_set.clear();
+        // The group heads the column before its first session too, so its +
+        // is there to start one (change 330); a filter lists only matches.
+        if !filtering && !self.store.projects.iter().any(Project::is_unsorted) {
+            projects.insert(
+                0,
+                SidebarProjectData {
+                    id: UNSORTED_PROJECT_ID,
+                    unsorted: true,
+                    name: tr("未分類").to_owned(),
+                    path: PathBuf::new(),
+                    unfolded: false,
+                    group_counts: Vec::new(),
+                    rows: Vec::new(),
+                },
+            );
+        }
         let data = Arc::new(SidebarViewData {
             filtering,
             has_any_projects,
@@ -571,6 +642,102 @@ impl OperonApp {
                 .project_workspaces
                 .values()
                 .any(|(tabs, _)| tabs.session_ids().any(|id| id == session_id))
+    }
+
+    /// The 「未分類」 project (change 330), created at the home folder the
+    /// first time a session is started there. `None`, with the notice said,
+    /// when there is no home folder or the store cannot be written.
+    pub(crate) fn ensure_unsorted_project(&mut self) -> Option<Uuid> {
+        if self.store.projects.iter().any(Project::is_unsorted) {
+            return Some(UNSORTED_PROJECT_ID);
+        }
+        let Some(home) = home_directory() else {
+            self.notice = Some(tr("ホームフォルダが見つかりません").into());
+            return None;
+        };
+        let previous = self.store.clone();
+        self.store.projects.push(Project {
+            id: UNSORTED_PROJECT_ID,
+            path: home,
+            name: tr("未分類").into(),
+            added_at: now(),
+        });
+        if !self.persist() {
+            self.store = previous;
+            return None;
+        }
+        if !self
+            .session_arrangement
+            .unfolded
+            .contains(&UNSORTED_PROJECT_ID)
+        {
+            // Its first session shows at once. Says so itself when the order
+            // file cannot be written.
+            self.toggle_project_fold(UNSORTED_PROJECT_ID);
+        }
+        Some(UNSORTED_PROJECT_ID)
+    }
+
+    /// Moves `session` to `target` (change 330). Only its project changes: it
+    /// keeps running in the folder it started in, which is written into
+    /// `worktree_path` when that was left to the project. Its tab leaves the
+    /// old project's workspace, and the next sync opens it in the new one's.
+    /// Returns whether it moved; a refusal says why in the notice.
+    pub(crate) fn move_session_to_project(&mut self, session_id: Uuid, target: Uuid) -> bool {
+        let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {
+            return false;
+        };
+        let from = session.project_id;
+        if from == target {
+            return false;
+        }
+        let Some(target_name) = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == target)
+            .map(project_display_name)
+        else {
+            return false;
+        };
+        if !session_can_move(session, &self.store.projects) {
+            self.notice = Some(tr("worktree で動いているセッションは移せません。").into());
+            return false;
+        }
+        let name = session.name.clone();
+        let directory = session.worktree_path.clone().or_else(|| {
+            self.store
+                .projects
+                .iter()
+                .find(|project| project.id == from)
+                .map(|project| project.path.clone())
+        });
+        let previous = self.store.clone();
+        if let Some(stored) = self.store.sessions.iter_mut().find(|s| s.id == session_id) {
+            stored.project_id = target;
+            stored.worktree_path = directory;
+        }
+        if !self.persist() {
+            self.store = previous;
+            return false;
+        }
+        let tab = WorkspaceTab::Session(session_id);
+        if self.workspace_project == Some(from) {
+            self.workspace.close(&tab);
+        } else if let Some((tabs, _)) = self.project_workspaces.get_mut(&from) {
+            tabs.close(&tab);
+        }
+        self.workspace_seen_sessions.remove(&session_id);
+        if !self.session_arrangement.unfolded.contains(&target) {
+            // Says so itself when the order file cannot be written.
+            self.toggle_project_fold(target);
+        }
+        self.notice_briefly(tf!(
+            "{session} を {project} に移しました。",
+            session = name,
+            project = target_name
+        ));
+        true
     }
 
     /// Keeps `arrangement` and writes it: only what the store still holds,

@@ -205,6 +205,16 @@ impl OperonApp {
                     .iter()
                     .any(|session| session.id == id && session.project_id == saved.project)
             };
+            // A tab saved under a project its session has since left
+            // (change 330) is not drawn here, so the session is not counted
+            // as placed: the sync opens it in its own project's workspace.
+            for group in &saved.groups {
+                for id in &group.sessions {
+                    if !in_project(*id) {
+                        placed.remove(id);
+                    }
+                }
+            }
             let Some(tabs) = WorkspaceTabs::from_saved(saved, in_project) else {
                 placed.retain(|id| !in_project(*id));
                 continue;

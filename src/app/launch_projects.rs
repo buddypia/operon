@@ -47,8 +47,7 @@ pub(crate) fn launch_project_choices(
         *entry = (*entry).max(started);
     }
     let needle = filter.trim().to_lowercase();
-    let mut choices: Vec<(Option<u64>, u64, Uuid, String)> = projects
-        .iter()
+    let mut choices: Vec<(Option<u64>, u64, Uuid, String)> = registered_projects(projects)
         .filter(|project| needle.is_empty() || project.name.to_lowercase().contains(&needle))
         .map(|project| {
             (
@@ -80,11 +79,9 @@ impl OperonApp {
             return Err(ProjectAddition::Declined);
         }
         let path = path.canonicalize().unwrap_or(path);
-        if let Some(existing) = self
-            .store
-            .projects
-            .iter()
-            .find(|project| project.path == path)
+        // The home folder added by hand is a project of its own, not 「未分類」.
+        if let Some(existing) =
+            registered_projects(&self.store.projects).find(|project| project.path == path)
         {
             return Ok(RegisteredProject::Existing(existing.id));
         }
@@ -246,7 +243,7 @@ impl OperonApp {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 list_open = true;
-                if self.store.projects.len() >= LAUNCH_PROJECT_FILTER_MIN {
+                if registered_projects(&self.store.projects).count() >= LAUNCH_PROJECT_FILTER_MIN {
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.launch_project_filter)
                             .hint_text(tr("プロジェクトを絞り込み"))

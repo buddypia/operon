@@ -473,6 +473,12 @@ pub(crate) const SESSION_ARRANGEMENT_FILE_NAME: &str = "session-order.json";
 /// compact JSON, so this is some 27 000 of them, and every save lists only
 /// what the store still holds.
 pub(crate) const SESSION_ARRANGEMENT_FILE_MAX_BYTES: u64 = 1024 * 1024;
+/// The project a session belongs to when it was started without choosing one
+/// (change 330): 「未分類」, at the home folder. An ordinary `Project` record
+/// told apart only by this id, so the store's shape is the one an older Operon
+/// reads. `Project::is_unsorted` is the only comparison against it.
+pub(crate) const UNSORTED_PROJECT_ID: uuid::Uuid =
+    uuid::Uuid::from_u128(0x6f1c_2d0a_9b3e_4c57_8e21_0a3f_5d7b_9c41);
 /// Where the workspace's tabs, splits, and front tabs are kept across a
 /// relaunch (change 270): beside the store for the same reason as the
 /// session order — a per-machine arrangement whose loss costs one

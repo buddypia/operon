@@ -93,9 +93,9 @@ States:
 
 ## Design
 
-**Placement verdict: `EXTEND`** — `session-column` (`src/app/screens.rs::
-ui_workspace_projects`, `src/app/session_order.rs`) grows a group and a drop
-target; `session-lifecycle` (`src/tmux.rs::launch_stored_session`) widens which
+**Placement verdict: `EXTEND`** — `session-column` (`ui_workspace_projects`
+in `src/app/screens.rs`, `src/app/session_order.rs`) grows a group and a drop
+target; `session-lifecycle` (`launch_stored_session` in `src/tmux.rs`) widens which
 registered folder a launch accepts; `terminal-pane` (`src/app/launch_menu.rs`)
 gains a launch into a named project. Earlier decisions read:
 `python3 scripts/change-map.py --find session_order` → change 181 (「a session
@@ -104,32 +104,36 @@ never changes project」, the restriction this change lifts deliberately), 285,
 
 - `src/config.rs`: `UNSORTED_PROJECT_ID: Uuid` (a fixed v4 literal) — the one
   place the id lives.
-- `src/models.rs`: `Project::is_unsorted(&self) -> bool`, comparing the id. No
+- `Project::is_unsorted(&self) -> bool`, comparing the id, beside
+  `registered_projects` in `src/app/session_order.rs`; `src/models.rs` is untouched. No
   field added; the store's shape and `STORE_SCHEMA_VERSION` are unchanged. An
   older Operon reads the record as an ordinary project named 未分類 at `~`.
-- `src/app.rs`: `ensure_unsorted_project() -> Option<Uuid>` (creates it with
-  `home_directory()` and `tr("未分類")`, persisting); `move_session_to_project
-  (session, target) -> Result<(), String>`; `registered_projects()` iterator
+- `src/app/session_order.rs`: `ensure_unsorted_project() -> Option<Uuid>`
+  (creates it with `home_directory()` and `tr("未分類")`, persisting);
+  `move_session_to_project(session, target) -> bool`, a refusal said in the
+  notice; `session_can_move`; `registered_projects(&[Project])`, an iterator
   that skips the unsorted project, used at the sites in requirement 3.
 - `src/app/launch_menu.rs`: `launch_unsorted(agent)` — the + menu's choice,
   started in the unsorted project's folder; `ui_workspace_launch_menu` takes a
   `LaunchPlace` (`Pane(Option<Uuid>)` or `Unsorted`).
 - `src/app/screens.rs`: the unsorted block drawn first; project-block drop
   targets for `ColumnDrag::Session` from another project; the row menu's
-  submenu (`SessionRowChoice::MoveTo(Uuid)`).
+  submenu. Both set one `move_to`, acted on after the column's loop.
 - `src/app/session_order.rs`: the move removes the session's tab from the old
   workspace and from `workspace_seen_sessions`, so the next
   `sync_workspace_live_sessions` opens it in the new project's workspace;
   `sort_column_projects` keeps the unsorted project first.
-- `src/app/relaunch.rs::restore_workspace_layout`: a dropped saved tab is not
-  added to `placed`.
-- `src/tmux.rs::launch_stored_session` takes `project_paths: &[PathBuf]`
-  (own project first) and accepts the working directory if
-  `is_allowed_session_path` holds for any; roots are compared before any
-  `git worktree list` runs. Trust prompts are not auto-answered when the
-  working directory is the home folder.
-- `src/ui/session_tree.rs`: the inspector offers only 会話 for an unsorted
-  session.
+- `restore_workspace_layout` in `src/app/relaunch.rs`: a dropped saved tab is
+  not added to `placed`.
+- `src/git.rs`: `session_path_owner(roots: &[(PathBuf, bool)], candidate)`
+  returns the registered folder that owns a working directory: every root
+  compared first, then `git worktree list` for roots not marked root-only (the
+  unsorted folder). `src/app.rs`: `session_launch_roots` lists every project's
+  folder, the session's own first, and `session_launch_folder` hands the owner
+  to `launch_stored_session` in `src/tmux.rs`, whose signature and gate are
+  unchanged, and clears auto-answering of trust prompts at the home folder.
+- `src/ui/session_tree.rs`: `inspector_project` offers only 会話 for a
+  session at the home folder.
 
 No new child process: `is_allowed_session_path` already runs
 `git worktree list` through `src/exec.rs`; the change can run it once per

@@ -68,3 +68,41 @@
   restores it there.
 
 ## Departures from the plan
+
+- **`launch_stored_session` kept its signature.** The caller resolves the
+  owner instead: `session_launch_roots` (own project first, 未分類 root-only)
+  and `session_launch_folder` → `session_path_owner` pick the folder, then the
+  unchanged gate checks the directory against it. Fewer call sites move, and
+  the gate keeps one shape; the refusal string changed in `src/tmux.rs` only.
+- **`session_path_owner(roots: &[(PathBuf, bool)], candidate)`** carries the
+  root-only flag per folder rather than a separate `unsorted_root` argument.
+- **Tests were written alongside the code, not watched failing first.** Every
+  guard was instead watched going red by the mutation sweep (18 of 18), which
+  first found six unguarded: the 未分類 drop target, its ＋ reached from the
+  column, the inspector, the trust prompt, the written `worktree_path`, and the
+  gate's use of the owner. The inspector and launch-folder decisions moved
+  into `inspector_project` and `session_launch_folder` so a test can reach
+  them, and the tests were strengthened until each was caught.
+- **No `SessionRowChoice::MoveTo`**: the submenu sets the same `move_to` the
+  drop does, and one call after the column's loop moves the session.
+  `finish_column_drag` was not touched; the drop is read in
+  `ui_workspace_projects` and the reorder is skipped while over another block.
+- **Not changed**: the older tab-strip column `ui_terminal_session_tabs`, and
+  `restore_workspace_layout`'s choice of the shown workspace project: it
+  restores the project saved with the layout, which is 未分類 only when the
+  person last looked at it.
+- **Three existing tests updated** for the new heading, keeping what each
+  asserts: `workspace_project_column_has_one_start_per_project` (one more ＋),
+  `column_311_projects_start_folded_and_unfold_on_click` (one more closed mark
+  and ＋), `sidebar_302_session_rows_and_project_headings_are_compact` (the gap
+  is measured to 未分類, the first heading now).
+- **Untested**: a machine with no home folder (the menu disables its entries
+  with 「ホームフォルダが見つかりません」); `home_directory()` cannot be made to
+  fail inside the test process.
+- **`flow.yaml` unchanged**: no new page, tab, sheet or way between screens;
+  the move and the ＋ act inside the session column.
+- **`Project::is_unsorted` lives in `src/app/session_order.rs`, not
+  `src/models.rs`.** The method reads a record and changes no shape; keeping it
+  out of `src/models.rs` keeps the change off the `store` surface, whose
+  formal-model obligation is about how the store is written, which this change
+  does not alter (it writes through the existing `persist()` only).

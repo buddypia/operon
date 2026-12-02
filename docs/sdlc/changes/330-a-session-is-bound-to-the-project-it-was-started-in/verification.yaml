@@ -1,0 +1,21 @@
+# The evidence for change 330: one test per requirement of spec.md, the
+# documents that name the group and the move, and the mutation sweep (18 of 18
+# caught at the build commit).
+digest: "2b3350df735b8f55"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked unsorted_330_the_group_heads_the_column
+  - R2 empirical-test :: cargo test --locked unsorted_330_a_terminal_starts_in_the_home_folder_without_a_project
+  - R3 empirical-test :: cargo test --locked unsorted_330_is_left_out_of_every_project_list
+  - R4 empirical-test :: cargo test --locked unsorted_330_a_home_folder_session_scans_nothing
+  - R5 empirical-test :: cargo test --locked move_330_a_row_dropped_on_another_project_moves_there
+  - R6 empirical-test :: cargo test --locked move_330_the_row_menu_moves_to_a_chosen_project
+  - R7 empirical-test :: cargo test --locked move_330_a_worktree_session_stays
+  - R8 empirical-test :: cargo test --locked move_330_a_moved_session_relaunches_where_it_ran
+  - R9 empirical-test :: cargo test --locked move_330_a_moved_session_keeps_a_tab_after_a_relaunch
+  - I1 empirical-test :: cargo test --locked column_311_
+  - I2 empirical-test :: cargo test --locked sidebar_302_
+  - I3 empirical-test :: cargo test --locked workspace_project_column_has_one_start_per_project
+  - I4 empirical-test :: cargo test --locked glossary_terms_resolve_to_features_screen_words_and_code
+  - I5 empirical-test :: cargo test --locked feature_documents_are_in_their_language_and_name_real_code
+  - I6 empirical-mutation :: python3 docs/sdlc/changes/330-a-session-is-bound-to-the-project-it-was-started-in/mutations.py

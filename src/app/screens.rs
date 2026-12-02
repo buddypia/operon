@@ -355,7 +355,7 @@ impl OperonApp {
                     self.attention_since.contains_key(&session.id),
                 ));
             }
-            for project in &self.store.projects {
+            for project in registered_projects(&self.store.projects) {
                 let path = project.path.display().to_string();
                 let haystack = format!("{} {path}", project.name);
                 let Some(score) = palette_rank(&project.name, &haystack, &query) else {
@@ -375,7 +375,8 @@ impl OperonApp {
             }
             if let Some(project) = self
                 .selected_project()
-                .or_else(|| self.store.projects.first())
+                .filter(|project| !project.is_unsorted())
+                .or_else(|| registered_projects(&self.store.projects).next())
             {
                 if let Some(scan) = self.file_cache.get(&project.id) {
                     let mut cands: Vec<PaletteEntry> = scan
@@ -511,7 +512,8 @@ impl OperonApp {
         }
         if let Some(proj) = self
             .selected_project()
-            .or_else(|| self.store.projects.first())
+            .filter(|project| !project.is_unsorted())
+            .or_else(|| registered_projects(&self.store.projects).next())
         {
             proj.id.hash(&mut h);
             if let Some(scan) = self.file_cache.get(&proj.id) {
@@ -726,7 +728,7 @@ impl OperonApp {
 
     pub(crate) fn ui_home(&mut self, ui: &mut egui::Ui) {
         let palette = self.store.theme.palette();
-        let project_count = self.store.projects.len();
+        let project_count = registered_projects(&self.store.projects).count();
         // The sidebar's count, so a tile and the chip it opens agree.
         let group_counts = self.status_group_counts();
 
@@ -894,7 +896,7 @@ impl OperonApp {
         recent.sort_by_key(|session| std::cmp::Reverse(session.created_at));
         let recent: Vec<Session> = recent.into_iter().take(6).cloned().collect();
         if recent.is_empty() {
-            let message = if self.store.projects.is_empty() {
+            let message = if registered_projects(&self.store.projects).next().is_none() {
                 tr("セッションはまだありません。プロジェクトを追加すると、ここに履歴が並びます。")
             } else {
                 tr("セッションはまだありません。ツールバーの「新しいセッション」から始められます。")
@@ -921,7 +923,7 @@ impl OperonApp {
         );
         ui.add_space(SPACE_SM);
         let mut start = None;
-        for project in &self.store.projects {
+        for project in registered_projects(&self.store.projects) {
             card_frame(palette)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
@@ -1178,8 +1180,13 @@ impl OperonApp {
     /// Files tab scrolls its tree and text itself, so it takes the centre
     /// directly; the other tabs scroll here, inset like any page.
     pub(crate) fn ui_project_centre(&mut self, ui: &mut egui::Ui) {
-        let Some(project) = self.selected_project().cloned() else {
-            if self.store.projects.is_empty() {
+        // 「未分類」 is the home folder, never a detail (change 330).
+        let Some(project) = self
+            .selected_project()
+            .filter(|project| !project.is_unsorted())
+            .cloned()
+        else {
+            if registered_projects(&self.store.projects).next().is_none() {
                 egui::ScrollArea::vertical()
                     .id_salt("project-first-launch")
                     .auto_shrink([false, false])
@@ -2545,7 +2552,7 @@ impl OperonApp {
         // No project: the sheet asks for a folder (change 294). One that has
         // lost its project while projects remain closes, as before.
         let project = self.selected_project().cloned();
-        if project.is_none() && !self.store.projects.is_empty() {
+        if project.is_none() && registered_projects(&self.store.projects).next().is_some() {
             self.launch_sheet_open = false;
             return;
         }
@@ -2671,9 +2678,13 @@ impl OperonApp {
     pub(crate) fn ui_history_cli_section(&mut self, ui: &mut egui::Ui) {
         let project_id = self
             .history_project
-            .filter(|id| self.store.projects.iter().any(|project| project.id == *id))
             .or(self.selected_project)
-            .or_else(|| self.store.projects.first().map(|project| project.id));
+            .filter(|id| registered_projects(&self.store.projects).any(|project| project.id == *id))
+            .or_else(|| {
+                registered_projects(&self.store.projects)
+                    .next()
+                    .map(|project| project.id)
+            });
         let Some(project) = project_id
             .and_then(|id| self.store.projects.iter().find(|project| project.id == id))
             .cloned()
@@ -4508,7 +4519,9 @@ impl OperonApp {
         let palette = self.store.theme.palette();
         ui.label(tr("エージェント一覧"));
         let needle = self.session_search_needle();
-        let projects = self.store.projects.clone();
+        let projects = registered_projects(&self.store.projects)
+            .cloned()
+            .collect::<Vec<_>>();
         let sessions = self.store.sessions.clone();
         let session_names = sessions
             .iter()
@@ -5124,7 +5137,7 @@ impl OperonApp {
                         .small()
                         .weak(),
                 );
-                if !self.store.projects.is_empty() {
+                if registered_projects(&self.store.projects).next().is_some() {
                     let checking = self
                         .background_tasks
                         .contains(&BackgroundKey::RecoveryAdopt(orphan.name.clone()));
@@ -6766,7 +6779,11 @@ impl OperonApp {
                     })
                 })
                 .or(self.selected_project)
-                .or_else(|| self.store.projects.first().map(|project| project.id));
+                .or_else(|| {
+                    registered_projects(&self.store.projects)
+                        .next()
+                        .map(|project| project.id)
+                });
             if let Some(project) = project {
                 self.switch_workspace_project(project);
             }
@@ -7428,6 +7445,7 @@ impl OperonApp {
         let mut start_in = None;
         let mut open_detail = None;
         let mut remove_from = None;
+        let mut move_to: Option<(Uuid, Uuid)> = None;
         if !view_cache.has_any_projects {
             ui.label(RichText::new(tr("プロジェクトがありません")).weak());
             if secondary_button(ui, ColumnAdd::Project.label()).clicked() {
@@ -7471,6 +7489,20 @@ impl OperonApp {
                     }
                     _ => None,
                 };
+                // A dragged session that may change project, and the project
+                // it came from: every other block is a place to drop it
+                // (change 330). A worktree session has none.
+                let mut over_other = false;
+                let movable = match drag {
+                    Some(ColumnDrag::Session { project, session }) => self
+                        .store
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == session)
+                        .filter(|s| session_can_move(s, &self.store.projects))
+                        .map(|_| (project, session)),
+                    _ => None,
+                };
                 for project in &view_cache.projects {
                     let project_id = project.id;
                     // Folded until opened (change 311); a filter lists its
@@ -7504,7 +7536,18 @@ impl OperonApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if small_icon_button(
+                                        if project.unsorted {
+                                            // Starts at once at the home
+                                            // folder, as a tab strip's +
+                                            // does in a pane (change 330).
+                                            let add = small_icon_button(
+                                                ui,
+                                                palette,
+                                                ICON_ADD,
+                                                tr("ターミナルや AI を起動"),
+                                            );
+                                            self.ui_workspace_launch_menu(&add, LaunchPlace::Unsorted);
+                                        } else if small_icon_button(
                                             ui,
                                             palette,
                                             ICON_ADD,
@@ -7539,6 +7582,24 @@ impl OperonApp {
                                         ui.with_layout(
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
+                                                if project.unsorted {
+                                                    // Not a drag handle, no
+                                                    // detail, no removal.
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&project.name)
+                                                                .size(15.0)
+                                                                .strong()
+                                                                .color(palette.text),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(false),
+                                                    )
+                                                    .on_hover_text(tr(
+                                                        "プロジェクトに属さないセッション · ホームフォルダで動きます",
+                                                    ));
+                                                    return;
+                                                }
                                                 let response = ui
                                                     .add(
                                                         // Section level above both the 12.5px panel
@@ -7834,6 +7895,21 @@ impl OperonApp {
                                         close_row = true;
                                         ui.close();
                                     }
+                                    // The drag's other way (change 330):
+                                    // every other block, 「未分類」 first as
+                                    // the column draws it.
+                                    ui.menu_button(tr("プロジェクトへ移動"), |ui| {
+                                        for other in view_cache
+                                            .projects
+                                            .iter()
+                                            .filter(|other| other.id != project_id)
+                                        {
+                                            if quiet_button(ui, palette, &other.name).clicked() {
+                                                move_to = Some((id, other.id));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
                                 });
                                 if toggle_pin {
                                     pin = Some(id);
@@ -7863,7 +7939,36 @@ impl OperonApp {
                                 );
                             }
                         });
-                    targets.push(project.id, card.response.rect);
+                    // 「未分類」 stays first, so no project lands above it.
+                    if !project.unsorted {
+                        targets.push(project.id, card.response.rect);
+                    }
+                    // Another project's block under a dragged session: an
+                    // outline, the hint, and on release the move.
+                    if let Some((_, session)) = movable.filter(|(from, _)| *from != project_id) {
+                        let rect = card.response.rect;
+                        if pointer.is_some_and(|pos| rect.contains(pos) && view.contains(pos)) {
+                            ui.painter().rect_stroke(
+                                rect,
+                                RADIUS_CONTROL,
+                                egui::Stroke::new(2.0_f32, palette.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                            egui::Tooltip::always_open(
+                                ui.ctx().clone(),
+                                ui.layer_id(),
+                                egui::Id::unique("column-move-tip"),
+                                egui::PopupAnchor::Pointer,
+                            )
+                            .show(|ui| {
+                                ui.label(tf!("{project} に移動", project = project.name));
+                            });
+                            over_other = true;
+                            if ui.input(|i| i.pointer.primary_released()) {
+                                move_to = Some((session, project_id));
+                            }
+                        }
+                    }
                 }
                 // The rest of the column, below every row, offers what the +
                 // does (change 319); the rows keep their own menus.
@@ -7876,7 +7981,8 @@ impl OperonApp {
                             }
                         });
                 }
-                if let Some(drag) = drag {
+                // Over another project the drop is a move, not a reorder.
+                if let Some(drag) = drag.filter(|_| !over_other) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                     let (targets, gap) = match drag {
                         ColumnDrag::Project(_) => (&targets, SPACE_XS),
@@ -7914,6 +8020,9 @@ impl OperonApp {
         }
         if let Some(id) = open {
             self.open_waiting_session(id);
+        }
+        if let Some((session, project)) = move_to {
+            self.move_session_to_project(session, project);
         }
     }
 

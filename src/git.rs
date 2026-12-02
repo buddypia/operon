@@ -1301,6 +1301,32 @@ pub(crate) fn is_allowed_session_path(project: &Path, candidate: &Path) -> bool 
         || is_git_worktree_for_project(&normalized_project, &normalized_candidate)
 }
 
+/// The registered folder a session's working directory belongs to, or `None`
+/// when no project owns it (change 330). A session moved to another project
+/// keeps running where it started, so its own project is asked first and then
+/// every other. Each folder is compared before any `git worktree list` runs,
+/// so a session at a project's root never costs a child process per project.
+/// A `root_only` folder — the 「未分類」 project's home folder — owns only
+/// itself: the home folder may be a repository, and its worktrees are not
+/// a project's.
+pub(crate) fn session_path_owner<'a>(
+    roots: &'a [(PathBuf, bool)],
+    candidate: &Path,
+) -> Option<&'a Path> {
+    let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let candidate = normalize(candidate);
+    roots
+        .iter()
+        .find(|(root, _)| normalize(root) == candidate)
+        .or_else(|| {
+            roots
+                .iter()
+                .filter(|(_, root_only)| !root_only)
+                .find(|(root, _)| is_git_worktree_for_project(&normalize(root), &candidate))
+        })
+        .map(|(root, _)| root.as_path())
+}
+
 /// Where this branch stands against the branch it pushes to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct UpstreamState {

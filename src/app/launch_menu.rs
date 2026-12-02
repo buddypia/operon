@@ -13,9 +13,35 @@ use crate::*;
 /// named them. Each is also what the row's mark is looked up by.
 pub(crate) const WORKSPACE_LAUNCH_CHOICES: [&str; 4] = ["terminal", "claude", "codex", "gemini"];
 
-/// The popup the + of `group`'s pane opens, or the empty workspace's for `None`.
-fn workspace_launch_menu_id(group: Option<Uuid>) -> egui::Id {
-    egui::Id::unique(("workspace-launch-menu", group))
+/// Where a + menu starts what is chosen in it: a pane of the shown
+/// workspace (`None` for the empty workspace's +), or the 「未分類」 project
+/// at the home folder, whose heading in the session column has a + of its
+/// own (change 330).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LaunchPlace {
+    Pane(Option<Uuid>),
+    Unsorted,
+}
+
+impl LaunchPlace {
+    /// The pane a started session is focused in, if any.
+    fn group(self) -> Option<Uuid> {
+        match self {
+            Self::Pane(group) => group,
+            Self::Unsorted => None,
+        }
+    }
+}
+
+impl From<Option<Uuid>> for LaunchPlace {
+    fn from(group: Option<Uuid>) -> Self {
+        Self::Pane(group)
+    }
+}
+
+/// The popup the + of `place` opens.
+fn workspace_launch_menu_id(place: LaunchPlace) -> egui::Id {
+    egui::Id::unique(("workspace-launch-menu", place))
 }
 
 /// The + menu's width: the longest name, 「Antigravity」, with its mark and the
@@ -52,6 +78,18 @@ impl OperonApp {
     /// else the workspace's. The folder is a session tab's worktree, or empty
     /// for the project's own folder. The plus belongs to its pane, not a
     /// possibly stale launch-sheet draft.
+    pub(crate) fn launch_place(&self, place: LaunchPlace) -> Option<(Project, String)> {
+        match place {
+            LaunchPlace::Pane(group) => self.workspace_pane_place(group),
+            LaunchPlace::Unsorted => self
+                .store
+                .projects
+                .iter()
+                .find(|project| project.is_unsorted())
+                .map(|project| (project.clone(), String::new())),
+        }
+    }
+
     pub(crate) fn workspace_pane_place(&self, group: Option<Uuid>) -> Option<(Project, String)> {
         let tab = group
             .and_then(|id| self.workspace.groups.iter().find(|g| g.id == id))
@@ -91,13 +129,13 @@ impl OperonApp {
     /// that skips permissions must never be one check away from starting.
     pub(crate) fn workspace_agent_launch(
         &self,
-        group: Option<Uuid>,
+        place: impl Into<LaunchPlace>,
         agent: &str,
     ) -> UiResult<PaneAgentLaunch> {
         let Some(agent) = AGENTS.iter().copied().find(|known| *known == agent) else {
             return Err(tr("エージェントの起動オプションが不正です。").into());
         };
-        let Some((project, path_input)) = self.workspace_pane_place(group) else {
+        let Some((project, path_input)) = self.launch_place(place.into()) else {
             return Err(tr("先にプロジェクトを選んでください。").into());
         };
         if !self.tools.agent_available(agent) {
@@ -222,11 +260,11 @@ impl OperonApp {
     /// The agent rows of a pane's + menu (change 273): start the CLI in that
     /// pane, or, when its options need the danger acknowledgement, open the
     /// launch sheet on it in the pane's folder.
-    pub(crate) fn launch_workspace_agent(&mut self, group: Option<Uuid>, agent: &str) {
-        match self.workspace_agent_launch(group, agent) {
+    pub(crate) fn launch_workspace_agent(&mut self, place: LaunchPlace, agent: &str) {
+        match self.workspace_agent_launch(place, agent) {
             Err(reason) => self.notice = Some(reason),
             Ok(PaneAgentLaunch::Start(start)) => {
-                if let Some(id) = self.open_workspace_agent_session(group, &start) {
+                if let Some(id) = self.open_workspace_agent_session(place.group(), &start) {
                     self.start_session(id);
                 }
             }
@@ -255,9 +293,19 @@ impl OperonApp {
     /// of the agent CLIs, started in `group`'s pane. Pressing the + opens and
     /// closes it; a choice, a click elsewhere or Escape closes it. The choice
     /// is acted on after the popup is drawn, so the launch sees a closed menu.
-    pub(crate) fn ui_workspace_launch_menu(&mut self, add: &egui::Response, group: Option<Uuid>) {
-        let popup = workspace_launch_menu_id(group);
+    pub(crate) fn ui_workspace_launch_menu(
+        &mut self,
+        add: &egui::Response,
+        place: impl Into<LaunchPlace>,
+    ) {
+        let place = place.into();
+        let popup = workspace_launch_menu_id(place);
         let tools = &self.tools;
+        // The 「未分類」 + starts at the home folder; read only while its menu
+        // is open, never on a frame that draws the + alone.
+        let homeless = place == LaunchPlace::Unsorted
+            && egui::Popup::is_id_open(&add.ctx, popup)
+            && home_directory().is_none();
         let chosen = egui::Popup::from_response(add)
             .id(popup)
             .open_memory(add.clicked().then_some(egui::SetOpenCommand::Toggle))
@@ -269,24 +317,49 @@ impl OperonApp {
                 let mut chosen = None;
                 for choice in WORKSPACE_LAUNCH_CHOICES {
                     let (label, enabled) = if choice == "terminal" {
-                        (agent_short_label(choice), true)
+                        (agent_short_label(choice), !homeless)
                     } else {
-                        (agent_choice_copy(choice).0, tools.agent_available(choice))
+                        (
+                            agent_choice_copy(choice).0,
+                            !homeless && tools.agent_available(choice),
+                        )
+                    };
+                    let why = if homeless {
+                        tr("ホームフォルダが見つかりません")
+                    } else {
+                        tr("未準備（設定で確認）")
                     };
                     let mark = session_mark_texture(ui.ctx(), choice);
-                    if launch_choice_button(ui, mark, label, enabled, tr("未準備（設定で確認）"))
-                        .clicked()
-                    {
+                    if launch_choice_button(ui, mark, label, enabled, why).clicked() {
                         chosen = Some(choice);
                     }
                 }
                 chosen
             })
             .and_then(|response| response.inner);
-        match chosen {
-            Some("terminal") => self.launch_workspace_terminal(group),
-            Some(agent) => self.launch_workspace_agent(group, agent),
-            None => {}
+        match (chosen, place) {
+            (None, _) => {}
+            (Some(choice), LaunchPlace::Unsorted) => self.launch_unsorted(choice),
+            (Some("terminal"), LaunchPlace::Pane(group)) => self.launch_workspace_terminal(group),
+            (Some(agent), place) => self.launch_workspace_agent(place, agent),
+        }
+    }
+
+    /// A choice under the 「未分類」 +: a terminal or a CLI started at the
+    /// home folder with no project chosen (change 330). The project is
+    /// created on this first start; an agent whose options need the danger
+    /// acknowledgement opens the launch sheet, as a pane's + does.
+    pub(crate) fn launch_unsorted(&mut self, choice: &str) {
+        let Some(project_id) = self.ensure_unsorted_project() else {
+            return;
+        };
+        if choice == "terminal" {
+            let Some((project, path)) = self.launch_place(LaunchPlace::Unsorted) else {
+                return;
+            };
+            self.launch_empty_session_at(project, Some(project_id), &path);
+        } else {
+            self.launch_workspace_agent(LaunchPlace::Unsorted, choice);
         }
     }
 
@@ -295,9 +368,10 @@ impl OperonApp {
     /// and interrupts its agent's turn. Other popups, such as the launch
     /// sheet's lists, keep their Escape: only the + menus' ids are asked about.
     pub(crate) fn take_launch_menu_escape(&self, ui: &mut egui::Ui) {
-        let launch_menu_open = std::iter::once(None)
-            .chain(self.workspace.groups.iter().map(|g| Some(g.id)))
-            .any(|group| egui::Popup::is_id_open(ui, workspace_launch_menu_id(group)))
+        let launch_menu_open = [LaunchPlace::Pane(None), LaunchPlace::Unsorted]
+            .into_iter()
+            .chain(self.workspace.groups.iter().map(|g| LaunchPlace::Pane(Some(g.id))))
+            .any(|place| egui::Popup::is_id_open(ui, workspace_launch_menu_id(place)))
             // The session column's + (change 319) holds its Escape too.
             || egui::Popup::is_id_open(ui, column_add_menu_id());
         if launch_menu_open
