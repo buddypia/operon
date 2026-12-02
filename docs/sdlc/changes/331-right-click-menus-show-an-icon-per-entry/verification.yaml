@@ -1,0 +1,17 @@
+# The evidence for change 331: one test per requirement of spec.md, the
+# documents and design rules that hold the icons, and the mutation sweep
+# (15 of 15 caught).
+digest: "219f99fcf2c18987"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked menu_331_a_session_menu_leads_each_entry_with_its_icon
+  - R2 empirical-test :: cargo test --locked menu_331_a_project_menu_leads_each_entry_and_marks_removal
+  - R3 empirical-test :: cargo test --locked menu_331_the_column_add_menu_leads_each_entry_with_its_icon
+  - R4 empirical-test :: cargo test --locked menu_331_words_in_one_menu_start_at_one_x
+  - I1 empirical-test :: cargo test --locked every_icon_resolves_from_the_bundled_icon_font
+  - I2 empirical-test :: cargo test --locked every_button_keeps_a_documented_height
+  - I3 empirical-test :: cargo test --locked column_319_
+  - I4 empirical-test :: cargo test --locked move_330_
+  - I5 empirical-test :: cargo test --locked session_286_
+  - I6 empirical-test :: cargo test --locked feature_documents_are_in_their_language_and_name_real_code
+  - I7 empirical-mutation :: python3 docs/sdlc/changes/331-right-click-menus-show-an-icon-per-entry/mutations.py

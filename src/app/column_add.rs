@@ -30,6 +30,15 @@ impl ColumnAdd {
             ColumnAdd::Scan => tr("ワークスペースをスキャン…"),
         }
     }
+
+    /// The icon its menu entry leads with (change 331).
+    pub(crate) fn icon(self) -> &'static str {
+        match self {
+            ColumnAdd::Session => ICON_ADD,
+            ColumnAdd::Project => ICON_ADD_PROJECT,
+            ColumnAdd::Scan => ICON_SEARCH,
+        }
+    }
 }
 
 /// The popup under the column heading's +, so that an Escape closing it is
@@ -57,7 +66,7 @@ impl OperonApp {
     pub(crate) fn ui_column_add_items(ui: &mut egui::Ui, palette: &Palette) -> Option<ColumnAdd> {
         let mut chosen = None;
         for choice in COLUMN_ADD_CHOICES {
-            if quiet_button(ui, palette, choice.label()).clicked() {
+            if menu_item(ui, palette, choice.icon(), choice.label(), false).clicked() {
                 chosen = Some(choice);
                 ui.close();
             }
@@ -67,7 +76,8 @@ impl OperonApp {
 
     /// 「プロジェクトを追加…」 alone, for the heading menu.
     pub(crate) fn ui_column_add_project_item(ui: &mut egui::Ui, palette: &Palette) -> bool {
-        let clicked = quiet_button(ui, palette, ColumnAdd::Project.label()).clicked();
+        let project = ColumnAdd::Project;
+        let clicked = menu_item(ui, palette, project.icon(), project.label(), false).clicked();
         if clicked {
             ui.close();
         }

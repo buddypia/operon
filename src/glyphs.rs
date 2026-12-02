@@ -133,6 +133,16 @@ pub(crate) const ICON_NEXT: &str = icons::CARET_DOWN;
 /// The ナレッジ tab, and a knowledge entry kept by hand (change 157).
 pub(crate) const ICON_KNOWLEDGE: &str = icons::LIGHTBULB;
 pub(crate) const ICON_PIN: &str = icons::PUSH_PIN;
+/// 「ピン留めを外す」 in a session's menu (change 331).
+pub(crate) const ICON_UNPIN: &str = icons::PUSH_PIN_SLASH;
+/// 「プロジェクトへ移動」: a session going to another project (change 331).
+pub(crate) const ICON_MOVE: &str = icons::ARROW_BEND_UP_RIGHT;
+/// The 「未分類」 group, where sessions without a project wait (change 331).
+pub(crate) const ICON_UNSORTED: &str = icons::TRAY;
+/// 「プロジェクトを追加…」 (change 331).
+pub(crate) const ICON_ADD_PROJECT: &str = icons::FOLDER_PLUS;
+/// 「プロジェクトを削除」, drawn in the danger colour (change 331).
+pub(crate) const ICON_DELETE: &str = icons::TRASH;
 /// 「全体を表示」 on the knowledge map: fit every point in view.
 pub(crate) const ICON_FIT: &str = icons::ARROWS_OUT;
 
@@ -209,6 +219,11 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_DRAG_HANDLE", ICON_DRAG_HANDLE),
     ("ICON_KNOWLEDGE", ICON_KNOWLEDGE),
     ("ICON_PIN", ICON_PIN),
+    ("ICON_UNPIN", ICON_UNPIN),
+    ("ICON_MOVE", ICON_MOVE),
+    ("ICON_UNSORTED", ICON_UNSORTED),
+    ("ICON_ADD_PROJECT", ICON_ADD_PROJECT),
+    ("ICON_DELETE", ICON_DELETE),
     ("ICON_FIT", ICON_FIT),
 ];
 
