@@ -52,7 +52,7 @@ state:
   risk: "medium"
   readiness: "go"
   screen: "approved"
-  features: "session-column session-lifecycle terminal-pane"
+  features: "session-column session-lifecycle terminal-pane project-list knowledge worktrees"
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.

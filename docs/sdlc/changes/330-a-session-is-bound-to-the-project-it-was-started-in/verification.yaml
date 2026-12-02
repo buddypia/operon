@@ -1,7 +1,7 @@
 # The evidence for change 330: one test per requirement of spec.md, the
 # documents that name the group and the move, the empirical verifier's
 # reproduced finding (F1), and the mutation sweep (19 of 19 caught).
-digest: "50af8952bffa148b"
+digest: "986707b246884845"
 
 obligations:
   - R1 empirical-test :: cargo test --locked unsorted_330_the_group_heads_the_column

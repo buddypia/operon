@@ -15,7 +15,6 @@ TESTS = ["unsorted_330_", "move_330_"]
 os.environ["CARGO_INCREMENTAL"] = "1"
 CHECKS = [["cargo", "test", "--locked", "--manifest-path", str(ROOT / "Cargo.toml"), "--", *TESTS]]
 
-APP = ROOT / "src/app.rs"
 SCREENS = ROOT / "src/app/screens.rs"
 ORDER = ROOT / "src/app/session_order.rs"
 MENU = ROOT / "src/app/launch_menu.rs"
@@ -74,7 +73,7 @@ MUTATIONS = {
     ),
     # R4: the folder-trust prompt is answered at the home folder.
     "home-folder-trusted": (
-        APP,
+        RELAUNCH,
         "        auto_approve && !at_unsorted_root,",
         "        auto_approve,",
     ),
@@ -122,7 +121,7 @@ MUTATIONS = {
     ),
     # R8: the gate asks only the session's own project.
     "gate-own-project-only": (
-        APP,
+        RELAUNCH,
         "        owner.map_or(fallback, Path::to_path_buf),",
         "        owner.filter(|_| false).map_or(fallback, Path::to_path_buf),",
     ),

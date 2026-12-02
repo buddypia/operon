@@ -9,15 +9,16 @@
 | File | Change |
 |---|---|
 | `src/config.rs` | `UNSORTED_PROJECT_ID` |
-| `src/models.rs` | `Project::is_unsorted`; no field, no schema bump |
 | `src/app.rs` | `ensure_unsorted_project`, `registered_projects`, `move_session_to_project`, `session_can_move`; requirement 3's sites (`initial_page`, ⌘N `open_new_session`, `open_chosen_project_detail`, port roots, orphan adoption, `try_add_project_path` dedupe); `launch_session_record_attempt` passes every project's path |
 | `src/app/launch_menu.rs` | `LaunchPlace`, `launch_unsorted`; `ui_workspace_launch_menu` takes the place |
 | `src/app/screens.rs` | the unsorted block first in `ui_workspace_projects`; project-block drop targets for a session from another project; `SessionRowChoice::MoveTo` and the submenu in `session_row_menu`; requirement 3's sites in screens (home list, grid, palette, `projects.first()` fallbacks, empty checks) |
-| `src/app/session_order.rs` | move's tab hand-over (`workspace_seen_sessions`, old workspace close); `finish_column_drag` handles a cross-project drop; the unsorted project kept first by `sort_column_projects` |
+| `src/app/session_order.rs` | `Project::is_unsorted` (no field, no schema bump; the models module untouched); move's tab hand-over (`workspace_seen_sessions`, old workspace close); `finish_column_drag` handles a cross-project drop; the unsorted project kept first by `sort_column_projects` |
 | `src/ui/session_tree.rs` | `sort_column_projects` puts the unsorted project first; inspector offers only 会話 for it |
 | `src/app/relaunch.rs` | `restore_workspace_layout`: a dropped saved tab is not `placed`; the workspace project chosen skips unsorted |
 | `src/app/folder_picker.rs` | start and places skip unsorted |
 | `src/knowledge.rs` | `project_for_directory`, `project_containing` skip unsorted |
+| `src/app/knowledge.rs` | `start_knowledge_run` runs only registered projects |
+| `src/app/launch_projects.rs` | the launch sheet's project choices, dedupe and filter count skip unsorted |
 | `src/tmux.rs` | `launch_stored_session(…, project_paths: &[PathBuf], …)`; no auto-answer of a trust prompt at the home folder |
 | `src/git.rs` | `session_path_owner(paths, unsorted_root, candidate)`: roots first, then worktrees, unsorted root-only |
 | `src/i18n_tables.rs` | the new strings, every table |
@@ -26,6 +27,9 @@
 | `docs/features/session-lifecycle/spec.md` | the widened launch gate |
 | `docs/features/terminal-pane/spec.md`, `brief.md` | the ＋ of 未分類 |
 | `docs/features/glossary.yaml` | 未分類 |
+| `docs/features/project-list/spec.md`, `brief.md` | 未分類 is no project there |
+| `docs/features/knowledge/spec.md`, `brief.md` | 未分類 is never a knowledge project |
+| `docs/features/worktrees/spec.md`, `brief.md` | a worktree of any registered project relaunches |
 
 ## Order of work
 
@@ -102,8 +106,8 @@
 - **`flow.yaml` unchanged**: no new page, tab, sheet or way between screens;
   the move and the ＋ act inside the session column.
 - **`Project::is_unsorted` lives in `src/app/session_order.rs`, not
-  `src/models.rs`.** The method reads a record and changes no shape; keeping it
-  out of `src/models.rs` keeps the change off the `store` surface, whose
+  the models module.** The method reads a record and changes no shape; keeping it
+  out of the models module keeps the change off the `store` surface, whose
   formal-model obligation is about how the store is written, which this change
   does not alter (it writes through the existing `persist()` only).
 - **F1, from the empirical verifier**: a move to 「未分類」 before its record
