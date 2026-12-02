@@ -1,7 +1,7 @@
 # The evidence for change 330: one test per requirement of spec.md, the
-# documents that name the group and the move, and the mutation sweep (18 of 18
-# caught at the build commit).
-digest: "2b3350df735b8f55"
+# documents that name the group and the move, the empirical verifier's
+# reproduced finding (F1), and the mutation sweep (19 of 19 caught).
+digest: "50af8952bffa148b"
 
 obligations:
   - R1 empirical-test :: cargo test --locked unsorted_330_the_group_heads_the_column
@@ -13,6 +13,7 @@ obligations:
   - R7 empirical-test :: cargo test --locked move_330_a_worktree_session_stays
   - R8 empirical-test :: cargo test --locked move_330_a_moved_session_relaunches_where_it_ran
   - R9 empirical-test :: cargo test --locked move_330_a_moved_session_keeps_a_tab_after_a_relaunch
+  - F1 empirical-test :: cargo test --locked move_330_the_menu_offers_unsorted_before_its_record_exists
   - I1 empirical-test :: cargo test --locked column_311_
   - I2 empirical-test :: cargo test --locked sidebar_302_
   - I3 empirical-test :: cargo test --locked workspace_project_column_has_one_start_per_project

@@ -986,50 +986,6 @@ pub(crate) enum ProjectAddition {
     NotSaved,
 }
 
-/// The registered folder a stored session launches against, for the gate in
-/// `launch_stored_session`, and whether its folder-trust prompt may be
-/// answered (change 330). The folder `session_path_owner` finds among `roots`,
-/// or `fallback` — the session's own project — when none owns `directory`, so
-/// the gate refuses it. The 「未分類」 folder is the home folder: a trust
-/// prompt there is the person's to answer, never Operon's.
-pub(crate) fn session_launch_folder(
-    roots: &[(PathBuf, bool)],
-    directory: &Path,
-    fallback: PathBuf,
-    auto_approve: bool,
-) -> (PathBuf, bool) {
-    let owner = session_path_owner(roots, directory);
-    let at_unsorted_root = owner.is_some_and(|owner| {
-        roots
-            .iter()
-            .any(|(root, root_only)| *root_only && root.as_path() == owner)
-    });
-    (
-        owner.map_or(fallback, Path::to_path_buf),
-        auto_approve && !at_unsorted_root,
-    )
-}
-
-/// The folders a stored session may launch in, for `session_path_owner`: the
-/// session's own project first, then every other, the 「未分類」 one root-only.
-pub(crate) fn session_launch_roots(projects: &[Project], own: Uuid) -> Vec<(PathBuf, bool)> {
-    let mut roots = projects
-        .iter()
-        .map(|project| {
-            (
-                project.id != own,
-                project.path.clone(),
-                project.is_unsorted(),
-            )
-        })
-        .collect::<Vec<_>>();
-    roots.sort_by_key(|(other, _, _)| *other);
-    roots
-        .into_iter()
-        .map(|(_, path, root_only)| (path, root_only))
-        .collect()
-}
-
 impl OperonApp {
     pub(crate) fn new() -> Self {
         let data_file = app_data_file();

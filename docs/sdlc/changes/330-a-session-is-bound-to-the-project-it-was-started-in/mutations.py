@@ -102,6 +102,12 @@ MUTATIONS = {
         "move_to = Some((id, other.id));",
         "let _ = (id, other.id);",
     ),
+    # F1: a move to 「未分類」 before its record exists does nothing.
+    "move-to-unsorted-needs-record": (
+        ORDER,
+        "        if target == UNSORTED_PROJECT_ID && self.ensure_unsorted_project().is_none() {",
+        "        if false {",
+    ),
     # R7: a worktree session moves.
     "worktree-moves": (
         ORDER,

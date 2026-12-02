@@ -691,6 +691,15 @@ impl OperonApp {
         if from == target {
             return false;
         }
+        if !session_can_move(session, &self.store.projects) {
+            self.notice = Some(tr("worktree で動いているセッションは移せません。").into());
+            return false;
+        }
+        // 「未分類」 heads the column before its record exists; a move there
+        // creates it, as its first start does.
+        if target == UNSORTED_PROJECT_ID && self.ensure_unsorted_project().is_none() {
+            return false;
+        }
         let Some(target_name) = self
             .store
             .projects
@@ -700,12 +709,16 @@ impl OperonApp {
         else {
             return false;
         };
-        if !session_can_move(session, &self.store.projects) {
-            self.notice = Some(tr("worktree で動いているセッションは移せません。").into());
+        let Some((name, worktree_path)) = self
+            .store
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| (s.name.clone(), s.worktree_path.clone()))
+        else {
             return false;
-        }
-        let name = session.name.clone();
-        let directory = session.worktree_path.clone().or_else(|| {
+        };
+        let directory = worktree_path.or_else(|| {
             self.store
                 .projects
                 .iter()

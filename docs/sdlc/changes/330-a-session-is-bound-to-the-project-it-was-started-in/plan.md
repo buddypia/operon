@@ -106,3 +106,15 @@
   out of `src/models.rs` keeps the change off the `store` surface, whose
   formal-model obligation is about how the store is written, which this change
   does not alter (it writes through the existing `persist()` only).
+- **F1, from the empirical verifier**: a move to 「未分類」 before its record
+  existed did nothing, silently. `move_session_to_project` now creates it
+  through `ensure_unsorted_project`, as its first start does; pinned by
+  `move_330_the_menu_offers_unsorted_before_its_record_exists` and the
+  `move-to-unsorted-needs-record` mutation (19 of 19 caught). The verifier's
+  unreproduced worry, the knowledge run mapping every project, is closed too:
+  `start_knowledge_run` reads `registered_projects`.
+- **`largest_module_lines` reads diagnose**: `src/app.rs` was 9393 lines on
+  main, 7 under the tier at 9400, and the requirement-3 sites take it to about
+  9430. `session_launch_roots` and `session_launch_folder` went to
+  `src/app/relaunch.rs` rather than `src/app.rs`; splitting `src/app.rs`
+  further is its own change, left to the backlog.

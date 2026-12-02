@@ -107037,3 +107037,21 @@ pub(crate) fn move_330_a_moved_session_keeps_a_tab_after_a_relaunch() {
         .any(|s| s.id == ids[0]));
     fs::remove_dir_all(&root).ok();
 }
+
+/// Change 330, F1 (empirical verifier): 「未分類」 is offered as a move target
+/// before its record exists, and a move there creates it, as its first start
+/// does, rather than doing nothing.
+#[test]
+pub(crate) fn move_330_the_menu_offers_unsorted_before_its_record_exists() {
+    let root = temporary_directory("move-330-attack-no-record");
+    let (mut app, p, _q, ids) = move_330_app(&root);
+    assert!(!app.store.projects.iter().any(Project::is_unsorted));
+    let moved = app.move_session_to_project(ids[0], UNSORTED_PROJECT_ID);
+    let session = app.store.sessions.iter().find(|s| s.id == ids[0]).unwrap();
+    assert!(
+        moved && session.project_id == UNSORTED_PROJECT_ID,
+        "moved={moved} project_id still p={}",
+        session.project_id == p
+    );
+    fs::remove_dir_all(&root).ok();
+}
