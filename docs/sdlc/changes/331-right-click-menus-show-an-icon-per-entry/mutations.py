@@ -46,9 +46,9 @@ MUTATIONS = {
     ),
     # R1: 「未分類」 in the submenu looks like a project.
     "submenu-unsorted-icon": (
-        SCREENS,
-        "                                                ICON_UNSORTED\n",
-        "                                                ICON_PROJECT\n",
+        ADD,
+        "    if unsorted {\n        ICON_UNSORTED",
+        "    if unsorted {\n        ICON_PROJECT",
     ),
     # R1: the tab's menu keeps the plain pin when pinned.
     "tab-unpin-icon": (

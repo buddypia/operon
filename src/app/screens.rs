@@ -7914,11 +7914,7 @@ impl OperonApp {
                                             .iter()
                                             .filter(|other| other.id != project_id)
                                         {
-                                            let icon = if other.unsorted {
-                                                ICON_UNSORTED
-                                            } else {
-                                                ICON_PROJECT
-                                            };
+                                            let icon = move_target_icon(other.unsorted);
                                             if menu_item(ui, palette, icon, &other.name, false)
                                                 .clicked()
                                             {

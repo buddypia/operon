@@ -38,3 +38,5 @@
 - The built app shows the icons.
 
 ## Departures from the plan
+
+- `move_target_icon` lives in `src/app/column_add.rs`, not in the column's drawing: `session_column_project_is_a_heading_not_a_card` (change 245) forbids `ICON_PROJECT` inside `ui_workspace_projects`, and CI caught the first placement there.

@@ -116,3 +116,14 @@ impl OperonApp {
         }
     }
 }
+
+/// The icon of a block offered in a row's 「プロジェクトへ移動」 submenu:
+/// 「未分類」 its tray, a project its folder (change 331). Kept out of the
+/// column's drawing, whose headings carry no project icon (change 245).
+pub(crate) fn move_target_icon(unsorted: bool) -> &'static str {
+    if unsorted {
+        ICON_UNSORTED
+    } else {
+        ICON_PROJECT
+    }
+}
