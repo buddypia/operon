@@ -107155,6 +107155,19 @@ pub(crate) fn menu_331_a_session_menu_leads_each_entry_with_its_icon() {
     assert_eq!(menu_331_entry(&submenu, "q").0, ICON_PROJECT);
     menu_331_escape(&mut app, &ctx);
 
+    // The unpinned tab's menu: the pin and the close entry.
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let right = column_right(&output);
+    let tab = drawn_text_rects(&output, |t| t == "moved")
+        .into_iter()
+        .find(|rect| rect.left() > right)
+        .expect("the session's tab");
+    sidebar_302_click(&mut app, &ctx, tab.center(), egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(menu_331_entry(&menu, tr("ピン留め")).0, ICON_PIN);
+    assert_eq!(menu_331_entry(&menu, tr("閉じる")).0, ICON_CLOSE);
+    menu_331_escape(&mut app, &ctx);
+
     // Pinned, the pin is struck through; the tab's menu is the same.
     app.toggle_session_pin(ids[0]);
     let output = sidebar_302_settled(&mut app, &ctx);

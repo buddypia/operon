@@ -62,6 +62,18 @@ MUTATIONS = {
         'if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false).clicked() {',
         'if menu_item(ui, palette, ICON_PIN, tr("名前を変更"), false).clicked() {',
     ),
+    # R1: the unpinned tab's pin entry shows the pencil.
+    "tab-pin-icon": (
+        SCREENS,
+        'else { (ICON_PIN, tr("ピン留め")) };',
+        'else { (ICON_EDIT, tr("ピン留め")) };',
+    ),
+    # R1: the tab's close entry shows the pencil.
+    "tab-close-icon": (
+        SCREENS,
+        'if !pinned && menu_item(ui, palette, ICON_CLOSE, tr("閉じる"), false).clicked()',
+        'if !pinned && menu_item(ui, palette, ICON_EDIT, tr("閉じる"), false).clicked()',
+    ),
     # R2: starting a session shows the trash.
     "project-start-icon": (
         SCREENS,

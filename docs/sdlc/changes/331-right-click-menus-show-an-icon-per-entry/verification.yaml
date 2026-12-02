@@ -1,7 +1,7 @@
 # The evidence for change 331: one test per requirement of spec.md, the
 # documents and design rules that hold the icons, and the mutation sweep
-# (15 of 15 caught).
-digest: "219f99fcf2c18987"
+# (17 of 17 caught).
+digest: "bb97f3d60f2a8a7e"
 
 obligations:
   - R1 empirical-test :: cargo test --locked menu_331_a_session_menu_leads_each_entry_with_its_icon
