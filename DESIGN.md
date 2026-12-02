@@ -724,6 +724,7 @@ control as `secondary_button`; everything else goes through its helper:
 | an icon in a toolbar | `icon_button` (28px) |
 | an icon in a list row, a find bar, or a menu row | `small_icon_button` (24px) |
 | a choice in the tab strip's + menu: the mark of what it starts and its name | `launch_choice_button` (28px) |
+| an entry of a session column or tab menu: its icon and word, in the danger ink when it removes something | `menu_item` (28px) |
 | a word with its icon | `icon_text_button` |
 | a session's state verb, danger or not | `verb_button` |
 | a page or in-page tab | `nav_tab`, `tab_item_with_count` |

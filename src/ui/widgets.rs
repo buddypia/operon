@@ -558,6 +558,37 @@ pub(crate) fn quiet_button(
     response
 }
 
+/// An entry of a right-click or + menu (change 331): its icon, then its word,
+/// so what it does is seen before it is read. The icon is an atom of its own
+/// and every Phosphor glyph has the same advance, so the words of one menu
+/// start at one x. `danger` draws both in `palette.danger`, for the entry that
+/// removes something.
+pub(crate) fn menu_item(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    icon: &str,
+    label: &str,
+    danger: bool,
+) -> egui::Response {
+    let ink = if danger { palette.danger } else { palette.link };
+    let response = ui.add(
+        egui::Button::new(menu_item_text(icon, label, ink))
+            .stroke(egui::Stroke::NONE)
+            .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
+    );
+    paint_button_focus(ui, &response, palette);
+    response
+}
+
+/// `menu_item`'s icon and word in `ink`, also a submenu's title in
+/// `ui.menu_button`.
+pub(crate) fn menu_item_text(icon: &str, label: &str, ink: Color32) -> (RichText, RichText) {
+    (
+        RichText::new(icon).color(ink),
+        RichText::new(label).color(ink),
+    )
+}
+
 /// The restore's live status and its dismissal action occupy separate rows.
 ///
 /// A long label followed by a right-to-left child in one horizontal layout can

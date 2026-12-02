@@ -7168,17 +7168,17 @@ impl OperonApp {
                                                     let mut toggle_pin = false;
                                                     let mut close_from_menu = false;
                                                     label.context_menu(|ui| {
-                                                        if quiet_button(ui, palette, tr("名前を変更")).clicked() {
+                                                        if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false).clicked() {
                                                             rename = true;
                                                             ui.close();
                                                         }
-                                                        let pin = if pinned { tr("ピン留めを外す") } else { tr("ピン留め") };
-                                                        if quiet_button(ui, palette, pin).clicked() {
+                                                        let (pin_icon, pin) = if pinned { (ICON_UNPIN, tr("ピン留めを外す")) } else { (ICON_PIN, tr("ピン留め")) };
+                                                        if menu_item(ui, palette, pin_icon, pin, false).clicked() {
                                                             toggle_pin = true;
                                                             ui.close();
                                                         }
                                                         // As the ×: not on a pinned tab (change 286).
-                                                        if !pinned && quiet_button(ui, palette, tr("閉じる")).clicked() {
+                                                        if !pinned && menu_item(ui, palette, ICON_CLOSE, tr("閉じる"), false).clicked() {
                                                             close_from_menu = true;
                                                             ui.close();
                                                         }
@@ -7626,10 +7626,12 @@ impl OperonApp {
                                                         ui.label(tr("ドラッグで並べ替え"));
                                                     });
                                                 response.context_menu(|ui| {
-                                                    if quiet_button(
+                                                    if menu_item(
                                                         ui,
                                                         palette,
+                                                        ICON_START,
                                                         tr("セッションを開始"),
+                                                        false,
                                                     )
                                                     .clicked()
                                                     {
@@ -7643,10 +7645,12 @@ impl OperonApp {
                                                     // Removal asks in the detail,
                                                     // where the project is shown
                                                     // whole (change 329).
-                                                    if quiet_button(
+                                                    if menu_item(
                                                         ui,
                                                         palette,
+                                                        ICON_DELETE,
                                                         tr("プロジェクトを削除"),
+                                                        true,
                                                     )
                                                     .clicked()
                                                     {
@@ -7876,21 +7880,25 @@ impl OperonApp {
                                 let mut toggle_pin = false;
                                 let mut close_row = false;
                                 row.context_menu(|ui| {
-                                    if quiet_button(ui, palette, tr("名前を変更")).clicked() {
+                                    if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false)
+                                        .clicked()
+                                    {
                                         rename = true;
                                         ui.close();
                                     }
-                                    let pin = if pinned {
-                                        tr("ピン留めを外す")
+                                    let (pin_icon, pin) = if pinned {
+                                        (ICON_UNPIN, tr("ピン留めを外す"))
                                     } else {
-                                        tr("ピン留め")
+                                        (ICON_PIN, tr("ピン留め"))
                                     };
-                                    if quiet_button(ui, palette, pin).clicked() {
+                                    if menu_item(ui, palette, pin_icon, pin, false).clicked() {
                                         toggle_pin = true;
                                         ui.close();
                                     }
                                     // As the tab's ×: not on a pinned session (change 286).
-                                    if !pinned && quiet_button(ui, palette, tr("閉じる")).clicked()
+                                    if !pinned
+                                        && menu_item(ui, palette, ICON_CLOSE, tr("閉じる"), false)
+                                            .clicked()
                                     {
                                         close_row = true;
                                         ui.close();
@@ -7898,13 +7906,18 @@ impl OperonApp {
                                     // The drag's other way (change 330):
                                     // every other block, 「未分類」 first as
                                     // the column draws it.
-                                    ui.menu_button(tr("プロジェクトへ移動"), |ui| {
+                                    let title =
+                                        menu_item_text(ICON_MOVE, tr("プロジェクトへ移動"), palette.link);
+                                    ui.menu_button(title, |ui| {
                                         for other in view_cache
                                             .projects
                                             .iter()
                                             .filter(|other| other.id != project_id)
                                         {
-                                            if quiet_button(ui, palette, &other.name).clicked() {
+                                            let icon = move_target_icon(other.unsorted);
+                                            if menu_item(ui, palette, icon, &other.name, false)
+                                                .clicked()
+                                            {
                                                 move_to = Some((id, other.id));
                                                 ui.close();
                                             }

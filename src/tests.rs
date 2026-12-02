@@ -107055,3 +107055,216 @@ pub(crate) fn move_330_the_menu_offers_unsorted_before_its_record_exists() {
     );
     fs::remove_dir_all(&root).ok();
 }
+
+// ── Change 331: an icon leads each entry of the session column's menus ──
+
+/// Every text the frame painted: its words, where, and its ink.
+#[cfg(test)]
+fn menu_331_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect, Color32)> {
+    fn visit(shape: &egui::epaint::Shape, found: &mut Vec<(String, egui::Rect, Color32)>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => found.push((
+                text.galley.text().to_owned(),
+                text.galley.rect.translate(text.pos.to_vec2()),
+                text.galley.job.sections[0].format.color,
+            )),
+            egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &output.shapes {
+        visit(&clipped.shape, &mut found);
+    }
+    found
+}
+
+/// The menu entry `word`: the icon drawn just left of it on its line, the
+/// word's rect, its ink and the icon's. Panics when no icon leads it.
+#[cfg(test)]
+fn menu_331_entry(output: &egui::FullOutput, word: &str) -> (String, egui::Rect, Color32, Color32) {
+    let texts = menu_331_texts(output);
+    texts
+        .iter()
+        .filter(|(text, _, _)| text == word)
+        .find_map(|(_, rect, ink)| {
+            texts
+                .iter()
+                .filter(|(icon, at, _)| {
+                    ICON_VOCABULARY.iter().any(|(_, glyph)| glyph == icon)
+                        && (at.center().y - rect.center().y).abs() < 4.0
+                        && at.right() <= rect.left()
+                        && rect.left() - at.right() < 16.0
+                })
+                .map(|(icon, _, icon_ink)| (icon.clone(), *rect, *ink, *icon_ink))
+                .next()
+        })
+        .unwrap_or_else(|| panic!("an icon leads {word}"))
+}
+
+/// Escape closes the open menu; the next frame settles.
+#[cfg(test)]
+fn menu_331_escape(app: &mut OperonApp, ctx: &egui::Context) {
+    sidebar_302_frame(
+        app,
+        ctx,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+}
+
+/// Change 331, R1 and R4: a session row's menu, its submenu, and a session
+/// tab's menu lead each entry with its icon; the words start at one x.
+#[test]
+pub(crate) fn menu_331_a_session_menu_leads_each_entry_with_its_icon() {
+    let root = temporary_directory("menu-331-r1");
+    let (mut app, _p, _q, ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let row = column_rect(&output, "moved").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, row, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let mut lefts = Vec::new();
+    for (word, icon) in [
+        (tr("名前を変更"), ICON_EDIT),
+        (tr("ピン留め"), ICON_PIN),
+        (tr("閉じる"), ICON_CLOSE),
+        (tr("プロジェクトへ移動"), ICON_MOVE),
+    ] {
+        let (drawn, rect, _, _) = menu_331_entry(&menu, word);
+        assert_eq!(drawn, icon, "{word}");
+        lefts.push(rect.left());
+    }
+    assert!(
+        lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5),
+        "the words start at one x: {lefts:?}"
+    );
+    let entry = drawn_text_rect(&menu, |t| t == tr("プロジェクトへ移動")).unwrap();
+    sidebar_302_click(&mut app, &ctx, entry.center(), egui::PointerButton::Primary);
+    let submenu = sidebar_302_frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(entry.center())],
+    );
+    assert_eq!(menu_331_entry(&submenu, tr("未分類")).0, ICON_UNSORTED);
+    assert_eq!(menu_331_entry(&submenu, "q").0, ICON_PROJECT);
+    menu_331_escape(&mut app, &ctx);
+
+    // The unpinned tab's menu: the pin and the close entry.
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let right = column_right(&output);
+    let tab = drawn_text_rects(&output, |t| t == "moved")
+        .into_iter()
+        .find(|rect| rect.left() > right)
+        .expect("the session's tab");
+    sidebar_302_click(&mut app, &ctx, tab.center(), egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(menu_331_entry(&menu, tr("ピン留め")).0, ICON_PIN);
+    assert_eq!(menu_331_entry(&menu, tr("閉じる")).0, ICON_CLOSE);
+    menu_331_escape(&mut app, &ctx);
+
+    // Pinned, the pin is struck through; the tab's menu is the same.
+    app.toggle_session_pin(ids[0]);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let row = column_rect(&output, "moved").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, row, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(menu_331_entry(&menu, tr("ピン留めを外す")).0, ICON_UNPIN);
+    menu_331_escape(&mut app, &ctx);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let right = column_right(&output);
+    let tab = drawn_text_rects(&output, |t| t == "moved")
+        .into_iter()
+        .find(|rect| rect.left() > right)
+        .expect("the session's tab");
+    sidebar_302_click(&mut app, &ctx, tab.center(), egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(menu_331_entry(&menu, tr("名前を変更")).0, ICON_EDIT);
+    assert_eq!(menu_331_entry(&menu, tr("ピン留めを外す")).0, ICON_UNPIN);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 331, R2: a project's menu, removal in the danger ink.
+#[test]
+pub(crate) fn menu_331_a_project_menu_leads_each_entry_and_marks_removal() {
+    let root = temporary_directory("menu-331-r2");
+    let (mut app, _p, _q, _ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+    let palette = app.store.theme.palette();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let heading = column_rect(&output, "q").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, heading, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let (icon, _, ink, _) = menu_331_entry(&menu, tr("セッションを開始"));
+    assert_eq!(icon, ICON_START);
+    assert_eq!(ink, palette.link);
+    assert_eq!(
+        menu_331_entry(&menu, tr("プロジェクトを追加…")).0,
+        ICON_ADD_PROJECT
+    );
+    let (icon, _, ink, icon_ink) = menu_331_entry(&menu, tr("プロジェクトを削除"));
+    assert_eq!(icon, ICON_DELETE);
+    assert_eq!((ink, icon_ink), (palette.danger, palette.danger));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 331, R3: the heading's + and the empty space offer the column's
+/// additions, each with its icon.
+#[test]
+pub(crate) fn menu_331_the_column_add_menu_leads_each_entry_with_its_icon() {
+    let root = temporary_directory("menu-331-r3");
+    let (mut app, _p, _q, _ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let plus = column_319_heading_plus(&output);
+    let below = column_rect(&output, "q").unwrap().center() + egui::vec2(0.0, 120.0);
+    for (at, button) in [
+        (plus, egui::PointerButton::Primary),
+        (below, egui::PointerButton::Secondary),
+    ] {
+        sidebar_302_click(&mut app, &ctx, at, button);
+        let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+        for choice in COLUMN_ADD_CHOICES {
+            assert_eq!(
+                menu_331_entry(&menu, choice.label()).0,
+                choice.icon(),
+                "{}",
+                choice.label()
+            );
+        }
+        assert_eq!(ColumnAdd::Session.icon(), ICON_ADD);
+        assert_eq!(ColumnAdd::Project.icon(), ICON_ADD_PROJECT);
+        assert_eq!(ColumnAdd::Scan.icon(), ICON_SEARCH);
+        menu_331_escape(&mut app, &ctx);
+        sidebar_302_settled(&mut app, &ctx);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 331, R4: the words of the project menu start at one x too.
+#[test]
+pub(crate) fn menu_331_words_in_one_menu_start_at_one_x() {
+    let root = temporary_directory("menu-331-r4");
+    let (mut app, _p, _q, _ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let heading = column_rect(&output, "q").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, heading, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let lefts = [
+        tr("セッションを開始"),
+        tr("プロジェクトを追加…"),
+        tr("プロジェクトを削除"),
+    ]
+    .map(|word| menu_331_entry(&menu, word).1.left());
+    assert!(
+        lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5),
+        "{lefts:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
