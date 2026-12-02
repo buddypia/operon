@@ -19,6 +19,8 @@
 16. A terminal in which a CLI reports a conversation id takes that CLI's kind (`take_cli_kind`); a session launched as a CLI never changes kind. Pinned by `a_terminal_takes_the_kind_of_the_cli_running_in_it`.
 17. A managed agent session is created, and respawned on retry, with the `PATH` Operon itself holds (`session_variables`, change 327), so the command `tool_available` found is the one that runs even when the tmux server was started by another program with another `PATH`. Pinned by `login_shell_path_327_sessions_carry_operons_path`.
 
+18. A stored session relaunches against whichever registered folder owns its working directory (`session_launch_folder`, `session_path_owner`), its own project's checked first and every folder compared before any `git worktree list` runs, so a session moved to another project (change 330) still relaunches where it ran. The 「未分類」 folder owns only itself, never a worktree under it, and a launch there never answers a folder-trust prompt. A directory no registered project owns is refused with 「作業ディレクトリが、登録済みのどのプロジェクトのフォルダでも Git worktree でもありません。」. A saved tab whose session has since moved is not counted as placed at restore, so it opens in its own project's workspace. Pinned by `move_330_a_moved_session_relaunches_where_it_ran`, `move_330_a_moved_session_keeps_a_tab_after_a_relaunch`.
+
 ## States
 - tmux missing: no automatic restore, relaunch, or retry is attempted (`self.tools.tmux`).
 - Cancel pending and the store cannot confirm it durable: stop does not proceed until a recovery copy is confirmed.

@@ -321,7 +321,7 @@ pub(crate) fn launch_stored_session(
     }
     if !is_allowed_session_path(project_path, &worktree_path) {
         return Err(
-            tr("作業ディレクトリが、このプロジェクトのメインフォルダでも Git worktree でもありません。").into(),
+            tr("作業ディレクトリが、登録済みのどのプロジェクトのフォルダでも Git worktree でもありません。").into(),
         );
     }
     if !tool_available("tmux") {

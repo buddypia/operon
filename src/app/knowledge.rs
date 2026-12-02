@@ -380,10 +380,8 @@ impl OperonApp {
         let root = self.knowledge.root.clone();
         let model = self.knowledge.model_files.model();
         let progress = Arc::clone(&self.knowledge.progress);
-        let projects: Vec<(Uuid, PathBuf)> = self
-            .store
-            .projects
-            .iter()
+        // Never the 「未分類」 home folder (change 330).
+        let projects: Vec<(Uuid, PathBuf)> = registered_projects(&self.store.projects)
             .map(|project| (project.id, project.path.clone()))
             .collect();
         self.spawn_background(BackgroundKey::KnowledgeRun, move || {

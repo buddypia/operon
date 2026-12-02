@@ -68892,11 +68892,13 @@ fn workspace_project_column_has_one_start_per_project() {
         .filter(|rect| rect.left() < column_right(&output))
         .count();
     // One start per project, and since change 319 the column's own + beside
-    // its heading, which offers a session or a project.
+    // its heading, which offers a session or a project. Since change 330 the
+    // 未分類 group heads the column with a + of its own.
+    assert!(app.store.projects.iter().all(|p| !p.is_unsorted()));
     assert_eq!(
         starts,
-        app.store.projects.len() + 1,
-        "one start per project and the heading's +"
+        app.store.projects.len() + 2,
+        "one start per project, 未分類's, and the heading's +"
     );
     assert!(
         column_rect(&output, "履歴").is_some(),
@@ -69197,13 +69199,14 @@ fn column_311_projects_start_folded_and_unfold_on_click() {
             in_column(&output, ICON_DISCLOSURE_CLOSED),
             in_column(&output, ICON_DISCLOSURE_OPEN)
         ),
-        (2, 0),
-        "both projects draw the closed mark"
+        (3, 0),
+        "both projects and the 未分類 group (change 330) draw the closed mark"
     );
-    // Since change 319 the column's heading has its own + as well.
+    // Since change 319 the column's heading has its own + as well, and since
+    // change 330 the 未分類 group has one.
     assert_eq!(
         in_column(&output, ICON_ADD),
-        3,
+        4,
         "a folded project keeps its start"
     );
     assert!(
@@ -69223,8 +69226,8 @@ fn column_311_projects_start_folded_and_unfold_on_click() {
             in_column(&output, ICON_DISCLOSURE_CLOSED),
             in_column(&output, ICON_DISCLOSURE_OPEN)
         ),
-        (1, 1),
-        "the other project stays folded"
+        (2, 1),
+        "the other project and 未分類 stay folded"
     );
     assert_eq!(app.session_arrangement.unfolded, vec![populated]);
     assert_eq!(
@@ -90996,7 +90999,10 @@ fn sidebar_302_session_rows_and_project_headings_are_compact() {
         "agent filter segment margin must stay compact (1px + 1px stroke = 28px), got height {:.2}",
         segment_rect.height()
     );
-    let segment_to_heading = alpha_heading.top() - segment_rect.bottom();
+    // Since change 330 the 未分類 group is the first heading under the segment.
+    let first_heading = column_rect(&output, "未分類").expect("未分類 heading");
+    assert!(first_heading.top() < alpha_heading.top());
+    let segment_to_heading = first_heading.top() - segment_rect.bottom();
     assert!(
         segment_to_heading <= 16.5,
         "project heading must keep compact height and 4px outer gap, got {segment_to_heading:.2}"
@@ -106435,5 +106441,617 @@ pub(crate) fn project_329_v_the_files_tab_keeps_its_document_strip() {
     assert!(strip >= 1, "the strip names the document");
     let with_strip = strip;
     let _ = with_strip;
+    fs::remove_dir_all(&root).ok();
+}
+
+// ── Change 330: the 「未分類」 group and moving a session between projects ──
+
+/// Project `p` with the sessions `moved` and `stays` at its folder, and an
+/// empty project `q` beside it.
+#[cfg(test)]
+fn move_330_app(root: &Path) -> (OperonApp, Uuid, Uuid, Vec<Uuid>) {
+    let (mut app, p, ids) = session_285_app(root, &["moved", "stays"]);
+    let q_path = root.join("q");
+    fs::create_dir_all(&q_path).unwrap();
+    let q = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: q,
+        path: q_path,
+        name: "q".to_owned(),
+        added_at: now(),
+    });
+    app.page = Page::Sessions;
+    (app, p, q, ids)
+}
+
+/// The 「未分類」 project at `home`, as `ensure_unsorted_project` makes it.
+#[cfg(test)]
+fn unsorted_330_project(home: &Path) -> Project {
+    Project {
+        id: UNSORTED_PROJECT_ID,
+        path: home.to_path_buf(),
+        name: tr("未分類").to_owned(),
+        added_at: now(),
+    }
+}
+
+/// A primary drag from `from` to `to` in the session page, released there.
+#[cfg(test)]
+fn move_330_drag(app: &mut OperonApp, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) {
+    sidebar_302_frame(
+        app,
+        ctx,
+        vec![
+            egui::Event::PointerMoved(from),
+            column_181_button(from, true),
+        ],
+    );
+    for step in 1..=4 {
+        let pos = from + (to - from) * (step as f32 / 4.0);
+        sidebar_302_frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    sidebar_302_frame(
+        app,
+        ctx,
+        vec![egui::Event::PointerMoved(to), column_181_button(to, false)],
+    );
+}
+
+/// Change 330, R1: 「未分類」 heads the column before it holds anything, and
+/// after; its name is not a drag handle and opens no detail.
+#[test]
+pub(crate) fn unsorted_330_the_group_heads_the_column() {
+    let root = temporary_directory("unsorted-330-r1");
+    let (mut app, p, _q, _ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let unsorted = column_rect(&output, tr("未分類")).expect("未分類 is drawn with no record");
+    let first = column_rect(&output, "p").expect("p's heading");
+    assert!(unsorted.top() < first.top(), "未分類 heads the column");
+    assert!(
+        !app.store.projects.iter().any(Project::is_unsorted),
+        "drawing creates nothing"
+    );
+
+    // With its record, and an order file that lists p first, still first.
+    app.store
+        .projects
+        .push(unsorted_330_project(&root.join("home")));
+    app.session_arrangement.projects = vec![p, UNSORTED_PROJECT_ID];
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let unsorted = column_rect(&output, tr("未分類")).unwrap();
+    assert!(unsorted.top() < column_rect(&output, "p").unwrap().top());
+
+    // A click on its name opens no detail; a drag starts nothing.
+    sidebar_302_click(
+        &mut app,
+        &ctx,
+        unsorted.center(),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(app.page, Page::Sessions, "no detail of the home folder");
+    move_330_drag(
+        &mut app,
+        &ctx,
+        unsorted.center(),
+        unsorted.center() + egui::vec2(0.0, 80.0),
+    );
+    let output = sidebar_302_settled(&mut app, &ctx);
+    assert!(
+        column_rect(&output, tr("未分類")).unwrap().top()
+            < column_rect(&output, "p").unwrap().top()
+    );
+    app.open_project_detail(UNSORTED_PROJECT_ID);
+    assert_eq!(app.page, Page::Sessions);
+
+    // p's heading dropped on 未分類's is not placed above it.
+    app.session_arrangement.projects = vec![UNSORTED_PROJECT_ID];
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let unsorted = column_rect(&output, tr("未分類")).unwrap();
+    let heading = column_rect(&output, "p").unwrap();
+    // Its upper edge: where a drop lands above it.
+    let above = unsorted.center_top() + egui::vec2(0.0, 2.0);
+    move_330_drag(&mut app, &ctx, heading.center(), above);
+    let order = &app.session_arrangement.projects;
+    let at = |id: Uuid| order.iter().position(|o| *o == id);
+    assert!(
+        at(p).is_none_or(|p_at| at(UNSORTED_PROJECT_ID).is_some_and(|u| u < p_at)),
+        "no project is dropped above 未分類: {order:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, R2: the 「未分類」 + creates the project at the home folder and
+/// starts there with no project or folder chosen.
+#[test]
+pub(crate) fn unsorted_330_a_terminal_starts_in_the_home_folder_without_a_project() {
+    let root = temporary_directory("unsorted-330-r2");
+    let (mut app, _p, _q, _ids) = move_330_app(&root);
+    // Through 未分類's + and its menu. No tmux: the terminal is refused before
+    // any session exists, but the project the start needs is there.
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let heading = column_rect(&output, tr("未分類")).expect("未分類's heading");
+    let right = column_right(&output);
+    let plus = drawn_text_rects(&output, |t| t == ICON_ADD)
+        .into_iter()
+        .find(|r| r.left() < right && (r.center().y - heading.center().y).abs() < heading.height())
+        .expect("未分類's +");
+    sidebar_302_click(&mut app, &ctx, plus.center(), egui::PointerButton::Primary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let terminal =
+        drawn_text_rect(&menu, |t| t == tr("ターミナル")).expect("the menu's ターミナル");
+    sidebar_302_click(
+        &mut app,
+        &ctx,
+        terminal.center(),
+        egui::PointerButton::Primary,
+    );
+    let unsorted = app
+        .store
+        .projects
+        .iter()
+        .find(|project| project.is_unsorted())
+        .expect("created on the first start")
+        .clone();
+    assert_eq!(Some(unsorted.path.clone()), home_directory());
+    assert_eq!(unsorted.name, tr("未分類"));
+    assert!(app
+        .session_arrangement
+        .unfolded
+        .contains(&UNSORTED_PROJECT_ID));
+    let stored = fs::read_to_string(&app.data_file).unwrap();
+    assert!(
+        stored.contains(&UNSORTED_PROJECT_ID.to_string()),
+        "the store holds it"
+    );
+    let sessions = app.store.sessions.len();
+    app.launch_unsorted("terminal");
+    assert_eq!(
+        app.store
+            .projects
+            .iter()
+            .filter(|p| p.is_unsorted())
+            .count(),
+        1,
+        "made once"
+    );
+    assert_eq!(app.store.sessions.len(), sessions);
+
+    // An agent with nothing to acknowledge starts at the home folder, in
+    // that project, without the sheet.
+    app.tools.tmux = true;
+    app.tools.claude = true;
+    match app.workspace_agent_launch(LaunchPlace::Unsorted, "claude") {
+        Ok(crate::launch_menu::PaneAgentLaunch::Start(start)) => {
+            assert_eq!(start.project.id, UNSORTED_PROJECT_ID);
+            assert_eq!(start.worktree_path, unsorted.path);
+        }
+        Ok(crate::launch_menu::PaneAgentLaunch::Confirm { .. }) => {
+            panic!("nothing asked for the sheet")
+        }
+        Err(error) => panic!("refused: {error}"),
+    }
+    // Its launch never answers a trust prompt at the home folder.
+    let roots = session_launch_roots(&app.store.projects, UNSORTED_PROJECT_ID);
+    assert!(roots.contains(&(unsorted.path.clone(), true)));
+    assert!(roots.iter().filter(|(_, root_only)| *root_only).count() == 1);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, R3: 「未分類」 is no project anywhere a project is offered,
+/// counted, opened, or looked up by folder.
+#[test]
+pub(crate) fn unsorted_330_is_left_out_of_every_project_list() {
+    let root = temporary_directory("unsorted-330-r3");
+    let home = root.join("home");
+    let inside = home.join("work");
+    fs::create_dir_all(&inside).unwrap();
+    let only_unsorted = Store {
+        projects: vec![unsorted_330_project(&home)],
+        ..Store::default()
+    };
+    assert_eq!(
+        initial_page(&only_unsorted),
+        Page::Project,
+        "still a first launch"
+    );
+    assert!(project_for_directory(&inside, &only_unsorted.projects).is_none());
+    assert!(launch_project_choices(&only_unsorted.projects, &[], "").is_empty());
+    assert_eq!(registered_projects(&only_unsorted.projects).count(), 0);
+
+    let mut app = test_app(root.join("store.json"));
+    app.store = only_unsorted;
+    app.select_project(Some(UNSORTED_PROJECT_ID));
+    app.open_chosen_project_detail();
+    assert_eq!(app.page, Page::Project);
+    let ctx = egui::Context::default();
+    let centre = sidebar_302_settled(&mut app, &ctx);
+    assert!(
+        !painted_texts(&centre)
+            .iter()
+            .any(|t| t.contains(&home.display().to_string())),
+        "no detail of the home folder: the first launch shows"
+    );
+    app.open_new_session();
+    assert_ne!(
+        app.session_path_project,
+        Some(UNSORTED_PROJECT_ID),
+        "⌘N asks for a project"
+    );
+
+    // The home folder added by hand is a project of its own.
+    assert!(app.add_project_path(home.clone()));
+    let added = app
+        .store
+        .projects
+        .iter()
+        .filter(|p| !p.is_unsorted())
+        .count();
+    assert_eq!(added, 1, "a real project at the home folder");
+    assert_eq!(initial_page(&app.store), Page::Home);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, R4: a session at the 「未分類」 home folder, filed there or
+/// moved out still running there, offers neither files nor changes.
+#[test]
+pub(crate) fn unsorted_330_a_home_folder_session_scans_nothing() {
+    let root = temporary_directory("unsorted-330-r4");
+    let (mut app, p, _q, ids) = move_330_app(&root);
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    app.store.projects.push(unsorted_330_project(&home));
+    let session = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == ids[0])
+        .unwrap()
+        .clone();
+    assert!(!session_runs_at_home(&session, &app.store.projects));
+    let mut filed = session.clone();
+    filed.project_id = UNSORTED_PROJECT_ID;
+    filed.worktree_path = None;
+    assert!(session_runs_at_home(&filed, &app.store.projects));
+    let mut moved_out = session;
+    moved_out.project_id = p;
+    moved_out.worktree_path = Some(home.clone());
+    assert!(session_runs_at_home(&moved_out, &app.store.projects));
+    let at_p = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == ids[0])
+        .unwrap()
+        .clone();
+    assert_eq!(app.inspector_project(&at_p), Some(p), "files of p");
+    assert_eq!(app.inspector_project(&filed), None, "only the conversation");
+    assert_eq!(app.inspector_project(&moved_out), None);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, R5: a row dropped on another project's heading moves there:
+/// the record, its tab, its pin, and the store on disk.
+#[test]
+pub(crate) fn move_330_a_row_dropped_on_another_project_moves_there() {
+    let root = temporary_directory("move-330-r5");
+    let (mut app, p, q, ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+    // Left to its project's folder, as a session started at p's root is.
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == ids[0])
+        .unwrap()
+        .worktree_path = None;
+    app.toggle_session_pin(ids[0]);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let from = column_rect(&output, "moved").expect("the row").center();
+    let to = column_rect(&output, "q").expect("q's heading").center();
+    // Held over q: its block is outlined in the accent.
+    sidebar_302_frame(
+        &mut app,
+        &ctx,
+        vec![
+            egui::Event::PointerMoved(from),
+            column_181_button(from, true),
+        ],
+    );
+    for step in 1..=4 {
+        let pos = from + (to - from) * (step as f32 / 4.0);
+        sidebar_302_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    let held = sidebar_302_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(to)]);
+    assert!(
+        painted_texts(&held)
+            .iter()
+            .any(|t| t == &tf!("{project} に移動", project = "q")),
+        "the hint names q"
+    );
+    sidebar_302_frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(to), column_181_button(to, false)],
+    );
+    let moved = app.store.sessions.iter().find(|s| s.id == ids[0]).unwrap();
+    assert_eq!(moved.project_id, q);
+    assert_eq!(
+        moved.worktree_path.as_deref(),
+        Some(root.as_path()),
+        "still runs at p's folder"
+    );
+    assert!(app.is_session_pinned(ids[0]), "the pin stays");
+    sidebar_302_settled(&mut app, &ctx);
+    assert!(
+        app.project_tab_sessions(q).iter().any(|s| s.id == ids[0]),
+        "a tab under q"
+    );
+    assert!(
+        !app.project_tab_sessions(p).iter().any(|s| s.id == ids[0]),
+        "none under p"
+    );
+    assert_eq!(
+        app.session_arrangement
+            .sessions
+            .iter()
+            .filter(|id| **id == ids[0])
+            .count(),
+        app.session_arrangement.sessions.contains(&ids[0]) as usize,
+        "listed at most once"
+    );
+    let stored: Store = serde_json::from_str(&fs::read_to_string(&app.data_file).unwrap()).unwrap();
+    assert_eq!(
+        stored
+            .sessions
+            .iter()
+            .find(|s| s.id == ids[0])
+            .unwrap()
+            .project_id,
+        q
+    );
+    // Dropped among its own rows, a row still only reorders.
+    let other = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == ids[1])
+        .unwrap()
+        .project_id;
+    assert_eq!(other, p);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, R6: the row's menu moves it to the project chosen there.
+#[test]
+pub(crate) fn move_330_the_row_menu_moves_to_a_chosen_project() {
+    let root = temporary_directory("move-330-r6");
+    let (mut app, _p, q, ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let heading = column_rect(&output, "q").unwrap();
+    let row = column_rect(&output, "moved").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, row, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let entry = drawn_text_rect(&menu, |t| t == tr("プロジェクトへ移動")).expect("the entry");
+    sidebar_302_click(&mut app, &ctx, entry.center(), egui::PointerButton::Primary);
+    let submenu = sidebar_302_frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(entry.center())],
+    );
+    let texts = painted_texts(&submenu);
+    assert!(texts.iter().any(|t| t == tr("未分類")), "未分類 is offered");
+    let choice = drawn_text_rects(&submenu, |t| t == "q")
+        .into_iter()
+        .find(|rect| *rect != heading)
+        .expect("q in the submenu");
+    sidebar_302_frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(choice.center())],
+    );
+    sidebar_302_click(
+        &mut app,
+        &ctx,
+        choice.center(),
+        egui::PointerButton::Primary,
+    );
+    let moved = app.store.sessions.iter().find(|s| s.id == ids[0]).unwrap();
+    assert_eq!(moved.project_id, q);
+    assert!(app.notice.as_deref().is_some_and(|n| n
+        == tf!(
+            "{session} を {project} に移しました。",
+            session = "moved",
+            project = "q"
+        )));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, R7: a worktree session stays, and so does one whose move the
+/// store cannot write.
+#[test]
+pub(crate) fn move_330_a_worktree_session_stays() {
+    let root = temporary_directory("move-330-r7");
+    let (mut app, p, q, ids) = move_330_app(&root);
+    let mut on_branch = app.store.sessions[0].clone();
+    on_branch.branch = Some("feature/x".to_owned());
+    assert!(!session_can_move(&on_branch, &app.store.projects));
+    let mut in_worktree = app.store.sessions[0].clone();
+    in_worktree.worktree_path = Some(root.join("linked"));
+    assert!(!session_can_move(&in_worktree, &app.store.projects));
+    let mut at_root = app.store.sessions[0].clone();
+    at_root.worktree_path = None;
+    assert!(session_can_move(&at_root, &app.store.projects));
+    // Moved once, it may move again: q's session runs at p's folder.
+    assert!(app.move_session_to_project(ids[0], q));
+    assert!(app.move_session_to_project(ids[0], p));
+
+    app.store.sessions[1].branch = Some("feature/x".to_owned());
+    assert!(!app.move_session_to_project(ids[1], q));
+    assert_eq!(app.store.sessions[1].project_id, p);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(tr("worktree で動いているセッションは移せません。"))
+    );
+
+    // A store that cannot be written leaves it where it was.
+    app.store.sessions[1].branch = None;
+    app.data_file = root.join("missing").join("deeper").join("store.json");
+    fs::write(root.join("missing"), b"a file, not a folder").unwrap();
+    assert!(!app.move_session_to_project(ids[1], q));
+    assert_eq!(app.store.sessions[1].project_id, p);
+    assert_eq!(
+        app.store.sessions[1].worktree_path.as_deref(),
+        Some(root.as_path())
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, R8: a moved session relaunches in the registered folder it
+/// runs in; a folder no project owns is still refused, and 「未分類」 owns
+/// only its own folder, never a worktree under it.
+#[test]
+pub(crate) fn move_330_a_moved_session_relaunches_where_it_ran() {
+    let root = temporary_directory("move-330-r8");
+    let own = root.join("own");
+    let other = root.join("other");
+    let stray = root.join("stray");
+    for dir in [&own, &other, &stray] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let roots = vec![(own.clone(), false), (other.clone(), false)];
+    assert_eq!(session_path_owner(&roots, &own), Some(own.as_path()));
+    assert_eq!(
+        session_path_owner(&roots, &other),
+        Some(other.as_path()),
+        "the project it left"
+    );
+    assert_eq!(session_path_owner(&roots, &stray), None);
+
+    let p = Project {
+        id: Uuid::new_v4(),
+        path: own.clone(),
+        name: "p".into(),
+        added_at: now(),
+    };
+    let q = Project {
+        id: Uuid::new_v4(),
+        path: other.clone(),
+        name: "q".into(),
+        added_at: now(),
+    };
+    let projects = vec![q.clone(), p.clone()];
+    assert_eq!(
+        session_launch_roots(&projects, p.id).first(),
+        Some(&(own.clone(), false)),
+        "its own project is asked first"
+    );
+    // p's session moved to q, still at p's folder, launches against p's.
+    let q_roots = session_launch_roots(&projects, q.id);
+    assert_eq!(
+        session_launch_folder(&q_roots, &own, other.clone(), true),
+        (own.clone(), true)
+    );
+    assert_eq!(
+        session_launch_folder(&q_roots, &stray, other.clone(), true),
+        (other.clone(), true),
+        "no owner: its own project's, which the gate refuses"
+    );
+    let home_roots = vec![(other.clone(), false), (own.clone(), true)];
+    assert_eq!(
+        session_launch_folder(&home_roots, &own, other.clone(), true),
+        (own.clone(), false),
+        "never a trust prompt answered at the home folder"
+    );
+
+    if tool_available("git") {
+        let git = |arguments: &[&str]| {
+            let mut command = git_command(&other);
+            command.args(arguments);
+            let output = run_command_with_timeout(&mut command, Duration::from_secs(10)).unwrap();
+            assert!(output.status.success(), "{arguments:?}");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        let linked = root.join("linked");
+        git(&["worktree", "add", "-q", &linked.display().to_string()]);
+        assert_eq!(
+            session_path_owner(&roots, &linked),
+            Some(other.as_path()),
+            "a worktree of a project"
+        );
+        let home_only = vec![(other.clone(), true)];
+        assert_eq!(
+            session_path_owner(&home_only, &linked),
+            None,
+            "未分類 owns no worktree"
+        );
+        assert_eq!(
+            session_path_owner(&home_only, &other),
+            Some(other.as_path())
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, R9: a tab saved under the project a session has left does not
+/// count it as placed, so it gets a tab in its own project after a relaunch.
+#[test]
+pub(crate) fn move_330_a_moved_session_keeps_a_tab_after_a_relaunch() {
+    let root = temporary_directory("move-330-r9");
+    let (mut app, p, q, ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+    sidebar_302_settled(&mut app, &ctx);
+    let layout = app.workspace_layout_snapshot().expect("a layout to save");
+    // As if the move landed and the app quit before the layout was saved.
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == ids[0])
+        .unwrap()
+        .project_id = q;
+    let mut reopened = test_app(app.data_file.clone());
+    reopened.store = app.store.clone();
+    reopened.session_arrangement = app.session_arrangement.clone();
+    reopened.restore_workspace_layout(&layout);
+    reopened.page = Page::Sessions;
+    sidebar_302_settled(&mut reopened, &ctx);
+    assert!(reopened
+        .project_tab_sessions(q)
+        .iter()
+        .any(|s| s.id == ids[0]));
+    assert!(!reopened
+        .project_tab_sessions(p)
+        .iter()
+        .any(|s| s.id == ids[0]));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 330, F1 (empirical verifier): 「未分類」 is offered as a move target
+/// before its record exists, and a move there creates it, as its first start
+/// does, rather than doing nothing.
+#[test]
+pub(crate) fn move_330_the_menu_offers_unsorted_before_its_record_exists() {
+    let root = temporary_directory("move-330-attack-no-record");
+    let (mut app, p, _q, ids) = move_330_app(&root);
+    assert!(!app.store.projects.iter().any(Project::is_unsorted));
+    let moved = app.move_session_to_project(ids[0], UNSORTED_PROJECT_ID);
+    let session = app.store.sessions.iter().find(|s| s.id == ids[0]).unwrap();
+    assert!(
+        moved && session.project_id == UNSORTED_PROJECT_ID,
+        "moved={moved} project_id still p={}",
+        session.project_id == p
+    );
     fs::remove_dir_all(&root).ok();
 }

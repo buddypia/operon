@@ -660,6 +660,15 @@ terms:
     code: Project RegisteredProject open_project_detail register_project_folder apply_column_project_folder
     see: workspace-scan project-removal
 
+  - id: unsorted
+    term: 未分類
+    meaning: どのプロジェクトにも属さないセッションをまとめる、セッション一覧の一番上のグループ。ホームフォルダで動き、プロジェクトとしては数えない。
+    feature: session-column
+    en: unsorted
+    ui: 未分類 | プロジェクトへ移動
+    code: UNSORTED_PROJECT_ID is_unsorted registered_projects move_session_to_project
+    see: project session
+
   - id: workspace-scan
     term: ワークスペースのスキャン
     meaning: 選んだフォルダの 3 階層下までにある Git リポジトリを、まとめてプロジェクトとして取り込む操作。登録済みのものは飛ばし、実行は一度に 1 つだけです。

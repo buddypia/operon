@@ -27,8 +27,10 @@ pub(crate) mod working_time;
 pub(crate) use folder_picker::*;
 pub(crate) use keymap::*;
 pub(crate) use knowledge::*;
+pub(crate) use launch_menu::LaunchPlace;
 pub(crate) use launch_projects::*;
 pub(crate) use relaunch::*;
+pub(crate) use session_order::{registered_projects, session_can_move, session_runs_at_home};
 #[cfg(test)]
 pub(crate) use terminal_output::{stream_coalesce_delay, terminal_echo_poll_wait};
 pub(crate) use terminal_output::{
@@ -4630,7 +4632,9 @@ impl OperonApp {
         truncated: bool,
     ) {
         let previous_store = self.store.clone();
-        let was_empty = previous_store.projects.is_empty();
+        let was_empty = registered_projects(&previous_store.projects)
+            .next()
+            .is_none();
         let mut imported = 0;
         for path in repositories {
             let path = path.canonicalize().unwrap_or(path);
@@ -4736,7 +4740,8 @@ impl OperonApp {
         self.project_workspaces.remove(&project_id);
         // The detail of a project that is gone has nothing to show; the
         // terminals do, while any project is left (change 329).
-        if self.page == Page::Project && !self.store.projects.is_empty() {
+        if self.page == Page::Project && registered_projects(&self.store.projects).next().is_some()
+        {
             self.page = Page::Sessions;
         }
         if self.workspace_project == Some(project_id) {
@@ -5430,7 +5435,10 @@ impl OperonApp {
             return;
         }
         let orphan = orphan.clone();
-        let projects = self.store.projects.clone();
+        // Not the 「未分類」 home folder: it would claim every terminal under it.
+        let projects = registered_projects(&self.store.projects)
+            .cloned()
+            .collect::<Vec<_>>();
         self.spawn_background(key, move || {
             let result = projects
                 .iter()
@@ -6156,6 +6164,11 @@ impl OperonApp {
     /// detail and the workspace's tabs always name the same project: the
     /// terminals that come back afterwards are that project's.
     pub(crate) fn open_project_detail(&mut self, project_id: Uuid) {
+        // 「未分類」 is the home folder, not a project with a detail to show
+        // (change 330).
+        if project_id == UNSORTED_PROJECT_ID {
+            return;
+        }
         // select_project clears the selected session; keep it as the previous
         // project's context before its tabs are put away.
         let workspace_context = self.selected_session;
@@ -6169,12 +6182,17 @@ impl OperonApp {
     /// else the first. With no project the detail page shows the first-launch
     /// block.
     pub(crate) fn open_chosen_project_detail(&mut self) {
-        let known = |id: &Uuid| self.store.projects.iter().any(|project| project.id == *id);
+        let known =
+            |id: &Uuid| registered_projects(&self.store.projects).any(|project| project.id == *id);
         let chosen = self
             .selected_project
             .filter(known)
             .or(self.workspace_project.filter(known))
-            .or_else(|| self.store.projects.first().map(|project| project.id));
+            .or_else(|| {
+                registered_projects(&self.store.projects)
+                    .next()
+                    .map(|project| project.id)
+            });
         match chosen {
             Some(project_id) => self.open_project_detail(project_id),
             None => self.page = Page::Project,
@@ -6192,7 +6210,13 @@ impl OperonApp {
                     .map(|session| session.project_id)
             })
             .or(self.selected_project)
-            .or_else(|| self.store.projects.first().map(|project| project.id));
+            // The sheet asks for a project; 「未分類」 starts from its own +.
+            .filter(|id| *id != UNSORTED_PROJECT_ID)
+            .or_else(|| {
+                registered_projects(&self.store.projects)
+                    .next()
+                    .map(|project| project.id)
+            });
         let Some(project_id) = project_id else {
             // No project yet: the sheet asks for a folder (change 294).
             self.launch_project_filter.clear();
@@ -6513,6 +6537,9 @@ impl OperonApp {
         self.lost_tabs_on_load.remove(&session_id);
         self.exited_tabs_on_load.remove(&session_id);
         let auto_approve_workspace_prompts = self.store.auto_approve_workspace_prompts;
+        // Every registered folder, the session's own first: a session moved
+        // to another project still runs where it started (change 330).
+        let launch_roots = session_launch_roots(&self.store.projects, session.project_id);
         // A launch token per launch, not per session: a retried pane replaces
         // the process that held the previous one, and the events still in
         // flight from that process must not land on the new turn.
@@ -6557,11 +6584,21 @@ impl OperonApp {
             self.session_library_open = false;
         }
         self.spawn_background(BackgroundKey::SessionStart(session_id), move || {
+            let directory = session
+                .worktree_path
+                .clone()
+                .unwrap_or_else(|| project_path.clone());
+            let (project_path, auto_approve) = session_launch_folder(
+                &launch_roots,
+                &directory,
+                project_path,
+                auto_approve_workspace_prompts,
+            );
             let result = launch_stored_session(
                 &session,
                 &project_path,
                 retrying,
-                auto_approve_workspace_prompts,
+                auto_approve,
                 hooks.as_ref(),
                 &account,
             );
@@ -7093,7 +7130,7 @@ impl OperonApp {
 }
 
 pub(crate) fn initial_page(store: &Store) -> Page {
-    if store.projects.is_empty() {
+    if registered_projects(&store.projects).next().is_none() {
         Page::Project
     } else {
         Page::Home
@@ -8931,10 +8968,9 @@ impl OperonApp {
         // Every project, whose root and git worktrees are folders a server can
         // run in whether or not a session is open there (change 262), and
         // every folder a session is working in.
-        let projects: Vec<(Uuid, PathBuf)> = self
-            .store
-            .projects
-            .iter()
+        // Not the 「未分類」 home folder, which would own every listener under
+        // it that no project claims (change 330).
+        let projects: Vec<(Uuid, PathBuf)> = registered_projects(&self.store.projects)
             .map(|project| (project.id, project.path.clone()))
             .collect();
         let mut sessions: Vec<(Uuid, PathBuf)> = self

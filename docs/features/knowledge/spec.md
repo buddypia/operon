@@ -19,6 +19,7 @@
 16. At the start of a Claude Code or Codex session, a hook runs `Operon knowledge brief` and hands the CLI at most 10 titles (pinned, then verified, then freshest; ≤ 1,500 chars) with the search command. Antigravity gets nothing. Pinned by `knowledge_258_brief_lists_pinned_then_verified_then_freshest`, `knowledge_258_a_slow_brief_gives_up_and_says_nothing`.
 17. `Operon knowledge search "<query>" [--limit N] [--json]` (default limit 5) resolves the project from the working directory, including a worktree, and prints ranked hits. With `--json` stdout is only the JSON array, and rows carry `verified`. Pinned by `knowledge_cli_json_is_the_only_stdout`.
 18. Entries and conversation vectors live in `knowledge/<project id>.sqlite3` in Operon's data folder; the directory is mode 0700 and files 0600. Pinned by `knowledge_files_are_private`.
+19. The session column's 「未分類」 project at the home folder (change 330) is never a knowledge project: `project_for_directory` and `project_containing` skip it, so a search from a folder under home resolves no project rather than the home folder, and `start_knowledge_run` never runs it. Pinned by `unsorted_330_is_left_out_of_every_project_list`.
 
 ## States
 - Model missing: collection is stopped, the tab says 「モデルがないため停止中」, and `Operon knowledge search` exits 3.

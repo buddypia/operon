@@ -566,8 +566,11 @@ impl OperonApp {
             self.close_command_palette();
         }
         let home = picker_home();
-        let input = folder_picker_start(&self.store.projects, home.as_deref());
-        let places = folder_picker_places(&self.store.projects, home.as_deref());
+        let projects = registered_projects(&self.store.projects)
+            .cloned()
+            .collect::<Vec<_>>();
+        let input = folder_picker_start(&projects, home.as_deref());
+        let places = folder_picker_places(&projects, home.as_deref());
         self.folder_picker = Some(FolderPicker {
             target,
             input,
