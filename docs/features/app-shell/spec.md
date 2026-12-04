@@ -30,7 +30,7 @@
 - Every button has a documented height; every text size is a level of the `DESIGN.md` type scale; every palette ink meets WCAG 2.1 AA against every surface in all three themes; `DESIGN.md` documents exactly the colours the app paints.
 - Every icon constant is listed in `ICON_VOCABULARY` and resolves from the bundled Phosphor face, not from the text face ahead of it.
 - All four terminal fonts' CJK glyphs are exactly two ASCII cells wide.
-- `CLAUDE.md` maps every module that exists.
+- Every `#[test]` function lives in `src/tests.rs`, `configure_command_path()` runs in `fn main()` before any thread starts, and drawing modules never perform direct filesystem I/O or spawn subprocesses.
 - The Dock icon is the bundle's: `native_options` sets an explicitly empty `IconData`.
 - User-facing text goes through `tr`/`tf!`; code, comments and docs stay English.
 
@@ -58,7 +58,7 @@
 - Tests: `accepts_only_finder_folders_from_a_drop` pins which drops are accepted.
 - Tests: `poll_275_front_window_reads_sessions_every_two_seconds`, `poll_275_background_window_waits_longer_between_reads`, `poll_275_returning_to_the_window_reads_at_once`, `poll_275_frame_reads_the_windows_focus`, `poll_275_pending_store_retry_keeps_its_cadence_in_the_background` pin the polling cadence.
 - Tests: `instance_lock_rejects_a_second_process_and_releases_after_crash` pins the single-instance lock.
-- Tests: `claude_md_maps_every_module_that_exists` pins the module map.
+- Tests: `every_subprocess_uses_the_budgeted_wrappers`, `main_configures_command_path_before_starting_threads`, `draw_path_modules_never_spawn_processes_or_touch_filesystem`, `drawing_code_uses_palette_roles_instead_of_color_literals`, and `no_test_functions_outside_tests_rs` pin the crate invariants.
 
 ## Decisions inherited
 - Change 041: body text must clear 4.5:1 and focus marks 3:1 in all three themes; the contrast suite pins it.

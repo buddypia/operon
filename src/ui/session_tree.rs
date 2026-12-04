@@ -163,7 +163,8 @@ pub(crate) fn save_session_arrangement(
 ) -> Result<()> {
     let mut encoded = serde_json::to_vec(arrangement)?;
     encoded.push(b'\n');
-    write_file_atomically(&session_arrangement_path(data_file), &encoded)?;
+    write_file_atomically(&session_arrangement_path(data_file), &encoded)?
+        .accept_best_effort_dir_sync();
     Ok(())
 }
 
@@ -234,7 +235,8 @@ pub(crate) fn load_workspace_layout(data_file: &Path) -> WorkspaceLayout {
 pub(crate) fn save_workspace_layout(data_file: &Path, layout: &WorkspaceLayout) -> Result<()> {
     let mut encoded = serde_json::to_vec(layout)?;
     encoded.push(b'\n');
-    write_file_atomically(&workspace_layout_path(data_file), &encoded)?;
+    write_file_atomically(&workspace_layout_path(data_file), &encoded)?
+        .accept_best_effort_dir_sync();
     Ok(())
 }
 

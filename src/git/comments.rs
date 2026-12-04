@@ -82,7 +82,7 @@ pub(crate) fn save_diff_comments(data_file: &Path, store: &DiffCommentStore) -> 
         fs::create_dir_all(parent)?;
     }
     let encoded = serde_json::to_string_pretty(store)?;
-    write_file_atomically(&path, format!("{encoded}\n").as_bytes())?;
+    write_file_atomically(&path, format!("{encoded}\n").as_bytes())?.accept_best_effort_dir_sync();
     Ok(())
 }
 

@@ -1953,7 +1953,7 @@ pub(crate) struct TerminalLinkOverlay<'a> {
     pub(crate) resolved: &'a HashMap<String, Option<PathBuf>>,
     /// Candidates found in visible rows that the cache has never heard of.
     /// Filled while drawing and drained outside it — a `fs::metadata` call in a
-    /// draw path is what `.claude/rules/rust.md` forbids.
+    /// draw path is what the draw-path/Rust invariant tests in `src/tests.rs` forbids.
     pub(crate) unresolved: &'a mut Vec<String>,
     pub(crate) palette: &'a Palette,
 }

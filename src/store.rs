@@ -81,6 +81,10 @@ pub(crate) struct LoadedStore {
     pub(crate) notice: Option<String>,
 }
 
+#[cfg_attr(
+    not(test),
+    must_use = "CommittedButNotSynced means the write committed on disk; handle both variants explicitly or call accept_best_effort_dir_sync() for auxiliary files"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WriteOutcome {
     Durable,
@@ -111,11 +115,6 @@ pub(crate) fn tool_available(tool: &str) -> bool {
     })
 }
 
-/// Whether a tool can be launched at all, resolved the way a shell resolves a
-/// command name. Availability is a filesystem question, so it is answered
-/// without running anything: an earlier check spawned `--version` under a
-/// fixed deadline, which raced startup time rather than installation and
-/// reported Node-based CLIs that need seconds to boot as missing.
 impl WriteOutcome {
     pub(crate) fn combine(self, other: Self) -> Self {
         match (self, other) {
@@ -129,6 +128,13 @@ impl WriteOutcome {
             }
         }
     }
+
+    /// Explicitly opt out of handling `CommittedButNotSynced` for existing
+    /// `Result<()>` callers that write auxiliary files (preferences, hook
+    /// scripts, caches, diff notes) where atomic rename suffices without
+    /// surfacing a durability retry banner. New persistent-store writes must
+    /// handle `WriteOutcome` explicitly instead of calling this method.
+    pub(crate) fn accept_best_effort_dir_sync(self) {}
 }
 
 #[derive(Debug, Default)]

@@ -106,7 +106,8 @@ pub(crate) fn import_full_cli_history_with_note(
         build_compact_handoff_bundle(source, destination, &turns, &archive_path, &note);
     let bundle_path = archive_directory.join(HANDOFF_BUNDLE_FILE_NAME);
     write_file_atomically(&bundle_path, handoff_bundle.as_bytes())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .accept_best_effort_dir_sync();
     let manifest = serde_json::json!({
         "schema_version": HANDOFF_MANIFEST_SCHEMA_VERSION,
         "source_provider": source.provider.label(),
@@ -145,7 +146,9 @@ pub(crate) fn import_full_cli_history_with_note(
     });
     let manifest_path = archive_directory.join(HANDOFF_MANIFEST_FILE_NAME);
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
-    write_file_atomically(&manifest_path, &manifest_bytes).map_err(|error| error.to_string())?;
+    write_file_atomically(&manifest_path, &manifest_bytes)
+        .map_err(|error| error.to_string())?
+        .accept_best_effort_dir_sync();
 
     let (agent_command, native_session_id) =
         command_with_managed_native_session_id(destination.agent(), destination_command, import_id);
@@ -790,7 +793,7 @@ pub(crate) struct RestoreClassification {
 /// What became of a fragment whose kind has no row in `TRANSCRIPT_VOCABULARY`.
 ///
 /// The distinction is the whole of change 061. Meeting an unknown kind and
-/// *carrying it anyway* is the promise `.claude/rules/transcripts.md` makes;
+/// *carrying it anyway* is the promise the transcript invariant tests in `src/tests.rs` makes;
 /// meeting one and having nothing readable to carry is a record that did not
 /// cross. Reporting both as the first is how 2385 records in one Codex thread
 /// were dropped under a sentence saying they had been handed over.

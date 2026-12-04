@@ -50,8 +50,9 @@ cargo test --locked -- --ignored
 3. PR을 열고 [PR 템플릿](.github/PULL_REQUEST_TEMPLATE.md)을 채웁니다.
    파이프라인 산출물 링크(생략했다면 그 이유), 체크리스트를 작성하고 UI 변경에는
    스크린샷을 첨부하세요.
-4. [REVIEW.md](REVIEW.md)의 패스에 따른 리뷰에 응답합니다. merge 승인은 사람이
-   합니다.
+4. 리뷰에 응답하고 모든 자동 검사(`cargo fmt --check`,
+   `cargo clippy --locked -- -D warnings`, `cargo test --locked`)가 통과하도록
+   합니다. merge 승인은 사람이 합니다.
 5. 사용자 문서를 건드리는 변경이라면 세 언어 버전을 함께 갱신합니다
    (규칙 절 참조).
 
@@ -66,19 +67,13 @@ commit 메시지에 그렇게 적어 주세요.
 
 ## 변경을 만드는 방식
 
-규모가 있는 변경은 [docs/sdlc/README.md](docs/sdlc/README.md)의 파이프라인을
-따릅니다. 먼저 `intent.md`(해결책이 아니라 문제)를 commit하고, 다음으로
-`spec.md`(무엇을 만족해야 하는지, 그리고 이 프로젝트의 어떤 정책에 닿는지),
-마지막으로 `plan.md`(어떤 파일을 어떤 순서로, 무엇으로 완료를 증명하는지)를
-씁니다. 한 변경의 산출물은 `docs/sdlc/changes/` 아래에 함께 놓입니다.
+규모가 있는 변경은 `docs/sdlc/routes.yaml`의 라우트와
+`docs/sdlc/verification-methods.yaml`의 검증 방식을 따르며, 산출물은
+`docs/sdlc/changes/` 아래에 함께 놓습니다.
 
 사용자에게 보이는 동작을 추가하거나, 두 개 이상의 모듈을 건드리거나, 저장되는
 형태를 바꾸거나, 의존성을 추가하거나, 정책을 바꿀 때 사용하세요. 오타, 번역
 수정, 한 줄 수정에는 생략해도 되며, 그 경우 commit 메시지에 그렇게 적어 주세요.
-
-[REVIEW.md](REVIEW.md)는 리뷰 정책입니다. 어떤 패스를 도는지, Important와 Nit의
-경계, 제외 대상, 그리고 merge 전에 사람이 반드시 읽어야 하는 변경이 적혀
-있습니다.
 
 ## 규칙
 

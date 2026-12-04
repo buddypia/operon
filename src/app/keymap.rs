@@ -671,6 +671,8 @@ pub(crate) fn write_default_keymap_at(path: &Path) -> std::result::Result<bool, 
     // name, both the file and its directory synced, then the rename. This was
     // written by hand at first, which was one atomic-write implementation too
     // many for one repository to hold.
-    write_file_atomically(path, body.as_bytes()).map_err(|error| error.to_string())?;
+    write_file_atomically(path, body.as_bytes())
+        .map_err(|error| error.to_string())?
+        .accept_best_effort_dir_sync();
     Ok(true)
 }

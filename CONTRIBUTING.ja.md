@@ -50,8 +50,8 @@ cargo test --locked -- --ignored
 3. PR を開き、[PR テンプレート](.github/PULL_REQUEST_TEMPLATE.md)を埋めます。
    パイプラインの成果物へのリンク（省いた場合はその理由）、チェックリスト、
    UI の変更ならスクリーンショットを添えてください。
-4. [REVIEW.md](REVIEW.md) のパスに沿ったレビューに対応します。merge の承認は
-   人が行います。
+4. レビューに対応し、自動検査（`cargo fmt --check`、`cargo clippy --locked -- -D warnings`、
+   `cargo test --locked`）がすべて通ることを確認します。merge の承認は人が行います。
 5. ユーザー向けドキュメントに触れる変更では、3 言語版を同時に更新します
    （「慣習」を参照）。
 
@@ -66,19 +66,14 @@ commit メッセージにそう書いてください。
 
 ## 変更の進め方
 
-規模のある変更は [docs/sdlc/README.md](docs/sdlc/README.md) のパイプラインを
-通します。まず `intent.md`（解決策ではなく問題）を commit し、次に `spec.md`
-（何を満たすべきか、このプロジェクトのどのポリシーに触れるか）、最後に
-`plan.md`（どのファイルをどの順で変更し、何をもって完了とするか）を書きます。
-1 つの変更の成果物は `docs/sdlc/changes/` の下にまとめて置きます。
+規模のある変更は `docs/sdlc/routes.yaml` のルートと
+`docs/sdlc/verification-methods.yaml` の検証方法に従い、成果物を
+`docs/sdlc/changes/` の下にまとめて置きます。
 
 ユーザーに見える挙動を追加する、複数のモジュールに触れる、永続化される形を
 変える、依存関係を追加する、ポリシーを変える — このいずれかに当たるときに
 使ってください。タイポ、翻訳の修正、1 行の修正では省いて構いません。その場合は
 commit メッセージにそう書いてください。
-
-[REVIEW.md](REVIEW.md) はレビュー方針です。どのパスを回すか、Important と Nit の
-境界、対象外とするもの、merge の前に人が必ず読むべき変更が書かれています。
 
 ## 慣習
 

@@ -7,7 +7,7 @@
 //! row out of order makes its own translation unreachable rather than wrong.
 //!
 //! This comment used to name a generator script and a TSV that were never in
-//! this repository. See entry 003 in `docs/sdlc/lessons.md`.
+//! this repository. See entry 003 in the historical incident ledger.
 
 use crate::i18n::Language;
 

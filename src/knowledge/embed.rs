@@ -223,7 +223,9 @@ fn record_verified(files: &ModelFiles) -> Result<(), ModelFailure> {
     let record = verified_record(&files.model()).ok_or(ModelFailure::Disk)?;
     let bytes =
         serde_json::to_vec(&record).map_err(|error| ModelFailure::Other(error.to_string()))?;
-    write_file_atomically(&files.sidecar(), &bytes).map_err(|_| ModelFailure::Disk)?;
+    write_file_atomically(&files.sidecar(), &bytes)
+        .map_err(|_| ModelFailure::Disk)?
+        .accept_best_effort_dir_sync();
     Ok(())
 }
 

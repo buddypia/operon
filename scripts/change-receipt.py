@@ -18,9 +18,8 @@ MAX_BYTES = 64 * 1024
 GIT_SECONDS = 10
 RECORDS = ("state.yaml", "intent.md", "spec.md", "plan.md", "approvals.log", "review.yaml")
 POLICIES = (
-    "AGENTS.md", "CLAUDE.md", "REVIEW.md", "docs/sdlc/routes.yaml",
-    "docs/sdlc/risk.yaml", ".claude/skills/feature-pilot/SKILL.md",
-    ".claude/skills/sdlc/SKILL.md",
+    "AGENTS.md", "CLAUDE.md", "clippy.toml",
+    "docs/sdlc/routes.yaml", "docs/sdlc/risk.yaml",
 )
 
 

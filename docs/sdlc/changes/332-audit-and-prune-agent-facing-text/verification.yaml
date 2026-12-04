@@ -1,0 +1,16 @@
+# The evidence for change 332.
+digest: "4d3ca438a101b443"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked every_subprocess_uses_the_budgeted_wrappers
+  - R2 empirical-test :: cargo test --locked write_outcome_is_must_use
+  - R3 empirical-test :: cargo test --locked draw_path_modules_never_spawn_processes_or_touch_filesystem
+  - R4 empirical-test :: cargo test --locked sqlite_queries_are_never_built_with_format
+  - R5 empirical-test :: cargo test --locked main_configures_command_path_before_starting_threads
+  - R6 empirical-test :: cargo test --locked with_test_language_isolates_parallel_threads_and_restores_on_panic
+  - R7 empirical-test :: cargo test --locked harness_documents_only_name_paths_that_exist
+  - R8 empirical-test :: cargo test --locked approval_checker_rejects_fabricated_lesson_without_lessons_md
+  - I1 formal-model :: cargo test --locked model_check_store_survives_every_interruption_of_a_write
+  - I2 empirical-test :: cargo test --locked drawing_code_uses_palette_roles_instead_of_color_literals
+  - I3 empirical-test :: cargo test --locked no_test_functions_outside_tests_rs
+  - I4 empirical-mutation :: python3 docs/sdlc/changes/332-audit-and-prune-agent-facing-text/mutations.py

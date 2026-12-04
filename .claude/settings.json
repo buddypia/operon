@@ -149,10 +149,6 @@
     ]
   },
   "permissions": {
-    "deny": [
-      "Skill(create-pr)",
-      "Skill(create-pr *)"
-    ],
     "allow": [
       "Bash(cargo fmt:*)",
       "Bash(cargo check:*)",

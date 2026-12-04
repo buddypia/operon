@@ -7884,7 +7884,7 @@ impl OperonApp {
     /// `git_stage_exactly` — so the draft button stayed live while a commit sat
     /// inside its pre-commit hook, and its `git reset` emptied the index under
     /// it. A guard that restated the key list at each call site is the shape
-    /// `.claude/rules/identifiers.md` forbids, so the list lives here.
+    /// the identifier SSOT tests in `src/tests.rs` forbids, so the list lives here.
     pub(crate) fn git_worktree_busy(tasks: &HashSet<BackgroundKey>, project: Uuid) -> bool {
         [
             BackgroundKey::GitMutation(project),

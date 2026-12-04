@@ -53,7 +53,8 @@ edits when possible.
    [PR template](.github/PULL_REQUEST_TEMPLATE.md): link the pipeline artifacts
    (or say why they were skipped), tick the checklist, and attach screenshots
    for UI changes.
-4. Respond to review against the passes in [REVIEW.md](REVIEW.md). A person
+4. Respond to review and make sure all automated checks (`cargo fmt --check`,
+   `cargo clippy --locked -- -D warnings`, `cargo test --locked`) pass. A person
    approves the merge.
 5. If the change touches user-facing documentation, the three language versions
    are updated together (see Conventions).
@@ -69,20 +70,14 @@ the commit message.
 
 ## How changes are shaped
 
-Larger changes run through the pipeline in
-[docs/sdlc/README.md](docs/sdlc/README.md): a committed `intent.md` (the problem,
-not the solution), then `spec.md` (what it must do, and which of this project's
-policies it touches), then `plan.md` (which files, in what order, with what
-proof). The artifacts for one change live together under `docs/sdlc/changes/`.
+Larger changes follow the routes in `docs/sdlc/routes.yaml` and verification
+methods in `docs/sdlc/verification-methods.yaml`, with artifacts under
+`docs/sdlc/changes/`.
 
 Use it when a change adds user-visible behaviour, touches more than one module,
 changes a persisted shape, adds a dependency, or alters a policy. Skip it for a
 typo, a translation fix, or a one-line correction — and say so in the commit
 message.
-
-[REVIEW.md](REVIEW.md) is the review policy: the passes, where the line between
-Important and a Nit falls, what is excluded, and which changes a person must
-read before they merge.
 
 ## Conventions
 

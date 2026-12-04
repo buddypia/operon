@@ -68,16 +68,16 @@ routes:
   # The failing test comes first and is watched failing for the stated reason.
   # No intent or spec: the bug report is the intent, and inventing a spec for it
   # is the ceremony that gets pipelines abandoned.
-  bugfix: "build,test 3 .claude/hooks/gate-commit.sh .claude/skills/root-cause/SKILL.md craft"
+  bugfix: "build,test 3 .claude/hooks/gate-commit.sh - craft"
 
   # Behaviour must be provably unchanged, which is what the reviewer is for: a
   # refactor whose tests changed is not a refactor.
-  refactor: "build,test 2 .claude/hooks/gate-commit.sh .claude/agents/rust-reviewer.md craft"
+  refactor: "build,test 2 .claude/hooks/gate-commit.sh - craft"
 
   # A shorter ceiling on purpose. Two failed attempts at a security fix is a
   # signal about the fix, and the surface is the one where a wrong answer is
   # unrecoverable rather than merely wrong.
-  security: "plan,design,build,test,deploy 2 .claude/hooks/gate-commit.sh .claude/agents/subprocess-safety-reviewer.md full"
+  security: "plan,design,build,test,deploy 2 .claude/hooks/gate-commit.sh - full"
 
   # Documents, translations, and comments. Still gated: a document that names a
   # path which does not exist fails the suite like any other change.

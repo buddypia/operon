@@ -551,7 +551,8 @@ record_tests=(
   tests::every_message_id_has_a_row_in_every_table
   tests::every_translation_keeps_the_placeholder_names_of_its_message_id
   tests::every_message_row_is_one_the_code_shows
-  tests::every_lesson_is_admitted_with_its_rule_and_a_guard_that_ran
+  tests::draw_path_modules_never_spawn_processes_or_touch_filesystem
+  tests::no_test_functions_outside_tests_rs
 )
 records=""
 if [ -n "$({ git diff --cached --diff-filter=DR --name-only; git diff --diff-filter=D --name-only; } 2>/dev/null)" ] ||

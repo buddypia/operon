@@ -107,12 +107,39 @@ pub(crate) fn detected_language() -> Language {
 /// `OperonApp`, and because a switch has to land on the very next frame.
 static ACTIVE_LANGUAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_LANGUAGE_OVERRIDE: std::cell::Cell<Option<Language>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(crate) fn set_active_language(language: Language) {
     ACTIVE_LANGUAGE.store(language.to_atomic(), Ordering::Relaxed);
 }
 
 pub(crate) fn active_language() -> Language {
+    #[cfg(test)]
+    if let Some(overridden) = TEST_LANGUAGE_OVERRIDE.with(std::cell::Cell::get) {
+        return overridden;
+    }
     Language::from_atomic(ACTIVE_LANGUAGE.load(Ordering::Relaxed)).unwrap_or(Language::Ja)
+}
+
+/// Runs `f` with a thread-local language override so parallel unit tests can
+/// exercise `Language::Ja` / `En` / `Ko` without mutating the process-global
+/// `ACTIVE_LANGUAGE` atomic or leaking state on panic.
+#[cfg(test)]
+pub(crate) fn with_test_language<T>(language: Language, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Language>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let prev = self.0;
+            TEST_LANGUAGE_OVERRIDE.with(|cell| cell.set(prev));
+        }
+    }
+    let previous = TEST_LANGUAGE_OVERRIDE.with(|cell| cell.replace(Some(language)));
+    let _guard = Reset(previous);
+    f()
 }
 
 /// Translate a message id into the active language.
