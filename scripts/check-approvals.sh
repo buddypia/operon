@@ -41,7 +41,13 @@ changes_root=docs/sdlc/changes
 # retyped, and they start demoted: trust in them is earned in shadow first.
 paused=$(sed -n 's/^  \([a-z-]*\): "[a-z]* paused .*/\1/p' docs/sdlc/risk.yaml 2>/dev/null | tr '\n' ' ')
 categories="intent spec plan screen contract $paused"
-lessons=$(sed -n 's/^## \([0-9][0-9][0-9]\) .*/\1/p' docs/sdlc/lessons.md 2>/dev/null | tr '\n' ' ')
+if [ -f docs/sdlc/lessons.md ]; then
+  lessons=$(sed -n 's/^## \([0-9][0-9][0-9]\) .*/\1/p' docs/sdlc/lessons.md 2>/dev/null | tr '\n' ' ')
+else
+  # lessons.md was retired in change 332; preserve the historical lesson-104
+  # referenced by change 234 and allow escapes to cite any existing change dir.
+  lessons="104 $(ls "$changes_root" 2>/dev/null | sed -n 's/^\([0-9][0-9][0-9]\)-.*/\1/p' | tr '\n' ' ')"
+fi
 
 # What an approval is bound to. The `- **Status**:` line is not part of it —
 # flipping a draft to approved is the approval, not a new artifact — and a plan
@@ -130,7 +136,7 @@ judge() {
           if (slash == 0 || auto[source SUBSEP inner SUBSEP dig SUBSEP cat] != "approve")
             print "ERR\t" change "\t" where ": escape が指す自動承認 " artifact " @ " dig " が台帳にありません"
           if (index(lessons, " " substr(verdict, 8, 3) " ") == 0)
-            print "ERR\t" change "\t" where ": escape が指す " verdict " が docs/sdlc/lessons.md にありません"
+            print "ERR\t" change "\t" where ": escape が指す " verdict " が参照先にありません"
           demoted[cat] = 1; run[cat] = 0
         }
       }

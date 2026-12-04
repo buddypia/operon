@@ -53,6 +53,7 @@ pub(crate) fn run_command_cancellable(
     for pointer in INHERITED_REPOSITORY_POINTERS {
         command.env_remove(pointer);
     }
+    #[allow(clippy::disallowed_methods)]
     let mut child = command.spawn()?;
     let stdout = child
         .stdout
@@ -159,6 +160,7 @@ pub(crate) fn run_command_silently_with_timeout(
     for pointer in INHERITED_REPOSITORY_POINTERS {
         command.env_remove(pointer);
     }
+    #[allow(clippy::disallowed_methods)]
     let mut child = command.spawn()?;
     let deadline = Instant::now() + timeout;
     let mut poll_sleep = Duration::from_millis(1);
@@ -267,6 +269,7 @@ pub(crate) fn spawn_piped_streaming(command: &mut Command) -> Result<StreamingCh
     for pointer in INHERITED_REPOSITORY_POINTERS {
         command.env_remove(pointer);
     }
+    #[allow(clippy::disallowed_methods)]
     let mut child = command.spawn()?;
     let mut streaming = StreamingChild {
         stdin: child.stdin.take(),

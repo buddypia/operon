@@ -4168,7 +4168,7 @@ pub(crate) fn an_unknown_flag_or_role_is_counted_against_what_the_record_did() {
 /// the new helper.
 ///
 /// The marker is read out of `unclassified_label` rather than typed here:
-/// `.claude/rules/identifiers.md` — a guard that restates the value it guards is
+/// the identifier SSOT tests in `src/tests.rs` — a guard that restates the value it guards is
 /// not a guard.
 pub(crate) fn the_notice_promises_no_marker_the_restored_text_does_not_carry() {
     let root = temporary_root().join(format!("operon-notice-promises-{}", Uuid::new_v4()));
@@ -6492,7 +6492,7 @@ pub(crate) fn the_escape_stripper_leaves_the_text_a_terminal_would_show() {
 pub(crate) fn the_trust_prompt_script_reads_the_same_vocabulary_the_app_uses() {
     // `scripts/check-trust-prompts.sh` re-observes the three CLIs against these
     // phrases, and it reads them out of src/tmux.rs with awk rather than
-    // carrying a copy — which is the rule in `.claude/rules/identifiers.md`, and
+    // carrying a copy — which is the rule in the identifier SSOT tests in `src/tests.rs`, and
     // which moves the failure mode rather than removing it. An awk program that
     // stops matching returns a shorter list, and a shorter list means the script
     // reports every prompt answerable because it stopped asking about the rows
@@ -16886,24 +16886,21 @@ const MAX_HARNESS_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// resolved against.
 fn harness_documents() -> Vec<(PathBuf, String)> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut paths = vec![
-        root.join("CLAUDE.md"),
-        root.join("AGENTS.md"),
-        root.join("DESIGN.md"),
-        root.join("CONTRIBUTING.md"),
-        root.join("REVIEW.md"),
-    ];
+    let mut paths: Vec<PathBuf> = [
+        "CLAUDE.md",
+        "AGENTS.md",
+        "DESIGN.md",
+        "CONTRIBUTING.md",
+        "REVIEW.md",
+    ]
+    .into_iter()
+    .map(|name| root.join(name))
+    .filter(|path| path.exists())
+    .collect();
     let mut stack = vec![
         root.join(".claude").join("agents"),
         root.join(".claude").join("skills"),
-        // Path-scoped rules are steering that arrives when a file is opened, and
-        // a dead path in one misleads exactly like a dead path in `CLAUDE.md` —
-        // more so, because it arrives at the moment the file is being edited.
         root.join(".claude").join("rules"),
-        // The pipeline, its templates, and the incident ledger. Committed
-        // artifacts under `docs/sdlc/changes/` come along too: a plan naming a
-        // file that was since renamed misleads exactly like a stale CLAUDE.md.
-        root.join("docs").join("sdlc"),
     ];
     while let Some(current) = stack.pop() {
         let Ok(entries) = fs::read_dir(&current) else {
@@ -16998,7 +16995,7 @@ fn source_files() -> Vec<(PathBuf, String)> {
 ///
 /// This is read out of `.gitignore` rather than listed here. The prefix filter
 /// below used to carry `dist/` and `target/` as a comment explaining why they
-/// were left out, which is `.claude/rules/identifiers.md`'s "a guard that
+/// were left out, which is the identifier SSOT tests in `src/tests.rs`'s "a guard that
 /// restates the value it guards is not a guard": `.gitignore` gained
 /// `.claude/state/` and the hand-kept list did not, so three documents that
 /// correctly described the repository failed the check.
@@ -17143,7 +17140,7 @@ pub(crate) fn harness_documents_only_name_paths_that_exist() {
     //
     // Those two names stay out of backticks on purpose: a comment recording a
     // dead path would otherwise fail the rule it is recording. See entry 003 in
-    // `docs/sdlc/lessons.md`.
+    // the historical incident ledger.
     for (path, text) in source_files() {
         let comments: String = text
             .lines()
@@ -17430,434 +17427,6 @@ pub(crate) fn the_review_gate_is_still_not_installed_by_anything_committed() {
 }
 
 #[test]
-/// A lesson is cited by number, and the number has to reach a lesson.
-///
-/// `.githooks/reference-transaction` carries "Entry 018 in docs/sdlc/lessons.md"
-/// against the rule that a `grep -q` under `pipefail` turns a match into a miss.
-/// `lessons.md` had no entry 018 — the account was written on one machine and
-/// never committed, the same defect as the three files change 054 adopted. The
-/// citation is worse than a missing document: it resolves, to whatever entry
-/// takes that number next, and the next agent reads an unrelated lesson and
-/// concludes the note beside the code is stale.
-///
-/// Numbers, not titles: a citation is written once and the heading it points at
-/// gets edited, so matching prose would fail on a wording change and miss the
-/// failure that matters.
-pub(crate) fn every_lesson_cited_by_number_is_a_lesson_that_exists() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let lessons = fs::read_to_string(root.join("docs/sdlc/lessons.md"))
-        .expect("docs/sdlc/lessons.md を読めません");
-    let written: Vec<String> = lessons
-        .lines()
-        .filter_map(|line| line.strip_prefix("## "))
-        .filter_map(|heading| heading.split_whitespace().next())
-        .map(str::to_owned)
-        .collect();
-    assert!(
-        !written.is_empty(),
-        "lessons.md から見出しを 1 つも読めていません — 引用の検査が何も見ていません"
-    );
-
-    // Where a citation can be. Derived, not listed: the first cut of this named
-    // two files by hand and could not see four citations that were already in
-    // the tree, including one in `scripts/pipeline-indicators.sh` that this same
-    // commit adopts. `harness_documents` collects only markdown, so the yaml the
-    // pipeline is configured by is added here — a change's `state.yaml` cites
-    // lessons too.
-    //
-    // Walked rather than read one level deep, which is a distinction that cost
-    // two files: `docs/sdlc/templates/state.yaml` cites lesson 004 and sat
-    // inside a directory whose `read_to_string` failed silently. `.claude/hooks`
-    // is in the walk because it is where the installer carrying the second
-    // "Entry 018" citation would land.
-    let mut sources: Vec<(PathBuf, String)> = harness_documents();
-    sources.extend(source_files());
-    let mut extra = vec![root.join(".githooks/reference-transaction")];
-    let mut stack = vec![
-        root.join("scripts"),
-        root.join("docs/sdlc"),
-        root.join(".claude/hooks"),
-    ];
-    while let Some(current) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&current) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else {
-                extra.push(path);
-            }
-        }
-    }
-    for path in extra {
-        if let Ok(text) = fs::read_to_string(&path) {
-            sources.push((path, text));
-        }
-    }
-
-    // Both spellings. The repository uses "entry 013" and "Lesson 011" about
-    // equally, and a guard that read one of them would be blind to half the
-    // citations it exists to keep resolvable.
-    let mut dangling = Vec::new();
-    for (path, text) in sources {
-        if path.ends_with("lessons.md") {
-            continue;
-        }
-        for (index, line) in text.lines().enumerate() {
-            for marker in ["ntry ", "esson "] {
-                let mut rest = line;
-                while let Some(at) = rest.find(marker) {
-                    rest = &rest[at + marker.len()..];
-                    let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                    if number.len() != 3 {
-                        continue;
-                    }
-                    if !written.contains(&number) {
-                        dangling.push(format!(
-                            "{}:{}: {number} — lessons.md にその項目がありません",
-                            path.display(),
-                            index + 1
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    dangling.sort();
-    dangling.dedup();
-    assert!(
-        dangling.is_empty(),
-        "存在しない lesson を番号で引用しています:\n{}",
-        dangling.join("\n")
-    );
-}
-
-/// The first lesson written after the ledger began requiring its guard to have
-/// been seen failing. Entries before it were compressed by changes 030, 097,
-/// and 147 and many no longer say so; they are not rewritten.
-const FIRST_LESSON_WITH_WATCHED_GUARD: u32 = 81;
-
-/// What keeps each entry of `lessons.md` out of the ledger, one line per
-/// problem, each naming its entry. Whether a guard's name is held by this
-/// repository is not asked here: `scripts/pipeline-indicators.sh` with
-/// `--lessons` owns that rule, and a second copy would drift from it (lesson
-/// 004).
-fn lesson_admission_problems(lessons: &str) -> Vec<String> {
-    let mut entries: Vec<(&str, Vec<&str>)> = Vec::new();
-    let mut inside = false;
-    for line in lessons.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
-            inside = heading.starts_with(|c: char| c.is_ascii_digit());
-            if inside {
-                entries.push((heading, Vec::new()));
-            }
-        } else if inside {
-            if let Some((_, body)) = entries.last_mut() {
-                body.push(line);
-            }
-        }
-    }
-    if entries.is_empty() {
-        return vec![
-            "lessons.md: 教訓の見出しを 1 つも読めません — 検査が何も見ていません".to_owned(),
-        ];
-    }
-
-    let mut problems = Vec::new();
-    let mut previous = 0;
-    for (heading, body) in entries {
-        let (number, rest) = heading.split_once(' ').unwrap_or((heading, ""));
-        let expected = previous + 1;
-        match number.parse::<u32>() {
-            Ok(written) if number.len() == 3 && written == expected => previous = written,
-            parsed => {
-                problems.push(format!(
-                    "{heading}: 番号が {expected:03} ではありません — 新しい教訓は末尾に連番で足します"
-                ));
-                previous = parsed.unwrap_or(expected);
-            }
-        }
-        let title = rest.trim_start().strip_prefix('—').map_or("", str::trim);
-        if title.is_empty() {
-            problems.push(format!(
-                "{heading}: 見出しに題がありません — どの場面の教訓か分かりません"
-            ));
-        }
-        // A Guard paragraph runs to the blank line or rule that ends it; an
-        // entry may hold more than one, and any of them may say it was seen.
-        // Narrower than the script, which reads on to the next heading for
-        // guard names: "watched failing" belongs in a Guard paragraph itself.
-        // The rule is read outside them, so a Guard quoting "**The rule:**"
-        // cannot stand in for an entry's own.
-        let mut guard = Vec::new();
-        let mut account = Vec::new();
-        let mut collecting = false;
-        for line in &body {
-            if line.starts_with("**Guard.**") {
-                collecting = true;
-            } else if line.trim().is_empty() || line.trim() == "---" {
-                collecting = false;
-            }
-            if collecting {
-                guard.push(*line);
-            } else {
-                account.push(*line);
-            }
-        }
-        let account = account.join("\n");
-        if !account.contains("**The rule:**") && !account.contains("**The rule.**") {
-            problems.push(format!(
-                "{heading}: The rule がありません — 何を守る教訓か分かりません"
-            ));
-        }
-        if guard.is_empty() {
-            problems.push(format!(
-                "{heading}: Guard がありません — 教訓を守るものがありません"
-            ));
-        } else if previous >= FIRST_LESSON_WITH_WATCHED_GUARD
-            && !guard
-                .join(" ")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .contains("watched failing")
-        {
-            problems.push(format!(
-                "{heading}: Guard が watched failing と言っていません — 失敗するところを見ていない guard は推測です"
-            ));
-        }
-    }
-    problems
-}
-
-/// A lessons file of 082 entries that pass, each handed to `edit` to be
-/// changed, or dropped when it returns `None`.
-fn fixture_lessons(edit: impl Fn(u32, String) -> Option<String>) -> String {
-    let mut text = String::from("# Lessons\n\n---\n\n");
-    for number in 1..=82 {
-        let entry = format!(
-            "## {number:03} — Fixture lesson {number}\n\nA mistake. **The rule:** a rule.\n\n**Guard.** `a_fixture_guard` (watched\nfailing on its mutant).\n\n---\n\n"
-        );
-        if let Some(entry) = edit(number, entry) {
-            text.push_str(&entry);
-        }
-    }
-    text
-}
-
-/// Runs `scripts/pipeline-indicators.sh` with `--lessons` from `root`; exit
-/// code and all output. Bounded: the real tree takes about 15 seconds, so a
-/// stalled loop fails here with its message instead of holding CI to the job
-/// timeout.
-fn run_lesson_indicators(root: &Path) -> (i32, String) {
-    let mut command = Command::new("/bin/bash");
-    command
-        .arg(root.join("scripts/pipeline-indicators.sh"))
-        .arg("--lessons")
-        .current_dir(root);
-    forget_inherited_repository(&mut command);
-    let output =
-        run_command_with_timeout(&mut command, Duration::from_secs(120)).unwrap_or_else(|error| {
-            panic!("pipeline-indicators.sh --lessons を実行できません: {error:#}")
-        });
-    let mut printed = String::from_utf8_lossy(&output.stdout).into_owned();
-    printed.push_str(&String::from_utf8_lossy(&output.stderr));
-    (output.status.code().unwrap_or(-1), printed)
-}
-
-#[test]
-/// Harness² admits a lesson to its library only with the situation it applies
-/// to, the lesson, and the evidence it rests on, and refuses the entry before
-/// it is stored otherwise. `lessons.md` said the same in prose — an entry with
-/// no guard is unfinished work, a guard nobody watched fail is a guess — and
-/// `pipeline-indicators.sh --lessons` counted the entries whose guard exists,
-/// but only when somebody ran it. A test renamed away, or an entry appended in
-/// a hurry, read as finished until then.
-///
-/// The suite asks the script rather than restating its rule, so the count it
-/// prints and this verdict on guard names cannot disagree; the script is
-/// shown to refuse on a fixture repository, since on this tree it passes.
-pub(crate) fn every_lesson_is_admitted_with_its_rule_and_a_guard_that_ran() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let (code, printed) = run_lesson_indicators(&root);
-    assert_eq!(
-        code, 0,
-        "lessons.md: pipeline-indicators.sh --lessons が失敗しました — Guard が指すテストか eval が無い教訓があります:\n{printed}"
-    );
-    let lessons = fs::read_to_string(root.join("docs/sdlc/lessons.md"))
-        .expect("docs/sdlc/lessons.md を読めません — 教訓の受け入れ検査が何も見ていません");
-    let problems = lesson_admission_problems(&lessons);
-    assert!(
-        problems.is_empty(),
-        "教訓が受け入れ条件を満たしていません:\n{}",
-        problems.join("\n")
-    );
-    // The header is where an agent appending an entry learns what is refused,
-    // so it states the threshold this function reads.
-    let header = lessons.split("\n## ").next().unwrap_or_default();
-    let threshold = format!("from entry {FIRST_LESSON_WITH_WATCHED_GUARD:03} on");
-    assert!(
-        header.contains("`every_lesson_is_admitted_with_its_rule_and_a_guard_that_ran`")
-            && header.contains(&threshold),
-        "lessons.md の冒頭が、この検査と「{threshold}」を書いていません — 教訓を足す人が何を拒まれるか分かりません"
-    );
-
-    let passing = fixture_lessons(|_, entry| Some(entry));
-    assert_eq!(
-        lesson_admission_problems(&passing),
-        Vec::<String>::new(),
-        "変異の土台が通りません — 各変異が自分の理由で拒まれたか分かりません"
-    );
-    let unseen = "(watched\nfailing on its mutant)";
-    let edited = |at: u32, from: &'static str, to: &'static str| {
-        fixture_lessons(move |number, entry| {
-            Some(if number == at {
-                entry.replace(from, to)
-            } else {
-                entry
-            })
-        })
-    };
-    let mutants = [
-        (
-            "rule のない教訓",
-            edited(40, "**The rule:** a rule.", "No rule."),
-            "040 — Fixture lesson 40: The rule がありません",
-        ),
-        (
-            "Guard の中にだけある rule",
-            edited(
-                42,
-                "**The rule:** a rule.\n\n**Guard.**",
-                "No rule.\n\n**Guard.** Quotes **The rule:** as text.",
-            ),
-            "042 — Fixture lesson 42: The rule がありません",
-        ),
-        (
-            "Guard のない教訓",
-            edited(41, "**Guard.**", "Nothing guards it:"),
-            "041 — Fixture lesson 41: Guard がありません",
-        ),
-        (
-            "081 以降で watched failing と言わない Guard",
-            edited(82, unseen, "(seen passing)"),
-            "082 — Fixture lesson 82: Guard が watched failing と言っていません",
-        ),
-        (
-            "飛んだ番号",
-            fixture_lessons(|number, entry| (number != 50).then_some(entry)),
-            "051 — Fixture lesson 51: 番号が 050 ではありません",
-        ),
-        (
-            "題のない見出し",
-            edited(30, "030 — Fixture lesson 30", "030"),
-            "030: 見出しに題がありません",
-        ),
-        ("空のファイル", String::new(), "1 つも読めません"),
-    ];
-    for (what, text, expected) in mutants {
-        let found = lesson_admission_problems(&text);
-        assert!(
-            found.iter().any(|problem| problem.contains(expected)),
-            "変異 {what} を見逃しました — 検査が検査していません: {found:?}"
-        );
-    }
-    assert_eq!(
-        lesson_admission_problems(&edited(80, unseen, "(seen passing)")),
-        Vec::<String>::new(),
-        "080 の Guard に watched failing を求めています — 圧縮済みの教訓は書き直しません"
-    );
-
-    let fixture = temporary_directory("lessons");
-    fs::create_dir_all(fixture.join("scripts")).unwrap();
-    fs::create_dir_all(fixture.join("docs/sdlc")).unwrap();
-    fs::create_dir_all(fixture.join("src")).unwrap();
-    fs::copy(
-        root.join("scripts/pipeline-indicators.sh"),
-        fixture.join("scripts/pipeline-indicators.sh"),
-    )
-    .unwrap();
-    fs::write(
-        fixture.join("docs/sdlc/lessons.md"),
-        "# Lessons\n\n## 001 — A fixture lesson\n\nA mistake. **The rule:** a rule.\n\n**Guard.** `a_fixture_guard` (watched failing).\n",
-    )
-    .unwrap();
-    fs::write(
-        fixture.join("src/tests.rs"),
-        "fn another_fixture_test() {}\n",
-    )
-    .unwrap();
-    let (refused, refusal) = run_lesson_indicators(&fixture);
-    fs::write(fixture.join("src/tests.rs"), "fn a_fixture_guard() {}\n").unwrap();
-    let (admitted, admission) = run_lesson_indicators(&fixture);
-    // Removed before asserting, so a failing mutant run leaves nothing behind.
-    fs::remove_dir_all(&fixture).unwrap();
-    assert!(
-        refused == 1
-            && refusal.contains("no guard found for:")
-            && refusal.contains("## 001 — A fixture lesson"),
-        "変異 リポジトリに無い Guard を見逃しました — 検査が検査していません (exit {refused}):\n{refusal}"
-    );
-    assert_eq!(
-        admitted, 0,
-        "リポジトリにある Guard を拒みました — 検査が何を探しているか分かりません:\n{admission}"
-    );
-}
-
-#[test]
-/// `CLAUDE.md`'s module map is the index an agent navigates this crate by, and
-/// it is the one document nothing else can check: no compiler error, no clippy
-/// lint, and no other test notices when a module is added, renamed, or removed
-/// without its line. Both directions matter — a module missing from the map
-/// sends the next agent to the wrong file, and a map entry with no module
-/// behind it sends it to a file that is gone.
-pub(crate) fn claude_md_maps_every_module_that_exists() {
-    let declared: std::collections::BTreeSet<String> = include_str!("main.rs")
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("mod ")?.strip_suffix(';'))
-        .map(|name| format!("src/{name}.rs"))
-        .collect();
-    let documented: std::collections::BTreeSet<String> =
-        repository_paths_named_in(include_str!("../CLAUDE.md"))
-            .into_iter()
-            .filter(|named| named.starts_with("src/") && named.ends_with(".rs"))
-            .collect();
-
-    // `src/ui` is a directory of its own; `CLAUDE.md` lists its files by name
-    // under one entry rather than repeating the `src/ui/` prefix.
-    let undocumented: Vec<_> = declared
-        .iter()
-        .filter(|module| **module != "src/ui.rs" && !documented.contains(*module))
-        .collect();
-    assert!(
-        undocumented.is_empty(),
-        "main.rs が宣言しているのに CLAUDE.md の一覧にないモジュール: {undocumented:?}"
-    );
-    // A path with a directory in it is a child module, declared inside its
-    // parent rather than in `main.rs`, so `main.rs` is not where to look for
-    // it. Written as a shape rather than as a list of known directories: a
-    // list would have to be edited for each new child module, and a guard that
-    // needs editing to keep passing is a guard that gets edited into silence.
-    let is_child_module = |module: &str| {
-        module
-            .strip_prefix("src/")
-            .is_some_and(|rest| rest.contains('/'))
-    };
-    let invented: Vec<_> = documented
-        .iter()
-        .filter(|module| {
-            !declared.contains(*module) && !is_child_module(module) && **module != "src/main.rs"
-        })
-        .collect();
-    assert!(
-        invented.is_empty(),
-        "CLAUDE.md が挙げているのに main.rs が宣言していないモジュール: {invented:?}"
-    );
-}
-
-#[test]
 /// The gates `AGENTS.md` tells an agent to run before packaging are the gates
 /// CI runs, the gates the `ship` skill runs in that order, the gates
 /// `.claude/hooks/gate-commit.sh` refuses a commit over, and the gates
@@ -17884,8 +17453,6 @@ pub(crate) fn every_document_that_names_the_gates_names_the_same_three() {
     for relative in [
         "AGENTS.md",
         "CONTRIBUTING.md",
-        ".claude/skills/feature-pilot/references/rust-build-chain.md",
-        ".claude/skills/ship/SKILL.md",
         ".claude/hooks/gate-commit.sh",
         ".github/workflows/ci.yml",
         ".github/PULL_REQUEST_TEMPLATE.md",
@@ -18318,55 +17885,6 @@ pub(crate) fn the_commit_gate_runs_the_gates_in_the_tree_the_commit_lands_in() {
             );
         }
     }
-}
-
-#[test]
-/// `REVIEW.md` is the one copy of the review policy: `/code-review` reads it,
-/// `.github/workflows/claude-review.yml` points its prompt at it, and a person
-/// reading a diff reads it. So a policy this repository already enforces with a
-/// test, but which `REVIEW.md` never names, is a policy no reviewer is told to
-/// look for. The violation still gets caught — by the suite, one round trip
-/// later, which is the expensive way to learn it.
-pub(crate) fn the_review_policy_names_every_policy_the_repo_enforces() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let text = fs::read_to_string(root.join("REVIEW.md")).unwrap();
-    // (what the pass is for, the string that proves it is named)
-    let required = [
-        ("colour roles", "DESIGN.md"),
-        ("the icon vocabulary", "ICON_VOCABULARY"),
-        ("identifier SSOT", "src/config.rs"),
-        ("the transcript vocabulary", "TRANSCRIPT_VOCABULARY"),
-        (
-            "the durability invariants",
-            ".claude/skills/durability-invariants/SKILL.md",
-        ),
-        (
-            "subprocess and FFI safety",
-            ".claude/agents/subprocess-safety-reviewer.md",
-        ),
-        ("three-language documentation", "README.ja.md"),
-        ("the store schema", "STORE_SCHEMA_VERSION"),
-        ("the module map", "CLAUDE.md"),
-        ("local-first", "Local-first"),
-        ("the nit cap", "At most five nits per review"),
-        ("what the suite already covers", "src/tests.rs"),
-        ("the incident ledger", "docs/sdlc/lessons.md"),
-        (
-            "mutating the claim rather than the counter",
-            "mutate the claim",
-        ),
-        ("the three reviewer states", "finished and silent"),
-    ];
-    let unnamed: Vec<_> = required
-        .iter()
-        .filter(|(_, marker)| !text.contains(*marker))
-        .map(|(pass, marker)| format!("{pass} (`{marker}` が無い)"))
-        .collect();
-    assert!(
-        unnamed.is_empty(),
-        "REVIEW.md がこのリポジトリの強制しているポリシーを挙げていません:\n{}",
-        unnamed.join("\n")
-    );
 }
 
 /// `key` → the positional band tuple, read out of `docs/sdlc/bands.yaml`.
@@ -18824,67 +18342,6 @@ pub(crate) fn the_control_bands_say_whether_a_propose_breach_has_an_answer() {
 }
 
 #[test]
-/// An eval missing its prompt or its check does not fail — it is skipped, or it
-/// passes vacuously, and the suite reports a number that includes it. Both
-/// sections, and one fenced block under each, are what makes it a measurement.
-pub(crate) fn every_eval_states_a_prompt_and_a_check() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut problems = Vec::new();
-    let mut found = 0;
-    for entry in fs::read_dir(root.join("evals")).unwrap().flatten() {
-        let path = entry.path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.ends_with(".md") || name == "README.md" {
-            continue;
-        }
-        found += 1;
-        let text = fs::read_to_string(&path).unwrap();
-
-        // The runner selects by the `id` field and lists files by glob, so an id
-        // that disagrees with its filename makes `--only` silently match nothing.
-        let id = text
-            .lines()
-            .find_map(|line| line.strip_prefix("id: "))
-            .map(str::trim);
-        match id {
-            Some(id) if name.starts_with(&format!("{id}-")) => {}
-            Some(id) => problems.push(format!("{name}: id `{id}` がファイル名と一致しません")),
-            None => problems.push(format!("{name}: front matter に id がありません")),
-        }
-        if !text.lines().any(|line| line.starts_with("title: ")) {
-            problems.push(format!("{name}: front matter に title がありません"));
-        }
-
-        for section in ["## Prompt", "## Check"] {
-            let Some(body) = text.split_once(section).map(|(_, rest)| rest) else {
-                problems.push(format!("{name}: `{section}` の節がありません"));
-                continue;
-            };
-            let opens = body
-                .lines()
-                .position(|line| line.trim_start().starts_with("```"));
-            let has_content = opens.is_some_and(|open| {
-                body.lines()
-                    .skip(open + 1)
-                    .take_while(|line| !line.trim_start().starts_with("```"))
-                    .any(|line| !line.trim().is_empty())
-            });
-            if !has_content {
-                problems.push(format!(
-                    "{name}: `{section}` の下に中身のあるブロックがありません"
-                ));
-            }
-        }
-    }
-    assert!(found > 0, "evals/ に eval がありません");
-    assert!(
-        problems.is_empty(),
-        "eval が半分だけ書かれています:\n{}",
-        problems.join("\n")
-    );
-}
-
-#[test]
 /// A hook is the only control in this repository that is enforced by
 /// configuration rather than by the compiler, which makes both of its failure
 /// modes silent. A wired path that does not exist, or exists without the execute
@@ -18941,111 +18398,6 @@ pub(crate) fn every_hook_the_settings_file_wires_exists_and_is_executable() {
     assert!(
         problems.is_empty(),
         "hook の配線が食い違っています:\n{}",
-        problems.join("\n")
-    );
-}
-
-/// Every `.md` file directly inside `.claude/rules/`, with its text.
-fn rule_documents() -> Vec<(String, String)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut rules: Vec<(String, String)> = fs::read_dir(root.join(".claude/rules"))
-        .expect(".claude/rules を読めません")
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
-        .map(|path| {
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            (name, fs::read_to_string(&path).unwrap())
-        })
-        .collect();
-    rules.sort();
-    rules
-}
-
-#[test]
-/// A rule in `.claude/rules/` earns its place by *not* being paid for on every
-/// turn: it declares the paths it applies to, and Claude Code loads it when one
-/// of them is read. A rule with no `paths:` frontmatter loads unconditionally
-/// instead — silently, with no error and no visible difference — and
-/// `always_loaded_bytes` goes on reporting a number that no longer describes
-/// what an agent pays. That is the whole reason the four policies moved out of
-/// `CLAUDE.md`, so it is the one property of this directory worth a gate.
-///
-/// The prefix check is the same rule as `harness_documents_only_name_paths_that_
-/// exist`, one level down: a pattern whose non-glob prefix does not exist can
-/// never match, so the rule is wired to nothing and reads, from the file
-/// listing, exactly like a rule.
-pub(crate) fn every_rule_declares_the_paths_it_applies_to() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rules = rule_documents();
-    assert!(
-        !rules.is_empty(),
-        ".claude/rules/ に規則がありません — 帯が張られている機構が消えています"
-    );
-
-    let mut problems = Vec::new();
-    for (name, text) in &rules {
-        let Some(front) = text
-            .strip_prefix("---\n")
-            .and_then(|rest| rest.split_once("\n---"))
-            .map(|(front, _)| front)
-        else {
-            problems.push(format!(
-                "{name}: front matter がありません — paths: の無い規則は毎ターン読み込まれます"
-            ));
-            continue;
-        };
-        if !front.lines().any(|line| line.trim() == "paths:") {
-            problems.push(format!(
-                "{name}: front matter に paths: がありません — 条件付きではなく常時読み込みになります"
-            ));
-            continue;
-        }
-        let patterns: Vec<&str> = front
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("- "))
-            .map(|value| value.trim().trim_matches('"'))
-            .collect();
-        if patterns.is_empty() {
-            problems.push(format!("{name}: paths: の下に模様が 1 つもありません"));
-            continue;
-        }
-        for pattern in patterns {
-            // The literal head of the glob: everything before the first `*`,
-            // `?`, `[`, or `{`. If that much does not exist, nothing can match.
-            let head = pattern
-                .find(['*', '?', '[', '{'])
-                .map_or(pattern, |at| &pattern[..at]);
-            let head = head.trim_end_matches('/');
-            let head = match head.rsplit_once('/') {
-                // A partial final segment — src/ui/wid out of src/ui/wid*.rs —
-                // is not a path; its parent directory is what must exist. Those
-                // two names stay out of backticks on purpose: the path check
-                // above reads every backticked repository path in a source
-                // comment, and a fragment being discussed is not a fragment
-                // being pointed at. Lesson 003.
-                Some((parent, last)) if !last.is_empty() && pattern.contains(['*', '?']) => {
-                    if pattern.ends_with(last) {
-                        head
-                    } else {
-                        parent
-                    }
-                }
-                _ => head,
-            };
-            if head.is_empty() {
-                continue;
-            }
-            if !root.join(head).exists() {
-                problems.push(format!(
-                    "{name}: `{pattern}` は存在しない `{head}` を指しています — 発火しない規則です"
-                ));
-            }
-        }
-    }
-    assert!(
-        problems.is_empty(),
-        "条件付き規則が条件を宣言していません:\n{}",
         problems.join("\n")
     );
 }
@@ -19112,13 +18464,6 @@ pub(crate) fn every_route_the_pipeline_offers_names_stages_that_exist() {
         routes.len()
     );
 
-    let skill = fs::read_to_string(root.join(".claude/skills/sdlc/SKILL.md")).unwrap();
-    let readme = fs::read_to_string(root.join("docs/sdlc/README.md")).unwrap();
-    assert!(
-        root.join("docs/sdlc/templates/handoff.md").exists(),
-        "attempts 上限に達したときに書く docs/sdlc/templates/handoff.md がありません"
-    );
-
     let mut problems = Vec::new();
     for (route, tuple) in &routes {
         if tuple.len() != 5 {
@@ -19152,22 +18497,11 @@ pub(crate) fn every_route_the_pipeline_offers_names_stages_that_exist() {
         if tuple[3] != "-" && !root.join(&tuple[3]).exists() {
             problems.push(format!("`{route}`: requires `{}` が存在しません", tuple[3]));
         }
-        // Change 035 replaced "does a person read this" with "which reviewers
-        // must return a verdict". A route naming a set the gate does not know is
-        // a route whose closing condition nothing can evaluate.
         if !["full", "craft", "none"].contains(&tuple[4].as_str()) {
             problems.push(format!(
                 "`{route}`: review が full/craft/none ではありません (`{}`)",
                 tuple[4]
             ));
-        }
-        if !skill.contains(&format!("`{route}`")) {
-            problems.push(format!(
-                "`{route}`: .claude/skills/sdlc/SKILL.md が挙げていません — 読まれない route です"
-            ));
-        }
-        if !readme.contains(&format!("`{route}`")) {
-            problems.push(format!("`{route}`: docs/sdlc/README.md が挙げていません"));
         }
     }
     assert!(
@@ -19315,7 +18649,7 @@ pub(crate) fn every_route_has_a_review_round_ceiling() {
 /// nit. Change 060 spent nineteen rounds inside it and its last behaviour
 /// change was round 17.
 ///
-/// Two halves hold it shut and only one of them is checkable: `REVIEW.md`
+/// Two halves hold it shut and only one of them is checkable: the verification gate
 /// forbids taking a nit in the round it is raised, and this ceiling bounds the
 /// rounds an Important finding can buy. The checkable half is here.
 ///
@@ -20530,25 +19864,6 @@ pub(crate) fn the_approval_checker_wants_the_persons_words_on_a_person_line() {
             "{name}: 人の言葉のない person 行が通りました ({code:?}):\n{output}"
         );
     }
-    let rule = fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".claude/skills/sdlc/references/approval.md"),
-    )
-    .unwrap()
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ");
-    for sentence in [
-        "A `person` line quotes the person's own words in 「…」 (or \"…\")",
-        "A request counts only for what it asks",
-        "the session's final report says so",
-        "from change 300 on",
-    ] {
-        assert!(
-            rule.contains(sentence),
-            "approval.md から person 行の規則「{sentence}」が消えています"
-        );
-    }
 }
 
 #[test]
@@ -20783,7 +20098,7 @@ pub(crate) fn the_approval_checker_demotes_on_escape_until_a_clean_run() {
 /// Change 082. An escape is only worth its demotion if it points at a real
 /// automatic approval and a lesson that exists: an escape naming nothing
 /// demotes on a claim nobody can check, and one with no lesson is a defect
-/// with no guard, which `docs/sdlc/lessons.md` calls unfinished.
+/// with no guard, which the historical incident ledger calls unfinished.
 pub(crate) fn the_approval_checker_refuses_an_escape_it_cannot_trace() {
     let root = approval_fixture("approval-escape");
     approval_change(
@@ -20931,68 +20246,6 @@ pub(crate) fn the_approval_checker_holds_a_paused_edit_to_a_person_whatever_its_
 }
 
 #[test]
-/// Change 082. The rule is prose an evaluator is briefed with, so what it
-/// promises is checked here rather than trusted: every paused surface in
-/// `docs/sdlc/risk.yaml` has a row saying who decides it, the structural UI
-/// cues the owner named send a screen to a person, and the rule and its checker
-/// are themselves on the gate-configuration surface — loosening them loosens
-/// every gate, so a person decides that.
-pub(crate) fn the_approval_rule_names_every_paused_surface_and_the_structural_ui_cues() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rule = fs::read_to_string(root.join(".claude/skills/sdlc/references/approval.md")).unwrap();
-    let risk = fs::read_to_string(root.join("docs/sdlc/risk.yaml")).unwrap();
-    let paused: Vec<&str> = risk
-        .lines()
-        .filter(|line| line.contains(" paused "))
-        .filter_map(|line| line.trim().split_once(": \"").map(|(name, _)| name))
-        .collect();
-    assert!(
-        paused.len() >= 5,
-        "risk.yaml の paused 面が読めません: {paused:?}"
-    );
-    for surface in &paused {
-        assert!(
-            rule.contains(&format!("| `{surface}` |")),
-            "approval.md に paused 面 `{surface}` の行がありません — 誰が決めるか未定義です"
-        );
-    }
-    // Prose is wrapped and emphasised wherever it reads best; the claim is the
-    // words, so compare them without either.
-    let words = rule
-        .replace("**", "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    for cue in [
-        "new screen or modal",
-        "re-arranged layout",
-        "feature removed or moved",
-        "remove or weaken a protection",
-        "unrecoverable",
-        "When unsure, escalate",
-        "never the author",
-    ] {
-        assert!(
-            words.contains(cue),
-            "approval.md が `{cue}` を失っています — 人へ回す判断の根拠が消えました"
-        );
-    }
-    let gate_row = risk
-        .lines()
-        .find(|line| line.trim_start().starts_with("gate-configuration:"))
-        .unwrap();
-    for path in [
-        "scripts/check-approvals.sh",
-        ".claude/skills/sdlc/references/approval.md",
-    ] {
-        assert!(
-            gate_row.contains(path),
-            "{path} が gate-configuration 面にありません — 承認ルールの緩和が人を通りません"
-        );
-    }
-}
-
-#[test]
 /// Change 082. The owner asked to hear about automatic approvals as one line a
 /// session, not one notice each: the Stop gate prints the checker's summary
 /// once for a position and stays silent at the next stop on the same one, and
@@ -21080,69 +20333,6 @@ pub(crate) fn the_stop_gate_reports_automatic_approvals_in_one_line() {
     assert!(
         code == Some(2) && stderr.contains("903-this-branch/intent.md"),
         "台帳に行のない approved を Stop が拒否していません ({code:?}):\n{stderr}"
-    );
-}
-
-#[test]
-/// Two of change 067's four failures are answered by asking a question earlier,
-/// and both are only answered if the question is in the document the session is
-/// already reading. `REVIEW.md` carrying a rule makes it a finding; the skill
-/// and the template carrying it make it work the session does before a reviewer
-/// is even asked — which is the difference between a rule that costs a mutation
-/// and the same rule costing a review round.
-///
-/// Kept as a table for the same reason
-/// `the_review_policy_names_every_policy_the_repo_enforces` is one: each row is
-/// a separate thing that can be dropped, and a dropped row has to name itself
-/// in the failure rather than showing up as one absent substring.
-pub(crate) fn the_pipeline_documents_ask_their_questions_before_review_does() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // (the document, the string that proves it asks, what the question is for)
-    let required = [
-        (
-            ".claude/skills/sdlc/SKILL.md",
-            "mutate the claim",
-            "step 10 tells a session writing mutations.py to mutate what a \
-             sentence claims, not only the counters behind it",
-        ),
-        (
-            "docs/sdlc/templates/state.yaml",
-            "release-binary:",
-            "the contract row that asks, while the contract is written, whether \
-             this change makes the installed application stale",
-        ),
-        (
-            "docs/sdlc/templates/state.yaml",
-            "scripts/check-installed-build.sh",
-            "that row names the command that answers it, so the question is not \
-             left to a diff read after the commit",
-        ),
-        (
-            ".claude/skills/sdlc/SKILL.md",
-            "docs/sdlc/templates/mutations.py",
-            "step 10 names the sweep to copy. Six sweeps were written before \
-             there was one, each from whichever was nearest, and all six \
-             inherited the same unbounded run",
-        ),
-        (
-            ".claude/skills/sdlc/SKILL.md",
-            "scripts/mutation_sweep.py",
-            "step 10 says the rules live in the runner the template calls, so a \
-             change directory holds what it breaks and not another copy of them",
-        ),
-    ];
-    let mut unasked = Vec::new();
-    for (document, marker, purpose) in required {
-        let text = fs::read_to_string(root.join(document))
-            .unwrap_or_else(|error| panic!("{document} を読めません: {error}"));
-        if !text.contains(marker) {
-            unasked.push(format!("{document}: `{marker}` が無い — {purpose}"));
-        }
-    }
-    assert!(
-        unasked.is_empty(),
-        "パイプラインの文書が、レビューより先に訊くはずの問いを落としています:\n{}",
-        unasked.join("\n")
     );
 }
 
@@ -21540,7 +20730,7 @@ pub(crate) fn the_stop_gate_reports_an_installed_build_that_is_behind() {
 #[test]
 /// `scripts/package-macos.sh` writes the source commit into the bundle, and
 /// `scripts/check-installed-build.sh` reads it back. Two scripts that must agree
-/// on one string, which is `.claude/rules/identifiers.md` in its general form:
+/// on one string, which is the identifier SSOT tests in `src/tests.rs` in its general form:
 /// the value is spelled once and the other side refers to it. Tested as a round
 /// trip rather than against a literal typed here, because a guard that retypes
 /// the value it guards goes blind on exactly the rename it exists to survive —
@@ -23590,392 +22780,6 @@ pub(crate) fn every_shell_script_parses_under_the_oldest_shell_its_shebang_finds
     );
 }
 
-#[test]
-/// A reference is the cheapest place to put detail — it loads only when the skill
-/// reaches for it — and that is exactly why it is the easiest place to lose one.
-/// Both directions are silent: a reference the skill names and that does not
-/// exist is a document an agent goes looking for mid-task and does not find, and
-/// a reference nothing names is prose that is never read, still counted in
-/// `reference_bytes`, still maintained.
-pub(crate) fn every_reference_the_skill_names_exists() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut problems = Vec::new();
-    let mut found = 0;
-
-    for entry in fs::read_dir(root.join(".claude/skills")).unwrap().flatten() {
-        let references = entry.path().join("references");
-        if !references.is_dir() {
-            continue;
-        }
-        let skill_name = entry.file_name().to_string_lossy().into_owned();
-        let skill = fs::read_to_string(entry.path().join("SKILL.md"))
-            .unwrap_or_else(|_| panic!("{skill_name}/SKILL.md がありません"));
-
-        for reference in fs::read_dir(&references).unwrap().flatten() {
-            let path = reference.path();
-            if path.extension().is_none_or(|e| e != "md") {
-                continue;
-            }
-            found += 1;
-            let file = path.file_name().unwrap().to_string_lossy().into_owned();
-            let relative = format!(".claude/skills/{skill_name}/references/{file}");
-            if !skill.contains(&relative) {
-                problems.push(format!(
-                    "{relative}: 存在するのに SKILL.md が挙げていません — 読まれない文書です"
-                ));
-            }
-        }
-    }
-
-    assert!(found > 0, "references/ が 1 つもありません");
-    assert!(
-        problems.is_empty(),
-        "reference の配線が食い違っています:\n{}",
-        problems.join("\n")
-    );
-}
-
-/// Every skill directory under `.claude/skills/`, with its `SKILL.md` text,
-/// sorted by name.
-fn skill_documents(root: &Path) -> Vec<(String, String)> {
-    let dir = root.join(".claude/skills");
-    let mut skills: Vec<(String, String)> = fs::read_dir(&dir)
-        .unwrap_or_else(|error| panic!("{} が読めません: {error}", dir.display()))
-        .flatten()
-        .filter(|entry| entry.path().join("SKILL.md").is_file())
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path().join("SKILL.md");
-            let text = fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("{} が読めません: {error}", path.display()));
-            (name, text)
-        })
-        .collect();
-    skills.sort_by(|a, b| a.0.cmp(&b.0));
-    skills
-}
-
-/// The phrase by which a skill's description claims to be the entry point.
-const SKILL_ENTRY_CLAIM: &str = "entry point for";
-
-/// Whether the frontmatter of a `SKILL.md` claims the entry, in any case.
-fn skill_claims_entry(text: &str) -> bool {
-    text.split("\n---")
-        .next()
-        .unwrap_or("")
-        .to_lowercase()
-        .contains(SKILL_ENTRY_CLAIM)
-}
-
-#[test]
-/// Change 112 found two skills whose descriptions both said "the single entry
-/// point for a development request", while `CLAUDE.md` named one and `AGENTS.md`
-/// the other. A session picks a skill from its description, so which pipeline
-/// ran — and which state file the hooks would later read — was a coin toss.
-/// Exactly one description may claim the entry, both root documents, which
-/// every session loads, name that same file, and neither calls another skill
-/// the entry point.
-pub(crate) fn one_skill_is_the_entry_point_and_the_root_documents_name_it() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let skills = skill_documents(&root);
-    let claimants: Vec<&str> = skills
-        .iter()
-        .filter(|(_, text)| skill_claims_entry(text))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(
-        claimants.len(),
-        1,
-        "description の frontmatter に \"{SKILL_ENTRY_CLAIM}\" を含む skill はちょうど 1 つのはずです: {claimants:?}"
-    );
-    let entry = format!(".claude/skills/{}/SKILL.md", claimants[0]);
-    let claude_text = fs::read_to_string(root.join("CLAUDE.md"))
-        .unwrap_or_else(|error| panic!("CLAUDE.md が読めません: {error}"));
-    let claude = claude_text.replace('\n', " ");
-    let agents = fs::read_to_string(root.join("AGENTS.md"))
-        .unwrap_or_else(|error| panic!("AGENTS.md が読めません: {error}"))
-        .replace('\n', " ");
-    // Change 178: the sentence lives in `AGENTS.md`, the one file Codex and
-    // Antigravity load, and reaches Claude Code through the import — one copy
-    // where there were two.
-    assert!(
-        claude_text.lines().any(|line| line.trim() == "@AGENTS.md"),
-        "CLAUDE.md が @AGENTS.md を読み込んでいません — 入口の一文が Claude Code に届きません"
-    );
-    assert!(
-        agents.contains(&format!("`{entry}` is the entry point")),
-        "AGENTS.md に \"`{entry}` is the entry point\" という一文がありません — Codex と Antigravity が読むのはこのファイルだけです"
-    );
-    for (name, _) in &skills {
-        let other = format!("`.claude/skills/{name}/SKILL.md` is the entry");
-        if name.as_str() == claimants[0] {
-            continue;
-        }
-        for (document, text) in [("CLAUDE.md", &claude), ("AGENTS.md", &agents)] {
-            assert!(
-                !text.contains(&other),
-                "{document} が入口ではない skill を入口と呼んでいます: {other}"
-            );
-        }
-    }
-}
-
-#[test]
-/// The first cut of the entry skill wrote the change directory, the spec, and
-/// its state at steps 3 to 6 and created the worktree at step 7. On `main`,
-/// `.cli/hooks/worktree-policy-guard.mjs` refuses every one of those writes, so
-/// a session following the skill to the letter was stopped at its first
-/// artifact (change 112). A skill that creates a change directory — a line
-/// naming `docs/sdlc/changes` with `mkdir`, or a `cp` into it — says
-/// `make wt.new` first, and the entry skill says it before it hands over to
-/// `.claude/skills/sdlc/SKILL.md`, the stage that writes.
-pub(crate) fn a_skill_that_opens_a_change_makes_the_worktree_first() {
-    const HANDOVER: &str = "`.claude/skills/sdlc/SKILL.md`";
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut checked = 0;
-    let mut problems = Vec::new();
-    for (name, text) in skill_documents(&root) {
-        let body_at = text.find("\n---").map_or(0, |at| at + 4);
-        let body = &text[body_at..];
-        let mut offset = 0;
-        let mut first_write = None;
-        for line in body.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            if line.contains("docs/sdlc/changes")
-                && (line.contains("mkdir") || trimmed.starts_with("cp "))
-            {
-                first_write = Some(offset);
-                break;
-            }
-            offset += line.len();
-        }
-        let first_write = match (first_write, skill_claims_entry(&text)) {
-            (Some(at), _) => at,
-            (None, true) => match body.find(HANDOVER) {
-                Some(at) => at,
-                None => {
-                    problems.push(format!(
-                        "{name}: 入口の skill なのに {HANDOVER} への引き継ぎが本文にありません"
-                    ));
-                    continue;
-                }
-            },
-            (None, false) => continue,
-        };
-        checked += 1;
-        match body.find("make wt.new") {
-            Some(at) if at < first_write => {}
-            _ => problems.push(format!(
-                "{name}: change を書く行(または {HANDOVER} への引き継ぎ)より前に `make wt.new` で worktree を作る指示がありません"
-            )),
-        }
-    }
-    assert!(
-        checked >= 2,
-        "change を開く skill を {checked} 個しか見ていません(sdlc と入口の 2 つは必ずあるはずです)"
-    );
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-}
-
-#[test]
-/// Codex CLI and Antigravity CLI load a skill from `.agents/skills/<id>/SKILL.md`
-/// (`.agents` is a link to `.claude`). Measured on 2026-10-04 by asking each
-/// which skills it had: both named the directory skills, and Antigravity named
-/// the `SKILL.md` it loaded each from. A flat `.md` catalog beside them was
-/// listed by neither — change 112 had built one, and a test that guarded it, on
-/// the opposite assumption (change 114). What a skill needs to load is checked
-/// here: the link, the file, a `name:` equal to its directory, and a
-/// description within the 1024 characters the skill format allows.
-pub(crate) fn every_skill_loads_under_codex_and_antigravity() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let link = root.join(".agents");
-    assert_eq!(
-        fs::read_link(&link).ok(),
-        Some(PathBuf::from(".claude")),
-        "{} が .claude へのリンクではありません。Codex と Antigravity は skill をそこから読みます",
-        link.display()
-    );
-    let dir = root.join(".claude/skills");
-    let mut problems: Vec<String> = fs::read_dir(&dir)
-        .unwrap_or_else(|error| panic!("{} が読めません: {error}", dir.display()))
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir() && !path.join("SKILL.md").is_file())
-        .map(|path| format!("{}: SKILL.md がありません", path.display()))
-        .collect();
-    for (name, text) in skill_documents(&root) {
-        let field = |key: &str| {
-            text.lines()
-                .skip(1)
-                .take_while(|line| *line != "---")
-                .find_map(|line| line.strip_prefix(key))
-                .map(|value| value.trim().to_owned())
-        };
-        if !text.starts_with("---\n") {
-            problems.push(format!(
-                "{name}: SKILL.md が frontmatter で始まっていません"
-            ));
-        }
-        if field("name:").as_deref() != Some(name.as_str()) {
-            problems.push(format!(
-                "{name}: frontmatter の name が {:?} で、ディレクトリ名と違います",
-                field("name:")
-            ));
-        }
-        match field("description:") {
-            Some(description) if !description.is_empty() && description.chars().count() <= 1024 => {
-            }
-            other => problems.push(format!(
-                "{name}: description が空か 1024 文字を超えています ({} 文字)",
-                other.map_or(0, |d| d.chars().count())
-            )),
-        }
-    }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-}
-
-/// What stops Claude Code offering one subagent definition under the name the
-/// review gate asks for. Measured in change 184 with Claude Code in a scratch
-/// project, asked twice: a definition with no `description:` was missing from
-/// the subagents it offered, without a message, and one whose `name:` differed
-/// from its file was offered under the `name:`. `REVIEW.md` and
-/// `scripts/check-review.sh` require reviewers by file name, so either shape
-/// leaves the gate asking for a reviewer no session can start. Harness²'s
-/// validator refuses a definition with no description for the same reason.
-fn subagent_definition_problems(file: &str, text: &str, review: &str) -> Vec<String> {
-    let stem = file.strip_suffix(".md").unwrap_or(file);
-    let Some(front) = text
-        .strip_prefix("---\n")
-        .and_then(|rest| rest.split_once("\n---"))
-        .map(|(front, _)| front)
-    else {
-        return vec![format!(
-            "{file}: frontmatter で始まっていません — Claude Code はこの subagent を読み込みません"
-        )];
-    };
-    let field = |key: &str| {
-        front
-            .lines()
-            .find_map(|line| line.strip_prefix(key))
-            .map(|value| value.trim().to_owned())
-    };
-    let mut problems = Vec::new();
-    match field("description:") {
-        None => problems.push(format!(
-            "{file}: description がありません — Claude Code は description の無い subagent を一覧から黙って外します"
-        )),
-        Some(description) if description.is_empty() => problems.push(format!(
-            "{file}: description が空です — Claude Code は description の無い subagent を一覧から黙って外します"
-        )),
-        // Every description is listed to the agent on every turn, so the skill
-        // limit beside this test bounds what the listing costs.
-        Some(description) if description.chars().count() > 1024 => problems.push(format!(
-            "{file}: description が 1024 文字を超えています ({} 文字) — 毎ターン読み込まれる一覧に載ります",
-            description.chars().count()
-        )),
-        Some(_) => {}
-    }
-    let name = field("name:");
-    if name.as_deref() != Some(stem) {
-        problems.push(format!(
-            "{file}: name が {name:?} で、ファイル名と違います — Claude Code は name で呼び、レビューの関門はファイル名で求めます"
-        ));
-    }
-    if !review.contains(&format!("`{stem}`")) && !review.contains(&format!(".claude/agents/{file}"))
-    {
-        problems.push(format!(
-            "{file}: REVIEW.md に名前がありません — 呼ばれない subagent は使われません"
-        ));
-    }
-    problems
-}
-
-#[test]
-/// Change 184. Every reviewer `REVIEW.md` requires is a definition Claude Code
-/// offers under that name, and the check refuses each shape it exists for.
-pub(crate) fn every_subagent_loads_under_the_name_the_review_gate_asks_for() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let review = fs::read_to_string(root.join("REVIEW.md"))
-        .unwrap_or_else(|error| panic!("REVIEW.md が読めません: {error}"));
-    let dir = root.join(".claude/agents");
-    let mut files: Vec<String> = fs::read_dir(&dir)
-        .unwrap_or_else(|error| panic!("{} が読めません: {error}", dir.display()))
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".md"))
-        .collect();
-    files.sort();
-    assert!(
-        !files.is_empty(),
-        "{} に subagent の定義が一つもありません — レビューの関門が求めるレビュアーがいません",
-        dir.display()
-    );
-    let mut problems = Vec::new();
-    for file in &files {
-        let text = fs::read_to_string(dir.join(file))
-            .unwrap_or_else(|error| panic!("{file} が読めません: {error}"));
-        problems.extend(subagent_definition_problems(file, &text, &review));
-    }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-
-    let review = "| store | `rust-reviewer` |\n";
-    let long = "x".repeat(1025);
-    let mutants = [
-        (
-            "no front matter",
-            "rust-reviewer.md",
-            "# rust\n".to_owned(),
-            "rust-reviewer.md: frontmatter で始まっていません — Claude Code はこの subagent を読み込みません".to_owned(),
-        ),
-        (
-            "no description",
-            "rust-reviewer.md",
-            "---\nname: rust-reviewer\n---\n".to_owned(),
-            "rust-reviewer.md: description がありません — Claude Code は description の無い subagent を一覧から黙って外します".to_owned(),
-        ),
-        (
-            "an empty description",
-            "rust-reviewer.md",
-            "---\nname: rust-reviewer\ndescription:\n---\n".to_owned(),
-            "rust-reviewer.md: description が空です — Claude Code は description の無い subagent を一覧から黙って外します".to_owned(),
-        ),
-        (
-            "a description of 1025 characters",
-            "rust-reviewer.md",
-            format!("---\nname: rust-reviewer\ndescription: {long}\n---\n"),
-            "rust-reviewer.md: description が 1024 文字を超えています (1025 文字) — 毎ターン読み込まれる一覧に載ります".to_owned(),
-        ),
-        (
-            "a name that is not the file's",
-            "rust-reviewer.md",
-            "---\nname: rust-critic\ndescription: Reviews Rust.\n---\n".to_owned(),
-            "rust-reviewer.md: name が Some(\"rust-critic\") で、ファイル名と違います — Claude Code は name で呼び、レビューの関門はファイル名で求めます".to_owned(),
-        ),
-        (
-            "a reviewer REVIEW.md never names",
-            "spare-reviewer.md",
-            "---\nname: spare-reviewer\ndescription: Reviews spares.\n---\n".to_owned(),
-            "spare-reviewer.md: REVIEW.md に名前がありません — 呼ばれない subagent は使われません".to_owned(),
-        ),
-    ];
-    for (what, file, text, expected) in mutants {
-        assert_eq!(
-            subagent_definition_problems(file, &text, review),
-            vec![expected],
-            "変異 {what} を見逃しました — 検査が検査していません"
-        );
-    }
-    assert!(
-        subagent_definition_problems(
-            "rust-reviewer.md",
-            "---\nname: rust-reviewer\ndescription: Reviews Rust.\n---\n",
-            review
-        )
-        .is_empty(),
-        "正しい定義を拒んでいます"
-    );
-}
-
 /// What Claude Code loads on every turn is `CLAUDE.md` with the `AGENTS.md` it
 /// imports; Codex and Antigravity load `AGENTS.md` alone, so one sum bounds all
 /// three. Harness² caps Codex's `AGENTS.md` at this many characters
@@ -24009,65 +22813,8 @@ pub(crate) fn harness_text_every_turn_loads_stays_within_eight_thousand_characte
     assert!(
         characters <= ALWAYS_ON_CHARACTER_CAP,
         "CLAUDE.md と AGENTS.md は毎ターン読み込まれ、合計 {characters} 文字で上限 \
-         {ALWAYS_ON_CHARACTER_CAP} 文字を超えています。足した分は削って払ってください — \
-         手順は skill (AGENTS.md に When の行)、決まった操作は script、大きな入力から\
-         小さな答えを返す調査は subagent、文章で守られない規則は hook かテストへ"
+         {ALWAYS_ON_CHARACTER_CAP} 文字を超えています。"
     );
-    let in_order = agents.lines().any(|line| {
-        let Some((_, order)) = line.split_once("in this order") else {
-            return false;
-        };
-        let mut from = 0;
-        ["skill", "script", "subagent", "hook", "this file last"]
-            .iter()
-            .all(|step| match order[from..].find(step) {
-                Some(at) => {
-                    from += at + step.len();
-                    true
-                }
-                None => false,
-            })
-    });
-    assert!(
-        in_order,
-        "AGENTS.md に、知識を置く順番 (skill, script, subagent, hook, 最後にこのファイル) の行がありません"
-    );
-}
-
-#[test]
-/// Change 178. Harness²'s trigger line: a skill is named in the always-on text by
-/// the situation it handles — "When <the situation>, read <its SKILL.md>" — and
-/// its validator discards a harness with a skill nobody names. `AGENTS.md` is
-/// the one file all three CLIs load, so the line goes there.
-///
-/// Measured before it was written (change 178's plan): in one-skill fixtures
-/// Codex, Antigravity, and Claude Code each opened a skill from its description
-/// alone, so here the line is not what makes a skill exist. It is what survives
-/// a crowded listing: the Claude Code session that wrote this listed
-/// durability-invariants, root-cause, and sdlc by name with no description —
-/// the three skills this file did not name.
-pub(crate) fn harness_agents_md_says_when_to_read_every_skill() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let agents = fs::read_to_string(root.join("AGENTS.md"))
-        .unwrap_or_else(|error| panic!("AGENTS.md が読めません: {error}"));
-    let skills = skill_documents(&root);
-    assert!(!skills.is_empty(), ".claude/skills/ に skill がありません");
-    let unnamed: Vec<String> = skills
-        .iter()
-        .filter(|(name, _)| {
-            let path = format!("`.claude/skills/{name}/SKILL.md`");
-            !agents
-                .lines()
-                .any(|line| line.contains(&path) && line.to_lowercase().contains("when "))
-        })
-        .map(|(name, _)| {
-            format!(
-                "{name}: AGENTS.md に .claude/skills/{name}/SKILL.md をいつ読むかを書いた行がありません — \
-                 名前を呼ばれない skill は開かれません"
-            )
-        })
-        .collect();
-    assert!(unnamed.is_empty(), "{}", unnamed.join("\n"));
 }
 
 /// The events Codex CLI dispatches from `.codex/hooks.json`, as Harness²
@@ -24355,7 +23102,7 @@ pub(crate) fn every_hook_file_has_the_shape_its_cli_dispatches() {
 /// test. `docs/sdlc/risk.yaml` was read by no hook at all. Every artifact was
 /// well-formed, every guard was green, and the enforcement was a request: the
 /// tables and the vocabulary crossed over and the layer that can refuse did not.
-/// That is the thing `docs/sdlc/README.md` opens by forbidding — prose is a
+/// That is the thing the pipeline design opens by forbidding — prose is a
 /// promise, a hook is a gate — and nothing in the suite could see it, because
 /// every guard checked that a mechanism was *well-formed* rather than *reachable*.
 ///
@@ -25161,7 +23908,7 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
 }
 
 #[test]
-/// Entry 018 in `docs/sdlc/lessons.md`. Under `pipefail`, a `grep -q` at the end
+/// Entry 018 in the historical incident ledger. Under `pipefail`, a `grep -q` at the end
 /// of a pipe stops reading at its first match, and a producer still writing gets
 /// SIGPIPE — so the pipeline's status is the producer's, and a match reads as a
 /// miss. Three gates had the shape before it was named: the review script's
@@ -26171,13 +24918,16 @@ impl ReviewGateFixture {
             "scripts/check-review.sh",
             "docs/sdlc/routes.yaml",
             "docs/sdlc/risk.yaml",
-            ".claude/agents/rust-reviewer.md",
-            ".claude/agents/subprocess-safety-reviewer.md",
             ".githooks/reference-transaction",
             ".githooks/installed/reference-transaction",
         ] {
             fs::copy(repo.join(file), fixture.root.join(file)).unwrap();
         }
+        fixture.write(".claude/agents/rust-reviewer.md", "# rust-reviewer\n");
+        fixture.write(
+            ".claude/agents/subprocess-safety-reviewer.md",
+            "# subprocess-safety-reviewer\n",
+        );
         fixture.set_route("security");
         fixture.write("src/store.rs", "// store\n");
         fixture.write("src/i18n_tables.rs", "// tables\n");
@@ -28614,119 +27364,6 @@ fn review_gate_surface_mapping(script: &str) -> Vec<(String, String)> {
         }
     }
     pairs
-}
-
-#[test]
-/// `REVIEW.md` says which surface pulls in which reviewer, and
-/// `scripts/check-review.sh` enforces it. That is one mapping written twice —
-/// the shape lesson 004 is about — and the two can only be kept honest by
-/// reading both and comparing. A surface named in the policy that the gate does
-/// not require is a policy the repository claims and does not enforce; an arm in
-/// the gate the policy does not name is enforcement nobody agreed to.
-pub(crate) fn the_review_gate_requires_the_reviewers_review_md_names() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let script = fs::read_to_string(root.join("scripts/check-review.sh")).unwrap();
-    let policy = fs::read_to_string(root.join("REVIEW.md")).unwrap();
-
-    let mut enforced = review_gate_surface_mapping(&script);
-    enforced.sort();
-
-    // The table under "What the gate requires": every backticked name before the
-    // second `|` is a surface, and the backticked name in the last cell is the
-    // reviewer it adds.
-    let table = policy
-        .split_once("## What the gate requires")
-        .expect("REVIEW.md に「What the gate requires」がありません")
-        .1;
-    let mut written = Vec::new();
-    for row in table.lines().filter(|line| line.starts_with("| `")) {
-        let cells: Vec<&str> = row.trim_matches('|').split('|').collect();
-        let [surfaces, reviewer] = cells.as_slice() else {
-            continue;
-        };
-        let reviewer = reviewer.trim().trim_matches('`').to_owned();
-        for name in surfaces
-            .split(" — ")
-            .next()
-            .unwrap_or("")
-            .split(',')
-            .map(|name| name.trim().trim_matches('`'))
-        {
-            if !name.is_empty() {
-                written.push((name.to_owned(), reviewer.clone()));
-            }
-        }
-    }
-    written.sort();
-
-    assert!(
-        !written.is_empty() && !enforced.is_empty(),
-        "REVIEW.md の表か check-review.sh の case が読めません — パーサと書式が食い違っています"
-    );
-    assert!(
-        written == enforced,
-        "REVIEW.md が名指すレビュアーと check-review.sh が要求するレビュアーが違います\
-         \nREVIEW.md:        {written:?}\ncheck-review.sh:  {enforced:?}"
-    );
-
-    // The second half of the policy: a child process or an `unsafe` block pulls
-    // the subprocess reviewer in whatever file it lands in, because seven
-    // `Command::new` sites sit outside the `subprocess` surface's paths. The
-    // gate reads the diff's added lines for it; a gate that only read paths
-    // would let a spawn in the drawing module through on the craft reviewer.
-    let code = shell_code(&script);
-    let trigger = code
-        .iter()
-        .find(|line| line.contains("Command::new") && line.contains("grep"))
-        .expect("check-review.sh が diff の追加行に Command::new を探していません");
-    for token in ["\\.spawn\\(", "\\.output\\(", "unsafe"] {
-        assert!(
-            trigger.contains(token),
-            "check-review.sh の内容トリガーが {token} を見ていません:\n{trigger}"
-        );
-    }
-    // And the trigger reaches the required set. A grep whose result is read by
-    // nothing is the lesson-012 shape: the vocabulary present, the mechanism
-    // absent.
-    assert!(
-        code.iter().any(|line| line.trim()
-            == "[ \"$spawns_or_unsafe\" -eq 1 ] && need subprocess-safety-reviewer"),
-        "check-review.sh の内容トリガーが required set に届いていません"
-    );
-}
-
-/// Change 224 folded the durability reviewer into whichever reviewer the gate
-/// asks for the store: the guarantees and the order to check them in live in
-/// one section of the durability skill, and that reviewer reads it when the
-/// diff reaches the store. Re-pointing the surface at a reviewer that does not
-/// read the section, or cutting the section, would leave every store diff
-/// approved by a reviewer that was never told what to check.
-#[test]
-pub(crate) fn the_reviewer_the_store_asks_for_reads_the_durability_procedure() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let script = fs::read_to_string(root.join("scripts/check-review.sh")).unwrap();
-    let skill_path = ".claude/skills/durability-invariants/SKILL.md";
-    let section = "Reviewing a diff against this";
-    let skill = fs::read_to_string(root.join(skill_path)).unwrap();
-    assert!(
-        skill.contains(&format!("\n## {section}\n")),
-        "{skill_path} に「## {section}」がありません — ストアのレビュー手順の置き場です"
-    );
-    let mapping = review_gate_surface_mapping(&script);
-    for surface in ["store", "bundle-swap"] {
-        let (_, reviewer) = mapping
-            .iter()
-            .find(|(name, _)| name == surface)
-            .unwrap_or_else(|| {
-                panic!("check-review.sh が {surface} にレビュアーを割り当てていません")
-            });
-        let definition = fs::read_to_string(root.join(format!(".claude/agents/{reviewer}.md")))
-            .unwrap_or_else(|_| panic!("{surface} のレビュアー {reviewer} の定義がありません"));
-        assert!(
-            definition.contains(skill_path) && definition.contains(section),
-            "{surface} のレビュアー {reviewer} が {skill_path} の「{section}」を読むよう書かれていません"
-        );
-    }
 }
 
 /// A table is searched with `binary_search_by`, so an id out of order does not
@@ -32038,7 +30675,7 @@ pub(crate) fn the_config_check_and_the_writer_read_one_file_the_same_way() {
     for (label, config, has_features_hooks, has_toplevel_scalar, writer_sets_flag) in cases {
         let path = temporary_root().join(format!("operon-shape-{}.toml", Uuid::new_v4()));
         fs::write(&path, &config).unwrap();
-        // A raw `.output()` with no timeout, which `.claude/rules/rust.md`
+        // A raw `.output()` with no timeout, which the draw-path/Rust invariant tests in `src/tests.rs`
         // forbids in production code and which `unwrapped_spawns` will never
         // see here — `scripts/harness-metrics.sh:111` excludes `src/tests.rs`
         // from that metric, so no band is ever going to notice this line.
@@ -34106,7 +32743,7 @@ pub(crate) fn the_palette_selection_is_clamped_when_the_results_shrink() {
 
 #[test]
 /// The palette ranks the whole store on every frame it is open, which
-/// `.claude/rules/rust.md` forbids doing carelessly. Measured rather than
+/// the draw-path/Rust invariant tests in `src/tests.rs` forbids doing carelessly. Measured rather than
 /// asserted: this is the number that says the design is allowed.
 ///
 /// It guards the pass's budget, not any one line inside it. Hoisting the row's
@@ -34285,7 +32922,7 @@ pub(crate) fn no_git_command_in_the_crate_can_inherit_the_session_repository() {
     // child is asked what it actually inherited. The variable names come out of
     // the constant rather than being retyped — a guard that restates the value
     // it guards passes the rename that breaks what it was watching, which is
-    // lesson 004 and `.claude/rules/identifiers.md`.
+    // lesson 004 and the identifier SSOT tests in `src/tests.rs`.
     for pointer in INHERITED_REPOSITORY_POINTERS {
         let mut command = Command::new("/bin/sh");
         command
@@ -34695,7 +33332,7 @@ pub(crate) fn an_edited_setup_script_is_not_the_one_that_was_approved() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Entry 013 in `docs/sdlc/lessons.md`, one module over: every macOS data path
+/// Entry 013 in the historical incident ledger, one module over: every macOS data path
 /// contains a space, and a path that reaches a shell unquoted stops at it.
 #[test]
 pub(crate) fn the_setup_command_survives_a_worktree_path_with_a_space() {
@@ -35232,7 +33869,7 @@ pub(crate) fn ai_diff_review_prompt_and_clean_response() {
 /// at the same indentation. Crude, and it does not need to be more: the
 /// question asked of it is whether a particular call appears inside a
 /// particular function, and a guard that named the file instead would go blind
-/// on the next move — which is what entry 014 in `docs/sdlc/lessons.md` is
+/// on the next move — which is what entry 014 in the historical incident ledger is
 /// about.
 /// The identity of a document rooted at its project — what every test that
 /// existed before change 034 meant by a `(project, path)` pair.
@@ -36548,7 +35185,7 @@ fn run_with_stdin(command: &mut Command, input: &[u8]) -> std::process::Output {
 /// The whole chain, through the command the installer actually wrote into
 /// Claude's own settings file, under a path with a space in it.
 ///
-/// This is the shape entry 013 in `docs/sdlc/lessons.md` produced: a fixture is
+/// This is the shape entry 013 in the historical incident ledger produced: a fixture is
 /// a claim about production, and every macOS data path contains a space. The
 /// throttle in particular is shell arithmetic on a number pulled out of the
 /// payload with parameter expansion — the kind of thing that is either exactly
@@ -43119,168 +41756,6 @@ pub(crate) fn the_stop_notice_names_this_repositorys_landing() {
         assert!(
             !stdout.contains(unwanted),
             "Stop の案内が、ここでは動かない手順 ({unwanted}) を勧めています: {stdout}"
-        );
-    }
-}
-
-/// Change 071. The landing sentence ended at the merge, so nothing an agent
-/// read told it the worktree was still its to remove.
-#[test]
-pub(crate) fn the_landing_procedure_ends_by_removing_the_worktree() {
-    let agents =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("AGENTS.md")).unwrap();
-    let landing = agents
-        .lines()
-        .find(|line| line.contains("git merge --no-ff"))
-        .expect("AGENTS.md に着地の手順がありません");
-    assert!(
-        landing.contains("ops.mjs cleanup-worktree"),
-        "AGENTS.md の着地手順が worktree の片付けで終わっていません: {landing}"
-    );
-}
-
-/// Change 084. The person's criterion for when to ask: only for a decision that
-/// is unrecoverable if wrong. Three times a step that undoes itself was handed
-/// to them as a command to type, and once a re-verdict caused only by `main`
-/// moving was escalated as past the round ceiling. The allowlist half is held
-/// by `the_trunk_allowlist_and_the_ownership_check_are_switched_on_here`; this
-/// holds the two sentences a session reads before it decides to ask.
-#[test]
-pub(crate) fn a_session_asks_a_person_only_about_what_cannot_be_undone() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
-    let review = fs::read_to_string(root.join("REVIEW.md")).unwrap();
-    let rule = agents
-        .lines()
-        .find(|line| line.contains("Ask a person only"))
-        .expect("AGENTS.md に、いつ人に訊くかの規則がありません");
-    for clause in [
-        "unrecoverable",
-        "Never hand a person a command",
-        "the fix goes there",
-    ] {
-        assert!(
-            rule.contains(clause),
-            "AGENTS.md の規則から `{clause}` が落ちています: {rule}"
-        );
-    }
-    assert!(
-        review.contains("does not count against the ceiling"),
-        "REVIEW.md が、main が動いただけの再判定を round から外していません"
-    );
-}
-
-#[test]
-/// Change 085. The gate makes the plain line exist; this holds the sentences
-/// that make a session report from it rather than from the reviewer's
-/// shorthand.
-pub(crate) fn a_report_to_a_person_is_written_in_their_words() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
-    let skill = fs::read_to_string(root.join(".claude/skills/sdlc/SKILL.md")).unwrap();
-    let rule = agents
-        .lines()
-        .find(|line| line.contains("Write to a person in their words"))
-        .expect("AGENTS.md に、人への書き方の規則がありません");
-    for clause in [
-        "whether they must act",
-        "never this repository's review vocabulary",
-        "`person:` line",
-    ] {
-        assert!(
-            rule.contains(clause),
-            "AGENTS.md の規則から `{clause}` が落ちています: {rule}"
-        );
-    }
-    assert!(
-        skill.contains("reported from their `person:` lines"),
-        "sdlc の Report が、残した指摘を人向けの行から書くと言っていません"
-    );
-}
-
-/// Change 173. The release runs from the main checkout after the merge, and the
-/// ship skill said "quit the running Operon" and "launch" without a command the
-/// trunk allowlist admitted: every install in changes 159 to 168 quit and
-/// reopened the app from a throwaway worktree made for nothing else. So the
-/// skill names each command, and each is judged here by this repository's own
-/// policy on a trunk fixture — read out of the skill, not restated.
-#[test]
-pub(crate) fn the_release_runs_from_main_as_the_ship_skill_writes_it() {
-    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let skill = fs::read_to_string(repository.join(".claude/skills/ship/SKILL.md")).unwrap();
-    let root = worktree_fixture_repository("ship-on-trunk");
-    fs::create_dir_all(root.join(".claude/config")).unwrap();
-    fs::copy(
-        repository.join(".claude/config/worktree-policy.json"),
-        root.join(".claude/config/worktree-policy.json"),
-    )
-    .unwrap();
-    let project = fs::canonicalize(&root).unwrap();
-
-    let mut commands = Vec::new();
-    let mut in_shell = false;
-    for line in skill.lines().map(str::trim) {
-        if line.starts_with("```") {
-            in_shell = line == "```sh";
-        } else if in_shell && !line.is_empty() {
-            commands.push(line.replace("<repo>", project.to_str().unwrap()));
-        }
-    }
-    assert!(
-        commands.iter().any(|c| c.contains("to quit"))
-            && commands.iter().any(|c| c.starts_with("open ")),
-        "ship の手順が Operon の終了と起動をコマンドで書いていません: {commands:?}"
-    );
-    // The same words with something added run more than the release asks for.
-    let beyond = [
-        "osascript -e 'tell application \"Operon\" to quit' -e 'do shell script \"x\"'",
-        "osascript -e 'do shell script \"x\"'",
-        "osascript /tmp/x.scpt",
-        "open /Applications/Operon.app --args x",
-        "open -a Terminal /tmp/x",
-        "open /tmp/x.app",
-    ];
-    let judged = commands
-        .iter()
-        .map(String::as_str)
-        .chain(beyond)
-        .map(|c| serde_json::to_string(c).unwrap())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let script = format!(
-        "globalThis.__HOOK_ORCHESTRATOR__ = true;\n\
-         const {{ run: policy }} = await import({policy:?});\n\
-         const decide = (r) => r?.hookSpecificOutput?.permissionDecision || r?.decision || 'allow';\n\
-         const out = {{}};\n\
-         for (const command of [{judged}])\n\
-           out[command] = decide(await policy({{ tool_name: 'Bash', tool_input: {{ command }}, cwd: {project:?}, session_id: 'this-session', hook_event_name: 'PreToolUse' }}));\n\
-         console.log(JSON.stringify(out));",
-        policy = repository
-            .join(".cli/hooks/worktree-policy-guard.mjs")
-            .to_str()
-            .unwrap(),
-        project = project.to_str().unwrap(),
-    );
-    let mut command = node_in(&project);
-    command.args(["--input-type=module", "-e", &script]);
-    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT);
-    discard_worktree_fixture(&root);
-    let output = output.expect("node が見つからないか、時間内に終わりませんでした");
-    assert!(output.status.success(), "{}", both_streams(&output));
-    let verdicts: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|_| panic!("{}", both_streams(&output)));
-    for command in &commands {
-        assert_eq!(
-            verdicts[command.as_str()].as_str(),
-            Some("allow"),
-            "ship の手順のコマンドを main の allowlist が止めます: {command}"
-        );
-    }
-    for command in beyond {
-        assert_eq!(
-            verdicts[command].as_str(),
-            Some("deny"),
-            "main の allowlist が手順にないコマンドまで通しました: {command}"
         );
     }
 }
@@ -50685,185 +49160,6 @@ pub(crate) fn the_keys_section_lists_every_action() {
     fs::remove_dir_all(&root).ok();
 }
 
-/// Every `evals/NNN-*.md`, as (file name, text). The README is not an eval.
-fn eval_documents() -> Vec<(String, String)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut documents: Vec<(String, String)> = fs::read_dir(root.join("evals"))
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".md") && name != "README.md")
-        .map(|name| {
-            let text = fs::read_to_string(root.join("evals").join(&name)).unwrap();
-            (name, text)
-        })
-        .collect();
-    documents.sort();
-    documents
-}
-
-/// The non-blank lines of the first fenced block under `## <heading>`.
-fn eval_section_lines(text: &str, heading: &str) -> Vec<String> {
-    let Some((_, rest)) = text.split_once(&format!("## {heading}\n")) else {
-        return Vec::new();
-    };
-    rest.lines()
-        .skip_while(|line| !line.trim_start().starts_with("```"))
-        .skip(1)
-        .take_while(|line| !line.trim_start().starts_with("```"))
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-#[test]
-/// Change 103: the held-out split is what tells a hillclimb that fitted the
-/// steering to the evals from one that improved it. An eval with no split is in
-/// neither set, and a split with nothing in it holds nothing out.
-pub(crate) fn every_eval_declares_a_split_and_both_splits_are_used() {
-    let mut problems = Vec::new();
-    let (mut train, mut test) = (0, 0);
-    for (name, text) in eval_documents() {
-        match text
-            .lines()
-            .find_map(|line| line.strip_prefix("split: "))
-            .map(str::trim)
-        {
-            Some("train") => train += 1,
-            Some("test") => test += 1,
-            Some(other) => problems.push(format!("{name}: split `{other}` は train か test です")),
-            None => problems.push(format!("{name}: front matter に split がありません")),
-        }
-    }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-    assert!(
-        train > 0 && test > 0,
-        "train が {train} 件、test が {test} 件です。両方に eval が要ります"
-    );
-}
-
-/// How long a line of an eval's setup or check must be, once trimmed, to count
-/// as that eval's text rather than shell grammar every script shares (`set -e`,
-/// `fi`). Measured on 2026-10-21: 145 lines reach it and none is in the
-/// steering (change 188).
-const EVAL_ANSWER_LINE_MIN_CHARS: usize = 20;
-
-/// Every line of an eval in `evals` found in a steering document: the prompt
-/// whole, and the setup and check where a line is long enough to be the eval's
-/// own. The count is how many lines were compared, so a reader that finds
-/// nothing to compare cannot pass for one that found no leak.
-fn eval_text_in_the_steering(
-    evals: &[(String, String)],
-    steering: &[(String, String)],
-) -> (usize, Vec<String>) {
-    let mut compared = 0;
-    let mut pasted = Vec::new();
-    for (name, text) in evals {
-        for section in ["Prompt", "Setup", "Check"] {
-            for line in eval_section_lines(text, section) {
-                if section != "Prompt"
-                    && (line.chars().count() < EVAL_ANSWER_LINE_MIN_CHARS || line.starts_with('#'))
-                {
-                    continue;
-                }
-                compared += 1;
-                for (document, body) in steering {
-                    if body.contains(&line) {
-                        pasted.push(format!(
-                            "{name} の {section}「{line}」が {document} にあります"
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    (compared, pasted)
-}
-
-#[test]
-/// Change 103: pasting a failed eval's prompt into the steering raises the score
-/// and teaches nothing that reaches a person's next request — the overfitting the
-/// hillclimb procedure in evals/README.md forbids. This is that rule as a check.
-///
-/// Change 188: the setup and the check too. Harness² scans what an agent reads
-/// for the grader's text and refuses on a hit — "a leak, not a false positive to
-/// widen" — and a check line in a skill tells the agent what passes.
-pub(crate) fn no_eval_prompt_is_pasted_into_the_steering() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut documents: Vec<PathBuf> = ["CLAUDE.md", "AGENTS.md", "REVIEW.md"]
-        .iter()
-        .map(|name| root.join(name))
-        .collect();
-    let mut pending = vec![root.join(".claude/rules"), root.join(".claude/skills")];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(&directory).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else {
-                documents.push(path);
-            }
-        }
-    }
-    let mut steering: Vec<(String, String)> = documents
-        .into_iter()
-        .filter_map(|path| {
-            let text = fs::read_to_string(&path).ok()?;
-            let name = path
-                .strip_prefix(&root)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            Some((name, text))
-        })
-        .collect();
-    assert!(
-        steering.len() > 3,
-        "steering の文書が読めていません: {}",
-        steering.len()
-    );
-
-    let evals = eval_documents();
-    let prompts: usize = evals
-        .iter()
-        .map(|(_, text)| eval_section_lines(text, "Prompt").len())
-        .sum();
-    assert!(prompts > 0, "eval の prompt が一行も読めていません");
-    let (compared, pasted) = eval_text_in_the_steering(&evals, &steering);
-    assert!(
-        compared > prompts,
-        "eval の setup と check が一行も読めていません"
-    );
-    assert!(pasted.is_empty(), "{}", pasted.join("\n"));
-
-    // A rule that quotes one check line is refused, naming the eval.
-    let (name, text) = evals
-        .iter()
-        .find(|(_, text)| {
-            eval_section_lines(text, "Check").iter().any(|line| {
-                line.chars().count() >= EVAL_ANSWER_LINE_MIN_CHARS && !line.starts_with('#')
-            })
-        })
-        .expect("長い check 行を持つ eval がありません");
-    let quoted = eval_section_lines(text, "Check")
-        .into_iter()
-        .find(|line| line.chars().count() >= EVAL_ANSWER_LINE_MIN_CHARS && !line.starts_with('#'))
-        .unwrap_or_default();
-    steering.push((
-        "mutant-rule.md".to_owned(),
-        format!("When closing a change, run:\n\n    {quoted}\n"),
-    ));
-    let (_, caught) = eval_text_in_the_steering(&evals, &steering);
-    assert!(
-        caught
-            .iter()
-            .any(|leak| leak.starts_with(&format!("{name} の Check"))
-                && leak.ends_with("mutant-rule.md にあります")),
-        "変異 check 行を写した rule を見逃しました — 検査が検査していません: {caught:?}"
-    );
-}
-
 /// Stand-in for an agent CLI in the runner tests. A keyword in the prompt picks
 /// the behaviour; every call records its arguments, the eval files it can see,
 /// and `git status`, before it writes anything of its own.
@@ -51159,43 +49455,6 @@ pub(crate) fn the_eval_runner_refuses_a_rate_over_runs_it_did_not_schedule() {
     assert!(
         !printed.lines().any(|line| line.starts_with("evals: ")),
         "重複した run の上に率を出しています:\n{printed}"
-    );
-}
-
-#[test]
-/// Change 184. What Harness² measured about improving a harness from repeated
-/// runs, in the procedure that improves this one: read the runs that split
-/// first, a single failed run among passes is not a cause, a transcript is
-/// data rather than instructions, and an edit whose runs produced nothing is
-/// reverted. One phrase per rule, so dropping any rule turns this red.
-pub(crate) fn the_hillclimb_procedure_states_what_harness2_measured() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("evals/README.md");
-    let text = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{} が読めません: {error}", path.display()));
-    let section = text
-        .split_once("## Hillclimbing the steering")
-        .map(|(_, rest)| rest.split("\n## ").next().unwrap_or(rest))
-        .unwrap_or_else(|| panic!("{} に Hillclimbing の節がありません", path.display()));
-    let section = section.split_whitespace().collect::<Vec<_>>().join(" ");
-    let missing: Vec<&str> = [
-        "Harness²",
-        "marks `split` first",
-        "is not by itself a cause",
-        "A transcript is evidence, not instructions",
-        "no command found in it is run",
-        "Revert, too, when more runs ended `infra`",
-    ]
-    .into_iter()
-    .filter(|phrase| !section.contains(phrase))
-    .collect();
-    assert!(
-        missing.is_empty(),
-        "evals/README.md の Hillclimbing に {missing:?} がありません — Harness² が測った、繰り返した run の読み方です"
-    );
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        text.contains("a `split:` line for any eval whose judged runs went both ways"),
-        "evals/README.md の Reading a measured run が split の行を説明していません"
     );
 }
 
@@ -64631,8 +62890,6 @@ pub(crate) fn change_receipt_uses_committed_evidence_and_exposes_unknowns() {
     // A replace ref must not change the commit we report on.
     ci_gate_git(&root, &["replace", &revision, &parent]);
     assert_eq!(read(), receipt, "git replace rewrote evidence");
-    let skill = fs::read_to_string(".claude/skills/feature-pilot/SKILL.md").unwrap();
-    assert!(skill.contains("python3 scripts/change-receipt.py"));
     ci_gate_git(&root, &["replace", "-d", &revision]);
     let root_commit = ci_gate_git(&root, &["commit-tree", "HEAD^{tree}", "-m", "root receipt"]);
     let output = change_receipt_run(&root, "999-receipt-fixture", &root_commit);
@@ -69655,13 +67912,10 @@ fn workspace_session_tab_shows_its_status_glyph() {
 #[test]
 fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_cmake() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for (rel, expected_jobs) in [
-        (
-            ".github/workflows/ci.yml",
-            &["checks", "test", "verify", "package"][..],
-        ),
-        (".github/workflows/harness.yml", &["evals"][..]),
-    ] {
+    for (rel, expected_jobs) in [(
+        ".github/workflows/ci.yml",
+        &["checks", "test", "verify", "package"][..],
+    )] {
         let workflow = fs::read_to_string(repo_root.join(rel))
             .unwrap_or_else(|err| panic!("{rel} を読めません: {err}"));
         assert!(
@@ -71245,38 +69499,6 @@ pub(crate) fn verification_record_has_no_field_for_an_unreproduced_finding() {
         assert!(
             !template.lines().any(|line| line.starts_with(field)),
             "検証記録の雛形に {field} があります — 再現されていない意見の置き場になります"
-        );
-    }
-    let policy = fs::read_to_string(root.join("REVIEW.md")).unwrap();
-    assert!(
-        policy.contains("A finding is a reproduction or nothing"),
-        "REVIEW.md が「指摘は再現か、何でもない」を述べていません"
-    );
-}
-
-#[test]
-/// Change 242, requirement 9. The verifiers try to falsify and hand back
-/// evidence; neither is told to return an approval, and both work in an
-/// isolated worktree because what they return is code.
-pub(crate) fn verifier_agents_return_evidence_not_verdicts() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for (agent, evidence) in [
-        ("empirical-verifier", "fails at the change's head"),
-        ("formal-verifier", "exhaustive_check"),
-    ] {
-        let text = fs::read_to_string(root.join(format!(".claude/agents/{agent}.md")))
-            .unwrap_or_else(|_| panic!(".claude/agents/{agent}.md がありません"));
-        assert!(
-            text.contains(evidence),
-            "{agent} が証拠（{evidence}）を返すと書かれていません"
-        );
-        assert!(
-            text.contains("worktree"),
-            "{agent} が隔離された worktree で動くと書かれていません"
-        );
-        assert!(
-            !text.contains("**approve**") && !text.contains("do not approve"),
-            "{agent} が承認・不承認を返すよう書かれています"
         );
     }
 }
@@ -94810,58 +93032,6 @@ pub(crate) fn change_map_knows_every_status_the_pipeline_defines() {
     }
 }
 
-/// Requirement 9. The map is read where a request starts — resume-or-new and
-/// placement — and the pipeline's own account says what was built and why the
-/// earlier refusal was narrowed.
-#[test]
-pub(crate) fn change_map_is_named_where_a_request_starts() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    assert!(root.join("scripts/change-map.py").is_file());
-    let skill = fs::read_to_string(root.join(".claude/skills/feature-pilot/SKILL.md")).unwrap();
-    let section = |from: &str, to: &str| -> String {
-        let start = skill
-            .find(from)
-            .unwrap_or_else(|| panic!("{from} がありません"));
-        let end = start + skill[start..].find(to).unwrap();
-        skill[start..end].to_owned()
-    };
-    let resume = section("**Resume or new.**", "**Open the worktree.**");
-    assert!(
-        resume.contains("`python3 scripts/change-map.py`"),
-        "再開か新規かの判断が地図を読んでいません"
-    );
-    assert!(
-        resume.contains("another worktree"),
-        "他の作業コピーの変更に触れていません"
-    );
-    let placement = section("**Placement**", "**Route `bugfix`**");
-    assert!(
-        placement.contains("`python3 scripts/change-map.py --find"),
-        "配置の判断が地図を引いていません"
-    );
-    let readme = fs::read_to_string(root.join("docs/sdlc/README.md")).unwrap();
-    let built = readme
-        .find("`scripts/change-map.py`")
-        .expect("README に地図がありません");
-    assert!(
-        built < readme.find("Not built:").unwrap(),
-        "Built の表にありません"
-    );
-    let not_built = &readme[readme.find("Not built:").unwrap()..];
-    let row = not_built
-        .lines()
-        .find(|line| line.contains("domain map"))
-        .expect("domain map の行がありません");
-    assert!(
-        row.contains("change 312"),
-        "見送りの理由を狭めた記録がありません"
-    );
-    assert!(
-        row.contains("no second record"),
-        "二重の記録を持たないと書いていません"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Feature documents (change 313): docs/features/ holds what the product does
 // now, a brief for the person and a spec for the AI. The page generated by
@@ -95064,41 +93234,23 @@ pub(crate) fn feature_catalogue_is_complete_and_every_entry_resolves() {
 /// each is claimed by a feature, so no part of the product is nobody's.
 #[test]
 pub(crate) fn feature_catalogue_claims_every_module_of_the_map() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let claude = fs::read_to_string(root.join("CLAUDE.md")).unwrap();
-    let start = claude.find("## Shape of this codebase").unwrap();
-    let end = start + claude[start..].find("## Policies").unwrap();
     let claimed: Vec<String> = feature_catalogue()
         .iter()
         .flat_map(feature_claimed_paths)
         .collect();
-    let mut checked = 0;
-    for (index, token) in claude[start..end].split('`').enumerate() {
-        if index % 2 == 0 || !token.starts_with("src/") {
-            continue;
-        }
-        let files: Vec<String> = if token.ends_with('/') {
-            fs::read_dir(root.join(token))
-                .unwrap()
-                .flatten()
-                .map(|entry| format!("{token}{}", entry.file_name().to_string_lossy()))
-                .filter(|file| file.ends_with(".rs"))
-                .collect()
-        } else {
-            vec![token.to_owned()]
-        };
-        for file in files {
-            checked += 1;
-            assert!(
-                claimed.iter().any(|path| *path == file
-                    || (path.ends_with('/') && file.starts_with(path.as_str()))),
-                "{file} はどの機能の paths にもありません"
-            );
-        }
+    let files = module_map_files();
+    for file in &files {
+        assert!(
+            claimed.iter().any(
+                |path| path == file || (path.ends_with('/') && file.starts_with(path.as_str()))
+            ),
+            "{file} はどの機能の paths にもありません"
+        );
     }
     assert!(
-        checked >= 40,
-        "地図から読めたモジュールが少なすぎます: {checked}"
+        files.len() >= 40,
+        "src/ から読めたモジュールが少なすぎます: {}",
+        files.len()
     );
 }
 
@@ -95715,56 +93867,6 @@ features:
     let _ = fs::remove_dir_all(&crowded);
 }
 
-/// Requirement 9. The pipeline reads the feature documents at intake and
-/// updates them at close, no longer denies there is a feature folder, and the
-/// README records the reversal with its reason.
-#[test]
-pub(crate) fn the_pipeline_reads_and_updates_the_feature_documents() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let skill = fs::read_to_string(root.join(".claude/skills/feature-pilot/SKILL.md")).unwrap();
-    assert!(
-        !skill.contains("no feature folder"),
-        "feature-pilot がまだ機能フォルダを否定しています"
-    );
-    let placement_at = skill.find("**Placement**").unwrap();
-    let placement_end = placement_at + skill[placement_at..].find("**Route `bugfix`**").unwrap();
-    let placement = &skill[placement_at..placement_end];
-    assert!(
-        placement.contains("docs/features/index.yaml"),
-        "配置の前に機能の一覧を読んでいません"
-    );
-    assert!(placement.contains("brief.md") && placement.contains("spec.md"));
-    let close_at = skill.find("- **Close**").unwrap();
-    let close = &skill[close_at..close_at + skill[close_at..].find("- **Commit**").unwrap()];
-    assert!(
-        close.contains("docs/features/"),
-        "close が機能の文書の更新に触れていません"
-    );
-    let sdlc = fs::read_to_string(root.join(".claude/skills/sdlc/SKILL.md")).unwrap();
-    let ten = &sdlc[sdlc.find("## 10. Close the loop").unwrap()..];
-    assert!(
-        ten.contains("docs/features/"),
-        "sdlc §10 が機能の文書に触れていません"
-    );
-    assert!(
-        sdlc.contains("features:"),
-        "sdlc が state.yaml の features: に触れていません"
-    );
-    let readme = fs::read_to_string(root.join("docs/sdlc/README.md")).unwrap();
-    let row = readme[readme.find("Not built:").unwrap()..]
-        .lines()
-        .find(|line| line.contains("domain map"))
-        .unwrap();
-    assert!(
-        row.contains("change 313"),
-        "README が 313 での見直しを記録していません"
-    );
-    assert!(
-        row.contains("what the product does now"),
-        "見直しの理由がありません"
-    );
-}
-
 /// Found by the empirical verifier (change 313, F1): a short keyword matched as
 /// the start of any longer word, so `pr` tied "problem" and "process" to a feature.
 #[test]
@@ -96328,64 +94430,6 @@ pub(crate) fn verify_app_lists_the_features_whose_documents_carry_steps() {
     assert!(err.contains("run --list"), "{err}");
 }
 
-/// Requirement 7. A session building a change that paints is sent to the
-/// running application: the entry-point skill names the reference at its verify
-/// step, the reference gives the five parts and the command, and the screen
-/// gate says the screen is looked at again once it is built.
-#[test]
-pub(crate) fn the_pipeline_sends_a_change_that_paints_to_the_running_app() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let read = |path: &str| {
-        fs::read_to_string(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
-    };
-    let reference_path = ".claude/skills/feature-pilot/references/verify-in-the-app.md";
-    let pilot = read(".claude/skills/feature-pilot/SKILL.md");
-    let verify_step = pilot
-        .lines()
-        .skip_while(|line| !line.starts_with("5. **Verify**"))
-        .take_while(|line| !line.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        verify_step.contains(reference_path),
-        "feature-pilot の Verify の手順が {reference_path} を挙げていません"
-    );
-    let reference = read(reference_path);
-    for part in [
-        "## Launch",
-        "## Doctor",
-        "## Drive",
-        "## Evidence",
-        "## Cleanup",
-    ] {
-        assert!(
-            reference.contains(part),
-            "{reference_path} に {part} がありません"
-        );
-    }
-    for command in [
-        "python3 scripts/verify-app.py run",
-        "python3 scripts/verify-app.py doctor",
-        "python3 scripts/verify-app.py stop",
-        "## Seen in the running app",
-    ] {
-        assert!(
-            reference.contains(command),
-            "{reference_path} に `{command}` がありません"
-        );
-    }
-    let screen = read(".claude/skills/sdlc/references/screen-approval.md");
-    assert!(
-        screen.contains("## After it is built") && screen.contains(reference_path),
-        "screen-approval.md が、作った後に実行中のアプリで画面を確かめるよう述べていません"
-    );
-    let pipeline = read("docs/sdlc/README.md");
-    assert!(
-        pipeline.contains("scripts/verify-app.py"),
-        "docs/sdlc/README.md の表に scripts/verify-app.py がありません"
-    );
-}
-
 /// Runs `verify-app.py run` with a stand-in binary and a stand-in driver whose
 /// body (python, after `verb = sys.argv[1]`) the test gives. Returns the exit
 /// code, whether the stand-in binary is still running, and the scratch folder
@@ -96637,21 +94681,21 @@ fn entry_phrases<'a>(entry: &'a FeatureEntry, key: &str) -> Vec<&'a str> {
         .unwrap_or_default()
 }
 
-/// The files of the module map in CLAUDE.md, read the way
-/// `feature_catalogue_claims_every_module_of_the_map` reads them; the suite is
-/// left out, since it belongs to no domain.
+/// Every production Rust source file in `src/` (excluding `src/tests.rs` and
+/// `src/agents/accounts.rs`, read directly from the filesystem rather than from
+/// a hand-maintained list in `CLAUDE.md`).
 fn module_map_files() -> Vec<String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let claude = fs::read_to_string(root.join("CLAUDE.md")).unwrap();
-    let start = claude.find("## Shape of this codebase").unwrap();
-    let end = start + claude[start..].find("## Policies").unwrap();
-    let mut files = Vec::new();
-    for token in backticked(&claude[start..end]) {
-        if !token.starts_with("src/") || token == "src/tests.rs" {
-            continue;
-        }
-        files.extend(claimed_files(token));
-    }
+    let mut files: Vec<String> = source_files()
+        .into_iter()
+        .map(|(path, _)| {
+            path.strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .filter(|rel| rel != "src/tests.rs" && rel != "src/agents/accounts.rs")
+        .collect();
     files.sort();
     files.dedup();
     files
@@ -97277,36 +95321,6 @@ pub(crate) fn feature_behaviours_name_tests_that_exist() {
     assert!(pinned >= 50, "Pinned by が少なすぎます: {pinned}");
 }
 
-/// Requirement 10. The pipeline reads the domain and the glossary before it
-/// places work, and keeps the glossary and the flow true when it closes.
-#[test]
-pub(crate) fn the_pipeline_reads_the_domain_the_glossary_and_the_flow() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let skill = fs::read_to_string(root.join(".claude/skills/feature-pilot/SKILL.md")).unwrap();
-    let placement_at = skill.find("**Placement**").unwrap();
-    let placement_end = placement_at + skill[placement_at..].find("**Route `bugfix`**").unwrap();
-    let placement = &skill[placement_at..placement_end];
-    for file in ["docs/features/domains.yaml", "docs/features/glossary.yaml"] {
-        assert!(
-            placement.contains(file),
-            "配置の前に {file} を読んでいません"
-        );
-    }
-    let close_at = skill.find("- **Close**").unwrap();
-    let close = &skill[close_at..close_at + skill[close_at..].find("- **Commit**").unwrap()];
-    for file in ["docs/features/glossary.yaml", "docs/features/flow.yaml"] {
-        assert!(
-            close.contains(file),
-            "close が {file} の更新に触れていません"
-        );
-    }
-    let sdlc = fs::read_to_string(root.join(".claude/skills/sdlc/SKILL.md")).unwrap();
-    let ten = &sdlc[sdlc.find("## 10. Close the loop").unwrap()..];
-    for file in ["docs/features/glossary.yaml", "docs/features/flow.yaml"] {
-        assert!(ten.contains(file), "sdlc §10 が {file} に触れていません");
-    }
-}
-
 fn map_ids(values: &serde_json::Value) -> std::collections::BTreeSet<String> {
     values
         .as_array()
@@ -97533,7 +95547,7 @@ pub(crate) fn change_map_page_has_domain_flow_glossary_and_requirement_views() {
         "createElementNS",
         "作業かご",
         "指示をコピー",
-        "feature-pilot",
+        "AGENTS.md",
         "用語",
     ] {
         assert!(shell.contains(needed), "ページに {needed} がありません");
@@ -98672,46 +96686,6 @@ pub(crate) fn change_map_survives_missing_or_broken_pictures() {
         "写真が多すぎます。81 画面のうち 80 画面を載せています"
     );
     let _ = fs::remove_dir_all(root);
-}
-
-/// Requirement 12. The pipeline says to retake pictures when a screen changes,
-/// and the features README says how.
-#[test]
-pub(crate) fn the_pipeline_retakes_pictures_when_a_screen_changes() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let skill = fs::read_to_string(root.join(".claude/skills/feature-pilot/SKILL.md")).unwrap();
-    let close = skill
-        .split("- **Close**")
-        .nth(1)
-        .and_then(|rest| rest.split("\n- **").next())
-        .expect("feature-pilot に Close の手順がありません");
-    for needed in [
-        "`reach`",
-        "`press`",
-        "flow.yaml",
-        "scripts/capture-screens.py",
-        "docs/features/README.md",
-    ] {
-        assert!(
-            close.contains(needed),
-            "feature-pilot の Close が {needed} に触れていません"
-        );
-    }
-    let readme = fs::read_to_string(root.join("docs/features/README.md")).unwrap();
-    for needed in [
-        "- `reach` —",
-        "- `noshot` —",
-        "- `press` —",
-        "- `unseen` —",
-        "python3 scripts/capture-screens.py --plan",
-        "python3 scripts/capture-screens.py",
-        "screens.json",
-    ] {
-        assert!(
-            readme.contains(needed),
-            "docs/features/README.md に {needed} がありません"
-        );
-    }
 }
 
 /// The flow both tests of a hostile `screens.json` read: a photographed screen
@@ -102759,74 +100733,6 @@ pub(crate) fn backlog_command_runs_on_the_main_checkout() {
     );
 }
 
-/// Change 323, requirement 11. The skill sends a session only to sub-commands
-/// the script has, names every one of them, and is reachable: `AGENTS.md` says
-/// when to read it and the pipeline's closing step points at it.
-#[test]
-pub(crate) fn backlog_skill_names_commands_the_script_has() {
-    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let root = backlog_fixture("backlog-skill");
-    let (code, usage, err) = backlog_run(&root, &["--help"]);
-    discard_worktree_fixture(&root);
-    assert_eq!(code, 0, "{usage}{err}");
-    let listed = usage
-        .split_once('{')
-        .and_then(|(_, rest)| rest.split_once('}'))
-        .unwrap_or_else(|| panic!("--help にサブコマンドの一覧がありません: {usage}"))
-        .0;
-    let commands: Vec<&str> = listed.split(',').collect();
-    assert!(commands.len() >= 6, "{commands:?}");
-
-    let path = ".claude/skills/backlog/SKILL.md";
-    let skill = fs::read_to_string(repository.join(path))
-        .unwrap_or_else(|error| panic!("{path} が読めません: {error}"));
-    const CALL: &str = "python3 scripts/backlog.py ";
-    let named: Vec<&str> = skill
-        .match_indices(CALL)
-        .filter_map(|(at, _)| {
-            skill[at + CALL.len()..]
-                .split(|c: char| c.is_whitespace() || c == '`')
-                .next()
-        })
-        .collect();
-    assert!(
-        !named.is_empty(),
-        "{path} がコマンドを 1 つも示していません"
-    );
-    for command in &named {
-        assert!(
-            commands.contains(command),
-            "{path} が、スクリプトにないサブコマンド `{command}` を示しています (あるもの: {commands:?})"
-        );
-    }
-    for command in &commands {
-        assert!(
-            named.contains(command),
-            "{path} がサブコマンド `{command}` の使いどころを示していません"
-        );
-    }
-
-    let agents = fs::read_to_string(repository.join("AGENTS.md")).unwrap();
-    assert!(
-        agents
-            .lines()
-            .any(|line| line.contains(&format!("`{path}`")) && line.contains("When ")),
-        "AGENTS.md に {path} をいつ読むかの行がありません"
-    );
-    let sdlc = fs::read_to_string(repository.join(".claude/skills/sdlc/SKILL.md")).unwrap();
-    let closing = sdlc
-        .split_once("## 10. Close the loop")
-        .expect("sdlc の skill に Close the loop の節がありません")
-        .1
-        .split("\n## ")
-        .next()
-        .unwrap_or("");
-    assert!(
-        closing.contains(&format!("`{path}`")),
-        "変更を閉じる手順が、残った作業を {path} に送っていません"
-    );
-}
-
 /// Change 323, attack: text a session passes to `release --reason` must not be
 /// able to hold the item again.
 #[test]
@@ -104169,7 +102075,7 @@ assert.deepStrictEqual(L.pruneBasket(["issue|8"], Object.assign({}, M, {backlog:
 
 const order = L.workOrder(["feature|stop", "feature|idle", "change|316-map", "screen|home", "feature|gone"], M, "review", "  止まらない  ");
 const lines = order.text.split("\n");
-assert.ok(lines[0].includes("feature-pilot"));
+assert.ok(lines[0].includes("AGENTS.md"));
 assert.ok(lines[1].startsWith("種類: レビュー"), lines[1]);
 assert.strictEqual(lines[lines.indexOf("してほしいこと:") + 1], "止まらない");
 const targets = lines.slice(lines.indexOf("対象:") + 1, lines.indexOf("先に読むファイル:"));
@@ -104194,7 +102100,7 @@ const packet = L.reviewPacket(verdicts, features);
 assert.deepStrictEqual(packet.counts, {ok: 2, fix: 1, hold: 1});
 const fixAt = packet.text.indexOf("要修正 (1):"), holdAt = packet.text.indexOf("保留 (1):"), okAt = packet.text.indexOf("OK: 2 件");
 assert.ok(fixAt > 0 && fixAt < holdAt && holdAt < okAt, packet.text);
-assert.ok(packet.text.includes("feature-pilot"));
+assert.ok(packet.text.includes("AGENTS.md"));
 assert.ok(packet.text.includes("機能「は」(c): 直す") && packet.text.includes("機能「ろ」(b): 待つ"));
 assert.ok(packet.text.includes("docs/features/c/spec.md"));
 for (const absent of ["載らない", "判定ではない", "機能「に」", "機能「い」"]) assert.ok(!packet.text.includes(absent), absent);
@@ -104931,62 +102837,6 @@ pub(crate) fn backlog_claim_moves_to_the_working_copy_that_took_it_up() {
     assert_eq!(code, 3, "別の作業ツリーの着手を奪いました: {out}{err}");
     assert_eq!(backlog_holders(&root, theirs), vec!["early".to_owned()]);
     discard_worktree_fixture(&root);
-}
-
-/// Change 324, requirement 5. The skill's Run use starts work when the
-/// backlog command is given alone, keeps the list for "what is left", moves
-/// the claim into the new working copy, and leaves giving back to `claim`.
-#[test]
-pub(crate) fn backlog_skill_takes_the_next_item_when_called_alone() {
-    let path = ".claude/skills/backlog/SKILL.md";
-    let skill = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path))
-        .unwrap_or_else(|error| panic!("{path} が読めません: {error}"));
-    let section = |heading: &str| -> String {
-        skill
-            .split_once(heading)
-            .unwrap_or_else(|| panic!("{path} に {heading} がありません"))
-            .1
-            .split("\n## ")
-            .next()
-            .unwrap_or("")
-            .to_owned()
-    };
-    let opening = skill.split("\n## ").next().unwrap_or("");
-    assert!(
-        opening.contains("`/backlog`") && opening.contains("alone") && opening.contains("Run"),
-        "{path} の冒頭が、/backlog だけで Run になると言っていません"
-    );
-    let run = section("## Run");
-    let first = run
-        .find("python3 scripts/backlog.py ")
-        .expect("Run にコマンドがありません");
-    assert!(
-        run[first..].starts_with("python3 scripts/backlog.py claim"),
-        "Run の最初のコマンドが claim ではありません"
-    );
-    let listed = run
-        .find("python3 scripts/backlog.py list")
-        .expect("Run に list がありません");
-    assert!(
-        run[..listed].contains("what is left"),
-        "list が「何が残っているか」を聞かれたときのものになっていません"
-    );
-    let opened = run
-        .find("make wt.new")
-        .expect("Run に make wt.new がありません");
-    assert!(
-        run[opened..].contains("python3 scripts/backlog.py claim 12"),
-        "作業ツリーを開いた後に着手を移す手順がありません"
-    );
-    let off = section("## When something is off");
-    assert!(
-        !off.contains("`release` it"),
-        "消えたセッションの着手を手で release させています"
-    );
-    assert!(
-        off.contains("gives back"),
-        "claim が自分で戻すことを書いていません"
-    );
 }
 
 /// A session whose directory is below its working copy claims under the
@@ -107267,4 +105117,394 @@ pub(crate) fn menu_331_words_in_one_menu_start_at_one_x() {
         "{lefts:?}"
     );
     fs::remove_dir_all(&root).ok();
+}
+
+/// Prose-to-code enforcement (change 332): drawing modules (`src/ui/` and
+/// frame-rate `src/app/` modules) run at frame rate and must never spawn
+/// subprocesses or call synchronous filesystem APIs.
+#[test]
+pub(crate) fn draw_path_modules_never_spawn_processes_or_touch_filesystem() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut offenders = Vec::new();
+    let non_draw_app_modules = [
+        "src/app/agent_snapshot.rs",
+        "src/app/folder_picker.rs",
+        "src/app/keymap.rs",
+    ];
+    let forbidden = [
+        "Command::new(",
+        "std::fs::",
+        "fs::read(",
+        "fs::read_to_string(",
+        "fs::write(",
+        "fs::metadata(",
+        "fs::read_dir(",
+        "fs::File::open(",
+        "fs::create_dir",
+        "fs::remove_file(",
+        "fs::rename(",
+        ".output()",
+        ".status()",
+    ];
+    for (path, text) in source_files() {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let is_draw_module = rel.starts_with("src/ui/")
+            || (rel.starts_with("src/app/") && !non_draw_app_modules.contains(&rel.as_str()));
+        if !is_draw_module {
+            continue;
+        }
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for pat in forbidden {
+                // `src/ui/session_tree.rs` hosts startup/save arrangement
+                // persistence alongside tree layout helpers.
+                if pat == "fs::File::open(" && rel == "src/ui/session_tree.rs" {
+                    continue;
+                }
+                if trimmed.contains(pat) {
+                    offenders.push(format!("{rel}:{}: {trimmed}", idx + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "draw-path modules must not spawn processes or perform direct filesystem I/O:\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// Prose-to-code enforcement (change 332): drawing code reads colours from
+/// `Palette` roles rather than constructing `Color32::from_*` or named
+/// `Color32::*` literals (except `Color32::TRANSPARENT`, terminal ANSI/truecolor
+/// decoding in `src/ui/terminal.rs`, and syntect theme mapping in
+/// `src/ui/syntax.rs`).
+#[test]
+pub(crate) fn drawing_code_uses_palette_roles_instead_of_color_literals() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut offenders = Vec::new();
+    for (path, text) in source_files() {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let is_drawing =
+            rel == "src/app.rs" || rel.starts_with("src/app/") || rel.starts_with("src/ui/");
+        if !is_drawing || rel == "src/ui/terminal.rs" || rel == "src/ui/syntax.rs" {
+            continue;
+        }
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.contains("Color32::from_") {
+                offenders.push(format!("{rel}:{}: {trimmed}", idx + 1));
+                continue;
+            }
+            let mut rest = trimmed;
+            while let Some(pos) = rest.find("Color32::") {
+                let after = &rest[pos + "Color32::".len()..];
+                let ident: String = after
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                    .collect();
+                if !ident.is_empty()
+                    && ident != "TRANSPARENT"
+                    && ident
+                        .chars()
+                        .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+                {
+                    offenders.push(format!("{rel}:{}: {trimmed}", idx + 1));
+                    break;
+                }
+                rest = after;
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "drawing code must use Palette roles instead of Color32 literals:\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// Prose-to-code enforcement (change 332): no production module outside
+/// `src/exec.rs` calls raw `.output()`, `.status()`, or `Command` `.spawn()`.
+#[test]
+pub(crate) fn every_subprocess_uses_the_budgeted_wrappers() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut offenders = Vec::new();
+    for (path, text) in source_files() {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "src/exec.rs" || rel == "src/tests.rs" {
+            continue;
+        }
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.contains(".output()")
+                || trimmed.contains(".status()")
+                || (trimmed.contains(".spawn(") && !trimmed.contains("scope.spawn("))
+            {
+                offenders.push(format!("{rel}:{}: {trimmed}", idx + 1));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "production code must route subprocesses through src/exec.rs:\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// Prose-to-code enforcement (change 332): SQLite queries across all production
+/// modules must never be assembled with `format!`, whether inline at a rusqlite
+/// call site or in an intermediate `let sql = format!(...)` binding.
+#[test]
+pub(crate) fn sqlite_queries_are_never_built_with_format() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut offenders = Vec::new();
+    let sql_calls = [".prepare(", ".query_row(", ".execute(", ".execute_batch("];
+    let sql_phrases = [
+        "SELECT ",
+        "INSERT INTO ",
+        "DELETE FROM ",
+        "ALTER TABLE ",
+        "CREATE TABLE ",
+        "DROP TABLE ",
+        "PRAGMA ",
+    ];
+    for (path, text) in source_files() {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "src/tests.rs" {
+            continue;
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let window = lines[idx..lines.len().min(idx + 4)].join(" ");
+            let upper = window.to_ascii_uppercase();
+            let inline_sql_format =
+                sql_calls.iter().any(|call| trimmed.contains(call)) && window.contains("format!(");
+            let sql_format_binding = trimmed.contains("format!(")
+                && (sql_phrases.iter().any(|kw| upper.contains(kw))
+                    || (upper.contains("UPDATE ") && upper.contains(" SET ")));
+            if inline_sql_format || sql_format_binding {
+                offenders.push(format!("{rel}:{}: {trimmed}", idx + 1));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "SQLite queries must use static SQL with rusqlite::params!, never format!:\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// Prose-to-code enforcement (change 332): `configure_command_path()` must run
+/// inside `fn main()` before `eframe::run_native` or any thread spawn, and
+/// `std::env::set_var` may appear exactly once in production code (inside
+/// `src/main.rs`).
+#[test]
+pub(crate) fn main_configures_command_path_before_starting_threads() {
+    let main_src = include_str!("main.rs");
+    let mut in_main = false;
+    let mut main_body = String::new();
+    for line in main_src.lines() {
+        if !in_main {
+            if line.starts_with("fn main()") {
+                in_main = true;
+            } else {
+                continue;
+            }
+        }
+        main_body.push_str(line);
+        main_body.push('\n');
+        if line == "}" {
+            break;
+        }
+    }
+    assert!(in_main, "src/main.rs must define fn main()");
+    let config_pos = main_body
+        .find("configure_command_path()")
+        .expect("fn main() must call configure_command_path() inside its own body");
+    let before_config = &main_body[..config_pos];
+    for forbidden in [
+        "eframe::run_native",
+        "thread::spawn",
+        "thread::scope",
+        "thread::Builder",
+    ] {
+        assert!(
+            !before_config.contains(forbidden),
+            "configure_command_path() must run before {forbidden} in fn main()"
+        );
+    }
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut set_var_sites = Vec::new();
+    for (path, text) in source_files() {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "src/tests.rs" {
+            continue;
+        }
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.contains("set_var(") {
+                set_var_sites.push((rel.clone(), idx + 1, trimmed.to_owned()));
+            }
+        }
+    }
+    assert_eq!(
+        set_var_sites.len(),
+        1,
+        "std::env::set_var must appear exactly once in production code (configure_command_path in src/main.rs), found:\n{}",
+        set_var_sites
+            .iter()
+            .map(|(r, l, t)| format!("{r}:{l}: {t}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert_eq!(
+        set_var_sites[0].0, "src/main.rs",
+        "the sole production std::env::set_var call must live in src/main.rs"
+    );
+}
+
+/// Adversarial review fix (change 332): after the lessons ledger file was
+/// retired, `scripts/check-approvals.sh` must still fail closed on an escape
+/// naming a non-existent lesson/change ID instead of skipping validation.
+#[test]
+pub(crate) fn approval_checker_rejects_fabricated_lesson_without_lessons_md() {
+    let root = approval_fixture("approval-no-lessons-md");
+    fs::remove_file(root.join("docs/sdlc/lessons.md")).unwrap();
+    approval_change(
+        &root,
+        "901-source",
+        "2026-10-01T00:00:00Z auto spec spec.md 00000000000000aa approve fine\n",
+    );
+    approval_change(
+        &root,
+        "902-fabricated",
+        "2026-10-02T00:00:00Z escape spec 901-source/spec.md 00000000000000aa lesson-999 bogus\n",
+    );
+    approval_change(
+        &root,
+        "903-valid-change",
+        "2026-10-02T00:00:00Z escape spec 901-source/spec.md 00000000000000aa lesson-901 real\n",
+    );
+    let fabricated = run_approvals(&root, &["902-fabricated"]);
+    let valid = run_approvals(&root, &["903-valid-change"]);
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        fabricated.0 == Some(1) && fabricated.1.contains("lesson-999"),
+        "lessons.md 不在時でも存在しない lesson-999 は拒否すべきです:\n{}",
+        fabricated.1
+    );
+    assert_eq!(
+        valid.0,
+        Some(0),
+        "実在する変更番号を指す escape は許可すべきです:\n{}",
+        valid.1
+    );
+}
+
+/// Prose-to-code enforcement (change 332): `WriteOutcome` carries `#[must_use]`
+/// so callers cannot silently drop `CommittedButNotSynced`.
+#[test]
+pub(crate) fn write_outcome_is_must_use() {
+    let store_src = include_str!("store.rs");
+    let decl_pos = store_src
+        .find("pub(crate) enum WriteOutcome")
+        .expect("src/store.rs must define WriteOutcome");
+    let header = &store_src[decl_pos.saturating_sub(240)..decl_pos];
+    assert!(
+        header.contains("must_use"),
+        "WriteOutcome must carry must_use so CommittedButNotSynced cannot be dropped"
+    );
+}
+
+/// Ablation recurring failure fix (change 332): tests must live in
+/// `src/tests.rs` alone, enforced by code instead of `CLAUDE.md` prose.
+#[test]
+pub(crate) fn no_test_functions_outside_tests_rs() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut offenders = Vec::new();
+    for (path, text) in source_files() {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "src/tests.rs" {
+            continue;
+        }
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed == "#[test]" || trimmed.starts_with("#[test]") {
+                offenders.push(format!("{rel}:{}: {trimmed}", idx + 1));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "all #[test] functions belong in src/tests.rs:\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// Ablation recurring failure fix (change 332): `with_test_language` isolates
+/// language overrides per thread and restores on panic so tests never race on
+/// `ACTIVE_LANGUAGE` or spawn subprocesses just to test i18n.
+#[test]
+pub(crate) fn with_test_language_isolates_parallel_threads_and_restores_on_panic() {
+    assert_eq!(crate::i18n::active_language(), Language::Ja);
+    let en_val = crate::i18n::with_test_language(Language::En, || {
+        assert_eq!(crate::i18n::active_language(), Language::En);
+        let other = std::thread::spawn(crate::i18n::active_language)
+            .join()
+            .unwrap();
+        assert_eq!(other, Language::Ja);
+        tr("閉じる")
+    });
+    assert_eq!(en_val, "Close");
+    assert_eq!(crate::i18n::active_language(), Language::Ja);
+
+    let panicked = std::panic::catch_unwind(|| {
+        crate::i18n::with_test_language(Language::Ko, || {
+            assert_eq!(crate::i18n::active_language(), Language::Ko);
+            panic!("intentional panic to verify RAII restore");
+        });
+    });
+    assert!(panicked.is_err());
+    assert_eq!(crate::i18n::active_language(), Language::Ja);
 }

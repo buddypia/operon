@@ -1,0 +1,11 @@
+# Compiler-enforced rules converted from agent-facing prose (change 332).
+# Enforced automatically by `cargo clippy --locked -- -D warnings`.
+
+disallowed-methods = [
+  { path = "std::process::Command::output", reason = "Use run_command_with_timeout or run_command_with_output_limit in src/exec.rs so child processes are bounded." },
+  { path = "std::process::Command::status", reason = "Use run_command_with_timeout or run_command_with_output_limit in src/exec.rs so child processes are bounded." },
+  { path = "std::process::Command::spawn", reason = "Use the budgeted wrappers in src/exec.rs instead of spawning raw child processes." },
+  { path = "std::env::set_var", reason = "Only permitted inside configure_command_path at single-threaded startup in src/main.rs." },
+  { path = "egui::Ui::small_button", reason = "Use helpers in src/ui/widgets.rs to preserve CONTROL_HEIGHT (28px/24px)." },
+  { path = "egui::Button::small", reason = "Use helpers in src/ui/widgets.rs to preserve CONTROL_HEIGHT (28px/24px)." },
+]

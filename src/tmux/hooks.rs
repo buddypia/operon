@@ -320,7 +320,7 @@ pub(crate) fn save_hook_settings(data_file: &Path, settings: &HookSettings) -> R
     let path = hook_settings_path(data_file);
     ensure_hook_directory(&path)?;
     let encoded = serde_json::to_string_pretty(settings)?;
-    write_file_atomically(&path, format!("{encoded}\n").as_bytes())?;
+    write_file_atomically(&path, format!("{encoded}\n").as_bytes())?.accept_best_effort_dir_sync();
     Ok(())
 }
 
@@ -343,16 +343,19 @@ pub(crate) fn write_hook_runtime(
 ) -> Result<()> {
     let endpoint = hook_endpoint_path(data_file);
     ensure_hook_directory(&endpoint)?;
-    write_file_atomically(&endpoint, hook_endpoint_contents(socket).as_bytes())?;
+    write_file_atomically(&endpoint, hook_endpoint_contents(socket).as_bytes())?
+        .accept_best_effort_dir_sync();
     let _ = fs::set_permissions(&endpoint, fs::Permissions::from_mode(0o600));
     for provider in providers {
         let script = hook_script_path(data_file, *provider);
-        write_file_atomically(&script, hook_script(*provider).as_bytes())?;
+        write_file_atomically(&script, hook_script(*provider).as_bytes())?
+            .accept_best_effort_dir_sync();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
     }
     if providers.contains(&CliProvider::Claude) {
         let reader = statusline_script_path(data_file);
-        write_file_atomically(&reader, statusline_script().as_bytes())?;
+        write_file_atomically(&reader, statusline_script().as_bytes())?
+            .accept_best_effort_dir_sync();
         fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
@@ -416,7 +419,7 @@ fn write_json_object(
     if let Some(mode) = mode {
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200));
     }
-    write_file_atomically(path, format!("{encoded}\n").as_bytes())?;
+    write_file_atomically(path, format!("{encoded}\n").as_bytes())?.accept_best_effort_dir_sync();
     if let Some(mode) = mode {
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
     }
@@ -1889,7 +1892,7 @@ pub(crate) fn install_codex_hooks(
         if config_path.exists() {
             let _ = fs::copy(&config_path, config_path.with_extension("toml.operon.bak"));
         }
-        write_file_atomically(&config_path, updated.as_bytes())?;
+        write_file_atomically(&config_path, updated.as_bytes())?.accept_best_effort_dir_sync();
         if let Some(mode) = mode {
             let _ = fs::set_permissions(&config_path, fs::Permissions::from_mode(mode));
         } else {

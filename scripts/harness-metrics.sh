@@ -45,16 +45,16 @@ tests_in_ci=$((tests_total - tests_ignored))
 
 # Guards that exist only because nothing else could see the failure. Their count
 # rising is the harness learning; it falling without a deletion is a regression.
-invariant_tests=$(grep -cE '^pub\(crate\) fn (harness_|claude_md_|every_document_that_names|every_icon_resolves|design_md_documents|every_theme_stays|ansi_numbers_map|the_session_prefix_|every_name_the_app|the_pre_rename_|the_transcript_archive_|the_review_policy_|the_control_bands_|every_eval_|every_hook_|every_rule_|every_route_|the_stop_gate_|every_state_|every_risk_|the_readiness_gate_|the_review_gate_|the_commit_gate_|every_reference_|every_gate_script_|every_judging_script_|every_table_split_|every_change_directory_|the_release_|the_approval_)' src/tests.rs)
+invariant_tests=$(grep -cE '^pub\(crate\) fn (harness_|claude_md_|every_document_that_names|every_icon_resolves|design_md_documents|every_theme_stays|ansi_numbers_map|the_session_prefix_|every_name_the_app|the_pre_rename_|the_transcript_archive_|the_review_policy_|the_control_bands_|every_eval_|every_hook_|every_rule_|every_route_|the_stop_gate_|every_state_|every_risk_|the_readiness_gate_|the_review_gate_|the_commit_gate_|every_reference_|every_gate_script_|every_judging_script_|every_table_split_|every_change_directory_|the_release_|the_approval_|draw_path_modules_|drawing_code_uses_|every_subprocess_uses_|sqlite_queries_are_|main_configures_command_path_|write_outcome_is_must_use|no_test_functions_outside_)' src/tests.rs)
 
 # --- what an agent pays before it reads a single line of code -----------------
 
 # CLAUDE.md and AGENTS.md are loaded into every turn, so their size is a tax on
 # every task in the repository, not a one-off read.
 always_loaded_bytes=$(cat CLAUDE.md AGENTS.md | wc -c | tr -d ' ')
-steering_bytes=$(cat CLAUDE.md AGENTS.md DESIGN.md CONTRIBUTING.md REVIEW.md \
-  .claude/agents/*.md .claude/skills/*/SKILL.md \
-  docs/sdlc/*.md docs/sdlc/templates/*.md | wc -c | tr -d ' ')
+steering_bytes=$( ( cat CLAUDE.md AGENTS.md DESIGN.md CONTRIBUTING.md \
+  REVIEW.md .claude/agents/*.md .claude/skills/*/SKILL.md \
+  docs/sdlc/*.md docs/sdlc/templates/*.md 2>/dev/null || true ) | wc -c | tr -d ' ')
 
 # What an agent pays only when it opens a file the rule governs. Deliberately a
 # separate number from `steering_bytes`: a path-scoped rule is a different kind

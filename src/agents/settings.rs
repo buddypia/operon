@@ -120,7 +120,7 @@ pub(crate) fn save_recent_agent_settings(
     let mut buffer = Vec::with_capacity(1024);
     serde_json::to_writer_pretty(&mut buffer, settings)?;
     buffer.push(b'\n');
-    write_file_atomically(&path, &buffer)?;
+    write_file_atomically(&path, &buffer)?.accept_best_effort_dir_sync();
     Ok(())
 }
 

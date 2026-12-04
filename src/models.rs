@@ -440,7 +440,7 @@ pub(crate) enum BlockingDependency<'a> {
 /// The predicate is separate from the label because the session list counts
 /// blocked sessions on every frame to fill in a filter chip, and a count that
 /// cloned a name to find out it was non-empty would be allocating in the draw
-/// path — see `.claude/rules/rust.md`.
+/// path — see the draw-path/Rust invariant tests in `src/tests.rs`.
 pub(crate) fn blocking_dependency<'a>(
     sessions: &'a [Session],
     session: &Session,

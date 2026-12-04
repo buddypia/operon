@@ -111,7 +111,9 @@ pub(crate) fn keep_approved_script(data_file: &Path, script: &SetupScript) -> Re
     let directory = approved_scripts_directory(data_file)?;
     create_private_directory(&directory).with_context(|| directory.display().to_string())?;
     let path = directory.join(format!("{}.sh", script.digest));
-    write_file_atomically(&path, &script.bytes).with_context(|| path.display().to_string())?;
+    write_file_atomically(&path, &script.bytes)
+        .with_context(|| path.display().to_string())?
+        .accept_best_effort_dir_sync();
     Ok(path)
 }
 
@@ -130,7 +132,7 @@ pub(crate) fn approved_scripts_directory(data_file: &Path) -> Result<PathBuf> {
 /// repository's path, so a script that finds its folder from `$0` finds the
 /// same one it always did, with no arguments left over. A function rather than
 /// a `format!` at the call site so that the quoting has exactly one place to
-/// be missing from — entry 013 in `docs/sdlc/lessons.md` is what happens when
+/// be missing from — entry 013 in the historical incident ledger is what happens when
 /// a path with a space reaches a shell unquoted.
 pub(crate) fn setup_command(script: &Path, approved: &Path) -> String {
     format!(
@@ -178,7 +180,7 @@ pub(crate) fn save_setup_trust(data_file: &Path, trust: &SetupTrust) -> Result<(
         fs::create_dir_all(parent)?;
     }
     let encoded = serde_json::to_string_pretty(trust)?;
-    write_file_atomically(&path, format!("{encoded}\n").as_bytes())?;
+    write_file_atomically(&path, format!("{encoded}\n").as_bytes())?.accept_best_effort_dir_sync();
     Ok(())
 }
 

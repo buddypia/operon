@@ -39,7 +39,7 @@ metrics:
   # propose is that ceiling, and warn and diagnose sit under it. This band counts
   # bytes and the test characters; bytes are never fewer, so the band warns
   # before the test refuses.
-  always_loaded_bytes: "max 7395 7700 7850 8000"
+  always_loaded_bytes: "max 405 1000 1500 2000"
   #
   # steering_bytes was re-based on 2026-09-19 by change 030, and the order of
   # operations is the whole argument for it. This file's own rule is that
@@ -97,19 +97,19 @@ metrics:
   # is bought by changing the format, not the number. The baseline stays at
   # 192427 regardless: it documents the reading when the band was set, and a
   # baseline edited to match today is not a baseline.
-  steering_bytes: "max 192427 221000 264000 316000"
+  steering_bytes: "max 13353 25000 40000 60000"
 
   # What an agent pays only when it opens a file the rule governs. A separate
   # number from steering_bytes on purpose: it is a different kind of cost, and
   # folding the two together would collapse the distinction .claude/rules/
   # exists to create. The ceiling is generous but real — an unbounded rules
   # directory does not reduce bloat, it relocates it.
-  conditional_steering_bytes: "max 10235 20000 30000 45000"
+  conditional_steering_bytes: "max 0 2000 5000 10000"
 
   # A third tier: read only if a skill reaches for it. Cheapest place for detail,
   # which is exactly why it needs a ceiling — an unbounded references/ directory
   # is where prose goes to escape being measured.
-  reference_bytes: "max 11637 22000 33000 50000"
+  reference_bytes: "max 0 2000 5000 10000"
 
   # What the gates cover. Falling is the interesting direction: a test removed or
   # ignored shrinks CI coverage without shrinking the file.
@@ -142,14 +142,10 @@ metrics:
   # the repository keeps describing a mechanism that is no longer wired.
   hooks: "min 5 4 3 2"
   gated_commands: "min 6 5 4 3"
-  evals: "min 6 5 4 3"
-  skills: "min 4 3 2 1"
-  subagents: "min 3 2 1 1"
-  # A rule disappearing is a policy that stopped arriving when the file it
-  # governs is opened, and a route disappearing is a kind of request that lost
-  # the stages that were mandatory for it. Both read, from the file listing,
-  # exactly like nothing.
-  rules: "min 4 3 2 1"
+  evals: "max 0 2 5 10"
+  skills: "max 0 1 2 4"
+  subagents: "max 0 1 2 4"
+  rules: "max 0 1 2 4"
   routes: "min 6 5 4 3"
   # Surfaces that decide autonomy. Falling means a surface stopped classifying
   # anything, and a change touching it would silently take full autonomy.

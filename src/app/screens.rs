@@ -341,7 +341,7 @@ impl OperonApp {
                 // Only a row that will be drawn pays for how it is drawn. The
                 // state view allocates, and computing it for every session in
                 // the store on every frame the palette is open is the shape of
-                // per-frame work `.claude/rules/rust.md` is about.
+                // per-frame work the draw-path/Rust invariant tests in `src/tests.rs` is about.
                 let status = self.status_view(session);
                 entries.push((
                     PaletteEntry {

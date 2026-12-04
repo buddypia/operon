@@ -1,3 +1,16 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::dbg_macro,
+        clippy::undocumented_unsafe_blocks,
+        clippy::disallowed_methods,
+    )
+)]
+
 use crate::prelude::*;
 
 mod agents;
@@ -282,7 +295,10 @@ fn configure_command_path() -> Option<String> {
         // thread starts. The shell read above spawns no thread
         // (`run_command_silently_with_timeout` polls its child from this one),
         // so the process is still single-threaded here.
-        unsafe { std::env::set_var("PATH", path) };
+        #[allow(clippy::disallowed_methods)]
+        unsafe {
+            std::env::set_var("PATH", path)
+        };
     }
     notice
 }

@@ -5,7 +5,7 @@
 ## Pipeline artifacts / パイプライン成果物 / 파이프라인 산출물
 
 <!-- Link the committed artifacts, or say which stages were skipped and why.
-     See ../docs/sdlc/README.md — "When to skip stages". -->
+     See ../docs/sdlc/routes.yaml. -->
 
 - Intent: `docs/sdlc/changes/…/intent.md`
 - Spec: `docs/sdlc/changes/…/spec.md`
@@ -37,14 +37,12 @@
       scan/output limits) respect the documented invariants
 - [ ] Cross-CLI restore or shared-session archive changes were also run against
       `cargo test --locked -- --ignored` (or the PR says why they could not be)
-- [ ] Reviewed against the passes in [`REVIEW.md`](../REVIEW.md), and this PR says
-      which `paused` surface in [`docs/sdlc/risk.yaml`](../docs/sdlc/risk.yaml) it
-      touches (or that it touches none)
+- [ ] Reviewed against [`AGENTS.md`](../AGENTS.md) and [`docs/sdlc/risk.yaml`](../docs/sdlc/risk.yaml),
+      and this PR says which `paused` surface it touches (or that it touches none)
 - [ ] No test was removed and no `#[ignore]` was added (the commit gate checks
       this; if either was deliberate, say which behaviour stopped existing)
-- [ ] Steering changes (`CLAUDE.md`, `AGENTS.md`, `.claude/`, a policy document)
-      come with the guard that catches the next occurrence, and an entry in
-      [`docs/sdlc/lessons.md`](../docs/sdlc/lessons.md) if a mistake prompted them
+- [ ] Steering changes (`AGENTS.md`, `clippy.toml`, policy configs) come with
+      executable checks in `clippy.toml` or `src/tests.rs` where enforceable
 
 ## Screenshots / スクリーンショット / 스크린샷
 

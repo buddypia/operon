@@ -1,16 +1,8 @@
 name: Claude review
 
 # Runs on pull requests and issue comments. Changes here land by a local merge
-# with no pull request (AGENTS.md), so it has not run; review happens through
-# the reviewers in .claude/agents/ and scripts/check-review.sh (change 192).
-
-# Stage 5 Play 1 of docs/sdlc/README.md. Review runs in both directions: Claude
-# reviews incoming pull requests against REVIEW.md, and addresses comments
-# addressed to it on its own.
-#
-# REVIEW.md is the single copy of the policy. Nothing about the passes, the
-# Important/Nit boundary, or the exclusions is restated here — a second copy is a
-# second thing to keep in sync, and the prompt below points at the first.
+# with no pull request (AGENTS.md), so it has not run; mechanical invariants
+# are enforced by clippy.toml, src/tests.rs, and scripts/check-review.sh.
 #
 # The agent that wrote a change does not approve it. This workflow comments; the
 # approval that merges a change comes from a person, enforced by branch
@@ -35,7 +27,7 @@ concurrency:
 
 jobs:
   review:
-    name: review against REVIEW.md
+    name: review pull request
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
@@ -52,7 +44,7 @@ jobs:
             echo 'present=true' >> "$GITHUB_OUTPUT"
           else
             echo 'present=false' >> "$GITHUB_OUTPUT"
-            echo 'Skipped: ANTHROPIC_API_KEY is not configured. Review this pull request by hand against REVIEW.md, or run the code-review skill locally.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Skipped: ANTHROPIC_API_KEY is not configured. Review this pull request by hand against AGENTS.md, clippy.toml, and docs/sdlc/risk.yaml.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - uses: anthropics/claude-code-action@v1
@@ -64,29 +56,21 @@ jobs:
           prompt: |
             Review this pull request.
 
-            REVIEW.md at the repository root is the policy: read it first and
-            follow it exactly. It defines the passes to run, what counts as
-            Important versus a Nit, the nit cap, what is excluded from review,
-            and which changes a human must look at. Do not invent passes it does
-            not list, and do not report findings in the paths it excludes.
-
-            Two reviewer definitions hold what a summary would lose — read
-            them before judging those surfaces:
-            .claude/agents/subprocess-safety-reviewer.md for Command::new call
-            sites, child lifecycle, PATH resolution, and unsafe; and
-            .claude/agents/rust-reviewer.md for per-frame draw-path work, panic
-            sites, and pinned-crate APIs, and, through the section it names in
-            .claude/skills/durability-invariants/SKILL.md, persistence,
-            cancellation, migration, byte budgets, and the bundle swap.
+            Read AGENTS.md, clippy.toml, and docs/sdlc/risk.yaml first. Check
+            the diff for correctness, subprocess safety (budgeted wrappers in
+            src/exec.rs, PATH resolution, unsafe), draw-path isolation (no
+            per-frame I/O or subprocesses), persistence and durability
+            invariants (atomic writes, WriteOutcome, cancellation sidecar,
+            migrations, byte budgets), and test coverage in src/tests.rs.
 
             Rank findings most severe first. Anchor every one at file:line and
             state the failure as inputs or state → wrong outcome. If a check in
-            src/tests.rs already catches something deterministically, the test is
-            the review — say so in one line instead of restating it.
+            clippy.toml or src/tests.rs already catches something
+            deterministically, the check is the review — say so in one line
+            instead of restating it.
 
-            Close by naming which `paused` surfaces in docs/sdlc/risk.yaml and
-            which rows of REVIEW.md's "What the gate requires" table this change
-            touches, or that it touches none.
+            Close by naming which `paused` surfaces in docs/sdlc/risk.yaml this
+            change touches, or that it touches none.
 
   respond:
     name: respond to @claude

@@ -165,7 +165,7 @@ const MapLogic = (function () {
       const item = (backlog.items || []).find(x => String(x.number) === id);
       // A map made without the backlog cannot say the item is gone.
       if (!item && backlog.asked) return null;
-      return { label: "バックログ #" + id + (item ? "「" + item.title + "」" : ""), files: [".claude/skills/backlog/SKILL.md"] };
+      return { label: "バックログ #" + id + (item ? "「" + item.title + "」" : ""), files: ["scripts/backlog.py", "AGENTS.md"] };
     }
     return null;
   }
@@ -184,7 +184,7 @@ const MapLogic = (function () {
     const files = [];
     for (const entry of entries) for (const file of entry.files) if (!files.includes(file)) files.push(file);
     const said = String(note || "").trim();
-    const text = "Operon の次の作業を feature-pilot で進めてください（.claude/skills/feature-pilot/SKILL.md から始める）。\n" +
+    const text = "Operon の次の作業を進めてください（AGENTS.md と docs/sdlc/routes.yaml に従う）。\n" +
       "種類: " + work[1] + " — " + work[2] + "\n" +
       "してほしいこと:\n" + (said || "（ここに書いてください）") + "\n" +
       "対象:\n" + (entries.length ? entries.map(e => "- " + e.label).join("\n") : "- （なし）") + "\n" +
@@ -209,7 +209,7 @@ const MapLogic = (function () {
         (String(v.note || "").trim() || "（メモなし）") + " — docs/features/" + f.id + "/spec.md");
     }
     if (!counts.ok && !counts.fix && !counts.hold) return { text: "", chars: 0, counts };
-    let text = "Operon の製品地図で機能を確認した結果です。feature-pilot で「要修正」から順に対応してください（.claude/skills/feature-pilot/SKILL.md から始める）。\n";
+    let text = "Operon の製品地図で機能を確認した結果です。AGENTS.md に従って「要修正」から順に対応してください。\n";
     if (lines.fix.length) text += "要修正 (" + counts.fix + "):\n" + lines.fix.join("\n") + "\n";
     if (lines.hold.length) text += "保留 (" + counts.hold + "):\n" + lines.hold.join("\n") + "\n";
     text += "OK: " + counts.ok + " 件\n";

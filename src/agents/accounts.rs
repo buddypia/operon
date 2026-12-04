@@ -228,6 +228,7 @@ pub(crate) fn save_agent_accounts(data_file: &Path, accounts: &AgentAccounts) ->
     write_file_atomically(
         &agent_accounts_path(data_file),
         format!("{encoded}\n").as_bytes(),
-    )?;
+    )?
+    .accept_best_effort_dir_sync();
     Ok(())
 }
