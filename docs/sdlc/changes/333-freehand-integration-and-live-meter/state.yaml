@@ -1,6 +1,6 @@
 state:
   route: "feature"
-  stage: "test"
+  stage: "deploy"
   status: "done"
   attempts: "1 3"
   questions: "0 7"
@@ -10,7 +10,7 @@ state:
   screen: "approved"
   features: "app-shell history-handoff home knowledge local-data new-session session-column status-detection terminal-pane"
 
-resume: "All gates verified on feature/333-freehand-integration-and-live-meter; ready for review and merge."
+resume: "Closed; package from main after landing."
 
 contract:
   three-gates: "machine passed cargo fmt --check, cargo clippy --locked -- -D warnings, and cargo test --locked all pass"

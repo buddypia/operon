@@ -1,5 +1,5 @@
 # The evidence for change 333.
-digest: "97f6f99d79eede9b"
+digest: "1bc286d5464ab376"
 
 obligations:
   - R1 empirical-test :: cargo test --locked freehand_333_launch_and_resume_preserve_all_options
