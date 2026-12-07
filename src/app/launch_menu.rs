@@ -11,7 +11,8 @@ use crate::*;
 /// What a tab strip's + offers, top to bottom (change 273): the session agent
 /// value of a plain terminal, then the agent CLIs in the order the person
 /// named them. Each is also what the row's mark is looked up by.
-pub(crate) const WORKSPACE_LAUNCH_CHOICES: [&str; 4] = ["terminal", "claude", "codex", "gemini"];
+pub(crate) const WORKSPACE_LAUNCH_CHOICES: [&str; 5] =
+    ["terminal", "claude", "codex", "gemini", "freehand"];
 
 /// Where a + menu starts what is chosen in it: a pane of the shown
 /// workspace (`None` for the empty workspace's +), or the 「未分類」 project

@@ -149,9 +149,14 @@ pub(crate) fn parse_foreground_cli(listing: &str) -> Option<CliProvider> {
             }
             let [pid, ppid, pgid, tpgid] = numbers;
             let executable = rest.trim_end().rsplit('/').next()?;
-            let provider = [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini]
-                .into_iter()
-                .find(|provider| provider.executable() == executable);
+            let provider = [
+                CliProvider::Claude,
+                CliProvider::Codex,
+                CliProvider::Gemini,
+                CliProvider::Freehand,
+            ]
+            .into_iter()
+            .find(|provider| provider.executable() == executable);
             (pgid == tpgid).then_some((pid, ppid, provider))
         })
         .collect::<Vec<_>>();
@@ -1194,6 +1199,10 @@ pub(crate) fn screen_grammar(provider: CliProvider) -> ScreenGrammar {
         },
         CliProvider::Gemini => ScreenGrammar {
             request: '>',
+            reply: None,
+        },
+        CliProvider::Freehand => ScreenGrammar {
+            request: '›',
             reply: None,
         },
     }

@@ -12,7 +12,7 @@ English · [한국어](README.ko.md) · [日本語](README.ja.md) · Manual: [EN
 
 Operon is a native macOS desktop app, written in Rust, that gives you one
 place to run and supervise AI coding agents — Codex CLI, Claude Code,
-Antigravity CLI (`agy`), or any custom agent — across all of your projects.
+Antigravity CLI (`agy`), Freehand (`freehand`), or any custom agent — across all of your projects.
 Every agent runs inside its own detached `tmux` session, so the work outlives
 the app, stays attachable from a real terminal, and remains fully under your
 control.

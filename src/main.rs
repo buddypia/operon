@@ -10,6 +10,10 @@
         clippy::disallowed_methods,
     )
 )]
+// Kani's CBMC assert macros discard format-string arguments under `cfg(kani)`,
+// which trips unused-variable warnings across `src/tests.rs` under CI's
+// `RUSTFLAGS=-D warnings`. Non-Kani builds (build, clippy, test) remain strict.
+#![cfg_attr(kani, allow(warnings))]
 
 use crate::prelude::*;
 
@@ -26,6 +30,7 @@ mod i18n;
 mod i18n_tables;
 mod knowledge;
 mod markdown;
+mod meter;
 mod models;
 mod prelude;
 mod store;
@@ -49,6 +54,7 @@ pub(crate) use glyphs::*;
 pub(crate) use history::*;
 pub(crate) use knowledge::*;
 pub(crate) use markdown::*;
+pub(crate) use meter::*;
 pub(crate) use models::*;
 pub(crate) use store::*;
 pub(crate) use sys::*;

@@ -93,3 +93,4 @@
 - Change 293: ⌘/⌥-click opens in Operon, other destinations live in a four-row menu, and a bare name opens only when it is unique.
 - Change 331: a tab's menu matches the session row's, icons included.
 - Change 322: `dock_resize_drag`, workspace divider drag, and workspace pane drag share unified `is_layout_dragging` / `is_any_drag_active` gating that defers `tmux resize-window` until `finish_layout_drag`, suppresses background poll/scan churn mid-drag, avoids per-frame `visible_sessions` write locks and stream name clones, and checks drop fit via zero-group-clone `WorkspaceTabs::can_move_tab` (pinned by `perf_322_r1_drag_gating_and_can_move_tab` and `model_check_perf_322_cache_equivalence_and_can_move_tab`).
+- Change 333: adds `freehand` to `WORKSPACE_LAUNCH_CHOICES` and paints the live local runtime meter (`src/app/meter_view.rs::ui_session_meter`) in the session header beside listening ports.

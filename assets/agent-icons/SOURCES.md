@@ -15,6 +15,7 @@ in an issue, and it will be replaced with a generic glyph.
 | `claude-code.png` | Claude Code | `/Applications/Claude.app/Contents/Resources/electron.icns` |
 | `codex.png` | Codex CLI | `/Applications/ChatGPT.app/Contents/Resources/icon-codex-light.png` |
 | `antigravity.png` | Antigravity CLI (`agy`) | `/Applications/Antigravity.app/Contents/Resources/icon.icns` |
+| `freehand.png` | Freehand (`freehand`) | `microsoft/FreeHand` `desktop/build/icon-mac.png` |
 
 Take the app icon, not the bare logotype a vendor also ships. Every macOS app
 icon is the same rounded square, so three of them line up as one row; three

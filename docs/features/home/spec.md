@@ -42,7 +42,7 @@
     shot home
 
 ## Code and tests
-- Symbols: `src/app/screens.rs::ui_home` draws the header, attention card, tiles and the two columns.
+- Symbols: `src/app/screens.rs::ui_home` draws the header, attention card, tiles, 7-day cross-agent efficiency card (`src/app/meter_view.rs::ui_home_efficiency_summary`), and the two columns.
 - `src/app/screens.rs::home_recent_sessions` draws 「最近のセッション」 and its empty states.
 - `src/app/screens.rs::home_project_starts` draws 「プロジェクトから始める」.
 - `src/app/screens.rs::home_session_row` draws one session line with its action and 「⋯」 menu; `home_session_details` fills the menu's detail lines.

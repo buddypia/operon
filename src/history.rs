@@ -676,18 +676,20 @@ pub(crate) fn full_history_restore_destination(target: &str) -> UiResult<CliProv
         "codex" => Ok(CliProvider::Codex),
         "claude" => Ok(CliProvider::Claude),
         "gemini" => Ok(CliProvider::Gemini),
+        "freehand" => Ok(CliProvider::Freehand),
         _ => Err(tr("対応していない会話全履歴の復元先です。").into()),
     }
 }
 
 /// Every supported CLI already stores its conversations locally, so a handoff
 /// reads those files instead of replaying the conversation through a model.
-/// Codex and Claude keep one JSONL per conversation and the discovered session
-/// already points at it; Antigravity's `history.jsonl` is only a global index
-/// of submitted turns, so its per-conversation transcript has to be resolved.
+/// Codex, Claude, and Freehand keep one JSONL per conversation and the
+/// discovered session already points at it; Antigravity's `history.jsonl` is
+/// only a global index of submitted turns, so its per-conversation transcript
+/// has to be resolved.
 pub(crate) fn full_history_restore_transcript(source: &CliSession) -> UiResult<PathBuf> {
     let transcript = match source.provider {
-        CliProvider::Claude | CliProvider::Codex => source.path.clone(),
+        CliProvider::Claude | CliProvider::Codex | CliProvider::Freehand => source.path.clone(),
         // Discovery already points at the transcript when Antigravity has
         // written one. A session resolved right after launch cannot, so fall
         // back to the conversation's known location in the store.
@@ -2510,6 +2512,7 @@ pub(crate) fn transcript_value_record(
         CliProvider::Claude => claude_transcript_record(value, summary),
         CliProvider::Codex => codex_transcript_record(value, summary),
         CliProvider::Gemini => antigravity_transcript_record(value, summary),
+        CliProvider::Freehand => freehand_transcript_record(value, summary),
     };
     // The one place that knows what became of the record, and therefore the
     // only place that can settle a kind whose arm the record's outcome decides.
@@ -2616,6 +2619,106 @@ fn unclassified_record(
 /// invisible until somebody thinks to look for it. An unknown flag never
 /// excludes a record: reporting is the point, and guessing that a new flag
 /// means "not conversation" would lose turns on the strength of a guess.
+fn freehand_strip_context_wrapper(text: &str) -> &str {
+    // Freehand prepends `<context>...</context>` (environment, AGENTS.md, skills)
+    // to the first user message. Everything after the closing tag is the person's words.
+    text.rsplit_once("</context>")
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or_else(|| text.trim())
+}
+
+fn freehand_transcript_record(
+    value: &serde_json::Value,
+    summary: &mut RestoreClassification,
+) -> RecordOutcome {
+    let provider = CliProvider::Freehand;
+    let Some(kind) = value.get("kind").and_then(serde_json::Value::as_str) else {
+        return unclassified_record(provider, "missing-kind", value, summary);
+    };
+    match transcript_class(provider, TranscriptLayer::Record, kind) {
+        Some(TranscriptClass::Operational) => RecordOutcome::Operational,
+        Some(TranscriptClass::Reasoning) => value
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .and_then(nonempty_transcript_text)
+            .map(|text| {
+                summary.reasoning_fragments += 1;
+                RecordOutcome::Turn("assistant", format!("{RESTORED_REASONING_LABEL}\n{text}"))
+            })
+            .unwrap_or(RecordOutcome::Empty),
+        Some(TranscriptClass::Conversation) => match kind {
+            "user" => {
+                if value
+                    .get("context_only")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    return RecordOutcome::Operational;
+                }
+                value
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .map(freehand_strip_context_wrapper)
+                    .and_then(nonempty_transcript_text)
+                    .map(|text| RecordOutcome::Turn("user", text))
+                    .unwrap_or(RecordOutcome::Empty)
+            }
+            "assistant" => value
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .and_then(nonempty_transcript_text)
+                .map(|text| RecordOutcome::Turn("assistant", text))
+                .unwrap_or(RecordOutcome::Empty),
+            "tool_call" => {
+                let tool = value
+                    .get("tool")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("bash");
+                let args = value
+                    .get("args")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .trim();
+                let body = if args.is_empty() {
+                    format!("[Tool call: {tool}]")
+                } else {
+                    format!("[Tool call: {tool}]\n{args}")
+                };
+                RecordOutcome::Turn("assistant", body)
+            }
+            "tool_result" => {
+                let exit = value
+                    .get("exit_code")
+                    .and_then(serde_json::Value::as_i64)
+                    .map(|code| format!("exit {code}"))
+                    .unwrap_or_else(|| "done".to_owned());
+                let output_path = value
+                    .get("output")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let snippet = if !output_path.is_empty() {
+                    format!("{TOOL_RESULT_LABEL}\n({exit}) {output_path}")
+                } else {
+                    format!("{TOOL_RESULT_LABEL}\n({exit})")
+                };
+                RecordOutcome::Turn("assistant", snippet)
+            }
+            "tool_error" => value
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .and_then(nonempty_transcript_text)
+                .map(|text| {
+                    RecordOutcome::Turn("assistant", format!("{TOOL_RESULT_LABEL}\n{text}"))
+                })
+                .unwrap_or(RecordOutcome::Empty),
+            _ => record_text(value)
+                .map(|text| RecordOutcome::Turn("assistant", text))
+                .unwrap_or(RecordOutcome::Empty),
+        },
+        None => unclassified_record(provider, kind, value, summary),
+    }
+}
+
 fn record_is_excluded_by_flag(
     value: &serde_json::Value,
     provider: CliProvider,

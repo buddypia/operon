@@ -10,11 +10,12 @@ their own terms. The MIT License does **not** apply to them.
 | --- | --- | --- |
 | `assets/fonts/Sarasa*.ttf` | [Sarasa Gothic](https://github.com/be5invis/Sarasa-Gothic) | SIL Open Font License 1.1 — [`assets/fonts/LICENSE-SARASA.txt`](assets/fonts/LICENSE-SARASA.txt) |
 | Phosphor glyph outlines (via the `egui-phosphor` crate) | [Phosphor Icons](https://phosphoricons.com) | MIT — [`assets/fonts/LICENSE-PHOSPHOR.txt`](assets/fonts/LICENSE-PHOSPHOR.txt) |
-| `assets/agent-icons/*.png` | Application icons of Claude Code, Codex CLI, and Antigravity CLI | **Not covered by the MIT License.** Trademarks and artwork of their respective owners (Anthropic, OpenAI, Google), shown only to identify the tool a session launches. See [`assets/agent-icons/SOURCES.md`](assets/agent-icons/SOURCES.md). |
+| `assets/agent-icons/*.png` | Application icons of Claude Code, Codex CLI, Antigravity CLI, and Freehand | **Not covered by the MIT License.** Trademarks and artwork of their respective owners (Anthropic, OpenAI, Google, Microsoft), shown only to identify the tool a session launches. See [`assets/agent-icons/SOURCES.md`](assets/agent-icons/SOURCES.md). |
 
 Operon is an independent project. It is not affiliated with, endorsed by, or
-sponsored by Anthropic, OpenAI, or Google. "Claude", "Codex", "ChatGPT", and
-"Antigravity" are trademarks of their respective owners.
+sponsored by Anthropic, OpenAI, Google, or Microsoft. "Claude", "Codex",
+"ChatGPT", "Antigravity", and "Freehand" are trademarks of their respective
+owners.
 
 ## Rust dependencies
 

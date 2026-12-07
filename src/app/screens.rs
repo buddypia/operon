@@ -843,6 +843,7 @@ impl OperonApp {
         if let Some(group) = go {
             self.show_status_group(group);
         }
+        self.ui_home_efficiency_summary(ui, palette);
 
         ui.add_space(SPACE_XL);
         // The recent list and, beside it, one way into each project. Under
@@ -2060,14 +2061,23 @@ impl OperonApp {
                     && self.arena_mode_enabled
                     && self.arena_agents.len() < 2
                 {
-                    self.arena_agents =
-                        [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini]
-                            .into_iter()
-                            .filter(|p| self.tools.agent_available(p.agent()))
-                            .collect();
+                    self.arena_agents = [
+                        CliProvider::Claude,
+                        CliProvider::Codex,
+                        CliProvider::Gemini,
+                        CliProvider::Freehand,
+                    ]
+                    .into_iter()
+                    .filter(|p| self.tools.agent_available(p.agent()))
+                    .collect();
                 }
                 if self.arena_mode_enabled {
-                    for provider in [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini] {
+                    for provider in [
+                        CliProvider::Claude,
+                        CliProvider::Codex,
+                        CliProvider::Gemini,
+                        CliProvider::Freehand,
+                    ] {
                         let available = self.tools.agent_available(provider.agent());
                         let mut selected = available && self.arena_agents.contains(&provider);
                         if ui
@@ -4885,6 +4895,7 @@ impl OperonApp {
             tools.codex,
             tools.claude,
             tools.antigravity,
+            tools.freehand,
             tools.git,
             tools.gh,
         ]
@@ -4896,9 +4907,9 @@ impl OperonApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("ツール")).strong());
                 ui.label(
-                    RichText::new(tf!("{p0}/6 使用可能", p0 = present))
+                    RichText::new(tf!("{p0}/7 使用可能", p0 = present))
                         .size(12.5)
-                        .color(if present == 6 {
+                        .color(if present == 7 {
                             palette.success
                         } else {
                             palette.accent_soft
@@ -4939,6 +4950,15 @@ impl OperonApp {
                     (
                         tr("Antigravity のセットアップを開く"),
                         "https://antigravity.google/",
+                    ),
+                ),
+                (
+                    "freehand",
+                    "Freehand",
+                    tools.freehand,
+                    (
+                        tr("Freehand のセットアップを開く"),
+                        "https://github.com/microsoft/FreeHand",
                     ),
                 ),
             ] {
@@ -6325,6 +6345,7 @@ impl OperonApp {
                             );
                         }
                         self.ui_session_ports(ui, palette, session);
+                        self.ui_session_meter(ui, palette, session);
                     }
                 });
             });

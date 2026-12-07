@@ -88,3 +88,4 @@
 - Change 187: a cut never leaves a marker fragment.
 - Change 193: the last tool results travel, shortened with errors kept, as a separate section and never as conversation.
 - Change 310: session search reads what the row shows; "no match" is said only after a finished history search.
+- Change 333: adds `CliProvider::Freehand` discovery (`scan_freehand_cli_sessions_in`), journal vocabulary (`TRANSCRIPT_VOCABULARY` `freehand` rows), `<context>` wrapper stripping, and bidirectional cross-CLI handoff.

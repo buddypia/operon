@@ -52,7 +52,7 @@ features:
     screen: home
     domain: sessions
     summary: 動いているセッション、あなたを待っているもの、最近のセッション、プロジェクトごとの開始ボタンを一覧するページ。
-    paths: src/app/screens.rs src/app.rs
+    paths: src/app/meter_view.rs src/app/screens.rs src/app.rs
     keywords: home ホーム
     manual: 2. 基本概念
     image: 01-home.png
@@ -101,7 +101,7 @@ features:
     screen: session
     domain: sessions
     summary: CLI のフックと画面の読み取りで、各セッションの作業中・待機・完了を判定し、作業時間と通知につなぐ。
-    paths: src/tmux/hooks.rs src/tmux.rs src/app/working_time.rs src/app/agent_snapshot.rs src/app.rs
+    paths: src/tmux/hooks.rs src/tmux.rs src/meter.rs src/app/meter_view.rs src/app/working_time.rs src/app/agent_snapshot.rs src/app.rs
     keywords: hook status idle working state detection 状態 notification
     manual: 状態の取得元
 

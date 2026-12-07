@@ -42,14 +42,14 @@ pub(crate) const LOGIN_SHELL_OUTPUT_MAX_BYTES: u64 = 256 * 1024;
 /// the read apart from an interactive start (as VS Code's
 /// `VSCODE_RESOLVING_ENVIRONMENT` does).
 pub(crate) const LOGIN_SHELL_RESOLVING_VARIABLE: &str = "OPERON_RESOLVING_ENVIRONMENT";
-pub(crate) const AGENTS: &[&str] = &["codex", "claude", "gemini", "custom"];
+pub(crate) const AGENTS: &[&str] = &["codex", "claude", "gemini", "freehand", "custom"];
 /// `gemini` is retained as the persisted agent ID for backward compatibility.
 /// New sessions use Antigravity's current CLI executable.
 pub(crate) const ANTIGRAVITY_COMMAND: &str = "agy";
 /// Cross-CLI handoff destinations, in the order the picker offers them.
 /// Each destination receives a compact handoff bundle derived from the archived
 /// source transcript and launches a fresh native session with that bundle.
-pub(crate) const FULL_HISTORY_RESTORE_TARGETS: &[&str] = &["codex", "claude", "gemini"];
+pub(crate) const FULL_HISTORY_RESTORE_TARGETS: &[&str] = &["codex", "claude", "gemini", "freehand"];
 pub(crate) const HANDOFF_BUNDLE_MAX_TURNS: usize = 8;
 pub(crate) const HANDOFF_BUNDLE_TURN_MAX_CHARS: usize = 1_200;
 pub(crate) const HANDOFF_BUNDLE_MAX_BYTES: usize = 6_000;
@@ -383,6 +383,28 @@ pub(crate) const CODEX_CONFIG_FILE: &str = "config.toml";
 pub(crate) const GEMINI_STORE_DIRECTORY: &str = ".gemini";
 pub(crate) const GEMINI_CONFIG_DIRECTORY: &str = "config";
 pub(crate) const GEMINI_HOOKS_FILE: &str = "hooks.json";
+pub(crate) const FREEHAND_STORE_DIRECTORY: &str = ".freehand";
+pub(crate) const FREEHAND_SESSIONS_DIRECTORY: &str = "sessions";
+pub(crate) const FREEHAND_CONFIG_FILE: &str = "config.json";
+pub(crate) const FREEHAND_SESSION_FILE: &str = "session.json";
+pub(crate) const FREEHAND_JOURNAL_RELATIVE_PATH: &str = "log/journal.jsonl";
+pub(crate) const FREEHAND_META_RELATIVE_PATH: &str = ".state/meta.json";
+/// How often the background local usage meter refreshes per-session token/cost
+/// readings and the 7-day cross-agent comparison (change 333).
+pub(crate) const METER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const METER_POLL_INTERVAL_UNFOCUSED: std::time::Duration =
+    std::time::Duration::from_secs(30);
+/// Default lookback window for the cross-agent usage summary, matching
+/// `freehand stats --days 7`.
+pub(crate) const METER_STATS_WINDOW_DAYS: u64 = 7;
+/// Upper bound on bytes read from a single native transcript file when
+/// computing local token/cost telemetry.
+pub(crate) const METER_FILE_READ_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound on files scanned per provider during a 7-day usage summary.
+pub(crate) const METER_SCAN_FILE_LIMIT: usize = 256;
+/// Context fullness percentage at which the live session meter shifts to the
+/// warning ink, matching Freehand's 85% notice threshold (with early warning at 80%).
+pub(crate) const METER_CONTEXT_WARN_PERCENT: u8 = 80;
 /// What one hook post may carry. A Claude `Stop` payload holds the last
 /// assistant message and stays well under this; anything larger is not a hook
 /// event this app understands and is answered 413.

@@ -121,6 +121,7 @@ pub(crate) fn native_session_id_from_agent_command(
         // same id with `--resume`. Both are this terminal's conversation.
         CliProvider::Claude => flagged("--session-id").or_else(|| flagged("--resume")),
         CliProvider::Gemini => flagged("--conversation"),
+        CliProvider::Freehand => flagged("--resume"),
     }?;
     is_safe_cli_session_id(candidate).then(|| candidate.to_owned())
 }
@@ -155,6 +156,7 @@ pub(crate) fn is_native_resume_command(command: &str) -> bool {
         }
         "claude" => flagged("--resume"),
         ANTIGRAVITY_COMMAND => flagged("--conversation"),
+        "freehand" => flagged("--resume"),
         _ => false,
     }
 }
@@ -262,6 +264,28 @@ pub(crate) fn launch_option_shapes(agent: &str) -> &'static [LaunchOptionShape] 
             },
             LaunchOptionShape {
                 name: "--conversation",
+                takes_value: true,
+                role: LaunchOptionRole::RefusedByResume,
+            },
+        ],
+        "freehand" => &[
+            LaunchOptionShape {
+                name: "--model",
+                takes_value: true,
+                role: LaunchOptionRole::Model,
+            },
+            LaunchOptionShape {
+                name: "--effort",
+                takes_value: true,
+                role: LaunchOptionRole::Effort,
+            },
+            LaunchOptionShape {
+                name: "--provider",
+                takes_value: true,
+                role: LaunchOptionRole::Mode,
+            },
+            LaunchOptionShape {
+                name: "--resume",
                 takes_value: true,
                 role: LaunchOptionRole::RefusedByResume,
             },
@@ -484,7 +508,7 @@ pub(crate) fn native_resume_display(provider: CliProvider, native_session_id: &s
 /// surfaces as an error after they press the restore button.
 pub(crate) fn default_handoff_target(source: CliProvider, tools: &ToolStatus) -> &'static str {
     let preferred = match source {
-        CliProvider::Claude | CliProvider::Gemini => "codex",
+        CliProvider::Claude | CliProvider::Gemini | CliProvider::Freehand => "codex",
         CliProvider::Codex => "claude",
     };
     if tools.agent_available(preferred) {
@@ -533,6 +557,7 @@ pub(crate) fn cli_provider_for_agent(agent: &str) -> Option<CliProvider> {
         "codex" => Some(CliProvider::Codex),
         "claude" => Some(CliProvider::Claude),
         "gemini" => Some(CliProvider::Gemini),
+        "freehand" => Some(CliProvider::Freehand),
         _ => None,
     }
 }
@@ -652,6 +677,7 @@ pub(crate) fn provider_from_label(label: &str) -> Option<CliProvider> {
         "Codex CLI" | "Codex" => Some(CliProvider::Codex),
         "Claude Code" | "Claude" => Some(CliProvider::Claude),
         "Antigravity CLI" | "Antigravity" => Some(CliProvider::Gemini),
+        "Freehand" => Some(CliProvider::Freehand),
         _ => None,
     }
 }
@@ -806,6 +832,10 @@ pub(crate) fn agent_choice_copy(agent: &str) -> (&'static str, &'static str) {
             "Antigravity",
             tr("Google のコーディングエージェント（agy）"),
         ),
+        "freehand" => (
+            "Freehand",
+            tr("最小ハーネス型の高効率コーディングエージェント"),
+        ),
         "custom" => (tr(CUSTOM_AGENT_LABEL), tr("任意の対応 CLI を指定します")),
         _ => (tr("不明な AI"), tr("利用できません")),
     }
@@ -819,6 +849,7 @@ pub(crate) fn agent_short_label(agent: &str) -> &str {
         "codex" => "Codex",
         "claude" => "Claude",
         "gemini" => "Antigravity",
+        "freehand" => "Freehand",
         "terminal" => tr("ターミナル"),
         "existing terminal" => tr("復旧ターミナル"),
         "custom" => tr("カスタム CLI"),
@@ -841,6 +872,7 @@ pub(crate) fn agent_icon_asset(agent: &str) -> Option<(&'static str, &'static [u
         "claude" => Some(("claude-code", AGENT_ICON_CLAUDE)),
         "gemini" => Some(("antigravity", AGENT_ICON_ANTIGRAVITY)),
         "codex" => Some(("codex", AGENT_ICON_CODEX)),
+        "freehand" => Some(("freehand", AGENT_ICON_FREEHAND)),
         _ => None,
     }
 }
@@ -899,10 +931,10 @@ pub(crate) fn agent_chip(ui: &mut egui::Ui, agent: &str, size: f32, palette: &Pa
 }
 
 pub(crate) fn agent_requires_visible_terminal(agent: &str) -> bool {
-    // Claude Code asks a safety question before its first use in a folder. A
-    // detached tmux session cannot surface that answer, so open the terminal
-    // after successful launch instead of making an active session look stuck.
-    agent == "claude"
+    // Claude Code and Freehand ask to trust an untrusted folder before their
+    // first interactive use there. A detached tmux session cannot surface that
+    // prompt, so open the terminal after launch instead of looking stuck.
+    matches!(agent, "claude" | "freehand")
 }
 
 pub(crate) fn shell_quote(value: &str) -> String {
@@ -948,6 +980,7 @@ pub(crate) fn agent_mode_options(agent: &str) -> &'static [&'static str] {
             "bypassPermissions",
         ],
         "gemini" => &["accept-edits", "plan"],
+        "freehand" => &["openai-responses", "anthropic", "openai-chat", "copilot"],
         _ => &[],
     }
 }
@@ -960,6 +993,7 @@ pub(crate) fn agent_mode_label(agent: &str) -> &'static str {
         "codex" => tr("サンドボックス"),
         "claude" => tr("権限モード"),
         "gemini" => tr("実行モード"),
+        "freehand" => tr("プロバイダー"),
         _ => tr("モード"),
     }
 }
@@ -969,6 +1003,7 @@ pub(crate) fn agent_effort_options(agent: &str) -> &'static [&'static str] {
         "codex" => &["minimal", "low", "medium", "high", "xhigh"],
         "claude" => &["low", "medium", "high", "xhigh", "max"],
         "gemini" => &["low", "medium", "high"],
+        "freehand" => &["none", "low", "medium", "high", "xhigh", "max"],
         _ => &[],
     }
 }
@@ -1453,6 +1488,15 @@ pub(crate) fn operon_owned_launch_options(agent: &str) -> &'static [&'static str
             "-i",
             "--prompt-interactive",
         ],
+        "freehand" => &[
+            "-c",
+            "--continue",
+            "-p",
+            "--print",
+            "--json",
+            "--fork",
+            "--fork-session",
+        ],
         _ => &[],
     }
 }
@@ -1613,6 +1657,17 @@ pub(crate) fn build_agent_launch_command(
             }
             if !mode.is_empty() {
                 parts.extend(["--mode".into(), mode.to_owned()]);
+            }
+        }
+        "freehand" => {
+            if !model.is_empty() {
+                parts.extend(["--model".into(), model.to_owned()]);
+            }
+            if !effort.is_empty() {
+                parts.extend(["--effort".into(), effort.to_owned()]);
+            }
+            if !mode.is_empty() {
+                parts.extend(["--provider".into(), mode.to_owned()]);
             }
         }
         _ => {}
@@ -1816,17 +1871,24 @@ pub(crate) fn knowledge_judge_command(
             ANTIGRAVITY_COMMAND,
             vec!["--sandbox".to_owned(), "--print".to_owned()],
         ),
+        // Freehand intentionally has no read-only sandbox; `knowledge_judge_providers`
+        // routes Freehand sessions to the sandboxed CLIs instead, and this arm stays
+        // exhaustive without inventing an unsupported flag.
+        CliProvider::Freehand => ("freehand", vec!["-p".to_owned()]),
     };
     arguments.push(prompt.to_owned());
     (program.to_owned(), arguments)
 }
 
 /// The order in which `CliJudge` tries agent CLIs to summarise knowledge
-/// candidates: the conversation's own CLI first, then the remaining supported
-/// CLIs in `commit_message_agent` order (`claude`, `codex`, `agy`).
+/// candidates: the conversation's own CLI first (when it offers a read-only
+/// mode), then the remaining read-only CLIs in `commit_message_agent` order
+/// (`claude`, `codex`, `agy`).
 pub(crate) fn knowledge_judge_providers(preferred: CliProvider) -> [CliProvider; 3] {
     match preferred {
-        CliProvider::Claude => [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini],
+        CliProvider::Claude | CliProvider::Freehand => {
+            [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini]
+        }
         CliProvider::Codex => [CliProvider::Codex, CliProvider::Claude, CliProvider::Gemini],
         CliProvider::Gemini => [CliProvider::Gemini, CliProvider::Claude, CliProvider::Codex],
     }
