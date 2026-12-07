@@ -155,6 +155,12 @@ pub(crate) fn hook_events(provider: CliProvider) -> &'static [(&'static str, boo
             ("PreToolUse", true),
             ("PostToolUse", true),
         ],
+        CliProvider::Freehand => &[
+            ("on_session_start", false),
+            ("pre_bash", false),
+            ("post_bash", false),
+            ("post_turn", false),
+        ],
     }
 }
 
@@ -164,14 +170,14 @@ pub(crate) fn hook_events(provider: CliProvider) -> &'static [(&'static str, boo
 /// Claude treats an empty stdout from a permission-capable hook as a refusal,
 /// so `{}` goes out first. Antigravity refuses a tool whose `PreToolUse` hook
 /// says nothing, and `allow` there would auto-approve every tool it ever sees —
-/// `ask` leaves its own prompt exactly where it was. Codex wants nothing.
+/// `ask` leaves its own prompt exactly where it was. Codex and Freehand want nothing.
 pub(crate) fn hook_stdout_answer(provider: CliProvider, event: &str) -> Option<&'static str> {
     match (provider, event) {
         (CliProvider::Claude, _) => Some("{}"),
         (CliProvider::Gemini, "Stop") => Some("{\"decision\":\"\"}"),
         (CliProvider::Gemini, "PreToolUse") => Some("{\"decision\":\"ask\"}"),
         (CliProvider::Gemini, _) => Some("{}"),
-        (CliProvider::Codex, _) => None,
+        (CliProvider::Codex | CliProvider::Freehand, _) => None,
     }
 }
 
@@ -193,6 +199,10 @@ pub(crate) fn hook_script(provider: CliProvider) -> String {
             hook_stdout_answer(provider, "PreToolUse").unwrap_or("{}"),
             hook_stdout_answer(provider, "other").unwrap_or("{}"),
         ),
+        // Freehand hooks are observational JSON-on-stdin scripts; `pre_bash`
+        // only blocks on a non-zero exit, so printing nothing and exiting 0
+        // keeps Freehand's minimal prompt untouched.
+        CliProvider::Freehand => String::new(),
         // Claude Code and Codex take SessionStart context on stdout (change
         // 258): Operon's knowledge brief, asked of the Operon that launched the
         // pane with stdin from /dev/null so the payload is still there to read,
@@ -603,6 +613,7 @@ pub(crate) fn account_roots(
         CliProvider::Claude => claude_config_root(home),
         CliProvider::Codex => codex_config_root(home),
         CliProvider::Gemini => home.to_path_buf(),
+        CliProvider::Freehand => freehand_config_root(home),
     };
     let mut roots = vec![own];
     roots.extend(
@@ -622,6 +633,17 @@ pub(crate) fn antigravity_hooks_path(home: &Path) -> PathBuf {
     home.join(GEMINI_STORE_DIRECTORY)
         .join(GEMINI_CONFIG_DIRECTORY)
         .join(GEMINI_HOOKS_FILE)
+}
+
+pub(crate) fn freehand_config_root(home: &Path) -> PathBuf {
+    std::env::var_os("FREEHAND_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(FREEHAND_STORE_DIRECTORY))
+}
+
+pub(crate) fn freehand_config_path(root: &Path) -> PathBuf {
+    root.join(FREEHAND_CONFIG_FILE)
 }
 
 pub(crate) fn install_claude_hooks(data_file: &Path, root: &Path, remove_only: bool) -> Result<()> {
@@ -1941,6 +1963,77 @@ pub(crate) fn install_antigravity_hooks(
     write_json_object(&path, &settings)
 }
 
+fn freehand_hook_entry_is_managed(entry: &serde_json::Value, marker: &str) -> bool {
+    match entry {
+        serde_json::Value::String(command) => command.contains(marker),
+        serde_json::Value::Object(map) => map
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|command| command.contains(marker)),
+        _ => false,
+    }
+}
+
+/// Freehand stores human-side lifecycle hooks under `"hooks"` in
+/// `~/.freehand/config.json`: each event key maps to a list of command strings
+/// or `{"command": "...", "timeout_s": N}` objects. Operon appends its own
+/// entry per event and removes only entries matching `hook_command_marker`.
+pub(crate) fn install_freehand_hooks(
+    data_file: &Path,
+    root: &Path,
+    remove_only: bool,
+) -> Result<()> {
+    let path = freehand_config_path(root);
+    if remove_only && !path.exists() {
+        return Ok(());
+    }
+    let script = hook_script_path(data_file, CliProvider::Freehand);
+    let marker = hook_command_marker(CliProvider::Freehand);
+    let mut settings = read_json_object(&path)?;
+    let hooks_map = match settings.get_mut("hooks") {
+        Some(serde_json::Value::Object(map)) => map,
+        Some(_) => {
+            return Err(anyhow!(tr(
+                "Freehand の hooks 設定が JSON オブジェクトではありません"
+            )));
+        }
+        None if remove_only => return Ok(()),
+        None => {
+            settings.insert(
+                "hooks".to_owned(),
+                serde_json::Value::Object(serde_json::Map::new()),
+            );
+            match settings.get_mut("hooks") {
+                Some(serde_json::Value::Object(map)) => map,
+                _ => return Ok(()),
+            }
+        }
+    };
+    for (event, _) in hook_events(CliProvider::Freehand) {
+        let mut entries = match hooks_map.remove(*event) {
+            Some(serde_json::Value::Array(items)) => items,
+            Some(single @ (serde_json::Value::String(_) | serde_json::Value::Object(_))) => {
+                vec![single]
+            }
+            _ => Vec::new(),
+        };
+        entries.retain(|entry| !freehand_hook_entry_is_managed(entry, &marker));
+        if !remove_only {
+            entries.push(serde_json::json!({
+                "command": hook_managed_command(&script, CliProvider::Freehand, event),
+                "timeout_s": 15,
+            }));
+        }
+        if !entries.is_empty() {
+            hooks_map.insert((*event).to_owned(), serde_json::Value::Array(entries));
+        }
+    }
+    if hooks_map.is_empty() {
+        settings.remove("hooks");
+    }
+    write_json_object(&path, &settings)
+}
+
 /// Registers, or removes, the managed hooks for every CLI that is installed.
 ///
 /// Every CLI is attempted independently: one unreadable settings file must not
@@ -1954,7 +2047,12 @@ pub(crate) fn apply_hooks(
     enabled: bool,
     accounts: &AgentAccounts,
 ) -> (Vec<HookInstall>, Vec<String>) {
-    let providers = [CliProvider::Codex, CliProvider::Claude, CliProvider::Gemini];
+    let providers = [
+        CliProvider::Codex,
+        CliProvider::Claude,
+        CliProvider::Gemini,
+        CliProvider::Freehand,
+    ];
     let present: Vec<CliProvider> = providers
         .into_iter()
         .filter(|provider| tools.agent_available(provider.agent()))
@@ -1992,6 +2090,7 @@ pub(crate) fn apply_hooks(
             let attempt = match provider {
                 CliProvider::Claude => install_claude_hooks(data_file, &root, remove_only),
                 CliProvider::Gemini => install_antigravity_hooks(data_file, &root, remove_only),
+                CliProvider::Freehand => install_freehand_hooks(data_file, &root, remove_only),
                 CliProvider::Codex => {
                     match install_codex_hooks(
                         data_file,
@@ -2061,9 +2160,14 @@ pub(crate) struct HookEvent {
 pub(crate) fn parse_hook_envelope(body: &[u8]) -> Option<HookEvent> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let source = value.get("source")?.as_str()?;
-    let source = [CliProvider::Codex, CliProvider::Claude, CliProvider::Gemini]
-        .into_iter()
-        .find(|provider| provider.agent() == source)?;
+    let source = [
+        CliProvider::Codex,
+        CliProvider::Claude,
+        CliProvider::Gemini,
+        CliProvider::Freehand,
+    ]
+    .into_iter()
+    .find(|provider| provider.agent() == source)?;
     let session = value.get("session")?.as_str()?.to_owned();
     if session.is_empty() {
         return None;
@@ -2301,6 +2405,7 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
         &[
             "session_id",
             "sessionId",
+            "session",
             "conversationId",
             "conversation_id",
         ],
@@ -2407,6 +2512,20 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
             }
             _ => return None,
         },
+        CliProvider::Freehand => match event.event.as_str() {
+            "on_session_start" => {
+                boundary = true;
+                AgentActivity::Idle
+            }
+            "pre_bash" | "post_bash" => AgentActivity::Working,
+            "post_turn" => AgentActivity::Idle,
+            _ => return None,
+        },
+    };
+    let tool = if event.source == CliProvider::Freehand && event.event == "pre_bash" {
+        Some("bash".to_owned())
+    } else {
+        tool
     };
     Some(HookReading {
         source: event.source,

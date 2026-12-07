@@ -11,7 +11,7 @@
 ---
 
 Operon은 Rust로 작성된 네이티브 macOS 데스크톱 앱입니다. Codex CLI, Claude Code,
-Antigravity CLI(`agy`), 그 밖의 커스텀 에이전트 같은 AI 코딩 에이전트를
+Antigravity CLI(`agy`), Freehand(`freehand`), 그 밖의 커스텀 에이전트 같은 AI 코딩 에이전트를
 모든 프로젝트에 걸쳐 한 곳에서 실행하고 감독할 수 있습니다. 각 에이전트는
 독립된 `tmux` 세션 안에서 동작하므로, 작업은 앱이 종료된 뒤에도 살아 있고,
 실제 터미널에서 attach할 수 있으며, 언제나 사용자의 통제 아래 있습니다.

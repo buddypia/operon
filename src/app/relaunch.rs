@@ -67,6 +67,7 @@ pub(crate) fn recover_cli_conversation_in(
             }
             None => Ok(None),
         },
+        CliProvider::Freehand => recover_managed_freehand_session(workspace, started_at),
     }
 }
 

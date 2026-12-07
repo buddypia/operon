@@ -144,6 +144,7 @@ pub(crate) struct Palette {
     pub(crate) agent_codex: Color32,
     pub(crate) agent_claude: Color32,
     pub(crate) agent_antigravity: Color32,
+    pub(crate) agent_freehand: Color32,
     pub(crate) agent_unknown: Color32,
 
     // Terminal.
@@ -213,6 +214,7 @@ pub(crate) const DARK_PALETTE: Palette = Palette {
     agent_codex: Color32::from_rgb(48, 184, 167),
     agent_claude: Color32::from_rgb(222, 119, 72),
     agent_antigravity: Color32::from_rgb(105, 150, 244),
+    agent_freehand: Color32::from_rgb(232, 121, 185),
     agent_unknown: Color32::from_rgb(146, 146, 158),
 
     terminal_bg: Color32::from_rgb(10, 12, 16),
@@ -293,6 +295,7 @@ pub(crate) const LIGHT_PALETTE: Palette = Palette {
     agent_codex: Color32::from_rgb(13, 110, 100),
     agent_claude: Color32::from_rgb(166, 68, 27),
     agent_antigravity: Color32::from_rgb(43, 78, 186),
+    agent_freehand: Color32::from_rgb(166, 38, 110),
     agent_unknown: Color32::from_rgb(84, 84, 96),
 
     terminal_bg: Color32::from_rgb(252, 251, 248),
@@ -373,6 +376,7 @@ pub(crate) const HIGH_CONTRAST_PALETTE: Palette = Palette {
     agent_codex: Color32::from_rgb(94, 220, 204),
     agent_claude: Color32::from_rgb(255, 158, 110),
     agent_antigravity: Color32::from_rgb(150, 184, 255),
+    agent_freehand: Color32::from_rgb(255, 153, 214),
     agent_unknown: Color32::from_rgb(190, 190, 202),
 
     terminal_bg: Color32::from_rgb(4, 5, 7),
@@ -569,6 +573,7 @@ impl Palette {
             ("agent-codex", self.agent_codex),
             ("agent-claude", self.agent_claude),
             ("agent-antigravity", self.agent_antigravity),
+            ("agent-freehand", self.agent_freehand),
             ("agent-unknown", self.agent_unknown),
             ("terminal-bg", self.terminal_bg),
             ("terminal-border", self.terminal_border),
@@ -592,6 +597,7 @@ impl Palette {
             "codex" => self.agent_codex,
             "claude" => self.agent_claude,
             "gemini" => self.agent_antigravity,
+            "freehand" => self.agent_freehand,
             _ => self.agent_unknown,
         }
     }

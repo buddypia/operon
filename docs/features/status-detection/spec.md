@@ -37,7 +37,9 @@
 ## Code and tests
 - Symbols:
   - `src/tmux/hooks.rs::hook_events`, `hook_runs_async`, `hook_stdout_answer`, `hook_script`: what is registered and how it answers.
-  - `src/tmux/hooks.rs::apply_hooks`, `install_claude_hooks`, `install_codex_hooks`, `install_antigravity_hooks`, `apply_codex_config`: install and removal per CLI.
+  - `src/tmux/hooks.rs::apply_hooks`, `install_claude_hooks`, `install_codex_hooks`, `install_antigravity_hooks`, `install_freehand_hooks`, `apply_codex_config`: install and removal per CLI.
+  - `src/meter.rs::read_session_meter`, `collect_harness_efficiency`, `refresh_meter_snapshot`: local runtime meter (context %, prompt cache %, estimated cost, Freehand context edits).
+  - `src/app/meter_view.rs::poll_meter_when_due`, `ui_session_meter`, `ui_home_efficiency_summary`: background polling and draw-path rendering.
   - `src/tmux/hooks.rs::HookListener`, `serve_hook_connection`, `parse_hook_envelope`: the socket.
   - `src/tmux/hooks.rs::normalise_hook_event`, `HookReading`: an event to working/waiting/done.
   - `src/tmux/hooks.rs::apply_hook_reading`, `HookStatus`, `hook_status_is_fresh`: state machine, ordering guards, 30 minute freshness.

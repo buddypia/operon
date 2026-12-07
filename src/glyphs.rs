@@ -240,6 +240,7 @@ pub(crate) const AGENT_ICON_CLAUDE: &[u8] = include_bytes!("../assets/agent-icon
 pub(crate) const AGENT_ICON_CODEX: &[u8] = include_bytes!("../assets/agent-icons/codex.png");
 pub(crate) const AGENT_ICON_ANTIGRAVITY: &[u8] =
     include_bytes!("../assets/agent-icons/antigravity.png");
+pub(crate) const AGENT_ICON_FREEHAND: &[u8] = include_bytes!("../assets/agent-icons/freehand.png");
 
 /// Operon's own mark, drawn the same way the vendor marks are: as artwork, not
 /// as a glyph. A logo is not part of the icon vocabulary above — that vocabulary

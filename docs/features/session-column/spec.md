@@ -92,3 +92,4 @@
 - Change 321: top label becomes quiet 「セッション一覧」 (12.5 px muted), project names move to 15.0 px `section`, and `ICON_PIN` moves into the left gutter before the agent mark so marks stay vertically aligned.
 - Change 331: menu entries carry an icon from the one family beside the words, never instead of them; only removal is red.
 - Change 322: `sync_workspace_live_sessions` short-circuits via content fingerprinting and O(S) rank lookup, `status_group_counts_for_chosen_agents` and `track_attention` run in O(S + T) indexed passes, and `SidebarViewCache` caches filtered project headers, group counts, and session row metadata across steady frames (pinned by `perf_322_r2_sync_fingerprints_and_sidebar_cache`).
+- Change 333: adds `freehand` as slot 3 in `agent_filter` (moving other CLIs to slot 4) with its normalized 128×128 vendor icon and `agent-freehand` palette tokens.

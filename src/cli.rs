@@ -6,6 +6,7 @@ pub(crate) enum CliProvider {
     Codex,
     Claude,
     Gemini,
+    Freehand,
 }
 
 impl CliProvider {
@@ -14,6 +15,7 @@ impl CliProvider {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Gemini => "gemini",
+            Self::Freehand => "freehand",
         }
     }
 
@@ -22,6 +24,7 @@ impl CliProvider {
             Self::Codex => "Codex CLI",
             Self::Claude => "Claude Code",
             Self::Gemini => "Antigravity CLI",
+            Self::Freehand => "Freehand",
         }
     }
 
@@ -30,6 +33,7 @@ impl CliProvider {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Gemini => ANTIGRAVITY_COMMAND,
+            Self::Freehand => "freehand",
         }
     }
 
@@ -38,6 +42,7 @@ impl CliProvider {
             Self::Codex => format!("codex resume {session_id}"),
             Self::Claude => format!("claude --resume {session_id}"),
             Self::Gemini => format!("{ANTIGRAVITY_COMMAND} --conversation {session_id}"),
+            Self::Freehand => format!("freehand --resume {session_id}"),
         }
     }
 }
@@ -599,6 +604,7 @@ pub(crate) fn scan_native_cli_sessions(project: &Path, limit: usize) -> CliSessi
             project,
             limit,
         ),
+        scan_freehand_cli_sessions_in(&freehand_sessions_root_for(&home), project, limit),
     ];
     let mut sessions = Vec::new();
     let mut truncated = false;
@@ -632,6 +638,182 @@ pub(crate) fn claude_projects_root() -> Option<PathBuf> {
 
 pub(crate) fn claude_session_registry_root() -> Option<PathBuf> {
     claude_store_root().map(|root| root.join(CLAUDE_SESSION_REGISTRY_DIRECTORY))
+}
+
+pub(crate) fn freehand_store_root_for(home: &Path) -> PathBuf {
+    std::env::var_os("FREEHAND_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(FREEHAND_STORE_DIRECTORY))
+}
+
+pub(crate) fn freehand_sessions_root_for(home: &Path) -> PathBuf {
+    freehand_store_root_for(home).join(FREEHAND_SESSIONS_DIRECTORY)
+}
+
+pub(crate) fn freehand_sessions_root() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| freehand_sessions_root_for(&PathBuf::from(home)))
+}
+
+pub(crate) fn freehand_session_journal_in(
+    sessions_root: &Path,
+    native_session_id: &str,
+) -> Option<PathBuf> {
+    if !is_safe_cli_session_id(native_session_id) {
+        return None;
+    }
+    let path = sessions_root
+        .join(native_session_id)
+        .join(FREEHAND_JOURNAL_RELATIVE_PATH);
+    path.is_file().then_some(path)
+}
+
+/// Discover Freehand sessions under `$FREEHAND_HOME/sessions/<id>/` that belong
+/// to `project` or any of its worktrees. Reads bounded `session.json`,
+/// `.state/meta.json` mtime, and `log/journal.jsonl` for the last user message.
+pub(crate) fn scan_freehand_cli_sessions_in(
+    sessions_root: &Path,
+    project: &Path,
+    limit: usize,
+) -> CliSessionScan {
+    let entries = match fs::read_dir(sessions_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return CliSessionScan::default();
+        }
+        Err(_) => {
+            return CliSessionScan {
+                unreadable_entries: 1,
+                ..CliSessionScan::default()
+            };
+        }
+    };
+    let allowed_paths = project_and_worktree_paths(project);
+    let mut sessions = Vec::new();
+    let mut truncated = false;
+    let mut unreadable_entries = 0;
+    for (visited, entry) in entries.enumerate() {
+        if visited >= FILE_SCAN_VISIT_LIMIT {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else {
+            unreadable_entries += 1;
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            unreadable_entries += 1;
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        let Some(sid) = dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !is_safe_cli_session_id(sid) {
+            continue;
+        }
+        let session_file = dir.join(FREEHAND_SESSION_FILE);
+        let Ok(raw) = fs::read(&session_file) else {
+            continue;
+        };
+        if raw.len() > 256 * 1024 {
+            continue;
+        }
+        let Ok(info) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+            unreadable_entries += 1;
+            continue;
+        };
+        let cwd = info.get("cwd").and_then(serde_json::Value::as_str);
+        let proj = info.get("project").and_then(serde_json::Value::as_str);
+        let matches = [cwd, proj]
+            .into_iter()
+            .flatten()
+            .any(|candidate| allowed_paths.contains(Path::new(candidate)));
+        if !matches {
+            continue;
+        }
+        let journal = dir.join(FREEHAND_JOURNAL_RELATIVE_PATH);
+        let meta_path = dir.join(FREEHAND_META_RELATIVE_PATH);
+        let updated_at = [&meta_path, &journal, &session_file]
+            .into_iter()
+            .find_map(|p| fs::metadata(p).ok()?.modified().ok())
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs())
+            .unwrap_or_default();
+        let title = info
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(ToOwned::to_owned);
+        let branch = info
+            .get("worktree")
+            .and_then(|wt| wt.get("branch"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(ToOwned::to_owned);
+        let last_user_message = journal
+            .is_file()
+            .then(|| transcript_last_user_message(&journal, CliProvider::Freehand))
+            .flatten();
+        let path = if journal.is_file() {
+            journal
+        } else {
+            session_file
+        };
+        sessions.push(CliSession {
+            provider: CliProvider::Freehand,
+            native_id: sid.to_owned(),
+            id: sid.to_owned(),
+            title,
+            last_user_message,
+            branch,
+            updated_at,
+            path,
+        });
+    }
+    sessions.sort_by_key(|session| Reverse(session.updated_at));
+    if sessions.len() > limit {
+        truncated = true;
+    }
+    sessions.truncate(limit);
+    CliSessionScan {
+        sessions,
+        truncated,
+        unreadable_entries,
+    }
+}
+
+pub(crate) fn recover_managed_freehand_session(
+    workspace: &Path,
+    started_at: u64,
+) -> UiResult<Option<CliSession>> {
+    let Some(root) = freehand_sessions_root() else {
+        return Ok(None);
+    };
+    recover_managed_freehand_session_in(&root, workspace, started_at)
+}
+
+pub(crate) fn recover_managed_freehand_session_in(
+    sessions_root: &Path,
+    workspace: &Path,
+    started_at: u64,
+) -> UiResult<Option<CliSession>> {
+    let scan = scan_freehand_cli_sessions_in(sessions_root, workspace, 64);
+    let mut matches: Vec<CliSession> = scan
+        .sessions
+        .into_iter()
+        .filter(|session| session.updated_at.saturating_add(5) >= started_at)
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(matches.pop()),
+        _ => Err(tr("この管理セッションに一致する Freehand の会話が複数あります。誤った会話を復元しないよう、中止します").into()),
+    }
 }
 
 /// Where Claude Code keeps one conversation's transcript. The registry and the
@@ -681,6 +863,9 @@ pub(crate) fn native_session_path_for_project(
             crate::history::antigravity_conversation_transcript_path(native_session_id)
                 .ok()
                 .filter(|path| path.is_file())
+        }
+        CliProvider::Freehand => {
+            freehand_session_journal_in(&freehand_sessions_root_for(&home), native_session_id)
         }
     }
 }
@@ -2325,6 +2510,7 @@ pub(crate) fn search_local_transcripts(query: &str, limit: usize) -> TranscriptS
                 .join(CLAUDE_PROJECTS_DIRECTORY),
             2,
         ),
+        ("Freehand".to_owned(), freehand_sessions_root_for(&home), 3),
     ];
     let mut snapshot = search_local_transcripts_in(
         &roots,
@@ -2394,11 +2580,19 @@ pub(crate) fn search_local_transcripts_in(
         if file_scan.unreadable {
             snapshot.unreadable_entries += 1;
         }
-        let session_id = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("session")
-            .to_owned();
+        let session_id = if provider == "Freehand" {
+            path.parent()
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .unwrap_or("session")
+                .to_owned()
+        } else {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("session")
+                .to_owned()
+        };
         let title = file_scan.title.or_else(|| {
             (provider == "Codex")
                 .then(|| codex_session_id(&session_id))

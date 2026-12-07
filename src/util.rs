@@ -477,6 +477,7 @@ pub(crate) fn arena_worktree_branch_name(
         crate::CliProvider::Claude => "claude",
         crate::CliProvider::Codex => "codex",
         crate::CliProvider::Gemini => "gemini",
+        crate::CliProvider::Freehand => "freehand",
     };
     format!("{prefix}-{suffix}")
 }

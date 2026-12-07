@@ -12,6 +12,7 @@ mod keymap;
 pub(crate) mod knowledge;
 pub(crate) mod launch_menu;
 pub(crate) mod launch_projects;
+pub(crate) mod meter_view;
 pub(crate) mod ports_view;
 pub(crate) mod relaunch;
 pub(crate) mod screens;
@@ -143,6 +144,8 @@ pub(crate) enum BackgroundKey {
     ModelReadiness,
     /// Deleting handoff archives past their expiry, once per launch (change 180).
     HandoffArchiveSweep,
+    /// Reading local session logs for live token/cost telemetry (change 333).
+    MeterRefresh,
 }
 
 impl BackgroundKey {
@@ -361,6 +364,7 @@ pub(crate) enum BackgroundResult {
         result: UiResult<Vec<GitHubIssue>>,
     },
     ToolStatus(ToolStatus),
+    MeterRefreshed(MeterSnapshot),
     OrphanedTmuxSessions(UiResult<Vec<OrphanedTmuxSession>>),
     OrphanAdopted {
         orphan: OrphanedTmuxSession,
@@ -492,7 +496,7 @@ pub(crate) struct OperonApp {
     /// Deliberately not in the store: a filter that survived a restart would
     /// open the app on a list with sessions missing and no memory of why.
     pub(crate) status_filter: [bool; 3],
-    pub(crate) agent_filter: [bool; 4],
+    pub(crate) agent_filter: [bool; 5],
     pub(crate) git_selected_file: Option<String>,
     pub(crate) selected_file: Option<PathBuf>,
     pub(crate) workspace_scan_input: String,
@@ -665,6 +669,8 @@ pub(crate) struct OperonApp {
     pub(crate) command_search: String,
     pub(crate) orphaned_tmux_sessions: Vec<OrphanedTmuxSession>,
     pub(crate) tools: ToolStatus,
+    pub(crate) meter: MeterSnapshot,
+    pub(crate) last_meter_poll: Option<Instant>,
     pub(crate) notice: Option<String>,
     /// A success that only needs to be seen, and when it was set. While
     /// `notice` still holds this text it is drawn as a toast and cleared after
@@ -1186,7 +1192,7 @@ impl OperonApp {
             session_library_open: false,
             pending_history_open: None,
             status_filter: [false; 3],
-            agent_filter: [false; 4],
+            agent_filter: [false; 5],
             git_selected_file: None,
             selected_file: None,
             workspace_scan_input: String::new(),
@@ -1290,6 +1296,8 @@ impl OperonApp {
             command_search: String::new(),
             orphaned_tmux_sessions: Vec::new(),
             tools,
+            meter: MeterSnapshot::default(),
+            last_meter_poll: None,
             notice,
             brief_notice: None,
             keymap,
@@ -2679,6 +2687,10 @@ impl OperonApp {
                     self.background_tasks.remove(&BackgroundKey::ToolStatus);
                     self.tools = status;
                     self.notice_briefly(tr("ローカルツールの検出結果を更新しました。"));
+                }
+                BackgroundResult::MeterRefreshed(snapshot) => {
+                    self.background_tasks.remove(&BackgroundKey::MeterRefresh);
+                    self.meter = snapshot;
                 }
                 BackgroundResult::OrphanedTmuxSessions(result) => {
                     self.background_tasks.remove(&BackgroundKey::RecoveryScan);
@@ -5976,6 +5988,10 @@ impl OperonApp {
                     workspace,
                     source.launched_at.unwrap_or(source.created_at),
                 ),
+                CliProvider::Freehand => recover_managed_freehand_session(
+                    workspace,
+                    source.launched_at.unwrap_or(source.created_at),
+                ),
             };
             match recovered {
                 Ok(session) => session,
@@ -6953,6 +6969,7 @@ impl eframe::App for OperonApp {
         }
         if !dragging {
             self.poll_sessions_when_due(focused, Instant::now());
+            self.poll_meter_when_due(focused, Instant::now());
         }
         ctx.request_repaint_after(Duration::from_secs(2));
         // A toast leaves on time even when nothing else would wake the frame.
@@ -7274,6 +7291,8 @@ pub(crate) fn default_agent(tools: &ToolStatus) -> &'static str {
         "claude"
     } else if tools.antigravity {
         "gemini"
+    } else if tools.freehand {
+        "freehand"
     } else {
         "custom"
     }

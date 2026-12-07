@@ -1,0 +1,17 @@
+# The evidence for change 333.
+digest: "d13cdb486abb4f77"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked freehand_333_launch_and_resume_preserve_all_options
+  - R2 empirical-test :: cargo test --locked freehand_333_hooks_install_remove_and_report_activity
+  - R3 empirical-test :: cargo test --locked freehand_333_session_discovery_transcript_and_handoff
+  - R4 empirical-test :: cargo test --locked freehand_333_runtime_meter_reads_freehand_codex_and_claude_and_aggregates
+  - R5 empirical-test :: cargo test --locked freehand_333_ui_renders_session_meter_and_home_efficiency_card
+  - I1 formal-model :: cargo test --locked model_check_store_survives_every_interruption_of_a_write
+  - I2 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break
+  - I3 empirical-test :: cargo test --locked every_theme_stays_readable
+  - I4 empirical-test :: cargo test --locked design_md_documents_exactly_what_the_app_paints
+  - I5 empirical-test :: cargo test --locked draw_path_modules_never_spawn_processes_or_touch_filesystem
+  - I6 empirical-test :: cargo test --locked drawing_code_uses_palette_roles_instead_of_color_literals
+  - I7 empirical-test :: cargo test --locked the_transcript_vocabulary_is_well_formed
+  - I8 empirical-mutation :: python3 docs/sdlc/changes/333-freehand-integration-and-live-meter/mutations.py
