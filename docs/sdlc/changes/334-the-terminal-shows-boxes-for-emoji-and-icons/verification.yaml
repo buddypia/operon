@@ -1,0 +1,10 @@
+# The evidence for change 334: the terminal draws emoji through the system font
+# cascade and Nerd Fonts icons from a bundled face; the UI chain is untouched.
+digest: "6336344b2e71496b"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked the_terminal_draws_what_an_agent_status_line_prints
+  - I1 empirical-test :: cargo test --locked the_system_font_fallback_answers_only_the_terminal
+  - I2 empirical-test :: cargo test --locked ui_text_uses_one_cjk_aware_face_before_symbol_fallback
+  - I3 empirical-test :: cargo test --locked bundled_terminal_fonts_keep_cjk_at_exactly_two_ascii_cells
+  - I4 empirical-mutation :: python3 docs/sdlc/changes/334-the-terminal-shows-boxes-for-emoji-and-icons/mutations.py

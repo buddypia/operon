@@ -8318,6 +8318,115 @@ pub(crate) fn the_icon_face_is_registered_under_the_name_the_font_chain_names() 
 }
 
 #[test]
+/// The OS fallback is the terminal's alone (change 334): a face it finds joins
+/// the monospace chain, and a UI miss is never answered, so the UI keeps its
+/// single Sarasa face (change 295).
+fn the_system_font_fallback_answers_only_the_terminal() {
+    use egui::epaint::text::{
+        FallbackRequest, FontInsert, FontPriority, FontProvider, InsertFontFamily,
+    };
+    struct AnswersEverything;
+    impl FontProvider for AnswersEverything {
+        fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
+            Some(FontInsert {
+                name: "system".to_owned(),
+                data: egui::FontData::from_static(egui_phosphor::Variant::Regular.font_bytes()),
+                families: [request.family.clone(), egui::FontFamily::Proportional]
+                    .into_iter()
+                    .map(|family| InsertFontFamily {
+                        family,
+                        priority: FontPriority::Lowest,
+                    })
+                    .collect(),
+            })
+        }
+    }
+    let fallback = TerminalFontFallback(AnswersEverything);
+    for family in [
+        egui::FontFamily::Proportional,
+        egui::FontFamily::Name("other".into()),
+    ] {
+        assert!(
+            fallback
+                .font_for(&FallbackRequest {
+                    cluster: "🤖",
+                    family: &family,
+                })
+                .is_none(),
+            "{family:?} must not reach the system fonts"
+        );
+    }
+    let insert = fallback
+        .font_for(&FallbackRequest {
+            cluster: "🤖",
+            family: &egui::FontFamily::Monospace,
+        })
+        .expect("the terminal's miss reaches the system fonts");
+    let families = insert
+        .families
+        .iter()
+        .map(|entry| entry.family.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(families, vec![egui::FontFamily::Monospace]);
+}
+
+#[test]
+/// What an agent CLI's status line prints draws in the terminal, as it does in
+/// a terminal app (change 334): emoji from Apple Color Emoji, two columns wide
+/// like tmux counts them, and Nerd Fonts icons from the bundled face. Before,
+/// every one of them was a box. The UI chain stays without them.
+fn the_terminal_draws_what_an_agent_status_line_prints() {
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    install_terminal_font_fallback(&ctx);
+    let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+    let mono = egui::FontId::monospace(MONOSPACE_SIZE);
+    let ui = egui::FontId::proportional(13.0);
+    ctx.fonts_mut(|fonts| {
+        let cell = fonts.glyph_width(&mono, ' ');
+        for emoji in ['💎', '🌿', '🤖', '🟢', '🛡'] {
+            assert!(fonts.has_glyph(&mono, emoji), "{emoji} is a box");
+            let width = fonts.glyph_width(&mono, emoji);
+            assert!(
+                (width - 2.0 * cell).abs() < 0.01,
+                "{emoji} is {width} wide; it must fill the two columns tmux gives it ({cell} each)"
+            );
+            assert!(!fonts.has_glyph(&ui, emoji), "{emoji} reached the UI chain");
+        }
+        // A branch, a folder, and a Seti file icon from Nerd Fonts.
+        for icon in ['\u{f418}', '\u{f07c}', '\u{e61f}'] {
+            assert!(
+                fonts.has_glyph(&mono, icon),
+                "U+{:04X} is a box",
+                icon as u32
+            );
+        }
+        let chain = &fonts.definitions().families[&egui::FontFamily::Monospace];
+        let at = |name: &str| chain.iter().position(|face| face == name);
+        assert_eq!(
+            at(TERMINAL_SYMBOLS_FACE),
+            Some(2),
+            "Nerd Fonts icons come right after Sarasa: {chain:?}"
+        );
+        assert!(
+            at("egui-icons").is_none_or(|egui_icons| egui_icons > 2),
+            "egui's icons reuse Nerd Fonts' Seti codepoints: {chain:?}"
+        );
+    });
+    // The app does what this test did: startup installs the terminal-only
+    // fallback, and eframe's own, which would answer the UI, stays off.
+    let startup = include_str!("main.rs");
+    assert!(
+        startup.contains("install_terminal_font_fallback(&creation.egui_ctx);"),
+        "startup no longer installs the terminal's font fallback"
+    );
+    assert!(
+        startup.contains("system_font_fallback: false,"),
+        "eframe's system font fallback would reach the UI chain"
+    );
+}
+
+#[test]
 pub(crate) fn ui_text_uses_one_cjk_aware_face_before_symbol_fallback() {
     assert_eq!(
         proportional_ui_font_chain(),

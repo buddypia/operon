@@ -9,6 +9,7 @@ their own terms. The MIT License does **not** apply to them.
 | Path | What | License |
 | --- | --- | --- |
 | `assets/fonts/Sarasa*.ttf` | [Sarasa Gothic](https://github.com/be5invis/Sarasa-Gothic) | SIL Open Font License 1.1 — [`assets/fonts/LICENSE-SARASA.txt`](assets/fonts/LICENSE-SARASA.txt) |
+| `assets/fonts/SymbolsNerdFontMono-Regular.ttf` | [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) Symbols Nerd Font Mono v3.5.1, the terminal's icon fallback | MIT, with each aggregated icon set under its own license (CC BY 4.0, Apache 2.0, OFL 1.1, MIT) — [`assets/fonts/LICENSE-NERD-FONTS.txt`](assets/fonts/LICENSE-NERD-FONTS.txt) |
 | Phosphor glyph outlines (via the `egui-phosphor` crate) | [Phosphor Icons](https://phosphoricons.com) | MIT — [`assets/fonts/LICENSE-PHOSPHOR.txt`](assets/fonts/LICENSE-PHOSPHOR.txt) |
 | `assets/agent-icons/*.png` | Application icons of Claude Code, Codex CLI, Antigravity CLI, and Freehand | **Not covered by the MIT License.** Trademarks and artwork of their respective owners (Anthropic, OpenAI, Google, Microsoft), shown only to identify the tool a session launches. See [`assets/agent-icons/SOURCES.md`](assets/agent-icons/SOURCES.md). |
 

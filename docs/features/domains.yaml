@@ -60,7 +60,7 @@ domains:
     owns: 起動と PATH・フォントの準備、アプリ全体の状態と背景処理の取りまとめ、ツールバーとページの描画、⌘K の検索・操作、設定画面と設定値、複数の場所で一致させる名前の定数、キー割り当て、隅に出る通知、表示言語と文言の表、色とアイコン、共通の部品。
     excludes: 各ページの中身はそれぞれの領域（セッション・プロジェクトとコード・ナレッジ）が担当する。ただしそのコードの多くは src/app.rs と src/app/screens.rs に同居している。セッションとプロジェクトの記録を壊さず書く仕組みは保存と実行の基盤が担当する。
     adjacent: sessions agents code knowledge data
-    modules: src/main.rs src/app.rs src/app/screens.rs src/app/keymap.rs src/app/toast.rs src/ui/mod.rs src/ui/widgets.rs src/theme.rs src/glyphs.rs src/i18n.rs src/i18n_tables.rs src/config.rs src/prelude.rs src/util.rs
+    modules: src/main.rs src/font_fallback.rs src/app.rs src/app/screens.rs src/app/keymap.rs src/app/toast.rs src/ui/mod.rs src/ui/widgets.rs src/theme.rs src/glyphs.rs src/i18n.rs src/i18n_tables.rs src/config.rs src/prelude.rs src/util.rs
 
   - id: data
     title: 保存と実行の基盤
