@@ -1,0 +1,13 @@
+# The evidence for change 336. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1-F3 failed with main's src/exec.rs and src/app.rs in place (125.1 s, 122.4 s,
+# and a key still held after 30 s) and pass with this change. I1 undoes each
+# part of the fix in turn; every one turns a guard red.
+digest: "26128e4721b7ab91"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked a_timeout_reaches_what_the_command_started
+  - F2 empirical-test :: cargo test --locked a_command_that_exits_while_its_output_is_held_still_answers
+  - F3 empirical-test :: cargo test --locked a_job_that_panics_gives_its_key_back
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/336-a-command-timeout-is-a-hard-bound/mutations.py

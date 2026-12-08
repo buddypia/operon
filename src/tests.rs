@@ -5123,6 +5123,140 @@ pub(crate) fn caps_child_output_during_capture_instead_of_after_buffering() {
     assert_eq!(limited.output.stdout.len(), 4 * 1024);
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+/// Whether a process is still there to signal. A killed process stays as a
+/// zombie until its parent reaps it, so this asks for a while before it says yes.
+fn process_outlives(pid: &str, patience: Duration) -> bool {
+    let deadline = Instant::now() + patience;
+    loop {
+        let alive = Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            return false;
+        }
+        if Instant::now() >= deadline {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The shell line that starts a sleeper holding the shell's output, and writes
+/// its pid to `$1` in one step, so the file is either absent or whole. The
+/// tests below give the shell 15 s — a loaded machine has taken over 2 s to get
+/// it that far — and the sleeper outlives that, and their 90 s bound, by
+/// enough that waiting for it cannot pass for not waiting.
+const HELD_OUTPUT_SLEEPER: &str =
+    "sleep 120 & echo $! > \"$1.partial\" && mv \"$1.partial\" \"$1\"";
+
+/// Change 336: a timeout bounds the call, not only the child. The child here
+/// starts a program that keeps the child's output open. Killing the child
+/// alone left that program running, and the call waited for it to close the
+/// pipe — two minutes here, forever for a program that never exits.
+#[test]
+pub(crate) fn a_timeout_reaches_what_the_command_started() {
+    let root = temporary_root().join(format!("operon-timeout-group-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let pid_file = root.join("sleeper.pid");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", &format!("{HELD_OUTPUT_SLEEPER}; wait"), "sh"])
+        .arg(&pid_file);
+    let started = Instant::now();
+    let result = run_command_with_timeout(&mut command, Duration::from_secs(15));
+    let elapsed = started.elapsed();
+    let pid = fs::read_to_string(&pid_file).ok();
+    let outlived = pid
+        .as_deref()
+        .is_some_and(|pid| process_outlives(pid.trim(), Duration::from_secs(15)));
+    if let (true, Some(pid)) = (outlived, pid.as_deref()) {
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", pid.trim()])
+            .status();
+    }
+    fs::remove_dir_all(&root).unwrap();
+    assert!(
+        pid.is_some(),
+        "the shell had not started its sleeper when the 15 s timeout came"
+    );
+    let error = result.unwrap_err();
+    assert!(
+        error.to_string().contains("タイムアウトしました"),
+        "{error}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(90),
+        "a 15 s timeout came back after {elapsed:?}"
+    );
+    assert!(
+        !outlived,
+        "the timeout left the program the command started running"
+    );
+}
+
+/// Change 336: a command that has exited has answered, whatever it left
+/// running with its output still open. The call returns what the command wrote
+/// by its deadline, instead of waiting for the program it left behind.
+#[test]
+pub(crate) fn a_command_that_exits_while_its_output_is_held_still_answers() {
+    let root = temporary_root().join(format!("operon-held-output-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let pid_file = root.join("sleeper.pid");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", &format!("echo answer; {HELD_OUTPUT_SLEEPER}"), "sh"])
+        .arg(&pid_file);
+    let started = Instant::now();
+    let result = run_command_with_timeout(&mut command, Duration::from_secs(15));
+    let elapsed = started.elapsed();
+    if let Ok(pid) = fs::read_to_string(&pid_file) {
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", pid.trim()])
+            .status();
+    }
+    fs::remove_dir_all(&root).unwrap();
+    let output = result.unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "answer\n");
+    assert!(
+        elapsed < Duration::from_secs(90),
+        "a command that exited at once came back after {elapsed:?}"
+    );
+}
+
+/// Change 336: a key leaves `background_tasks` when its job's result arrives.
+/// A job that panicked never sent one, so its key stayed and the same work
+/// could not be asked for again until the app restarted.
+#[test]
+pub(crate) fn a_job_that_panics_gives_its_key_back() {
+    let mut app = test_app(PathBuf::from("/tmp/operon-panicked-job.json"));
+    let key = BackgroundKey::GitChanges(Uuid::new_v4());
+    app.spawn_background(key.clone(), || -> BackgroundResult {
+        panic!("simulated panic in a background job")
+    });
+    wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("simulated panic in a background job")),
+        "{:?}",
+        app.notice
+    );
+    let ran_again = Arc::new(AtomicBool::new(false));
+    let ran = Arc::clone(&ran_again);
+    app.spawn_background(key.clone(), move || -> BackgroundResult {
+        ran.store(true, Ordering::Release);
+        panic!("simulated panic in a background job, again")
+    });
+    wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+    assert!(
+        ran_again.load(Ordering::Acquire),
+        "the key was not given back"
+    );
+}
 #[test]
 pub(crate) fn recognizes_git_metadata_without_spawning_a_process() {
     let root = temporary_root().join(format!("operon-git-meta-{}", Uuid::new_v4()));

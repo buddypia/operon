@@ -38,6 +38,15 @@ impl std::error::Error for CommandCancelled {}
 /// `run_command_with_output_limit`, plus a flag another thread sets to kill the
 /// child: the model download's 「中止」 and app exit (change 157). The poll
 /// below never sleeps past 25 ms, so the child dies within that of the flag.
+///
+/// `timeout` is a bound on the whole call, not only on the child (change 336).
+/// A program the child starts inherits its stdout and stderr, and a pipe does
+/// not end while any holder keeps it open: waiting for the end of the child's
+/// output used to wait for the grandchild too, so a timeout that killed the
+/// child could still hang its caller — and a background job's key with it —
+/// for as long as the grandchild lived. The child leads a process group of its
+/// own, so a kill reaches what it started; and the output is read only until a
+/// deadline, so a holder that left the group cannot keep the call either.
 pub(crate) fn run_command_cancellable(
     command: &mut Command,
     timeout: Duration,
@@ -53,6 +62,7 @@ pub(crate) fn run_command_cancellable(
     for pointer in INHERITED_REPOSITORY_POINTERS {
         command.env_remove(pointer);
     }
+    std::os::unix::process::CommandExt::process_group(command, 0);
     #[allow(clippy::disallowed_methods)]
     let mut child = command.spawn()?;
     let stdout = child
@@ -63,44 +73,51 @@ pub(crate) fn run_command_cancellable(
         .stderr
         .take()
         .context(tr("コマンドの標準エラー出力の取得"))?;
-    let stdout_limit_hit = Arc::new(AtomicBool::new(false));
-    let stderr_limit_hit = Arc::new(AtomicBool::new(false));
-    let stdout_signal = Arc::clone(&stdout_limit_hit);
-    let stderr_signal = Arc::clone(&stderr_limit_hit);
-    let stdout_reader =
-        thread::spawn(move || read_stream_limited(stdout, stdout_limit, stdout_signal));
-    let stderr_reader =
-        thread::spawn(move || read_stream_limited(stderr, stderr_limit, stderr_signal));
+    let (sender, chunks) = mpsc::channel();
+    forward_stream(stdout, OutputStream::Stdout, stdout_limit, sender.clone());
+    forward_stream(stderr, OutputStream::Stderr, stderr_limit, sender);
+    let mut captured = CapturedOutput::new(stdout_limit, stderr_limit);
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     let mut cancelled = false;
     let mut output_limited = false;
     let mut poll_sleep = Duration::from_millis(1);
     let status = loop {
+        captured.take_ready(&chunks);
         match child.try_wait()? {
             Some(status) => break status,
             None if cancel.load(Ordering::Acquire) => {
                 cancelled = true;
-                let _ = child.kill();
-                break child.wait()?;
+                break kill_process_group(&mut child)?;
             }
-            None if stdout_limit_hit.load(Ordering::Acquire) => {
+            None if captured.stdout.truncated => {
                 output_limited = true;
-                let _ = child.kill();
-                break child.wait()?;
+                break kill_process_group(&mut child)?;
             }
             None => match poll_pause(poll_sleep, deadline) {
                 Some(next) => poll_sleep = next,
                 None => {
                     timed_out = true;
-                    let _ = child.kill();
-                    break child.wait()?;
+                    break kill_process_group(&mut child)?;
                 }
             },
         }
     };
-    let (stdout, stdout_truncated) = stdout_reader.join().unwrap_or_default();
-    let (stderr, stderr_truncated) = stderr_reader.join().unwrap_or_default();
+    // The child is gone; its output ends when the last holder closes it. After
+    // a kill that is the group, at once, so a short grace is enough. After an
+    // exit it may be a program the child left running, which owes this call
+    // nothing: what the child wrote is read until the deadline the caller gave,
+    // and whatever still holds the pipe after that is left to it. A cancel
+    // ends that wait too.
+    let read_until = if cancelled || output_limited || timed_out {
+        Instant::now() + KILLED_OUTPUT_GRACE
+    } else {
+        deadline.max(Instant::now() + KILLED_OUTPUT_GRACE)
+    };
+    captured.take_until(&chunks, read_until, cancel);
+    let CapturedOutput { stdout, stderr } = captured;
+    let (stdout, stdout_truncated) = (stdout.bytes, stdout.truncated);
+    let (stderr, stderr_truncated) = (stderr.bytes, stderr.truncated);
     if cancelled {
         return Err(anyhow::Error::new(CommandCancelled));
     }
@@ -196,27 +213,137 @@ fn poll_pause(poll_sleep: Duration, deadline: Instant) -> Option<Duration> {
     Some(poll_sleep)
 }
 
-pub(crate) fn read_stream_limited(
-    mut reader: impl Read,
+/// How long a killed group's output gets to end, and the least an exited
+/// child's gets. A kill closes every descriptor the group held at once, so
+/// this is scheduling slack, not a wait for anything (change 336).
+const KILLED_OUTPUT_GRACE: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy)]
+enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// One read from a child's stream, or `None` at its end.
+type OutputChunk = (OutputStream, Option<Vec<u8>>);
+
+/// Reads `reader` on a thread of its own and hands what it reads to `sender`:
+/// everything up to `limit` and the read that crosses it, so the receiver can
+/// see the limit was passed, and nothing after — the rest is read and dropped,
+/// so a child writing without end neither blocks nor fills memory before it is
+/// killed. The thread outlives the call only while something else still holds
+/// the pipe, and stops at its next read once nobody is listening.
+fn forward_stream(
+    mut reader: impl Read + Send + 'static,
+    which: OutputStream,
     limit: usize,
-    limit_hit: Arc<AtomicBool>,
-) -> (Vec<u8>, bool) {
-    let mut bytes = Vec::with_capacity(limit.min(64 * 1024));
-    let mut buffer = [0_u8; 16 * 1024];
-    let mut truncated = false;
-    while let Ok(count) = reader.read(&mut buffer) {
-        if count == 0 {
-            break;
+    sender: Sender<OutputChunk>,
+) {
+    thread::spawn(move || {
+        let mut buffer = [0_u8; 16 * 1024];
+        let mut forwarded = 0_usize;
+        while let Ok(count) = reader.read(&mut buffer) {
+            if count == 0 {
+                break;
+            }
+            let chunk = (forwarded <= limit).then(|| buffer[..count].to_vec());
+            forwarded = forwarded.saturating_add(count);
+            if chunk.is_some() && sender.send((which, chunk)).is_err() {
+                return;
+            }
         }
-        let remaining = limit.saturating_sub(bytes.len());
-        let retained = remaining.min(count);
-        bytes.extend_from_slice(&buffer[..retained]);
-        if retained < count {
-            truncated = true;
-            limit_hit.store(true, Ordering::Release);
+        let _ = sender.send((which, None));
+    });
+}
+
+struct CapturedStream {
+    bytes: Vec<u8>,
+    limit: usize,
+    truncated: bool,
+    ended: bool,
+}
+
+impl CapturedStream {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(limit.min(64 * 1024)),
+            limit,
+            truncated: false,
+            ended: false,
         }
     }
-    (bytes, truncated)
+
+    fn take(&mut self, chunk: Option<Vec<u8>>) {
+        let Some(chunk) = chunk else {
+            self.ended = true;
+            return;
+        };
+        let retained = self.limit.saturating_sub(self.bytes.len()).min(chunk.len());
+        self.bytes.extend_from_slice(&chunk[..retained]);
+        if retained < chunk.len() {
+            self.truncated = true;
+        }
+    }
+}
+
+struct CapturedOutput {
+    stdout: CapturedStream,
+    stderr: CapturedStream,
+}
+
+impl CapturedOutput {
+    fn new(stdout_limit: usize, stderr_limit: usize) -> Self {
+        Self {
+            stdout: CapturedStream::new(stdout_limit),
+            stderr: CapturedStream::new(stderr_limit),
+        }
+    }
+
+    fn take(&mut self, (which, chunk): OutputChunk) {
+        match which {
+            OutputStream::Stdout => self.stdout.take(chunk),
+            OutputStream::Stderr => self.stderr.take(chunk),
+        }
+    }
+
+    /// Everything already read, without waiting.
+    fn take_ready(&mut self, chunks: &Receiver<OutputChunk>) {
+        while let Ok(chunk) = chunks.try_recv() {
+            self.take(chunk);
+        }
+    }
+
+    /// Both streams to their end, or as much as arrives before `until` or
+    /// `cancel`, which is looked at as often as the poll looks at it.
+    fn take_until(&mut self, chunks: &Receiver<OutputChunk>, until: Instant, cancel: &AtomicBool) {
+        while !(self.stdout.ended && self.stderr.ended) && !cancel.load(Ordering::Acquire) {
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                return;
+            };
+            match chunks.recv_timeout(left.min(Duration::from_millis(25))) {
+                Ok(chunk) => self.take(chunk),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+/// Kills `child` and every process still in its group, then reaps it.
+fn kill_process_group(
+    child: &mut std::process::Child,
+) -> std::io::Result<std::process::ExitStatus> {
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: killpg takes two integers and touches no memory. `group` is
+        // the id of a child spawned with `process_group(0)` and not yet reaped
+        // — `try_wait` has just answered `None`, and only `wait` below reaps
+        // it — so the id still names that child's group and no other.
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    child.wait()
 }
 
 pub(crate) struct StreamingChild {

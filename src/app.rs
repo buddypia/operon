@@ -168,6 +168,15 @@ impl BackgroundKey {
     }
 }
 
+/// What a panic said, when it said it with a string.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
+
 #[derive(Debug)]
 pub(crate) enum BackgroundResult {
     HooksApplied {
@@ -430,6 +439,12 @@ pub(crate) enum BackgroundResult {
     ModelChecked {
         key: BackgroundKey,
         state: ModelState,
+    },
+    /// A job panicked before it had a result. Its key comes back so the work
+    /// can be asked for again (change 336).
+    JobPanicked {
+        key: BackgroundKey,
+        message: String,
     },
 }
 
@@ -1734,6 +1749,7 @@ impl OperonApp {
         job: impl FnOnce() -> BackgroundResult + Send + 'static,
     ) {
         let target_session = key.session_id();
+        let job_key = key.clone();
         if !self.background_tasks.insert(key) {
             return;
         }
@@ -1741,7 +1757,16 @@ impl OperonApp {
         let repaint = self.repaint.clone();
         let visible_sessions = self.visible_sessions.clone();
         thread::spawn(move || {
-            let _ = sender.send(job());
+            // A key leaves `background_tasks` only when its job's result
+            // arrives. A job that panicked used to take its result with it, so
+            // the key stayed for the life of the app and the work it names could
+            // never be asked for again (change 336).
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                .unwrap_or_else(|payload| BackgroundResult::JobPanicked {
+                    key: job_key,
+                    message: panic_message(payload.as_ref()),
+                });
+            let _ = sender.send(result);
             let should_repaint = match target_session {
                 Some(session_id) => visible_sessions
                     .read()
@@ -2886,6 +2911,13 @@ impl OperonApp {
                             ));
                         }
                     }
+                }
+                BackgroundResult::JobPanicked { key, message } => {
+                    self.background_tasks.remove(&key);
+                    self.notice = Some(tf!(
+                        "バックグラウンドの処理が途中で止まりました。もう一度実行できます: {error}",
+                        error = message
+                    ));
                 }
             }
         }
