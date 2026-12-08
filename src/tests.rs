@@ -28630,6 +28630,216 @@ pub(crate) fn claude_hook_install_is_idempotent_and_keeps_every_foreign_entry() 
 }
 
 #[test]
+/// Change 337: a Codex config that cannot be read, or is not text, is the
+/// person's own file all the same. It used to read as empty, and the write that
+/// followed replaced it with Operon's few lines; now the install says why it
+/// stopped and the bytes stay as they were.
+pub(crate) fn a_codex_config_that_cannot_be_read_is_left_as_it_was() {
+    let root = temporary_directory("codex-unreadable");
+    let home = root.join("home");
+    let data_file = root.join("data").join("store-v2.json");
+    fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+    home_with_foreign_hooks(&home);
+    write_hook_runtime(&data_file, &root.join("hook.sock"), &[CliProvider::Codex]).unwrap();
+    let config = codex_config_in(&codex_config_root(&home));
+    let not_text = b"model = \"gpt-5.6\"\n# \xff\xfe is not UTF-8\n".to_vec();
+    fs::write(&config, &not_text).unwrap();
+
+    let installed = install_codex_hooks(&data_file, &codex_config_root(&home), &[], false);
+
+    let config_after = fs::read(&config).unwrap();
+    fs::remove_dir_all(&root).ok();
+    assert!(installed.is_err(), "{installed:?}");
+    assert_eq!(config_after, not_text);
+}
+
+#[test]
+/// Change 337: a config kept elsewhere (a dotfiles repository) and linked into
+/// place is written where the link points, and the link stays a link. The
+/// rename that writes a file atomically used to replace the link with a copy.
+pub(crate) fn a_linked_agent_config_is_written_through_its_link() {
+    let root = temporary_directory("linked-config");
+    let home = root.join("home");
+    let data_file = root.join("data").join("store-v2.json");
+    fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+    home_with_foreign_hooks(&home);
+    write_hook_runtime(
+        &data_file,
+        &root.join("hook.sock"),
+        &[CliProvider::Claude, CliProvider::Codex],
+    )
+    .unwrap();
+    let dotfiles = root.join("dotfiles");
+    fs::create_dir_all(&dotfiles).unwrap();
+    let links = [
+        claude_settings_in(&claude_config_root(&home)),
+        codex_config_in(&codex_config_root(&home)),
+    ];
+    let kept: Vec<PathBuf> = links
+        .iter()
+        .map(|link| dotfiles.join(link.file_name().unwrap()))
+        .collect();
+    for (link, kept) in links.iter().zip(&kept) {
+        fs::rename(link, kept).unwrap();
+        std::os::unix::fs::symlink(kept, link).unwrap();
+    }
+
+    install_claude_hooks(&data_file, &claude_config_root(&home), false).unwrap();
+    install_codex_hooks(&data_file, &codex_config_root(&home), &[], false).unwrap();
+
+    let still_links: Vec<bool> = links
+        .iter()
+        .map(|link| {
+            fs::symlink_metadata(link)
+                .map(|metadata| metadata.file_type().is_symlink())
+                .unwrap_or(false)
+        })
+        .collect();
+    let claude = fs::read_to_string(&kept[0]).unwrap_or_default();
+    let codex = fs::read_to_string(&kept[1]).unwrap_or_default();
+    fs::remove_dir_all(&root).ok();
+    assert_eq!(still_links, [true, true], "a link was replaced by a file");
+    assert!(
+        claude.contains(&hook_command_marker(CliProvider::Claude)),
+        "the linked Claude settings did not get the hooks: {claude}"
+    );
+    assert!(codex.contains("model = \"gpt-5.6\""), "{codex}");
+    assert!(
+        codex.contains("sha256:"),
+        "the linked Codex config did not get the trust entries: {codex}"
+    );
+}
+
+#[test]
+/// Change 337: a link into a place Operon cannot write — a read-only store, as
+/// a Nix profile links its files — still gets the hooks. The write lands on the
+/// link's own path, as every write did before, rather than failing the install
+/// on every start.
+pub(crate) fn a_link_into_a_place_operon_cannot_write_still_installs() {
+    let root = temporary_directory("readonly-link");
+    let home = root.join("home");
+    let data_file = root.join("data").join("store-v2.json");
+    fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+    home_with_foreign_hooks(&home);
+    write_hook_runtime(&data_file, &root.join("hook.sock"), &[CliProvider::Claude]).unwrap();
+    let store = root.join("store");
+    fs::create_dir_all(&store).unwrap();
+    let link = claude_settings_in(&claude_config_root(&home));
+    let kept = store.join("settings.json");
+    fs::rename(&link, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &link).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let installed = install_claude_hooks(&data_file, &claude_config_root(&home), false);
+
+    let settings = fs::read_to_string(&link).unwrap_or_default();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).ok();
+    fs::remove_dir_all(&root).ok();
+    assert!(installed.is_ok(), "{installed:?}");
+    assert!(
+        settings.contains(&hook_command_marker(CliProvider::Claude)),
+        "{settings}"
+    );
+}
+
+#[test]
+/// Change 337: the backup beside an agent's settings is what the file held
+/// before Operon first wrote it. It used to be refreshed before every write, so
+/// after an install and a removal it held Operon's install, not the person's
+/// file.
+pub(crate) fn an_agent_config_backup_keeps_the_original() {
+    let root = temporary_directory("config-backup");
+    let home = root.join("home");
+    let data_file = root.join("data").join("store-v2.json");
+    fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+    home_with_foreign_hooks(&home);
+    write_hook_runtime(
+        &data_file,
+        &root.join("hook.sock"),
+        &[CliProvider::Claude, CliProvider::Codex],
+    )
+    .unwrap();
+    let settings = claude_settings_in(&claude_config_root(&home));
+    let config = codex_config_in(&codex_config_root(&home));
+    let original_settings = fs::read(&settings).unwrap();
+    let original_config = fs::read(&config).unwrap();
+
+    install_claude_hooks(&data_file, &claude_config_root(&home), false).unwrap();
+    let keys = install_codex_hooks(&data_file, &codex_config_root(&home), &[], false).unwrap();
+    install_claude_hooks(&data_file, &claude_config_root(&home), true).unwrap();
+    install_codex_hooks(&data_file, &codex_config_root(&home), &keys, true).unwrap();
+
+    let settings_backup = fs::read(settings.with_extension("operon.bak")).unwrap_or_default();
+    let config_backup = fs::read(config.with_extension("toml.operon.bak")).unwrap_or_default();
+    fs::remove_dir_all(&root).ok();
+    assert_eq!(
+        String::from_utf8_lossy(&settings_backup),
+        String::from_utf8_lossy(&original_settings)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&config_backup),
+        String::from_utf8_lossy(&original_config)
+    );
+}
+
+#[test]
+/// Change 337: one of Operon's own files beside the store that it cannot use is
+/// moved aside before its default can be saved over it, and the start says
+/// where it went. Each used to read as nothing and stay put, and the next save
+/// wrote that nothing over the accounts, settings or layout a person had.
+pub(crate) fn an_unusable_sidecar_is_set_aside_and_said() {
+    let root = temporary_directory("sidecar-aside");
+    let data_file = root.join("store-v2.json");
+    let sidecars = [
+        agent_accounts_path(&data_file),
+        recent_agent_settings_path(&data_file),
+        hook_settings_path(&data_file),
+        session_arrangement_path(&data_file),
+        workspace_layout_path(&data_file),
+    ];
+    for (index, path) in sidecars.iter().enumerate() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("{{ \"cut short\": {index}")).unwrap();
+    }
+
+    let notice = test_app(data_file.clone()).notice.unwrap_or_default();
+
+    let mut found = Vec::new();
+    for (index, path) in sidecars.iter().enumerate() {
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let aside = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .find(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&format!("{stem}.unreadable-"))
+            });
+        let kept = aside
+            .as_ref()
+            .and_then(|aside| fs::read_to_string(aside).ok());
+        let said = aside
+            .as_ref()
+            .is_some_and(|aside| notice.contains(&aside.display().to_string()));
+        found.push((
+            stem,
+            kept == Some(format!("{{ \"cut short\": {index}")),
+            said,
+        ));
+    }
+    fs::remove_dir_all(&root).ok();
+    for (stem, kept, said) in found {
+        assert!(kept, "{stem}: the unusable file was not kept aside");
+        assert!(
+            said,
+            "{stem}: the notice does not say where it went: {notice}"
+        );
+    }
+}
+
+#[test]
 /// Change 301: hooks of one event run in parallel and the slowest sets the
 /// wait, and Operon's was the slowest around most tool calls while deciding
 /// nothing there. Claude's three tool events run async; every other Claude

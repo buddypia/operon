@@ -139,19 +139,22 @@ pub(crate) fn session_arrangement_path(data_file: &Path) -> PathBuf {
 /// arrangement: the column falls back to its own order, and the next move
 /// writes the file again. The ceiling is counted on the open handle, not read
 /// off its metadata, and a file past it is not half-read.
+#[cfg(test)]
 pub(crate) fn load_session_arrangement(data_file: &Path) -> SessionArrangement {
-    let Ok(file) = fs::File::open(session_arrangement_path(data_file)) else {
-        return SessionArrangement::default();
-    };
-    let mut raw = Vec::new();
-    match file
-        .take(SESSION_ARRANGEMENT_FILE_MAX_BYTES + 1)
-        .read_to_end(&mut raw)
-    {
-        Ok(read) if read as u64 <= SESSION_ARRANGEMENT_FILE_MAX_BYTES => {}
-        _ => return SessionArrangement::default(),
-    }
-    serde_json::from_slice(&raw).unwrap_or_default()
+    load_session_arrangement_reporting(data_file).0
+}
+
+/// `load_session_arrangement`, and where a file it could not use was moved
+/// (change 337): the next move would otherwise write the column's own order
+/// over the person's.
+pub(crate) fn load_session_arrangement_reporting(
+    data_file: &Path,
+) -> (SessionArrangement, Option<PathBuf>) {
+    let (arrangement, aside) = read_sidecar_or_set_aside(
+        &session_arrangement_path(data_file),
+        SESSION_ARRANGEMENT_FILE_MAX_BYTES,
+    );
+    (arrangement.unwrap_or_default(), aside)
 }
 
 /// Compact rather than pretty: the file is a list of ids nobody reads by
@@ -213,20 +216,16 @@ pub(crate) fn workspace_layout_path(data_file: &Path) -> PathBuf {
 }
 
 /// Read the way `load_session_arrangement` reads: anything missing,
-/// unreadable, unparsable, or past its ceiling is no layout at all.
-pub(crate) fn load_workspace_layout(data_file: &Path) -> WorkspaceLayout {
-    let Ok(file) = fs::File::open(workspace_layout_path(data_file)) else {
-        return WorkspaceLayout::default();
-    };
-    let mut raw = Vec::new();
-    match file
-        .take(WORKSPACE_LAYOUT_FILE_MAX_BYTES + 1)
-        .read_to_end(&mut raw)
-    {
-        Ok(read) if read as u64 <= WORKSPACE_LAYOUT_FILE_MAX_BYTES => {}
-        _ => return WorkspaceLayout::default(),
-    }
-    serde_json::from_slice(&raw).unwrap_or_default()
+/// unreadable, unparsable, or past its ceiling is no layout at all; and where
+/// a file it could not use was moved (change 337).
+pub(crate) fn load_workspace_layout_reporting(
+    data_file: &Path,
+) -> (WorkspaceLayout, Option<PathBuf>) {
+    let (layout, aside) = read_sidecar_or_set_aside(
+        &workspace_layout_path(data_file),
+        WORKSPACE_LAYOUT_FILE_MAX_BYTES,
+    );
+    (layout.unwrap_or_default(), aside)
 }
 
 /// Compact, as `save_session_arrangement` writes: a list of ids nobody reads

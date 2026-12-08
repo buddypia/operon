@@ -210,17 +210,21 @@ pub(crate) fn agent_accounts_path(data_file: &Path) -> PathBuf {
 
 /// A file that cannot be read or cannot be parsed means no accounts, which is
 /// the launch every build before this one made. The other direction would be a
-/// corrupt file deciding which login a session runs under.
+/// corrupt file deciding which login a session runs under. Such a file is
+/// moved aside first, so the next save does not write no accounts over it
+/// (change 337).
+#[cfg(test)]
 pub(crate) fn load_agent_accounts(data_file: &Path) -> AgentAccounts {
-    let path = agent_accounts_path(data_file);
-    match fs::metadata(&path) {
-        Ok(metadata) if metadata.len() <= AGENT_ACCOUNTS_FILE_MAX_BYTES => {}
-        _ => return AgentAccounts::default(),
-    }
-    fs::read(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<AgentAccounts>(&raw).ok())
-        .unwrap_or_default()
+    load_agent_accounts_reporting(data_file).0
+}
+
+/// `load_agent_accounts`, and where a file it could not use was moved.
+pub(crate) fn load_agent_accounts_reporting(data_file: &Path) -> (AgentAccounts, Option<PathBuf>) {
+    let (accounts, aside) = read_sidecar_or_set_aside(
+        &agent_accounts_path(data_file),
+        AGENT_ACCOUNTS_FILE_MAX_BYTES,
+    );
+    (accounts.unwrap_or_default(), aside)
 }
 
 pub(crate) fn save_agent_accounts(data_file: &Path, accounts: &AgentAccounts) -> Result<()> {

@@ -481,3 +481,46 @@ pub(crate) fn arena_worktree_branch_name(
     };
     format!("{prefix}-{suffix}")
 }
+
+/// One of Operon's own files beside its store, read whole and parsed: `Some`
+/// when it is there and holds a `T`; `None` when it is missing, empty, could
+/// not be read, or cannot be used — and, in that last case, where its bytes
+/// went.
+///
+/// A file that could not be used used to read as nothing and stay where it
+/// was, and the next save wrote that nothing over it: the accounts, launch
+/// settings or hook switch a person had set were gone, with no copy and
+/// nothing said (change 337). One that was read and is past its ceiling or is
+/// not a `T` is moved aside first, as `load_store_safely` moves the store and
+/// `load_diff_comments_reporting` the review notes, so the default that follows
+/// is honest rather than destructive. One that could not be opened or read is
+/// left where it is: an I/O error says nothing about the bytes, and the next
+/// start may read them. A move that fails leaves the bytes where they were and
+/// reports no copy.
+pub(crate) fn read_sidecar_or_set_aside<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    max_bytes: u64,
+) -> (Option<T>, Option<PathBuf>) {
+    let Ok(file) = fs::File::open(path) else {
+        return (None, None);
+    };
+    let mut raw = Vec::new();
+    let Ok(read) = file.take(max_bytes.saturating_add(1)).read_to_end(&mut raw) else {
+        return (None, None);
+    };
+    if read as u64 <= max_bytes {
+        if let Ok(value) = serde_json::from_slice::<T>(&raw) {
+            return (Some(value), None);
+        }
+        // An empty file is a first save that was interrupted, not settings
+        // that stopped parsing. There is nothing in it to keep.
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            return (None, None);
+        }
+    }
+    let aside = path.with_extension(format!("unreadable-{}.json", Uuid::new_v4().simple()));
+    match fs::rename(path, &aside) {
+        Ok(()) => (None, Some(aside)),
+        Err(_) => (None, None),
+    }
+}
