@@ -23,6 +23,7 @@ mod cli;
 mod config;
 mod exec;
 mod files;
+mod font_fallback;
 mod git;
 mod glyphs;
 mod history;
@@ -49,6 +50,7 @@ pub(crate) use cli::*;
 pub(crate) use config::*;
 pub(crate) use exec::*;
 pub(crate) use files::*;
+pub(crate) use font_fallback::*;
 pub(crate) use git::*;
 pub(crate) use glyphs::*;
 pub(crate) use history::*;
@@ -123,7 +125,8 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         APP_NAME,
         options,
-        Box::new(move |_creation| {
+        Box::new(move |creation| {
+            install_terminal_font_fallback(&creation.egui_ctx);
             Ok(Box::new(OperonApp::new_with_instance_locks(
                 instance_locks,
                 migration,
@@ -142,6 +145,9 @@ fn native_options() -> eframe::NativeOptions {
         // Those coordinates can point above or beside the current desktop
         // after a display is disconnected, making the app appear to vanish.
         persist_window: false,
+        // eframe's own fallback would answer for the UI too; Operon installs
+        // a terminal-only one at creation instead (change 334).
+        system_font_fallback: false,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([760.0, 540.0])
@@ -200,8 +206,13 @@ fn configure_macos_fonts(ctx: &egui::Context, terminal_font: TerminalFont) {
     }
 
     add_icon_face(&mut fonts);
+    add_terminal_symbols_face(&mut fonts);
 
     if let Some(fonts_in_family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+        // Right after Sarasa, so a private-use icon comes from Nerd Fonts and
+        // not from egui's own icons, which reuse Nerd Fonts' Seti codepoints
+        // (U+E61F, U+E624) for other marks (change 334).
+        fonts_in_family.insert(0, TERMINAL_SYMBOLS_FACE.to_owned());
         fonts_in_family.insert(0, terminal_font.fallback_font_name().to_owned());
         fonts_in_family.insert(0, terminal_font.font_name().to_owned());
     }

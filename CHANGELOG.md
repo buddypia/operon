@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cleaned up redundant `.tmp/` entry in `.gitignore`.
 
 ### Fixed
+- Emoji and Nerd Fonts icons in a terminal (an agent CLI's status line, a prompt theme) draw instead of boxes (change 334): a character the bundled faces lack comes from the macOS font cascade, as in a terminal app, with emoji in colour and two cells wide, and private-use icons come from the bundled Symbols Nerd Font Mono. The rest of the interface keeps its single Sarasa face.
 - Terminal caret box no longer drifts one row below the running CLI's input row or outside the pane with scrollback: the cursor is tracked from tmux row coordinates, drawn only on rows the pane actually shows, and the IME candidate window follows it.
 - Terminal caret box cannot go stale or escape the pane (change 167): a poll whose capture comes back without the marker line clears the stored cursor instead of keeping the last one, the box is gated to cells fully inside the pane (egui's spare row, half cells and columns past the pane's current width draw nothing until the next capture), and a pane-echoed marker line can no longer pose as the genuine cursor report.
 

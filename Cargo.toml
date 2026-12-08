@@ -16,7 +16,8 @@ directories = "6.0"
 # 0.37's defaults switch the renderer to wgpu and add `system_fonts`, an OS font
 # fallback that lets a glyph Sarasa lacks come from another face — which
 # src/main.rs's single-face chain exists to prevent. Keep 0.31's glow renderer
-# and leave the fallback off (change 295).
+# and leave the fallback off (change 295); the terminal gets its own, monospace
+# only, below (change 334).
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links"] }
 # 0.14 is built against egui 0.36, so it brings a second egui into the build
 # for its `add_to_fonts`, which src/main.rs no longer calls: it registers
@@ -40,6 +41,12 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 uuid = { version = "1.16", features = ["v4", "serde"] }
+# The OS font fallback, named directly rather than through eframe's
+# `system_fonts`, which would install it for every family: src/font_fallback.rs wraps it
+# so only the terminal's monospace text reaches it, as a terminal app falls back
+# to whatever face macOS has for a glyph (change 334). It turns on epaint's
+# `color_fonts`, which draws Apple Color Emoji's `sbix` bitmaps.
+egui_system_font_provider = "0.37"
 
 [profile.release]
 lto = true
