@@ -44,8 +44,8 @@
 
 state:
   route: "bugfix"
-  stage: "test"
-  status: "reviewing"
+  stage: "deploy"
+  status: "done"
   attempts: "1 3"
   questions: "1 7"
   autonomy: "paused"
@@ -56,7 +56,7 @@ state:
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Land when CI passes on the branch head, then package from main with bash scripts/package-macos.sh on the person's word."
+resume: "Closed; package from main with bash scripts/package-macos.sh on the person's word."
 
 # What "done" means for this change, and what decides it. A `machine` item names
 # a command; `.claude/hooks/gate-stop.sh` refuses a finish while one is pending.

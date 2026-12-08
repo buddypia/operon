@@ -1,6 +1,6 @@
 # The evidence for change 334: the terminal draws emoji through the system font
 # cascade and Nerd Fonts icons from a bundled face; the UI chain is untouched.
-digest: "6336344b2e71496b"
+digest: "63125ad85d421c3a"
 
 obligations:
   - F1 empirical-test :: cargo test --locked the_terminal_draws_what_an_agent_status_line_prints
