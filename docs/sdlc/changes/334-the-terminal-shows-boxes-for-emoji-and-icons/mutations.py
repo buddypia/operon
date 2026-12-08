@@ -5,7 +5,7 @@ its two guards red. The runner and its rules are scripts/mutation_sweep.py.
 import sys
 from pathlib import Path
 
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/feature/nerd-font-glyph-fallback")
+ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 1800
 
