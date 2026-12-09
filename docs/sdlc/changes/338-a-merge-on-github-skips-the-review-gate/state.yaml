@@ -1,0 +1,26 @@
+# The state of change 338. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "bugfix"
+  stage: "deploy"
+  status: "done"
+  attempts: "1 3"
+  questions: "1 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "none"
+
+# One sentence, for a session that has just arrived and read nothing else. What
+# to do next — not what happened. If it needs a semicolon it is too long.
+resume: "Closed; nothing to package, no release source changed."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; a_landing_is_judged_as_the_merge_it_makes and the 30 ci_, verify_job, risk_surface, review_gate, landing, gate_configuration, hook_an_agent and obligation tests pass (572 s); the full suite runs on CI for the branch head"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9494 (diagnose) and unsafe_blocks 5 (diagnose) are main's, this change adds to neither; approval_escapes 1 (warn) is recorded, no action"
+  release-binary: "machine passed no: scripts/, .github/, docs/ and src/tests.rs only, so /Applications/Operon.app does not go stale"
+  failing-test-first: "machine passed with scripts/check-landing.sh moved away, as on main, all five checks of a_landing_is_judged_as_the_merge_it_makes fail (exit 127); with this change they pass (72 s); by hand, bash scripts/check-landing.sh ec130c2 8119325 replays #20 and is refused naming 5de1314d against 061ebedb, and #18 (922d169 on 8385725) and #19 (c2e5cc1 on 68c3d30) are taken"
+  guards-verified-by-mutation: "machine passed 3 of 3 caught, each by a failing test and none by a build error: python3 docs/sdlc/changes/338-a-merge-on-github-skips-the-review-gate/mutations.py"
+  approval: "human passed the person answered 「333 承認。他も承認するから全て進めて」 on 2026-12-09 to the report asking to approve this plan (approvals.log)"

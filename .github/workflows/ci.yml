@@ -122,6 +122,14 @@ jobs:
           # The merge base with main decides which change directories the
           # branch touches.
           fetch-depth: 0
+      # Change 338. A merge made on GitHub is past every local gate: the git
+      # hook first sees it on the pull, already on main (#20, 07cfa20). This
+      # builds that merge and asks main's review gate about it, so a record
+      # naming another diff turns the branch red before anyone merges it.
+      # First, because it needs no toolchain and takes seconds.
+      - name: Judge the landing merge with main's review gate
+        if: github.ref != 'refs/heads/main'
+        run: bash scripts/check-landing.sh "${{ github.event.pull_request.head.sha || github.sha }}" origin/main
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
