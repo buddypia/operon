@@ -15,6 +15,7 @@ pub(crate) mod knowledge;
 pub(crate) mod launch_menu;
 pub(crate) mod launch_projects;
 pub(crate) mod meter_view;
+mod panicked_job;
 pub(crate) mod ports_view;
 pub(crate) mod relaunch;
 pub(crate) mod screens;
@@ -2943,6 +2944,7 @@ impl OperonApp {
                 }
                 BackgroundResult::JobPanicked { key, message } => {
                     self.background_tasks.remove(&key);
+                    self.release_panicked_job(&key, &message);
                     self.notice = Some(tf!(
                         "バックグラウンドの処理が途中で止まりました。もう一度実行できます: {error}",
                         error = message

@@ -6,7 +6,7 @@
 # this change. F2 pins what each answer says and that a note counts as sent
 # only once tmux took it. I1 undoes each claim in turn; every one turns a test
 # red.
-digest: "a8edeee0d151c307"
+digest: "a1dc4a1898a591ab"
 
 obligations:
   - F1 empirical-test :: cargo test --locked sends_342_a_click_returns_before_tmux_answers
