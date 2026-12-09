@@ -3,8 +3,8 @@
 
 state:
   route: "bugfix"
-  stage: "test"
-  status: "in-progress"
+  stage: "deploy"
+  status: "done"
   attempts: "1 3"
   questions: "1 7"
   autonomy: "paused"
@@ -15,7 +15,7 @@ state:
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Push the branch, open the pull request and wait for CI, whose first verify step now judges this branch's own landing."
+resume: "Closed; nothing to package, no release source changed."
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; a_landing_is_judged_as_the_merge_it_makes and the 30 ci_, verify_job, risk_surface, review_gate, landing, gate_configuration, hook_an_agent and obligation tests pass (572 s); the full suite runs on CI for the branch head"
