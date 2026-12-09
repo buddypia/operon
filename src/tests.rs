@@ -74733,6 +74733,185 @@ pub(crate) fn ide_261_format_code_context_and_extract_terminal_error() {
     fs::remove_dir_all(root).ok();
 }
 
+/// A project with one agent session whose pane does not exist, so tmux
+/// refuses whatever is sent to it.
+fn sends_342_app(label: &str) -> (OperonApp, Uuid, Uuid, PathBuf) {
+    let root = temporary_directory(label);
+    let mut app = test_app(root.join("store-v2.json"));
+    let project_id = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: project_id,
+        name: "p".to_owned(),
+        path: root.clone(),
+        added_at: now(),
+    });
+    let session_id = Uuid::new_v4();
+    app.store.sessions.push(Session {
+        id: session_id,
+        project_id,
+        name: "agent".to_owned(),
+        goal: String::new(),
+        agent: "claude".to_owned(),
+        tmux_name: managed_tmux_name(session_id),
+        created_at: now(),
+        launched_at: Some(now()),
+        status: SessionStatus::Active,
+        worktree_path: Some(root.clone()),
+        branch: None,
+        agent_command: "claude".to_owned(),
+        native_session_id: None,
+        native_session_path: None,
+        origin: None,
+        depends_on: Vec::new(),
+    });
+    (app, project_id, session_id, root)
+}
+
+/// The notice a click's send leaves once its answer is handled.
+fn sends_342_answer(app: &mut OperonApp) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.notice.is_none() && Instant::now() < deadline {
+        app.process_background_results();
+        thread::sleep(Duration::from_millis(10));
+    }
+    app.notice.take().expect("the send was never answered")
+}
+
+#[test]
+/// Change 342: the four clicks that hand text to an agent's pane ran tmux on
+/// the frame, holding the window for up to tmux's five seconds. Each now
+/// returns before tmux answers, and the answer is the notice. Notes tmux
+/// refused are not marked sent.
+fn sends_342_a_click_returns_before_tmux_answers() {
+    let (mut app, project_id, session_id, root) = sends_342_app("sends-342-click");
+    let refused = |template: &'static str| tf!(template, error = "");
+
+    app.diff_annotations.comments.push(DiffComment {
+        project: project_id,
+        file: "src/lib.rs".to_owned(),
+        line: 3,
+        anchor: "fn f() {}".to_owned(),
+        body: "直して".to_owned(),
+        sent: false,
+        resolved: false,
+    });
+    app.send_diff_comments(project_id);
+    assert_eq!(
+        app.notice, None,
+        "レビューの送信が tmux の返事を画面で待ちました"
+    );
+    let answer = sends_342_answer(&mut app);
+    assert!(
+        answer.starts_with(&refused("コメントを送れませんでした: {error}")),
+        "{answer}"
+    );
+    assert!(
+        !app.diff_annotations.comments[0].sent,
+        "送れなかったコメントが送信済みになりました"
+    );
+
+    let failure = (
+        "fix: x".to_owned(),
+        vec!["src/lib.rs".to_owned()],
+        "hook failed".to_owned(),
+    );
+    app.last_commit_failure.insert(project_id, failure);
+    let project = app.store.projects[0].clone();
+    app.fix_commit_failure_with_ai(&project, &egui::Context::default());
+    assert_eq!(app.notice, None, "修正プロンプトの送信が画面で待ちました");
+    let answer = sends_342_answer(&mut app);
+    assert!(
+        answer.starts_with(&refused("ターミナルに入力を送れませんでした: {error}")),
+        "{answer}"
+    );
+
+    let text: String = (1..=5).map(|n| format!("line {n}\n")).collect();
+    app.open_documents.push(OpenDocument {
+        project: project_id,
+        root: root.clone(),
+        path: PathBuf::from("src/lib.rs"),
+        branch: None,
+        project_rooted: true,
+        disk: text.clone(),
+        buffer: text,
+        read_only: None,
+        save_error: None,
+        external_change: false,
+        image_data: None,
+        viewer: None,
+    });
+    app.send_editor_context_to_agent(project_id, 0);
+    assert_eq!(app.notice, None, "コード文脈の送信が画面で待ちました");
+    let answer = sends_342_answer(&mut app);
+    assert!(
+        answer.starts_with(&refused("エージェントに送れませんでした: {error}")),
+        "{answer}"
+    );
+
+    let output = "error[E0308]: mismatched types\n  --> src/main.rs:1:1\n";
+    app.session_output.insert(session_id, output.to_owned());
+    app.send_recent_terminal_error_to_agent(session_id);
+    assert_eq!(app.notice, None, "エラーの送信が画面で待ちました");
+    let answer = sends_342_answer(&mut app);
+    assert!(
+        answer.starts_with(&refused("エラーを送れませんでした: {error}")),
+        "{answer}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 342: what an answer says, and that review notes count as sent only
+/// when tmux took them. The key is given back either way.
+fn sends_342_an_answer_says_what_was_sent() {
+    let (mut app, project_id, session_id, root) = sends_342_app("sends-342-answer");
+    app.diff_annotations.comments.push(DiffComment {
+        project: project_id,
+        file: "src/lib.rs".to_owned(),
+        line: 3,
+        anchor: "fn f() {}".to_owned(),
+        body: "直して".to_owned(),
+        sent: false,
+        resolved: false,
+    });
+    let key = BackgroundKey::AgentSend(session_id);
+    let notes = AgentSend::DiffComments {
+        project: project_id,
+        count: 1,
+    };
+    app.background_tasks.insert(key.clone());
+    app.finish_agent_send(session_id, notes.clone(), Err("refused".to_owned()));
+    assert!(!app.background_tasks.contains(&key), "送信の鍵が戻りません");
+    assert!(!app.diff_annotations.comments[0].sent);
+    app.finish_agent_send(session_id, notes, Ok(()));
+    assert!(
+        app.diff_annotations.comments[0].sent,
+        "送れたコメントが送信済みになりません"
+    );
+    assert_eq!(
+        app.notice,
+        Some(tf!("コメント {p0} 件をエージェントに送りました。", p0 = 1))
+    );
+    for (sent, said) in [
+        (
+            AgentSend::CommitFix,
+            tr("コミット失敗の修正プロンプトをエージェントに送りました。"),
+        ),
+        (
+            AgentSend::CodeContext,
+            tr("コード文脈をエージェントに送りました。"),
+        ),
+        (
+            AgentSend::TerminalError,
+            tr("直近のエラーをエージェントに送りました。"),
+        ),
+    ] {
+        app.finish_agent_send(session_id, sent, Ok(()));
+        assert_eq!(app.notice.as_deref(), Some(said));
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 pub(crate) fn ide_261_at_mention_query_ranking_and_insertion() {
     assert_eq!(active_at_mention_query("確認して @dif"), Some((13, "dif")));

@@ -82,7 +82,7 @@ features:
     screen: session
     domain: sessions
     summary: セッションのターミナルをタブと最大 4 分割で表示し、入力・検索・パスのリンク・ポート表示・パネルの配置ができる。
-    paths: src/ui/terminal.rs src/app/terminal_output.rs src/app/terminal_paths.rs src/app/launch_menu.rs src/app/relaunch.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs
+    paths: src/ui/terminal.rs src/app/terminal_output.rs src/app/terminal_paths.rs src/app/agent_send.rs src/app/launch_menu.rs src/app/relaunch.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs
     keywords: terminal pane tab split dock panel scrollback ime port ターミナル
     manual: ターミナルペイン
     image: 03-session-claude.png

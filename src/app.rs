@@ -1,5 +1,7 @@
 use crate::*;
 
+pub(crate) mod agent_send;
+pub(crate) use agent_send::AgentSend;
 pub(crate) mod agent_snapshot;
 pub(crate) mod broadcast;
 pub(crate) mod column_add;
@@ -147,6 +149,8 @@ pub(crate) enum BackgroundKey {
     HandoffArchiveSweep,
     /// Reading local session logs for live token/cost telemetry (change 333).
     MeterRefresh,
+    /// A click's text for one agent's pane (change 342).
+    AgentSend(Uuid),
 }
 
 impl BackgroundKey {
@@ -305,6 +309,11 @@ pub(crate) enum BackgroundResult {
     },
     TerminalInputSent {
         session_id: Uuid,
+        result: UiResult<()>,
+    },
+    AgentInputSent {
+        session_id: Uuid,
+        sent: AgentSend,
         result: UiResult<()>,
     },
     TerminalResized {
@@ -2386,6 +2395,11 @@ impl OperonApp {
                         }
                     }
                 }
+                BackgroundResult::AgentInputSent {
+                    session_id,
+                    sent,
+                    result,
+                } => self.finish_agent_send(session_id, sent, result),
                 BackgroundResult::TerminalInputSent { session_id, result } => {
                     self.background_tasks
                         .remove(&BackgroundKey::TerminalInput(session_id));
@@ -8621,27 +8635,9 @@ impl OperonApp {
             ));
             return;
         }
-        match tmux_send_input(
-            &tmux_name,
-            &[
-                TerminalInput::Text(message),
-                TerminalInput::Key("Enter".into()),
-            ],
-        ) {
-            Ok(()) => {
-                let count = annotated.len();
-                self.diff_annotations.mark_sent(project);
-                self.diff_comments_dirty = true;
-                self.persist_diff_comments();
-                self.notice = Some(tf!(
-                    "コメント {p0} 件をエージェントに送りました。",
-                    p0 = count
-                ));
-            }
-            Err(error) => {
-                self.notice = Some(tf!("コメントを送れませんでした: {error}", error = error));
-            }
-        }
+        let count = annotated.len();
+        let sent = AgentSend::DiffComments { project, count };
+        self.send_to_agent(session_id, tmux_name, sent, move || message);
     }
 
     /// A project's notes, each with whether its line has changed since it was
@@ -8975,15 +8971,18 @@ impl OperonApp {
             self.notice = Some(tr("修正対象のコミットエラーがありません。").into());
             return;
         };
-        let branch = git_branch(&project.path).unwrap_or_default();
-        let prompt = build_fix_commit_failure_prompt(
-            branch.trim(),
-            &staged_files,
-            &commit_msg,
-            &error_output,
-        );
+        let path = project.path.clone();
+        let prompt = move || {
+            let branch = git_branch(&path).unwrap_or_default();
+            build_fix_commit_failure_prompt(
+                branch.trim(),
+                &staged_files,
+                &commit_msg,
+                &error_output,
+            )
+        };
         let Some(target) = self.diff_comment_target(project.id) else {
-            ctx.copy_text(prompt);
+            ctx.copy_text(prompt());
             self.notice = Some(tr("アクティブなセッションがありません。修正プロンプトをクリップボードにコピーしました。").into());
             return;
         };
@@ -8993,24 +8992,7 @@ impl OperonApp {
             self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
             return;
         }
-        match tmux_send_input(
-            &tmux_name,
-            &[
-                TerminalInput::Text(prompt),
-                TerminalInput::Key("Enter".into()),
-            ],
-        ) {
-            Ok(()) => {
-                self.notice =
-                    Some(tr("コミット失敗の修正プロンプトをエージェントに送りました。").into());
-            }
-            Err(error) => {
-                self.notice = Some(tf!(
-                    "ターミナルに入力を送れませんでした: {error}",
-                    error = error
-                ));
-            }
-        }
+        self.send_to_agent(session_id, tmux_name, AgentSend::CommitFix, prompt);
     }
 }
 
