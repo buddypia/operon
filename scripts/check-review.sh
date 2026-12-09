@@ -329,9 +329,11 @@ required_methods() {
 # working tree and prints one validated obligation per line,
 # `id<TAB>method<TAB>command`; scripts/run-obligations.sh runs exactly those.
 # The digest is not checked here — on CI the tree is the branch head and the
-# diff against it is empty; the commit gate already bound the record to its
-# diff. The surfaces are not either, for the same reason; the route's methods
-# and the spec's requirements are.
+# diff against it is empty. The commit gate bound the record to each branch
+# commit's diff, but a landing is judged by its merge commit, whose diff is the
+# whole branch: scripts/check-landing.sh, CI's first step, judges that merge
+# (change 338). The surfaces are not checked here either, for the same reason;
+# the route's methods and the spec's requirements are.
 if [ -n "$obligations_dir" ]; then
   dir=${obligations_dir%/}
   [ -f "$dir/verification.yaml" ] || { echo "no verification.yaml in $dir" >&2; exit 2; }
