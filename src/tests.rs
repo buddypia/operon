@@ -51160,6 +51160,49 @@ pub(crate) fn the_weekly_scan_fails_on_what_ships_and_says_so_to_the_next_change
     );
 }
 
+/// Change 335. The weekly scan of 2026-12-07 failed on serde_json 1.0.154
+/// (RUSTSEC-2026-0649, RUSTSEC-2026-0650) and url 2.5.8 (RUSTSEC-2026-0592).
+/// None was reachable in this build — both serde_json ones need its
+/// `raw_value` feature, which nothing turns on — but a lock that holds a
+/// release the advisory database names is one feature flag away from it. A
+/// floor, not a scanner: the weekly scan stays the detector.
+#[test]
+pub(crate) fn the_lock_holds_no_release_an_advisory_names() {
+    let lock =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock")).unwrap();
+    let locked = |name: &str| -> Vec<u64> {
+        lock.split("[[package]]")
+            .find(|entry| entry.contains(&format!("\nname = \"{name}\"\n")))
+            .and_then(|entry| {
+                entry
+                    .lines()
+                    .find_map(|line| line.strip_prefix("version = \""))
+            })
+            .map(|version| {
+                version
+                    .trim_end_matches('"')
+                    .split('.')
+                    .map(|part| part.parse().unwrap())
+                    .collect()
+            })
+            .unwrap_or_else(|| panic!("Cargo.lock に {name} がありません"))
+    };
+    for (name, patched, advisories) in [
+        (
+            "serde_json",
+            [1, 0, 157],
+            "RUSTSEC-2026-0649, RUSTSEC-2026-0650",
+        ),
+        ("url", [2, 5, 9], "RUSTSEC-2026-0592"),
+    ] {
+        let version = locked(name);
+        assert!(
+            version.as_slice() >= patched.as_slice(),
+            "Cargo.lock の {name} {version:?} は {advisories} の修正前です（{patched:?} 以上が要ります）"
+        );
+    }
+}
+
 /// Change 191. A worktree lease outlived the session holding it by the whole
 /// two-hour TTL, so a worktree whose session had exited kept every other
 /// session out. At SessionEnd the tracker gives back this session's leases and

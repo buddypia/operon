@@ -1,0 +1,7 @@
+# The evidence for change 335: the lock no longer holds a serde_json or url
+# release the advisory database names.
+digest: "c3ebbca396b7be44"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked the_lock_holds_no_release_an_advisory_names
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/335-advised-dependencies-are-updated/mutations.py
