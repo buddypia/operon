@@ -1,0 +1,11 @@
+# The evidence for change 340. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1 failed with main's src/app.rs, src/tmux/hooks.rs and src/config.rs in
+# place (the interrupted turn still read Working) and passes with this change.
+# I1 undoes each condition of the release in turn; every one turns F1 red.
+digest: "e4e70ba5098454cb"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked hook_340_an_interrupted_turn_ends_on_the_screen
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/340-an-interrupted-turn-ends-on-the-screen/mutations.py

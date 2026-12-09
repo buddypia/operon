@@ -4121,8 +4121,13 @@ impl OperonApp {
         for (id, activity) in activities {
             // While the CLI is reporting for itself, the screen is a second
             // opinion nobody asked for: it would settle two polls late and
-            // notify a second time for the same turn.
-            if self.hook_status.contains_key(&id) {
+            // notify a second time for the same turn. Except that an
+            // interrupted turn sends no Stop (change 340).
+            if let Some(status) = self.hook_status.get(&id) {
+                let tracker = self.session_activity.entry(id).or_default();
+                if hooked_turn_ended_on_screen(tracker, status, activity, now) {
+                    self.hook_status.remove(&id);
+                }
                 continue;
             }
             let notice = {
