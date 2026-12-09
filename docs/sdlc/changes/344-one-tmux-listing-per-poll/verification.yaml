@@ -1,0 +1,15 @@
+# The evidence for change 344. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# No session reads differently. F1 feeds one listing to the parser and checks
+# each reading list-panes -t gave, and that the poll lists once. F2 asks a real
+# tmux server both ways and compares; CI has no tmux, so it runs locally. I1 is
+# the poll's own tests, unchanged. I2 undoes each claim in turn; every one
+# turns F1 red.
+digest: "3a771cb8c0a8f70b"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked poll_344_one_listing_reads_every_session
+  - F2 empirical-test :: cargo test --locked poll_344_the_listing_agrees_with_tmux_per_session
+  - I1 empirical-test :: cargo test --locked session_poll
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/344-one-tmux-listing-per-poll/mutations.py

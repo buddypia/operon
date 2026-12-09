@@ -3774,6 +3774,9 @@ impl OperonApp {
             let mut activities = Vec::new();
             let mut previews = Vec::new();
             let mut clis = Vec::new();
+            // One listing answers for every session's liveness and device
+            // (change 344); only a screen is read per session.
+            let panes = &tmux_panes();
             for batch in active.chunks(16) {
                 thread::scope(|scope| {
                     let workers = batch
@@ -3787,7 +3790,7 @@ impl OperonApp {
                             // that cannot be trusted.
                             let read_screen = agent != "terminal";
                             scope.spawn(move || {
-                                let observation = tmux_observation(name.as_str());
+                                let observation = panes.observation(name.as_str());
                                 let screen = (read_screen && observation.state == TmuxState::Alive)
                                     .then(|| tmux_capture_screen(name.as_str()).ok())
                                     .flatten();
@@ -3798,7 +3801,9 @@ impl OperonApp {
                                 // A terminal can become any CLI the person
                                 // types into it (change 271).
                                 let cli = (*from_terminal && observation.state == TmuxState::Alive)
-                                    .then(|| tmux_foreground_cli(name.as_str()))
+                                    .then(|| {
+                                        panes.device(name.as_str()).and_then(foreground_cli_on)
+                                    })
                                     .flatten();
                                 (*id, observation, activity, preview, cli)
                             })
