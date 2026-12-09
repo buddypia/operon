@@ -119,3 +119,6 @@ Two were refuted: a Codex config read error leaves `hooks.json` written while
 worse, and the row reports the error); and a race between setting aside and a
 save (a save writes atomically, so it never leaves an unparsable file to race
 with).
+## Departures from the plan
+
+- The notice text lives in `src/util.rs` as `with_set_aside_notice`, beside `read_sidecar_or_set_aside`, not in `src/app.rs`: with 336 merged into main, the two changes together took `src/app.rs` to 9511 lines, and `perf_322_r6_png_tree_and_palette_caches` (change 322) holds it under 9500. CI caught it on the merged head. The helper also appends to the notice, so `src/app.rs` ends at 9494. The `notice-hides-the-copy` mutation moved with it and is still caught by `an_unusable_sidecar_is_set_aside_and_said`.

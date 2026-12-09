@@ -6,7 +6,7 @@
 # pass with this change. I1 guards the review's finding that a link Operon
 # cannot write through must still install. I2 undoes each part of the fix in
 # turn; every one turns a guard red.
-digest: "5e75439c17c03000"
+digest: "5de1314d5928ae2e"
 
 obligations:
   - F1 empirical-test :: cargo test --locked a_codex_config_that_cannot_be_read_is_left_as_it_was

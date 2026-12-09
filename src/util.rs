@@ -524,3 +524,16 @@ pub(crate) fn read_sidecar_or_set_aside<T: serde::de::DeserializeOwned>(
         Err(_) => (None, None),
     }
 }
+
+/// The notice, followed by what a person is told when one of Operon's own files
+/// could not be used and was moved aside (change 337).
+pub(crate) fn with_set_aside_notice(notice: Option<String>, aside: &Path) -> Option<String> {
+    let warning = tf!(
+        "Operon の設定ファイルを読めなかったため、{path} に退避しました。この設定は既定の内容から始まります。",
+        path = aside.display()
+    );
+    Some(match notice {
+        Some(existing) => format!("{existing} {warning}"),
+        None => warning,
+    })
+}

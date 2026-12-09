@@ -69,7 +69,7 @@ MUTATIONS = {
     ),
     # The words: the notice names where the file went.
     "notice-hides-the-copy": (
-        APP,
+        UTIL,
         "        path = aside.display()\n",
         '        path = { let _ = aside; "" }\n',
     ),

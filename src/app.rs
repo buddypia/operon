@@ -168,15 +168,6 @@ impl BackgroundKey {
     }
 }
 
-/// What a person is told when one of Operon's own files could not be used and
-/// was moved aside (change 337).
-pub(crate) fn set_aside_notice(aside: &Path) -> String {
-    tf!(
-        "Operon の設定ファイルを読めなかったため、{path} に退避しました。この設定は既定の内容から始まります。",
-        path = aside.display()
-    )
-}
-
 /// What a panic said, when it said it with a string.
 pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
@@ -1206,11 +1197,7 @@ impl OperonApp {
         let (session_arrangement, aside) = load_session_arrangement_reporting(&data_file);
         set_aside.extend(aside);
         for aside in set_aside {
-            let warning = set_aside_notice(&aside);
-            notice = Some(match notice {
-                Some(existing) => format!("{existing} {warning}"),
-                None => warning,
-            });
+            notice = with_set_aside_notice(notice, &aside);
         }
         let diff_annotations = DiffAnnotations {
             comments: rescued_comments.comments,
@@ -1472,11 +1459,7 @@ impl OperonApp {
             .collect();
         let (layout, aside) = load_workspace_layout_reporting(&app.data_file);
         if let Some(aside) = aside {
-            let warning = set_aside_notice(&aside);
-            app.notice = Some(match app.notice.take() {
-                Some(existing) => format!("{existing} {warning}"),
-                None => warning,
-            });
+            app.notice = with_set_aside_notice(app.notice.take(), &aside);
         }
         app.restore_workspace_layout(&layout);
         app.reopen_exited_workspace_tabs_on_load();
