@@ -1,0 +1,26 @@
+# The state of change 337. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "bugfix"
+  stage: "deploy"
+  status: "done"
+  attempts: "1 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "settings new-session status-detection"
+
+# One sentence, for a session that has just arrived and read nothing else. What
+# to do next — not what happened. If it needs a semicolon it is too long.
+resume: "Closed; package from main with bash scripts/package-macos.sh on the person's word."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; the five new tests and every_translation_table_is_sorted_by_message_id pass, and so do the hook, account, arrangement and settings tests around them — the full suite runs on CI for the branch head, locally it is load-bound (load average 200-280 from other work); again with main (335, 336) merged in and the notice moved to src/util.rs, fmt and clippy clean and the 337, 336 and 335 tests, perf_322_r6_png_tree_and_palette_caches, the translation tests and the notice tests pass, 38 of 38"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 with main (335, 336) merged in: largest_module_lines 9494 (diagnose) is src/app.rs, 9480 on main plus this change's 14 lines, under the 9500 perf_322_r6_png_tree_and_palette_caches holds it to; unsafe_blocks 5 (diagnose, 336's killpg block) and approval_escapes 1 (warn) are main's, this change adds no unsafe"
+  release-binary: "machine passed touches src/, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh on the person's word after landing"
+  failing-test-first: "machine passed with main's src/util.rs, src/app.rs, src/tmux/hooks.rs, src/agents/accounts.rs, src/agents/settings.rs and src/ui/session_tree.rs in place all four fail: the Codex install returned Ok over a non-UTF-8 config, both links became plain files, the backup held Operon's install, and no sidecar was set aside; with this change they pass"
+  guards-verified-by-mutation: "machine passed 7 of 7 caught, each by a failing test and none by a build error: python3 docs/sdlc/changes/337-an-unreadable-file-is-not-an-empty-one/mutations.py (1304 s); with main (335, 336) merged in every mutation target still occurs once; notice-hides-the-copy, which moved to src/util.rs with the notice, was applied by hand and an_unusable_sidecar_is_set_aside_and_said failed; CI re-runs the whole sweep on the branch head"
+  approval: "human passed the person answered 「承認」 on 2026-12-09 to the report naming this pull request and asking to merge #18, #19 and #20 in that order (approvals.log)"

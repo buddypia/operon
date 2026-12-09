@@ -78,18 +78,28 @@ pub(crate) fn recent_agent_settings_path(data_file: &Path) -> PathBuf {
 }
 
 /// A file that cannot be read or cannot be parsed returns empty settings, which
-/// defaults gracefully to standard CLI behavior.
+/// defaults gracefully to standard CLI behavior. Such a file is moved aside
+/// first, so the next launch does not record its settings over it (change 337).
+#[cfg(test)]
 pub(crate) fn load_recent_agent_settings(data_file: &Path) -> RecentAgentSettings {
-    let path = recent_agent_settings_path(data_file);
-    match fs::metadata(&path) {
-        Ok(metadata) if metadata.len() <= RECENT_AGENT_SETTINGS_FILE_MAX_BYTES => {}
-        _ => return RecentAgentSettings::default(),
-    }
-    let mut settings = fs::read(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<RecentAgentSettings>(&raw).ok())
-        .unwrap_or_default();
+    load_recent_agent_settings_reporting(data_file).0
+}
 
+/// `load_recent_agent_settings`, and where a file it could not use was moved.
+pub(crate) fn load_recent_agent_settings_reporting(
+    data_file: &Path,
+) -> (RecentAgentSettings, Option<PathBuf>) {
+    let (settings, aside) = read_sidecar_or_set_aside::<RecentAgentSettings>(
+        &recent_agent_settings_path(data_file),
+        RECENT_AGENT_SETTINGS_FILE_MAX_BYTES,
+    );
+    (
+        sanitized_recent_agent_settings(settings.unwrap_or_default()),
+        aside,
+    )
+}
+
+fn sanitized_recent_agent_settings(mut settings: RecentAgentSettings) -> RecentAgentSettings {
     // Sanitize loaded settings against currently known options for each agent.
     for (agent, launch_settings) in settings.agents.iter_mut() {
         sanitize_agent_launch_settings(agent, launch_settings);

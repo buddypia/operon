@@ -1,0 +1,17 @@
+# The evidence for change 337. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1-F4 failed with main's sources in place (the Codex config overwritten, both
+# links replaced, the backup holding Operon's install, no file set aside) and
+# pass with this change. I1 guards the review's finding that a link Operon
+# cannot write through must still install. I2 undoes each part of the fix in
+# turn; every one turns a guard red.
+digest: "5de1314d5928ae2e"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked a_codex_config_that_cannot_be_read_is_left_as_it_was
+  - F2 empirical-test :: cargo test --locked a_linked_agent_config_is_written_through_its_link
+  - F3 empirical-test :: cargo test --locked an_agent_config_backup_keeps_the_original
+  - F4 empirical-test :: cargo test --locked an_unusable_sidecar_is_set_aside_and_said
+  - I1 empirical-test :: cargo test --locked a_link_into_a_place_operon_cannot_write_still_installs
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/337-an-unreadable-file-is-not-an-empty-one/mutations.py
