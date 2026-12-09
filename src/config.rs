@@ -414,6 +414,10 @@ pub(crate) const HOOK_HEADER_MAX_BYTES: usize = 8 * 1024;
 /// evidence: past this the screen heuristic decides again, and the state is
 /// never promoted to "done" by the clock alone.
 pub(crate) const HOOK_STALE_AFTER_SECONDS: u64 = 30 * 60;
+/// How long the hooks must have been quiet about a Working turn before an idle
+/// screen may end it (change 340). Longer than one poll, so a prompt still on
+/// screen when the turn's first event lands is not read as its end.
+pub(crate) const HOOK_WORKING_SCREEN_GRACE_SECONDS: u64 = 15;
 pub(crate) const HOOK_LAST_MESSAGE_MAX_CHARS: usize = 200;
 /// How much of another CLI's settings file the installer will read. Every one
 /// seen is a few kilobytes; a file past this is left alone with a notice.

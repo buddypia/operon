@@ -2757,6 +2757,37 @@ pub(crate) fn hook_status_is_fresh(status: &HookStatus, now: Instant) -> bool {
         < Duration::from_secs(HOOK_STALE_AFTER_SECONDS)
 }
 
+/// Whether the screen has shown that a turn the hooks opened is over, though
+/// no hook said so (change 340). Claude Code sends no `Stop` when the person
+/// interrupts a turn, so the hooks' Working would otherwise outrank an idle
+/// prompt for half an hour. Only a Working the hooks have been quiet about for
+/// a while counts, and only when the screen reads idle as many polls in a row
+/// as it needs to settle there. The tracker is left settled on idle, so the
+/// screen takes over without announcing a turn end nobody waited for.
+pub(crate) fn hooked_turn_ended_on_screen(
+    tracker: &mut ActivityTracker,
+    status: &HookStatus,
+    screen: AgentActivity,
+    now: Instant,
+) -> bool {
+    let quiet = now.saturating_duration_since(status.received_at)
+        >= Duration::from_secs(HOOK_WORKING_SCREEN_GRACE_SECONDS);
+    if status.activity != AgentActivity::Working || !quiet || screen != AgentActivity::Idle {
+        tracker.candidate = None;
+        return false;
+    }
+    let seen = match tracker.candidate {
+        Some((AgentActivity::Idle, seen)) => seen.saturating_add(1),
+        _ => 1,
+    };
+    tracker.candidate = Some((AgentActivity::Idle, seen));
+    if seen < ACTIVITY_CONFIRMATIONS {
+        return false;
+    }
+    tracker.settled = Some(AgentActivity::Idle);
+    true
+}
+
 /// One of Claude's usage windows, as its status line reports it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct UsageWindow {
