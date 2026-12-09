@@ -5257,6 +5257,161 @@ pub(crate) fn a_job_that_panics_gives_its_key_back() {
         "the key was not given back"
     );
 }
+
+/// Change 341: a job that panicked leaves nothing waiting on screen. Change
+/// 336 gave its key back, but a model download still held its handle, a file
+/// still opening was an empty tab that could be saved over the file, and a
+/// folder being made kept the sheet waiting.
+#[test]
+pub(crate) fn a_panicked_job_leaves_nothing_waiting_on_screen() {
+    let panics = || -> BackgroundResult { panic!("simulated panic in a background job") };
+    let (mut app, project, root) = app_with_open_file("panicked-341", "notes.md", "# notes\n");
+
+    // The read of a second file panics: its tab says so and cannot be edited.
+    fs::write(root.join("kept.md"), "# kept\n").unwrap();
+    let id = project_document(&project, "kept.md");
+    let key = BackgroundKey::FileOpen(id.clone());
+    app.background_tasks.insert(key.clone());
+    app.open_document(&project, PathBuf::from("kept.md"));
+    app.background_tasks.remove(&key);
+    app.spawn_background(key.clone(), panics);
+    wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+    let index = app.document_index(&id).expect("the tab is open");
+    let read_only = app.open_documents[index].read_only.clone();
+    assert!(
+        read_only.is_some_and(|reason| reason.contains("simulated panic")),
+        "開けなかったファイルが空の編集できるタブになりました"
+    );
+
+    // A model download that panics fails, and a later fetch can start.
+    app.knowledge.download = Some(ModelDownloadHandle {
+        cancel: Arc::new(AtomicBool::new(false)),
+        progress: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        finished: Arc::new(AtomicBool::new(false)),
+    });
+    app.knowledge.model = ModelState::Downloading;
+    app.spawn_background(BackgroundKey::ModelDownload, panics);
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::ModelDownload,
+        Duration::from_secs(30),
+    );
+    assert!(
+        app.knowledge.download.is_none(),
+        "止まったダウンロードが次の取得を塞いでいます"
+    );
+    assert!(
+        matches!(&app.knowledge.model, ModelState::Failed(reason) if reason.contains("simulated panic")),
+        "{:?}",
+        app.knowledge.model
+    );
+
+    // A folder whose creation panics gives the sheet its footer back.
+    app.choose_project_folder();
+    app.folder_picker.as_mut().unwrap().creating = true;
+    app.spawn_background(BackgroundKey::FolderCreate, panics);
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::FolderCreate,
+        Duration::from_secs(30),
+    );
+    assert!(
+        !app.folder_picker
+            .as_ref()
+            .expect("the sheet stays")
+            .creating,
+        "止まったフォルダ作成がシートを待たせています"
+    );
+
+    // A restore that panics closes its own window, not another restore's.
+    let import_id = Uuid::new_v4();
+    let progress = |import_id| RestoreProgress {
+        import_id,
+        source: CliProvider::Claude,
+        source_conversation: "conversation".to_owned(),
+        destination: CliProvider::Codex,
+        last_user_message: "直して".to_owned(),
+        started_at: Instant::now(),
+    };
+    app.restore_progress = Some(progress(Uuid::new_v4()));
+    let key = BackgroundKey::FullHistoryImport(import_id);
+    app.spawn_background(key.clone(), panics);
+    wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+    assert!(app.restore_progress.is_some(), "別の復元の表示を閉じました");
+    app.restore_progress = Some(progress(import_id));
+    app.spawn_background(key.clone(), panics);
+    wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+    assert!(
+        app.restore_progress.is_none(),
+        "止まった復元の表示が残っています"
+    );
+
+    // A launch that panics failed: the session says so, the window offers a
+    // retry, and a quiet launch does not make the next one quiet.
+    for empty in [false, true] {
+        let session_id = Uuid::new_v4();
+        app.store.sessions.push(Session {
+            id: session_id,
+            project_id: project.id,
+            name: "launch".to_owned(),
+            goal: String::new(),
+            agent: "claude".to_owned(),
+            tmux_name: managed_tmux_name(session_id),
+            created_at: now(),
+            launched_at: Some(now()),
+            status: SessionStatus::Starting,
+            worktree_path: Some(root.clone()),
+            branch: None,
+            agent_command: "claude".to_owned(),
+            native_session_id: None,
+            native_session_path: None,
+            origin: None,
+            depends_on: Vec::new(),
+        });
+        app.launch_progress = Some(LaunchProgress {
+            session_id,
+            project_name: "p".to_owned(),
+            worktree_path: root.clone(),
+            agent: "claude".to_owned(),
+            agent_command: "claude".to_owned(),
+            goal: String::new(),
+            started_at: Instant::now(),
+            failure: None,
+            dismissed: true,
+        });
+        app.quiet_launches.insert(session_id);
+        let key = if empty {
+            BackgroundKey::EmptySessionStart(session_id)
+        } else {
+            BackgroundKey::SessionStart(session_id)
+        };
+        app.spawn_background(key.clone(), panics);
+        wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+        let status = app
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| session.status.clone());
+        assert_eq!(
+            status,
+            Some(SessionStatus::Failed),
+            "止まった起動が起動中のままです ({key:?})"
+        );
+        let progress = app.launch_progress.as_ref().expect("the window stays");
+        assert!(
+            progress.failure.is_some() && !progress.dismissed,
+            "起動の表示が失敗を示していません ({key:?})"
+        );
+        if !empty {
+            assert!(
+                !app.quiet_launches.contains(&session_id),
+                "止まった起動の「静かに」が次の起動に残っています"
+            );
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
 #[test]
 pub(crate) fn recognizes_git_metadata_without_spawning_a_process() {
     let root = temporary_root().join(format!("operon-git-meta-{}", Uuid::new_v4()));

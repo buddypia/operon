@@ -1,0 +1,11 @@
+# The evidence for change 341. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1 failed with main's src/app.rs in place and no src/app/panicked_job.rs (the
+# tab a panicked read left was empty and editable) and passes with this change.
+# I1 removes each arm of the release and its call in turn; every one turns F1 red.
+digest: "a989427adbcda643"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked a_panicked_job_leaves_nothing_waiting_on_screen
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/341-a-panicked-job-leaves-nothing-waiting/mutations.py
