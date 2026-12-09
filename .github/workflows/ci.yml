@@ -19,6 +19,7 @@ name: CI
 # Change 242 added a fourth, `verify`, which re-runs the evidence a change
 # recorded. A branch push now starts three here (`package` is main-only) and
 # two in harness.yml: five, which is the account's ceiling and not past it.
+# Change 343's `audit` runs on Linux and takes none of the five.
 
 on:
   push:
@@ -151,6 +152,32 @@ jobs:
           fi
       - name: Re-run every recorded obligation
         run: bash scripts/run-obligations.sh origin/main
+
+  # Change 343. The weekly scan (scheduled-scan.yml) failed three Mondays in
+  # a row and every change merged meanwhile, because nothing in the merge gate
+  # asked about advisories; its result reached a person only through the next
+  # `make wt.new`. Here an advisory for a crate the macOS app builds turns the
+  # branch red, so the change in flight meets it. scripts/check-audit.sh is the
+  # same verdict the scan uses: a Linux-only crate is listed and does not fail,
+  # and a report that cannot be read is not a pass. Linux, because cargo audit
+  # and cargo tree read Cargo.lock and build nothing, and a macOS job would take
+  # one of the account's five.
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      # Installed from source rather than through a third-party action, as the
+      # scan does, so the only supply chain this job adds is the one it audits.
+      - name: Install cargo-audit
+        run: cargo install --locked cargo-audit
+      - name: Audit what the macOS app builds
+        run: |
+          cargo audit --json > audit.json || true
+          bash scripts/check-audit.sh audit.json
 
   package:
     name: macos app bundle packaging
