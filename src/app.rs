@@ -168,6 +168,15 @@ impl BackgroundKey {
     }
 }
 
+/// What a person is told when one of Operon's own files could not be used and
+/// was moved aside (change 337).
+pub(crate) fn set_aside_notice(aside: &Path) -> String {
+    tf!(
+        "Operon の設定ファイルを読めなかったため、{path} に退避しました。この設定は既定の内容から始まります。",
+        path = aside.display()
+    )
+}
+
 /// What a panic said, when it said it with a string.
 pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
@@ -1068,7 +1077,11 @@ impl OperonApp {
         if store.notifications_enabled {
             request_notification_authorization();
         }
-        let accounts = load_agent_accounts(&data_file);
+        // Change 337: a sidecar Operon could not use is moved aside before its
+        // default can be saved over it, and where it went is said here.
+        let mut set_aside = Vec::new();
+        let (accounts, aside) = load_agent_accounts_reporting(&data_file);
+        set_aside.extend(aside);
         // A notes file that stopped parsing is moved aside before anything can
         // replace it, and where it went is said out loud — an empty set that
         // overwrites twelve notes is the failure, not the empty set itself.
@@ -1149,7 +1162,8 @@ impl OperonApp {
             }
         }
         let page = initial_page(&store);
-        let recent_agent_settings = load_recent_agent_settings(&data_file);
+        let (recent_agent_settings, aside) = load_recent_agent_settings_reporting(&data_file);
+        set_aside.extend(aside);
         let selected_agent = recent_agent_settings
             .last_selected_agent
             .as_deref()
@@ -1185,9 +1199,19 @@ impl OperonApp {
         // The toggle lives beside the scripts rather than in the store: the
         // store is where a session's own history is kept, and this is a fact
         // about the machine's CLI configuration.
-        let hooks_enabled = load_hook_settings(&data_file).enabled;
+        let (hook_settings, aside) = load_hook_settings_reporting(&data_file);
+        set_aside.extend(aside);
+        let hooks_enabled = hook_settings.enabled;
         let setup_trust = load_setup_trust(&data_file);
-        let session_arrangement = load_session_arrangement(&data_file);
+        let (session_arrangement, aside) = load_session_arrangement_reporting(&data_file);
+        set_aside.extend(aside);
+        for aside in set_aside {
+            let warning = set_aside_notice(&aside);
+            notice = Some(match notice {
+                Some(existing) => format!("{existing} {warning}"),
+                None => warning,
+            });
+        }
         let diff_annotations = DiffAnnotations {
             comments: rescued_comments.comments,
             ..DiffAnnotations::default()
@@ -1446,7 +1470,14 @@ impl OperonApp {
             })
             .map(|session| session.id)
             .collect();
-        let layout = load_workspace_layout(&app.data_file);
+        let (layout, aside) = load_workspace_layout_reporting(&app.data_file);
+        if let Some(aside) = aside {
+            let warning = set_aside_notice(&aside);
+            app.notice = Some(match app.notice.take() {
+                Some(existing) => format!("{existing} {warning}"),
+                None => warning,
+            });
+        }
         app.restore_workspace_layout(&layout);
         app.reopen_exited_workspace_tabs_on_load();
         app.reopen_lost_workspace_tabs_on_load();

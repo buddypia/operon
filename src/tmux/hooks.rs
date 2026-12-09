@@ -317,13 +317,22 @@ pub(crate) fn hooks_enabled_by_default() -> bool {
 }
 
 pub(crate) fn load_hook_settings(data_file: &Path) -> HookSettings {
-    fs::read(hook_settings_path(data_file))
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<HookSettings>(&raw).ok())
-        .unwrap_or(HookSettings {
+    load_hook_settings_reporting(data_file).0
+}
+
+/// `load_hook_settings`, and where a file it could not use was moved (change
+/// 337): the next save would otherwise write the default switch, and no trust
+/// keys, over the person's.
+pub(crate) fn load_hook_settings_reporting(data_file: &Path) -> (HookSettings, Option<PathBuf>) {
+    let (settings, aside) =
+        read_sidecar_or_set_aside(&hook_settings_path(data_file), HOOK_SETTINGS_MAX_BYTES);
+    (
+        settings.unwrap_or(HookSettings {
             enabled: hooks_enabled_by_default(),
             codex_trust_keys: Vec::new(),
-        })
+        }),
+        aside,
+    )
 }
 
 pub(crate) fn save_hook_settings(data_file: &Path, settings: &HookSettings) -> Result<()> {
@@ -403,8 +412,9 @@ fn read_json_object(path: &Path) -> Result<serde_json::Map<String, serde_json::V
 }
 
 /// Writes a settings file only when its parsed content changed, keeping the
-/// mode it had and leaving one backup behind. The write itself is the store's:
-/// temporary file, flush, rename, directory flush.
+/// mode it had and the backup of what it held before Operon first wrote it.
+/// The write itself is the store's: temporary file, flush, rename, directory
+/// flush — made to the file a link points at, so the link stays one.
 fn write_json_object(
     path: &Path,
     value: &serde_json::Map<String, serde_json::Value>,
@@ -416,22 +426,68 @@ fn write_json_object(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mode = fs::metadata(path)
+    let target = written_path(path);
+    let mode = fs::metadata(&target)
         .ok()
         .map(|metadata| metadata.permissions().mode());
-    if path.exists() {
-        let _ = fs::copy(path, path.with_extension("operon.bak"));
-    }
+    keep_first_backup(path, &path.with_extension("operon.bak"))?;
     let encoded = serde_json::to_string_pretty(value)?;
     // A settings file this app did not create may be read-only, as
     // Antigravity's is. The rename needs the directory, not the file, and the
     // mode is put back so the file stays as its owner left it.
     if let Some(mode) = mode {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200));
+        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode | 0o200));
     }
-    write_file_atomically(path, format!("{encoded}\n").as_bytes())?.accept_best_effort_dir_sync();
+    let written = write_settings_file(path, &target, format!("{encoded}\n").as_bytes())?;
     if let Some(mode) = mode {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        let _ = fs::set_permissions(&written, fs::Permissions::from_mode(mode));
+    }
+    Ok(())
+}
+
+/// The file a write to `path` replaces: `path` itself, or the file it links
+/// to. A rename over a link replaces the link with a copy, so a config kept in
+/// a dotfiles repository and linked into place stopped being the one its CLI
+/// reads, and the repository stopped hearing about it (change 337). A link
+/// that leads nowhere is `path`, as before.
+fn written_path(path: &Path) -> PathBuf {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        }
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Writes `contents` to `target`, the file `path` leads to, and returns where
+/// it landed. A target that cannot be written — a link into a read-only store
+/// such as a Nix profile — is not a reason to leave the agent without hooks:
+/// the write then lands on `path` itself, replacing the link, which is what
+/// every write did before change 337.
+fn write_settings_file(path: &Path, target: &Path, contents: &[u8]) -> Result<PathBuf> {
+    if target != path {
+        if let Ok(written) = write_file_atomically(target, contents) {
+            written.accept_best_effort_dir_sync();
+            return Ok(target.to_path_buf());
+        }
+    }
+    write_file_atomically(path, contents)?.accept_best_effort_dir_sync();
+    Ok(path.to_path_buf())
+}
+
+/// Copies `path` to `backup` once: the backup is what the file held before
+/// Operon first wrote it, which is what a person who wants their own file back
+/// needs. It used to be refreshed before every write, so the second write made
+/// it a copy of Operon's first (change 337). A file that cannot be backed up is
+/// not written.
+fn keep_first_backup(path: &Path, backup: &Path) -> Result<()> {
+    if path.exists() && !backup.exists() {
+        fs::copy(path, backup).with_context(|| {
+            tf!(
+                "{path} の控えを作れないため、書き換えませんでした",
+                path = path.display()
+            )
+        })?;
     }
     Ok(())
 }
@@ -1902,24 +1958,34 @@ pub(crate) fn install_codex_hooks(
         entries.push((key, hash));
     }
     let config_path = codex_config_in(root);
-    let existing = fs::read_to_string(&config_path).unwrap_or_default();
+    // The person's own Codex config. Only a file that is not there is empty: one
+    // that cannot be read, or is not text, used to read as empty too, and the
+    // write below then replaced their model, profiles and servers with
+    // Operon's few lines (change 337).
+    let existing = match fs::read(&config_path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        read => read
+            .map_err(anyhow::Error::from)
+            .and_then(|raw| String::from_utf8(raw).map_err(anyhow::Error::from))
+            .with_context(|| {
+                tf!(
+                    "{path} を読み取れないため、書き換えませんでした",
+                    path = config_path.display()
+                )
+            })?,
+    };
     let updated = apply_codex_config(&existing, !remove_only, previous_keys, &entries);
     if updated != existing {
         if let Some(parent) = config_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mode = fs::metadata(&config_path)
+        let target = written_path(&config_path);
+        let mode = fs::metadata(&target)
             .ok()
             .map(|metadata| metadata.permissions().mode());
-        if config_path.exists() {
-            let _ = fs::copy(&config_path, config_path.with_extension("toml.operon.bak"));
-        }
-        write_file_atomically(&config_path, updated.as_bytes())?.accept_best_effort_dir_sync();
-        if let Some(mode) = mode {
-            let _ = fs::set_permissions(&config_path, fs::Permissions::from_mode(mode));
-        } else {
-            let _ = fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600));
-        }
+        keep_first_backup(&config_path, &config_path.with_extension("toml.operon.bak"))?;
+        let written = write_settings_file(&config_path, &target, updated.as_bytes())?;
+        let _ = fs::set_permissions(&written, fs::Permissions::from_mode(mode.unwrap_or(0o600)));
     }
     Ok(keys)
 }
