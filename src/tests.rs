@@ -91493,6 +91493,92 @@ fn unstarted_308_the_mark_outlives_a_stale_hook_but_not_a_turn_or_a_launch() {
 }
 
 #[test]
+/// Change 340: Claude Code sends no Stop when the person interrupts a turn, so
+/// the hooks' Working used to outrank an idle prompt for thirty minutes. Once
+/// the hooks have been quiet for a while, an idle screen on enough polls in a
+/// row ends the turn, without a notice. A Working that has just arrived, a
+/// screen still working in between, a question, or one idle reading do not.
+fn hook_340_an_interrupted_turn_ends_on_the_screen() {
+    let root = temporary_directory("hook-340-interrupted");
+    let (mut app, id, _) = app_with_two_sessions(&root);
+    let quiet = |app: &mut OperonApp, seconds: u64| {
+        if let Some(status) = app.hook_status.get_mut(&id) {
+            status.received_at = Instant::now() - Duration::from_secs(seconds);
+        }
+    };
+    let prompt = serde_json::json!({ "prompt": "直して" });
+    unstarted_308_hook(
+        &mut app,
+        id,
+        CliProvider::Claude,
+        "UserPromptSubmit",
+        prompt,
+    );
+    assert_eq!(app.session_activity_for(id), Some(AgentActivity::Working));
+
+    // The prompt can still be on screen when the turn's first event lands.
+    quiet(&mut app, 0);
+    for _ in 0..=ACTIVITY_CONFIRMATIONS {
+        let bodies = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+        assert!(bodies.is_empty());
+    }
+    assert_eq!(
+        app.session_activity_for(id),
+        Some(AgentActivity::Working),
+        "始まったばかりのターンを画面のプロンプトで終わらせました"
+    );
+
+    // Quiet for a minute: a working screen in between starts the count again.
+    quiet(&mut app, 60);
+    for screen in [
+        AgentActivity::Idle,
+        AgentActivity::Working,
+        AgentActivity::Idle,
+    ] {
+        app.session_activity_notifications(vec![(id, screen)]);
+    }
+    assert_eq!(
+        app.session_activity_for(id),
+        Some(AgentActivity::Working),
+        "続けて読めていないアイドルでターンを終わらせました"
+    );
+    let bodies = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    assert!(
+        !app.hook_status.contains_key(&id),
+        "中断されたターンがフックの作業中のまま残っています"
+    );
+    assert_eq!(app.session_activity_for(id), Some(AgentActivity::Idle));
+    assert!(
+        bodies.is_empty(),
+        "中断を完了として通知しました: {bodies:?}"
+    );
+    let bodies = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    assert!(
+        bodies.is_empty(),
+        "画面に戻ったときに通知しました: {bodies:?}"
+    );
+
+    // A question the hooks reported is not something the screen can close.
+    let permission = serde_json::json!({ "tool_name": "Bash" });
+    unstarted_308_hook(
+        &mut app,
+        id,
+        CliProvider::Claude,
+        "PermissionRequest",
+        permission,
+    );
+    quiet(&mut app, 60);
+    for _ in 0..=ACTIVITY_CONFIRMATIONS {
+        app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    }
+    assert_eq!(
+        app.session_activity_for(id),
+        Some(AgentActivity::AwaitingInput)
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 /// Not started is a kind of idle: counted in アイドル, shown by its filter, and
 /// reached by the instruction sent to idle agents.
 fn unstarted_308_counts_as_idle_and_receives_a_broadcast() {

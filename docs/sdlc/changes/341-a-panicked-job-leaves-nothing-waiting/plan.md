@@ -55,6 +55,9 @@ replaces it, as it would for a real failure.
 ## Files that change
 
 - `src/app.rs` (the arm's call and the module line), `src/app/panicked_job.rs` (new)
+- `docs/features/index.yaml`, `docs/features/domains.yaml`: the new module
+  belongs to app-shell and to the shell domain, which own the app's
+  background work
 - `src/tests.rs`, `CHANGELOG.md`, and this change's records
 
 ## Verification

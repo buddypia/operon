@@ -3,24 +3,24 @@
 
 state:
   route: "bugfix"
-  stage: "test"
-  status: "in-progress"
+  stage: "deploy"
+  status: "done"
   attempts: "1 3"
   questions: "0 7"
   autonomy: "full"
   risk: "low"
   readiness: "go"
   screen: "n/a"
-  features: "session-lifecycle files-editor knowledge project-list history-handoff"
+  features: "app-shell session-lifecycle files-editor knowledge project-list history-handoff"
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Merge main in (339 and 340), record the digest against it, then push and open the pull request."
+resume: "Closed; package from main with bash scripts/package-macos.sh, which the person's 他も承認するから全て進めて already asked for."
 
 contract:
-  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; a_panicked_job_leaves_nothing_waiting_on_screen, a_job_that_panics_gives_its_key_back, the folder_317 tests and the document tests pass, 23 of 23; the full suite runs on CI for the branch head"
-  bands: "machine passed bash scripts/check-bands.sh exits 0: src/app.rs is 9496 on main before 339 (main's 9494 plus the module line and the call), under the 9500 cap; unsafe_blocks 5 (diagnose) and approval_escapes 1 (warn) are main's"
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; a_panicked_job_leaves_nothing_waiting_on_screen, a_job_that_panics_gives_its_key_back, the folder_317 tests and the document tests pass, 23 of 23; the full suite runs on CI for the branch head; again with main (338, 339, 340) merged in and src/app/panicked_job.rs claimed by app-shell and the shell domain, fmt and clippy clean and these tests with the catalogue, domain and change-record tests, perf_322 and hook_340 pass, 91 of 91"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: src/app.rs is 9496 on main before 339 (main's 9494 plus the module line and the call), under the 9500 cap, and 9060 with main (339, 340) merged in; unsafe_blocks 5 (diagnose) and approval_escapes 1 (warn) are main's"
   release-binary: "machine passed yes: src/app.rs and src/app/panicked_job.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing (given: 他も承認するから全て進めて)"
   failing-test-first: "machine passed with main's src/app.rs in place and src/app/panicked_job.rs set aside the test builds and fails: 開けなかったファイルが空の編集できるタブになりました (the panicked read left an empty, editable tab); with this change it passes"
-  guards-verified-by-mutation: "machine passed 9 of 9 caught, each by the test failing after it ran (the job's simulated panic is printed first) and none by a build error: python3 docs/sdlc/changes/341-a-panicked-job-leaves-nothing-waiting/mutations.py"
+  guards-verified-by-mutation: "machine passed 9 of 9 caught, each by the test failing after it ran (the job's simulated panic is printed first) and none by a build error: python3 docs/sdlc/changes/341-a-panicked-job-leaves-nothing-waiting/mutations.py; again with main (338, 339, 340) merged in, 9 of 9 caught (237 s)"
   approval: "human passed the person answered 「333 承認。他も承認するから全て進めて」 on 2026-12-09 to the report listing the open proposals, this one among them (approvals.log)"
