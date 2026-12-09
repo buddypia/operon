@@ -3,8 +3,8 @@
 
 state:
   route: "refactor"
-  stage: "test"
-  status: "in-progress"
+  stage: "deploy"
+  status: "done"
   attempts: "1 2"
   questions: "0 7"
   autonomy: "full"
@@ -15,11 +15,11 @@ state:
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Push, open the pull request and wait for CI, then merge main in once the changes before it land."
+resume: "Closed; package from main with bash scripts/package-macos.sh, which the person's 他も承認するから全て進めて already asked for."
 
 contract:
-  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; the poll_344 tests, the poll's own tests (session_poll, status_291, pane_288, every_terminal, unstarted_308, session_activity, sessions_running, lost, exited, relaunch, hook_340, a_terminal_takes), the catalogue and change-record tests and perf_322 pass, 80 of 80; poll_344_the_listing_agrees_with_tmux_per_session ran against a real tmux here; the full suite runs on CI for the branch head"
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; the poll_344 tests, the poll's own tests (session_poll, status_291, pane_288, every_terminal, unstarted_308, session_activity, sessions_running, lost, exited, relaunch, hook_340, a_terminal_takes), the catalogue and change-record tests and perf_322 pass, 80 of 80; poll_344_the_listing_agrees_with_tmux_per_session ran against a real tmux here; the full suite ran on CI for 6bd8622 and passed; again with main (341) merged in, fmt and clippy clean and the same tests with a_panicked_job_leaves_nothing_waiting_on_screen pass, 81 of 81"
   bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9409 (diagnose) is src/app/screens.rs, main's and untouched; src/app.rs goes from 9058 to 9063 and src/tmux.rs to 1953, both under the 9500 cap; unsafe_blocks 5 (diagnose) and approval_escapes 1 (warn) are main's"
   release-binary: "machine passed yes: src/tmux.rs and src/app.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing (given: 他も承認するから全て進めて)"
-  guards-verified-by-mutation: "machine passed 5 of 5 caught, each by a failing test and none by a build error: python3 docs/sdlc/changes/344-one-tmux-listing-per-poll/mutations.py (172 s)"
+  guards-verified-by-mutation: "machine passed 5 of 5 caught, each by a failing test and none by a build error: python3 docs/sdlc/changes/344-one-tmux-listing-per-poll/mutations.py (172 s); again with main (341) merged in, 5 of 5 caught"
   approval: "human passed the person answered 「333 承認。他も承認するから全て進めて」 on 2026-12-09 to the report listing the open proposals, this one among them (approvals.log)"
