@@ -16,6 +16,7 @@
 13. The workspace (project shown, every project's groups and tabs in order, front tabs, split layout and shares, focus, selected session, already-placed sessions) is written to `workspace-layout.json` within one two-second tick of a change and at quit, and read back at start. A session tab the person closed is not reopened by the next start. Pinned by `the_workspace_comes_back_after_a_relaunch`.
 14. At start, a session that was running at the last quit whose terminal is gone is started again in place; a clean exit, or a stale Exited tab with a dead pane, becomes a plain login shell in the same tab (scrollback kept); a forced or abnormal end during a live run is restored in place with a toast 「強制終了されたセッションを自動で復元しました: {name}」 (or 「…を {count} 件自動で復元しました。」). Consecutive crashes within 15 seconds stop auto-restore and leave the session in 要対応. Pinned by `sessions_running_at_the_quit_come_back_when_their_terminal_is_gone`, `status_291_midrun_crash_auto_restores_in_same_tab_with_toast` and `status_291_auto_restore_cooldown_stops_crash_loop_until_manual_retry`.
 15. Output reaches the pane from an event-driven tmux watcher for each visible Active session (at most 4); a snapshot identical in theme, text and cursor wakes nothing. Text is laid out where it is captured, not on the frame, and cached per pane and row. Pinned by `every_terminal_on_screen_is_polled_and_read`, `terminal_276_unchanged_text_is_not_laid_out_again`.
+16. A click that hands text to an agent's pane (diff notes' 「セッションにまとめて送る」, a commit failure's 「AI で修正」, the editor's 「エージェントに送る」, the pane menu's 「直近のエラーをエージェントに送る」) returns at once: the text and Enter go to tmux off the frame, and the notice comes with tmux's answer. Diff notes count as sent only once tmux took them; a failed send leaves them unsent. A second click while a send to the same pane is in flight starts nothing (change 342). Pinned by `sends_342_a_click_returns_before_tmux_answers`, `sends_342_an_answer_says_what_was_sent`.
 
 ## States
 - Queued session: 「開始待機中のため、まだターミナル出力はありません。」
@@ -34,6 +35,7 @@
 - ⌘/⌥-click is the only gesture that opens a path in Operon; a plain click never steals the agent's input.
 - A resize is sent to tmux only once the size has settled (the first one at once), not on every frame of a drag.
 - Terminal layout work is never done on the draw path for text already laid out off-frame; unchanged captures cause no repaint.
+- No click that hands text to an agent's pane waits on tmux on the frame (change 342).
 - Every tmux session sets `remain-on-exit-format` to empty so no "Pane is dead" footer is written into a managed pane.
 - A stop of a port holder is refused for PID 0, PID 1, Operon's own PID, and when the holder changed.
 
@@ -57,6 +59,7 @@
 - `src/app/terminal_output.rs::is_layout_dragging`, `is_any_drag_active`, `finish_layout_drag`, `sync_visible_sessions_and_streams` track dock/divider/pane drags, defer `tmux resize-window` until release, and avoid redundant stream watcher clones and background polls mid-drag.
 - `src/ui/session_tree.rs::WorkspaceTabs::can_move_tab` validates pane drop fit from layout geometry alone without cloning tab groups.
 - `src/app/launch_menu.rs::ui_workspace_launch_menu`, `launch_workspace_agent`, `workspace_agent_launch` and `WORKSPACE_LAUNCH_CHOICES` are the + menu and its checked launches.
+- `src/app/agent_send.rs::AgentSend`, `send_to_agent`, `finish_agent_send` type a click's text into an agent's pane off the frame and say what was sent.
 - `src/app/terminal_paths.rs::TERMINAL_PATH_MENU`, `resolve_terminal_path_with_scan`, `open_terminal_path_menu`, `apply_terminal_path_menu_choice` are the right-click menu and bare-name resolution.
 - `src/app/terminal_output.rs::TerminalStreamManager`, `lay_out_capture`, `terminal_empty_placeholder`, `flush_terminal_input`, `request_terminal_resize` feed and size the pane.
 - `src/app/relaunch.rs::restore_workspace_layout`, `workspace_layout_snapshot`, `save_workspace_layout_if_changed` keep the workspace across relaunches; `relaunch_remembered_sessions` and `reopen_exited_session_as_shell` bring terminals back.

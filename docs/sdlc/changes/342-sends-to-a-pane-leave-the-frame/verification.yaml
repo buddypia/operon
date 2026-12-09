@@ -1,0 +1,14 @@
+# The evidence for change 342. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1 failed with main's src/app.rs and src/app/screens.rs in place (the review
+# note's click had already set its notice when it returned) and passes with
+# this change. F2 pins what each answer says and that a note counts as sent
+# only once tmux took it. I1 undoes each claim in turn; every one turns a test
+# red.
+digest: "a1dc4a1898a591ab"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked sends_342_a_click_returns_before_tmux_answers
+  - F2 empirical-test :: cargo test --locked sends_342_an_answer_says_what_was_sent
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/342-sends-to-a-pane-leave-the-frame/mutations.py

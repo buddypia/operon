@@ -9252,11 +9252,7 @@ impl OperonApp {
                 self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
                 return;
             }
-            let inputs = [TerminalInput::Text(msg), TerminalInput::Key("Enter".into())];
-            self.notice = Some(match tmux_send_input(&tmux, &inputs) {
-                Ok(()) => tr("コード文脈をエージェントに送りました。").into(),
-                Err(error) => tf!("エージェントに送れませんでした: {error}", error = error),
-            });
+            self.send_to_agent(tid, tmux, AgentSend::CodeContext, move || msg);
         } else {
             self.open_project_session_setup(project_id);
             self.goal_input = if self.goal_input.trim().is_empty() {
@@ -9297,14 +9293,8 @@ impl OperonApp {
             self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
             return;
         }
-        let inputs = [
-            TerminalInput::Text(format!("```\n{err_block}\n```")),
-            TerminalInput::Key("Enter".into()),
-        ];
-        self.notice = Some(match tmux_send_input(&tmux, &inputs) {
-            Ok(()) => tr("直近のエラーをエージェントに送りました。").into(),
-            Err(error) => tf!("エラーを送れませんでした: {error}", error = error),
-        });
+        let text = format!("```\n{err_block}\n```");
+        self.send_to_agent(tid, tmux, AgentSend::TerminalError, move || text);
     }
 
     pub(crate) fn launch_parallel_arena_sessions(&mut self, project: &Project) {
