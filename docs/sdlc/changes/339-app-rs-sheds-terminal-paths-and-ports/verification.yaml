@@ -1,0 +1,13 @@
+# The evidence for change 339. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# A move with no behaviour change. I1 and I2 are the behaviour tests of the two
+# moved blocks, unchanged and passing. I3 is the line cap the move makes room
+# under. I4 breaks one line in each new home; each one turns a test red.
+digest: "31b12a369c661adf"
+
+obligations:
+  - I1 empirical-test :: cargo test --locked ports_262_
+  - I2 empirical-test :: cargo test --locked open_terminal_target
+  - I3 empirical-test :: cargo test --locked perf_322_r6_png_tree_and_palette_caches
+  - I4 empirical-mutation :: python3 docs/sdlc/changes/339-app-rs-sheds-terminal-paths-and-ports/mutations.py

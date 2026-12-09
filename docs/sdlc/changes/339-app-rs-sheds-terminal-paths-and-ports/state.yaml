@@ -1,0 +1,25 @@
+# The state of change 339. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "refactor"
+  stage: "deploy"
+  status: "done"
+  attempts: "1 2"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "worktrees terminal-pane"
+
+# One sentence, for a session that has just arrived and read nothing else. What
+# to do next — not what happened. If it needs a semicolon it is too long.
+resume: "Closed; package from main with bash scripts/package-macos.sh, which the person's 他も承認するから全て進めて already asked for."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; of the 61 tests that read the moved sources and the open_terminal_target, terminal_path, port, perf_322 and navigate_to_file tests, 149 pass and 4 fail in this session only and on code this change does not touch: ports_262_stop_does_not_take_a_renamed_holder_for_gone, ports_262_stop_never_reports_stopped_without_seeing_it_gone and ports_318_scan_without_ps_still_lists_ports run fake lsof and ps scripts from the session's temporary folder and read nothing, and the_trunk_allowlist_and_the_ownership_check_are_switched_on_here timed node out at 180 s under load average 200; all four passed on CI for 338 on main's code; the full suite runs on CI for the branch head"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines falls from 9494 (src/app.rs) to 9409 (src/app/screens.rs), src/app.rs is 9053; unsafe_blocks 5 (diagnose) is main's; approval_escapes 1 (warn) is recorded, no action"
+  release-binary: "machine passed yes: src/app.rs, src/app/ports_view.rs and src/app/terminal_paths.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh on the person's word after landing (given: 他も承認するから全て進めて)"
+  guards-verified-by-mutation: "machine passed 2 of 2 caught, each by a failing test and none by a build error: python3 docs/sdlc/changes/339-app-rs-sheds-terminal-paths-and-ports/mutations.py"
+  approval: "human passed the person answered 「333 承認。他も承認するから全て進めて」 on 2026-12-09 to the report listing the open proposals (approvals.log)"

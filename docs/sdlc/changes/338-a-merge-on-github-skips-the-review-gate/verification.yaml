@@ -1,0 +1,15 @@
+# The evidence for change 338. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1 fails with main's tree (there is no scripts/check-landing.sh to run) and
+# passes with this change: a branch whose record names its last commit's diff
+# is refused, a record-only commit at the diff against main lands, the branch's
+# own gate is not asked, a conflict is refused, and a commit on main has nothing
+# to land. I1 undoes each part in turn; every one turns F1 red. By hand, against
+# history: `bash scripts/check-landing.sh ec130c2 8119325` (#20) is refused,
+# naming 5de1314d against 061ebedb; #18 and #19 on their mains are taken.
+digest: "058dac71d3e171cd"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked a_landing_is_judged_as_the_merge_it_makes
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/338-a-merge-on-github-skips-the-review-gate/mutations.py

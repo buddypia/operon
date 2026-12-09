@@ -25800,6 +25800,107 @@ pub(crate) fn the_review_gate_refuses_what_it_says_it_refuses_after_a_landing() 
 }
 
 #[test]
+/// Change 338: a landing is judged by the merge commit it makes, before
+/// anyone merges. A branch whose record names its last commit's diff — #20,
+/// which GitHub merged as 07cfa20 and the git hook refused only on the pull —
+/// is refused, and the record-only commit carrying the digest against main
+/// lets it land. A branch cannot vouch for itself with its own copy of the
+/// gate, a conflict with main is not a pass, and a commit already on main has
+/// nothing to land.
+pub(crate) fn a_landing_is_judged_as_the_merge_it_makes() {
+    let all = REVIEW_GATE_ALL_APPROVE;
+    let mut c = GateChecks::default();
+    let f = ReviewGateFixture::landed();
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/check-landing.sh");
+    let landing = |head: &str| -> (Option<i32>, String) {
+        let output = f
+            .command("bash")
+            .arg(&script)
+            .args([head, "main"])
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )
+    };
+
+    // Two code commits, each recorded at its own diff: the commit gate takes
+    // both, and the merge's diff is neither.
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    for line in ["// first\n", "// second\n"] {
+        f.append("src/store.rs", line);
+        f.append(
+            "docs/sdlc/changes/900-fixture/state.yaml",
+            &format!("resume: \"{}\"\n", line.trim()),
+        );
+        f.git(&["add", "-A"]);
+        let own = f.current_digest();
+        f.record(&own, all);
+        f.git(&["add", "-A"]);
+        f.git(&["commit", "-q", "-m", line.trim()]);
+    }
+    c.check(
+        "a record at the last commit's diff",
+        landing("topic"),
+        1,
+        "判定が古い diff のものです",
+    );
+
+    // A branch that edits its gate to pass everything is still judged by main's.
+    f.git(&["checkout", "-q", "-b", "vouches-for-itself"]);
+    f.write(
+        "scripts/check-review.sh",
+        "#!/usr/bin/env bash\nexit 0\n# operon: end of scripts/check-review.sh\n",
+    );
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "a gate that passes everything"]);
+    c.check(
+        "the branch's own gate",
+        landing("vouches-for-itself"),
+        1,
+        "❌ BLOCK",
+    );
+    f.git(&["checkout", "-q", "topic"]);
+
+    // The record-only commit the convention asks for: the digest against main.
+    let against_main = f.current_digest_with(&["--against", "main"]);
+    f.record(&against_main, all);
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "re-verdict at the diff against main"]);
+    c.check(
+        "a record at the diff against main",
+        landing("topic"),
+        0,
+        "✅ SHIP",
+    );
+    c.check(
+        "a commit already on main",
+        landing("main"),
+        0,
+        "nothing to land",
+    );
+
+    // Main moved over the same lines: a conflict is a refusal, not a pass.
+    f.git(&["checkout", "-q", "main"]);
+    f.append("src/store.rs", "// main moved\n");
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "main moved"]);
+    c.check(
+        "a branch that conflicts with main",
+        landing("topic"),
+        1,
+        "conflicts with main",
+    );
+
+    c.finish();
+}
+
+#[test]
 /// The gate as git runs it, inside the commit: `-a`, `--no-verify`, `-C`,
 /// amends, refs that are not branches, a dangling ref, `pack-refs`, a root
 /// commit and a merge.

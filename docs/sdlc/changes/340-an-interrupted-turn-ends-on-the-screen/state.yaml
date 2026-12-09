@@ -3,8 +3,8 @@
 
 state:
   route: "bugfix"
-  stage: "test"
-  status: "in-progress"
+  stage: "deploy"
+  status: "done"
   attempts: "1 3"
   questions: "0 7"
   autonomy: "full"
@@ -15,12 +15,12 @@ state:
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Push the branch and open the pull request, then merge main in after 339 lands and record the digest again."
+resume: "Closed; package from main with bash scripts/package-macos.sh, which the person's 他も承認するから全て進めて already asked for."
 
 contract:
-  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; hook_340_an_interrupted_turn_ends_on_the_screen and the hook_, unstarted_308 and session_activity tests around it pass, 30 of 30; the full suite runs on CI for the branch head"
-  bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9499 (diagnose) is src/app.rs, main's 9494 plus this change's 5 lines, under the 9500 cap; 339 brings it to about 9058 once main is merged in; unsafe_blocks 5 (diagnose) and approval_escapes 1 (warn) are main's"
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; hook_340_an_interrupted_turn_ends_on_the_screen and the hook_, unstarted_308 and session_activity tests around it pass, 30 of 30; the full suite runs on CI for the branch head; again with main (338, 339) merged in, fmt and clippy clean and perf_322_r6_png_tree_and_palette_caches, the change-record tests and the hook, unstarted_308 and session_activity tests pass, 34 of 34"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9499 (diagnose) is src/app.rs, main's 9494 plus this change's 5 lines, under the 9500 cap; with main (339) merged in src/app.rs is 9058; unsafe_blocks 5 (diagnose) and approval_escapes 1 (warn) are main's"
   release-binary: "machine passed yes: src/app.rs, src/tmux/hooks.rs and src/config.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing (given: 他も承認するから全て進めて)"
   failing-test-first: "machine passed with main's src/app.rs, src/tmux/hooks.rs and src/config.rs in place the test builds and fails: 中断されたターンがフックの作業中のまま残っています (the hook state was still Working after two idle readings in a quiet minute); with this change it passes"
-  guards-verified-by-mutation: "machine passed 6 of 6 caught, each by a failing test and none by a build error: python3 docs/sdlc/changes/340-an-interrupted-turn-ends-on-the-screen/mutations.py (137 s)"
+  guards-verified-by-mutation: "machine passed 6 of 6 caught, each by a failing test and none by a build error: python3 docs/sdlc/changes/340-an-interrupted-turn-ends-on-the-screen/mutations.py (137 s); again with main (338, 339) merged in, 6 of 6 caught"
   approval: "human passed the person answered 「333 承認。他も承認するから全て進めて」 on 2026-12-09 to the report listing the open proposals, this one among them (approvals.log)"
