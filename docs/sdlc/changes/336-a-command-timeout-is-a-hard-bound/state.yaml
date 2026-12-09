@@ -1,0 +1,26 @@
+# The state of change 336. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "bugfix"
+  stage: "deploy"
+  status: "done"
+  attempts: "1 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "none"
+
+# One sentence, for a session that has just arrived and read nothing else. What
+# to do next — not what happened. If it needs a semicolon it is too long.
+resume: "Closed; package from main with bash scripts/package-macos.sh on the person's word."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; the eight exec and background tests pass (16 s) — the full suite runs on CI for the branch head, locally it is load-bound (load average 200-400 from other work)"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: unsafe_blocks 5 (diagnose; 4 on main) is the one killpg block, with its SAFETY argument; largest_module_lines 9480 (diagnose) is src/app.rs, 9448 on main plus this change's 32 lines; approval_escapes 1 (warn) is recorded, no action"
+  release-binary: "machine passed touches src/, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh on the person's word after landing"
+  failing-test-first: "machine passed with main's src/exec.rs and src/app.rs in place all three fail: a 15 s timeout came back after 125.1 s, a command that exited at once came back after 122.4 s, and the panicked job's key was still held after 30 s; with this change they pass in 16 s"
+  guards-verified-by-mutation: "machine passed 6 of 6 caught, each by a failing test and none by a build error: python3 docs/sdlc/changes/336-a-command-timeout-is-a-hard-bound/mutations.py (4247 s at load average 250)"
+  approval: "human passed the person answered 「承認」 on 2026-12-09 to the report naming this pull request and asking to merge #18, #19 and #20 in that order (approvals.log)"
