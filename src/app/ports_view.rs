@@ -401,3 +401,125 @@ fn port_menu_rows(
         });
     }
 }
+
+/// What is listening, and which session is serving it.
+impl OperonApp {
+    /// Ask for a reading, at most once every `PORT_SCAN_INTERVAL_SECONDS`.
+    ///
+    /// Called from the frame loop beside the session poll, never from a draw
+    /// path: reading the process table is work proportional to the machine, and
+    /// the answer is the same for thirty seconds either way.
+    pub(crate) fn request_port_scan(&mut self) {
+        if self.background_tasks.contains(&BackgroundKey::PortScan) {
+            return;
+        }
+        let due = self
+            .ports_scanned_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(PORT_SCAN_INTERVAL_SECONDS));
+        if !due {
+            return;
+        }
+        // Every project, whose root and git worktrees are folders a server can
+        // run in whether or not a session is open there (change 262), and
+        // every folder a session is working in.
+        // Not the 「未分類」 home folder, which would own every listener under
+        // it that no project claims (change 330).
+        let projects: Vec<(Uuid, PathBuf)> = registered_projects(&self.store.projects)
+            .map(|project| (project.id, project.path.clone()))
+            .collect();
+        let mut sessions: Vec<(Uuid, PathBuf)> = self
+            .store
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                session
+                    .worktree_path
+                    .clone()
+                    .map(|worktree| (session.project_id, worktree))
+            })
+            .collect();
+        sessions.sort();
+        sessions.dedup();
+        if projects.is_empty() && sessions.is_empty() {
+            // Nothing could be attributed, so nothing is worth reading. The
+            // clock still moves, so this does not spin.
+            self.ports_scanned_at = Some(Instant::now());
+            self.listening_ports.clear();
+            return;
+        }
+        let generation = self.ports_generation;
+        self.spawn_background(BackgroundKey::PortScan, move || {
+            BackgroundResult::ListeningPorts {
+                generation,
+                ports: scan_listening_ports(&projects, &sessions),
+            }
+        });
+    }
+
+    /// One session's ports, split by where they run (change 262): its own
+    /// folder, in port order so the row does not reshuffle between scans, and
+    /// the rest of its project, by folder and then port.
+    pub(crate) fn session_ports(&self, session: &Session) -> SessionPorts {
+        // A session with no worktree of its own runs in the project checkout
+        // (`landing_blocked_by_session`), so the project root is its folder.
+        let worktree = session.worktree_path.as_ref().or_else(|| {
+            self.store
+                .projects
+                .iter()
+                .find(|project| project.id == session.project_id)
+                .map(|project| &project.path)
+        });
+        let mut own = Vec::new();
+        let mut elsewhere = Vec::new();
+        for attributed in &self.listening_ports {
+            let Some(root) = attributed.root.as_ref() else {
+                continue;
+            };
+            if worktree.is_some_and(|worktree| root.spellings.contains(worktree)) {
+                own.push(attributed.clone());
+            } else if root.project_id == session.project_id {
+                elsewhere.push(attributed.clone());
+            }
+        }
+        own.sort_by_key(|attributed| attributed.port.port);
+        fn label(attributed: &AttributedPort) -> &str {
+            attributed
+                .root
+                .as_ref()
+                .map_or("", |root| root.label.as_str())
+        }
+        elsewhere.sort_by(|left, right| {
+            label(left)
+                .cmp(label(right))
+                .then(left.port.port.cmp(&right.port.port))
+        });
+        let origins = own
+            .iter()
+            .chain(&elsewhere)
+            .map(|attributed| (attributed.port.pid, self.port_origin(attributed)))
+            .collect();
+        SessionPorts {
+            own,
+            elsewhere,
+            origins,
+        }
+    }
+
+    /// Who started a listener, as the store stands now (change 318).
+    pub(crate) fn port_origin(&self, attributed: &AttributedPort) -> PortOrigin {
+        port_origin(attributed.process.as_deref(), &self.store.sessions)
+    }
+
+    /// Stop one listener in the background. The read that confirms it is
+    /// still the one the person chose, the signal, and the wait for it to go
+    /// all happen off the frame.
+    pub(crate) fn stop_port(&mut self, port: ListeningPort) {
+        if self.background_tasks.contains(&BackgroundKey::PortStop) {
+            return;
+        }
+        self.spawn_background(BackgroundKey::PortStop, move || {
+            let outcome = stop_listening_port(&port);
+            BackgroundResult::PortStopped { port, outcome }
+        });
+    }
+}
