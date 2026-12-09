@@ -3,8 +3,8 @@
 
 state:
   route: "bugfix"
-  stage: "test"
-  status: "in-progress"
+  stage: "deploy"
+  status: "done"
   attempts: "1 3"
   questions: "0 7"
   autonomy: "paused"
@@ -15,12 +15,12 @@ state:
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "Push, open the pull request, and read the dependency audit job's own run on Linux, which must be green on today's lock."
+resume: "Closed; nothing to package for it, since .github/, docs/ and src/tests.rs do not reach the app."
 
 contract:
-  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; an_advisory_in_what_ships_turns_the_branch_red, the_weekly_scan_fails_on_what_ships_and_says_so_to_the_next_change and the ci_, verify_job, risk_surface, review_gate, landing, gate_configuration, obligation and change-record tests pass, 46 of 46 (298 s); the full suite runs on CI for the branch head"
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; an_advisory_in_what_ships_turns_the_branch_red, the_weekly_scan_fails_on_what_ships_and_says_so_to_the_next_change and the ci_, verify_job, risk_surface, review_gate, landing, gate_configuration, obligation and change-record tests pass, 46 of 46 (298 s); the dependency audit job ran on Linux for 7debe28 and passed in both runs (2m45s and 3m28s) on that day's lock; again with main (342, 344) merged in, fmt and clippy clean and the same tests pass, 47 of 47 (333 s); the full suite runs on CI for the branch head"
   bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9409 (diagnose) is main's src/app/screens.rs and unsafe_blocks 5 (diagnose) is main's, this change adds to neither; approval_escapes 1 (warn) is recorded, no action"
   release-binary: "machine passed no: .github/, docs/ and src/tests.rs only, so /Applications/Operon.app does not go stale"
   failing-test-first: "machine passed with main's .github/workflows/ci.yml in place the test fails: CI（merge gate が待つ workflow）に依存の監査の job がありません; with this change it and the 195 verdict test pass, 2 of 2"
-  guards-verified-by-mutation: "machine passed 6 of 6 caught, each by the test failing and none by a build error: python3 docs/sdlc/changes/343-an-advisory-in-what-ships-turns-ci-red/mutations.py"
+  guards-verified-by-mutation: "machine passed 6 of 6 caught, each by the test failing and none by a build error: python3 docs/sdlc/changes/343-an-advisory-in-what-ships-turns-ci-red/mutations.py; again with main (342, 344) merged in, 6 of 6 caught (168 s)"
   approval: "human passed the person answered 「333 承認。他も承認するから全て進めて」 on 2026-12-09 to the report listing the open proposals, this one among them (CI に依存の監査がない。入れるかどうかは方針の判断が必要です), which is the decision 335 left to the person (approvals.log)"

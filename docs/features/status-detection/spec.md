@@ -32,6 +32,7 @@
 - The last `HOOK_SEEN_TOOL_IDS_MAX` (64) Claude tool-call ids are kept for ordering.
 - `PreCompact` is never registered (an aborted compaction would pin a session at working).
 - A reading is never used from a session whose launch token does not match.
+- A session poll asks tmux once, with `list-panes -a`, for every session's liveness and terminal device; only a screen is read per session (change 344).
 - Status labels stay in the four group words plus 「未開始」; no colour-only distinction.
 
 ## Code and tests
@@ -43,6 +44,7 @@
   - `src/tmux/hooks.rs::HookListener`, `serve_hook_connection`, `parse_hook_envelope`: the socket.
   - `src/tmux/hooks.rs::normalise_hook_event`, `HookReading`: an event to working/waiting/done.
   - `src/tmux/hooks.rs::apply_hook_reading`, `HookStatus`, `hook_status_is_fresh`: state machine, ordering guards, 30 minute freshness.
+  - `src/tmux.rs::tmux_panes`, `tmux_panes_result`, `TmuxPanes::observation`, `TmuxPanes::device`, `foreground_cli_on`: the poll's one listing, read per session as `tmux_observation` reads one.
   - `src/tmux.rs::detect_agent_activity`, `is_agent_working`, `has_running_turn_timer`, `is_agent_input_prompt`, `agent_status_tail`: screen reading.
   - `src/tmux.rs::observe_agent_activity`, `activity_notice`, `activity_notification_body`: confirmation and notices.
   - `src/tmux.rs::auto_approve_workspace_trust_prompt`, `workspace_trust_answer_keys`: trust prompt.
@@ -87,3 +89,4 @@
 - Change 301: Claude's tool hooks run async so every tool call is not blocked; the ordering guard (seen tool ids) absorbs the resulting races.
 - Change 308: 「未開始」 is a separate live state inside 「アイドル」, so a broadcast line cannot become another agent's first request by accident.
 - Change 292: the output watcher coalesces bursts and does not poll blindly.
+- Change 344: the poll's liveness is one `tmux list-panes -a`, not a `list-panes` per session and another per terminal; the capture stays per session, since it also feeds the conversation preview.

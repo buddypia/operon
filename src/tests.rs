@@ -5257,6 +5257,161 @@ pub(crate) fn a_job_that_panics_gives_its_key_back() {
         "the key was not given back"
     );
 }
+
+/// Change 341: a job that panicked leaves nothing waiting on screen. Change
+/// 336 gave its key back, but a model download still held its handle, a file
+/// still opening was an empty tab that could be saved over the file, and a
+/// folder being made kept the sheet waiting.
+#[test]
+pub(crate) fn a_panicked_job_leaves_nothing_waiting_on_screen() {
+    let panics = || -> BackgroundResult { panic!("simulated panic in a background job") };
+    let (mut app, project, root) = app_with_open_file("panicked-341", "notes.md", "# notes\n");
+
+    // The read of a second file panics: its tab says so and cannot be edited.
+    fs::write(root.join("kept.md"), "# kept\n").unwrap();
+    let id = project_document(&project, "kept.md");
+    let key = BackgroundKey::FileOpen(id.clone());
+    app.background_tasks.insert(key.clone());
+    app.open_document(&project, PathBuf::from("kept.md"));
+    app.background_tasks.remove(&key);
+    app.spawn_background(key.clone(), panics);
+    wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+    let index = app.document_index(&id).expect("the tab is open");
+    let read_only = app.open_documents[index].read_only.clone();
+    assert!(
+        read_only.is_some_and(|reason| reason.contains("simulated panic")),
+        "開けなかったファイルが空の編集できるタブになりました"
+    );
+
+    // A model download that panics fails, and a later fetch can start.
+    app.knowledge.download = Some(ModelDownloadHandle {
+        cancel: Arc::new(AtomicBool::new(false)),
+        progress: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        finished: Arc::new(AtomicBool::new(false)),
+    });
+    app.knowledge.model = ModelState::Downloading;
+    app.spawn_background(BackgroundKey::ModelDownload, panics);
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::ModelDownload,
+        Duration::from_secs(30),
+    );
+    assert!(
+        app.knowledge.download.is_none(),
+        "止まったダウンロードが次の取得を塞いでいます"
+    );
+    assert!(
+        matches!(&app.knowledge.model, ModelState::Failed(reason) if reason.contains("simulated panic")),
+        "{:?}",
+        app.knowledge.model
+    );
+
+    // A folder whose creation panics gives the sheet its footer back.
+    app.choose_project_folder();
+    app.folder_picker.as_mut().unwrap().creating = true;
+    app.spawn_background(BackgroundKey::FolderCreate, panics);
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::FolderCreate,
+        Duration::from_secs(30),
+    );
+    assert!(
+        !app.folder_picker
+            .as_ref()
+            .expect("the sheet stays")
+            .creating,
+        "止まったフォルダ作成がシートを待たせています"
+    );
+
+    // A restore that panics closes its own window, not another restore's.
+    let import_id = Uuid::new_v4();
+    let progress = |import_id| RestoreProgress {
+        import_id,
+        source: CliProvider::Claude,
+        source_conversation: "conversation".to_owned(),
+        destination: CliProvider::Codex,
+        last_user_message: "直して".to_owned(),
+        started_at: Instant::now(),
+    };
+    app.restore_progress = Some(progress(Uuid::new_v4()));
+    let key = BackgroundKey::FullHistoryImport(import_id);
+    app.spawn_background(key.clone(), panics);
+    wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+    assert!(app.restore_progress.is_some(), "別の復元の表示を閉じました");
+    app.restore_progress = Some(progress(import_id));
+    app.spawn_background(key.clone(), panics);
+    wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+    assert!(
+        app.restore_progress.is_none(),
+        "止まった復元の表示が残っています"
+    );
+
+    // A launch that panics failed: the session says so, the window offers a
+    // retry, and a quiet launch does not make the next one quiet.
+    for empty in [false, true] {
+        let session_id = Uuid::new_v4();
+        app.store.sessions.push(Session {
+            id: session_id,
+            project_id: project.id,
+            name: "launch".to_owned(),
+            goal: String::new(),
+            agent: "claude".to_owned(),
+            tmux_name: managed_tmux_name(session_id),
+            created_at: now(),
+            launched_at: Some(now()),
+            status: SessionStatus::Starting,
+            worktree_path: Some(root.clone()),
+            branch: None,
+            agent_command: "claude".to_owned(),
+            native_session_id: None,
+            native_session_path: None,
+            origin: None,
+            depends_on: Vec::new(),
+        });
+        app.launch_progress = Some(LaunchProgress {
+            session_id,
+            project_name: "p".to_owned(),
+            worktree_path: root.clone(),
+            agent: "claude".to_owned(),
+            agent_command: "claude".to_owned(),
+            goal: String::new(),
+            started_at: Instant::now(),
+            failure: None,
+            dismissed: true,
+        });
+        app.quiet_launches.insert(session_id);
+        let key = if empty {
+            BackgroundKey::EmptySessionStart(session_id)
+        } else {
+            BackgroundKey::SessionStart(session_id)
+        };
+        app.spawn_background(key.clone(), panics);
+        wait_for_background_task(&mut app, &key, Duration::from_secs(30));
+        let status = app
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| session.status.clone());
+        assert_eq!(
+            status,
+            Some(SessionStatus::Failed),
+            "止まった起動が起動中のままです ({key:?})"
+        );
+        let progress = app.launch_progress.as_ref().expect("the window stays");
+        assert!(
+            progress.failure.is_some() && !progress.dismissed,
+            "起動の表示が失敗を示していません ({key:?})"
+        );
+        if !empty {
+            assert!(
+                !app.quiet_launches.contains(&session_id),
+                "止まった起動の「静かに」が次の起動に残っています"
+            );
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
 #[test]
 pub(crate) fn recognizes_git_metadata_without_spawning_a_process() {
     let root = temporary_root().join(format!("operon-git-meta-{}", Uuid::new_v4()));
@@ -14622,6 +14777,113 @@ pub(crate) fn retry_preparation_preserves_live_tmux_and_removes_dead_tmux() {
 
     let gone_name = format!("operon-retry-gone-{}", Uuid::new_v4().simple());
     prepare_tmux_for_retry(&gone_name).unwrap();
+}
+
+/// Change 344. The session poll reads every session's liveness and terminal
+/// device from one `tmux list-panes -a`, as `tmux_observation` reads one
+/// session, instead of asking tmux once or twice per session.
+#[test]
+pub(crate) fn poll_344_one_listing_reads_every_session() {
+    let listing = "1\t0\t\t/dev/ttys003\toperon-alive\n\
+                   1\t1\t2\t/dev/ttys004\toperon-dead\n\
+                   0\t0\t\t/dev/ttys005\toperon-two\n\
+                   1\t1\t0\t/dev/ttys006\toperon-two\n\
+                   1\t0\t\t/dev/ttys007\tname\twith a tab\n";
+    let panes = tmux_panes_result(true, listing, "");
+    let seen = |name: &str| panes.observation(name);
+    assert_eq!(
+        seen("operon-alive"),
+        TmuxObservation {
+            state: TmuxState::Alive,
+            exit_status: None
+        }
+    );
+    assert_eq!(
+        seen("operon-dead"),
+        TmuxObservation {
+            state: TmuxState::Dead,
+            exit_status: Some(2)
+        }
+    );
+    assert_eq!(
+        seen("operon-two"),
+        TmuxObservation {
+            state: TmuxState::Dead,
+            exit_status: Some(0)
+        },
+        "list-panes -t <name> と同じく、今のウィンドウのペインだけを見ていません"
+    );
+    assert_eq!(
+        seen("name\twith a tab").state,
+        TmuxState::Alive,
+        "タブを含むセッション名が途中で切れました"
+    );
+    assert_eq!(seen("operon-gone").state, TmuxState::Gone);
+    assert_eq!(
+        seen("operon-al").state,
+        TmuxState::Gone,
+        "名前の一部が一致したセッションを同じセッションとして読みました"
+    );
+    assert_eq!(panes.device("operon-alive"), Some("ttys003"));
+    assert_eq!(panes.device("operon-two"), Some("ttys006"));
+    assert_eq!(panes.device("operon-gone"), None);
+    let refused = |stderr: &str| tmux_panes_result(false, "", stderr).observation("operon-alive");
+    assert_eq!(
+        refused("no server running on /tmp/tmux-501/default").state,
+        TmuxState::Gone
+    );
+    assert_eq!(
+        refused("permission denied").state,
+        TmuxState::Unknown,
+        "tmux に聞けなかったセッションを Unknown 以外で読みました"
+    );
+
+    // The poll asks this listing, not tmux per session.
+    let app =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app.rs")).unwrap();
+    let poll = app
+        .split("pub(crate) fn request_session_poll(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    pub(crate) fn ").next())
+        .expect("request_session_poll がありません");
+    assert_eq!(poll.matches("tmux_panes()").count(), 1);
+    assert!(
+        !poll.contains("tmux_observation(") && !poll.contains("tmux_foreground_cli("),
+        "セッションの poll がセッションごとに tmux を呼んでいます"
+    );
+}
+
+/// Change 344, against a real tmux: the listing reads a live, a dead and a
+/// gone session, and a terminal's device, as the per-session calls do.
+#[test]
+pub(crate) fn poll_344_the_listing_agrees_with_tmux_per_session() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let live = format!("operon-poll344-live-{}", Uuid::new_v4().simple());
+    start_empty_tmux_session(&live, Path::new("/tmp"), &[]).unwrap();
+    let dead = format!("operon-poll344-dead-{}", Uuid::new_v4().simple());
+    start_tmux_agent_session(&dead, Path::new("/tmp"), "/usr/bin/false", &[]).unwrap();
+    for _ in 0..100 {
+        if tmux_observation(&dead).state == TmuxState::Dead {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let gone = format!("operon-poll344-gone-{}", Uuid::new_v4().simple());
+    let panes = tmux_panes();
+    for name in [&live, &dead, &gone] {
+        assert_eq!(panes.observation(name), tmux_observation(name), "{name}");
+    }
+    assert_eq!(tmux_observation(&dead).state, TmuxState::Dead);
+    let mut command = tmux_command();
+    command.args(["list-panes", "-t", &live, "-F", "#{pane_tty}"]);
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
+    let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(panes.device(&live).is_some());
+    assert_eq!(panes.device(&live), pane_device(&listing));
+    kill_tmux_session(&live);
+    kill_tmux_session(&dead);
 }
 #[test]
 pub(crate) fn terminal_cleanup_accepts_a_concurrent_disappearance_but_not_a_live_failure() {
@@ -74782,6 +75044,185 @@ pub(crate) fn ide_261_format_code_context_and_extract_terminal_error() {
         ))
     );
     fs::remove_dir_all(root).ok();
+}
+
+/// A project with one agent session whose pane does not exist, so tmux
+/// refuses whatever is sent to it.
+fn sends_342_app(label: &str) -> (OperonApp, Uuid, Uuid, PathBuf) {
+    let root = temporary_directory(label);
+    let mut app = test_app(root.join("store-v2.json"));
+    let project_id = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: project_id,
+        name: "p".to_owned(),
+        path: root.clone(),
+        added_at: now(),
+    });
+    let session_id = Uuid::new_v4();
+    app.store.sessions.push(Session {
+        id: session_id,
+        project_id,
+        name: "agent".to_owned(),
+        goal: String::new(),
+        agent: "claude".to_owned(),
+        tmux_name: managed_tmux_name(session_id),
+        created_at: now(),
+        launched_at: Some(now()),
+        status: SessionStatus::Active,
+        worktree_path: Some(root.clone()),
+        branch: None,
+        agent_command: "claude".to_owned(),
+        native_session_id: None,
+        native_session_path: None,
+        origin: None,
+        depends_on: Vec::new(),
+    });
+    (app, project_id, session_id, root)
+}
+
+/// The notice a click's send leaves once its answer is handled.
+fn sends_342_answer(app: &mut OperonApp) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.notice.is_none() && Instant::now() < deadline {
+        app.process_background_results();
+        thread::sleep(Duration::from_millis(10));
+    }
+    app.notice.take().expect("the send was never answered")
+}
+
+#[test]
+/// Change 342: the four clicks that hand text to an agent's pane ran tmux on
+/// the frame, holding the window for up to tmux's five seconds. Each now
+/// returns before tmux answers, and the answer is the notice. Notes tmux
+/// refused are not marked sent.
+fn sends_342_a_click_returns_before_tmux_answers() {
+    let (mut app, project_id, session_id, root) = sends_342_app("sends-342-click");
+    let refused = |template: &'static str| tf!(template, error = "");
+
+    app.diff_annotations.comments.push(DiffComment {
+        project: project_id,
+        file: "src/lib.rs".to_owned(),
+        line: 3,
+        anchor: "fn f() {}".to_owned(),
+        body: "直して".to_owned(),
+        sent: false,
+        resolved: false,
+    });
+    app.send_diff_comments(project_id);
+    assert_eq!(
+        app.notice, None,
+        "レビューの送信が tmux の返事を画面で待ちました"
+    );
+    let answer = sends_342_answer(&mut app);
+    assert!(
+        answer.starts_with(&refused("コメントを送れませんでした: {error}")),
+        "{answer}"
+    );
+    assert!(
+        !app.diff_annotations.comments[0].sent,
+        "送れなかったコメントが送信済みになりました"
+    );
+
+    let failure = (
+        "fix: x".to_owned(),
+        vec!["src/lib.rs".to_owned()],
+        "hook failed".to_owned(),
+    );
+    app.last_commit_failure.insert(project_id, failure);
+    let project = app.store.projects[0].clone();
+    app.fix_commit_failure_with_ai(&project, &egui::Context::default());
+    assert_eq!(app.notice, None, "修正プロンプトの送信が画面で待ちました");
+    let answer = sends_342_answer(&mut app);
+    assert!(
+        answer.starts_with(&refused("ターミナルに入力を送れませんでした: {error}")),
+        "{answer}"
+    );
+
+    let text: String = (1..=5).map(|n| format!("line {n}\n")).collect();
+    app.open_documents.push(OpenDocument {
+        project: project_id,
+        root: root.clone(),
+        path: PathBuf::from("src/lib.rs"),
+        branch: None,
+        project_rooted: true,
+        disk: text.clone(),
+        buffer: text,
+        read_only: None,
+        save_error: None,
+        external_change: false,
+        image_data: None,
+        viewer: None,
+    });
+    app.send_editor_context_to_agent(project_id, 0);
+    assert_eq!(app.notice, None, "コード文脈の送信が画面で待ちました");
+    let answer = sends_342_answer(&mut app);
+    assert!(
+        answer.starts_with(&refused("エージェントに送れませんでした: {error}")),
+        "{answer}"
+    );
+
+    let output = "error[E0308]: mismatched types\n  --> src/main.rs:1:1\n";
+    app.session_output.insert(session_id, output.to_owned());
+    app.send_recent_terminal_error_to_agent(session_id);
+    assert_eq!(app.notice, None, "エラーの送信が画面で待ちました");
+    let answer = sends_342_answer(&mut app);
+    assert!(
+        answer.starts_with(&refused("エラーを送れませんでした: {error}")),
+        "{answer}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 342: what an answer says, and that review notes count as sent only
+/// when tmux took them. The key is given back either way.
+fn sends_342_an_answer_says_what_was_sent() {
+    let (mut app, project_id, session_id, root) = sends_342_app("sends-342-answer");
+    app.diff_annotations.comments.push(DiffComment {
+        project: project_id,
+        file: "src/lib.rs".to_owned(),
+        line: 3,
+        anchor: "fn f() {}".to_owned(),
+        body: "直して".to_owned(),
+        sent: false,
+        resolved: false,
+    });
+    let key = BackgroundKey::AgentSend(session_id);
+    let notes = AgentSend::DiffComments {
+        project: project_id,
+        count: 1,
+    };
+    app.background_tasks.insert(key.clone());
+    app.finish_agent_send(session_id, notes.clone(), Err("refused".to_owned()));
+    assert!(!app.background_tasks.contains(&key), "送信の鍵が戻りません");
+    assert!(!app.diff_annotations.comments[0].sent);
+    app.finish_agent_send(session_id, notes, Ok(()));
+    assert!(
+        app.diff_annotations.comments[0].sent,
+        "送れたコメントが送信済みになりません"
+    );
+    assert_eq!(
+        app.notice,
+        Some(tf!("コメント {p0} 件をエージェントに送りました。", p0 = 1))
+    );
+    for (sent, said) in [
+        (
+            AgentSend::CommitFix,
+            tr("コミット失敗の修正プロンプトをエージェントに送りました。"),
+        ),
+        (
+            AgentSend::CodeContext,
+            tr("コード文脈をエージェントに送りました。"),
+        ),
+        (
+            AgentSend::TerminalError,
+            tr("直近のエラーをエージェントに送りました。"),
+        ),
+    ] {
+        app.finish_agent_send(session_id, sent, Ok(()));
+        assert_eq!(app.notice.as_deref(), Some(said));
+    }
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]

@@ -5,7 +5,7 @@
 # job) and passes with this change. I1 undoes each claim about the job in
 # turn; every one turns F1 red. What the verdict decides is pinned by
 # the_weekly_scan_fails_on_what_ships_and_says_so_to_the_next_change (195).
-digest: "608bbd7fa6b8b422"
+digest: "e76b75bed56cde64"
 
 obligations:
   - F1 empirical-test :: cargo test --locked an_advisory_in_what_ships_turns_the_branch_red

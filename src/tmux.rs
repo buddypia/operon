@@ -93,15 +93,111 @@ pub(crate) fn parse_tmux_observation(output: &str) -> TmuxObservation {
     }
 }
 
-/// The agent CLI in the foreground of a managed terminal, read from the
-/// processes on its pane's terminal device (change 271).
-///
-/// A CLI's own hook is not enough to say a terminal now runs it: Codex runs its
-/// hooks in a shared daemon that never sees the pane's variables, and
-/// Antigravity says nothing before the first prompt. tmux's
-/// `pane_current_command` is not enough either: it names Claude by its version
-/// (`2.1.319`) and a wrapped `agy` as `bash`. The executable names `ps`
-/// prints for the foreground process group do name all three.
+/// `list-panes -a` fields, the session name last so a name holding a tab
+/// stays whole.
+const TMUX_PANES_FORMAT: &str =
+    "#{window_active}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_tty}\t#{session_name}";
+
+/// Every session's panes, read with one `tmux list-panes -a` (change 344).
+/// The session poll used to run `list-panes -t <name>` for each session every
+/// two seconds, and a second one for a terminal's device: with twenty sessions,
+/// forty-odd processes and twice as many reader threads a tick. One listing
+/// answers for all of them.
+pub(crate) struct TmuxPanes {
+    /// Each session's panes in its current window, which is what
+    /// `list-panes -t <name>` lists: `pane_dead\tpane_dead_status`, and the
+    /// pane's terminal device.
+    sessions: HashMap<String, Vec<(String, String)>>,
+    /// What every session reads as when the listing itself failed.
+    failed: Option<TmuxState>,
+}
+
+pub(crate) fn tmux_panes() -> TmuxPanes {
+    let mut command = tmux_command();
+    command.args(["list-panes", "-a", "-F", TMUX_PANES_FORMAT]);
+    match run_command_with_timeout(&mut command, Duration::from_secs(5)) {
+        Ok(output) => tmux_panes_result(
+            output.status.success(),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        ),
+        Err(_) => TmuxPanes {
+            sessions: HashMap::new(),
+            failed: Some(TmuxState::Unknown),
+        },
+    }
+}
+
+/// A `list-panes -a` answer as `TmuxPanes`. A refusal reads for every session
+/// as it reads for one (`tmux_error_state`): no server running is every
+/// session gone, a permission error is every session unknown.
+pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> TmuxPanes {
+    if !success {
+        return TmuxPanes {
+            sessions: HashMap::new(),
+            failed: Some(tmux_error_state(stderr)),
+        };
+    }
+    let mut sessions: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for line in stdout.lines() {
+        let mut fields = line.trim_end_matches('\r').splitn(5, '\t');
+        let (Some(active), Some(dead), Some(status), Some(device), Some(name)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        if active != "1" {
+            continue;
+        }
+        sessions
+            .entry(name.to_owned())
+            .or_default()
+            .push((format!("{dead}\t{status}"), device.to_owned()));
+    }
+    TmuxPanes {
+        sessions,
+        failed: None,
+    }
+}
+
+impl TmuxPanes {
+    /// What `tmux_observation(name)` reads, without a process of its own. The
+    /// name is matched exactly: tmux's own `-t` falls back to a window of that
+    /// name or a session it begins.
+    pub(crate) fn observation(&self, name: &str) -> TmuxObservation {
+        if let Some(state) = self.failed {
+            return TmuxObservation {
+                state,
+                exit_status: None,
+            };
+        }
+        match self.sessions.get(name) {
+            Some(panes) => {
+                let listing: String = panes.iter().map(|(pane, _)| format!("{pane}\n")).collect();
+                parse_tmux_observation(&listing)
+            }
+            None => TmuxObservation {
+                state: TmuxState::Gone,
+                exit_status: None,
+            },
+        }
+    }
+
+    /// The terminal device of the session's first pane, as `pane_device`
+    /// reads it.
+    pub(crate) fn device(&self, name: &str) -> Option<&str> {
+        let (_, device) = self.sessions.get(name)?.first()?;
+        pane_device(device)
+    }
+}
+
+/// `foreground_cli_on` for one session, with a listing of its own. The poll
+/// reads the device from `tmux_panes` instead (change 344).
+#[cfg(test)]
 pub(crate) fn tmux_foreground_cli(name: &str) -> Option<CliProvider> {
     let mut panes = tmux_command();
     panes.args(["list-panes", "-t", name, "-F", "#{pane_tty}"]);
@@ -110,7 +206,19 @@ pub(crate) fn tmux_foreground_cli(name: &str) -> Option<CliProvider> {
         return None;
     }
     let listing = String::from_utf8_lossy(&output.stdout);
-    let device = pane_device(&listing)?;
+    foreground_cli_on(pane_device(&listing)?)
+}
+
+/// The agent CLI in the foreground of a managed terminal, read from the
+/// processes on its pane's terminal device (`ttys012`, change 271).
+///
+/// A CLI's own hook is not enough to say a terminal now runs it: Codex runs its
+/// hooks in a shared daemon that never sees the pane's variables, and
+/// Antigravity says nothing before the first prompt. tmux's
+/// `pane_current_command` is not enough either: it names Claude by its version
+/// (`2.1.319`) and a wrapped `agy` as `bash`. The executable names `ps`
+/// prints for the foreground process group do name all three.
+pub(crate) fn foreground_cli_on(device: &str) -> Option<CliProvider> {
     let mut processes = Command::new("/bin/ps");
     processes.args(["-t", device, "-o", "pid=,ppid=,pgid=,tpgid=,comm="]);
     let output = run_command_with_timeout(&mut processes, Duration::from_secs(5)).ok()?;

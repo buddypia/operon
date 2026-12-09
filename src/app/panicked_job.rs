@@ -1,0 +1,55 @@
+//! What a background job that panicked leaves waiting on screen (change 341).
+//! Change 336 gave the job's key back; the states its result would have
+//! cleared are cleared here, as a failure.
+
+use crate::*;
+
+impl OperonApp {
+    /// A launch that panicked left its session starting and its window counting.
+    /// A file that panicked while opening was an empty tab the person could
+    /// type into and save over the file. A model download kept its handle and
+    /// refused every later fetch. Where the key says everything the result
+    /// would have carried, the job's own failure is sent, so the arm that
+    /// handles a failure handles this one too. A folder being made, or a
+    /// restore, is cleared here, as its arm clears it.
+    pub(crate) fn release_panicked_job(&mut self, key: &BackgroundKey, message: &str) {
+        let error = message.to_owned();
+        let failure = match key {
+            BackgroundKey::SessionStart(session_id) => BackgroundResult::SessionStarted {
+                session_id: *session_id,
+                result: Err(error),
+            },
+            BackgroundKey::EmptySessionStart(session_id) => BackgroundResult::EmptySessionStarted {
+                session_id: *session_id,
+                result: Err(error),
+            },
+            BackgroundKey::FileOpen(document) => BackgroundResult::FileOpened {
+                document: document.clone(),
+                result: Err(error),
+            },
+            BackgroundKey::ModelDownload => BackgroundResult::ModelChecked {
+                key: BackgroundKey::ModelDownload,
+                state: ModelState::Failed(error),
+            },
+            BackgroundKey::FolderCreate => {
+                if let Some(picker) = self.folder_picker.as_mut() {
+                    picker.creating = false;
+                    picker.question = None;
+                }
+                return;
+            }
+            BackgroundKey::FullHistoryImport(import_id) => {
+                if self
+                    .restore_progress
+                    .as_ref()
+                    .is_some_and(|progress| progress.import_id == *import_id)
+                {
+                    self.restore_progress = None;
+                }
+                return;
+            }
+            _ => return,
+        };
+        let _ = self.background_sender.send(failure);
+    }
+}

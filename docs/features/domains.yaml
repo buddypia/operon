@@ -28,7 +28,7 @@ domains:
     owns: セッションの一覧と並び順、ターミナルの表示と入力、状態（実行中・回答待ち・異常終了など）の取得、要対応の集約と通知、セッションの停止・再試行・閉じる操作、再起動をまたいだタブの復元、作業時間の計測。
     excludes: エージェントの起動コマンドや起動オプションはエージェント連携、会話の復元と CLI をまたぐハンドオフもエージェント連携、ターミナルに映る diff やファイルを開いた先はプロジェクトとコードが担当する。
     adjacent: agents code shell data
-    modules: src/tmux.rs src/tmux/hooks.rs src/meter.rs src/app/meter_view.rs src/app/waiting_reply.rs src/app/dock_badge.rs src/app/session_order.rs src/app/column_add.rs src/app/terminal_output.rs src/app/terminal_paths.rs src/app/working_time.rs src/app/relaunch.rs src/ui/terminal.rs src/ui/session_tree.rs
+    modules: src/tmux.rs src/tmux/hooks.rs src/meter.rs src/app/meter_view.rs src/app/waiting_reply.rs src/app/dock_badge.rs src/app/session_order.rs src/app/column_add.rs src/app/terminal_output.rs src/app/terminal_paths.rs src/app/agent_send.rs src/app/working_time.rs src/app/relaunch.rs src/ui/terminal.rs src/ui/session_tree.rs
 
   - id: agents
     title: エージェント連携
@@ -60,7 +60,7 @@ domains:
     owns: 起動と PATH・フォントの準備、アプリ全体の状態と背景処理の取りまとめ、ツールバーとページの描画、⌘K の検索・操作、設定画面と設定値、複数の場所で一致させる名前の定数、キー割り当て、隅に出る通知、表示言語と文言の表、色とアイコン、共通の部品。
     excludes: 各ページの中身はそれぞれの領域（セッション・プロジェクトとコード・ナレッジ）が担当する。ただしそのコードの多くは src/app.rs と src/app/screens.rs に同居している。セッションとプロジェクトの記録を壊さず書く仕組みは保存と実行の基盤が担当する。
     adjacent: sessions agents code knowledge data
-    modules: src/main.rs src/font_fallback.rs src/app.rs src/app/screens.rs src/app/keymap.rs src/app/toast.rs src/ui/mod.rs src/ui/widgets.rs src/theme.rs src/glyphs.rs src/i18n.rs src/i18n_tables.rs src/config.rs src/prelude.rs src/util.rs
+    modules: src/main.rs src/font_fallback.rs src/app.rs src/app/screens.rs src/app/keymap.rs src/app/toast.rs src/app/panicked_job.rs src/ui/mod.rs src/ui/widgets.rs src/theme.rs src/glyphs.rs src/i18n.rs src/i18n_tables.rs src/config.rs src/prelude.rs src/util.rs
 
   - id: data
     title: 保存と実行の基盤
