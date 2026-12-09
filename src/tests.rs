@@ -51867,6 +51867,57 @@ pub(crate) fn the_weekly_scan_fails_on_what_ships_and_says_so_to_the_next_change
     );
 }
 
+/// Change 343. The weekly scan failed on 2026-11-23, 11-30 and 12-07 for
+/// crates the app builds, and every change merged meanwhile: nothing the merge
+/// gate waits for asked about advisories. CI's `audit` job does, with the
+/// scan's own verdict, and nothing after the verdict may turn it green.
+#[test]
+pub(crate) fn an_advisory_in_what_ships_turns_the_branch_red() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let lines: Vec<&str> = workflow.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| *line == "  audit:")
+        .expect("CI（merge gate が待つ workflow）に依存の監査の job がありません");
+    let job: Vec<&str> = lines[start + 1..]
+        .iter()
+        .take_while(|line| {
+            !(line.starts_with("  ")
+                && !line.starts_with("   ")
+                && line.trim_end().ends_with(':')
+                && !line.trim_start().starts_with('#'))
+        })
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    assert!(
+        job.contains(&"runs-on: ubuntu-latest"),
+        "依存の監査が Linux で動いていません（macOS の runner は同時 5 つまでです）: {job:?}"
+    );
+    assert!(
+        !job.iter()
+            .any(|line| line.starts_with("continue-on-error") || line.starts_with("if:")),
+        "依存の監査が失敗を許すか、飛ばされることがあります: {job:?}"
+    );
+    assert!(
+        job.contains(&"run: cargo install --locked cargo-audit"),
+        "cargo-audit が --locked のソースから入りません: {job:?}"
+    );
+    let report = job
+        .iter()
+        .position(|line| *line == "cargo audit --json > audit.json || true")
+        .expect("依存の監査が cargo audit の JSON を書いていません");
+    let verdict = job
+        .iter()
+        .position(|line| *line == "bash scripts/check-audit.sh audit.json")
+        .expect("依存の監査が check-audit.sh の判定で終わっていません（|| true などで握りつぶされています）");
+    assert!(
+        report < verdict && verdict + 1 == job.len(),
+        "check-audit.sh の判定が job の最後の命令ではありません: {job:?}"
+    );
+}
+
 /// Change 335. The weekly scan of 2026-12-07 failed on serde_json 1.0.154
 /// (RUSTSEC-2026-0649, RUSTSEC-2026-0650) and url 2.5.8 (RUSTSEC-2026-0592).
 /// None was reachable in this build — both serde_json ones need its
