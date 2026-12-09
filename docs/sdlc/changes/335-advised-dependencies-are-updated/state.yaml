@@ -3,8 +3,8 @@
 
 state:
   route: "bugfix"
-  stage: "test"
-  status: "awaiting-user"
+  stage: "deploy"
+  status: "done"
   attempts: "1 3"
   questions: "0 7"
   autonomy: "paused"
@@ -15,7 +15,7 @@ state:
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
-resume: "A person approves the dependencies surface (plan.md) and the merge; nothing else is pending."
+resume: "Closed; package from main with bash scripts/package-macos.sh on the person's word."
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean (675 s cold); the full suite runs on CI for the branch head — locally it is load-bound on this machine (load average 50-280 from other work)"
@@ -23,4 +23,4 @@ contract:
   release-binary: "machine passed touches Cargo.lock, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh on the person's word after landing"
   failing-test-first: "machine passed with main's Cargo.lock in place the_lock_holds_no_release_an_advisory_names fails (serde_json [1, 0, 154] は RUSTSEC-2026-0649, RUSTSEC-2026-0650 の修正前です); with this lock it passes"
   guards-verified-by-mutation: "machine passed 2 of 2 caught, each by the guard's assertion: python3 docs/sdlc/changes/335-advised-dependencies-are-updated/mutations.py"
-  approval: "human pending a person approves the paused dependencies surface and the merge"
+  approval: "human passed the person answered 「承認」 on 2026-12-09 to the report naming this pull request and asking to merge #18, #19 and #20 in that order (approvals.log)"

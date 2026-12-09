@@ -1,8 +1,8 @@
 # Plan: advised dependencies are updated
 
 - **Spec**: n/a (`bugfix` route — the finding is below)
-- **Approved**: pending — `dependencies` is a paused surface (docs/sdlc/risk.yaml); a person approves
-- **Status**: draft
+- **Approved**: 2026-12-09 (the person's 「承認」, approvals.log)
+- **Status**: approved
 
 ## The finding
 
