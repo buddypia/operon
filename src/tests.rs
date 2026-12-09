@@ -14623,6 +14623,113 @@ pub(crate) fn retry_preparation_preserves_live_tmux_and_removes_dead_tmux() {
     let gone_name = format!("operon-retry-gone-{}", Uuid::new_v4().simple());
     prepare_tmux_for_retry(&gone_name).unwrap();
 }
+
+/// Change 344. The session poll reads every session's liveness and terminal
+/// device from one `tmux list-panes -a`, as `tmux_observation` reads one
+/// session, instead of asking tmux once or twice per session.
+#[test]
+pub(crate) fn poll_344_one_listing_reads_every_session() {
+    let listing = "1\t0\t\t/dev/ttys003\toperon-alive\n\
+                   1\t1\t2\t/dev/ttys004\toperon-dead\n\
+                   0\t0\t\t/dev/ttys005\toperon-two\n\
+                   1\t1\t0\t/dev/ttys006\toperon-two\n\
+                   1\t0\t\t/dev/ttys007\tname\twith a tab\n";
+    let panes = tmux_panes_result(true, listing, "");
+    let seen = |name: &str| panes.observation(name);
+    assert_eq!(
+        seen("operon-alive"),
+        TmuxObservation {
+            state: TmuxState::Alive,
+            exit_status: None
+        }
+    );
+    assert_eq!(
+        seen("operon-dead"),
+        TmuxObservation {
+            state: TmuxState::Dead,
+            exit_status: Some(2)
+        }
+    );
+    assert_eq!(
+        seen("operon-two"),
+        TmuxObservation {
+            state: TmuxState::Dead,
+            exit_status: Some(0)
+        },
+        "list-panes -t <name> と同じく、今のウィンドウのペインだけを見ていません"
+    );
+    assert_eq!(
+        seen("name\twith a tab").state,
+        TmuxState::Alive,
+        "タブを含むセッション名が途中で切れました"
+    );
+    assert_eq!(seen("operon-gone").state, TmuxState::Gone);
+    assert_eq!(
+        seen("operon-al").state,
+        TmuxState::Gone,
+        "名前の一部が一致したセッションを同じセッションとして読みました"
+    );
+    assert_eq!(panes.device("operon-alive"), Some("ttys003"));
+    assert_eq!(panes.device("operon-two"), Some("ttys006"));
+    assert_eq!(panes.device("operon-gone"), None);
+    let refused = |stderr: &str| tmux_panes_result(false, "", stderr).observation("operon-alive");
+    assert_eq!(
+        refused("no server running on /tmp/tmux-501/default").state,
+        TmuxState::Gone
+    );
+    assert_eq!(
+        refused("permission denied").state,
+        TmuxState::Unknown,
+        "tmux に聞けなかったセッションを Unknown 以外で読みました"
+    );
+
+    // The poll asks this listing, not tmux per session.
+    let app =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app.rs")).unwrap();
+    let poll = app
+        .split("pub(crate) fn request_session_poll(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    pub(crate) fn ").next())
+        .expect("request_session_poll がありません");
+    assert_eq!(poll.matches("tmux_panes()").count(), 1);
+    assert!(
+        !poll.contains("tmux_observation(") && !poll.contains("tmux_foreground_cli("),
+        "セッションの poll がセッションごとに tmux を呼んでいます"
+    );
+}
+
+/// Change 344, against a real tmux: the listing reads a live, a dead and a
+/// gone session, and a terminal's device, as the per-session calls do.
+#[test]
+pub(crate) fn poll_344_the_listing_agrees_with_tmux_per_session() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let live = format!("operon-poll344-live-{}", Uuid::new_v4().simple());
+    start_empty_tmux_session(&live, Path::new("/tmp"), &[]).unwrap();
+    let dead = format!("operon-poll344-dead-{}", Uuid::new_v4().simple());
+    start_tmux_agent_session(&dead, Path::new("/tmp"), "/usr/bin/false", &[]).unwrap();
+    for _ in 0..100 {
+        if tmux_observation(&dead).state == TmuxState::Dead {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let gone = format!("operon-poll344-gone-{}", Uuid::new_v4().simple());
+    let panes = tmux_panes();
+    for name in [&live, &dead, &gone] {
+        assert_eq!(panes.observation(name), tmux_observation(name), "{name}");
+    }
+    assert_eq!(tmux_observation(&dead).state, TmuxState::Dead);
+    let mut command = tmux_command();
+    command.args(["list-panes", "-t", &live, "-F", "#{pane_tty}"]);
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
+    let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(panes.device(&live).is_some());
+    assert_eq!(panes.device(&live), pane_device(&listing));
+    kill_tmux_session(&live);
+    kill_tmux_session(&dead);
+}
 #[test]
 pub(crate) fn terminal_cleanup_accepts_a_concurrent_disappearance_but_not_a_live_failure() {
     assert!(tmux_cleanup_failure_result(
