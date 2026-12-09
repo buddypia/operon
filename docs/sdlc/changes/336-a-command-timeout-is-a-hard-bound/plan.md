@@ -1,8 +1,8 @@
 # Plan: a command timeout is a hard bound
 
 - **Spec**: n/a (`bugfix` route — the finding is below)
-- **Approved**: supervised — `subprocess` (src/exec.rs) is medium; `drawing` (src/app.rs) and `text` are low
-- **Status**: draft
+- **Approved**: 2026-12-09 (the person's 「承認」, approvals.log)
+- **Status**: approved
 
 ## The finding
 
