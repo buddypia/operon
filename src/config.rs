@@ -541,8 +541,9 @@ pub(crate) const COMMIT_MESSAGE_MAX_BYTES: usize = 8 * 1024;
 /// How long a draft may take. Long enough for a large staged patch on a slow
 /// model, short enough that a hung CLI does not hold the button for ever.
 pub(crate) const COMMIT_MESSAGE_TIMEOUT_SECONDS: u64 = 120;
-/// How long an AI diff review may take.
-pub(crate) const AI_REVIEW_TIMEOUT_SECONDS: u64 = 45;
+/// How long an AI diff review may take. Sized for always-on-thinking models
+/// reviewing a real working-tree diff while keeping a hard ceiling (change 345).
+pub(crate) const AI_REVIEW_TIMEOUT_SECONDS: u64 = 120;
 /// Maximum output bytes retained from an AI diff review response.
 pub(crate) const AI_REVIEW_MAX_BYTES: usize = 32 * 1024;
 /// How often the listening sockets are read. A dev server that has just come up

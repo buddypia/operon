@@ -157,6 +157,10 @@ fi
 agent_options=(--permission-mode acceptEdits --output-format stream-json --verbose)
 if [ -n "$model" ]; then agent_options+=(--model "$model"); fi
 if [ -n "$effort" ]; then agent_options+=(--effort "$effort"); fi
+agent_options+=(
+  --append-system-prompt
+  "Hard time limit: ${limit}s. Pace work to finish within this budget. If you encounter a harness or environment problem (missing file, broken auth, silent tool failure), record it via: bash scripts/report-harness-issue.sh <missing-file|auth|silent-tool-failure|env|other> <summary>"
+)
 
 # What the runs were made under, printed on every summary. Harness² records an
 # experiment's configuration and refuses to judge it under another; here two
@@ -232,8 +236,12 @@ for file in $evals; do
     fi
 
     if [ -z "$outcome" ]; then
-      ( cd "$worktree" && bash "$repo_root/scripts/run-bounded.sh" "$limit" "$agent" -p "$prompt" "${agent_options[@]}" ) \
-        > "$out/transcript.jsonl" 2> "$out/agent.stderr"
+      (
+        cd "$worktree" \
+          && EVAL_TIMEOUT_SECONDS="$limit" \
+             HARNESS_ISSUE_LOG="$out/harness-issues.jsonl" \
+             bash "$repo_root/scripts/run-bounded.sh" "$limit" "$agent" -p "$prompt" "${agent_options[@]}"
+      ) > "$out/transcript.jsonl" 2> "$out/agent.stderr"
       agent_status=$?
     fi
 
@@ -371,9 +379,20 @@ awk -F '\t' -v base="$base" -v runs="$runs" -v results="$results" -v conditions=
     if (thin)
       printf "warning: only %d of %d runs were judged — fix the infra and unstable runs before reading the rate\n", judged, scheduled
     if (!thin && judged > 0 && runs >= 3 && passed / judged >= 0.95)
-      print "warning: 95% or more passed — no headroom left to show a gain; the suite needs harder cases from docs/sdlc/lessons.md"
+      print "warning: 95% or more passed — no headroom left to show a gain; add harder eval cases from recent failures"
   }
 ' "$results/results.tsv" > "$results/summary.txt"
+
+issue_count=0
+issue_logs=$(find "$results" -name 'harness-issues.jsonl' -size +0c 2>/dev/null | sort || true)
+if [ -n "$issue_logs" ]; then
+  while IFS= read -r issue_file; do
+    [ -n "$issue_file" ] || continue
+    n=$(wc -l < "$issue_file" | tr -d ' ')
+    issue_count=$((issue_count + n))
+  done <<< "$issue_logs"
+  printf 'harness-issues: %d reported across unattended runs\n' "$issue_count" >> "$results/summary.txt"
+fi
 
 {
   echo "# Eval results — $base"

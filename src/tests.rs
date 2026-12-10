@@ -35027,11 +35027,21 @@ pub(crate) fn builds_a_read_only_draft_command_for_every_agent_operon_launches()
         );
         let flags = arguments[..arguments.len() - 1].join(" ");
         let read_only = match *agent {
-            "claude" => flags.contains("-p") && flags.contains("--permission-mode plan"),
-            "codex" => flags.contains("exec") && flags.contains("-s read-only"),
+            "claude" => {
+                flags.contains("-p")
+                    && flags.contains("--permission-mode plan")
+                    && flags.contains("--no-session-persistence")
+                    && flags.contains("--effort low")
+            }
+            "codex" => {
+                flags.contains("exec")
+                    && flags.contains("-s read-only")
+                    && flags.contains("--ephemeral")
+                    && flags.contains("-c model_reasoning_effort=low")
+            }
             // `agy --print` takes the immediately following token as its prompt,
-            // so `--sandbox` must come before `--print`.
-            "gemini" => flags == "--sandbox --print",
+            // so `--sandbox` and `--effort` must come before `--print`.
+            "gemini" => flags == "--sandbox --effort low --print",
             other => panic!("{other} の読み取り専用の形が決まっていません"),
         };
         assert!(
@@ -56628,6 +56638,8 @@ pub(crate) fn judge_command_is_read_only_ephemeral_and_runs_outside_the_project(
             "--permission-mode",
             "plan",
             "--no-session-persistence",
+            "--effort",
+            "low",
             "P"
         ]
     );
@@ -56641,12 +56653,14 @@ pub(crate) fn judge_command_is_read_only_ephemeral_and_runs_outside_the_project(
             "-s",
             "read-only",
             "--ephemeral",
+            "-c",
+            "model_reasoning_effort=low",
             "P"
         ]
     );
     let (program, arguments) = knowledge_judge_command(CliProvider::Gemini, "P");
     assert_eq!(program, ANTIGRAVITY_COMMAND);
-    assert_eq!(arguments, ["--sandbox", "--print", "P"]);
+    assert_eq!(arguments, ["--sandbox", "--effort", "low", "--print", "P"]);
     // The judge runs inside the knowledge directory, which is inside the app
     // data directory — never a project's tree.
     let judge_directory = knowledge_judge_directory(&knowledge_root());
@@ -92511,6 +92525,8 @@ fn agents_309_world() -> (AgentSnapshot, [Uuid; 4]) {
         folder: PathBuf::from("/work/a"),
         tmux_name: managed_tmux_name(id),
         state: state.to_owned(),
+        working_since: None,
+        context_percent: None,
     };
     let snapshot = AgentSnapshot {
         written_at: 0,
@@ -107162,4 +107178,334 @@ pub(crate) fn freehand_333_ui_renders_session_meter_and_home_efficiency_card() {
         "home screen must render 7-day efficiency card"
     );
     fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn unhobble_345_one_shot_commands_calibrate_effort_and_ephemerality() {
+    for agent in ["claude", "codex", "gemini"] {
+        let (_, draft_args) = commit_message_command(agent, "P").unwrap();
+        let (_, review_args) = ai_diff_review_command(agent, "P").unwrap();
+        let draft_flags = draft_args[..draft_args.len() - 1].join(" ");
+        let review_flags = review_args[..review_args.len() - 1].join(" ");
+        assert_eq!(draft_args.last().map(String::as_str), Some("P"));
+        assert_eq!(review_args.last().map(String::as_str), Some("P"));
+        match agent {
+            "claude" => {
+                assert!(draft_flags.contains("--effort low"), "{draft_flags}");
+                assert!(
+                    draft_flags.contains("--no-session-persistence"),
+                    "{draft_flags}"
+                );
+                assert!(review_flags.contains("--effort medium"), "{review_flags}");
+                assert!(
+                    review_flags.contains("--no-session-persistence"),
+                    "{review_flags}"
+                );
+            }
+            "codex" => {
+                assert!(
+                    draft_flags.contains("-c model_reasoning_effort=low"),
+                    "{draft_flags}"
+                );
+                assert!(draft_flags.contains("--ephemeral"), "{draft_flags}");
+                assert!(
+                    review_flags.contains("-c model_reasoning_effort=medium"),
+                    "{review_flags}"
+                );
+                assert!(review_flags.contains("--ephemeral"), "{review_flags}");
+            }
+            "gemini" => {
+                assert_eq!(draft_flags, "--sandbox --effort low --print");
+                assert_eq!(review_flags, "--sandbox --effort medium --print");
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert!(ai_diff_review_command("freehand", "P").is_none());
+    assert!(ai_diff_review_command("custom", "P").is_none());
+    assert!(
+        AI_REVIEW_TIMEOUT_SECONDS >= 90,
+        "AI_REVIEW_TIMEOUT_SECONDS ({AI_REVIEW_TIMEOUT_SECONDS}) is undersized for always-on-thinking models"
+    );
+    let app_rs = include_str!("app.rs");
+    assert!(
+        app_rs.contains("ai_diff_review_command(agent, &prompt)"),
+        "request_ai_diff_review must use ai_diff_review_command rather than commit_message_command"
+    );
+}
+
+#[test]
+pub(crate) fn unhobble_345_prompts_surface_budget_and_avoid_ritual_scaffolds() {
+    let review = ai_diff_review_prompt("feature/test", "+let x = 1;");
+    assert!(
+        review.contains(&format!("{AI_REVIEW_TIMEOUT_SECONDS}s")),
+        "ai_diff_review_prompt must surface its time budget:\n{review}"
+    );
+    assert!(
+        !review.contains("Structure your review with these sections"),
+        "ai_diff_review_prompt must not force a rigid 4-section scaffold:\n{review}"
+    );
+    assert!(
+        !review.contains("explicitly say so under the relevant sections"),
+        "ai_diff_review_prompt must not require clean-section boilerplate:\n{review}"
+    );
+    for booster in ["IMPORTANT", "CRITICAL", "MUST"] {
+        assert!(
+            !review.contains(booster),
+            "ai_diff_review_prompt must not rely on booster `{booster}`:\n{review}"
+        );
+    }
+
+    let fix = build_fix_commit_failure_prompt(
+        "feature/test",
+        &["src/git.rs".to_owned()],
+        "fix: sample",
+        "clippy error",
+    );
+    assert!(fix.contains("Completion criteria:"));
+    assert!(
+        !fix.contains("Reply with the root cause, what files you changed"),
+        "build_fix_commit_failure_prompt must not force a boilerplate recap:\n{fix}"
+    );
+}
+
+#[test]
+pub(crate) fn unhobble_345_agents_list_json_surfaces_working_seconds_and_context_percent() {
+    let (root, mut app, first, second) = broadcast_282_app("unhobble-345-agents");
+    working_278_settle(&mut app, second, AgentActivity::Working);
+    app.track_working(Instant::now());
+    app.working_since_epoch.insert(second, 1_000);
+    app.meter.by_session.insert(
+        second,
+        SessionMeter {
+            model: Some("claude-opus-5-5".to_owned()),
+            last_context_tokens: 46_000,
+            context_window: Some(200_000),
+            ..SessionMeter::default()
+        },
+    );
+
+    let snapshot = app.agent_snapshot(1_125);
+    let busy = snapshot
+        .sessions
+        .iter()
+        .find(|entry| entry.id == second)
+        .unwrap();
+    let idle = snapshot
+        .sessions
+        .iter()
+        .find(|entry| entry.id == first)
+        .unwrap();
+    assert_eq!(busy.working_since, Some(1_000));
+    assert_eq!(busy.context_percent, Some(23));
+    assert_eq!(idle.working_since, None);
+    assert_eq!(idle.context_percent, None);
+
+    let mut host = Agents309Host::new(Some(snapshot));
+    host.clock = 1_125;
+    let outcome = agents_309_run(&mut host, &agents_309_caller(first), &["list", "--json"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    let parsed: serde_json::Value = serde_json::from_str(&outcome.stdout).unwrap();
+    let rows = parsed["sessions"].as_array().unwrap();
+    let busy_id = second.simple().to_string()[..8].to_owned();
+    let idle_id = first.simple().to_string()[..8].to_owned();
+    let busy_row = rows.iter().find(|r| r["id"] == busy_id).unwrap();
+    let idle_row = rows.iter().find(|r| r["id"] == idle_id).unwrap();
+    assert_eq!(busy_row["working_seconds"], 125);
+    assert_eq!(busy_row["context_percent"], 23);
+    assert!(idle_row["working_seconds"].is_null());
+    assert!(idle_row["context_percent"].is_null());
+
+    // Backward compatibility: older snapshots lacking the new optional fields still parse.
+    let legacy_json = serde_json::json!({
+        "written_at": 100,
+        "projects": [],
+        "sessions": [{
+            "id": first,
+            "project_id": app.store.projects[0].id,
+            "name": "legacy",
+            "agent": "claude",
+            "branch": null,
+            "folder": "/tmp",
+            "tmux_name": managed_tmux_name(first),
+            "state": "idle"
+        }]
+    });
+    let decoded: AgentSnapshot = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(decoded.sessions[0].working_since, None);
+    assert_eq!(decoded.sessions[0].context_percent, None);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn unhobble_345_report_harness_issue_and_eval_runner_budget() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = repo_root.join("scripts/report-harness-issue.sh");
+    assert!(
+        script.is_file(),
+        "scripts/report-harness-issue.sh must exist"
+    );
+
+    // Direct invocation writes valid JSONL and rejects unknown categories.
+    let tmp = temporary_directory("unhobble-345-issue");
+    fs::create_dir_all(&tmp).unwrap();
+    let log_file = tmp.join("issues.jsonl");
+    let ok = Command::new("/bin/bash")
+        .arg(&script)
+        .args(["missing-file", "fixture missing config.toml"])
+        .current_dir(&tmp)
+        .env("HARNESS_ISSUE_LOG", &log_file)
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "report-harness-issue.sh failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let logged = fs::read_to_string(&log_file).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(logged.trim()).unwrap();
+    assert_eq!(parsed["category"], "missing-file");
+    assert_eq!(parsed["summary"], "fixture missing config.toml");
+
+    let bad = Command::new("/bin/bash")
+        .arg(&script)
+        .args(["bogus-category", "should fail"])
+        .current_dir(&tmp)
+        .env("HARNESS_ISSUE_LOG", &log_file)
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    fs::remove_dir_all(&tmp).ok();
+
+    // Eval runner surfaces EVAL_TIMEOUT_SECONDS, --append-system-prompt, and HARNESS_ISSUE_LOG.
+    let root = eval_runner_fixture(
+        "unhobble-345-eval-budget",
+        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
+    );
+    fs::copy(&script, root.join("scripts/report-harness-issue.sh")).unwrap();
+    git_in(&root, &["add", "scripts/report-harness-issue.sh"]);
+    git_in(&root, &["commit", "-qm", "add report-harness-issue"]);
+    let stub = root.join("budget-stub.sh");
+    fs::write(
+        &stub,
+        r#"#!/bin/bash
+printf '%s\n' "$@" > seen-args.txt
+printf 'TIMEOUT=%s\nLOG=%s\n' "${EVAL_TIMEOUT_SECONDS:-}" "${HARNESS_ISSUE_LOG:-}" > seen-env.txt
+bash scripts/report-harness-issue.sh env "simulated unattended notice" >/dev/null
+echo done > answer.txt
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"num_turns":1,"total_cost_usd":0.10}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (code, printed) = run_eval_runner(&root, &stub, &["--keep"]);
+    assert_eq!(code, 0, "{printed}");
+    let worktree = kept_eval_worktree(&printed);
+    let seen_args = fs::read_to_string(worktree.join("seen-args.txt")).unwrap();
+    let seen_env = fs::read_to_string(worktree.join("seen-env.txt")).unwrap();
+    discard_kept_eval_worktree(&worktree);
+    assert!(
+        seen_args.contains("--append-system-prompt") && seen_args.contains("Hard time limit: 60s"),
+        "eval runner must surface time budget via --append-system-prompt:\n{seen_args}"
+    );
+    assert!(
+        seen_env.contains("TIMEOUT=60\n"),
+        "eval runner must export EVAL_TIMEOUT_SECONDS:\n{seen_env}"
+    );
+    assert!(
+        seen_env.contains("harness-issues.jsonl"),
+        "eval runner must export HARNESS_ISSUE_LOG:\n{seen_env}"
+    );
+    assert!(
+        printed.contains("harness-issues: 1 reported across unattended runs"),
+        "eval summary must surface reported harness issues:\n{printed}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn unhobble_345_claude_review_workflow_configures_effort_budget_and_anomaly_reporting() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow = fs::read_to_string(root.join(".github/workflows/claude-review.yml")).unwrap();
+    assert!(
+        workflow.contains("--max-turns 40 --effort high"),
+        "PR review job must calibrate --effort high"
+    );
+    assert!(
+        workflow.contains("--max-turns 40 --effort medium"),
+        "PR respond job must calibrate --effort medium"
+    );
+    assert!(
+        workflow.contains("hard limit of 40 turns"),
+        "PR review prompt must surface the 40-turn budget"
+    );
+    assert!(
+        workflow.contains("Environment / Harness Issues"),
+        "PR review prompt must instruct unattended anomaly reporting"
+    );
+}
+
+#[test]
+pub(crate) fn unhobble_345_live_hooks_and_configs_have_no_stale_change_332_references() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let checked_files = [
+        ".claude/hooks/guard-stage.sh",
+        ".claude/hooks/gate-stop.sh",
+        ".claude/hooks/guard-bash.sh",
+        ".claude/config/worktree-policy.json",
+        ".claude/config/pre-ship-review-panel-sections.json",
+        ".claude/scripts/create-pr/ops.mjs",
+        "scripts/check-approvals.sh",
+        "scripts/check-bands.sh",
+        "scripts/scan-notice.sh",
+        "scripts/run-evals.sh",
+    ];
+    let stale_paths = [
+        ".claude/skills/",
+        "docs/sdlc/README.md",
+        "docs/sdlc/lessons.md",
+        "approval.md",
+    ];
+    for rel in checked_files {
+        let text =
+            fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') || trimmed.starts_with("//") || trimmed.starts_with('*') {
+                continue;
+            }
+            // Allow `check-approvals.sh` historical fallback check `[ -f docs/sdlc/lessons.md ]`.
+            if rel == "scripts/check-approvals.sh" && trimmed.contains("docs/sdlc/lessons.md") {
+                continue;
+            }
+            for stale in stale_paths {
+                assert!(
+                    !trimmed.contains(stale),
+                    "{rel}:{} still references deleted `{stale}` in executable output/config: {trimmed}",
+                    idx + 1
+                );
+            }
+        }
+    }
+
+    let panel: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(root.join(".claude/config/pre-ship-review-panel-sections.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(panel["override"], true);
+    assert!(panel["line_budget"].as_u64().is_some_and(|n| n <= 60));
+    let panel_str = panel.to_string();
+    for foreign in [
+        "data/registry",
+        "data/schemas",
+        "project-scaffolder",
+        "followup-debt.schema.json",
+    ] {
+        assert!(
+            !panel_str.contains(foreign),
+            "pre-ship-review-panel-sections.json must not carry foreign-repo path `{foreign}`"
+        );
+    }
 }

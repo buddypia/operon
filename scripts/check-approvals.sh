@@ -100,7 +100,7 @@ judge() {
       # their words. index(), not a bracket class: this awk reads bytes, and a
       # class built from 」 would refuse the bytes of the words inside it.
       else if (f[2] == "person" && from_300(change) && !quoted(reason)) {
-        bad = "person 行には人の言葉の引用（「…」 か \"…\"）が要ります（change 300 以降。approval.md の The ledger）"
+        bad = "person 行には人の言葉の引用（「…」 か \"…\"）が要ります（change 300 以降。scripts/check-approvals.sh）"
       }
       else { bad = "" }
       if (bad != "") { print "ERR\t" change "\t" where ": " bad; next }

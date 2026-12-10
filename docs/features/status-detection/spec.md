@@ -78,8 +78,10 @@
   - `recognizes_only_workspace_trust_prompts_for_auto_approval`: trust prompt match.
   - `a_menu_that_is_not_a_trust_prompt_is_never_answered`: no other answers.
   - `status_291_groups_are_three_and_done_stopped_avoid_finished_word`: three groups.
+  - `unhobble_345_agents_list_json_surfaces_working_seconds_and_context_percent`: wall-clock working start timestamp kept in lockstep during working-time tracking.
 
 ## Decisions inherited
+- Change 345: `track_working` keeps `working_since_epoch` in lockstep with `working_since` so `agents.json` exposes turn-start timestamps for elapsed-time queries without per-second disk writes.
 - Change 015: state comes from the CLIs' own hooks first and from the bottom of the screen second; a hook reading is authoritative for 30 minutes; an unknown screen reads idle so no false completion is announced.
 - Change 060: write only keys the CLI's own schema accepts (Codex rejected an Operon `hooks` key).
 - Change 056: the trust auto-answer must find the affirmative option, not press whatever is highlighted.

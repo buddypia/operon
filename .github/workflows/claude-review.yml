@@ -52,9 +52,13 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           use_sticky_comment: true
-          claude_args: '--max-turns 40'
+          claude_args: '--max-turns 40 --effort high'
           prompt: |
             Review this pull request.
+
+            Budget: you have a hard limit of 40 turns — prioritize the
+            highest-risk files first and post your verdict before running out
+            of turns.
 
             Read AGENTS.md, clippy.toml, and docs/sdlc/risk.yaml first. Check
             the diff for correctness, subprocess safety (budgeted wrappers in
@@ -68,6 +72,11 @@ jobs:
             clippy.toml or src/tests.rs already catches something
             deterministically, the check is the review — say so in one line
             instead of restating it.
+
+            If an expected file is missing, a diff cannot be read, or a tool
+            fails silently in this unattended run, report it explicitly under
+            an `Environment / Harness Issues` section instead of silently
+            skipping it.
 
             Close by naming which `paused` surfaces in docs/sdlc/risk.yaml this
             change touches, or that it touches none.
@@ -102,4 +111,4 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           trigger_phrase: '@claude'
-          claude_args: '--max-turns 40'
+          claude_args: '--max-turns 40 --effort medium'

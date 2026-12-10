@@ -245,7 +245,7 @@ if [ ${#skipped[@]} -gt 0 ]; then
 fi
 
 if [ "$worst" = propose ]; then
-  echo "a metric reached its propose threshold — see stage 6 in docs/sdlc/README.md" >&2
+  echo "a metric reached its propose threshold — see docs/sdlc/bands.yaml" >&2
   exit 1
 fi
 exit 0

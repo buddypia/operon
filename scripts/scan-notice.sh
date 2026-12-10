@@ -21,6 +21,6 @@ failed=$(jq -r '.[0] | select(.conclusion == "failure") | "\(.createdAt[0:10]) \
 [ -n "$failed" ] || exit 0
 
 echo "scan-notice: 週次スキャンが ${failed%% *} に失敗しています: ${failed#* }" >&2
-echo "  見つかったものは新しい変更として扱ってください（docs/sdlc/README.md の stage 6）。" >&2
+echo "  見つかったものは新しい変更として扱ってください（docs/sdlc/bands.yaml）。" >&2
 exit 0
 # operon: end of scripts/scan-notice.sh

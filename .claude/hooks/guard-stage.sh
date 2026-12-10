@@ -152,15 +152,10 @@ esac
 if [ "$screen" = "pending" ]; then
   block "$change has screen \`pending\`" \
 "This change touches a surface docs/sdlc/risk.yaml marks \`screen yes\`, so its
-screen is agreed before its code. Read
-.claude/skills/sdlc/references/screen-approval.md, present an ASCII layout at a
-realistic width with the Japanese strings and the empty and error states, commit
-it as screen.md, and set \`screen: approved\` once the approver
-.claude/skills/sdlc/references/approval.md names — a person for a new structure,
-the evaluator for a small change — has approved it in approvals.log.
-
-Lesson 005 was a layout bug that shipped under a green widget test. A widget test
-does not prove a layout."
+screen is agreed before its code. Present a layout at a realistic width with the
+Japanese strings and empty/error states, commit it as screen.md, record the
+approval in approvals.log (verified by scripts/check-approvals.sh), and set
+\`screen: \"approved\"\` in $change/state.yaml."
 fi
 
 # --- gate 3: the change classified the surface it is editing --------------------

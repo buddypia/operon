@@ -1144,7 +1144,7 @@ export function tryAutoResolveConflicts(absWtPath, conflictingFiles) {
   if (unresolvable.length > 0) {
     console.log(`[auto-resolve] Non-auto-resolvable files found: ${unresolvable.join(', ')}`);
     console.log(
-      `[auto-resolve] Reconcile manually: .claude/skills/create-pr/references/merge-conflict-resolution.md`,
+      `[auto-resolve] Reconcile conflicts manually in the worktree and re-run validation.`,
     );
     return false;
   }
@@ -2041,7 +2041,7 @@ function cmdShipWorktree(args) {
         mergeErr.details = {
           code: 'merge_conflict_manual',
           conflicting_files: conflictingFiles,
-          hint: `Conflicts could not be resolved automatically. Reconcile manually in worktree and retry: .claude/skills/create-pr/references/merge-conflict-resolution.md`,
+          hint: `Conflicts could not be resolved automatically. Reconcile manually in the worktree and retry.`,
           ...(supersetWarnings.length > 0 ? { warnings: [...supersetWarnings] } : {}),
         };
         throw mergeErr;

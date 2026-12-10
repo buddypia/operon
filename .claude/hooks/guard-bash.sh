@@ -34,7 +34,7 @@ has() { printf '%s' "$command" | grep -F -- "$1" >/dev/null; }
 # --- deny: records a rerun cannot rebuild ------------------------------------
 
 if printf '%s' "$command" | grep -E '\brm\b' >/dev/null && has '.operon-package.lockfile'; then
-  decide deny "Never delete dist/.operon-package.lockfile. It is an advisory flock the kernel releases on exit or crash, so a leftover file means another packaging run is live — find that run instead. See .claude/skills/ship/SKILL.md."
+  decide deny "Never delete dist/.operon-package.lockfile. It is an advisory flock the kernel releases on exit or crash, so a leftover file means another packaging run is live — find that run instead."
 fi
 
 if printf '%s' "$command" | grep -E '\brm\b' >/dev/null && has '/Applications/Operon.app'; then
@@ -115,7 +115,7 @@ if printf '%s' "$command" | grep -E "$push_named" >/dev/null \
     && printf '%s' "$line" | grep -E "$lone_push" >/dev/null; then
     printf '%s' "$line" | grep -E "$plain_push" >/dev/null && exit 0
     printf '%s' "$line" | grep -E "$implicit_push" >/dev/null \
-      || decide ask "Publishing gate — this push is not a plain push of one branch to origin, so confirm the destination and the refspec are the ones you mean. Force-pushing main rewrites the audit trail the SDLC pipeline depends on (docs/sdlc/README.md)."
+      || decide ask "Publishing gate — this push is not a plain push of one branch to origin, so confirm the destination and the refspec are the ones you mean. Force-pushing main rewrites the audit trail the verification gate depends on."
   fi
   decide deny "Publishing gate — run the push as \`git push origin <branch>\` (\`-u\` and \`-q\` are fine) in a Bash call of its own, from the repository, written plainly: no quotes, \`\\\` or \`\$\` in it, nothing before \`push\` such as \`-C <dir>\`, nothing joined, piped or redirected, the other commands as calls of their own. That form runs without asking; a force, a refspec or another remote is asked about then. If \`git push\` is only text here — a commit message, a search pattern, a file body — keep it out of the command: \`git commit -F <file>\`, the Write or Edit tool, or the pattern \`git[[:space:]]push\`."
 fi

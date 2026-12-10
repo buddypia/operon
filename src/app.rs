@@ -753,6 +753,10 @@ pub(crate) struct OperonApp {
     pub(crate) attention_since: HashMap<Uuid, Instant>,
     /// When each working agent's current turn was first seen (change 278).
     pub(crate) working_since: HashMap<Uuid, Instant>,
+    /// Wall-clock start (Unix epoch seconds) of each working turn, kept in
+    /// lockstep with `working_since` so `Operon agents list --json` can report
+    /// elapsed time without rewriting the snapshot every second (change 345).
+    pub(crate) working_since_epoch: HashMap<Uuid, u64>,
     /// The waiting count the Dock badge was last set for (change 281).
     pub(crate) dock_badge_shown: usize,
     /// When `track_agent_snapshot` last looked (change 309).
@@ -1355,6 +1359,7 @@ impl OperonApp {
             awaiting_first_request: HashSet::new(),
             attention_since: HashMap::new(),
             working_since: HashMap::new(),
+            working_since_epoch: HashMap::new(),
             dock_badge_shown: 0,
             agent_snapshot_checked: None,
             agent_snapshot_written: None,
@@ -8946,7 +8951,7 @@ impl OperonApp {
                 }
                 let branch = git_branch(&path).unwrap_or_default();
                 let prompt = ai_diff_review_prompt(branch.trim(), &diff);
-                let Some((program, arguments)) = commit_message_command(agent, &prompt) else {
+                let Some((program, arguments)) = ai_diff_review_command(agent, &prompt) else {
                     return Err(tr("このエージェントには下書きの実行方法がありません。").into());
                 };
                 let mut command = Command::new(program);
