@@ -1836,9 +1836,10 @@ pub(crate) fn commit_message_agent(tools: &ToolStatus) -> Option<&'static str> {
 
 /// The knowledge judge (change 157): the conversation's own CLI, in its
 /// read-only, non-interactive form, keeping no session of its own where the CLI
-/// can be told not to. Antigravity has no such switch, so each judge call stays
-/// in the person's Antigravity history — under the judge directory, never the
-/// project, which is why `CliJudge` runs it there.
+/// can be told not to, calibrated to `low` effort for bounded JSON extraction
+/// (change 345). Antigravity has no no-persistence switch, so each judge call
+/// stays in the person's Antigravity history — under the judge directory, never
+/// the project, which is why `CliJudge` runs it there.
 pub(crate) fn knowledge_judge_command(
     provider: CliProvider,
     prompt: &str,
@@ -1853,6 +1854,8 @@ pub(crate) fn knowledge_judge_command(
                 "--permission-mode".to_owned(),
                 "plan".to_owned(),
                 "--no-session-persistence".to_owned(),
+                "--effort".to_owned(),
+                "low".to_owned(),
             ],
         ),
         CliProvider::Codex => (
@@ -1863,13 +1866,20 @@ pub(crate) fn knowledge_judge_command(
                 "-s".to_owned(),
                 "read-only".to_owned(),
                 "--ephemeral".to_owned(),
+                "-c".to_owned(),
+                "model_reasoning_effort=low".to_owned(),
             ],
         ),
         // `agy --print` consumes the immediately following token as the prompt,
-        // so `--sandbox` must come before `--print`.
+        // so `--sandbox` and `--effort` must come before `--print`.
         CliProvider::Gemini => (
             ANTIGRAVITY_COMMAND,
-            vec!["--sandbox".to_owned(), "--print".to_owned()],
+            vec![
+                "--sandbox".to_owned(),
+                "--effort".to_owned(),
+                "low".to_owned(),
+                "--print".to_owned(),
+            ],
         ),
         // Freehand intentionally has no read-only sandbox; `knowledge_judge_providers`
         // routes Freehand sessions to the sandboxed CLIs instead, and this arm stays
@@ -1894,14 +1904,18 @@ pub(crate) fn knowledge_judge_providers(preferred: CliProvider) -> [CliProvider;
     }
 }
 
-/// One CLI's own non-interactive, read-only form, plus the prompt.
+/// One CLI's own non-interactive, read-only, ephemeral form with an explicit
+/// reasoning-effort calibration (change 345), plus the prompt.
 ///
-/// Read-only is the point: this button drafts a sentence, and a drafting run
-/// that could edit a file would be a button that changed the change it was
-/// describing. Each set of flags is the mode that CLI documents for exactly
-/// this, and they live here rather than at the call site so there is one place
-/// to check them against a CLI that moved.
-pub(crate) fn commit_message_command(agent: &str, prompt: &str) -> Option<(String, Vec<String>)> {
+/// Read-only is the point: one-shot helpers must never edit files. Ephemeral
+/// flags keep helper runs out of the user's conversation history, and explicit
+/// effort prevents always-on-thinking models from spending full depth on
+/// shallow tasks.
+fn read_only_helper_command(
+    agent: &str,
+    effort: &str,
+    prompt: &str,
+) -> Option<(String, Vec<String>)> {
     let (program, mut arguments) = match agent {
         "claude" => (
             "claude",
@@ -1911,6 +1925,9 @@ pub(crate) fn commit_message_command(agent: &str, prompt: &str) -> Option<(Strin
                 "text".to_owned(),
                 "--permission-mode".to_owned(),
                 "plan".to_owned(),
+                "--no-session-persistence".to_owned(),
+                "--effort".to_owned(),
+                effort.to_owned(),
             ],
         ),
         "codex" => (
@@ -1920,14 +1937,34 @@ pub(crate) fn commit_message_command(agent: &str, prompt: &str) -> Option<(Strin
                 "--skip-git-repo-check".to_owned(),
                 "-s".to_owned(),
                 "read-only".to_owned(),
+                "--ephemeral".to_owned(),
+                "-c".to_owned(),
+                format!("model_reasoning_effort={effort}"),
             ],
         ),
         "gemini" => (
             ANTIGRAVITY_COMMAND,
-            vec!["--sandbox".to_owned(), "--print".to_owned()],
+            vec![
+                "--sandbox".to_owned(),
+                "--effort".to_owned(),
+                effort.to_owned(),
+                "--print".to_owned(),
+            ],
         ),
         _ => return None,
     };
     arguments.push(prompt.to_owned());
     Some((program.to_owned(), arguments))
+}
+
+/// One CLI's own non-interactive, read-only form for drafting a commit message
+/// (`low` effort), plus the prompt.
+pub(crate) fn commit_message_command(agent: &str, prompt: &str) -> Option<(String, Vec<String>)> {
+    read_only_helper_command(agent, "low", prompt)
+}
+
+/// One CLI's own non-interactive, read-only form for reviewing a working-tree
+/// diff (`medium` effort, deeper than commit-message drafting), plus the prompt.
+pub(crate) fn ai_diff_review_command(agent: &str, prompt: &str) -> Option<(String, Vec<String>)> {
+    read_only_helper_command(agent, "medium", prompt)
 }

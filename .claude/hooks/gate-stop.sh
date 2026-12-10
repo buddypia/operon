@@ -441,8 +441,9 @@ CONTRACT
   if [ -n "$approval_findings" ]; then
     printf 'Stop gate: an approval is claimed that the ledger does not back.\n\n%s\n\n' "$approval_findings"
     cat <<'APPROVALS'
-Have the evaluator judge the artifact as it stands and append its line, or put
-the question to a person — .claude/skills/sdlc/references/approval.md says which.
+Record an approval line matching the current artifact digest in approvals.log
+(verified by scripts/check-approvals.sh), or obtain a person's approval for
+demoted/paused surfaces named in docs/sdlc/risk.yaml.
 
 APPROVALS
   fi

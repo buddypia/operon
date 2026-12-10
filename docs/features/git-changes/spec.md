@@ -13,7 +13,7 @@
 10. The push row states the branch against its upstream: 「このブランチは origin にまだありません。」, 「{upstream} と同じ状態です。」, 「… コミット先行しています。」, 「… コミット遅れています。」 or both. 「push」 is enabled only when behind is 0 and (no upstream, or ahead>0). A branch without upstream is pushed with `--set-upstream origin <branch>`. Pinned by `reads_how_far_a_branch_is_from_its_upstream`, `refuses_to_push_over_a_remote_that_moved`, `pushes_a_new_branch_with_its_upstream_and_never_with_force`, `no_source_file_can_force_a_push`.
 11. 「PR を作成…」 (drawn only when `gh` is available, also in the session terminal menu as 「プルリクエストを作成…」) opens 「プルリクエストを作成」 with 「タイトル:」 (default `feat: changes from <branch>`), 「説明:」, 「AI でドラフト生成」 (fills the body with the first 500 characters of the diff) and 「下書き (Draft PR) として作成」, then runs `gh pr create --title --body [--draft]`.
 12. The 「PR」 tab lists open PRs (`gh pr list --state open --limit 30`) with number, title, branch, 「下書き」 mark, review decision and a check summary, and 「ブラウザで開く」. Without `gh`: 「GitHub CLI を利用できません。次のコマンドでインストールしてください: brew install gh」. Pinned by `summarizes_pull_request_checks`.
-13. 「AIレビュー」 runs the local agent read-only on the current diff, shows the result in 「AIコードレビュー評価」 with 「コピー」 and 「閉じる」, and is disabled as 「AIレビュー中…」 while running. Pinned by `ai_diff_review_prompt_and_clean_response`.
+13. 「AIレビュー」 runs the local agent read-only and ephemeral at `medium` effort (`ai_diff_review_command`) on the current diff, surfaces the `AI_REVIEW_TIMEOUT_SECONDS` budget in the prompt, shows the result in 「AIコードレビュー評価」 with 「コピー」 and 「閉じる」, and is disabled as 「AIレビュー中…」 while running. Pinned by `ai_diff_review_prompt_and_clean_response`, `unhobble_345_one_shot_commands_calibrate_effort_and_ephemerality`, `unhobble_345_prompts_surface_budget_and_avoid_ritual_scaffolds`.
 14. 「コミット履歴」 shows the recent log as a code block.
 15. The tab shows the changed-file count as its badge, emphasised because uncommitted changes ask to be looked at.
 
@@ -32,7 +32,7 @@
 - No force push in any spelling (`no_source_file_can_force_a_push` scans the source).
 - The index is only reset with `git reset` without `--hard`; a hand-made partial staging is never overwritten.
 - The diff captured for display is bounded by `GIT_DIFF_MAX_BYTES` (180 000) across tracked and untracked content together.
-- AI review times out at 45 s and returns at most 32 KiB; the commit-message agent times out at 120 s and 8 KiB; commit 60 s; push 120 s; `gh pr create` 60 s.
+- AI review times out at 120 s (`AI_REVIEW_TIMEOUT_SECONDS`) and returns at most 32 KiB; the commit-message agent runs at `low` effort with a 120 s timeout and 8 KiB ceiling; commit 60 s; push 120 s; `gh pr create` 60 s.
 - Commit messages travel as an argv element, never through a shell.
 - Word marks are bounded by `DIFF_WORD_TOKEN_LIMIT` (128 tokens per side) and computed during parsing, not per frame.
 - Selection of ticked files is settled when the changes arrive, not while drawing.
@@ -79,8 +79,11 @@
 - `ide_261_extract_and_apply_single_hunk_stage_and_discard`: hunk stage and discard.
 - `ide_261_diff_pane_hunk_buttons_emit_stage_and_discard`: the buttons emit the actions.
 - `diff_277_open_diff_stays_on_screen_while_it_is_read_again`: no blink on re-read.
+- `unhobble_345_one_shot_commands_calibrate_effort_and_ephemerality`: calibrated effort and ephemeral flags for commit drafts and AI diff review.
+- `unhobble_345_prompts_surface_budget_and_avoid_ritual_scaffolds`: time-budgeted review prompt and goal-focused commit-fix prompt.
 
 ## Decisions inherited
+- Change 345: AI diff review runs under its own `ai_diff_review_command` (`medium` effort, ephemeral) with a 120 s budget surfaced in the prompt and without forced clean-section boilerplate; commit-message drafts run at `low` effort and ephemeral.
 - Change 006: mark only words that changed in a rewritten pair, bounded and computed at parse time, so a rewrite reads as a rewrite.
 - Change 020: reading a diff and handing corrections back are one screen; notes anchor to what a line said.
 - Change 022: the loop up to the commit stays inside Operon.

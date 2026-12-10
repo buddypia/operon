@@ -124,6 +124,14 @@ impl OperonApp {
                     folder,
                     tmux_name: session.tmux_name.clone(),
                     state: state.to_owned(),
+                    working_since: (state == AGENT_STATE_WORKING)
+                        .then(|| self.working_since_epoch.get(&session.id).copied())
+                        .flatten(),
+                    context_percent: self
+                        .meter
+                        .by_session
+                        .get(&session.id)
+                        .and_then(SessionMeter::context_percent),
                 })
             })
             .collect();

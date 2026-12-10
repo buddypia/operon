@@ -1,0 +1,12 @@
+# The evidence for change 345.
+digest: "85418ce14d0a30dd"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked unhobble_345_one_shot_commands_calibrate_effort_and_ephemerality
+  - R2 empirical-test :: cargo test --locked unhobble_345_prompts_surface_budget_and_avoid_ritual_scaffolds
+  - R3 empirical-test :: cargo test --locked unhobble_345_agents_list_json_surfaces_working_seconds_and_context_percent
+  - R4 empirical-test :: cargo test --locked unhobble_345_report_harness_issue_and_eval_runner_budget
+  - R5 empirical-test :: cargo test --locked unhobble_345_claude_review_workflow_configures_effort_budget_and_anomaly_reporting
+  - R6 empirical-test :: cargo test --locked unhobble_345_live_hooks_and_configs_have_no_stale_change_332_references
+  - I1 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/345-unhobble-agent-harnesses/mutations.py

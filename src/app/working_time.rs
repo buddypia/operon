@@ -22,20 +22,27 @@ impl OperonApp {
     /// moved out for the pass, and nothing is allocated when nothing changed.
     pub(crate) fn track_working(&mut self, now: Instant) {
         let mut since = std::mem::take(&mut self.working_since);
+        let mut since_epoch = std::mem::take(&mut self.working_since_epoch);
         let mut seen = 0;
         for session in &self.store.sessions {
             if self.session_status_kind_for(session) == SessionStatusKind::Working {
                 since.entry(session.id).or_insert(now);
+                since_epoch.entry(session.id).or_insert_with(crate::now);
                 seen += 1;
             } else {
                 since.remove(&session.id);
+                since_epoch.remove(&session.id);
             }
         }
         // Only a session that is gone can be left over.
         if since.len() != seen {
             since.retain(|id, _| self.store.sessions.iter().any(|session| session.id == *id));
         }
+        if since_epoch.len() != seen {
+            since_epoch.retain(|id, _| self.store.sessions.iter().any(|session| session.id == *id));
+        }
         self.working_since = since;
+        self.working_since_epoch = since_epoch;
     }
 
     pub(crate) fn working_time(&self, session_id: Uuid, now: Instant) -> Option<Duration> {

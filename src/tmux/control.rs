@@ -45,6 +45,15 @@ pub(crate) struct AgentEntry {
     pub(crate) folder: PathBuf,
     pub(crate) tmux_name: String,
     pub(crate) state: String,
+    /// Unix epoch seconds when the current `working` turn began (change 345).
+    /// Stored as a start timestamp rather than elapsed seconds so the snapshot
+    /// stays byte-stable while the turn runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) working_since: Option<u64>,
+    /// Rounded percentage (0..=100) of the session's active context window
+    /// filled, from the local runtime meter when available (change 345).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) context_percent: Option<u8>,
 }
 
 pub(crate) const AGENT_STATE_IDLE: &str = "idle";
@@ -346,7 +355,7 @@ pub(crate) fn agents_cli(
         );
     };
     match verb.as_str() {
-        "list" => agents_list(rest, caller, &snapshot, project),
+        "list" => agents_list(rest, caller, &snapshot, project, host.now()),
         "read" => agents_read(rest, &snapshot, project, host),
         "send" => agents_send(rest, caller, &snapshot, project, host),
         _ => agents_wait(rest, &snapshot, project, host),
@@ -358,6 +367,7 @@ fn agents_list(
     caller: &AgentCaller,
     snapshot: &AgentSnapshot,
     project: Uuid,
+    now: u64,
 ) -> CliOutcome {
     let json = match rest {
         [] => false,
@@ -374,6 +384,10 @@ fn agents_list(
         let rows: Vec<serde_json::Value> = sessions
             .iter()
             .map(|entry| {
+                let working_seconds = (entry.state == AGENT_STATE_WORKING)
+                    .then_some(entry.working_since)
+                    .flatten()
+                    .map(|since| now.saturating_sub(since));
                 serde_json::json!({
                     "id": short_id(entry.id),
                     "name": entry.name,
@@ -382,6 +396,8 @@ fn agents_list(
                     "branch": entry.branch,
                     "folder": entry.folder,
                     "self": is_self(entry),
+                    "working_seconds": working_seconds,
+                    "context_percent": entry.context_percent,
                 })
             })
             .collect();

@@ -49,6 +49,7 @@
   - `src/agents.rs::launch_needs_acknowledgement`, `arguments_need_acknowledgement`: the danger gate.
   - `src/agents.rs::typed_launch_arguments`: validation of typed switches.
   - `src/agents.rs::launch_command_resuming`: resume with merged options.
+  - `src/agents.rs::commit_message_command`, `ai_diff_review_command`, `knowledge_judge_command`: read-only, ephemeral one-shot CLI helpers with calibrated reasoning effort (`low` / `medium`).
   - `src/agents/settings.rs::RecentAgentSettings`, `PinnedLaunch`, `sanitize_agent_launch_settings`: remembered and pinned settings.
   - `src/util.rs::parallel_arena_agents`, `arena_worktree_branch_name`: the arena's agents and branches.
   - `src/config.rs::PROMPT_TEMPLATES_RELATIVE_DIR`, `LAUNCH_EXTRA_ARGS_MAX_CHARS`: template directory and argument ceiling.
@@ -76,8 +77,10 @@
   - `launch_294_recent_projects_come_first`: project order.
   - `test_prompt_templates_defaults_and_custom`: templates.
   - `test_github_issue_parsing`: issue import.
+  - `unhobble_345_one_shot_commands_calibrate_effort_and_ephemerality`: calibrated effort and ephemeral flags for read-only helpers.
 
 ## Decisions inherited
+- Change 345: read-only one-shot helpers (`commit_message_command`, `ai_diff_review_command`, `knowledge_judge_command`) pass explicit effort and ephemeral/no-persistence flags per CLI.
 - Change 042: a launch shows a progress modal and reports failure in plain Japanese with retry.
 - Change 072: each agent remembers its own last launch settings across sessions and restarts.
 - Change 092: the launch form is a sheet over the current page, not a tab, so starting a session never navigates.

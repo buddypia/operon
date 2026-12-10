@@ -1779,7 +1779,7 @@ pub(crate) fn build_fix_commit_failure_prompt(
     };
 
     format!(
-        "Fix this git commit failure and ensure all checks pass.
+        "Fix the git commit failure below so the commit checks pass and the staged changes are ready to commit.
 
 - Branch: {branch}
 - Intended commit message: \"{commit_message}\"
@@ -1791,31 +1791,23 @@ Failure output:
 {bounded_error}
 ```
 
-Rules:
-- Identify the root cause from the failure output above (e.g. failing test, linter/compiler warning, or pre-commit hook).
-- Inspect and edit the necessary files to fix the issue cleanly.
-- Run relevant validation commands (e.g. cargo test, cargo clippy, or npm test) to confirm the fix.
-- Ensure the git index and working tree are in a clean, commit-ready state.
-- Reply with the root cause, what files you changed, and the validation results."
+Completion criteria:
+- Fix the underlying cause rather than bypassing checks.
+- Re-run the failing check to verify it passes and leave the working tree ready to commit."
     )
 }
 
 /// Generate a prompt for automated AI evaluation of the diff.
+///
+/// States the goal, defect criteria, and actual time budget without forcing a
+/// multi-section boilerplate scaffold when the diff is clean (change 345).
 pub(crate) fn ai_diff_review_prompt(branch: &str, patch: &str) -> String {
     format!(
-        "You are an expert code reviewer evaluating an AI-generated code change.
-Provide a concise, high-signal, objective review of the diff below.
+        "Review this working-tree diff on branch `{branch}` for real defects before commit.
 
-Structure your review with these sections:
-1. Summary: 1-2 sentences on what this diff does.
-2. Correctness & Potential Bugs: edge cases, off-by-one errors, null/unhandled states, or logic flaws.
-3. Safety & Regressions: breaking changes, security concerns, unhandled errors.
-4. Test & Verification Coverage: whether tests cover new paths or if critical tests are missing.
-
-Rules:
-- Be constructive, precise, and specific to the lines changed.
-- If the diff looks clean with no significant concerns, explicitly say so under the relevant sections.
-- Do not include conversational greetings.
+Goal: surface concrete correctness bugs, regressions, security or error-handling flaws, and missing test coverage — anchor each finding at `file:line` with input/state -> wrong outcome.
+Time budget: {AI_REVIEW_TIMEOUT_SECONDS}s — prioritize the highest-severity risks first and answer concisely.
+Skip clean areas and preamble; if there are no material issues, say so in one line.
 
 Branch: {branch}
 
