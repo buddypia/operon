@@ -393,8 +393,12 @@ quiet_diff() {
 # Only a commit inside one change directory: a scrub edits several closed
 # records at once and keeps its own judgement below.
 if quiet_diff . "$EXCLUDE"; then
+  record_changed=0
   quiet_diff 'docs/sdlc/changes/*/review.yaml'
-  if [ "$?" -eq 1 ]; then
+  [ "$?" -eq 1 ] && record_changed=1
+  quiet_diff 'docs/sdlc/changes/*/verification.yaml'
+  [ "$?" -eq 1 ] && record_changed=1
+  if [ "$record_changed" -eq 1 ]; then
     case "$mode" in
       commit) own=$(git -c core.quotePath=false -c color.ui=false diff "$base" "$commit" --no-renames --name-only -- docs/sdlc/changes 2>/dev/null | sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p' | sort -u) ;;
       *) own=$(git -c core.quotePath=false -c color.ui=false diff --cached "$base" --no-renames --name-only -- docs/sdlc/changes 2>/dev/null | sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p' | sort -u) ;;
@@ -495,12 +499,42 @@ if [ "$digest" = "$empty_digest" ] && [ "$legacy_digest" != "$empty_digest" ]; t
 fi
 changed=$(run_diff --name-only)
 
+# Change 346 (#6): on a multi-commit branch, the merge into main (and CI's
+# scripts/check-landing.sh) judges the cumulative diff from the merge-base
+# with main rather than the last commit against its parent alone. Compute that
+# cumulative digest with the exact same EXCLUDE and normalisation so a second
+# commit can either record the branch-wide digest directly (checked against
+# the whole branch's surfaces) or be told the exact branch-wide digest needed
+# before merging.
+fork_ref=""
+branch_digest=""
+if [ "$mode" != commit ] || ! git rev-parse --verify --quiet "${commit}^2" >/dev/null 2>&1; then
+  if git rev-parse --verify --quiet 'refs/heads/main^{commit}' >/dev/null 2>&1; then
+    base_sha=$(git rev-parse --verify --quiet "${base}^{commit}" 2>/dev/null || true)
+    fork_sha=$(git merge-base refs/heads/main "${base_sha:-HEAD}" 2>/dev/null || true)
+    if [ -n "$fork_sha" ] && [ -n "$base_sha" ] && [ "$fork_sha" != "$base_sha" ]; then
+      fork_ref=$fork_sha
+    fi
+  fi
+fi
+run_branch_diff() {
+  case "$diff_mode" in
+    cached) git -c core.quotePath=false -c color.ui=false diff --no-ext-diff --no-textconv --text --cached "$fork_ref" "$@" -- . "$EXCLUDE" 2>/dev/null ;;
+    commit) git -c core.quotePath=false -c color.ui=false diff --no-ext-diff --no-textconv --text "$fork_ref" "$commit" "$@" -- . "$EXCLUDE" 2>/dev/null ;;
+    *) git -c core.quotePath=false -c color.ui=false diff --no-ext-diff --no-textconv --text "$fork_ref" "$@" -- . "$EXCLUDE" 2>/dev/null ;;
+  esac
+}
+if [ -n "$fork_ref" ]; then
+  branch_digest=$(run_branch_diff | LC_ALL=C sed -E -e 's/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/@@/' -e 's/^index [0-9a-f]+\.\.[0-9a-f]+/index/' | shasum -a 256 | cut -c1-16) || { echo "the branch diff could not be normalized; is sed working?"; exit 2; }
+fi
+
 # Whether `$recorded_digest` is about some other diff. One comparison decides
-# freshness for both rules — verdicts and evidence — and it accepts the two
-# digests and nothing else; a second comparison would be a third digest.
+# freshness for both rules — verdicts and evidence — and it accepts the
+# single-commit digest, the legacy digest, or (on a multi-commit branch) the
+# cumulative branch digest from main's merge-base, and nothing else.
 digest_is_stale() {
   if [ -n "${recorded_digest+set}" ] \
-    && [ "$recorded_digest" != "$digest" ] && [ "$recorded_digest" != "$legacy_digest" ]; then
+    && [ "$recorded_digest" != "$digest" ] && [ "$recorded_digest" != "$legacy_digest" ] && { [ -z "$branch_digest" ] || [ "$recorded_digest" != "$branch_digest" ]; }; then
     return 0
   fi
   return 1
@@ -729,6 +763,24 @@ esac
 change=$(basename "$target")
 review="$target/review.yaml"
 
+# Change 346 (#3): a change from 346 onward must record whether remaining
+# follow-up work was filed to the backlog (`none` or `filed`) before closing
+# as `done`, checked on both code commits and paper-trail-only close commits.
+state_status=$(field "$state_text" status)
+change_number=$(printf '%s' "$change" | sed -n 's/^\([0-9][0-9]*\)-.*/\1/p')
+if [ "$state_status" = done ] && [ -n "$change_number" ] && [ "$((10#$change_number))" -ge 346 ]; then
+  state_remaining=$(field "$state_text" remaining)
+  case "$state_remaining" in
+    none | filed) ;;
+    *)
+      echo "❌ BLOCK — ${change} · 残り作業の記録（remaining）が未記入です
+変更を done にする前に、残り作業をバックログへ登録して state.yaml の remaining に \"filed\"、
+残り作業がなければ \"none\" を記録してください（現在の値: ${state_remaining:-未記入}）。"
+      exit 1
+      ;;
+  esac
+fi
+
 # --- the record, read from where the commit reads it --------------------------
 #
 # A verdict written to the working tree and never staged would let this gate say
@@ -825,15 +877,41 @@ if printf '%s\n' "$methods_before" | grep '^methods:' >/dev/null; then
       note "❌ BLOCK — ${change} · verification.yaml が stage されていません
 検証記録は、それが検証するコードと同じ commit に載せてください: git add ${verification}"
     elif ! lands "$verification"; then
+      branch_hint=""
+      if [ -n "$branch_digest" ] && [ "$branch_digest" != "$digest" ]; then
+        branch_hint="（ブランチ全体は ${branch_digest}）"
+      fi
       note "❌ BLOCK — ${change} · 検証記録がありません
 ${verification} に、変更の主張ごとに検証（経験的・形式的）を 1 行ずつ書いてください。
-形は docs/sdlc/templates/verification.yaml、diff は ${digest} です。"
+形は docs/sdlc/templates/verification.yaml、diff は ${digest}${branch_hint} です。"
     else
       record=$(landing "$verification")
       recorded_digest=$(printf '%s\n' "$record" | sed -n 's/^digest: "\([^"]*\)" *\(#.*\)\{0,1\}$/\1/p' | head -1)
+      # If this multi-commit branch records the cumulative branch digest, widen
+      # surface and subprocess checks to the whole branch diff too so earlier
+      # commits' high-risk surfaces are never skipped.
+      if [ -n "$branch_digest" ] && [ "$recorded_digest" = "$branch_digest" ]; then
+        branch_changed=$(run_branch_diff --name-only)
+        changed=$(printf '%s\n%s\n' "$changed" "$branch_changed" | grep -v '^$' | sort -u)
+        surfaces=$(touched_surfaces)
+        if run_branch_diff | grep -a -E '^\+.*(Command::new|\.spawn\(|\.output\(|\bunsafe\b)' >/dev/null; then
+          spawns_or_unsafe=1
+        fi
+        surface_names=$(printf '%s\n' "$surfaces" | awk 'NF { print $1 }' | sort -u | tr '\n' ' ')
+        required_pairs=$(
+          {
+            required_methods "$route" "$methods_before" "$surface_names" "$spawns_or_unsafe"
+            required_methods "$route" "$methods_now" "$surface_names" "$spawns_or_unsafe"
+          } | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' '
+        )
+      fi
       if digest_is_stale; then
+        branch_hint=""
+        if [ -n "$branch_digest" ] && [ "$branch_digest" != "$digest" ]; then
+          branch_hint="（ブランチ全体の diff は ${branch_digest}）"
+        fi
         note "❌ BLOCK — ${change} · 検証記録が古い diff のものです
-記録は diff ${recorded_digest:-（記録なし）} のもの、現在の diff は ${digest}。
+記録は diff ${recorded_digest:-（記録なし）} のもの、現在の diff は ${digest}${branch_hint}。
 コードが変わったので、検証を走らせ直してから digest を書き換えてください。"
       fi
       verification_check "$record" "$methods_union" "$spec_text" "$change" "$required_pairs"
@@ -842,8 +920,18 @@ ${verification} に、変更の主張ごとに検証（経験的・形式的）�
       if [ "$show_all" -eq 1 ]; then printf '%s\n\n' "${problems[@]}"; else printf '%s\n' "${problems[0]}"; fi
       exit 1
     fi
-    evidence_line="検証 $((verified_empirical + verified_formal)) 件（経験的 ${verified_empirical} · 形式的 ${verified_formal}）· diff ${digest}"
-    evidence_note="CI が全件を branch の先頭で実行し直します（scripts/run-obligations.sh）"
+    if [ -n "$branch_digest" ] && [ "$recorded_digest" = "$branch_digest" ] && [ "$branch_digest" != "$digest" ]; then
+      evidence_line="検証 $((verified_empirical + verified_formal)) 件（経験的 ${verified_empirical} · 形式的 ${verified_formal}）· diff ${branch_digest}（ブランチ全体）"
+      evidence_note="CI が全件を branch の先頭で実行し直します（scripts/run-obligations.sh）"
+    else
+      evidence_line="検証 $((verified_empirical + verified_formal)) 件（経験的 ${verified_empirical} · 形式的 ${verified_formal}）· diff ${digest}"
+      if [ -n "$branch_digest" ] && [ "$branch_digest" != "$digest" ]; then
+        evidence_note="CI が全件を branch の先頭で実行し直します（scripts/run-obligations.sh）
+注意: 複数コミットの変更です。マージ時はブランチ全体（main との分岐点から）の diff ${branch_digest} が判定されます。マージ前に verification.yaml の digest を ${branch_digest} に更新してください。"
+      else
+        evidence_note="CI が全件を branch の先頭で実行し直します（scripts/run-obligations.sh）"
+      fi
+    fi
   fi
   printf '✅ SHIP  —  %s\n' "$change"
   printf '%s\n\n%s\n' "$evidence_line" "$evidence_note"

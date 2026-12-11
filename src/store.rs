@@ -32,6 +32,11 @@ pub(crate) struct Store {
     /// unknown preference must not reject the whole store.
     #[serde(default, deserialize_with = "lenient_diff_layout")]
     pub(crate) diff_layout: DiffLayout,
+    /// Change 346 (#13): folder picker sort order and hidden-folder visibility;
+    /// older stores default to Name ascending with hidden folders off, and
+    /// unknown values from a newer build fall back field-by-field.
+    #[serde(default, deserialize_with = "lenient_folder_picker_view")]
+    pub(crate) folder_picker_view: FolderPickerView,
 }
 
 impl Default for Store {
@@ -51,6 +56,7 @@ impl Default for Store {
             agent_launch_presets: Vec::new(),
             search_engine_mode: SearchEngineMode::default(),
             diff_layout: DiffLayout::default(),
+            folder_picker_view: FolderPickerView::default(),
         }
     }
 }
@@ -64,6 +70,40 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// Read `folder_picker_view` field-by-field so an unknown sort key or wrong
+/// type from a newer build falls back cleanly without rejecting the store.
+fn lenient_folder_picker_view<'de, D>(
+    deserializer: D,
+) -> std::result::Result<FolderPickerView, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(object) = value.as_object() else {
+        return Ok(FolderPickerView::default());
+    };
+    let sort = object
+        .get("sort")
+        .and_then(|sort_val| {
+            let sort_obj = sort_val.as_object()?;
+            let key = sort_obj
+                .get("key")
+                .and_then(|v| serde_json::from_value::<FolderSortKey>(v.clone()).ok())
+                .unwrap_or_default();
+            let descending = sort_obj
+                .get("descending")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            Some(FolderSort { key, descending })
+        })
+        .unwrap_or_default();
+    let show_hidden = object
+        .get("show_hidden")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok(FolderPickerView { sort, show_hidden })
 }
 
 pub(crate) fn store_schema_version() -> u32 {
@@ -108,11 +148,17 @@ pub(crate) struct ToolStatus {
 /// fixed deadline, which raced startup time rather than installation and
 /// reported Node-based CLIs that need seconds to boot as missing.
 pub(crate) fn tool_available(tool: &str) -> bool {
+    tool_available_in_path(tool, current_command_path().as_deref())
+}
+
+/// Checks whether `tool` is executable directly (if it contains `/`) or inside
+/// any directory in `path` (change 346, #11).
+pub(crate) fn tool_available_in_path(tool: &str, path: Option<&std::ffi::OsStr>) -> bool {
     if tool.contains('/') {
         return is_executable_file(Path::new(tool));
     }
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|directory| is_executable_file(&directory.join(tool)))
+    path.is_some_and(|paths| {
+        std::env::split_paths(paths).any(|directory| is_executable_file(&directory.join(tool)))
     })
 }
 

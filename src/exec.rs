@@ -47,6 +47,17 @@ impl std::error::Error for CommandCancelled {}
 /// for as long as the grandchild lived. The child leads a process group of its
 /// own, so a kill reaches what it started; and the output is read only until a
 /// deadline, so a holder that left the group cannot keep the call either.
+fn apply_runtime_command_path(command: &mut Command) {
+    let caller_set_path = command
+        .get_envs()
+        .any(|(key, _)| key == std::ffi::OsStr::new("PATH"));
+    if !caller_set_path {
+        if let Some(path) = current_command_path_override() {
+            command.env("PATH", path);
+        }
+    }
+}
+
 pub(crate) fn run_command_cancellable(
     command: &mut Command,
     timeout: Duration,
@@ -62,6 +73,7 @@ pub(crate) fn run_command_cancellable(
     for pointer in INHERITED_REPOSITORY_POINTERS {
         command.env_remove(pointer);
     }
+    apply_runtime_command_path(command);
     std::os::unix::process::CommandExt::process_group(command, 0);
     #[allow(clippy::disallowed_methods)]
     let mut child = command.spawn()?;
@@ -177,6 +189,7 @@ pub(crate) fn run_command_silently_with_timeout(
     for pointer in INHERITED_REPOSITORY_POINTERS {
         command.env_remove(pointer);
     }
+    apply_runtime_command_path(command);
     #[allow(clippy::disallowed_methods)]
     let mut child = command.spawn()?;
     let deadline = Instant::now() + timeout;
@@ -396,6 +409,7 @@ pub(crate) fn spawn_piped_streaming(command: &mut Command) -> Result<StreamingCh
     for pointer in INHERITED_REPOSITORY_POINTERS {
         command.env_remove(pointer);
     }
+    apply_runtime_command_path(command);
     #[allow(clippy::disallowed_methods)]
     let mut child = command.spawn()?;
     let mut streaming = StreamingChild {

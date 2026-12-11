@@ -423,8 +423,39 @@ def add(arguments):
     return 0
 
 
+def dedupe_open_items(items):
+    """Close unclaimed higher-numbered open duplicates with the same normalized title.
+
+    GitHub's issue listing is eventually consistent right after a write, so two
+    concurrent `add` calls with the same title can both survive their own check.
+    Closing unclaimed later duplicates on `list` and `claim` converges the list
+    back to the earliest issue without disturbing an already-claimed item.
+    """
+    earliest = {}
+    for item in items:
+        key = same_title(item["title"])
+        if key not in earliest or item["number"] < earliest[key]:
+            earliest[key] = item["number"]
+    kept = []
+    for item in items:
+        keeper = earliest[same_title(item["title"])]
+        if item["number"] == keeper:
+            kept.append(item)
+            continue
+        if item["commented"] and claims_on(item["number"]):
+            kept.append(item)
+            continue
+        try:
+            gh("POST", "issues/%d/comments" % item["number"], {"body": "重複: #%d" % keeper})
+            gh("PATCH", "issues/%d" % item["number"], {"state": "closed", "state_reason": "not_planned"})
+        except Refused:
+            kept.append(item)
+    return kept
+
+
 def list_items(arguments):
     items, more = open_items()
+    items = dedupe_open_items(items)
     reads = 0
     for item in items:
         if not item["commented"]:
@@ -457,6 +488,7 @@ def claim(arguments):
         candidates, named = [item_of(one_item(arguments.number))], True
     else:
         items, _ = open_items()
+        items = dedupe_open_items(items)
         candidates, named = [item for item in items if item["score"] is not None], False
     tried = 0
     copies = False  # read once, when the first held item needs it
@@ -526,13 +558,30 @@ def give_back(number, holder):
 
 
 def move_here(item, claims, as_json):
-    """Hold the item under this working copy's name instead of the main copy's."""
+    """Hold the item under this working copy's name instead of the main copy's.
+
+    Verifies after posting that this working copy's claim is the earliest among
+    new contenders before removing the main copy's claim; if another working
+    copy won the race, removes our own comment and refuses with exit 3.
+    """
+    number = item["number"]
     by = who()
-    mine = gh("POST", "issues/%d/comments" % item["number"], {"body": claim_body(by)})
+    old_ids = {held["id"] for held in claims}
+    mine = gh("POST", "issues/%d/comments" % number, {"body": claim_body(by)})
+    try:
+        after = claims_on(number)
+    except Refused:
+        withdraw(mine["id"])
+        raise
+    contenders = [held for held in after if held["id"] not in old_ids]
+    if not contenders or contenders[0]["id"] != mine["id"]:
+        withdraw(mine["id"])
+        holder = contenders[0]["by"] if contenders else (after[0]["by"] if after else "不明")
+        raise Refused("#%d は既に着手されています: %s" % (number, holder), 3)
     for held in claims:
         withdraw(held["id"])
-    item["held_by"], item["held_since"] = by, mine.get("created_at")
-    print("#%d の着手をこの作業ツリーに移しました" % item["number"], file=sys.stderr if as_json else sys.stdout)
+    item["held_by"], item["held_since"] = by, contenders[0]["since"]
+    print("#%d の着手をこの作業ツリーに移しました" % number, file=sys.stderr if as_json else sys.stdout)
     show_claimed(item, as_json)
 
 

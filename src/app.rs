@@ -281,6 +281,7 @@ pub(crate) enum BackgroundResult {
         output: Vec<(Uuid, UiResult<TerminalCapture>)>,
         laid_out: Vec<(Uuid, terminal_output::LaidOutTerminal)>,
         clis: Vec<(Uuid, CliProvider)>,
+        hang_samples: Vec<(Uuid, HangSample)>,
     },
     CliSessions {
         project_id: Uuid,
@@ -383,7 +384,10 @@ pub(crate) enum BackgroundResult {
         project_id: Uuid,
         result: UiResult<Vec<GitHubIssue>>,
     },
-    ToolStatus(ToolStatus),
+    ToolStatus {
+        status: ToolStatus,
+        path_notice: Option<String>,
+    },
     MeterRefreshed(MeterSnapshot),
     OrphanedTmuxSessions(UiResult<Vec<OrphanedTmuxSession>>),
     OrphanAdopted {
@@ -928,6 +932,8 @@ pub(crate) struct OperonApp {
     pub(crate) auto_restore_streak: HashMap<Uuid, u32>,
     /// When a session that crashed inside its pause is tried again (change 326).
     pub(crate) scheduled_auto_restore: HashMap<Uuid, Instant>,
+    /// Multi-signal hang tracker per live CLI session (change 346, #10).
+    pub(crate) hang_trackers: HashMap<Uuid, HangTracker>,
     /// Open workspace tabs that an older build saved as `SessionStatus::Exited`
     /// and queued for shell conversion on the first poll (change 288).
     pub(crate) exited_tabs_on_load: HashSet<Uuid>,
@@ -1219,6 +1225,7 @@ impl OperonApp {
             ..DiffAnnotations::default()
         };
         let (background_sender, background_receiver) = mpsc::channel();
+        let folder_picker_view = store.folder_picker_view;
         let mut app = Self {
             _instance_locks: Vec::new(),
             store,
@@ -1366,7 +1373,7 @@ impl OperonApp {
             agent_snapshot_writer: None,
             broadcast_sheet: None,
             folder_picker: None,
-            folder_picker_view: FolderPickerView::default(),
+            folder_picker_view,
             waiting_reply_drafts: HashMap::new(),
             attention_order: Vec::new(),
             terminal_focus_request: None,
@@ -1421,6 +1428,7 @@ impl OperonApp {
             last_auto_restore: HashMap::new(),
             auto_restore_streak: HashMap::new(),
             scheduled_auto_restore: HashMap::new(),
+            hang_trackers: HashMap::new(),
             exited_tabs_on_load: HashSet::new(),
             lost_tabs_on_load: HashSet::new(),
             terminal_capture_missing: HashSet::new(),
@@ -1974,6 +1982,7 @@ impl OperonApp {
                     output,
                     laid_out,
                     clis,
+                    hang_samples,
                 } => {
                     self.background_tasks.remove(&BackgroundKey::SessionPoll);
                     for (session_id, provider) in clis {
@@ -1981,6 +1990,7 @@ impl OperonApp {
                     }
                     self.terminal_prelaid.extend(laid_out);
                     self.apply_session_poll(states, activities, previews, output);
+                    self.apply_hang_observations(hang_samples, Instant::now());
                     // A capture the poll skipped must not lend its rows to a
                     // later one.
                     self.terminal_prelaid.clear();
@@ -2743,10 +2753,18 @@ impl OperonApp {
                         }
                     }
                 }
-                BackgroundResult::ToolStatus(status) => {
+                BackgroundResult::ToolStatus {
+                    status,
+                    path_notice,
+                } => {
                     self.background_tasks.remove(&BackgroundKey::ToolStatus);
                     self.tools = status;
-                    self.notice_briefly(tr("ローカルツールの検出結果を更新しました。"));
+                    if let Some(notice) = path_notice {
+                        self.brief_notice = None;
+                        self.notice = Some(notice);
+                    } else {
+                        self.notice_briefly(tr("ローカルツールの検出結果を更新しました。"));
+                    }
                 }
                 BackgroundResult::MeterRefreshed(snapshot) => {
                     self.background_tasks.remove(&BackgroundKey::MeterRefresh);
@@ -3766,6 +3784,7 @@ impl OperonApp {
                     session.tmux_name.clone(),
                     session.agent.clone(),
                     terminal_provenance(session).is_some(),
+                    session.native_session_path.clone(),
                 )
             })
             .collect::<Vec<_>>();
@@ -3793,6 +3812,7 @@ impl OperonApp {
             let mut activities = Vec::new();
             let mut previews = Vec::new();
             let mut clis = Vec::new();
+            let mut hang_samples = Vec::new();
             // One listing answers for every session's liveness and device
             // (change 344); only a screen is read per session.
             let panes = &tmux_panes();
@@ -3800,7 +3820,7 @@ impl OperonApp {
                 thread::scope(|scope| {
                     let workers = batch
                         .iter()
-                        .map(|(id, name, agent, from_terminal)| {
+                        .map(|(id, name, agent, from_terminal, transcript_path)| {
                             // A plain terminal has no agent turn to finish and
                             // no conversation to quote, so its screen is never
                             // read. Every managed agent's is, whether or not
@@ -3808,6 +3828,7 @@ impl OperonApp {
                             // readings, and a status nobody can see is a status
                             // that cannot be trusted.
                             let read_screen = agent != "terminal";
+                            let is_cli = cli_provider_for_agent(agent).is_some();
                             scope.spawn(move || {
                                 let observation = panes.observation(name.as_str());
                                 let screen = (read_screen && observation.state == TmuxState::Alive)
@@ -3817,18 +3838,35 @@ impl OperonApp {
                                 let preview = screen
                                     .as_deref()
                                     .map(|screen| read_conversation_preview(agent, screen));
-                                // A terminal can become any CLI the person
-                                // types into it (change 271).
-                                let cli = (*from_terminal && observation.state == TmuxState::Alive)
+                                // One `/bin/ps` per live device answers both
+                                // adopted CLI detection (change 271) and hang
+                                // health (change 346, #10).
+                                let (cli, process_health) = if (*from_terminal || is_cli)
+                                    && observation.state == TmuxState::Alive
+                                {
+                                    panes
+                                        .device(name.as_str())
+                                        .map(|dev| inspect_pane_device(dev, *from_terminal))
+                                        .unwrap_or((None, None))
+                                } else {
+                                    (None, None)
+                                };
+                                let hang = (is_cli && observation.state == TmuxState::Alive)
                                     .then(|| {
-                                        panes.device(name.as_str()).and_then(foreground_cli_on)
+                                        screen.as_deref().map(|text| HangSample {
+                                            screen_hash: screen_content_hash(text),
+                                            process: process_health,
+                                            transcript_stamp: transcript_path
+                                                .as_deref()
+                                                .and_then(transcript_file_stamp),
+                                        })
                                     })
                                     .flatten();
-                                (*id, observation, activity, preview, cli)
+                                (*id, observation, activity, preview, cli, hang)
                             })
                         })
                         .collect::<Vec<_>>();
-                    for (id, observation, activity, preview, cli) in
+                    for (id, observation, activity, preview, cli, hang) in
                         workers.into_iter().filter_map(|worker| worker.join().ok())
                     {
                         states.push((id, observation));
@@ -3840,6 +3878,9 @@ impl OperonApp {
                         }
                         if let Some(preview) = preview {
                             previews.push((id, preview));
+                        }
+                        if let Some(hang) = hang {
+                            hang_samples.push((id, hang));
                         }
                     }
                 });
@@ -3858,6 +3899,7 @@ impl OperonApp {
                 output,
                 laid_out,
                 clis,
+                hang_samples,
             }
         });
     }
@@ -4613,7 +4655,11 @@ impl OperonApp {
 
     pub(crate) fn request_tool_status(&mut self) {
         self.spawn_background(BackgroundKey::ToolStatus, || {
-            BackgroundResult::ToolStatus(ToolStatus::detect())
+            let path_notice = refresh_command_path();
+            BackgroundResult::ToolStatus {
+                status: ToolStatus::detect(),
+                path_notice,
+            }
         });
         self.notice = Some(tr("ローカルツールを確認しています…").into());
     }

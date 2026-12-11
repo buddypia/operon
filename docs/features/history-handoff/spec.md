@@ -89,3 +89,4 @@
 - Change 193: the last tool results travel, shortened with errors kept, as a separate section and never as conversation.
 - Change 310: session search reads what the row shows; "no match" is said only after a finished history search.
 - Change 333: adds `CliProvider::Freehand` discovery (`scan_freehand_cli_sessions_in`), journal vocabulary (`TRANSCRIPT_VOCABULARY` `freehand` rows), `<context>` wrapper stripping, and bidirectional cross-CLI handoff.
+- Change 346: adds `src/transcript.rs::transcript_file_stamp` so background session polls can check transcript growth for hung-CLI detection without filesystem I/O in draw-path modules.

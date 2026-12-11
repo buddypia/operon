@@ -1,0 +1,50 @@
+{
+ "themes": {
+  "dark": {
+   "commit": "d07785b",
+   "picture": "dark.jpg",
+   "scale": 2.0,
+   "taken": "2026-12-11T15:48:45Z",
+   "window": {
+    "h": 592.0,
+    "w": 920.0
+   }
+  },
+  "high-contrast": {
+   "commit": "d07785b",
+   "picture": "high-contrast.jpg",
+   "scale": 2.0,
+   "taken": "2026-12-11T15:49:28Z",
+   "window": {
+    "h": 592.0,
+    "w": 920.0
+   }
+  },
+  "light": {
+   "commit": "d07785b",
+   "picture": "light.jpg",
+   "scale": 2.0,
+   "taken": "2026-12-11T15:49:08Z",
+   "window": {
+    "h": 592.0,
+    "w": 920.0
+   }
+  }
+ },
+ "widgets": [
+  "primary_button",
+  "secondary_button",
+  "quiet_button",
+  "icon_text_button",
+  "verb_button",
+  "icon_button",
+  "small_icon_button",
+  "menu_item",
+  "nav_tab",
+  "tab_item_with_count",
+  "status_filter_tile",
+  "status_count_chip",
+  "clickable_card",
+  "banner"
+ ]
+}

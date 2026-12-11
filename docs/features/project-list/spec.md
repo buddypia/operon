@@ -99,6 +99,8 @@
 - `the_project_page_has_six_tabs`: pins the seven tab labels in order (name is historical).
 - `launch_294_registered_folder_is_switched_to`: an already registered folder is selected, not duplicated, from the sheet.
 - `launch_294_not_a_folder_leaves_the_sheet_as_it_was`: a non-folder changes nothing.
+- `backlog_346_column_scan_opens_picker_and_imports_workspace`: column scan opens the in-app folder picker and imports the workspace.
+- `model_check_backlog_346_folder_picker_view_survives_saves_downgrades_and_relaunches`: folder picker sort and show-hidden preferences persist across restarts.
 
 ## Decisions inherited
 - Change 044: delete was confirmed in place on the card; since change 329 it is confirmed in the detail, which the column's 「プロジェクトを削除」 opens.

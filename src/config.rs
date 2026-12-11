@@ -115,6 +115,11 @@ pub(crate) const AUTO_RESTORE_COOLDOWN: std::time::Duration =
 /// `AUTO_RESTORE_STABLE_SECONDS` as a duration (change 326).
 pub(crate) const AUTO_RESTORE_STABLE: std::time::Duration =
     std::time::Duration::from_secs(AUTO_RESTORE_STABLE_SECONDS);
+/// Sustained inactivity window (zero screen, CPU, hook, or transcript progress
+/// with no active child process while `Working`) before a live CLI pane is
+/// classified as hung (change 346, #10).
+pub(crate) const HANG_DETECT_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(HANG_DETECT_SECONDS);
 /// The most paths the session file filter lists at once. A filter that
 /// matches more is asking to be narrowed, and a draw of every match would be
 /// the tree again without its folding.
@@ -826,6 +831,13 @@ pub(crate) const AUTO_RESTORE_MAX_RETRIES: u32 = 5;
 /// A session that stays up this long after an automatic restore has recovered:
 /// its next crash starts a new streak (change 326).
 pub(crate) const AUTO_RESTORE_STABLE_SECONDS: u64 = 300;
+/// Seconds of complete inactivity across screen, CPU, hooks, and transcript
+/// (with no active child process) while `Working` before declaring a hang
+/// (change 346, #10).
+pub(crate) const HANG_DETECT_SECONDS: u64 = 300;
+/// Consecutive polls observing an OS-stopped (`T`) or zombie (`Z`) foreground
+/// process group before declaring a CLI hung (change 346, #10).
+pub(crate) const HANG_OS_FREEZE_CONFIRMATIONS: u32 = 3;
 
 /// Upper bound on shaped row galleys kept inside a diff pane's frame cache so
 /// large repositories stay bounded in memory while keeping visible viewport rows

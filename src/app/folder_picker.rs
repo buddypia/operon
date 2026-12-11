@@ -30,6 +30,9 @@ pub(crate) enum FolderPickerTarget {
     /// The session page's column (change 319): the folder is added, and the
     /// window stays on the session page with it unfolded and chosen.
     SessionColumn,
+    /// 「ワークスペースをスキャン…」 (change 346, #15): chooses a folder to scan
+    /// for Git repositories and hands it to `import_workspace`.
+    WorkspaceScan,
 }
 
 /// A typed path, read as the folder to list and the name being typed in it.
@@ -249,16 +252,20 @@ pub(crate) fn folder_completion(entries: &[FolderEntry], partial: &str) -> Optio
 }
 
 /// What the rows are ordered by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum FolderSortKey {
+    #[default]
     Name,
     Modified,
 }
 
 /// The rows' order: a key and a direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct FolderSort {
+    #[serde(default)]
     pub(crate) key: FolderSortKey,
+    #[serde(default)]
     pub(crate) descending: bool,
 }
 
@@ -289,11 +296,13 @@ impl FolderSort {
     }
 }
 
-/// How the picker shows a folder, kept on the application while it runs so
-/// a sheet opened again looks the same. Not persisted.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// How the picker shows a folder, persisted in `Store::folder_picker_view`
+/// across restarts (change 346, #13).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct FolderPickerView {
+    #[serde(default)]
     pub(crate) sort: FolderSort,
+    #[serde(default)]
     pub(crate) show_hidden: bool,
 }
 
@@ -713,6 +722,19 @@ impl OperonApp {
         }
     }
 
+    /// Persists `folder_picker_view` into `Store`, rolling back `self.store` on
+    /// write failure so `store` stays truthful to disk while keeping the live sheet responsive.
+    fn persist_folder_picker_view(&mut self) {
+        if self.store.folder_picker_view == self.folder_picker_view {
+            return;
+        }
+        let previous = self.store.folder_picker_view;
+        self.store.folder_picker_view = self.folder_picker_view;
+        if !self.persist() {
+            self.store.folder_picker_view = previous;
+        }
+    }
+
     /// A column heading was clicked.
     pub(crate) fn folder_picker_sort_by(&mut self, key: FolderSortKey) {
         self.folder_picker_view.sort = self.folder_picker_view.sort.toward(key);
@@ -722,6 +744,7 @@ impl OperonApp {
             // The heading took the keyboard; typing goes on in the field.
             picker.focus_field = true;
         }
+        self.persist_folder_picker_view();
     }
 
     /// 「隠しフォルダを表示」 and ⌘⇧.: the folder is read again.
@@ -730,6 +753,7 @@ impl OperonApp {
         if let Some(picker) = self.folder_picker.as_mut() {
             picker.focus_field = true;
         }
+        self.persist_folder_picker_view();
         self.folder_picker_input_changed();
     }
 
@@ -902,6 +926,7 @@ impl OperonApp {
             }
             FolderPickerTarget::LaunchSheet => self.apply_launch_project_folder(Some(path)),
             FolderPickerTarget::SessionColumn => self.apply_column_project_folder(Some(path)),
+            FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(Some(path)),
         }
     }
 
@@ -979,7 +1004,11 @@ impl OperonApp {
         };
         #[cfg(not(test))]
         let selection = rfd::FileDialog::new()
-            .set_title(tr("プロジェクトフォルダを選択"))
+            .set_title(if picker.target == FolderPickerTarget::WorkspaceScan {
+                tr("スキャンするワークスペースを選択")
+            } else {
+                tr("プロジェクトフォルダを選択")
+            })
             .pick_folder();
         // The suite opens no dialog: it is cancelled, and says it was asked.
         #[cfg(test)]
@@ -1009,6 +1038,7 @@ impl OperonApp {
             FolderPickerTarget::Projects => self.apply_project_folder_choice(Some(path)),
             FolderPickerTarget::LaunchSheet => self.apply_launch_project_folder(Some(path)),
             FolderPickerTarget::SessionColumn => self.apply_column_project_folder(Some(path)),
+            FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(Some(path)),
         }
     }
 
@@ -1042,10 +1072,7 @@ impl OperonApp {
     }
 
     pub(crate) fn choose_workspace_folder(&mut self) {
-        let selection = rfd::FileDialog::new()
-            .set_title(tr("スキャンするワークスペースを選択"))
-            .pick_folder();
-        self.apply_workspace_folder_choice(selection);
+        self.open_folder_picker(FolderPickerTarget::WorkspaceScan);
     }
 
     pub(crate) fn apply_workspace_folder_choice(&mut self, selection: Option<PathBuf>) {
@@ -1177,8 +1204,14 @@ impl OperonApp {
                     .show(ui, |ui| {
                         ui.set_width(WIDTH);
                         ui.horizontal(|ui| {
+                            let sheet_title = if picker.target == FolderPickerTarget::WorkspaceScan
+                            {
+                                tr("スキャンするワークスペースを選択")
+                            } else {
+                                tr("プロジェクトフォルダを開く")
+                            };
                             ui.label(
-                                RichText::new(tr("プロジェクトフォルダを開く"))
+                                RichText::new(sheet_title)
                                     .size(16.0)
                                     .strong()
                                     .color(palette.text_strong),

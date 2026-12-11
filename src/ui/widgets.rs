@@ -1829,3 +1829,137 @@ pub(crate) fn code_block(ui: &mut egui::Ui, text: &str) {
         );
     });
 }
+
+/// Environment variable that opens Operon in its widget-catalog showcase mode
+/// (`dark`, `light`, or `high-contrast`), used by `scripts/capture-screens.py`
+/// (`--widgets`) to photograph `src/ui/widgets.rs` across all three themes without touching user data.
+pub(crate) const WIDGET_CATALOG_THEME_ENV: &str = "OPERON_WIDGET_CATALOG_THEME";
+
+/// Parses a theme slug for the widget-catalog showcase.
+pub(crate) fn parse_widget_catalog_theme(value: &str) -> Option<AppTheme> {
+    match value.trim() {
+        "dark" => Some(AppTheme::Dark),
+        "light" => Some(AppTheme::Light),
+        "high-contrast" => Some(AppTheme::HighContrast),
+        _ => None,
+    }
+}
+
+/// Specimen sheet of the main reusable controls in `src/ui/widgets.rs`, drawn
+/// in the given theme so the product map's catalog can show real app renders
+/// across all three themes (change 346, #7). Pure draw code; touches no disk.
+pub(crate) fn ui_widget_catalog_showcase(ui: &mut egui::Ui, palette: &Palette, theme: AppTheme) {
+    let section = |ui: &mut egui::Ui, title: &str| {
+        ui.label(
+            RichText::new(title)
+                .size(12.0)
+                .strong()
+                .color(palette.text_muted),
+        );
+        ui.add_space(SPACE_XS);
+    };
+
+    ui.vertical(|ui| {
+        ui.add_space(SPACE_SM);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Operon · src/ui/widgets.rs · {}", theme.label()))
+                    .size(20.0)
+                    .strong()
+                    .color(palette.text_strong),
+            );
+            ui.add_space(SPACE_MD);
+            theme_swatches(ui, palette);
+        });
+        ui.add_space(SPACE_SM);
+        hairline(ui, palette);
+        ui.add_space(SPACE_MD);
+
+        section(
+            ui,
+            "primary_button / secondary_button / quiet_button / icon_text_button",
+        );
+        ui.horizontal_wrapped(|ui| {
+            let _ = primary_button(ui, palette, ICON_ADD, tr("新しいセッション"));
+            let _ = secondary_button(ui, tr("キャンセル"));
+            let _ = quiet_button(ui, palette, tr("開く"));
+            let _ = icon_text_button(ui, ICON_REFRESH, tr("ツールを再確認"));
+        });
+        ui.add_space(SPACE_MD);
+
+        section(
+            ui,
+            "verb_button / icon_button / small_icon_button / menu_item",
+        );
+        ui.horizontal_wrapped(|ui| {
+            let _ = verb_button(ui, palette, ICON_RESUME, tr("再試行"), false);
+            let _ = verb_button(ui, palette, ICON_STOP, tr("停止"), true);
+            let _ = icon_button(ui, palette, ICON_SEARCH, tr("検索・操作"));
+            let _ = small_icon_button(ui, palette, ICON_CLOSE, tr("閉じる"));
+            let _ = menu_item(
+                ui,
+                palette,
+                ICON_SEARCH,
+                tr("ワークスペースをスキャン…"),
+                false,
+            );
+            let _ = menu_item(ui, palette, ICON_DELETE, tr("削除"), true);
+        });
+        ui.add_space(SPACE_MD);
+
+        section(ui, "nav_tab / tab_item_with_count / tab_bar_rule");
+        ui.horizontal_wrapped(|ui| {
+            let _ = nav_tab(ui, palette, ICON_PLACE_HOME, tr("ホーム"), true);
+            let _ = nav_tab(ui, palette, ICON_SHOW, tr("セッション"), false);
+            ui.add_space(SPACE_MD);
+            let _ = tab_item_with_count(ui, palette, tr("変更"), Some(3), true, true);
+            let _ = tab_item_with_count(ui, palette, tr("設定"), Some(0), false, false);
+        });
+        tab_bar_rule(ui, palette);
+
+        section(ui, "status_filter_tile / status_count_chip / status_chip");
+        ui.horizontal_wrapped(|ui| {
+            let _ = status_filter_tile(ui, palette, SessionStatusGroup::NeedsYou, 2, true, 148.0);
+            let _ = status_filter_tile(ui, palette, SessionStatusGroup::Busy, 4, false, 148.0);
+            let _ = status_filter_tile(ui, palette, SessionStatusGroup::Free, 1, false, 148.0);
+            ui.add_space(SPACE_SM);
+            let _ = status_count_chip(ui, palette, SessionStatusGroup::NeedsYou, 2);
+            meta_separator(ui, palette);
+            let _ = status_count_chip(ui, palette, SessionStatusGroup::Busy, 4);
+            meta_separator(ui, palette);
+            let _ = status_count_chip(ui, palette, SessionStatusGroup::Free, 1);
+        });
+        ui.add_space(SPACE_MD);
+
+        section(ui, "card_frame / clickable_card / banner");
+        ui.columns(2, |columns| {
+            let _ = clickable_card(
+                &mut columns[0],
+                palette,
+                "catalog-card-sample",
+                true,
+                |ui| {
+                    ui.label(
+                        RichText::new("clickable_card")
+                            .strong()
+                            .color(palette.text_strong),
+                    );
+                    ui.label(
+                        RichText::new("card_frame · RADIUS_CARD · border_subtle")
+                            .size(12.0)
+                            .color(palette.text_muted),
+                    );
+                },
+            );
+            banner(
+                &mut columns[1],
+                palette,
+                ICON_ATTENTION,
+                palette.warning,
+                |ui| {
+                    ui.label(RichText::new("banner · StatusTone::Attention").color(palette.text));
+                },
+            );
+        });
+    });
+}
