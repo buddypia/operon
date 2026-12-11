@@ -80,6 +80,7 @@
   - `resume_sanitizes_truncated_trailing_transcript_line`: torn last line.
   - `resuming_a_session_with_no_transcript_starts_it_fresh_once`: no recursion.
   - `a_terminal_takes_the_kind_of_the_cli_running_in_it`: kind follows the CLI.
+  - `backlog_346_hung_cli_detection_and_safe_auto_restore`: multi-signal hang detection distinguishes frozen/stopped CLIs from long turns and safely restores recoverable sessions without killing unrecoverable ones.
 
 ## Decisions inherited
 - Change 045: validate the transcript before any native resume; an empty one starts fresh and a torn last line is repaired, because blind resumes revived wrong or crashing conversations.

@@ -230,7 +230,7 @@ def alive(record):
     return bool(command) and record["binary"] in command
 
 
-def launch(state, binary, seed):
+def launch(state, binary, seed, extra_env=None):
     binary = Path(binary).resolve()
     if not binary.is_file():
         raise CannotStart(f"{binary} is not built: run `cargo build --locked`")
@@ -250,6 +250,8 @@ def launch(state, binary, seed):
     Path(plan["environment"]["TMUX_TMPDIR"]).mkdir(mode=0o700)
     environment = {k: v for k, v in os.environ.items() if k not in plan["unset"]}
     environment.update(plan["environment"])
+    if extra_env:
+        environment.update(extra_env)
     try:
         if seed == "project":
             seed_project(root, home)

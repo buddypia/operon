@@ -598,6 +598,10 @@ ol.order li:first-child { border-radius: 10px 0 0 10px; } ol.order li:last-child
 ol.order li::before { content: counter(o); color: var(--brand); font-weight: 700; font-size: .8rem; }
 ol.order code { font-size: .76rem; color: var(--soft); } ol.order span { font-size: .8rem; color: var(--soft); }
 /* カタログ */
+.wshots { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); }
+.wshot { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.wshot figcaption { padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: baseline; }
+.wshot img { display: block; width: 100%; height: auto; }
 table.pal td { white-space: nowrap; font-size: .82rem; }
 .sw { display: inline-block; width: 22px; height: 16px; border-radius: 4px; border: 1px solid var(--line); vertical-align: middle; margin-right: 6px; }
 .sw.none { background: repeating-linear-gradient(45deg, var(--line) 0 3px, transparent 3px 6px); }

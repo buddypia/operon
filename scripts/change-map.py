@@ -1527,10 +1527,81 @@ def css_colour(call, arguments):
     return ""
 
 
+WIDGET_SHOTS_INDEX = "docs/images/catalog/widgets.json"
+WIDGET_THEMES = ("dark", "light", "high-contrast")
+
+
+def read_widget_catalog(root):
+    """Read docs/images/catalog/widgets.json and its three theme pictures with
+    the same size/format validation as read_shots (change 346, #7)."""
+    out = {"themes": [], "widgets": [], "error": ""}
+    path = Path(root) / WIDGET_SHOTS_INDEX
+    text, cut = read_text(path, SHOTS_INDEX_BYTES)
+    if text is None:
+        out["error"] = "部品の写真がまだありません。python3 scripts/capture-screens.py --widgets で撮れます"
+        return out
+    if cut:
+        out["error"] = "部品の写真を読めませんでした: widgets.json が 4 MiB を超えています"
+        return out
+    try:
+        index = json.loads(text)
+    except ValueError:
+        index = None
+    if not isinstance(index, dict) or not isinstance(index.get("themes"), dict):
+        out["error"] = "部品の写真を読めませんでした: widgets.json を読めません"
+        return out
+    out["widgets"] = [str(w) for w in index.get("widgets") or [] if isinstance(w, str)][:64]
+    entries = index["themes"]
+    for theme in WIDGET_THEMES:
+        entry = entries.get(theme)
+        row = {"name": theme, "image": "", "problem": "", "taken": "", "commit": ""}
+        if not isinstance(entry, dict):
+            row["problem"] = "このテーマの部品写真はまだ撮影されていません"
+            out["themes"].append(row)
+            continue
+        picture = entry.get("picture")
+        window = entry.get("window") or {}
+        try:
+            ww, wh = float(window["w"]), float(window["h"])
+            scale = float(entry["scale"])
+        except (KeyError, TypeError, ValueError):
+            ww = wh = scale = math.nan
+        if not all(math.isfinite(v) and v > 0 for v in (ww, wh, scale)):
+            row["problem"] = "写真を読めませんでした: 記録に窓の大きさがありません"
+            out["themes"].append(row)
+            continue
+        if not isinstance(picture, str) or "/" in picture or picture.startswith("."):
+            row["problem"] = "写真を読めませんでした: 記録のファイル名が正しくありません"
+            out["themes"].append(row)
+            continue
+        try:
+            with open(path.parent / picture, "rb") as handle:
+                data = handle.read(SHOT_BYTES + 1)
+        except (OSError, ValueError):
+            row["problem"] = "写真を読めませんでした: %s がありません" % picture.replace("\0", "")
+            out["themes"].append(row)
+            continue
+        if len(data) > SHOT_BYTES:
+            row["problem"] = "写真を読めませんでした: 600 KiB を超えています"
+            out["themes"].append(row)
+            continue
+        size = jpeg_size(data)
+        if size is None or abs(size[0] - ww * scale) > 1 or abs(size[1] - wh * scale) > 1:
+            row["problem"] = "写真を読めませんでした: 大きさが記録と違います"
+            out["themes"].append(row)
+            continue
+        row["image"] = "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+        row["taken"] = str(entry.get("taken", ""))
+        row["commit"] = str(entry.get("commit", ""))
+        out["themes"].append(row)
+    return out
+
+
 def read_catalog(root):
-    """What the application defines: the colour roles of its three palettes,
-    its marks and how often each is used, its keys."""
-    out = {"palettes": [], "icons": [], "keys": [], "errors": []}
+    """What the application defines: widget renders in all three themes, the
+    colour roles of its three palettes, its marks and how often each is used,
+    its keys."""
+    out = {"widgets": read_widget_catalog(root), "palettes": [], "icons": [], "keys": [], "errors": []}
     root = Path(root)
 
     def source(name):

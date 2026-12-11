@@ -1,5 +1,19 @@
 use crate::*;
 
+/// Reads `(len, modified_secs)` for a transcript path on a background thread
+/// so hang detection can spot transcript growth without touching the draw path
+/// (change 346, #10).
+pub(crate) fn transcript_file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((metadata.len(), modified))
+}
+
 /// What a restore does with one piece of another CLI's transcript.
 ///
 /// The fourth outcome — the vocabulary has no row for this kind at all — is

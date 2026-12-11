@@ -41,6 +41,9 @@
 #              docs/features/index.yaml separated by spaces, or `none`. Required
 #              from change 313 (`every_change_from_313_names_features_that_exist`).
 #              A feature/modify change that names one lists its spec.md in the plan.
+#   remaining — whether undone follow-up work was filed to the backlog before
+#              closing (`pending` while open; `none` or `filed` when `done`).
+#              Required from change 346 (`every_change_from_346_records_remaining_work`).
 
 state:
   route: "modify"
@@ -53,6 +56,7 @@ state:
   readiness: "pending"
   screen: "n/a"
   features: "none"
+  remaining: "pending"
 
 # One sentence, for a session that has just arrived and read nothing else. What
 # to do next — not what happened. If it needs a semicolon it is too long.
@@ -94,5 +98,6 @@ sets:
   risk: "high medium low"
   readiness: "go conditional no-go pending"
   screen: "approved pending n/a"
+  remaining: "pending none filed"
   kind: "machine human"
   verdict: "pending passed waived"

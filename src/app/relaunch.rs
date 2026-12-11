@@ -156,6 +156,143 @@ pub(crate) fn take_cli_kind(session: &mut Session, provider: CliProvider) -> boo
     true
 }
 
+/// Why a live CLI session was classified as hung rather than running a long turn
+/// (change 346, #10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HangReason {
+    /// The foreground process group on the pane's tty stayed OS-stopped (`T`)
+    /// or zombie (`Z`) for `HANG_OS_FREEZE_CONFIRMATIONS` consecutive polls.
+    OsFrozen,
+    /// A `Working` CLI session showed zero screen, CPU, hook, or transcript
+    /// progress and no active child process for `HANG_DETECT_TIMEOUT`.
+    UnresponsiveTurn,
+}
+
+/// Outcome of evaluating one poll's liveness signals for a live CLI session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HangVerdict {
+    Healthy,
+    Stalled { elapsed: Duration },
+    Hung(HangReason),
+}
+
+/// One poll's raw observations collected off the UI thread for hang detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HangSample {
+    pub(crate) screen_hash: u64,
+    pub(crate) process: Option<PaneProcessHealth>,
+    pub(crate) transcript_stamp: Option<(u64, u64)>,
+}
+
+/// Full signal handed to the pure `evaluate_session_hang` state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HangSignal {
+    pub(crate) activity: AgentActivity,
+    pub(crate) screen_hash: u64,
+    pub(crate) process: Option<PaneProcessHealth>,
+    pub(crate) hook_updated_at: Option<Instant>,
+    pub(crate) transcript_stamp: Option<(u64, u64)>,
+}
+
+/// Per-session in-memory liveness tracker (bounded by `store.sessions`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct HangTracker {
+    pub(crate) last_screen_hash: Option<u64>,
+    pub(crate) last_cpu_centis: Option<u64>,
+    pub(crate) last_hook_updated_at: Option<Instant>,
+    pub(crate) last_transcript_stamp: Option<(u64, u64)>,
+    pub(crate) stalled_since: Option<Instant>,
+    pub(crate) os_frozen_polls: u32,
+    pub(crate) warned: bool,
+}
+
+/// Stable FNV-1a 64-bit hash of captured screen bytes for change detection.
+pub(crate) fn screen_content_hash(screen: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in screen.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Pure multi-signal hang detector (change 346, #10).
+///
+/// A legitimately long turn changes screen content (streaming output, spinner,
+/// turn timer), advances foreground CPU time, runs an active child process
+/// (e.g. a build/test tool call), posts hook events, or writes its transcript.
+/// Only an OS-confirmed freeze (`T`/`Z` for consecutive polls) or complete
+/// silence across EVERY signal while `Working` for `timeout` produces `Hung`.
+/// Missing process telemetry (`process: None`) fails safe to `Healthy`.
+pub(crate) fn evaluate_session_hang(
+    tracker: &mut HangTracker,
+    signal: HangSignal,
+    now: Instant,
+    timeout: Duration,
+) -> HangVerdict {
+    if signal.process.is_some_and(|p| {
+        matches!(
+            p.state,
+            PaneProcessState::Stopped | PaneProcessState::Zombie
+        )
+    }) {
+        tracker.os_frozen_polls = tracker.os_frozen_polls.saturating_add(1);
+        if tracker.os_frozen_polls >= HANG_OS_FREEZE_CONFIRMATIONS {
+            return HangVerdict::Hung(HangReason::OsFrozen);
+        }
+        return HangVerdict::Healthy;
+    }
+    tracker.os_frozen_polls = 0;
+
+    let cpu_now = signal.process.map(|p| p.total_cpu_centis);
+    if signal.activity != AgentActivity::Working {
+        tracker.last_screen_hash = Some(signal.screen_hash);
+        tracker.last_cpu_centis = cpu_now;
+        tracker.last_hook_updated_at = signal.hook_updated_at;
+        tracker.last_transcript_stamp = signal.transcript_stamp;
+        tracker.stalled_since = None;
+        tracker.warned = false;
+        return HangVerdict::Healthy;
+    }
+
+    let screen_changed = tracker.last_screen_hash != Some(signal.screen_hash);
+    let cpu_advanced = match (tracker.last_cpu_centis, cpu_now) {
+        (Some(prev), Some(curr)) => curr > prev,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    let active_child = signal.process.is_some_and(|p| p.has_active_child);
+    let hook_advanced =
+        signal.hook_updated_at.is_some() && signal.hook_updated_at != tracker.last_hook_updated_at;
+    let transcript_advanced = signal.transcript_stamp.is_some()
+        && signal.transcript_stamp != tracker.last_transcript_stamp;
+
+    tracker.last_screen_hash = Some(signal.screen_hash);
+    tracker.last_cpu_centis = cpu_now;
+    tracker.last_hook_updated_at = signal.hook_updated_at;
+    tracker.last_transcript_stamp = signal.transcript_stamp;
+
+    if signal.process.is_none()
+        || screen_changed
+        || cpu_advanced
+        || active_child
+        || hook_advanced
+        || transcript_advanced
+    {
+        tracker.stalled_since = None;
+        tracker.warned = false;
+        return HangVerdict::Healthy;
+    }
+
+    let since = *tracker.stalled_since.get_or_insert(now);
+    let elapsed = now.saturating_duration_since(since);
+    if elapsed >= timeout {
+        HangVerdict::Hung(HangReason::UnresponsiveTurn)
+    } else {
+        HangVerdict::Stalled { elapsed }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelaunchAttempt {
     Launched,
@@ -494,6 +631,125 @@ impl OperonApp {
         self.last_auto_restore.remove(&session_id);
         self.auto_restore_streak.remove(&session_id);
         self.scheduled_auto_restore.remove(&session_id);
+        self.hang_trackers.remove(&session_id);
+    }
+
+    fn emit_hung_restore_toast(&mut self, names: &[String]) {
+        match names {
+            [] => {}
+            [name] => self.notice_briefly(tf!(
+                "応答がなくなったセッションを自動で復元しました: {name}",
+                name = name
+            )),
+            many => self.notice_briefly(tf!(
+                "応答がなくなったセッションを {count} 件自動で復元しました。",
+                count = many.len()
+            )),
+        }
+    }
+
+    /// Evaluates hang signals collected for live CLI sessions during a session
+    /// poll (change 346, #10). A confirmed hung session that has a recoverable
+    /// conversation is terminated and restored through the existing auto-restore
+    /// cooldown/streak machinery; an unrecoverable hung session is warned about
+    /// without being killed.
+    pub(crate) fn apply_hang_observations(
+        &mut self,
+        samples: Vec<(Uuid, HangSample)>,
+        now: Instant,
+    ) {
+        let known: HashSet<Uuid> = self.store.sessions.iter().map(|s| s.id).collect();
+        self.hang_trackers.retain(|id, _| known.contains(id));
+
+        let mut to_restore: Vec<(Uuid, String, String)> = Vec::new();
+        let mut to_schedule: Vec<(Uuid, String)> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+
+        for (id, sample) in samples {
+            if self.session_launch_running(id)
+                || self.cancellation_pending(id)
+                || self.setup_sessions.contains(&id)
+            {
+                self.hang_trackers.remove(&id);
+                continue;
+            }
+            let Some(session) = self.store.sessions.iter().find(|s| s.id == id) else {
+                continue;
+            };
+            if session.status != SessionStatus::Active
+                || cli_provider_for_agent(&session.agent).is_none()
+            {
+                self.hang_trackers.remove(&id);
+                continue;
+            }
+            let activity = self.session_activity_for(id).unwrap_or(AgentActivity::Idle);
+            let hook_updated_at = self.hook_status.get(&id).map(|h| h.received_at);
+            let signal = HangSignal {
+                activity,
+                screen_hash: sample.screen_hash,
+                process: sample.process,
+                hook_updated_at,
+                transcript_stamp: sample.transcript_stamp,
+            };
+            let verdict = {
+                let tracker = self.hang_trackers.entry(id).or_default();
+                evaluate_session_hang(tracker, signal, now, HANG_DETECT_TIMEOUT)
+            };
+            if let HangVerdict::Hung(_) = verdict {
+                let can_recover = self.tools.tmux && self.can_attempt_session_relaunch(session);
+                if can_recover {
+                    if self.auto_restore_ready(id, now) {
+                        to_restore.push((id, session.name.clone(), session.tmux_name.clone()));
+                    } else {
+                        to_schedule.push((id, session.name.clone()));
+                    }
+                } else {
+                    let tracker = self.hang_trackers.entry(id).or_default();
+                    if !tracker.warned {
+                        tracker.warned = true;
+                        warnings.push(session.name.clone());
+                    }
+                }
+            }
+        }
+
+        for (id, name) in to_schedule {
+            self.hang_trackers.remove(&id);
+            self.schedule_auto_restore(id, &name, now);
+        }
+
+        if !to_restore.is_empty() {
+            let mut restore_batch = Vec::with_capacity(to_restore.len());
+            for (id, name, tmux_name) in to_restore {
+                self.hang_trackers.remove(&id);
+                kill_tmux_session(&tmux_name);
+                if let Some(session) = self.store.sessions.iter_mut().find(|s| s.id == id) {
+                    session.status = SessionStatus::Lost;
+                }
+                restore_batch.push((id, name));
+            }
+            let _ = self.persist();
+            let mut persistent_notice = self.store_retry_pending;
+            let mut fallback_names = Vec::new();
+            let (_, restored_names) = self.restore_forced_batch(
+                restore_batch,
+                now,
+                &mut persistent_notice,
+                &mut fallback_names,
+            );
+            if !persistent_notice && !self.store_retry_pending {
+                self.emit_hung_restore_toast(&restored_names);
+                self.emit_fallback_shell_toast(&fallback_names);
+            }
+        }
+
+        if let Some(name) = warnings.first() {
+            self.brief_notice = None;
+            self.notice = Some(tf!(
+                "{name} の CLI が応答していません。ターミナルを確認し、必要なら停止してやり直してください。",
+                name = name
+            ));
+        }
     }
 
     /// A session that went down again inside its pause (change 326): tried

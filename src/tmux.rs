@@ -209,6 +209,42 @@ pub(crate) fn tmux_foreground_cli(name: &str) -> Option<CliProvider> {
     foreground_cli_on(pane_device(&listing)?)
 }
 
+/// OS-level liveness state of a pane's foreground process group (change 346, #10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneProcessState {
+    Normal,
+    Stopped,
+    Zombie,
+}
+
+/// Process-table reading for a pane's foreground process group, used alongside
+/// screen/hook/transcript progress to distinguish a genuinely hung CLI from a
+/// legitimately long turn (change 346, #10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PaneProcessHealth {
+    pub(crate) state: PaneProcessState,
+    pub(crate) total_cpu_centis: u64,
+    pub(crate) has_active_child: bool,
+}
+
+/// One `/bin/ps` listing of every process attached to `device`, carrying enough
+/// columns to answer both `foreground_cli_on` and `pane_process_health_on` in a
+/// single child process.
+pub(crate) fn pane_device_processes(device: &str) -> Option<String> {
+    let mut processes = Command::new("/bin/ps");
+    processes.args([
+        "-t",
+        device,
+        "-o",
+        "pid=,ppid=,pgid=,tpgid=,stat=,time=,comm=",
+    ]);
+    let output = run_command_with_timeout(&mut processes, Duration::from_secs(5)).ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// The agent CLI in the foreground of a managed terminal, read from the
 /// processes on its pane's terminal device (`ttys012`, change 271).
 ///
@@ -218,14 +254,154 @@ pub(crate) fn tmux_foreground_cli(name: &str) -> Option<CliProvider> {
 /// `pane_current_command` is not enough either: it names Claude by its version
 /// (`2.1.319`) and a wrapped `agy` as `bash`. The executable names `ps`
 /// prints for the foreground process group do name all three.
+#[cfg(test)]
 pub(crate) fn foreground_cli_on(device: &str) -> Option<CliProvider> {
-    let mut processes = Command::new("/bin/ps");
-    processes.args(["-t", device, "-o", "pid=,ppid=,pgid=,tpgid=,comm="]);
-    let output = run_command_with_timeout(&mut processes, Duration::from_secs(5)).ok()?;
-    if !output.status.success() {
+    let listing = pane_device_processes(device)?;
+    parse_foreground_cli_from_extended(&listing)
+}
+
+/// Parses both the foreground CLI and foreground process health from one
+/// `pane_device_processes` listing.
+pub(crate) fn inspect_pane_device(
+    device: &str,
+    read_cli: bool,
+) -> (Option<CliProvider>, Option<PaneProcessHealth>) {
+    let Some(listing) = pane_device_processes(device) else {
+        return (None, None);
+    };
+    let cli = read_cli
+        .then(|| parse_foreground_cli_from_extended(&listing))
+        .flatten();
+    let health = parse_pane_process_health(&listing);
+    (cli, health)
+}
+
+/// Parses macOS `ps -o time=` strings (`M:SS.CC`, `H:MM:SS`, `D-HH:MM:SS`, or
+/// `M:SS`) into cumulative CPU centiseconds.
+pub(crate) fn parse_ps_cpu_centis(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    parse_foreground_cli(&String::from_utf8_lossy(&output.stdout))
+    let (days, rest) = match trimmed.split_once('-') {
+        Some((d, r)) => (d.parse::<u64>().ok()?, r),
+        None => (0, trimmed),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let (hours, minutes, secs_raw) = match parts.as_slice() {
+        [m, s] => (0u64, m.parse::<u64>().ok()?, *s),
+        [h, m, s] => (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?, *s),
+        _ => return None,
+    };
+    let (secs, centis) = match secs_raw.split_once('.') {
+        Some((s, frac)) => {
+            let secs = s.parse::<u64>().ok()?;
+            let mut digits = frac.chars().take(2).collect::<String>();
+            while digits.len() < 2 {
+                digits.push('0');
+            }
+            (secs, digits.parse::<u64>().ok()?)
+        }
+        None => (secs_raw.parse::<u64>().ok()?, 0),
+    };
+    let total_secs = days
+        .checked_mul(86_400)?
+        .checked_add(hours.checked_mul(3_600)?)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(secs)?;
+    total_secs.checked_mul(100)?.checked_add(centis)
+}
+
+fn parse_extended_ps_rows(listing: &str) -> Vec<(u32, u32, u32, u32, &str, u64, &str)> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut rest = line.trim_start();
+            let mut numbers = [0u32; 4];
+            for number in &mut numbers {
+                let end = rest.find(char::is_whitespace)?;
+                *number = rest[..end].parse().ok()?;
+                rest = rest[end..].trim_start();
+            }
+            let stat_end = rest.find(char::is_whitespace)?;
+            let stat = &rest[..stat_end];
+            rest = rest[stat_end..].trim_start();
+            let time_end = rest.find(char::is_whitespace)?;
+            let cpu_centis = parse_ps_cpu_centis(&rest[..time_end])?;
+            let comm = rest[time_end..].trim();
+            Some((
+                numbers[0], numbers[1], numbers[2], numbers[3], stat, cpu_centis, comm,
+            ))
+        })
+        .collect()
+}
+
+/// Extracts foreground CLI from the 7-column `pane_device_processes` output by
+/// normalizing to the 5-column shape `parse_foreground_cli` reads.
+pub(crate) fn parse_foreground_cli_from_extended(listing: &str) -> Option<CliProvider> {
+    let mut five_col = String::new();
+    for (pid, ppid, pgid, tpgid, _stat, _cpu, comm) in parse_extended_ps_rows(listing) {
+        use std::fmt::Write as _;
+        let _ = writeln!(five_col, "{pid} {ppid} {pgid} {tpgid} {comm}");
+    }
+    parse_foreground_cli(&five_col)
+}
+
+/// Summarises the OS state, cumulative CPU time, and active child presence of
+/// the foreground process group (`pgid == tpgid`) on a pane's terminal device.
+pub(crate) fn parse_pane_process_health(listing: &str) -> Option<PaneProcessHealth> {
+    let rows = parse_extended_ps_rows(listing);
+    let foreground: Vec<_> = rows
+        .into_iter()
+        .filter(|&(_, _, pgid, tpgid, _, _, _)| tpgid != 0 && pgid == tpgid)
+        .collect();
+    if foreground.is_empty() {
+        return None;
+    }
+    let fg_pids: HashSet<u32> = foreground.iter().map(|&(pid, ..)| pid).collect();
+    let mut total_cpu_centis = 0u64;
+    let mut all_stopped = true;
+    let mut all_zombie = true;
+    let mut has_active_child = false;
+    for &(pid, ppid, _, _, stat, cpu, comm) in &foreground {
+        total_cpu_centis = total_cpu_centis.saturating_add(cpu);
+        let first = stat.chars().next().unwrap_or('S');
+        let is_stopped = first == 'T';
+        let is_zombie = first == 'Z';
+        if !is_stopped {
+            all_stopped = false;
+        }
+        if !is_zombie {
+            all_zombie = false;
+        }
+        // A non-frozen descendant inside the foreground group (such as a tool
+        // call running cargo/pytest/sleep) signals a real running turn, not a
+        // deadlocked CLI.
+        let executable = comm.rsplit('/').next().unwrap_or(comm);
+        let is_cli = [
+            CliProvider::Claude,
+            CliProvider::Codex,
+            CliProvider::Gemini,
+            CliProvider::Freehand,
+        ]
+        .iter()
+        .any(|provider| provider.executable() == executable);
+        if ppid != pid && fg_pids.contains(&ppid) && !is_cli && !is_stopped && !is_zombie {
+            has_active_child = true;
+        }
+    }
+    let state = if all_zombie {
+        PaneProcessState::Zombie
+    } else if all_stopped {
+        PaneProcessState::Stopped
+    } else {
+        PaneProcessState::Normal
+    };
+    Some(PaneProcessHealth {
+        state,
+        total_cpu_centis,
+        has_active_child,
+    })
 }
 
 /// The terminal device of the first pane `list-panes -F '#{pane_tty}'`
@@ -516,12 +692,23 @@ pub(crate) fn session_variables(
     hooks: Option<&HookEnvironment>,
     account: &[(&'static str, String)],
 ) -> Vec<(&'static str, String)> {
+    session_variables_with_path(hooks, account, current_command_path().as_deref())
+}
+
+/// `session_variables` with an explicit `PATH` value so tests and runtime
+/// refreshes share one path without mutating process environment variables
+/// (change 346, #11).
+pub(crate) fn session_variables_with_path(
+    hooks: Option<&HookEnvironment>,
+    account: &[(&'static str, String)],
+    path: Option<&std::ffi::OsStr>,
+) -> Vec<(&'static str, String)> {
     let mut variables = hook_variables(hooks);
     variables.extend(account.iter().cloned());
-    // The PATH `tool_available` checked the command against (change 327). A
-    // tmux server started earlier by another program keeps that program's
+    // The PATH `tool_available` checked the command against (changes 327, 346).
+    // A tmux server started earlier by another program keeps that program's
     // PATH, which could run a different `codex` than the one Operon found.
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = path {
         variables.push(("PATH", path.to_string_lossy().into_owned()));
     }
     variables

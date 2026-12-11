@@ -204,6 +204,17 @@ in $changed_state on $branch before merging."
           esac
           ;;
       esac
+      change_number=$(printf '%s' "$change_dir" | sed -n 's/^\([0-9][0-9]*\)-.*/\1/p')
+      if [ -n "$change_number" ] && [ "$((10#$change_number))" -ge 346 ]; then
+        state_remaining=$(printf '%s\n' "$state_blob" | sed -n 's/^  remaining: "\(.*\)"$/\1/p' | head -1)
+        case "$state_remaining" in
+          none | filed) ;;
+          *)
+            block "$changed_state is \`done\` with \`remaining: \"${state_remaining:-missing}\"\` on $branch" \
+"Record whether follow-up work was filed to the backlog (\`remaining: \"filed\"\` or \`\"none\"\`) in $changed_state on $branch before merging."
+            ;;
+        esac
+      fi
       ;;
     *)
       block "$changed_state has status \`$state_status\` on $branch" \

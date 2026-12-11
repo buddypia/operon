@@ -82,6 +82,16 @@ fn main() -> eframe::Result<()> {
         std::process::exit(run_agents_cli(&arguments[1..]));
     }
     let command_path_notice = configure_command_path();
+    // Widget-catalog showcase mode for `scripts/capture-screens.py` (`--widgets`)
+    // (change 346, #7): renders `src/ui/widgets.rs` in the requested theme
+    // without touching user data or instance locks.
+    if let Some(theme) = std::env::var(WIDGET_CATALOG_THEME_ENV)
+        .ok()
+        .as_deref()
+        .and_then(parse_widget_catalog_theme)
+    {
+        return run_widget_catalog(theme);
+    }
     let data_file = app_data_file();
     let instance_locks = match acquire_instance_locks(&data_file) {
         Ok(locks) => locks,
@@ -137,6 +147,51 @@ fn main() -> eframe::Result<()> {
     // `on_exit` already did this when eframe ran it; a second call is a no-op.
     release_shared_embedder();
     result
+}
+
+struct WidgetCatalogApp {
+    theme: AppTheme,
+    configured: bool,
+}
+
+impl eframe::App for WidgetCatalogApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if !self.configured {
+            self.configured = true;
+            configure_macos_fonts(&ctx, TerminalFont::default());
+            apply_interface_metrics(&ctx);
+            ctx.set_visuals(self.theme.visuals());
+        }
+        let palette = self.theme.palette();
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::central_panel(&ctx.global_style())
+                    .fill(palette.panel)
+                    .inner_margin(egui::Margin::same(SPACE_LG as i8)),
+            )
+            .show(ui, |ui| {
+                ui_widget_catalog_showcase(ui, palette, self.theme);
+            });
+    }
+}
+
+fn run_widget_catalog(theme: AppTheme) -> eframe::Result<()> {
+    let mut options = native_options();
+    options.viewport = egui::ViewportBuilder::default()
+        .with_inner_size([920.0, 560.0])
+        .with_min_inner_size([720.0, 440.0])
+        .with_icon(egui::IconData::default());
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(move |_creation| {
+            Ok(Box::new(WidgetCatalogApp {
+                theme,
+                configured: false,
+            }))
+        }),
+    )
 }
 
 fn native_options() -> eframe::NativeOptions {
@@ -283,13 +338,44 @@ fn proportional_ui_font_chain() -> Vec<String> {
     ]
 }
 
-/// Gives the process the `PATH` the person's terminal has (change 327).
+static RUNTIME_COMMAND_PATH: std::sync::OnceLock<std::sync::RwLock<Option<std::ffi::OsString>>> =
+    std::sync::OnceLock::new();
+
+fn runtime_command_path_lock() -> &'static std::sync::RwLock<Option<std::ffi::OsString>> {
+    RUNTIME_COMMAND_PATH.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Replaces the app-held runtime command `PATH` without mutating process-global
+/// environment variables (change 346, #11).
+pub(crate) fn set_command_path(path: Option<std::ffi::OsString>) {
+    if let Ok(mut guard) = runtime_command_path_lock().write() {
+        *guard = path;
+    }
+}
+
+/// The runtime-overridden `PATH`, or `None` when not configured (for example
+/// in CLI subcommands or unit tests that use the inherited environment).
+pub(crate) fn current_command_path_override() -> Option<std::ffi::OsString> {
+    runtime_command_path_lock()
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// The active command search `PATH`: the runtime-resolved login shell `PATH`
+/// when configured or refreshed, otherwise the inherited process `PATH`.
+pub(crate) fn current_command_path() -> Option<std::ffi::OsString> {
+    current_command_path_override().or_else(|| std::env::var_os("PATH"))
+}
+
+/// Gives the app the `PATH` the person's terminal has (changes 327, 346).
 ///
 /// An app opened from Finder or the Dock inherits launchd's short `PATH`, so a
 /// CLI installed through mise, nvm, asdf, volta, pnpm, bun, or a folder only a
 /// shell profile adds is invisible, and an older copy elsewhere may run in its
-/// place. Like VS Code and Zed, Operon asks the login shell once, at startup.
-/// Started from a terminal, the inherited `PATH` already is the shell's.
+/// place. Kept in app state (`RUNTIME_COMMAND_PATH`) rather than mutating the
+/// process environment with `set_var`, so 「ツールを再確認」 can safely re-read
+/// the login shell's `PATH` on a background thread without restarting Operon.
 /// Returns the notice to show when the shell could not be read.
 fn configure_command_path() -> Option<String> {
     use std::io::IsTerminal;
@@ -308,14 +394,36 @@ fn configure_command_path() -> Option<String> {
         || read_login_shell_path(&shell, LOGIN_SHELL_TIMEOUT),
     );
     if let Ok(path) = std::env::join_paths(paths) {
-        // SAFETY: this runs once on the main thread before eframe or any worker
-        // thread starts. The shell read above spawns no thread
-        // (`run_command_silently_with_timeout` polls its child from this one),
-        // so the process is still single-threaded here.
-        #[allow(clippy::disallowed_methods)]
-        unsafe {
-            std::env::set_var("PATH", path)
-        };
+        set_command_path(Some(path));
+    }
+    notice
+}
+
+/// Re-reads the login shell's `PATH` and updates `RUNTIME_COMMAND_PATH` so
+/// `tool_available`, `session_variables`, and spawned child commands pick up
+/// newly added folders without restarting Operon (change 346, #11).
+pub(crate) fn refresh_command_path() -> Option<String> {
+    let started_with = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let fixed = command_path_candidates()
+        .into_iter()
+        .filter(|candidate| candidate.is_dir())
+        .collect::<Vec<_>>();
+    let shell = login_shell();
+    refresh_command_path_with(&started_with, &fixed, || {
+        read_login_shell_path(&shell, LOGIN_SHELL_TIMEOUT)
+    })
+}
+
+pub(crate) fn refresh_command_path_with(
+    started_with: &[PathBuf],
+    fixed: &[PathBuf],
+    read: impl FnOnce() -> Result<std::ffi::OsString, String>,
+) -> Option<String> {
+    let (paths, notice) = resolve_command_path(false, started_with, fixed, read);
+    if let Ok(path) = std::env::join_paths(paths) {
+        set_command_path(Some(path));
     }
     notice
 }
@@ -425,6 +533,11 @@ pub(crate) fn read_login_shell_path(
         // oh-my-zsh reads this, as VS Code and `shell-env` set it: no update
         // prompt inside a shell nobody is looking at.
         .env("DISABLE_AUTO_UPDATE", "true");
+    // Pass the inherited process PATH explicitly so a refresh probe rebuilds
+    // PATH from the user's profile rather than inheriting the previous cache.
+    if let Some(inherited) = std::env::var_os("PATH") {
+        command.env("PATH", inherited);
+    }
     let ran = run_command_silently_with_timeout(&mut command, timeout);
     let mut bytes = Vec::new();
     let read = fs::File::open(&file).and_then(|opened| {

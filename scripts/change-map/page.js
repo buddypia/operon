@@ -1293,6 +1293,17 @@ function renderCatalog() {
   const unread = path => (CATALOG.errors || []).find(e => e.endsWith(path));
   const failed = path => '<p class="warn">' + esc(unread(path)) + "</p>";
   let h = "";
+  const wg = CATALOG.widgets || { themes: [], widgets: [], error: "" };
+  h += "<section><h2>部品の見た目 <small>src/ui/widgets.rs · " + (wg.themes || []).length + " テーマ</small></h2>" +
+    (wg.error ? '<p class="warn">' + esc(wg.error) + "</p>" :
+      ((wg.widgets || []).length ? '<div class="fchips" style="margin-bottom:10px">' + wg.widgets.map(w => '<code>' + esc(w) + '</code>').join(" ") + "</div>" : "") +
+      '<div class="wshots">' + (wg.themes || []).map(t =>
+        '<figure class="wshot"><figcaption><b>' + esc(PALETTE[t.name] || t.name) + "</b>" +
+        (t.taken ? ' <span class="what">撮影 ' + esc(String(t.taken).slice(0, 10)) + (t.commit ? "（" + esc(t.commit) + "）" : "") + "</span>" : "") +
+        "</figcaption>" +
+        (t.image ? imgTag(t.image, (PALETTE[t.name] || t.name) + "の部品カタログ")
+          : '<div class="empty">' + esc(t.problem || "写真がありません") + "</div>") +
+        "</figure>").join("") + "</div>") + "</section>";
   const roles = CATALOG.palettes.length ? CATALOG.palettes[0].roles.map(r => r.role) : [];
   h += "<section><h2>色の役割 <small>" + roles.length + " 役割 × " + CATALOG.palettes.length + " テーマ</small></h2>" + (unread("src/theme.rs") ? failed("src/theme.rs") :
     '<div class="scroll"><table class="all pal"><thead><tr><th>役割</th>' + CATALOG.palettes.map(p => "<th>" + esc(PALETTE[p.name] || p.name) + "</th>").join("") + "</tr></thead><tbody>" +

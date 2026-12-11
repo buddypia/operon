@@ -79,6 +79,7 @@
   - `a_menu_that_is_not_a_trust_prompt_is_never_answered`: no other answers.
   - `status_291_groups_are_three_and_done_stopped_avoid_finished_word`: three groups.
   - `unhobble_345_agents_list_json_surfaces_working_seconds_and_context_percent`: wall-clock working start timestamp kept in lockstep during working-time tracking.
+  - `backlog_346_hung_cli_detection_and_safe_auto_restore`: foreground process-group OS state (`T`/`Z`), cumulative CPU centiseconds, active child detection, screen hash, hooks, and transcript stamps distinguish hung CLIs from long turns.
 
 ## Decisions inherited
 - Change 345: `track_working` keeps `working_since_epoch` in lockstep with `working_since` so `agents.json` exposes turn-start timestamps for elapsed-time queries without per-second disk writes.

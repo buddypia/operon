@@ -732,9 +732,9 @@ imported on first launch.
 
 **Agent not found / "選んだ AI が見つかりません"** — The CLI must be on the `PATH`
 your login shell sets up; check that `command -v <cli>` finds it in a new
-terminal. Operon reads that `PATH` once at startup, so after installing a CLI
-into a folder your profile newly adds, restart Operon; **Recheck tools** looks
-again in the folders already known. If a notice says the shell's `PATH` could
+terminal. After installing a CLI into a folder your profile newly adds, press
+**Recheck tools** in **Settings → Agent** to reload the login shell's `PATH`
+without restarting Operon. If a notice says the shell's `PATH` could
 not be read, your profile took longer than 5 seconds or failed: Operon then
 searches only the standard places. A profile can skip slow lines while
 `OPERON_RESOLVING_ENVIRONMENT` is set, or you can write the CLI's full path in

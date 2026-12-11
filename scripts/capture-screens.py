@@ -48,7 +48,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FLOW = ROOT / "docs/features/flow.yaml"
 OUT = ROOT / "docs/images/screens"
+WIDGET_OUT = ROOT / "docs/images/catalog"
 INDEX = "screens.json"
+WIDGET_INDEX = "widgets.json"
+WIDGET_THEMES = ("dark", "light", "high-contrast")
+WIDGET_THEME_ENV = "OPERON_WIDGET_CATALOG_THEME"
+WIDGET_SPECIMENS = (
+    "primary_button",
+    "secondary_button",
+    "quiet_button",
+    "icon_text_button",
+    "verb_button",
+    "icon_button",
+    "small_icon_button",
+    "menu_item",
+    "nav_tab",
+    "tab_item_with_count",
+    "status_filter_tile",
+    "status_count_chip",
+    "clickable_card",
+    "banner",
+)
 PICTURE_BYTES = 600 * 1024
 QUALITY = "72"
 TOOL_SECONDS = 30
@@ -290,9 +310,136 @@ def take(screen, state, binary, seed, out, wait_seconds, commit):
         runner.stop(state)
 
 
+def read_widget_index(out):
+    try:
+        index = json.loads((out / WIDGET_INDEX).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"themes": {}, "widgets": list(WIDGET_SPECIMENS)}
+    if not isinstance(index, dict) or not isinstance(index.get("themes"), dict):
+        return {"themes": {}, "widgets": list(WIDGET_SPECIMENS)}
+    index["widgets"] = list(WIDGET_SPECIMENS)
+    return index
+
+
+def write_widget_index(out, index):
+    temporary = out / f".{WIDGET_INDEX}.tmp"
+    temporary.write_text(json.dumps(index, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+                         encoding="utf-8")
+    os.replace(temporary, out / WIDGET_INDEX)
+
+
+def take_widget_theme(theme, state, binary, out, wait_seconds, commit):
+    """Launch Operon in widget-catalog showcase mode for `theme`, photograph the
+    window as a JPEG, and stop it. Returns the metadata entry or raises."""
+    record = runner.launch(state, binary, "empty", extra_env={WIDGET_THEME_ENV: theme})
+    temporary = out / f"{theme}.part.jpg"
+    try:
+        deadline = time.time() + max(wait_seconds, 1.0) * 4
+        while runner.read_tree(record)[0] is None:
+            if time.time() > deadline:
+                raise RuntimeError("the widget catalog window did not answer")
+            time.sleep(0.5)
+        runner.bring_forward(record)
+        settle(record)
+        window, tree = read_window(record)
+        entry = entry_of(tree)
+        number = "".join(c for c in window if c.isdigit())
+        if not number:
+            raise RuntimeError(f"the window id {window!r} holds no number")
+        ok, why = photograph(number, temporary)
+        if not ok or not temporary.is_file():
+            raise RuntimeError(f"the picture could not be taken: {why}")
+        data = temporary.read_bytes()
+        size = jpeg_size(data)
+        if size is None:
+            raise RuntimeError("the picture is not a JPEG")
+        if len(data) > PICTURE_BYTES:
+            raise RuntimeError(f"the picture is {len(data)} bytes, more than {PICTURE_BYTES}")
+        scale = size[0] / entry["window"]["w"]
+        if abs(size[1] - entry["window"]["h"] * scale) > 1:
+            raise RuntimeError(f"the picture is {size[0]}x{size[1]}, not the window's shape")
+        name = f"{theme}.jpg"
+        os.replace(temporary, out / name)
+        return {
+            "picture": name,
+            "window": entry["window"],
+            "scale": round(scale, 3),
+            "taken": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "commit": commit,
+        }
+    finally:
+        temporary.unlink(missing_ok=True)
+        runner.stop(state)
+
+
+def capture_widgets(arguments):
+    """Photograph src/ui/widgets.rs in all three themes from the real app."""
+    themes = list(WIDGET_THEMES)
+    if arguments.only:
+        unknown = [t for t in arguments.only if t not in WIDGET_THEMES]
+        if unknown:
+            say(f"not a catalog theme: {' '.join(unknown)}")
+            return 2
+        themes = [t for t in WIDGET_THEMES if t in arguments.only]
+    if arguments.plan:
+        print(json.dumps({"themes": themes, "widgets": list(WIDGET_SPECIMENS)}, ensure_ascii=False, indent=1))
+        return 0
+    binary = Path(arguments.binary or ROOT / "target/debug/operon")
+    if not arguments.binary and not arguments.no_build:
+        say("building target/debug/operon ...")
+        try:
+            built = subprocess.run(
+                ["cargo", "build", "--locked", "--manifest-path", str(ROOT / "Cargo.toml")],
+                timeout=BUILD_SECONDS)
+        except subprocess.TimeoutExpired:
+            say("`cargo build --locked` took too long")
+            return 2
+        if built.returncode != 0:
+            say("`cargo build --locked` failed")
+            return 2
+    if not binary.is_file():
+        say(f"{binary} is not built: run `cargo build --locked`")
+        return 2
+
+    def interrupted(number, _frame):
+        sys.exit(128 + number)
+
+    signal.signal(signal.SIGINT, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+
+    out = (arguments.out if arguments.out != OUT else WIDGET_OUT).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    state = arguments.state.resolve()
+    index = read_widget_index(out)
+    commit = commit_of()
+    failures = []
+    try:
+        for theme in themes:
+            try:
+                index["themes"][theme] = take_widget_theme(
+                    theme, state, binary, out, arguments.wait_seconds, commit)
+                write_widget_index(out, index)
+                print(f"took widget catalog: {theme}")
+            except runner.CannotStart as error:
+                say(str(error))
+                return 2
+            except RuntimeError as error:
+                failures.append((theme, str(error)))
+                say(f"widget catalog {theme}: {error} (its earlier picture is kept)")
+    finally:
+        runner.stop(state)
+    if failures:
+        for theme, why in failures:
+            say(f"not taken: {theme}: {why}")
+        return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--widgets", action="store_true",
+                        help="capture the src/ui/widgets.rs showcase across all three themes")
     parser.add_argument("--plan", action="store_true", help="print what would be pressed; start nothing")
     parser.add_argument("--only", nargs="+", metavar="SCREEN", help="these screens only")
     parser.add_argument("--no-build", action="store_true")
@@ -303,6 +450,9 @@ def main():
     parser.add_argument("--state", type=Path, default=ROOT / "target/capture")
     parser.add_argument("--wait-seconds", type=float, default=3.0)
     arguments = parser.parse_args()
+
+    if arguments.widgets:
+        return capture_widgets(arguments)
 
     try:
         flow_text = arguments.flow.read_text(encoding="utf-8")

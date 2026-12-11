@@ -75,6 +75,7 @@
 - `workspace_project_header_counts_sessions_by_status_group` pins heading counts.
 - `sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs` pins the compact rows.
 - `session_253_rename_from_sidebar_and_tab` pins rename.
+- `backlog_346_column_scan_opens_picker_and_imports_workspace` pins the column scan opening the folder picker and importing the workspace.
 
 ## Decisions inherited
 - Change 181: the column's order is the person's; unlisted items come first so nothing is lost; the file is ids only, bounded, and fails towards the default.

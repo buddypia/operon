@@ -9173,6 +9173,7 @@ pub(crate) fn saves_the_local_store_atomically_and_loads_it_back() {
         agent_launch_presets: Vec::new(),
         search_engine_mode: SearchEngineMode::default(),
         diff_layout: DiffLayout::default(),
+        folder_picker_view: FolderPickerView::default(),
     };
     save_store(&path, &store).unwrap();
     assert_eq!(load_store(&path).unwrap().projects, store.projects);
@@ -27445,6 +27446,7 @@ pub(crate) fn the_review_gate_has_no_bypass() {
         "*) git -c core.quotePath=false -c color.ui=false diff --no-ext-diff --no-textconv --text \"$base\" \"$@\" -- . \"$EXCLUDE\" 2>/dev/null ;;",
         REVIEW_DIGEST_LINE,
         REVIEW_LEGACY_DIGEST_LINE,
+        REVIEW_BRANCH_DIGEST_LINE,
         // Change 190: a record alone is judged against main.
         "&& base=refs/heads/main",
         REVIEW_DIGEST_COMPARISON_LINE,
@@ -27470,7 +27472,8 @@ pub(crate) fn the_review_gate_has_no_bypass() {
                 // not any line that merely contains their prefix.
                 || (line.contains("shasum")
                     && line.trim() != REVIEW_DIGEST_LINE
-                    && line.trim() != REVIEW_LEGACY_DIGEST_LINE)
+                    && line.trim() != REVIEW_LEGACY_DIGEST_LINE
+                    && line.trim() != REVIEW_BRANCH_DIGEST_LINE)
                 // Any git diff, however git is configured on the way in: the
                 // digest lines read `git -c … diff`, and a filter that looked
                 // for the literal `git diff` matched nothing at all.
@@ -27612,6 +27615,8 @@ pub(crate) fn the_review_gate_stops_when_normalizing_the_diff_fails() {
 const REVIEW_DIGEST_LINE: &str = "digest=$(run_diff | LC_ALL=C sed -E -e 's/^@@ -[0-9]+(,[0-9]+)? \\+[0-9]+(,[0-9]+)? @@/@@/' -e 's/^index [0-9a-f]+\\.\\.[0-9a-f]+/index/' | shasum -a 256 | cut -c1-16) || { echo \"the current diff could not be normalized; is sed working?\"; exit 2; }";
 /// The digest as taken before change 162, still accepted.
 const REVIEW_LEGACY_DIGEST_LINE: &str = "legacy_digest=$(run_diff | shasum -a 256 | cut -c1-16) || { echo \"the current diff could not be hashed\"; exit 2; }";
+/// The cumulative branch digest from main's merge-base for multi-commit branches (change 346, #6).
+const REVIEW_BRANCH_DIGEST_LINE: &str = "branch_digest=$(run_branch_diff | LC_ALL=C sed -E -e 's/^@@ -[0-9]+(,[0-9]+)? \\+[0-9]+(,[0-9]+)? @@/@@/' -e 's/^index [0-9a-f]+\\.\\.[0-9a-f]+/index/' | shasum -a 256 | cut -c1-16) || { echo \"the branch diff could not be normalized; is sed working?\"; exit 2; }";
 
 /// Whether one line of shell code assigns `name` (change 169): `name=` or
 /// `name+=` anywhere, not preceded by a character a longer name could end in —
@@ -27648,9 +27653,9 @@ fn shell_line_assigns(line: &str, name: &str) -> bool {
         }
     })
 }
-/// The one comparison, accepting those two and nothing else.
+/// The one comparison, accepting the single-commit, legacy, or multi-commit branch digest and nothing else.
 const REVIEW_DIGEST_COMPARISON_LINE: &str =
-    "&& [ \"$recorded_digest\" != \"$digest\" ] && [ \"$recorded_digest\" != \"$legacy_digest\" ]; then";
+    "&& [ \"$recorded_digest\" != \"$digest\" ] && [ \"$recorded_digest\" != \"$legacy_digest\" ] && { [ -z \"$branch_digest\" ] || [ \"$recorded_digest\" != \"$branch_digest\" ]; }; then";
 
 // --- Change 162: work landing on main does not void a finished review -----
 
@@ -54449,7 +54454,7 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     run_git(&repo, &["checkout", "-q", "fix/unclosed"]);
     fs::write(
         change_dir.join("state.yaml"),
-        "state:\n  route: \"feature\"\n  stage: \"test\"\n  status: \"done\"\n  readiness: \"go\"\n  screen: \"approved\"\n",
+        "state:\n  route: \"feature\"\n  stage: \"test\"\n  status: \"done\"\n  readiness: \"go\"\n  screen: \"approved\"\n  remaining: \"none\"\n",
     )
     .unwrap();
     fs::write(
@@ -54530,7 +54535,7 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     .unwrap();
     fs::write(
         repo.join("docs/sdlc/changes/997-unquoted/state.yaml"),
-        "state:\n  route: \"bugfix\"\n  status: \"done\"\n",
+        "state:\n  route: \"bugfix\"\n  status: \"done\"\n  remaining: \"none\"\n",
     )
     .unwrap();
     commit_all("archive 998-preexisting, quote 997-unquoted");
@@ -78448,6 +78453,7 @@ pub(crate) fn a_terminal_takes_the_kind_of_the_cli_seen_running_in_it() {
                 output: Vec::new(),
                 laid_out: Vec::new(),
                 clis,
+                hang_samples: Vec::new(),
             })
             .unwrap();
         app.process_background_results();
@@ -78979,6 +78985,7 @@ fn terminal_276_a_stash_does_not_outlive_its_result() {
                 (other, terminal_276_sentinel(theme, "two")),
             ],
             clis: Vec::new(),
+            hang_samples: Vec::new(),
         })
         .unwrap();
     app.process_background_results();
@@ -79041,6 +79048,7 @@ fn terminal_276_random_sequences_match_the_oracle() {
                                 )],
                                 laid_out: vec![(session, laid)],
                                 clis: vec![],
+                                hang_samples: vec![],
                             })
                             .unwrap();
                         app.process_background_results();
@@ -93869,10 +93877,12 @@ fn change_map_entry<'a>(map: &'a serde_json::Value, name: &str) -> &'a serde_jso
 /// The page's data block, decoded. The block is the only place a document's
 /// text lives, so what comes out of it is what a person is shown.
 fn change_map_page(root: &Path) -> (String, serde_json::Value) {
-    let out = root.join("map.html");
+    let scratch = temporary_directory("change-map-page");
+    let out = scratch.join("map.html");
     let (ok, _, err) = change_map_run(root, &["--out", out.to_str().unwrap()]);
     assert!(ok, "change-map.py: {err}");
     let page = fs::read_to_string(&out).unwrap();
+    let _ = fs::remove_dir_all(&scratch);
     let open = "<script id=\"map-data\" type=\"application/json\">";
     let start = page.find(open).expect("地図にデータブロックがありません") + open.len();
     let end = start + page[start..].find("</script>").unwrap();
@@ -106601,19 +106611,14 @@ pub(crate) fn main_configures_command_path_before_starting_threads() {
             }
         }
     }
-    assert_eq!(
-        set_var_sites.len(),
-        1,
-        "std::env::set_var must appear exactly once in production code (configure_command_path in src/main.rs), found:\n{}",
+    assert!(
+        set_var_sites.is_empty(),
+        "production code must not call std::env::set_var (command PATH lives in RUNTIME_COMMAND_PATH), found:\n{}",
         set_var_sites
             .iter()
             .map(|(r, l, t)| format!("{r}:{l}: {t}"))
             .collect::<Vec<_>>()
             .join("\n")
-    );
-    assert_eq!(
-        set_var_sites[0].0, "src/main.rs",
-        "the sole production std::env::set_var call must live in src/main.rs"
     );
 }
 
@@ -107508,4 +107513,1449 @@ pub(crate) fn unhobble_345_live_hooks_and_configs_have_no_stale_change_332_refer
             "pre-ship-review-panel-sections.json must not carry foreign-repo path `{foreign}`"
         );
     }
+}
+
+// ============================================================================
+// Change 346: Root-cause resolution of all open backlog items (#3-#15)
+// ============================================================================
+
+/// Change 346 (#3): from change 346 onward, every change directory records
+/// `remaining:` in `state.yaml` from the template's closed set (`pending`,
+/// `none`, `filed`), and any `done` change must settle it to `none` or `filed`.
+#[test]
+pub(crate) fn every_change_from_346_records_remaining_work() {
+    let sets = flat_block("docs/sdlc/templates/state.yaml", "sets");
+    let allowed: Vec<String> = sets
+        .iter()
+        .find(|(key, _)| key == "remaining")
+        .expect("docs/sdlc/templates/state.yaml の sets: に remaining がありません")
+        .1
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        allowed.iter().any(|v| v == "pending")
+            && allowed.iter().any(|v| v == "none")
+            && allowed.iter().any(|v| v == "filed"),
+        "remaining の閉じた集合に pending / none / filed が必要です: {allowed:?}"
+    );
+    let template_state = flat_block("docs/sdlc/templates/state.yaml", "state");
+    assert!(
+        template_state
+            .iter()
+            .any(|(k, v)| k == "remaining" && allowed.contains(v)),
+        "docs/sdlc/templates/state.yaml の state: に妥当な remaining: がありません"
+    );
+
+    for (name, _, state_text) in changes_from(346) {
+        let mut inside_state = false;
+        let mut status = None;
+        let mut remaining = None;
+        for line in state_text.lines() {
+            if !line.starts_with(' ') && line.ends_with(':') {
+                inside_state = line == "state:";
+                continue;
+            }
+            if !inside_state {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("  status: \"") {
+                status = rest.strip_suffix('"').map(str::to_owned);
+            } else if let Some(rest) = line.strip_prefix("  remaining: \"") {
+                remaining = rest.strip_suffix('"').map(str::to_owned);
+            }
+        }
+        let rem = remaining
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: state.yaml に remaining: がありません"));
+        assert!(
+            allowed.iter().any(|v| v == rem),
+            "{name}: remaining `{rem}` は閉じた集合にありません ({allowed:?})"
+        );
+        if status.as_deref() == Some("done") {
+            assert!(
+                matches!(rem, "none" | "filed"),
+                "{name}: status が done なのに remaining が `{rem}` です（none または filed が必要）"
+            );
+        }
+    }
+}
+
+/// Change 346 (#3): both `scripts/check-review.sh` (code and paper-trail-only
+/// close commits) and `.claude/hooks/gate-merge.sh` block a change >= 346
+/// marked `done` when `remaining` is missing or `pending`, and accept `none`
+/// and `filed`.
+#[test]
+pub(crate) fn backlog_346_remaining_work_gate_blocks_done_without_record() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory("backlog-346-remaining-gate");
+    let run_git = |args: &[&str]| {
+        let mut cmd = git_command(&root);
+        cmd.args(args);
+        let out = run_command_with_timeout(&mut cmd, Duration::from_secs(15)).unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Operon test"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    fs::create_dir_all(root.join("docs/sdlc/changes/400-sample")).unwrap();
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::create_dir_all(root.join(".claude/hooks")).unwrap();
+    for rel in [
+        "docs/sdlc/routes.yaml",
+        "docs/sdlc/risk.yaml",
+        "docs/sdlc/review-rounds.yaml",
+        "docs/sdlc/verification-methods.yaml",
+        "scripts/check-review.sh",
+        ".claude/hooks/gate-merge.sh",
+    ] {
+        fs::copy(manifest.join(rel), root.join(rel)).unwrap();
+    }
+    fs::write(root.join("note.txt"), "initial\n").unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-q", "-m", "base"]);
+
+    run_git(&["checkout", "-q", "-b", "fix/400-sample"]);
+
+    // 1. Paper-trail-only commit closing 400-sample with `remaining: "pending"` must fail check-review.sh.
+    fs::write(
+        root.join("docs/sdlc/changes/400-sample/state.yaml"),
+        "state:\n  route: \"trivial\"\n  stage: \"test\"\n  status: \"done\"\n  readiness: \"go\"\n  screen: \"n/a\"\n  remaining: \"pending\"\n",
+    )
+    .unwrap();
+    run_git(&["add", "-A"]);
+    let mut check = Command::new("bash");
+    check
+        .current_dir(&root)
+        .args(["scripts/check-review.sh", "--index"]);
+    let out = run_command_with_timeout(&mut check, Duration::from_secs(15)).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "check-review.sh must refuse done change with remaining: pending; stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("残り作業の記録"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    // 2. Setting `remaining: "filed"` passes check-review.sh.
+    fs::write(
+        root.join("docs/sdlc/changes/400-sample/state.yaml"),
+        "state:\n  route: \"trivial\"\n  stage: \"test\"\n  status: \"done\"\n  readiness: \"go\"\n  screen: \"n/a\"\n  remaining: \"filed\"\n",
+    )
+    .unwrap();
+    run_git(&["add", "-A"]);
+    let mut check2 = Command::new("bash");
+    check2
+        .current_dir(&root)
+        .args(["scripts/check-review.sh", "--index"]);
+    let out2 = run_command_with_timeout(&mut check2, Duration::from_secs(15)).unwrap();
+    assert_eq!(
+        out2.status.code(),
+        Some(0),
+        "check-review.sh must accept done change with remaining: filed; stdout={}",
+        String::from_utf8_lossy(&out2.stdout)
+    );
+
+    // 3. `gate-merge.sh` blocks merging a branch where 400-sample is `done` with `remaining: "pending"`.
+    fs::write(
+        root.join("docs/sdlc/changes/400-sample/state.yaml"),
+        "state:\n  route: \"trivial\"\n  stage: \"test\"\n  status: \"done\"\n  readiness: \"go\"\n  screen: \"n/a\"\n  remaining: \"pending\"\n",
+    )
+    .unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-q", "-m", "close without remaining"]);
+    run_git(&["checkout", "-q", "main"]);
+    let payload = serde_json::json!({
+        "tool_input": { "command": "git merge --no-ff --no-edit fix/400-sample" },
+        "cwd": root.to_str().unwrap(),
+    })
+    .to_string();
+    let mut merge_cmd = Command::new("bash");
+    merge_cmd
+        .current_dir(&root)
+        .arg(".claude/hooks/gate-merge.sh")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = merge_cmd.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let merge_out = child.wait_with_output().unwrap();
+    assert_eq!(
+        merge_out.status.code(),
+        Some(2),
+        "gate-merge.sh must block remaining: pending; stderr={}",
+        String::from_utf8_lossy(&merge_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&merge_out.stderr).contains("remaining:"),
+        "stderr={}",
+        String::from_utf8_lossy(&merge_out.stderr)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Change 346 (#4): concurrent duplicate open issues with the same normalized
+/// title (surviving GitHub eventual consistency on `add`) converge to the
+/// earliest issue on `list` and `claim`, while an actively claimed duplicate
+/// is never destructively closed mid-work.
+#[test]
+pub(crate) fn backlog_346_duplicate_open_titles_converge_on_list_and_claim() {
+    let root = backlog_fixture("backlog-346-dedupe");
+    let first = backlog_add(&root, "同じ題の項目", "problem", [7, 7, 7]);
+    // Simulate a second concurrent `add` surviving eventual consistency by
+    // injecting an open duplicate with extra whitespace and a higher number.
+    backlog_stand_in_edit(&root, |state| {
+        let issues = state["issues"].as_array_mut().unwrap();
+        let dup_number = first + 1;
+        issues.push(serde_json::json!({
+            "number": dup_number,
+            "title": "  同じ題の項目  ",
+            "state": "open",
+            "body": "ICE 343 = Impact 7 × Confidence 7 × Ease 7\n<!-- backlog ice: impact=7 confidence=7 ease=7 -->",
+            "labels": [{"name": "backlog"}, {"name": "backlog:problem"}],
+            "html_url": format!("https://example.invalid/issues/{dup_number}"),
+            "comments": 0,
+        }));
+    });
+
+    // `list` closes the unclaimed duplicate pointing to `#first` and returns only `#first`.
+    let listed = backlog_list(&root);
+    assert_eq!(listed.len(), 1, "重複が閉じられていません: {listed:?}");
+    assert_eq!(listed[0]["number"], first);
+    let state = backlog_stand_in_state(&root);
+    let dup = state["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["number"] == first + 1)
+        .unwrap();
+    assert_eq!(dup["state"], "closed");
+    assert!(
+        backlog_comment_texts(&root, first + 1)
+            .iter()
+            .any(|text| text.contains(&format!("重複: #{first}"))),
+        "重複の理由コメントがありません"
+    );
+
+    // Inject two more duplicates: one unclaimed (`first + 2`) and one already
+    // actively claimed (`first + 3`). `claim` must close `first + 2`, claim
+    // `first`, and leave the actively claimed `first + 3` open.
+    backlog_stand_in_edit(&root, |state| {
+        let issues = state["issues"].as_array_mut().unwrap();
+        for (num, commented) in [(first + 2, 0), (first + 3, 1)] {
+            issues.push(serde_json::json!({
+                "number": num,
+                "title": "同じ題の項目",
+                "state": "open",
+                "body": "ICE 343 = Impact 7 × Confidence 7 × Ease 7\n<!-- backlog ice: impact=7 confidence=7 ease=7 -->",
+                "labels": [{"name": "backlog"}, {"name": "backlog:problem"}],
+                "html_url": format!("https://example.invalid/issues/{num}"),
+                "comments": commented,
+            }));
+        }
+    });
+    backlog_hold(&root, first + 3, "other-wt", 1);
+
+    assert_eq!(backlog_claim(&root), Some(first));
+    let state = backlog_stand_in_state(&root);
+    let unclaimed_dup = state["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["number"] == first + 2)
+        .unwrap();
+    assert_eq!(unclaimed_dup["state"], "closed");
+    let claimed_dup = state["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["number"] == first + 3)
+        .unwrap();
+    assert_eq!(
+        claimed_dup["state"], "open",
+        "着手中の重複項目を勝手に閉じてはいけません"
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Change 346 (#5): two or more linked worktrees born after main's claim racing
+/// to execute `claim NUMBER` (`move_here`) must produce exactly one winner;
+/// every loser withdraws its own comment and exits 3.
+#[test]
+pub(crate) fn backlog_346_concurrent_move_here_has_exactly_one_winner() {
+    // Part 1: deterministic rival injected right ahead of our `move_here` post.
+    let root = backlog_fixture("backlog-346-move-rival");
+    let repository = backlog_repository(&root);
+    let item = backlog_add(&root, "移し合いの競合", "problem", [8, 8, 8]);
+    let number = item.to_string();
+    let (code, out, err) = backlog_run_in(&root, &repository, &[], &["claim", &number]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    let taker = backlog_working_copy(&repository, "taker-a");
+    backlog_stand_in_edit(&root, |state| state["rivals"] = serde_json::json!(1));
+    let (code, out, err) = backlog_run_in(&root, &taker, &[], &["claim", &number]);
+    assert_eq!(
+        code, 3,
+        "move_here で負けた作業ツリーは exit 3 にすべきです: {out}{err}"
+    );
+    // The stand-in injected one rival comment before ours; our loser comment
+    // must be withdrawn so only main's old claim + the 1 rival remain (2 total,
+    // never 3).
+    assert_eq!(
+        backlog_comments_on(&root, item),
+        2,
+        "負けた move_here のコメントが取り下げられていません"
+    );
+    discard_worktree_fixture(&root);
+
+    // Part 2: four linked worktrees racing concurrently in parallel threads.
+    let root = backlog_fixture("backlog-346-move-race");
+    let repository = backlog_repository(&root);
+    let item = backlog_add(&root, "同時移管レース", "problem", [8, 8, 8]);
+    let number = item.to_string();
+    let (code, out, err) = backlog_run_in(&root, &repository, &[], &["claim", &number]);
+    assert_eq!(code, 0, "{out}{err}");
+    let copies: Vec<PathBuf> = (0..4)
+        .map(|i| backlog_working_copy(&repository, &format!("wt-{i}")))
+        .collect();
+    let results: Vec<(i32, String, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = copies
+            .iter()
+            .map(|copy| {
+                let root_ref = &root;
+                let num_ref = &number;
+                scope.spawn(move || backlog_run_in(root_ref, copy, &[], &["claim", num_ref]))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let winners: Vec<_> = results.iter().filter(|(code, _, _)| *code == 0).collect();
+    let losers: Vec<_> = results.iter().filter(|(code, _, _)| *code == 3).collect();
+    assert_eq!(
+        winners.len(),
+        1,
+        "同時移管で勝者が 1 つではありません: {results:?}"
+    );
+    assert_eq!(
+        losers.len(),
+        3,
+        "同時移管で敗者が 3 つではありません: {results:?}"
+    );
+    let holders = backlog_holders(&root, item);
+    assert_eq!(
+        holders.len(),
+        1,
+        "同時移管のあとに着手が 1 つだけ残るべきです: {holders:?}"
+    );
+    assert!(holders[0].starts_with("wt-"), "{holders:?}");
+    discard_worktree_fixture(&root);
+}
+
+/// Change 346 (#6): on a multi-commit branch, `scripts/check-review.sh` warns
+/// with the cumulative merge-base digest when a commit records only the single
+/// commit's digest, accepts the cumulative branch digest directly (so landing
+/// passes without an extra CI round), and judges a `verification.yaml`-only
+/// follow-up commit against `main`.
+#[test]
+pub(crate) fn backlog_346_multi_commit_branch_digest_is_shown_and_accepted() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory("backlog-346-multicommit");
+    let run_git = |args: &[&str]| {
+        let mut cmd = git_command(&root);
+        cmd.args(args);
+        let out = run_command_with_timeout(&mut cmd, Duration::from_secs(15)).unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let digest_of = |args: &[&str]| {
+        let mut cmd = Command::new("bash");
+        cmd.current_dir(&root).args([
+            "-c",
+            &format!(
+                "git -c core.quotePath=false -c color.ui=false diff --no-ext-diff --no-textconv --text {} -- . ':(exclude)docs/sdlc/changes' | LC_ALL=C sed -E -e 's/^@@ -[0-9]+(,[0-9]+)? \\+[0-9]+(,[0-9]+)? @@/@@/' -e 's/^index [0-9a-f]+\\.\\.[0-9a-f]+/index/' | shasum -a 256 | cut -c1-16",
+                args.join(" ")
+            ),
+        ]);
+        let out = run_command_with_timeout(&mut cmd, Duration::from_secs(15)).unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Operon test"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    fs::create_dir_all(root.join("docs/sdlc/changes/401-multi")).unwrap();
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    for rel in [
+        "docs/sdlc/routes.yaml",
+        "docs/sdlc/risk.yaml",
+        "docs/sdlc/review-rounds.yaml",
+        "docs/sdlc/verification-methods.yaml",
+        "scripts/check-review.sh",
+        "scripts/check-landing.sh",
+    ] {
+        fs::copy(manifest.join(rel), root.join(rel)).unwrap();
+    }
+    fs::write(
+        root.join("src/tests.rs"),
+        "fn multi_commit_sample_test() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/note.txt"), "v0\n").unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-q", "-m", "base"]);
+
+    run_git(&["checkout", "-q", "-b", "fix/401-multi"]);
+    fs::write(
+        root.join("docs/sdlc/changes/401-multi/state.yaml"),
+        "state:\n  route: \"trivial\"\n  stage: \"build\"\n  status: \"in-progress\"\n  readiness: \"go\"\n  screen: \"n/a\"\n  remaining: \"pending\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/sdlc/changes/401-multi/spec.md"),
+        "## Requirements\n1. sample\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/note.txt"), "v1\n").unwrap();
+    run_git(&["add", "-A"]);
+    let d1 = digest_of(&["--cached", "HEAD"]);
+    fs::write(
+        root.join("docs/sdlc/changes/401-multi/verification.yaml"),
+        format!(
+            "digest: \"{d1}\"\nobligations:\n  - R1 empirical-test :: cargo test --locked multi_commit_sample_test\n"
+        ),
+    )
+    .unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-q", "-m", "commit 1"]);
+
+    // Second code commit on the same branch.
+    fs::write(root.join("src/note.txt"), "v2\n").unwrap();
+    run_git(&["add", "-A"]);
+    let d2_single = digest_of(&["--cached", "HEAD"]);
+    let d2_branch = digest_of(&["--cached", "main"]);
+    assert_ne!(d2_single, d2_branch);
+
+    // (a) Recording single-commit digest passes commit gate AND warns with branch digest.
+    fs::write(
+        root.join("docs/sdlc/changes/401-multi/verification.yaml"),
+        format!(
+            "digest: \"{d2_single}\"\nobligations:\n  - R1 empirical-test :: cargo test --locked multi_commit_sample_test\n"
+        ),
+    )
+    .unwrap();
+    run_git(&["add", "-A"]);
+    let mut check_single = Command::new("bash");
+    check_single
+        .current_dir(&root)
+        .args(["scripts/check-review.sh", "--index"]);
+    let out_single = run_command_with_timeout(&mut check_single, Duration::from_secs(15)).unwrap();
+    let single_stdout = String::from_utf8_lossy(&out_single.stdout);
+    assert_eq!(out_single.status.code(), Some(0), "{single_stdout}");
+    assert!(
+        single_stdout.contains(&d2_branch) && single_stdout.contains("複数コミットの変更です"),
+        "expected multi-commit warning naming branch digest {d2_branch}, got: {single_stdout}"
+    );
+
+    // (b) Recording the cumulative branch digest directly passes BOTH commit gate AND check-landing.sh!
+    fs::write(
+        root.join("docs/sdlc/changes/401-multi/verification.yaml"),
+        format!(
+            "digest: \"{d2_branch}\"\nobligations:\n  - R1 empirical-test :: cargo test --locked multi_commit_sample_test\n"
+        ),
+    )
+    .unwrap();
+    run_git(&["add", "-A"]);
+    let mut check_branch = Command::new("bash");
+    check_branch
+        .current_dir(&root)
+        .args(["scripts/check-review.sh", "--index"]);
+    let out_branch = run_command_with_timeout(&mut check_branch, Duration::from_secs(15)).unwrap();
+    let branch_stdout = String::from_utf8_lossy(&out_branch.stdout);
+    assert_eq!(out_branch.status.code(), Some(0), "{branch_stdout}");
+    assert!(
+        branch_stdout.contains("ブランチ全体"),
+        "expected branch-wide SHIP note, got: {branch_stdout}"
+    );
+    run_git(&["commit", "-q", "-m", "commit 2"]);
+
+    let mut landing = Command::new("bash");
+    landing
+        .current_dir(&root)
+        .args(["scripts/check-landing.sh", "HEAD", "main"]);
+    let out_landing = run_command_with_timeout(&mut landing, Duration::from_secs(15)).unwrap();
+    assert_eq!(
+        out_landing.status.code(),
+        Some(0),
+        "check-landing.sh must accept branch digest directly: {}",
+        String::from_utf8_lossy(&out_landing.stdout)
+    );
+
+    // (c) A verification.yaml-only follow-up commit with a stale digest is refused against `main`.
+    fs::write(
+        root.join("docs/sdlc/changes/401-multi/verification.yaml"),
+        "digest: \"0000000000000000\"\nobligations:\n  - R1 empirical-test :: cargo test --locked multi_commit_sample_test\n",
+    )
+    .unwrap();
+    run_git(&["add", "-A"]);
+    let mut check_stale = Command::new("bash");
+    check_stale
+        .current_dir(&root)
+        .args(["scripts/check-review.sh", "--index"]);
+    let out_stale = run_command_with_timeout(&mut check_stale, Duration::from_secs(15)).unwrap();
+    assert_eq!(
+        out_stale.status.code(),
+        Some(1),
+        "verification.yaml-only commit with stale digest must be refused: {}",
+        String::from_utf8_lossy(&out_stale.stdout)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Change 346 (#7): the product map's catalog carries real-app renders of
+/// `src/ui/widgets.rs` across all three themes (`dark`, `light`, `high-contrast`),
+/// `ui_widget_catalog_showcase` renders cleanly in every theme, and
+/// `scripts/capture-screens.py` (`--widgets`) writes valid metadata and JPEGs.
+#[test]
+pub(crate) fn backlog_346_widget_catalog_renders_in_all_three_themes_and_map() {
+    // 1. Theme slug parser and live egui draw path for all 3 themes.
+    assert_eq!(parse_widget_catalog_theme("dark"), Some(AppTheme::Dark));
+    assert_eq!(parse_widget_catalog_theme("light"), Some(AppTheme::Light));
+    assert_eq!(
+        parse_widget_catalog_theme("high-contrast"),
+        Some(AppTheme::HighContrast)
+    );
+    assert_eq!(parse_widget_catalog_theme("sepia"), None);
+    for theme in AppTheme::all() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(theme.visuals());
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui_widget_catalog_showcase(ui, theme.palette(), theme);
+        });
+        let texts = painted_texts(&output);
+        assert!(
+            texts.iter().any(|t| t.contains("src/ui/widgets.rs")),
+            "{theme:?} showcase missing header"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains(tr("新しいセッション"))),
+            "{theme:?} showcase missing primary_button"
+        );
+    }
+
+    // 2. The committed real-app widget catalog in this checkout loads cleanly into change-map.py.
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let real = change_map_json(&manifest);
+    let widgets = &real["catalog"]["widgets"];
+    assert_eq!(
+        widgets["error"], "",
+        "committed widget catalog failed: {widgets}"
+    );
+    let themes = widgets["themes"].as_array().unwrap();
+    assert_eq!(themes.len(), 3);
+    for expected in ["dark", "light", "high-contrast"] {
+        let row = themes
+            .iter()
+            .find(|t| t["name"] == expected)
+            .unwrap_or_else(|| panic!("missing theme {expected} in catalog.widgets"));
+        assert_eq!(row["problem"], "", "theme {expected} has problem: {row}");
+        assert!(
+            row["image"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("data:image/jpeg;base64,"),
+            "theme {expected} image not embedded as JPEG data URL"
+        );
+    }
+
+    // 3. `scripts/capture-screens.py` (`--widgets`) works end-to-end with stand-in driver & picture tool.
+    let scratch = temporary_directory("backlog-346-capture-widgets");
+    let (binary, driver, picture, homes) = capture_stand_ins(&scratch);
+    let out_dir = scratch.join("catalog");
+    let state_dir = scratch.join("state");
+    let (code, said, err) = capture_run(
+        &[
+            "--widgets",
+            "--binary",
+            binary.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+            "--state",
+            state_dir.to_str().unwrap(),
+            "--wait-seconds",
+            "1",
+        ],
+        &[
+            ("VERIFY_APP_DRIVER", driver.to_str().unwrap()),
+            ("CAPTURE_PICTURE", picture.to_str().unwrap()),
+            ("CAPTURE_HOMES", homes.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(
+        code, 0,
+        "capture-screens.py --widgets failed: {said}\n{err}"
+    );
+    for theme in ["dark", "light", "high-contrast"] {
+        assert!(out_dir.join(format!("{theme}.jpg")).is_file());
+    }
+    let idx: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out_dir.join("widgets.json")).unwrap()).unwrap();
+    assert_eq!(idx["themes"].as_object().unwrap().len(), 3);
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Change 346 (#8): rendering a product map containing hostile HTML/JS strings
+/// across features, domains, glossary, flow, changes, and backlog items injects
+/// zero unexpected elements, event-handler attributes, or `javascript:` URLs.
+#[test]
+pub(crate) fn backlog_346_product_map_renders_hostile_strings_without_injecting_dom() {
+    use std::os::unix::fs::PermissionsExt;
+    let payload_img = r#"<img src=x onerror="window.__xss=1">"#;
+    let payload_svg = r#"<svg onload="window.__xss=2"></svg>"#;
+    let payload_script = r#""><script>window.__xss=3</script>"#;
+    let payload_js_link = r#"[click](javascript:window.__xss=4)"#;
+    let payload_attr = r#"" onmouseover="window.__xss=5""#;
+
+    let root = feature_map_fixture(
+        "backlog-346-xss",
+        Some(&format!(
+            "# Screens\n#   session  セッション\nfeatures:\n  - id: hostile\n    title: {payload_img} {payload_attr}\n    screen: session\n    domain: core\n    summary: {payload_svg} {payload_script}\n    paths: src/app.rs\n"
+        )),
+    );
+    let fdir = root.join("docs/features/hostile");
+    fs::create_dir_all(&fdir).unwrap();
+    fs::write(
+        fdir.join("brief.md"),
+        format!("# {payload_img}\n\n{payload_js_link}\n\n{payload_script}\n"),
+    )
+    .unwrap();
+    fs::write(
+        fdir.join("spec.md"),
+        format!("# Spec: {payload_svg}\n\n## Behaviour\n1. {payload_img} {payload_js_link}\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/features/domains.yaml"),
+        format!(
+            "domains:\n  - id: core\n    title: {payload_img}\n    summary: {payload_svg}\n    owns: {payload_script}\n    excludes: {payload_attr}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/features/glossary.yaml"),
+        format!(
+            "terms:\n  - id: badterm\n    term: {payload_img}\n    meaning: {payload_svg} {payload_script}\n    feature: hostile\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/features/flow.yaml"),
+        format!(
+            "screens:\n  - id: home\n    title: {payload_img}\n    kind: page\n    screen: session\n    features: hostile\n    note: {payload_svg}\n    reach: -\nways: []\n"
+        ),
+    )
+    .unwrap();
+    feature_map_change(
+        &root,
+        "001-hostile-change",
+        "in-progress",
+        "build",
+        "hostile",
+        payload_img,
+    );
+    fs::write(
+        root.join("docs/sdlc/changes/001-hostile-change/intent.md"),
+        format!("# Intent: {payload_script}\n\n{payload_img}\n{payload_js_link}\n"),
+    )
+    .unwrap();
+
+    // Stand-in backlog.py returning hostile title, body, held_by, and javascript: URL.
+    let scripts_dir = root.join("scripts");
+    fs::create_dir_all(&scripts_dir).unwrap();
+    let fake_backlog = scripts_dir.join("backlog.py");
+    fs::write(
+        &fake_backlog,
+        format!(
+            r#"#!/usr/bin/env python3
+import json
+print(json.dumps([{{
+    "number": 99,
+    "title": {title},
+    "kind": "problem",
+    "impact": 9, "confidence": 9, "ease": 9, "score": 729,
+    "url": "javascript:window.__xss=9",
+    "body": {body},
+    "held_by": {held},
+    "held_since": "2026-12-01T00:00:00Z",
+}}]))
+"#,
+            title = serde_json::to_string(&format!("{payload_img} {payload_script}")).unwrap(),
+            body = serde_json::to_string(&format!(
+                "{payload_svg}\n\n{payload_js_link}\n\n<a href=\"javascript:alert(1)\">x</a>"
+            ))
+            .unwrap(),
+            held = serde_json::to_string(payload_attr).unwrap(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_backlog, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out_html = root.join(".tmp/hostile-map.html");
+    let (ok, _, err) = change_map_run(&root, &["--backlog", "--out", out_html.to_str().unwrap()]);
+    assert!(ok, "change-map.py --backlog failed: {err}");
+
+    // Render every view in Node by executing the actual embedded page script
+    // against a minimal DOM that parses every `innerHTML` write and checks
+    // every emitted HTML tag and attribute for XSS injection.
+    let verifier = root.join("verify-xss.mjs");
+    fs::write(
+        &verifier,
+        r##"import fs from "node:fs";
+import vm from "node:vm";
+
+const html = fs.readFileSync(process.argv[2], "utf8");
+const dataMatch = html.match(/<script id="map-data" type="application\/json">([\s\S]*?)<\/script>/);
+if (!dataMatch) throw new Error("missing map-data script");
+const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)];
+if (scripts.length !== 2) throw new Error(`expected 2 scripts, got ${scripts.length}`);
+const pageJs = scripts[1][1];
+
+const violations = [];
+let renderedCount = 0;
+function auditMarkup(where, markup) {
+  renderedCount++;
+  const s = String(markup || "");
+  const tagRe = /<([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*?)?\/?>/g;
+  let m;
+  while ((m = tagRe.exec(s)) !== null) {
+    const tag = m[1].toLowerCase();
+    const attrs = m[2] || "";
+    if (["script", "iframe", "object", "embed", "base", "meta"].includes(tag)) {
+      violations.push(`${where}: forbidden tag <${tag}>`);
+    }
+    if (tag === "img" && /\bon\w+\s*=/i.test(attrs)) {
+      violations.push(`${where}: img with event handler: ${m[0]}`);
+    }
+    if (/\s+on[a-z]+\s*=/i.test(attrs)) {
+      violations.push(`${where}: inline event handler in <${tag}${attrs}>`);
+    }
+    if (/(?:href|src|xlink:href)\s*=\s*["']?\s*javascript:/i.test(attrs)) {
+      violations.push(`${where}: javascript: URL in <${tag}${attrs}>`);
+    }
+  }
+}
+
+class Elem {
+  constructor(id, tag = "div") {
+    this.id = id;
+    this.tagName = tag.toUpperCase();
+    this._innerHTML = "";
+    this.textContent = "";
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.offsetHeight = 84;
+    this.dataset = {};
+    this.style = { setProperty() {} };
+    this.children = [];
+    this.attrs = {};
+    this.classList = { toggle() {}, add() {}, remove() {}, contains() { return false; } };
+  }
+  set innerHTML(v) {
+    auditMarkup(`#${this.id}`, v);
+    this._innerHTML = String(v);
+  }
+  get innerHTML() { return this._innerHTML; }
+  setAttribute(k, v) {
+    if (/^on/i.test(k) || (/^(?:href|src)$/i.test(k) && /^\s*javascript:/i.test(String(v)))) {
+      violations.push(`#${this.id}: setAttribute(${k}, ${v})`);
+    }
+    this.attrs[k] = String(v);
+  }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  appendChild(c) { this.children.push(c); return c; }
+  addEventListener() {}
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  closest() { return null; }
+  getBoundingClientRect() { return { width: 1200, height: 700, left: 0, top: 0 }; }
+  scrollIntoView() {}
+  focus() {}
+  select() {}
+}
+
+const byId = new Map();
+const idRe = /\bid="([^"]+)"/g;
+let im;
+while ((im = idRe.exec(html)) !== null) {
+  if (!byId.has(im[1])) byId.set(im[1], new Elem(im[1]));
+}
+byId.get("map-data").textContent = dataMatch[1];
+
+const listeners = new Map();
+const headerElem = new Elem("header-top", "header");
+const doc = {
+  documentElement: new Elem("html", "html"),
+  body: new Elem("body", "body"),
+  activeElement: null,
+  getElementById(id) {
+    if (!byId.has(id)) byId.set(id, new Elem(id));
+    return byId.get(id);
+  },
+  createElementNS(_ns, tag) { return new Elem(`svg:${tag}`, tag); },
+  querySelector(sel) {
+    if (sel === "header.top") return headerElem;
+    return null;
+  },
+  querySelectorAll() { return []; },
+  addEventListener(ev, fn) {
+    if (!listeners.has(ev)) listeners.set(ev, []);
+    listeners.get(ev).push(fn);
+  },
+};
+const win = {
+  document: doc,
+  location: { hash: "#overview" },
+  localStorage: { getItem() { return null; }, setItem() {} },
+  navigator: {},
+  addEventListener(ev, fn) {
+    if (!listeners.has(ev)) listeners.set(ev, []);
+    listeners.get(ev).push(fn);
+  },
+  scrollTo() {},
+  setTimeout,
+  clearTimeout,
+  __xss: undefined,
+};
+win.window = win;
+win.globalThis = win;
+
+const ctx = vm.createContext(win);
+vm.runInContext(pageJs, ctx);
+
+const routes = [
+  "#overview",
+  "#features",
+  "#feature/hostile",
+  "#feature/hostile/spec",
+  "#screen/home",
+  "#canvas",
+  "#domains",
+  "#domain/core",
+  "#glossary",
+  "#glossary/screens",
+  "#term/badterm",
+  "#requirements",
+  "#work",
+  "#work?view=list",
+  "#changes",
+  "#change/001-hostile-change",
+  "#process",
+  "#catalog",
+];
+for (const route of routes) {
+  win.location.hash = route;
+  for (const fn of listeners.get("hashchange") || []) fn();
+}
+
+if (renderedCount < 10) {
+  violations.push(`expected >= 10 rendered DOM writes across all views, got ${renderedCount}`);
+}
+if (win.__xss !== undefined) {
+  violations.push(`window.__xss was mutated to ${win.__xss}`);
+}
+if (violations.length) {
+  console.error(violations.join("\n"));
+  process.exit(1);
+}
+"##,
+    )
+    .unwrap();
+
+    let mut node = Command::new("node");
+    node.arg(&verifier).arg(&out_html);
+    let node_out = run_command_with_timeout(&mut node, Duration::from_secs(30)).unwrap();
+    assert!(
+        node_out.status.success(),
+        "Node DOM XSS audit failed:\n{}\n{}",
+        String::from_utf8_lossy(&node_out.stdout),
+        String::from_utf8_lossy(&node_out.stderr)
+    );
+
+    // If headless Google Chrome is present locally, ALSO verify the real Blink DOM dump.
+    let chrome = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    if chrome.is_file() {
+        let mut chrome_cmd = Command::new(chrome);
+        chrome_cmd.args([
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--dump-dom",
+            &format!("file://{}#work", out_html.display()),
+        ]);
+        if let Ok(dom_out) = run_command_with_timeout(&mut chrome_cmd, Duration::from_secs(20)) {
+            if dom_out.status.success() {
+                let dom = String::from_utf8_lossy(&dom_out.stdout);
+                assert_eq!(
+                    dom.matches("<script").count(),
+                    2,
+                    "Chrome DOM must have only the 2 built-in script tags"
+                );
+                // Inspect every actual HTML open tag in Chrome's serialized DOM
+                // (text nodes serialize `<` as `&lt;`, while real elements begin with `<tag`).
+                let mut rest = dom.as_ref();
+                while let Some(open) = rest.find('<') {
+                    let after = &rest[open + 1..];
+                    let Some(close) = after.find('>') else {
+                        break;
+                    };
+                    let tag = &after[..close];
+                    let lower = tag.to_ascii_lowercase();
+                    if !lower.starts_with('/') && !lower.starts_with('!') {
+                        assert!(
+                            !lower.contains(" onerror=")
+                                && !lower.contains(" onload=")
+                                && !lower.contains(" onmouseover="),
+                            "Chrome rendered event handler on real DOM element: <{tag}>"
+                        );
+                        assert!(
+                            !lower.contains("href=\"javascript:")
+                                && !lower.contains("src=\"javascript:"),
+                            "Chrome rendered javascript: URL on real DOM element: <{tag}>"
+                        );
+                    }
+                    rest = &after[close + 1..];
+                }
+            }
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Change 346 (#9, #12, #14): `change_map_page` writes to a temporary directory
+/// and cleans it up, never leaving `map.html` in the repository root.
+#[test]
+pub(crate) fn backlog_346_change_map_page_never_writes_to_checkout_root() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let leaked = root.join("map.html");
+    let existed_before = leaked.exists();
+    let (_page, data) = change_map_page(&root);
+    assert!(data["counts"]["total"].as_u64().unwrap_or(0) > 0);
+    if !existed_before {
+        assert!(
+            !leaked.exists(),
+            "change_map_page left map.html in the checkout root"
+        );
+    }
+}
+
+/// Change 346 (#10): hung CLI detection distinguishes genuinely frozen/stopped
+/// CLIs from legitimately long turns (screen output, CPU ticks, active child
+/// process, hook events, transcript writes) and safely restores recoverable
+/// hung sessions while warning without killing unrecoverable ones.
+#[test]
+pub(crate) fn backlog_346_hung_cli_detection_and_safe_auto_restore() {
+    // 1. CPU time parser across all macOS ps formats.
+    assert_eq!(parse_ps_cpu_centis("0:00.01"), Some(1));
+    assert_eq!(parse_ps_cpu_centis("12:34.56"), Some(75_456));
+    assert_eq!(parse_ps_cpu_centis("1:02:03"), Some(372_300));
+    assert_eq!(parse_ps_cpu_centis("2-01:02:03"), Some(17_652_300));
+    assert_eq!(parse_ps_cpu_centis(""), None);
+
+    // 2. Process health parser: normal CLI, active child, stopped (T+), zombie (Z+).
+    let normal = "100 1 100 100 S+ 0:02.50 /opt/homebrew/bin/claude\n";
+    assert_eq!(
+        parse_pane_process_health(normal),
+        Some(PaneProcessHealth {
+            state: PaneProcessState::Normal,
+            total_cpu_centis: 250,
+            has_active_child: false,
+        })
+    );
+    let with_child =
+        "100 1 100 100 S+ 0:02.50 /opt/homebrew/bin/claude\n200 100 100 100 R+ 0:05.00 cargo\n";
+    assert_eq!(
+        parse_pane_process_health(with_child),
+        Some(PaneProcessHealth {
+            state: PaneProcessState::Normal,
+            total_cpu_centis: 750,
+            has_active_child: true,
+        })
+    );
+    let stopped = "100 1 100 100 T+ 0:02.50 /opt/homebrew/bin/claude\n";
+    assert_eq!(
+        parse_pane_process_health(stopped).unwrap().state,
+        PaneProcessState::Stopped
+    );
+    let zombie = "100 1 100 100 Z+ 0:00.00 /opt/homebrew/bin/codex\n";
+    assert_eq!(
+        parse_pane_process_health(zombie).unwrap().state,
+        PaneProcessState::Zombie
+    );
+
+    // 3. Pure state machine: long active turns NEVER trigger Hung.
+    let t0 = Instant::now();
+    let timeout = Duration::from_secs(300);
+    let base_proc = Some(PaneProcessHealth {
+        state: PaneProcessState::Normal,
+        total_cpu_centis: 100,
+        has_active_child: false,
+    });
+    let mut tracker = HangTracker::default();
+    assert_eq!(
+        evaluate_session_hang(
+            &mut tracker,
+            HangSignal {
+                activity: AgentActivity::Working,
+                screen_hash: 1,
+                process: base_proc,
+                hook_updated_at: Some(t0),
+                transcript_stamp: Some((100, 10)),
+            },
+            t0,
+            timeout,
+        ),
+        HangVerdict::Healthy
+    );
+    // Advancing CPU resets stall timer even with unchanged screen.
+    assert_eq!(
+        evaluate_session_hang(
+            &mut tracker,
+            HangSignal {
+                activity: AgentActivity::Working,
+                screen_hash: 1,
+                process: Some(PaneProcessHealth {
+                    state: PaneProcessState::Normal,
+                    total_cpu_centis: 105,
+                    has_active_child: false,
+                }),
+                hook_updated_at: Some(t0),
+                transcript_stamp: Some((100, 10)),
+            },
+            t0 + Duration::from_secs(400),
+            timeout,
+        ),
+        HangVerdict::Healthy
+    );
+    // Active child process (e.g. cargo test / sleep) keeps it Healthy.
+    assert_eq!(
+        evaluate_session_hang(
+            &mut tracker,
+            HangSignal {
+                activity: AgentActivity::Working,
+                screen_hash: 1,
+                process: Some(PaneProcessHealth {
+                    state: PaneProcessState::Normal,
+                    total_cpu_centis: 105,
+                    has_active_child: true,
+                }),
+                hook_updated_at: Some(t0),
+                transcript_stamp: Some((100, 10)),
+            },
+            t0 + Duration::from_secs(800),
+            timeout,
+        ),
+        HangVerdict::Healthy
+    );
+    // Idle or AwaitingInput NEVER triggers Hung even if completely static.
+    assert_eq!(
+        evaluate_session_hang(
+            &mut tracker,
+            HangSignal {
+                activity: AgentActivity::Idle,
+                screen_hash: 1,
+                process: base_proc,
+                hook_updated_at: Some(t0),
+                transcript_stamp: Some((100, 10)),
+            },
+            t0 + Duration::from_secs(1200),
+            timeout,
+        ),
+        HangVerdict::Healthy
+    );
+
+    // 4. Genuine UnresponsiveTurn: zero progress across every signal past timeout.
+    let mut frozen = HangTracker::default();
+    let static_signal = HangSignal {
+        activity: AgentActivity::Working,
+        screen_hash: 42,
+        process: base_proc,
+        hook_updated_at: Some(t0),
+        transcript_stamp: Some((100, 10)),
+    };
+    assert_eq!(
+        evaluate_session_hang(&mut frozen, static_signal, t0, timeout),
+        HangVerdict::Healthy
+    );
+    assert_eq!(
+        evaluate_session_hang(
+            &mut frozen,
+            static_signal,
+            t0 + Duration::from_secs(10),
+            timeout
+        ),
+        HangVerdict::Stalled {
+            elapsed: Duration::ZERO
+        }
+    );
+    assert_eq!(
+        evaluate_session_hang(
+            &mut frozen,
+            static_signal,
+            t0 + Duration::from_secs(310),
+            timeout
+        ),
+        HangVerdict::Hung(HangReason::UnresponsiveTurn)
+    );
+
+    // 5. Definite OS freeze (Stopped / Zombie) confirms after HANG_OS_FREEZE_CONFIRMATIONS polls.
+    let mut os_frozen = HangTracker::default();
+    let stopped_signal = HangSignal {
+        activity: AgentActivity::Idle,
+        screen_hash: 1,
+        process: Some(PaneProcessHealth {
+            state: PaneProcessState::Stopped,
+            total_cpu_centis: 50,
+            has_active_child: false,
+        }),
+        hook_updated_at: None,
+        transcript_stamp: None,
+    };
+    for _ in 0..(HANG_OS_FREEZE_CONFIRMATIONS - 1) {
+        assert_eq!(
+            evaluate_session_hang(&mut os_frozen, stopped_signal, t0, timeout),
+            HangVerdict::Healthy
+        );
+    }
+    assert_eq!(
+        evaluate_session_hang(&mut os_frozen, stopped_signal, t0, timeout),
+        HangVerdict::Hung(HangReason::OsFrozen)
+    );
+
+    // 6. Unrecoverable hung session (no transcript/native id) warns once without killing.
+    let root = temporary_directory("backlog-346-hang-unrecoverable");
+    let mut app = test_app(root.join("store.json"));
+    let project_id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: project_id,
+        path: root.join("missing-workspace"),
+        name: "demo".into(),
+        added_at: now(),
+    });
+    app.store.sessions.push(Session {
+        id: session_id,
+        project_id,
+        name: "frozen-cli".into(),
+        goal: "work".into(),
+        agent: "claude".into(),
+        tmux_name: "operon-nonexistent-346".into(),
+        created_at: now(),
+        launched_at: Some(now()),
+        status: SessionStatus::Active,
+        worktree_path: None,
+        branch: None,
+        agent_command: "claude".into(),
+        native_session_id: None,
+        native_session_path: None,
+        origin: None,
+        depends_on: Vec::new(),
+    });
+    let sample = HangSample {
+        screen_hash: 7,
+        process: Some(PaneProcessHealth {
+            state: PaneProcessState::Stopped,
+            total_cpu_centis: 10,
+            has_active_child: false,
+        }),
+        transcript_stamp: None,
+    };
+    for _ in 0..HANG_OS_FREEZE_CONFIRMATIONS {
+        app.apply_hang_observations(vec![(session_id, sample)], t0);
+    }
+    assert_eq!(
+        app.store.sessions[0].status,
+        SessionStatus::Active,
+        "unrecoverable hung session must not be killed"
+    );
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("frozen-cli") && n.contains("応答していません")),
+        "expected non-destructive warning notice, got {:?}",
+        app.notice
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Change 346 (#11): refreshing the login shell `PATH` via `refresh_command_path_with`
+/// updates the app-held runtime `PATH` so `tool_available`, `session_variables`,
+/// and spawned child processes find a newly installed CLI without restarting
+/// Operon and without calling `std::env::set_var`.
+#[test]
+pub(crate) fn backlog_346_recheck_tools_reloads_login_shell_path_without_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    static PATH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PATH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct ResetCommandPath;
+    impl Drop for ResetCommandPath {
+        fn drop(&mut self) {
+            set_command_path(None);
+        }
+    }
+    let _reset = ResetCommandPath;
+
+    let scratch = temporary_directory("backlog-346-live-path");
+    let new_bin = scratch.join("new-node-bin");
+    fs::create_dir_all(&new_bin).unwrap();
+    let cli_name = "operon-live-path-probe-346";
+    let cli_path = new_bin.join(cli_name);
+    fs::write(&cli_path, "#!/bin/sh\necho live-path-ok\n").unwrap();
+    fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Initially absent from both `tool_available` and `session_variables`.
+    set_command_path(None);
+    assert!(!tool_available(cli_name));
+
+    // Keep inherited PATH entries so concurrent tests running node/python3/git
+    // never lose their tools while this test temporarily overrides RUNTIME_COMMAND_PATH.
+    let started: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_else(|| vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
+    let mut refreshed_entries = vec![new_bin.clone()];
+    refreshed_entries.extend(started.iter().cloned());
+    let notice = refresh_command_path_with(&started, &[], || {
+        Ok(std::env::join_paths(&refreshed_entries).unwrap())
+    });
+    assert!(notice.is_none(), "unexpected refresh notice: {notice:?}");
+    assert!(
+        tool_available(cli_name),
+        "tool_available must see CLI from refreshed runtime PATH"
+    );
+    let vars = session_variables(None, &[]);
+    let tmux_path = vars
+        .iter()
+        .find(|(k, _)| *k == "PATH")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    assert!(
+        tmux_path.contains(new_bin.to_str().unwrap()),
+        "session_variables must export refreshed PATH to tmux: {tmux_path}"
+    );
+    let mut cmd = Command::new(cli_name);
+    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(5))
+        .expect("exec.rs must resolve executable on refreshed runtime PATH");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "live-path-ok");
+
+    // A failing shell probe returns a notice and falls back cleanly without panicking.
+    let err_notice = refresh_command_path_with(&started, &[], || Err("timeout".into()));
+    assert!(err_notice.is_some());
+    assert!(!tool_available(cli_name));
+
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Change 346 (#13, store surface, formal-model): every sequence of changing
+/// folder picker sort key/direction, toggling hidden folders, an older build
+/// dropping `folder_picker_view`, a newer build writing an unknown sort key,
+/// and relaunching `OperonApp` through `load_store_safely` preserves projects
+/// and loads the expected view without ever corrupting the store.
+#[test]
+pub(crate) fn model_check_backlog_346_folder_picker_view_survives_saves_downgrades_and_relaunches()
+{
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    struct State {
+        memory: FolderPickerView,
+        disk: String,
+        expected: FolderPickerView,
+    }
+    #[derive(Debug, Clone)]
+    enum Event {
+        Sort(FolderSortKey),
+        ToggleHidden,
+        OlderBuildRewrites,
+        FutureUnknownSortKey,
+        Relaunch,
+    }
+    let save = |view: FolderPickerView| {
+        let mut store = Store::default();
+        store.folder_picker_view = view;
+        serde_json::to_string(&store).unwrap()
+    };
+    let initial_view = FolderPickerView::default();
+    let initial = State {
+        memory: initial_view,
+        disk: save(initial_view),
+        expected: initial_view,
+    };
+    let events = [
+        Event::Sort(FolderSortKey::Name),
+        Event::Sort(FolderSortKey::Modified),
+        Event::ToggleHidden,
+        Event::OlderBuildRewrites,
+        Event::FutureUnknownSortKey,
+        Event::Relaunch,
+    ];
+    let coverage = exhaustive_check(
+        initial,
+        &events,
+        |state, event| {
+            let mut next = state.clone();
+            match event {
+                Event::Sort(key) => {
+                    next.memory.sort = next.memory.sort.toward(*key);
+                    next.disk = save(next.memory);
+                    next.expected = next.memory;
+                }
+                Event::ToggleHidden => {
+                    next.memory.show_hidden = !next.memory.show_hidden;
+                    next.disk = save(next.memory);
+                    next.expected = next.memory;
+                }
+                Event::OlderBuildRewrites => {
+                    let mut value: serde_json::Value = serde_json::from_str(&state.disk).ok()?;
+                    value.as_object_mut()?.remove("folder_picker_view");
+                    next.disk = value.to_string();
+                    next.expected = FolderPickerView::default();
+                }
+                Event::FutureUnknownSortKey => {
+                    let mut value: serde_json::Value = serde_json::from_str(&state.disk).ok()?;
+                    value["folder_picker_view"] = serde_json::json!({
+                        "sort": { "key": "size", "descending": true },
+                        "show_hidden": state.memory.show_hidden,
+                    });
+                    next.disk = value.to_string();
+                    next.expected = FolderPickerView {
+                        sort: FolderSort {
+                            key: FolderSortKey::Name,
+                            descending: true,
+                        },
+                        show_hidden: state.memory.show_hidden,
+                    };
+                }
+                Event::Relaunch => {
+                    next.memory = serde_json::from_str::<Store>(&state.disk)
+                        .ok()?
+                        .folder_picker_view;
+                }
+            }
+            Some(next)
+        },
+        |state| {
+            let loaded: Store = serde_json::from_str(&state.disk)
+                .map_err(|error| format!("store does not load: {error}"))?;
+            if loaded.folder_picker_view != state.expected {
+                return Err(format!(
+                    "loads {:?}, want {:?}",
+                    loaded.folder_picker_view, state.expected
+                ));
+            }
+            Ok(())
+        },
+        256,
+    );
+    assert!(coverage.states >= 8, "{coverage:?}");
+
+    // End-to-end app persistence across restart via load_store_safely.
+    let root = temporary_directory("backlog-346-picker-persist");
+    let mut app = test_app(root.join("store.json"));
+    app.folder_picker_sort_by(FolderSortKey::Modified);
+    app.folder_picker_toggle_hidden();
+    let expected = FolderPickerView {
+        sort: FolderSort {
+            key: FolderSortKey::Modified,
+            descending: true,
+        },
+        show_hidden: true,
+    };
+    assert_eq!(app.folder_picker_view, expected);
+    assert_eq!(app.store.folder_picker_view, expected);
+
+    let reloaded = load_store_safely(&app.data_file);
+    assert!(reloaded.notice.is_none(), "{:?}", reloaded.notice);
+    let restarted = OperonApp::from_state(
+        reloaded.data_file,
+        reloaded.store,
+        ToolStatus::default(),
+        reloaded.notice,
+    );
+    assert_eq!(restarted.folder_picker_view, expected);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Change 346 (#15): clicking 「ワークスペースをスキャン…」 from the session
+/// column's `+` menu opens the in-app folder picker with
+/// `FolderPickerTarget::WorkspaceScan`, and submitting a workspace directory
+/// reaches `import_workspace` and registers its Git repositories.
+#[test]
+pub(crate) fn backlog_346_column_scan_opens_picker_and_imports_workspace() {
+    let (mut app, root, _first, _second) = project_329_two_projects("backlog-346-column-scan");
+    let workspace = root.join("scan-workspace");
+    let repo_a = workspace.join("alpha-repo");
+    let repo_b = workspace.join("beta-repo");
+    fs::create_dir_all(&repo_a).unwrap();
+    fs::create_dir_all(&repo_b).unwrap();
+    for repo in [&repo_a, &repo_b] {
+        let mut init = git_command(repo);
+        init.args(["init", "-q"]);
+        assert!(run_command_with_timeout(&mut init, Duration::from_secs(10))
+            .unwrap()
+            .status
+            .success());
+    }
+
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let plus = column_319_heading_plus(&output);
+    sidebar_302_click(&mut app, &ctx, plus, egui::PointerButton::Primary);
+    column_319_click(&mut app, &ctx, tr("ワークスペースをスキャン…"));
+
+    let picker = app
+        .folder_picker
+        .as_ref()
+        .expect("clicking ColumnAdd::Scan must open the in-app folder picker");
+    assert_eq!(picker.target, FolderPickerTarget::WorkspaceScan);
+
+    // Type the workspace path and submit the picker; wait for the background
+    // WorkspaceScan triggered by `import_workspace` to finish.
+    let ws_text = folder_input_text(&workspace, None);
+    folder_317_type(&mut app, &ws_text);
+    app.submit_folder_picker();
+    assert!(app.folder_picker.is_none());
+    folder_317_wait(&mut app, |app| {
+        !app.background_tasks.contains(&BackgroundKey::WorkspaceScan)
+    });
+    let imported: Vec<PathBuf> = app.store.projects.iter().map(|p| p.path.clone()).collect();
+    assert!(
+        imported.iter().any(|p| p.ends_with("alpha-repo")),
+        "alpha-repo was not imported via ColumnAdd::Scan -> import_workspace: {imported:?}"
+    );
+    assert!(
+        imported.iter().any(|p| p.ends_with("beta-repo")),
+        "beta-repo was not imported via ColumnAdd::Scan -> import_workspace: {imported:?}"
+    );
+    let _ = fs::remove_dir_all(&root);
 }

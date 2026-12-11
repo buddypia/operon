@@ -18,7 +18,7 @@
 
 ## States
 - Missing tmux or agent CLIs do not block startup; launch is refused with a pointer to Settings → エージェント.
-- A CLI on the login shell's `PATH` is found from Finder; one installed afterwards into a folder the profile newly adds needs a restart, since 「ツールを再確認」 searches the `PATH` read at startup. A shell that fails or passes 5 s leaves the four-folder fallback and the notice.
+- A CLI on the login shell's `PATH` is found from Finder; pressing 「ツールを再確認」 re-reads the login shell's `PATH` into app-held runtime state (`RUNTIME_COMMAND_PATH`) so `tool_available`, tmux `session_variables`, and spawned tools discover newly added folders without restarting Operon (change 346). A shell that fails or passes 5 s leaves the four-folder fallback and the notice.
 - Second instance: modal 「Operon は既に開いています」, exit. Unusable data directory: modal 「Operon はローカルデータを開けませんでした」, exit.
 - A font file missing from the system (SF Mono, Apple Symbols) is skipped silently; the bundled faces still cover Latin, Japanese, Korean and icons.
 - Window focus lost: slower polling; focus regained: immediate poll.
