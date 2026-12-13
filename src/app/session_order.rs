@@ -141,12 +141,14 @@ pub(crate) fn project_display_name(project: &Project) -> String {
 
 impl OperonApp {
     fn compute_workspace_sync_fingerprint(&self) -> u64 {
-        let mut h = std::hash::DefaultHasher::new();
+        let mut h = FastHasher::new();
         self.workspace_project.hash(&mut h);
         self.selected_session.hash(&mut h);
-        let mut seen: Vec<Uuid> = self.workspace_seen_sessions.iter().copied().collect();
-        seen.sort();
-        seen.hash(&mut h);
+        let mut seen_hash = UnorderedHash::default();
+        for id in &self.workspace_seen_sessions {
+            seen_hash.insert(id);
+        }
+        seen_hash.finish(&mut h);
         self.store.projects.len().hash(&mut h);
         for p in &self.store.projects {
             p.id.hash(&mut h);
@@ -164,19 +166,19 @@ impl OperonApp {
         self.session_arrangement.pinned.hash(&mut h);
         hash_workspace_tabs(&self.workspace, &mut h);
         self.project_workspaces.len().hash(&mut h);
-        let mut pw_keys: Vec<Uuid> = self.project_workspaces.keys().copied().collect();
-        pw_keys.sort();
-        for key in pw_keys {
-            key.hash(&mut h);
-            if let Some((tabs, _)) = self.project_workspaces.get(&key) {
-                hash_workspace_tabs(tabs, &mut h);
-            }
+        let mut pw_hash = UnorderedHash::default();
+        for (key, (tabs, _)) in &self.project_workspaces {
+            let mut eh = FastHasher::new();
+            key.hash(&mut eh);
+            hash_workspace_tabs(tabs, &mut eh);
+            pw_hash.insert_hash(eh.finish());
         }
+        pw_hash.finish(&mut h);
         h.finish()
     }
 
     fn compute_sidebar_view_fingerprint(&self) -> u64 {
-        let mut h = std::hash::DefaultHasher::new();
+        let mut h = FastHasher::new();
         std::mem::discriminant(&crate::i18n::active_language()).hash(&mut h);
         std::mem::discriminant(&self.store.language).hash(&mut h);
         self.workspace_project.hash(&mut h);
@@ -188,9 +190,11 @@ impl OperonApp {
         self.session_arrangement.projects.hash(&mut h);
         self.session_arrangement.sessions.hash(&mut h);
         self.session_arrangement.pinned.hash(&mut h);
-        let mut unfolded: Vec<Uuid> = self.session_arrangement.unfolded.to_vec();
-        unfolded.sort();
-        unfolded.hash(&mut h);
+        let mut unfolded_hash = UnorderedHash::default();
+        for id in &self.session_arrangement.unfolded {
+            unfolded_hash.insert(id);
+        }
+        unfolded_hash.finish(&mut h);
         self.store.projects.len().hash(&mut h);
         for p in &self.store.projects {
             p.id.hash(&mut h);
@@ -225,16 +229,16 @@ impl OperonApp {
                 }
             }
         }
-        let mut pw_keys: Vec<Uuid> = self.project_workspaces.keys().copied().collect();
-        pw_keys.sort();
-        for owner in pw_keys {
-            owner.hash(&mut h);
-            if let Some((tabs, _)) = self.project_workspaces.get(&owner) {
-                for id in tabs.session_ids() {
-                    id.hash(&mut h);
-                }
+        let mut pw_hash = UnorderedHash::default();
+        for (owner, (tabs, _)) in &self.project_workspaces {
+            let mut eh = FastHasher::new();
+            owner.hash(&mut eh);
+            for id in tabs.session_ids() {
+                id.hash(&mut eh);
             }
+            pw_hash.insert_hash(eh.finish());
         }
+        pw_hash.finish(&mut h);
         h.finish()
     }
 

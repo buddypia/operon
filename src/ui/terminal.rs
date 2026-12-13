@@ -87,10 +87,24 @@ fn parse_extended_sgr_color(
 }
 
 fn apply_colon_sgr_subparameters(token: &str, style: &mut TerminalTextStyle, palette: &Palette) {
-    let parts: Vec<Option<u16>> = token
-        .split(':')
-        .map(|part| part.parse::<u16>().ok())
-        .collect();
+    let mut stack = [None; 16];
+    let mut len = 0usize;
+    let mut overflow: Option<Vec<Option<u16>>> = None;
+    for part in token.split(':') {
+        let parsed = part.parse::<u16>().ok();
+        if let Some(vec) = overflow.as_mut() {
+            vec.push(parsed);
+        } else if len < stack.len() {
+            stack[len] = parsed;
+            len += 1;
+        } else {
+            let mut vec = Vec::with_capacity(len + 4);
+            vec.extend_from_slice(&stack[..len]);
+            vec.push(parsed);
+            overflow = Some(vec);
+        }
+    }
+    let parts: &[Option<u16>] = overflow.as_deref().unwrap_or(&stack[..len]);
     let parse_color = |parts: &[Option<u16>]| -> Option<Color32> {
         match parts.get(1).copied().flatten() {
             Some(5) => parts
@@ -119,12 +133,12 @@ fn apply_colon_sgr_subparameters(token: &str, style: &mut TerminalTextStyle, pal
     match parts.first().copied().flatten() {
         Some(0) | None => *style = TerminalTextStyle::default(),
         Some(38) => {
-            if let Some(color) = parse_color(&parts) {
+            if let Some(color) = parse_color(parts) {
                 style.foreground = Some(color);
             }
         }
         Some(48) => {
-            if let Some(color) = parse_color(&parts) {
+            if let Some(color) = parse_color(parts) {
                 style.background = Some(color);
             }
         }
@@ -132,27 +146,7 @@ fn apply_colon_sgr_subparameters(token: &str, style: &mut TerminalTextStyle, pal
     }
 }
 
-pub(crate) fn apply_terminal_sgr(
-    parameters: &str,
-    style: &mut TerminalTextStyle,
-    palette: &Palette,
-) {
-    if parameters.is_empty() {
-        *style = TerminalTextStyle::default();
-        return;
-    }
-    let mut numeric = Vec::new();
-    for token in parameters.split(';') {
-        if token.contains(':') {
-            apply_colon_sgr_subparameters(token, style, palette);
-            continue;
-        }
-        if token.is_empty() {
-            numeric.push(0);
-        } else if let Ok(value) = token.parse::<u16>() {
-            numeric.push(value);
-        }
-    }
+fn apply_numeric_sgr_parameters(numeric: &[u16], style: &mut TerminalTextStyle, palette: &Palette) {
     let mut index = 0;
     while index < numeric.len() {
         match numeric[index] {
@@ -169,7 +163,7 @@ pub(crate) fn apply_terminal_sgr(
                 ))
             }
             38 => {
-                let (color, next) = parse_extended_sgr_color(&numeric, index, palette);
+                let (color, next) = parse_extended_sgr_color(numeric, index, palette);
                 if let Some(color) = color {
                     style.foreground = Some(color);
                 }
@@ -184,7 +178,7 @@ pub(crate) fn apply_terminal_sgr(
                 ))
             }
             48 => {
-                let (color, next) = parse_extended_sgr_color(&numeric, index, palette);
+                let (color, next) = parse_extended_sgr_color(numeric, index, palette);
                 if let Some(color) = color {
                     style.background = Some(color);
                 }
@@ -192,7 +186,7 @@ pub(crate) fn apply_terminal_sgr(
             }
             49 => style.background = None,
             58 => {
-                let (_, next) = parse_extended_sgr_color(&numeric, index, palette);
+                let (_, next) = parse_extended_sgr_color(numeric, index, palette);
                 index = next;
             }
             90..=97 => {
@@ -212,6 +206,61 @@ pub(crate) fn apply_terminal_sgr(
             _ => {}
         }
         index += 1;
+    }
+}
+
+pub(crate) fn apply_terminal_sgr(
+    parameters: &str,
+    style: &mut TerminalTextStyle,
+    palette: &Palette,
+) {
+    if parameters.is_empty() {
+        *style = TerminalTextStyle::default();
+        return;
+    }
+    let mut stack = [0u16; 16];
+    let mut len = 0usize;
+    let mut overflow: Option<Vec<u16>> = None;
+    for token in parameters.split(';') {
+        if token.contains(':') {
+            if let Some(vec) = overflow.as_mut() {
+                if !vec.is_empty() {
+                    apply_numeric_sgr_parameters(vec, style, palette);
+                    vec.clear();
+                }
+            } else if len > 0 {
+                apply_numeric_sgr_parameters(&stack[..len], style, palette);
+                len = 0;
+            }
+            apply_colon_sgr_subparameters(token, style, palette);
+            continue;
+        }
+        let value = if token.is_empty() {
+            0
+        } else if let Ok(value) = token.parse::<u16>() {
+            value
+        } else {
+            continue;
+        };
+        if let Some(vec) = overflow.as_mut() {
+            vec.push(value);
+        } else if len < stack.len() {
+            stack[len] = value;
+            len += 1;
+        } else {
+            let mut vec = Vec::with_capacity(len + 8);
+            vec.extend_from_slice(&stack[..len]);
+            vec.push(value);
+            overflow = Some(vec);
+            len = 0;
+        }
+    }
+    if let Some(vec) = overflow.as_deref() {
+        if !vec.is_empty() {
+            apply_numeric_sgr_parameters(vec, style, palette);
+        }
+    } else if len > 0 {
+        apply_numeric_sgr_parameters(&stack[..len], style, palette);
     }
 }
 
@@ -235,7 +284,9 @@ fn append_terminal_job_text(job: &mut LayoutJob, text: &str, format: TextFormat)
     if text.is_empty() {
         return;
     }
-    if text.chars().all(is_drawable_terminal_char) {
+    if text.bytes().all(|b| (0x20..0x7f).contains(&b))
+        || text.chars().all(is_drawable_terminal_char)
+    {
         job.append(text, 0.0, format);
         return;
     }
@@ -309,8 +360,12 @@ pub(crate) fn append_terminal_line(
     let mut index = 0;
 
     while index < bytes.len() {
-        if bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b'[') {
-            let sequence_start = index + 2;
+        let Some(esc_offset) = bytes[index..].iter().position(|&byte| byte == 0x1b) else {
+            break;
+        };
+        let esc_index = index + esc_offset;
+        if bytes.get(esc_index + 1) == Some(&b'[') {
+            let sequence_start = esc_index + 2;
             let Some(offset) = bytes[sequence_start..]
                 .iter()
                 .position(|byte| (0x40..=0x7e).contains(byte))
@@ -318,20 +373,15 @@ pub(crate) fn append_terminal_line(
                 break;
             };
             let sequence_end = sequence_start + offset;
-            append_terminal_text(job, &line[text_start..index], style, palette);
+            append_terminal_text(job, &line[text_start..esc_index], style, palette);
             if bytes[sequence_end] == b'm' {
                 apply_terminal_sgr(&line[sequence_start..sequence_end], &mut style, palette);
             }
             index = sequence_end + 1;
             text_start = index;
-            continue;
+        } else {
+            index = esc_index + 1;
         }
-        let width = line[index..]
-            .chars()
-            .next()
-            .map(char::len_utf8)
-            .unwrap_or(1);
-        index += width;
     }
     append_terminal_text(job, &line[text_start..], style, palette);
     style
@@ -342,13 +392,13 @@ pub(crate) fn append_terminal_line(
 /// so the buffer is split at the line the viewport can skip rather than handed
 /// over as one long block of text.
 pub(crate) fn terminal_line_layouts(output: &str, palette: &Palette) -> Vec<LayoutJob> {
-    let output = output.replace('\r', "");
     let mut style = TerminalTextStyle::default();
     output
         .split('\n')
-        .map(|line| {
+        .map(|raw_line| {
+            let line = clean_terminal_line(raw_line);
             let mut job = LayoutJob::default();
-            style = append_terminal_line(&mut job, line, style, palette);
+            style = append_terminal_line(&mut job, &line, style, palette);
             job
         })
         .collect()
@@ -375,11 +425,20 @@ fn clean_terminal_line(raw_line: &str) -> Cow<'_, str> {
 }
 
 fn hash_clean_line(line: &str) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in line.as_bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let bytes = line.as_bytes();
+    let mut hash: u64 = (bytes.len() as u64).wrapping_mul(K) ^ 0x9e37_79b9_7f4a_7c15;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        let word = u64::from_le_bytes(chunk);
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
     }
+    for &byte in remainder {
+        hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(K);
+    }
+    hash ^= hash >> 32;
+    hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    hash ^= hash >> 32;
     hash
 }
 
@@ -396,7 +455,7 @@ pub(crate) struct CachedTerminalLine {
 #[derive(Clone, Debug)]
 pub(crate) struct IncrementalTerminalLayout {
     pub(crate) theme: AppTheme,
-    pub(crate) lines: Vec<CachedTerminalLine>,
+    pub(crate) lines: Vec<Arc<CachedTerminalLine>>,
     #[cfg(test)]
     parsed_lines: usize,
     dirty_lines: Vec<usize>,
@@ -445,14 +504,12 @@ pub(crate) fn terminal_line_layouts_incremental(
         .filter(|prev| prev.theme == theme)
         .map(|prev| prev.lines.as_slice());
 
-    let cleaned: Vec<(Cow<'_, str>, u64)> = output
-        .split('\n')
-        .map(|raw_line| {
-            let clean = clean_terminal_line(raw_line);
-            let hash = hash_clean_line(&clean);
-            (clean, hash)
-        })
-        .collect();
+    let mut cleaned = Vec::with_capacity(prev_lines.map_or(64, |p| p.len()));
+    for raw_line in output.split('\n') {
+        let clean = clean_terminal_line(raw_line);
+        let hash = hash_clean_line(&clean);
+        cleaned.push((clean, hash));
+    }
 
     let mut shift: usize = 0;
     if let Some(prev) = prev_lines {
@@ -539,7 +596,7 @@ pub(crate) fn terminal_line_layouts_incremental(
             style = entry.style_out;
             line_ids.push(entry.line_id);
             jobs.push(entry.job.clone());
-            next_lines.push(entry.clone());
+            next_lines.push(Arc::clone(entry));
         } else {
             let style_in = style;
             let mut job = LayoutJob::default();
@@ -553,14 +610,14 @@ pub(crate) fn terminal_line_layouts_incremental(
             dirty_lines.push(idx);
             line_ids.push(line_id);
             jobs.push(job.clone());
-            next_lines.push(CachedTerminalLine {
+            next_lines.push(Arc::new(CachedTerminalLine {
                 line_id,
                 style_in,
                 style_out,
                 raw_hash,
                 raw: clean_line.into_owned().into_boxed_str(),
                 job,
-            });
+            }));
         }
     }
 
@@ -1385,7 +1442,24 @@ pub(crate) struct TerminalMatch {
 /// this pane is a count of cells and never a count of characters — the same
 /// assumption the cursor and the preedit are drawn on.
 pub(crate) fn terminal_display_columns(text: &str) -> usize {
-    text.chars().map(terminal_character_columns).sum()
+    let bytes = text.as_bytes();
+    let mut columns = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte < 0x80 {
+            if !matches!(byte, 0x00..=0x1F | 0x7F) {
+                columns += 1;
+            }
+            index += 1;
+        } else if let Some(ch) = text[index..].chars().next() {
+            columns += terminal_character_columns(ch);
+            index += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    columns
 }
 
 fn terminal_character_columns(character: char) -> usize {
@@ -1453,41 +1527,58 @@ fn terminal_character_columns(character: char) -> usize {
 /// Unicode fold can turn one character into several, and the highlight would
 /// then be drawn a cell or two away from the thing it is highlighting.
 pub(crate) fn terminal_search_matches(lines: &[LayoutJob], query: &str) -> Vec<TerminalMatch> {
-    let needle: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
-    if needle.is_empty() {
+    if query.is_empty() {
         return Vec::new();
     }
-    let needle_columns: usize = needle.iter().copied().map(terminal_character_columns).sum();
+    let needle_bytes = query.as_bytes();
+    let needle_len = needle_bytes.len();
+    let needle_columns = terminal_display_columns(query);
+    let b0 = needle_bytes[0];
+    let b0_lower = b0.to_ascii_lowercase();
+    let is_ascii_alpha = b0.is_ascii_alphabetic();
     let mut matches = Vec::new();
-    let mut haystack = Vec::new();
+
     for (index, line) in lines.iter().enumerate() {
-        if line.text.len() < needle.len() {
+        let line_bytes = line.text.as_bytes();
+        if line_bytes.len() < needle_len {
             continue;
         }
-        haystack.clear();
-        haystack.extend(line.text.chars().map(|c| c.to_ascii_lowercase()));
-        if haystack.len() < needle.len() {
-            continue;
-        }
-        let mut at = 0;
-        let mut column = 0;
-        while at + needle.len() <= haystack.len() {
-            if haystack[at..at + needle.len()] != needle[..] {
-                column += terminal_character_columns(haystack[at]);
-                at += 1;
-                continue;
+        let max_start = line_bytes.len() - needle_len;
+        let mut pos = 0usize;
+        let mut col_cursor = 0usize;
+        let mut col_at_cursor = 0usize;
+
+        while pos <= max_start {
+            let found_rel = if is_ascii_alpha {
+                line_bytes[pos..=max_start]
+                    .iter()
+                    .position(|&b| (b | 0x20) == b0_lower)
+            } else {
+                line_bytes[pos..=max_start].iter().position(|&b| b == b0)
+            };
+            let Some(rel) = found_rel else {
+                break;
+            };
+            let cand = pos + rel;
+            if line_bytes[cand..cand + needle_len].eq_ignore_ascii_case(needle_bytes) {
+                if cand > col_cursor {
+                    col_at_cursor += terminal_display_columns(&line.text[col_cursor..cand]);
+                }
+                matches.push(TerminalMatch {
+                    line: index,
+                    column: col_at_cursor,
+                    columns: needle_columns,
+                });
+                if matches.len() >= TERMINAL_SEARCH_MAX_MATCHES {
+                    return matches;
+                }
+                // Occurrences do not overlap: the next one starts after this one.
+                col_at_cursor += needle_columns;
+                pos = cand + needle_len;
+                col_cursor = pos;
+            } else {
+                pos = cand + 1;
             }
-            matches.push(TerminalMatch {
-                line: index,
-                column,
-                columns: needle_columns,
-            });
-            if matches.len() >= TERMINAL_SEARCH_MAX_MATCHES {
-                return matches;
-            }
-            // Occurrences do not overlap: the next one starts after this one.
-            column += needle_columns;
-            at += needle.len();
         }
     }
     matches
@@ -1614,118 +1705,134 @@ pub(crate) struct TerminalTarget {
 /// with no extension is not a path here, even though plenty of real paths have
 /// none.
 pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
-    let characters: Vec<char> = text.chars().collect();
+    let bytes = text.as_bytes();
     let mut targets = Vec::new();
-    let mut index = 0;
-    while index < characters.len() {
-        if let Some(end) = url_end(&characters, index) {
-            let raw: String = characters[index..end].iter().collect();
-            let trimmed = trim_trailing_punctuation(&raw);
-            if !trimmed.is_empty() {
-                if let Some(file_path) = trimmed.strip_prefix("file://") {
-                    let token = file_path.trim_end_matches([':', '.', ',', ';']);
-                    let (path, line) =
-                        split_path_and_line(token).unwrap_or((token.to_owned(), None));
-                    targets.push(TerminalTarget {
-                        column: terminal_display_columns(
-                            &characters[..index].iter().collect::<String>(),
-                        ),
-                        columns: terminal_display_columns(trimmed),
-                        kind: TerminalTargetKind::Path { path, line },
-                    });
-                } else {
-                    targets.push(TerminalTarget {
-                        column: terminal_display_columns(
-                            &characters[..index].iter().collect::<String>(),
-                        ),
-                        columns: terminal_display_columns(trimmed),
-                        kind: TerminalTargetKind::Url(trimmed.to_owned()),
-                    });
-                }
+    let mut byte_index = 0usize;
+    let mut col_cursor = 0usize;
+    let mut col_at_cursor = 0usize;
+
+    while byte_index < bytes.len() {
+        let byte = bytes[byte_index];
+        if byte >= 0x80 {
+            while byte_index < bytes.len() && bytes[byte_index] >= 0x80 {
+                byte_index += 1;
             }
-            index = end;
             continue;
         }
-        if let Some((end, path, line)) = tool_call_target(&characters, index) {
-            targets.push(TerminalTarget {
-                column: terminal_display_columns(&characters[..index].iter().collect::<String>()),
-                columns: terminal_display_columns(
-                    &characters[index..end].iter().collect::<String>(),
-                ),
-                kind: TerminalTargetKind::Path { path, line },
-            });
-            index = end;
+        if matches!(byte, b'h' | b'f') {
+            if let Some(end) = url_end(text, byte_index) {
+                let raw = &text[byte_index..end];
+                let trimmed = trim_trailing_punctuation(raw);
+                if !trimmed.is_empty() {
+                    if byte_index > col_cursor {
+                        col_at_cursor += terminal_display_columns(&text[col_cursor..byte_index]);
+                        col_cursor = byte_index;
+                    }
+                    if let Some(file_path) = trimmed.strip_prefix("file://") {
+                        let token = file_path.trim_end_matches([':', '.', ',', ';']);
+                        let (path, line) =
+                            split_path_and_line(token).unwrap_or((token.to_owned(), None));
+                        targets.push(TerminalTarget {
+                            column: col_at_cursor,
+                            columns: terminal_display_columns(trimmed),
+                            kind: TerminalTargetKind::Path { path, line },
+                        });
+                    } else {
+                        targets.push(TerminalTarget {
+                            column: col_at_cursor,
+                            columns: terminal_display_columns(trimmed),
+                            kind: TerminalTargetKind::Url(trimmed.to_owned()),
+                        });
+                    }
+                }
+                byte_index = end;
+                continue;
+            }
+        }
+        if byte.is_ascii_alphabetic() {
+            if let Some((end, path, line)) = tool_call_target(text, byte_index) {
+                if byte_index > col_cursor {
+                    col_at_cursor += terminal_display_columns(&text[col_cursor..byte_index]);
+                    col_cursor = byte_index;
+                }
+                targets.push(TerminalTarget {
+                    column: col_at_cursor,
+                    columns: terminal_display_columns(&text[byte_index..end]),
+                    kind: TerminalTargetKind::Path { path, line },
+                });
+                byte_index = end;
+                continue;
+            }
+        }
+        if !is_path_byte(byte) || (byte_index > 0 && is_path_byte(bytes[byte_index - 1])) {
+            byte_index += 1;
             continue;
         }
-        if !is_path_character(characters[index])
-            || (index > 0 && is_path_character(characters[index - 1]))
-        {
-            index += 1;
-            continue;
-        }
-        let mut end = index;
-        while end < characters.len() && is_path_character(characters[end]) {
+        let mut end = byte_index;
+        while end < bytes.len() && is_path_byte(bytes[end]) {
             end += 1;
         }
-        let raw: String = characters[index..end].iter().collect();
+        let raw = &text[byte_index..end];
         // A panic prints the location followed by a colon, and that last
         // colon belongs to the
         // sentence rather than to the path.
         let token = raw.trim_end_matches([':', '.', ',', ';']);
         if let Some((path, line)) = split_path_and_line(token) {
+            if byte_index > col_cursor {
+                col_at_cursor += terminal_display_columns(&text[col_cursor..byte_index]);
+                col_cursor = byte_index;
+            }
             targets.push(TerminalTarget {
-                column: terminal_display_columns(&characters[..index].iter().collect::<String>()),
+                column: col_at_cursor,
                 columns: terminal_display_columns(token),
                 kind: TerminalTargetKind::Path { path, line },
             });
         }
-        index = end;
+        byte_index = end;
     }
     targets
 }
 
 /// Detect a tool invocation like `Read(path)` or `Edit("path:line")` common in agent CLIs.
-fn tool_call_target(characters: &[char], index: usize) -> Option<(usize, String, Option<usize>)> {
-    if !characters[index].is_ascii_alphabetic()
-        || (index > 0
-            && (characters[index - 1].is_ascii_alphanumeric() || characters[index - 1] == '_'))
+fn tool_call_target(text: &str, index: usize) -> Option<(usize, String, Option<usize>)> {
+    let bytes = text.as_bytes();
+    if !bytes[index].is_ascii_alphabetic()
+        || (index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_'))
     {
         return None;
     }
     let mut end = index;
-    while end < characters.len()
-        && (characters[end].is_ascii_alphanumeric() || characters[end] == '_')
-    {
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
         end += 1;
     }
     let tool_len = end - index;
     if tool_len == 0 || tool_len > 32 {
         return None;
     }
-    if end >= characters.len() || characters[end] != '(' {
+    if end >= bytes.len() || bytes[end] != b'(' {
         return None;
     }
     let paren_start = end;
     let mut paren_end = paren_start + 1;
-    let mut depth = 1;
-    while paren_end < characters.len() {
-        match characters[paren_end] {
-            '(' => depth += 1,
-            ')' => {
+    let mut depth = 1usize;
+    while paren_end < bytes.len() {
+        match bytes[paren_end] {
+            b'(' => depth += 1,
+            b')' => {
                 depth -= 1;
                 if depth == 0 {
                     break;
                 }
             }
-            '\n' | '\r' => return None,
+            b'\n' | b'\r' => return None,
             _ => {}
         }
         paren_end += 1;
     }
-    if paren_end >= characters.len() || depth != 0 {
+    if paren_end >= bytes.len() || depth != 0 {
         return None;
     }
-    let inner: String = characters[paren_start + 1..paren_end].iter().collect();
+    let inner = &text[paren_start + 1..paren_end];
     let raw_arg = inner.split(',').next()?.trim();
     let unquoted = raw_arg
         .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
@@ -1735,30 +1842,29 @@ fn tool_call_target(characters: &[char], index: usize) -> Option<(usize, String,
     Some((paren_end + 1, path, line))
 }
 
-fn is_path_character(character: char) -> bool {
-    character.is_ascii_alphanumeric()
-        || matches!(character, '.' | '/' | '_' | '-' | ':' | '~' | '+')
+fn is_path_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'/' | b'_' | b'-' | b':' | b'~' | b'+')
 }
 
-fn url_end(characters: &[char], index: usize) -> Option<usize> {
+fn url_end(text: &str, index: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let rest = &text[index..];
     for scheme in ["https://", "http://", "file://"] {
-        let scheme: Vec<char> = scheme.chars().collect();
-        if characters.len() < index + scheme.len()
-            || characters[index..index + scheme.len()] != scheme[..]
-        {
+        if !rest.starts_with(scheme) {
             continue;
         }
         // A bracket or a quote in front is punctuation. A path character in
         // front means the scheme is inside some other token, and that is not a
         // link at all.
-        if index > 0 && is_path_character(characters[index - 1]) {
+        if index > 0 && is_path_byte(bytes[index - 1]) {
             continue;
         }
-        let mut end = index + scheme.len();
-        while end < characters.len() && !characters[end].is_whitespace() {
-            end += 1;
-        }
-        return Some(end);
+        let after_scheme = &text[index + scheme.len()..];
+        let rel_end = after_scheme
+            .char_indices()
+            .find(|&(_, ch)| ch.is_whitespace())
+            .map_or(after_scheme.len(), |(idx, _)| idx);
+        return Some(index + scheme.len() + rel_end);
     }
     None
 }
@@ -1800,14 +1906,10 @@ fn looks_like_a_path(path: &str) -> bool {
     !name.is_empty()
         && !extension.is_empty()
         && extension.len() <= TERMINAL_PATH_MAX_EXTENSION
-        && extension
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric())
+        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
         // A version number is not a file. An extension made only of digits has
         // never been one either, and output is full of `1.2.3`.
-        && extension
-            .chars()
-            .any(|character| character.is_ascii_alphabetic())
+        && extension.bytes().any(|byte| byte.is_ascii_alphabetic())
 }
 
 /// Return the home directory if available from environment or system.

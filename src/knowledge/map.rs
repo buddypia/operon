@@ -356,32 +356,38 @@ pub(crate) fn principal_plane(vectors: &[&[f32]]) -> Vec<[f32; 2]> {
         return Vec::new();
     }
     let dimensions = vectors[0].len();
+    if dimensions == 0 {
+        return vec![[0.0, 0.0]; n];
+    }
     let mut mean = vec![0.0_f32; dimensions];
     for vector in vectors {
         for (sum, value) in mean.iter_mut().zip(vector.iter()) {
             *sum += value / n as f32;
         }
     }
-    let centred: Vec<Vec<f32>> = vectors
-        .iter()
-        .map(|vector| vector.iter().zip(&mean).map(|(v, m)| v - m).collect())
-        .collect();
+    let mut centred = vec![0.0_f32; n * dimensions];
+    for (row, vector) in centred.chunks_exact_mut(dimensions).zip(vectors) {
+        for ((dst, &v), &m) in row.iter_mut().zip(vector.iter()).zip(&mean) {
+            *dst = v - m;
+        }
+    }
     let mut axes: Vec<Vec<f32>> = Vec::with_capacity(2);
+    let mut next = vec![0.0_f32; dimensions];
     for axis in 0..2 {
         let mut direction: Vec<f32> = (0..dimensions)
             .map(|d| ((d * (7 + axis * 6) + 3) % 17) as f32 - 8.0)
             .collect();
         for _ in 0..60 {
-            let mut next = vec![0.0_f32; dimensions];
-            for row in &centred {
+            next.fill(0.0);
+            for row in centred.chunks_exact(dimensions) {
                 let projection = dot(row, &direction);
-                for (sum, value) in next.iter_mut().zip(row) {
+                for (sum, &value) in next.iter_mut().zip(row) {
                     *sum += projection * value;
                 }
             }
             for previous in &axes {
                 let overlap = dot(&next, previous);
-                for (value, along) in next.iter_mut().zip(previous) {
+                for (value, &along) in next.iter_mut().zip(previous) {
                     *value -= overlap * along;
                 }
             }
@@ -389,7 +395,9 @@ pub(crate) fn principal_plane(vectors: &[&[f32]]) -> Vec<[f32; 2]> {
             if norm <= f32::EPSILON {
                 break;
             }
-            direction = next.into_iter().map(|value| value / norm).collect();
+            for (dst, &src) in direction.iter_mut().zip(&next) {
+                *dst = src / norm;
+            }
         }
         let largest = direction
             .iter()
@@ -402,7 +410,7 @@ pub(crate) fn principal_plane(vectors: &[&[f32]]) -> Vec<[f32; 2]> {
         axes.push(direction);
     }
     centred
-        .iter()
+        .chunks_exact(dimensions)
         .map(|row| [dot(row, &axes[0]), dot(row, &axes[1])])
         .collect()
 }
@@ -436,6 +444,7 @@ fn simulate(
     let settling = anchored.iter().any(Option::is_some);
     let first_step = if settling { 0.5 } else { extent * 0.25 };
     let mut forces = vec![[0.0_f32; 2]; n];
+    let mut centres = vec![[0.0_f32; 3]; groups];
     let mut cells: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     for iteration in 0..iterations {
         let step = first_step * (1.0 - iteration as f32 / iterations as f32) + 0.01;
@@ -494,7 +503,7 @@ fn simulate(
         }
         // A pull to the group's centre, and a weak one to the middle so parts
         // that share nothing do not drift apart for ever.
-        let mut centres = vec![[0.0_f32; 3]; groups];
+        centres.fill([0.0, 0.0, 0.0]);
         for (i, group) in group_of.iter().enumerate() {
             if let Some(group) = group {
                 centres[*group][0] += points[i][0];
@@ -571,14 +580,9 @@ pub(crate) fn convex_hull(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
         (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
     };
     let mut hull: Vec<[f32; 2]> = Vec::with_capacity(sorted.len() * 2);
-    for pass in 0..2 {
+    let mut push_pass = |points_iter: &mut dyn Iterator<Item = &[f32; 2]>| {
         let start = hull.len();
-        let ordered: Vec<[f32; 2]> = if pass == 0 {
-            sorted.clone()
-        } else {
-            sorted.iter().rev().copied().collect()
-        };
-        for point in ordered {
+        for &point in points_iter {
             while hull.len() >= start + 2
                 && cross(hull[hull.len() - 2], hull[hull.len() - 1], point) <= 0.0
             {
@@ -587,7 +591,9 @@ pub(crate) fn convex_hull(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
             hull.push(point);
         }
         hull.pop();
-    }
+    };
+    push_pass(&mut sorted.iter());
+    push_pass(&mut sorted.iter().rev());
     hull
 }
 

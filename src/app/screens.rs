@@ -471,62 +471,82 @@ impl OperonApp {
 
     fn compute_palette_fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut h = std::hash::DefaultHasher::new();
+        let mut h = FastHasher::new();
         std::mem::discriminant(&crate::i18n::active_language()).hash(&mut h);
         std::mem::discriminant(&self.store.language).hash(&mut h);
-        self.command_search.hash(&mut h);
+        let empty_query = self.command_search.trim().is_empty();
+        empty_query.hash(&mut h);
         std::mem::discriminant(&self.page).hash(&mut h);
         for action in KEYMAP_ACTIONS {
-            self.keymap.label_for(action.id).hash(&mut h);
-        }
-        self.store.projects.len().hash(&mut h);
-        for p in &self.store.projects {
-            p.id.hash(&mut h);
-            p.name.hash(&mut h);
-            p.path.hash(&mut h);
-            p.added_at.hash(&mut h);
-        }
-        self.store.sessions.len().hash(&mut h);
-        for s in &self.store.sessions {
-            s.id.hash(&mut h);
-            s.project_id.hash(&mut h);
-            s.name.hash(&mut h);
-            s.goal.hash(&mut h);
-            s.agent.hash(&mut h);
-            s.branch.hash(&mut h);
-            s.launched_at.hash(&mut h);
-            s.created_at.hash(&mut h);
-            std::mem::discriminant(&s.status).hash(&mut h);
-            self.attention_since.contains_key(&s.id).hash(&mut h);
-            self.cancellation_pending(s.id).hash(&mut h);
-            self.is_session_unread(s.id).hash(&mut h);
-            std::mem::discriminant(&self.session_status_kind_for(s)).hash(&mut h);
-            self.fresh_hook_status(s.id)
-                .map(|hs| (&hs.tool, &hs.last_message))
-                .hash(&mut h);
-            self.session_prompt_turns
-                .get(&s.id)
-                .and_then(|t| t.first())
-                .map(|t| t.prompt.as_str())
-                .hash(&mut h);
-        }
-        if let Some(proj) = self
-            .selected_project()
-            .filter(|project| !project.is_unsorted())
-            .or_else(|| registered_projects(&self.store.projects).next())
-        {
-            proj.id.hash(&mut h);
-            if let Some(scan) = self.file_cache.get(&proj.id) {
-                scan.paths.hash(&mut h);
+            match self.keymap.chord_for(action.id) {
+                Some(chord) => {
+                    1u8.hash(&mut h);
+                    chord.modifiers.alt.hash(&mut h);
+                    chord.modifiers.ctrl.hash(&mut h);
+                    chord.modifiers.shift.hash(&mut h);
+                    chord.modifiers.mac_cmd.hash(&mut h);
+                    chord.modifiers.command.hash(&mut h);
+                    chord.key.hash(&mut h);
+                }
+                None => 0u8.hash(&mut h),
             }
         }
-        self.open_documents.len().hash(&mut h);
-        for d in &self.open_documents {
-            d.project.hash(&mut h);
-            d.path.hash(&mut h);
-            d.viewer.is_some().hash(&mut h);
-            d.buffer.hash(&mut h);
-            d.disk.hash(&mut h);
+        if !empty_query {
+            self.command_search.hash(&mut h);
+            self.store.projects.len().hash(&mut h);
+            for p in &self.store.projects {
+                p.id.hash(&mut h);
+                p.name.hash(&mut h);
+                p.path.hash(&mut h);
+                p.added_at.hash(&mut h);
+            }
+            self.store.sessions.len().hash(&mut h);
+            for s in &self.store.sessions {
+                s.id.hash(&mut h);
+                s.project_id.hash(&mut h);
+                s.name.hash(&mut h);
+                s.goal.hash(&mut h);
+                s.agent.hash(&mut h);
+                s.branch.hash(&mut h);
+                s.launched_at.hash(&mut h);
+                s.created_at.hash(&mut h);
+                std::mem::discriminant(&s.status).hash(&mut h);
+                self.attention_since.contains_key(&s.id).hash(&mut h);
+                self.cancellation_pending(s.id).hash(&mut h);
+                self.is_session_unread(s.id).hash(&mut h);
+                std::mem::discriminant(&self.session_status_kind_for(s)).hash(&mut h);
+                self.fresh_hook_status(s.id)
+                    .map(|hs| (&hs.tool, &hs.last_message))
+                    .hash(&mut h);
+                self.session_prompt_turns
+                    .get(&s.id)
+                    .and_then(|t| t.first())
+                    .map(|t| t.prompt.as_str())
+                    .hash(&mut h);
+            }
+            if let Some(proj) = self
+                .selected_project()
+                .filter(|project| !project.is_unsorted())
+                .or_else(|| registered_projects(&self.store.projects).next())
+            {
+                proj.id.hash(&mut h);
+                if let Some(scan) = self.file_cache.get(&proj.id) {
+                    scan.paths.hash(&mut h);
+                }
+            }
+            self.open_documents.len().hash(&mut h);
+            for d in &self.open_documents {
+                d.project.hash(&mut h);
+                d.path.hash(&mut h);
+                d.viewer.is_some().hash(&mut h);
+                d.buffer.is_empty().hash(&mut h);
+                let active_text = if d.buffer.is_empty() && d.viewer.is_some() {
+                    &d.disk
+                } else {
+                    &d.buffer
+                };
+                active_text.hash(&mut h);
+            }
         }
         h.finish()
     }

@@ -43,7 +43,27 @@ pub(crate) fn normalised(vector: &[f32]) -> Vec<f32> {
 }
 
 pub(crate) fn vector_to_blob(vector: &[f32]) -> Vec<u8> {
-    vector.iter().flat_map(|x| x.to_le_bytes()).collect()
+    let mut bytes = Vec::with_capacity(vector.len() * 4);
+    for value in vector {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// Cosine of a normalised query vector against a stored little-endian `f32`
+/// vector blob without allocating a `Vec<f32>`.
+pub(crate) fn cosine_blob(query: &[f32], blob: &[u8]) -> Option<f32> {
+    if blob.len() != EMBEDDING_DIMENSIONS * 4 || query.len() != EMBEDDING_DIMENSIONS {
+        return None;
+    }
+    let (chunks, _) = blob.as_chunks::<4>();
+    Some(
+        chunks
+            .iter()
+            .zip(query)
+            .map(|(bytes, &value)| f32::from_le_bytes(*bytes) * value)
+            .sum(),
+    )
 }
 
 pub(crate) fn vector_from_blob(blob: &[u8]) -> Option<Vec<f32>> {
@@ -342,6 +362,7 @@ pub(crate) fn remove_change_142_placeholder() {
 /// `EMBEDDING_IDLE_UNLOAD_SECONDS` unused. Field order is drop order: the
 /// model goes before the backend it was loaded through.
 struct LoadedModel {
+    batch: LlamaBatch<'static>,
     model: LlamaModel,
     backend: LlamaBackend,
     device: Device,
@@ -391,7 +412,9 @@ fn load_model(path: &Path) -> Result<LoadedModel> {
         &LlamaModelParams::default().with_n_gpu_layers(999),
     )
     .context(tr("EmbeddingGemma 2 を読み込めませんでした"))?;
+    let batch = LlamaBatch::new(EMBEDDING_CONTEXT_TOKENS, EMBEDDING_TEXTS_PER_CALL as i32);
     Ok(LoadedModel {
+        batch,
         model,
         backend,
         device,
@@ -403,8 +426,8 @@ fn load_model(path: &Path) -> Result<LoadedModel> {
 impl LoadedModel {
     /// Embed a prefix of `texts` that fits one call, append the vectors to
     /// `out`, and return how many texts that was (at least one).
-    fn embed_prefix(&self, texts: &[String], out: &mut Vec<Vec<f32>>) -> Result<usize> {
-        let mut sequences = Vec::new();
+    fn embed_prefix(&mut self, texts: &[String], out: &mut Vec<Vec<f32>>) -> Result<usize> {
+        let mut sequences = Vec::with_capacity(EMBEDDING_TEXTS_PER_CALL);
         let mut total = 0;
         for text in texts.iter().take(EMBEDDING_TEXTS_PER_CALL) {
             let mut tokens = self.model.vocab().tokenize(text.as_bytes(), true, false);
@@ -433,11 +456,11 @@ impl LoadedModel {
             .model
             .new_context(&self.backend, params)
             .context(tr("EmbeddingGemma 2 の推論を準備できませんでした"))?;
-        let mut batch = LlamaBatch::new(EMBEDDING_CONTEXT_TOKENS, EMBEDDING_TEXTS_PER_CALL as i32);
+        self.batch.clear();
         for (sequence, tokens) in (0_i32..).zip(&sequences) {
-            batch.add_sequence(tokens, sequence, false)?;
+            self.batch.add_sequence(tokens, sequence, false)?;
         }
-        context.encode(&mut batch)?;
+        context.encode(&mut self.batch)?;
         for sequence in 0..count as i32 {
             out.push(normalised(context.embeddings_seq_ith(sequence)?));
         }

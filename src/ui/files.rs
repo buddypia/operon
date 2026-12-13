@@ -95,28 +95,34 @@ impl FileTreeRowCache {
         badges: &HashMap<String, String>,
         force_open: bool,
     ) {
-        let mut h = std::hash::DefaultHasher::new();
+        let mut h = FastHasher::new();
         project.hash(&mut h);
         force_open.hash(&mut h);
         Self::hash_tree_nodes(nodes, &mut h);
-        let mut expanded_paths: Vec<&Path> = expanded
-            .iter()
-            .filter_map(|(pid, path)| (*pid == project).then_some(path.as_path()))
-            .collect();
-        expanded_paths.sort();
-        expanded_paths.hash(&mut h);
-        let mut sorted_badges: Vec<(&str, &str)> = badges
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        sorted_badges.sort_unstable();
-        sorted_badges.hash(&mut h);
+        let mut expanded_hash = UnorderedHash::default();
+        for (pid, path) in expanded {
+            if *pid == project {
+                expanded_hash.insert(path);
+            }
+        }
+        expanded_hash.finish(&mut h);
+        let mut badges_hash = UnorderedHash::default();
+        for (k, v) in badges {
+            let mut eh = FastHasher::new();
+            k.hash(&mut eh);
+            v.hash(&mut eh);
+            badges_hash.insert_hash(eh.finish());
+        }
+        badges_hash.finish(&mut h);
         let fp = h.finish();
         if self.fingerprint == Some(fp) {
             self.hits += 1;
             return;
         }
-        let expanded_set: HashSet<&Path> = expanded_paths.into_iter().collect();
+        let expanded_set: HashSet<&Path> = expanded
+            .iter()
+            .filter_map(|(pid, path)| (*pid == project).then_some(path.as_path()))
+            .collect();
         self.rows.clear();
         Self::push_nodes(nodes, &expanded_set, badges, force_open, 0, &mut self.rows);
         self.fingerprint = Some(fp);

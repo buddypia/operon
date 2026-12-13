@@ -1,5 +1,5 @@
 use crate::*;
-use std::{str::FromStr, sync::OnceLock};
+use std::{cell::RefCell, fmt::Write as _, str::FromStr, sync::OnceLock};
 use syntect::{
     easy::HighlightLines,
     highlighting::{
@@ -160,15 +160,19 @@ impl EditorTextLayoutCache {
                 .map(|line| line.chars().count())
                 .max()
                 .unwrap_or(0);
-            let digits = line_count.to_string().len();
+            let digits = line_count.checked_ilog10().map_or(1, |d| d as usize + 1);
+            let mut line_numbers = String::with_capacity(line_count * (digits + 1));
+            for number in 1..=line_count {
+                if number > 1 {
+                    line_numbers.push('\n');
+                }
+                let _ = write!(line_numbers, "{number:>digits$}");
+            }
             self.layout = CachedEditorTextLayout {
                 syntax: syntax_layout(text, language, palette),
                 line_count,
                 widest_line,
-                line_numbers: (1..=line_count)
-                    .map(|number| format!("{number:>digits$}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+                line_numbers,
                 syntax_galley: None,
                 gutter_galley: None,
             };
@@ -472,11 +476,16 @@ pub(crate) fn viewer_chunk_layout(
     let base = ranges[0].start;
     let end = ranges[ranges.len() - 1].end;
     let job = syntax_layout(text.get(base..end).unwrap_or(""), language, palette);
-    let digits = rows.lines.to_string().len();
+    let digits = rows
+        .lines
+        .max(1)
+        .checked_ilog10()
+        .map_or(1, |d| d as usize + 1);
     let mut line = rows
         .chunk_lines
         .get(chunk)
         .map_or(1, |first| *first as usize);
+    let mut gutter = String::with_capacity(digits + VIEWER_GUTTER_GAP.len());
     ranges
         .iter()
         .enumerate()
@@ -485,11 +494,15 @@ pub(crate) fn viewer_chunk_layout(
             if offset > 0 && begins {
                 line += 1;
             }
-            let gutter = if begins {
-                format!("{line:>digits$}{VIEWER_GUTTER_GAP}")
+            gutter.clear();
+            if begins {
+                let _ = write!(gutter, "{line:>digits$}{VIEWER_GUTTER_GAP}");
             } else {
-                " ".repeat(digits) + VIEWER_GUTTER_GAP
-            };
+                for _ in 0..digits {
+                    gutter.push(' ');
+                }
+                gutter.push_str(VIEWER_GUTTER_GAP);
+            }
             let mut row = LayoutJob::default();
             row.append(
                 &gutter,
@@ -544,46 +557,47 @@ pub(crate) fn syntax_layout(text: &str, language: EditorLanguage, palette: &Pale
     let syntax_set = syntax_set();
     let syntax =
         syntax_for(syntax_set, language).unwrap_or_else(|| syntax_set.find_syntax_plain_text());
-    let theme = semantic_theme(palette);
-    let mut highlighter = HighlightLines::new(syntax, &theme);
-    let mut layout = LayoutJob {
-        text: text.to_owned(),
-        ..Default::default()
-    };
-
-    for line in LinesWithEndings::from(text) {
-        let Ok(ranges) = highlighter.highlight_line(line, syntax_set) else {
-            return plain_layout(text, palette);
+    with_semantic_theme(palette, |theme| {
+        let mut highlighter = HighlightLines::new(syntax, theme);
+        let mut layout = LayoutJob {
+            text: text.to_owned(),
+            ..Default::default()
         };
-        for (style, range) in ranges {
-            let colour = Color32::from_rgba_unmultiplied(
-                style.foreground.r,
-                style.foreground.g,
-                style.foreground.b,
-                style.foreground.a,
-            );
-            layout.sections.push(egui::text::LayoutSection {
-                leading_space: 0.0,
-                byte_range: {
-                    let bytes = range_in(text, range);
-                    egui::text::ByteIndex(bytes.start)..egui::text::ByteIndex(bytes.end)
-                },
-                format: TextFormat {
-                    font_id: FontId::monospace(MONOSPACE_SIZE),
-                    color: colour,
-                    italics: style.font_style.contains(FontStyle::ITALIC),
-                    underline: if style.font_style.contains(FontStyle::UNDERLINE) {
-                        egui::Stroke::new(1.0_f32, colour)
-                    } else {
-                        egui::Stroke::NONE
+
+        for line in LinesWithEndings::from(text) {
+            let Ok(ranges) = highlighter.highlight_line(line, syntax_set) else {
+                return plain_layout(text, palette);
+            };
+            for (style, range) in ranges {
+                let colour = Color32::from_rgba_unmultiplied(
+                    style.foreground.r,
+                    style.foreground.g,
+                    style.foreground.b,
+                    style.foreground.a,
+                );
+                layout.sections.push(egui::text::LayoutSection {
+                    leading_space: 0.0,
+                    byte_range: {
+                        let bytes = range_in(text, range);
+                        egui::text::ByteIndex(bytes.start)..egui::text::ByteIndex(bytes.end)
                     },
-                    ..Default::default()
-                },
-            });
+                    format: TextFormat {
+                        font_id: FontId::monospace(MONOSPACE_SIZE),
+                        color: colour,
+                        italics: style.font_style.contains(FontStyle::ITALIC),
+                        underline: if style.font_style.contains(FontStyle::UNDERLINE) {
+                            egui::Stroke::new(1.0_f32, colour)
+                        } else {
+                            egui::Stroke::NONE
+                        },
+                        ..Default::default()
+                    },
+                });
+            }
         }
-    }
-    layout.wrap.max_width = f32::INFINITY;
-    layout
+        layout.wrap.max_width = f32::INFINITY;
+        layout
+    })
 }
 
 fn plain_layout(text: &str, palette: &Palette) -> LayoutJob {
@@ -639,6 +653,38 @@ fn syntax_for(syntax_set: &SyntaxSet, language: EditorLanguage) -> Option<&Synta
     tokens
         .iter()
         .find_map(|token| syntax_set.find_syntax_by_token(token))
+}
+
+fn with_semantic_theme<R>(palette: &Palette, f: impl FnOnce(&Theme) -> R) -> R {
+    const MAX_CACHED_THEMES: usize = 8;
+    thread_local! {
+        static THEME_CACHE: RefCell<Vec<(SyntaxColours, Theme)>> = const { RefCell::new(Vec::new()) };
+    }
+    let key = SyntaxColours::from(palette);
+    THEME_CACHE.with(|cache| {
+        let pos = {
+            let mut cache = cache.borrow_mut();
+            if let Some(pos) = cache.iter().position(|(cached_key, _)| *cached_key == key) {
+                pos
+            } else {
+                let theme = semantic_theme(palette);
+                if cache.len() >= MAX_CACHED_THEMES {
+                    cache.remove(0);
+                }
+                cache.push((key, theme));
+                cache.len() - 1
+            }
+        };
+        let cache = cache.borrow();
+        match cache.get(pos) {
+            Some((_, theme)) => f(theme),
+            None => {
+                drop(cache);
+                let theme = semantic_theme(palette);
+                f(&theme)
+            }
+        }
+    })
 }
 
 fn semantic_theme(palette: &Palette) -> Theme {

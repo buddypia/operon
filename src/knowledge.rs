@@ -333,14 +333,18 @@ fn sql_error(error: rusqlite::Error) -> anyhow::Error {
     ))
 }
 
+const KNOWLEDGE_USER_VERSION_VERIFIED: i64 = 1;
+
 impl KnowledgeDatabase {
     /// Open (creating when absent) one project's database. A database written
     /// by a newer Operon is refused rather than read by rules it predates.
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        if let Some(directory) = path.parent() {
-            create_private_knowledge_directory(directory)?;
+        if !path.is_file() {
+            if let Some(directory) = path.parent() {
+                create_private_knowledge_directory(directory)?;
+            }
+            create_private_knowledge_file(path)?;
         }
-        create_private_knowledge_file(path)?;
         let connection = rusqlite::Connection::open(path).map_err(sql_error)?;
         connection
             .busy_timeout(Duration::from_secs(2))
@@ -350,13 +354,21 @@ impl KnowledgeDatabase {
             .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
             .map_err(sql_error)?;
         connection
-            .execute_batch("PRAGMA foreign_keys=ON;")
+            .execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
             .map_err(sql_error)?;
         connection
             .execute_batch(KNOWLEDGE_SCHEMA)
             .map_err(sql_error)?;
-        if !entries_have_verified(&connection).map_err(sql_error)? {
-            add_verified_column(&connection)?;
+        let user_version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(sql_error)?;
+        if user_version < KNOWLEDGE_USER_VERSION_VERIFIED {
+            if !entries_have_verified(&connection).map_err(sql_error)? {
+                add_verified_column(&connection)?;
+            }
+            connection
+                .execute_batch("PRAGMA user_version = 1;")
+                .map_err(sql_error)?;
         }
         let database = Self { connection };
         match database.meta("schema_version")? {
@@ -387,23 +399,26 @@ impl KnowledgeDatabase {
     }
 
     pub(crate) fn meta(&self, key: &str) -> Result<Option<String>> {
-        self.connection
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")
+            .map_err(sql_error)?;
+        statement
+            .query_row(params![key], |row| row.get(0))
             .optional()
             .map_err(sql_error)
     }
 
     pub(crate) fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.connection
-            .execute(
+        let mut statement = self
+            .connection
+            .prepare_cached(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
             )
+            .map_err(sql_error)?;
+        statement
+            .execute(params![key, value])
             .map(|_| ())
             .map_err(sql_error)
     }
@@ -577,19 +592,109 @@ impl KnowledgeDatabase {
         Ok(by_entry)
     }
 
-    fn vectors(&self, query: &str) -> Result<Vec<(i64, Vec<f32>)>> {
-        let mut statement = self.connection.prepare(query).map_err(sql_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
-            .map_err(sql_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
+    fn sources_for_entry(&self, entry_id: i64) -> Result<Vec<KnowledgeSource>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT provider, session_id, transcript_path, exchange_index, recorded_at
+                 FROM sources WHERE entry_id = ?1 ORDER BY id",
+            )
             .map_err(sql_error)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(id, blob)| vector_from_blob(&blob).map(|vector| (id, vector)))
-            .collect())
+        let mut rows = statement.query(params![entry_id]).map_err(sql_error)?;
+        let mut sources = Vec::new();
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let provider: String = row.get(0).map_err(sql_error)?;
+            let Some(provider) = provider_from_key(&provider) else {
+                continue;
+            };
+            let session_id: String = row.get(1).map_err(sql_error)?;
+            let path: String = row.get(2).map_err(sql_error)?;
+            let exchange: i64 = row.get(3).map_err(sql_error)?;
+            let recorded: i64 = row.get(4).map_err(sql_error)?;
+            sources.push(KnowledgeSource {
+                provider,
+                session_id,
+                transcript_path: PathBuf::from(path),
+                exchange_index: exchange.max(0) as usize,
+                recorded_at: recorded.max(0) as u64,
+            });
+        }
+        Ok(sources)
+    }
+
+    fn entry_by_id(&self, id: i64) -> Result<Option<KnowledgeEntry>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT kind, title, body, created_at, reinforced_at, referenced_at,
+                        reference_count, recurrences, pinned, verified
+                 FROM entries WHERE id = ?1",
+            )
+            .map_err(sql_error)?;
+        let row = statement
+            .query_row(params![id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, i64>(9)?,
+                ))
+            })
+            .optional()
+            .map_err(sql_error)?;
+        let Some((
+            kind,
+            title,
+            body,
+            created,
+            reinforced,
+            referenced,
+            references,
+            recurrences,
+            pinned,
+            verified,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let sources = self.sources_for_entry(id)?;
+        Ok(Some(KnowledgeEntry {
+            id,
+            kind: KnowledgeKind::from_key(&kind).unwrap_or(KnowledgeKind::Fact),
+            title,
+            body,
+            created_at: created.max(0) as u64,
+            reinforced_at: reinforced.max(0) as u64,
+            referenced_at: referenced.max(0) as u64,
+            reference_count: references.max(0) as u32,
+            recurrences: recurrences.max(0) as u32,
+            pinned: pinned != 0,
+            verified: verified != 0,
+            sources,
+        }))
+    }
+
+    fn vectors(&self, query: &str) -> Result<Vec<(i64, Vec<f32>)>> {
+        let mut statement = self.connection.prepare_cached(query).map_err(sql_error)?;
+        let mut rows = statement.query([]).map_err(sql_error)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let id: i64 = row.get(0).map_err(sql_error)?;
+            let blob = row
+                .get_ref(1)
+                .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
+                .map_err(sql_error)?;
+            if let Some(vector) = vector_from_blob(blob) {
+                out.push((id, vector));
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn entry_vectors(&self) -> Result<Vec<(i64, Vec<f32>)>> {
@@ -712,27 +817,44 @@ impl KnowledgeDatabase {
             .map_err(sql_error)
     }
 
-    /// Every conversation the index can rank, with its vector.
-    pub(crate) fn indexed_conversations(&self) -> Result<Vec<(ConversationRow, Vec<f32>)>> {
+    fn session_hit_by_rowid(
+        &self,
+        project_id: Uuid,
+        project_name: &str,
+        rowid: i64,
+        similarity: f32,
+    ) -> Result<Option<IndexedSessionHit>> {
         let mut statement = self
             .connection
-            .prepare(
-                "SELECT provider, session_id, transcript_path, mtime, size, cursor, state,
-                        attempts, processed_at, paused_at, title, vector IS NOT NULL, vector
-                 FROM sessions WHERE vector IS NOT NULL",
+            .prepare_cached(
+                "SELECT provider, session_id, transcript_path, mtime, title
+                 FROM sessions WHERE rowid = ?1",
             )
             .map_err(sql_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((conversation_row(row)?, row.get::<_, Vec<u8>>(12)?))
+        let row = statement
+            .query_row(params![rowid], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
             })
-            .map_err(sql_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
+            .optional()
             .map_err(sql_error)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(row, blob)| vector_from_blob(&blob).map(|vector| (row, vector)))
-            .collect())
+        Ok(row.map(
+            |(provider, session_id, path, mtime, title)| IndexedSessionHit {
+                project_id,
+                project_name: project_name.to_owned(),
+                provider: provider_from_key(&provider).unwrap_or_default(),
+                session_id,
+                title,
+                transcript_path: PathBuf::from(path),
+                updated_at: mtime.max(0) as u64,
+                similarity,
+            },
+        ))
     }
 
     /// 「処理できなかった会話 … [再試行]」: every `failed` mark, cleared at once.
@@ -764,16 +886,40 @@ impl KnowledgeDatabase {
 
     /// One reference: an entry opened in the tab, or printed to an agent.
     pub(crate) fn record_references(&self, entries: &[i64], now: u64) -> Result<()> {
-        for entry in entries {
-            self.connection
-                .execute(
-                    "UPDATE entries SET reference_count = reference_count + 1, referenced_at = ?2
-                     WHERE id = ?1",
-                    params![entry, now as i64],
-                )
-                .map_err(sql_error)?;
+        if entries.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "UPDATE entries SET reference_count = reference_count + 1, referenced_at = ?2
+                 WHERE id = ?1",
+            )
+            .map_err(sql_error)?;
+        if entries.len() == 1 {
+            statement
+                .execute(params![entries[0], now as i64])
+                .map_err(sql_error)?;
+            return Ok(());
+        }
+        self.connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(sql_error)?;
+        let result = (|| -> Result<()> {
+            for entry in entries {
+                statement
+                    .execute(params![entry, now as i64])
+                    .map_err(sql_error)?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.connection.execute_batch("COMMIT").map_err(sql_error),
+            Err(error) => {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
     }
 
     /// Insert a judged entry, or — within `KNOWLEDGE_DEDUPE_COSINE` of one
@@ -785,11 +931,29 @@ impl KnowledgeDatabase {
         now: u64,
         may_insert: bool,
     ) -> Result<AddOutcome> {
-        let nearest = self
-            .entry_vectors()?
-            .into_iter()
-            .map(|(id, vector)| (id, cosine(&vector, &entry.vector)))
-            .max_by(|left, right| left.1.total_cmp(&right.1));
+        let mut nearest: Option<(i64, f32)> = None;
+        {
+            let mut statement = self
+                .connection
+                .prepare_cached("SELECT id, vector FROM entries")
+                .map_err(sql_error)?;
+            let mut rows = statement.query([]).map_err(sql_error)?;
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                let id: i64 = row.get(0).map_err(sql_error)?;
+                let blob = row
+                    .get_ref(1)
+                    .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
+                    .map_err(sql_error)?;
+                let Some(similarity) = cosine_blob(&entry.vector, blob) else {
+                    continue;
+                };
+                if nearest.is_none_or(|(_, best)| {
+                    similarity.total_cmp(&best) == std::cmp::Ordering::Greater
+                }) {
+                    nearest = Some((id, similarity));
+                }
+            }
+        }
         let entry_id = match nearest {
             Some((id, similarity)) if similarity >= KNOWLEDGE_DEDUPE_COSINE => {
                 self.connection
@@ -832,35 +996,57 @@ impl KnowledgeDatabase {
         if queries.is_empty() {
             return Ok(Vec::new());
         }
-        let mut scored = self
-            .vectors("SELECT id, vector FROM entries WHERE pinned = 0")?
-            .into_iter()
-            .map(|(id, vector)| {
-                let best = queries
-                    .iter()
-                    .map(|query| cosine(query, &vector))
-                    .fold(f32::MIN, f32::max);
-                (id, best)
-            })
-            .filter(|(_, similarity)| *similarity >= KNOWLEDGE_SEARCH_MIN_COSINE)
-            .collect::<Vec<_>>();
-        scored.sort_by(|left, right| right.1.total_cmp(&left.1));
-        scored.truncate(KNOWLEDGE_JUDGE_KNOWN_ENTRIES);
+        let mut heap = std::collections::BinaryHeap::with_capacity(KNOWLEDGE_JUDGE_KNOWN_ENTRIES);
+        {
+            let mut statement = self
+                .connection
+                .prepare_cached("SELECT id, vector FROM entries WHERE pinned = 0")
+                .map_err(sql_error)?;
+            let mut rows = statement.query([]).map_err(sql_error)?;
+            let mut order = 0usize;
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                let id: i64 = row.get(0).map_err(sql_error)?;
+                let blob = row
+                    .get_ref(1)
+                    .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
+                    .map_err(sql_error)?;
+                let mut best: Option<f32> = None;
+                for query in queries {
+                    if let Some(similarity) = cosine_blob(query, blob) {
+                        best = Some(best.map_or(similarity, |prev| prev.max(similarity)));
+                    }
+                }
+                let Some(similarity) = best else {
+                    continue;
+                };
+                if similarity >= KNOWLEDGE_SEARCH_MIN_COSINE {
+                    push_top_k(
+                        &mut heap,
+                        KNOWLEDGE_JUDGE_KNOWN_ENTRIES,
+                        similarity,
+                        order,
+                        id,
+                    );
+                    order += 1;
+                }
+            }
+        }
+        let scored = finish_top_k(heap);
+        let mut known_statement = self
+            .connection
+            .prepare_cached("SELECT title, body FROM entries WHERE id = ?1")
+            .map_err(sql_error)?;
         scored
             .into_iter()
-            .map(|(id, _)| {
-                self.connection
-                    .query_row(
-                        "SELECT title, body FROM entries WHERE id = ?1",
-                        params![id],
-                        |row| {
-                            Ok(KnownEntry {
-                                id,
-                                title: row.get(0)?,
-                                body: row.get(1)?,
-                            })
-                        },
-                    )
+            .map(|entry| {
+                known_statement
+                    .query_row(params![entry.item], |row| {
+                        Ok(KnownEntry {
+                            id: entry.item,
+                            title: row.get(0)?,
+                            body: row.get(1)?,
+                        })
+                    })
                     .map_err(sql_error)
             })
             .collect()
@@ -1062,9 +1248,44 @@ impl Exchange {
     }
 }
 
+fn take_chars_prefix(text: &str, max_chars: usize) -> (&str, usize) {
+    if max_chars == 0 {
+        return ("", 0);
+    }
+    if text.is_ascii() {
+        let len = text.len().min(max_chars);
+        return (&text[..len], len);
+    }
+    let mut count = 0;
+    for (idx, _) in text.char_indices() {
+        if count == max_chars {
+            return (&text[..idx], count);
+        }
+        count += 1;
+    }
+    (text, count)
+}
+
 pub(crate) fn exchange_text(person: &str, agent: &str) -> String {
-    let joined = format!("{}\n\n{}", person.trim(), agent.trim());
-    joined.chars().take(KNOWLEDGE_EXCHANGE_MAX_CHARS).collect()
+    let person = person.trim();
+    let agent = agent.trim();
+    let (person_slice, person_chars) = take_chars_prefix(person, KNOWLEDGE_EXCHANGE_MAX_CHARS);
+    if person_chars == KNOWLEDGE_EXCHANGE_MAX_CHARS {
+        return person_slice.to_owned();
+    }
+    let remaining = KNOWLEDGE_EXCHANGE_MAX_CHARS - person_chars;
+    if remaining <= 2 {
+        let mut out = String::with_capacity(person_slice.len() + remaining);
+        out.push_str(person_slice);
+        out.push_str(&"\n\n"[..remaining]);
+        return out;
+    }
+    let (agent_slice, _) = take_chars_prefix(agent, remaining - 2);
+    let mut out = String::with_capacity(person_slice.len() + 2 + agent_slice.len());
+    out.push_str(person_slice);
+    out.push_str("\n\n");
+    out.push_str(agent_slice);
+    out
 }
 
 /// Turns as `read_transcript_conversation` returns them, into exchanges. Agent
@@ -1164,23 +1385,27 @@ fn mean_top3(vector: &[f32], references: &[Vec<f32>]) -> f32 {
     top.iter().sum::<f32>() / top.len() as f32
 }
 
+fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 /// 0.02 each for a code span, a file path, an error line, and a stated reason.
 pub(crate) fn structure_bonus(text: &str) -> f32 {
-    let lowered = text.to_lowercase();
     let code = text.contains('`');
     let path = text
         .split_whitespace()
         .any(|token| token.contains('/') && token.contains('.'));
-    let error = ["error", "エラー", "failed", "失敗"]
-        .iter()
-        .any(|word| lowered.contains(word));
-    let reason = ["ため", "because", "原因"]
-        .iter()
-        .any(|word| lowered.contains(word));
-    0.02 * [code, path, error, reason]
-        .into_iter()
-        .filter(|hit| *hit)
-        .count() as f32
+    let error = contains_ascii_case_insensitive(text, b"error")
+        || contains_ascii_case_insensitive(text, b"failed")
+        || text.contains("エラー")
+        || text.contains("失敗");
+    let reason = contains_ascii_case_insensitive(text, b"because")
+        || text.contains("ため")
+        || text.contains("原因");
+    0.02 * (usize::from(code) + usize::from(path) + usize::from(error) + usize::from(reason)) as f32
 }
 
 pub(crate) fn exchange_score(text: &str, vector: &[f32], exemplars: &Exemplars) -> f32 {
@@ -1190,7 +1415,9 @@ pub(crate) fn exchange_score(text: &str, vector: &[f32], exemplars: &Exemplars) 
 /// An exchange that quotes the knowledge command is the base reading itself
 /// back; it is never a candidate.
 pub(crate) fn quotes_knowledge_command(text: &str) -> bool {
-    text.contains(&format!("{KNOWLEDGE_CLI_SUBCOMMAND} search"))
+    static PATTERN: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{KNOWLEDGE_CLI_SUBCOMMAND} search"));
+    text.contains(PATTERN.as_str())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1205,22 +1432,37 @@ pub(crate) struct Candidate {
 /// not embedded at all; copies of a recorded source are dropped; the rest are
 /// ranked and the top `KNOWLEDGE_CANDIDATES_PER_CONVERSATION` at or above
 /// `KNOWLEDGE_CANDIDATE_MIN_SCORE` go on to the judge.
+#[cfg(test)]
 pub(crate) fn rank_candidates(
     exchanges: &[Exchange],
     vectors: &[Vec<f32>],
     exemplars: &Exemplars,
     recorded_sources: &[(i64, Vec<f32>)],
 ) -> Vec<Candidate> {
+    rank_candidates_with_texts(exchanges, None, vectors, exemplars, recorded_sources)
+}
+
+fn rank_candidates_with_texts(
+    exchanges: &[Exchange],
+    texts: Option<&[String]>,
+    vectors: &[Vec<f32>],
+    exemplars: &Exemplars,
+    recorded_sources: &[(i64, Vec<f32>)],
+) -> Vec<Candidate> {
     let mut candidates = exchanges
         .iter()
+        .enumerate()
         .zip(vectors)
         .filter(|(_, vector)| {
             !recorded_sources
                 .iter()
                 .any(|(_, source)| cosine(source, vector) >= KNOWLEDGE_COPY_COSINE)
         })
-        .map(|(exchange, vector)| {
-            let text = exchange.text();
+        .map(|((index, exchange), vector)| {
+            let text = texts
+                .and_then(|texts| texts.get(index))
+                .cloned()
+                .unwrap_or_else(|| exchange.text());
             Candidate {
                 score: exchange_score(&text, vector, exemplars),
                 exchange: exchange.clone(),
@@ -1235,10 +1477,14 @@ pub(crate) fn rank_candidates(
     candidates
 }
 
+fn rankable_text(text: &str) -> bool {
+    text.chars().count() >= KNOWLEDGE_EXCHANGE_MIN_CHARS && !quotes_knowledge_command(text)
+}
+
 /// Which exchanges are worth embedding for ranking at all.
+#[cfg(test)]
 pub(crate) fn rankable(exchange: &Exchange) -> bool {
-    let text = exchange.text();
-    text.chars().count() >= KNOWLEDGE_EXCHANGE_MIN_CHARS && !quotes_knowledge_command(&text)
+    rankable_text(&exchange.text())
 }
 
 // ---------------------------------------------------------------------------
@@ -1606,8 +1852,10 @@ pub(crate) fn run_project(
         .write_if_enabled(|database| database.prune(now))?
         .unwrap_or(0);
     // Embedded on the first conversation that needs ranking, so a run with
-    // nothing new to read never loads the model.
+    // nothing new to read never loads the model. Source vectors are loaded
+    // alongside that first ranking conversation and kept up to date in memory.
     let mut exemplars: Option<Exemplars> = None;
+    let mut source_vectors: Option<Vec<(i64, Vec<f32>)>> = None;
 
     let mut queue = Vec::new();
     for session in sessions.iter().take(KNOWLEDGE_SESSIONS_LISTED_PER_RUN) {
@@ -1629,6 +1877,7 @@ pub(crate) fn run_project(
             embedder,
             judge,
             &mut exemplars,
+            &mut source_vectors,
             &mut budget,
             now,
             limits,
@@ -1664,6 +1913,7 @@ fn process_conversation(
     embedder: &dyn Embedder,
     judge: &dyn Judge,
     exemplars: &mut Option<Exemplars>,
+    source_vectors: &mut Option<Vec<(i64, Vec<f32>)>>,
     budget: &mut Budget,
     now: u64,
     limits: RunLimits,
@@ -1760,11 +2010,15 @@ fn process_conversation(
         .take(KNOWLEDGE_EXCHANGES_PER_CONVERSATION)
         .cloned()
         .collect();
-    let rankable_exchanges: Vec<Exchange> = new
-        .iter()
-        .filter(|exchange| rankable(exchange))
-        .cloned()
-        .collect();
+    let mut rankable_exchanges = Vec::new();
+    let mut rankable_texts = Vec::new();
+    for exchange in &new {
+        let text = exchange.text();
+        if rankable_text(&text) {
+            rankable_exchanges.push(exchange.clone());
+            rankable_texts.push(text);
+        }
+    }
     let exemplar_cost = if exemplars.is_none() && !rankable_exchanges.is_empty() {
         Exemplars::count()
     } else {
@@ -1794,19 +2048,30 @@ fn process_conversation(
         return Ok(Processed::Disabled);
     }
     row.indexed |= index.is_some();
-    let inputs = rankable_exchanges
-        .iter()
-        .map(|exchange| classification_input(&exchange.text()))
-        .collect::<Vec<_>>();
-    let vectors = embedder.embed(&inputs)?;
-    let candidates = match exemplars.as_ref() {
-        Some(exemplars) => rank_candidates(
-            &rankable_exchanges,
-            &vectors,
-            exemplars,
-            &database.source_vectors()?,
-        ),
-        None => Vec::new(),
+    let candidates = if rankable_exchanges.is_empty() {
+        Vec::new()
+    } else {
+        let inputs = rankable_texts
+            .iter()
+            .map(|text| classification_input(text))
+            .collect::<Vec<_>>();
+        let vectors = embedder.embed(&inputs)?;
+        match exemplars.as_ref() {
+            Some(exemplars) => {
+                let recorded_sources = match source_vectors {
+                    Some(cached) => cached,
+                    None => source_vectors.insert(database.source_vectors()?),
+                };
+                rank_candidates_with_texts(
+                    &rankable_exchanges,
+                    Some(&rankable_texts),
+                    &vectors,
+                    exemplars,
+                    recorded_sources,
+                )
+            }
+            None => Vec::new(),
+        }
     };
     let advanced_cursor = row.cursor + new.len();
     // The file's stamp is recorded only once every exchange in it has been
@@ -1892,6 +2157,7 @@ fn process_conversation(
     budget.embeddings_left = budget.embeddings_left.saturating_sub(entry_inputs.len());
     let entry_vectors = embedder.embed(&entry_inputs)?;
     let may_insert = may_add_entries(database.pinned_count()?);
+    let mut added_sources: Vec<(i64, Vec<f32>)> = Vec::new();
     let stored = database.write_if_enabled(|database| {
         let mut replaced = Vec::new();
         for (entry, vector) in judged.iter().zip(entry_vectors) {
@@ -1925,9 +2191,18 @@ fn process_conversation(
                 _ => database.add_or_reinforce(&new_entry, &source, now, may_insert)?,
             };
             match outcome {
-                AddOutcome::Added(_) => report.added += 1,
-                AddOutcome::Reinforced(_) => report.reinforced += 1,
-                AddOutcome::Replaced(_) => report.replaced += 1,
+                AddOutcome::Added(_) => {
+                    report.added += 1;
+                    added_sources.push((database.connection.last_insert_rowid(), source.vector));
+                }
+                AddOutcome::Reinforced(_) => {
+                    report.reinforced += 1;
+                    added_sources.push((database.connection.last_insert_rowid(), source.vector));
+                }
+                AddOutcome::Replaced(_) => {
+                    report.replaced += 1;
+                    added_sources.push((database.connection.last_insert_rowid(), source.vector));
+                }
                 AddOutcome::Refused => report.full_of_pinned = true,
             }
         }
@@ -1941,11 +2216,14 @@ fn process_conversation(
         row.processed_at = now;
         database.save_conversation(&row)
     })?;
-    Ok(if stored.is_some() {
-        Processed::Read
+    if stored.is_some() {
+        if let Some(cached) = source_vectors.as_mut() {
+            cached.extend(added_sources);
+        }
+        Ok(Processed::Read)
     } else {
-        Processed::Disabled
-    })
+        Ok(Processed::Disabled)
+    }
 }
 
 /// Req 21. A database whose vectors came from another model is re-embedded
@@ -2051,6 +2329,77 @@ pub(crate) struct KnowledgeHit {
     pub(crate) similarity: f32,
 }
 
+struct ScoredCandidate<T> {
+    similarity: f32,
+    order: usize,
+    item: T,
+}
+
+impl<T> PartialEq for ScoredCandidate<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.similarity.total_cmp(&other.similarity) == std::cmp::Ordering::Equal
+            && self.order == other.order
+    }
+}
+
+impl<T> Eq for ScoredCandidate<T> {}
+
+impl<T> PartialOrd for ScoredCandidate<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for ScoredCandidate<T> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .similarity
+            .total_cmp(&self.similarity)
+            .then_with(|| self.order.cmp(&other.order))
+    }
+}
+
+fn push_top_k<T>(
+    heap: &mut std::collections::BinaryHeap<ScoredCandidate<T>>,
+    limit: usize,
+    similarity: f32,
+    order: usize,
+    item: T,
+) {
+    if limit == 0 {
+        return;
+    }
+    if heap.len() < limit {
+        heap.push(ScoredCandidate {
+            similarity,
+            order,
+            item,
+        });
+    } else if let Some(worst) = heap.peek() {
+        if similarity.total_cmp(&worst.similarity) == std::cmp::Ordering::Greater {
+            heap.pop();
+            heap.push(ScoredCandidate {
+                similarity,
+                order,
+                item,
+            });
+        }
+    }
+}
+
+fn finish_top_k<T>(
+    heap: std::collections::BinaryHeap<ScoredCandidate<T>>,
+) -> Vec<ScoredCandidate<T>> {
+    let mut results = heap.into_vec();
+    results.sort_by(|left, right| {
+        right
+            .similarity
+            .total_cmp(&left.similarity)
+            .then_with(|| left.order.cmp(&right.order))
+    });
+    results
+}
+
 /// Entries ranked by cosine to the query, at or above
 /// `KNOWLEDGE_SEARCH_MIN_COSINE`. Nothing while vectors from another model are
 /// still being rebuilt.
@@ -2060,33 +2409,46 @@ pub(crate) fn search_entries(
     query: &str,
     limit: usize,
 ) -> Result<Vec<KnowledgeHit>> {
-    if !database.model_matches()? || query.trim().is_empty() {
+    if !database.model_matches()? || query.trim().is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let Some(query_vector) = embedder.embed(&[query_input(query.trim())])?.pop() else {
         return Ok(Vec::new());
     };
-    let mut scored = database
-        .entry_vectors()?
-        .into_iter()
-        .map(|(id, vector)| (id, cosine(&query_vector, &vector)))
-        .filter(|(_, similarity)| *similarity >= KNOWLEDGE_SEARCH_MIN_COSINE)
-        .collect::<Vec<_>>();
-    scored.sort_by(|left, right| right.1.total_cmp(&left.1));
-    scored.truncate(limit);
-    let mut entries: HashMap<i64, KnowledgeEntry> = database
-        .entries()?
-        .into_iter()
-        .map(|entry| (entry.id, entry))
-        .collect();
-    Ok(scored
-        .into_iter()
-        .filter_map(|(id, similarity)| {
-            entries
-                .remove(&id)
-                .map(|entry| KnowledgeHit { entry, similarity })
-        })
-        .collect())
+    let mut heap = std::collections::BinaryHeap::with_capacity(limit.min(KNOWLEDGE_MAX_ENTRIES));
+    {
+        let mut statement = database
+            .connection
+            .prepare_cached("SELECT id, vector FROM entries")
+            .map_err(sql_error)?;
+        let mut rows = statement.query([]).map_err(sql_error)?;
+        let mut order = 0usize;
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let id: i64 = row.get(0).map_err(sql_error)?;
+            let blob = row
+                .get_ref(1)
+                .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
+                .map_err(sql_error)?;
+            let Some(similarity) = cosine_blob(&query_vector, blob) else {
+                continue;
+            };
+            if similarity >= KNOWLEDGE_SEARCH_MIN_COSINE {
+                push_top_k(&mut heap, limit, similarity, order, id);
+                order += 1;
+            }
+        }
+    }
+    let top = finish_top_k(heap);
+    let mut hits = Vec::with_capacity(top.len());
+    for candidate in top {
+        if let Some(entry) = database.entry_by_id(candidate.item)? {
+            hits.push(KnowledgeHit {
+                entry,
+                similarity: candidate.similarity,
+            });
+        }
+    }
+    Ok(hits)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2110,7 +2472,7 @@ pub(crate) fn search_indexed_sessions(
     query: &str,
     limit: usize,
 ) -> Result<Vec<IndexedSessionHit>> {
-    if query.trim().is_empty() {
+    if query.trim().is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let mut databases = Vec::new();
@@ -2130,26 +2492,40 @@ pub(crate) fn search_indexed_sessions(
     let Some(query_vector) = embedder.embed(&[query_input(query.trim())])?.pop() else {
         return Ok(Vec::new());
     };
-    let mut hits = Vec::new();
-    for (project_id, name, database) in &databases {
-        for (row, vector) in database.indexed_conversations()? {
-            let similarity = cosine(&query_vector, &vector);
+    let mut heap = std::collections::BinaryHeap::with_capacity(limit.min(256));
+    let mut order = 0usize;
+    for (db_index, (_, _, database)) in databases.iter().enumerate() {
+        let mut statement = database
+            .connection
+            .prepare_cached("SELECT rowid, vector FROM sessions WHERE vector IS NOT NULL")
+            .map_err(sql_error)?;
+        let mut rows = statement.query([]).map_err(sql_error)?;
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let rowid: i64 = row.get(0).map_err(sql_error)?;
+            let blob = row
+                .get_ref(1)
+                .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
+                .map_err(sql_error)?;
+            let Some(similarity) = cosine_blob(&query_vector, blob) else {
+                continue;
+            };
             if similarity >= KNOWLEDGE_SESSION_MIN_COSINE {
-                hits.push(IndexedSessionHit {
-                    project_id: *project_id,
-                    project_name: name.clone(),
-                    provider: row.provider,
-                    session_id: row.session_id,
-                    title: row.title,
-                    transcript_path: row.transcript_path,
-                    updated_at: row.mtime,
-                    similarity,
-                });
+                push_top_k(&mut heap, limit, similarity, order, (db_index, rowid));
+                order += 1;
             }
         }
     }
-    hits.sort_by(|left, right| right.similarity.total_cmp(&left.similarity));
-    hits.truncate(limit);
+    let top = finish_top_k(heap);
+    let mut hits = Vec::with_capacity(top.len());
+    for candidate in top {
+        let (db_index, rowid) = candidate.item;
+        let (project_id, name, database) = &databases[db_index];
+        if let Some(hit) =
+            database.session_hit_by_rowid(*project_id, name, rowid, candidate.similarity)?
+        {
+            hits.push(hit);
+        }
+    }
     Ok(hits)
 }
 

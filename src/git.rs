@@ -412,7 +412,9 @@ fn changed_spans(old: &str, new: &str) -> Option<(WordSpans, WordSpans)> {
     }
     let old_tokens = word_tokens(old);
     let new_tokens = word_tokens(new);
-    let token = |text: &str, range: &std::ops::Range<usize>| text[range.clone()].to_owned();
+    fn token<'a>(text: &'a str, range: &std::ops::Range<usize>) -> &'a str {
+        &text[range.clone()]
+    }
 
     // Trim what the two share at each end first. It is linear, it is what
     // makes the common case — one identifier changed in the middle of a long
@@ -435,40 +437,44 @@ fn changed_spans(old: &str, new: &str) -> Option<(WordSpans, WordSpans)> {
     let old_middle = prefix..old_tokens.len() - suffix;
     let new_middle = prefix..new_tokens.len() - suffix;
 
-    let (old_changed, new_changed) =
-        if old_middle.len() > DIFF_WORD_TOKEN_LIMIT || new_middle.len() > DIFF_WORD_TOKEN_LIMIT {
-            (
-                old_middle.clone().collect::<Vec<_>>(),
-                new_middle.clone().collect::<Vec<_>>(),
-            )
-        } else {
-            let old_words = old_middle
-                .clone()
-                .map(|index| token(old, &old_tokens[index]))
-                .collect::<Vec<_>>();
-            let new_words = new_middle
-                .clone()
-                .map(|index| token(new, &new_tokens[index]))
-                .collect::<Vec<_>>();
-            let common = longest_common_subsequence(&old_words, &new_words);
-            let mut old_changed = Vec::new();
-            let mut new_changed = Vec::new();
-            let (mut old_at, mut new_at) = (0, 0);
-            for (old_index, new_index) in common
-                .iter()
-                .copied()
-                .chain([(old_words.len(), new_words.len())])
-            {
-                old_changed.extend((old_at..old_index).map(|index| old_middle.start + index));
-                new_changed.extend((new_at..new_index).map(|index| new_middle.start + index));
-                old_at = old_index + 1;
-                new_at = new_index + 1;
+    let mut old_spans = Vec::new();
+    let mut new_spans = Vec::new();
+    if old_middle.len() > DIFF_WORD_TOKEN_LIMIT || new_middle.len() > DIFF_WORD_TOKEN_LIMIT {
+        for range in &old_tokens[old_middle] {
+            push_merged_token(&mut old_spans, range.clone());
+        }
+        for range in &new_tokens[new_middle] {
+            push_merged_token(&mut new_spans, range.clone());
+        }
+    } else {
+        let mut old_buf = [""; DIFF_WORD_TOKEN_LIMIT];
+        let mut new_buf = [""; DIFF_WORD_TOKEN_LIMIT];
+        for (dst, range) in old_buf.iter_mut().zip(&old_tokens[old_middle.clone()]) {
+            *dst = token(old, range);
+        }
+        for (dst, range) in new_buf.iter_mut().zip(&new_tokens[new_middle.clone()]) {
+            *dst = token(new, range);
+        }
+        let old_words = &old_buf[..old_middle.len()];
+        let new_words = &new_buf[..new_middle.len()];
+        let common = longest_common_subsequence(old_words, new_words);
+        let (mut old_at, mut new_at) = (0, 0);
+        for (old_index, new_index) in common
+            .iter()
+            .copied()
+            .chain([(old_words.len(), new_words.len())])
+        {
+            for range in &old_tokens[old_middle.start + old_at..old_middle.start + old_index] {
+                push_merged_token(&mut old_spans, range.clone());
             }
-            (old_changed, new_changed)
-        };
+            for range in &new_tokens[new_middle.start + new_at..new_middle.start + new_index] {
+                push_merged_token(&mut new_spans, range.clone());
+            }
+            old_at = old_index + 1;
+            new_at = new_index + 1;
+        }
+    }
 
-    let old_spans = merge_token_spans(&old_tokens, &old_changed);
-    let new_spans = merge_token_spans(&new_tokens, &new_changed);
     if old_spans.is_empty() && new_spans.is_empty() {
         return None;
     }
@@ -555,18 +561,13 @@ fn writes_without_spaces(ch: char) -> bool {
     )
 }
 
-/// Fold a list of changed token indices into the fewest byte ranges that cover
-/// them, so touching tokens are drawn as one band rather than as several.
-fn merge_token_spans(tokens: &[std::ops::Range<usize>], changed: &[usize]) -> WordSpans {
-    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-    for &index in changed {
-        let token = tokens[index].clone();
-        match spans.last_mut() {
-            Some(last) if last.end == token.start => last.end = token.end,
-            _ => spans.push(token),
-        }
+/// Fold a token span into `spans` so touching tokens are drawn as one band
+/// rather than as several.
+fn push_merged_token(spans: &mut WordSpans, token: std::ops::Range<usize>) {
+    match spans.last_mut() {
+        Some(last) if last.end == token.start => last.end = token.end,
+        _ => spans.push(token),
     }
-    spans
 }
 
 /// The indices of a longest common subsequence of two token lists.
@@ -574,7 +575,7 @@ fn merge_token_spans(tokens: &[std::ops::Range<usize>], changed: &[usize]) -> Wo
 /// Bounded by `DIFF_WORD_TOKEN_LIMIT` at the only call site, which is what
 /// keeps the table below small enough to build for every changed line of a
 /// large diff.
-fn longest_common_subsequence(left: &[String], right: &[String]) -> Vec<(usize, usize)> {
+fn longest_common_subsequence(left: &[&str], right: &[&str]) -> Vec<(usize, usize)> {
     let (rows, columns) = (left.len(), right.len());
     let mut table = vec![0u32; (rows + 1) * (columns + 1)];
     for row in (0..rows).rev() {

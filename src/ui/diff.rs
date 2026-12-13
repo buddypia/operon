@@ -60,7 +60,7 @@ fn diff_files_fingerprint(
     editable: bool,
     cell_y_bits: u32,
 ) -> (u64, u64) {
-    let mut fh = std::hash::DefaultHasher::new();
+    let mut fh = FastHasher::new();
     files.len().hash(&mut fh);
     for file in files {
         file.path.hash(&mut fh);
@@ -83,15 +83,17 @@ fn diff_files_fingerprint(
     }
     let files_fp = fh.finish();
 
-    let mut rh = std::hash::DefaultHasher::new();
+    let mut rh = FastHasher::new();
     files_fp.hash(&mut rh);
     project.hash(&mut rh);
     side_by_side.hash(&mut rh);
     editable.hash(&mut rh);
     cell_y_bits.hash(&mut rh);
-    let mut collapsed_sorted: Vec<&str> = collapsed.iter().map(String::as_str).collect();
-    collapsed_sorted.sort_unstable();
-    collapsed_sorted.hash(&mut rh);
+    let mut collapsed_hash = UnorderedHash::default();
+    for path in collapsed {
+        collapsed_hash.insert(path);
+    }
+    collapsed_hash.finish(&mut rh);
     annotations.editing.hash(&mut rh);
     annotations.comments.len().hash(&mut rh);
     for c in &annotations.comments {
@@ -113,18 +115,19 @@ fn diff_files_fingerprint(
             h.to_bits().hash(&mut rh);
         }
     }
-    let mut note_entries: Vec<(&str, usize, u32)> = annotations
-        .note_heights
-        .iter()
-        .flat_map(|(path, heights)| {
-            heights
-                .iter()
-                .filter(|((p, _), _)| *p == project)
-                .map(|((_, line), h)| (path.as_str(), *line, h.to_bits()))
-        })
-        .collect();
-    note_entries.sort_unstable();
-    note_entries.hash(&mut rh);
+    let mut notes_hash = UnorderedHash::default();
+    for (path, heights) in &annotations.note_heights {
+        for ((p, line), h) in heights {
+            if *p == project {
+                let mut eh = FastHasher::new();
+                path.hash(&mut eh);
+                line.hash(&mut eh);
+                h.to_bits().hash(&mut eh);
+                notes_hash.insert_hash(eh.finish());
+            }
+        }
+    }
+    notes_hash.finish(&mut rh);
     (files_fp, rh.finish())
 }
 

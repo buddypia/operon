@@ -108959,3 +108959,3072 @@ pub(crate) fn backlog_346_column_scan_opens_picker_and_imports_workspace() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+pub(crate) fn perf_ui_frame_caches() {
+    use std::hint::black_box;
+
+    let root = temporary_directory("perf-m5-ui-caches");
+    let names: Vec<String> = (0..100).map(|i| format!("sess-{i:03}")).collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut app, project_id, ids) = session_285_app(&root, &name_refs);
+
+    for p_idx in 0..4 {
+        let pid = Uuid::new_v4();
+        app.store.projects.push(Project {
+            id: pid,
+            path: root.join(format!("extra-proj-{p_idx}")),
+            name: format!("extra-proj-{p_idx}"),
+            added_at: now(),
+        });
+        app.session_arrangement.unfolded.push(pid);
+    }
+    app.session_arrangement.unfolded.push(project_id);
+    app.session_arrangement
+        .pinned
+        .extend(ids.iter().take(10).copied());
+    app.workspace_project = Some(project_id);
+    app.sync_workspace_live_sessions();
+
+    let paths_12k: Vec<PathBuf> = (0..12_000)
+        .map(|i| {
+            PathBuf::from(format!(
+                "src/dir_{:02}/sub_{:02}/file_{i:05}.rs",
+                i / 600,
+                (i / 30) % 20
+            ))
+        })
+        .collect();
+    app.file_cache.insert(
+        project_id,
+        FileScanSnapshot {
+            paths: paths_12k.clone(),
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+
+    let mut large_doc = String::with_capacity(4 * 1024 * 1024 + 64);
+    for _ in 0..262_144 {
+        large_doc.push_str("fn item_symbol() {}\n");
+        if large_doc.len() >= 4 * 1024 * 1024 {
+            large_doc.truncate(4 * 1024 * 1024);
+            break;
+        }
+    }
+    let viewer = Arc::new(viewer_rows(&large_doc));
+    for idx in 0..2 {
+        app.open_documents.push(OpenDocument {
+            project: project_id,
+            root: root.clone(),
+            path: PathBuf::from(format!("src/big_{idx}.rs")),
+            branch: None,
+            project_rooted: true,
+            disk: large_doc.clone(),
+            buffer: String::new(),
+            read_only: Some("too large".to_owned()),
+            save_error: None,
+            external_change: false,
+            image_data: None,
+            viewer: Some(Arc::clone(&viewer)),
+        });
+    }
+
+    // 1a. palette_visible_entries_cached (empty search: 1 build + 500 steady hits)
+    app.open_command_palette();
+    app.command_search.clear();
+    let _ = app.palette_visible_entries_cached();
+    let pal_empty_builds_1 = app.palette_cache.builds;
+    let pal_empty_hits_0 = app.palette_cache.hits;
+    let t0 = Instant::now();
+    for _ in 0..500 {
+        let (entries, _) = black_box(app.palette_visible_entries_cached());
+        assert!(!entries.is_empty());
+    }
+    let palette_empty_us = t0.elapsed().as_secs_f64() * 1e6 / 500.0;
+    assert_eq!(app.palette_cache.builds, pal_empty_builds_1);
+    assert_eq!(app.palette_cache.hits - pal_empty_hits_0, 500);
+
+    // 1b. palette_visible_entries_cached (non-empty search: 1 build + 100 steady hits)
+    app.command_search = "item_symbol".to_owned();
+    let _ = app.palette_visible_entries_cached();
+    let pal_query_builds_1 = app.palette_cache.builds;
+    let pal_query_hits_0 = app.palette_cache.hits;
+    let t1 = Instant::now();
+    for _ in 0..100 {
+        let (entries, _) = black_box(app.palette_visible_entries_cached());
+        assert!(!entries.is_empty());
+    }
+    let palette_query_us = t1.elapsed().as_secs_f64() * 1e6 / 100.0;
+    assert_eq!(app.palette_cache.builds, pal_query_builds_1);
+    assert_eq!(app.palette_cache.hits - pal_query_hits_0, 100);
+
+    // 2. diff_pane_with_cache (2,000 lines + 40 comments + 40 note_heights, 100 steady frames)
+    let mut diff_files = Vec::with_capacity(20);
+    for f in 0..20 {
+        let mut lines = Vec::with_capacity(100);
+        for l in 0..100 {
+            lines.push(DiffLine {
+                kind: if l % 3 == 0 {
+                    DiffLineKind::Added
+                } else {
+                    DiffLineKind::Context
+                },
+                old_number: Some(l + 1),
+                new_number: Some(l + 1),
+                text: format!("let value_{f}_{l} = compute_something(arg_{l});"),
+                highlights: if l % 3 == 0 { vec![4..14] } else { Vec::new() },
+            });
+        }
+        diff_files.push(DiffFile {
+            path: format!("src/mod_{f:02}.rs"),
+            renamed_from: None,
+            change: DiffFileChange::Modified,
+            lines,
+            added: 34,
+            removed: 0,
+            widest: 48,
+            note: None,
+        });
+    }
+    let mut collapsed: HashSet<String> = (0..10).map(|i| format!("src/collapsed_{i}.rs")).collect();
+    let mut annotations = DiffAnnotations::default();
+    for c in 0..40 {
+        let file = format!("src/mod_{:02}.rs", c % 20);
+        annotations.comments.push(DiffComment {
+            project: project_id,
+            file: file.clone(),
+            line: c + 1,
+            anchor: "anchor".to_owned(),
+            body: format!("review comment {c}"),
+            sent: false,
+            resolved: false,
+        });
+        annotations
+            .note_heights
+            .entry(file)
+            .or_default()
+            .insert((project_id, c + 1), 42.0 + c as f32);
+    }
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 500.0),
+        )),
+        ..Default::default()
+    };
+    let mut diff_cache = DiffRenderCache::default();
+    let draw_diff = |collapsed: &mut HashSet<String>,
+                     annotations: &mut DiffAnnotations,
+                     cache: &mut DiffRenderCache| {
+        let _ = ctx.run_ui(raw_input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut action = None;
+                diff_pane_with_cache(
+                    ui,
+                    &diff_files,
+                    collapsed,
+                    palette,
+                    320.0,
+                    project_id,
+                    annotations,
+                    &mut action,
+                    false,
+                    Some(cache),
+                );
+            });
+        });
+    };
+    draw_diff(&mut collapsed, &mut annotations, &mut diff_cache);
+    let diff_builds_1 = diff_cache.row_builds();
+    let t2 = Instant::now();
+    for _ in 0..100 {
+        draw_diff(&mut collapsed, &mut annotations, &mut diff_cache);
+    }
+    let diff_pane_us = t2.elapsed().as_secs_f64() * 1e6 / 100.0;
+    assert_eq!(diff_cache.row_builds(), diff_builds_1);
+
+    // 3. file_tree_rows_cached (12k nodes, 100 steady frames)
+    let tree = build_file_tree(&paths_12k);
+    let mut expanded = HashSet::new();
+    for i in 0..50 {
+        expanded.insert((project_id, PathBuf::from(format!("src/dir_{:02}", i % 20))));
+        expanded.insert((
+            project_id,
+            PathBuf::from(format!("src/dir_{:02}/sub_{:02}", i % 20, i % 20)),
+        ));
+    }
+    let badges: HashMap<String, String> = (0..100)
+        .map(|i| {
+            (
+                format!(
+                    "src/dir_{:02}/sub_{:02}/file_{i:05}.rs",
+                    i / 600,
+                    (i / 30) % 20
+                ),
+                "M".to_owned(),
+            )
+        })
+        .collect();
+    let mut tree_cache = FileTreeRowCache::default();
+    let draw_tree = |cache: &mut FileTreeRowCache| {
+        let _ = ctx.run_ui(raw_input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut actions = Vec::new();
+                file_tree_rows_cached(
+                    ui,
+                    &tree,
+                    project_id,
+                    &expanded,
+                    &badges,
+                    None,
+                    false,
+                    palette,
+                    &mut actions,
+                    Some(cache),
+                );
+            });
+        });
+    };
+    draw_tree(&mut tree_cache);
+    assert_eq!(tree_cache.builds(), 1);
+    let t3 = Instant::now();
+    for _ in 0..100 {
+        draw_tree(&mut tree_cache);
+    }
+    let tree_frame_us = t3.elapsed().as_secs_f64() * 1e6 / 100.0;
+    assert_eq!(tree_cache.builds(), 1);
+    assert_eq!(tree_cache.hits(), 100);
+
+    // 4. ensure_sidebar_view_cache (100 sessions, 500 steady frames)
+    let _ = app.ensure_sidebar_view_cache();
+    let sb_builds_1 = app.sidebar_view_cache.builds;
+    let sb_hits_0 = app.sidebar_view_cache.hits;
+    let t4 = Instant::now();
+    for _ in 0..500 {
+        let data = black_box(app.ensure_sidebar_view_cache());
+        assert!(!data.projects.is_empty());
+    }
+    let sidebar_cache_us = t4.elapsed().as_secs_f64() * 1e6 / 500.0;
+    assert_eq!(app.sidebar_view_cache.builds, sb_builds_1);
+    assert_eq!(app.sidebar_view_cache.hits - sb_hits_0, 500);
+
+    println!(
+        "METRIC b1_ui_frame_caches palette_empty_us={palette_empty_us:.2} palette_query_us={palette_query_us:.2} diff_pane_us={diff_pane_us:.2} tree_frame_us={tree_frame_us:.2} sidebar_cache_us={sidebar_cache_us:.2}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_markdown_view_caching() {
+    let mut md = String::new();
+    for i in 0..50 {
+        md.push_str(&format!("# Heading {i}\n\n"));
+        md.push_str(&format!(
+            "- [x] Bullet item **{i}** with `inline_code_{i}` and [link](https://example.com/{i})\n\n"
+        ));
+        md.push_str(&format!(
+            "> Quote block *{i}* explaining `state_{i}` in detail.\n\n"
+        ));
+        md.push_str(&format!("```rust\nlet v_{i} = {i} + 1;\n```\n\n"));
+    }
+    md.push_str("| column_a | column_b | column_c |\n");
+    md.push_str("|----------|----------|----------|\n");
+    for r in 0..50 {
+        md.push_str(&format!("| row_{r} | **value_{r}** | `cell_code_{r}` |\n"));
+    }
+
+    let palette = AppTheme::Dark.palette();
+    let mut cache = MarkdownPreviewCache::default();
+    let doc = cache.document_for(&md, palette);
+    assert!(doc.blocks.len() >= 200, "blocks={}", doc.blocks.len());
+
+    let ctx = egui::Context::default();
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(960.0, 40_000.0),
+        )),
+        ..Default::default()
+    };
+    let run_frame = || {
+        let _ = ctx.run_ui(raw_input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                markdown_view(ui, doc, palette);
+            });
+        });
+    };
+
+    let t0 = Instant::now();
+    run_frame();
+    let frame1_us = t0.elapsed().as_secs_f64() * 1e6;
+    let frame1_builds = doc.galley_builds();
+    let frame1_hits = doc.galley_hits();
+    assert!(frame1_builds > 0);
+
+    let t1 = Instant::now();
+    for _ in 0..19 {
+        run_frame();
+    }
+    let steady_us_per_frame = t1.elapsed().as_secs_f64() * 1e6 / 19.0;
+    let steady_builds = doc.galley_builds() - frame1_builds;
+    let steady_hits = doc.galley_hits() - frame1_hits;
+    assert_eq!(steady_builds, 0);
+    assert!(steady_hits > 0);
+
+    println!(
+        "METRIC b2_markdown_view blocks={} frame1_us={frame1_us:.2} steady_us_per_frame={steady_us_per_frame:.2} frame1_builds={frame1_builds} steady_builds={steady_builds} steady_hits={steady_hits}",
+        doc.blocks.len()
+    );
+}
+
+#[test]
+pub(crate) fn perf_syntax_theme_cache() {
+    use std::hint::black_box;
+
+    let mut snippet_64 = String::new();
+    for i in 0..64 {
+        snippet_64.push_str(&format!(
+            "pub fn compute_{i:02}(input: &str) -> usize {{ input.len() + {i} }} // line {i}\n"
+        ));
+    }
+    let mut text_3000 = String::new();
+    for i in 0..3_000 {
+        text_3000.push_str(&format!(
+            "let item_{i:04}: usize = transform_value({i}, \"sample\");\n"
+        ));
+    }
+
+    let palettes = [
+        AppTheme::Dark.palette(),
+        AppTheme::Light.palette(),
+        AppTheme::HighContrast.palette(),
+    ];
+    for p in palettes {
+        let _ = black_box(syntax_layout(&snippet_64, EditorLanguage::Rust, p));
+    }
+
+    let t0 = Instant::now();
+    for i in 0..500 {
+        let job = black_box(syntax_layout(
+            &snippet_64,
+            EditorLanguage::Rust,
+            palettes[i % palettes.len()],
+        ));
+        assert_eq!(job.text.len(), snippet_64.len());
+    }
+    let syntax_500_us = t0.elapsed().as_secs_f64() * 1e6;
+
+    let t1 = Instant::now();
+    for _ in 0..20 {
+        let mut cache = EditorTextLayoutCache::default();
+        let entry = cache.layout_for(&text_3000, EditorLanguage::Rust, palettes[0]);
+        assert_eq!(entry.line_count, 3_000);
+        assert!(entry.line_numbers.ends_with("3000"));
+        black_box(entry.widest_line);
+    }
+    let gutter_miss_us = t1.elapsed().as_secs_f64() * 1e6 / 20.0;
+
+    println!(
+        "METRIC b3_syntax_theme_cache syntax_500_us={syntax_500_us:.2} syntax_per_call_us={:.2} gutter_3000_miss_us={gutter_miss_us:.2}",
+        syntax_500_us / 500.0
+    );
+}
+
+#[test]
+pub(crate) fn perf_terminal_pipeline() {
+    use crate::terminal_output::{
+        classify_captured_snapshot, terminal_output_fingerprint, StreamedTerminalUpdate,
+    };
+    use std::hint::black_box;
+
+    let mut base = String::new();
+    for i in 0..5_000 {
+        base.push_str(&format!(
+            "\x1b[38;5;75mline {i:04}\x1b[0m: status=ok path=src/ui/terminal.rs:42 url=https://example.com/item/{i}\n"
+        ));
+    }
+    let mut edited = base.replacen("line 2500", "line 2500_edited target_needle", 1);
+    assert_eq!(base.lines().count(), edited.lines().count());
+
+    let (inc0, jobs0, ids0) = terminal_line_layouts_incremental(&base, AppTheme::Dark, None);
+    assert_eq!(jobs0.len(), 5_001);
+    assert_eq!(ids0.len(), 5_001);
+    let (inc_check, jobs_check, _) =
+        terminal_line_layouts_incremental(&edited, AppTheme::Dark, Some(&inc0));
+    assert_eq!(inc_check.parsed_lines(), 1);
+    assert_eq!(
+        jobs_check[2500].text.as_str(),
+        "line 2500_edited target_needle: status=ok path=src/ui/terminal.rs:42 url=https://example.com/item/2500"
+    );
+
+    let t0 = Instant::now();
+    for _ in 0..50 {
+        let (inc, jobs, ids) = black_box(terminal_line_layouts_incremental(
+            &edited,
+            AppTheme::Dark,
+            Some(&inc0),
+        ));
+        assert_eq!(inc.parsed_lines(), 1);
+        assert_eq!(jobs.len(), 5_001);
+        assert_eq!(ids.len(), 5_001);
+    }
+    let incremental_1change_us = t0.elapsed().as_secs_f64() * 1e6 / 50.0;
+
+    // SGR-dense 5,000 lines (20 SGR sequences per line)
+    let mut dense = String::with_capacity(5_000 * 320);
+    let mut dense_line = String::new();
+    for seg in 0..20 {
+        dense_line.push_str(&format!(
+            "\x1b[1;38;5;{};48;5;{}mS{seg:02}\x1b[0m",
+            (seg * 7 + 16) % 231,
+            (seg * 3 + 232) % 255
+        ));
+    }
+    for _ in 0..5_000 {
+        dense.push_str(&dense_line);
+        dense.push('\n');
+    }
+    let palette = AppTheme::Dark.palette();
+    let t1 = Instant::now();
+    for _ in 0..10 {
+        let lines = black_box(terminal_line_layouts(&dense, palette));
+        assert_eq!(lines.len(), 5_001);
+        assert!(!lines[0].sections.is_empty());
+    }
+    let sgr_dense_5000_us = t1.elapsed().as_secs_f64() * 1e6 / 10.0;
+
+    // Search + target extraction on 5,000 lines
+    edited.push_str("tail target_needle match\n");
+    let search_jobs = terminal_line_layouts(&edited, palette);
+    let t2 = Instant::now();
+    for _ in 0..50 {
+        let matches = black_box(terminal_search_matches(&search_jobs, "target_needle"));
+        assert_eq!(matches.len(), 2);
+    }
+    let search_5000_us = t2.elapsed().as_secs_f64() * 1e6 / 50.0;
+
+    let target_lines: Vec<&str> = search_jobs.iter().map(|j| j.text.as_str()).collect();
+    let t3 = Instant::now();
+    for _ in 0..10 {
+        let mut total_targets = 0usize;
+        for line in &target_lines {
+            total_targets += black_box(terminal_targets(line)).len();
+        }
+        assert!(total_targets >= 10_000);
+    }
+    let targets_5000_us = t3.elapsed().as_secs_f64() * 1e6 / 10.0;
+
+    // Output fingerprint + classify_captured_snapshot
+    let t4 = Instant::now();
+    for _ in 0..200 {
+        black_box(terminal_output_fingerprint(&edited));
+    }
+    let fp_us = t4.elapsed().as_secs_f64() * 1e6 / 200.0;
+
+    let session_id = Uuid::new_v4();
+    let mut worker_inc = None;
+    let mut last_delivered = None;
+    let capture_a = TerminalCapture {
+        output: base.clone(),
+        cursor: Some(TerminalCursor {
+            x: 1,
+            y: 1,
+            pane_rows: 40,
+        }),
+    };
+    let first = classify_captured_snapshot(
+        session_id,
+        capture_a,
+        AppTheme::Dark,
+        &mut worker_inc,
+        &mut last_delivered,
+    );
+    assert!(matches!(first, Some(StreamedTerminalUpdate::Full { .. })));
+
+    let t5 = Instant::now();
+    for step in 0..200 {
+        let cap = TerminalCapture {
+            output: base.clone(),
+            cursor: Some(TerminalCursor {
+                x: (step % 80) as u16,
+                y: 1,
+                pane_rows: 40,
+            }),
+        };
+        let update = black_box(classify_captured_snapshot(
+            session_id,
+            cap,
+            AppTheme::Dark,
+            &mut worker_inc,
+            &mut last_delivered,
+        ));
+        assert!(matches!(
+            update,
+            Some(StreamedTerminalUpdate::CursorOnly { .. })
+        ));
+    }
+    let classify_cursor_us = t5.elapsed().as_secs_f64() * 1e6 / 200.0;
+
+    println!(
+        "METRIC b4_terminal incremental_1change_us={incremental_1change_us:.2} sgr_dense_5000_us={sgr_dense_5000_us:.2} search_5000_us={search_5000_us:.2} targets_5000_us={targets_5000_us:.2} fp_us={fp_us:.2} classify_cursor_us={classify_cursor_us:.2}"
+    );
+}
+
+#[test]
+pub(crate) fn perf_knowledge_pipeline() {
+    use std::hint::black_box;
+
+    let root = temporary_directory("perf-m5-knowledge");
+    let embedder = KnowledgeTestEmbedder::new();
+    let (mut database, db_path) = enabled_knowledge_database(&root);
+    let q_vec = embedder
+        .embed(&[query_input("retry crashed terminal")])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut ortho = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+    ortho[0] = 1.0;
+
+    let mut entry_ids = Vec::with_capacity(2_000);
+    database
+        .connection_for_tests()
+        .execute_batch("BEGIN")
+        .unwrap();
+    for i in 0..2_000 {
+        let vec = if i < 20 {
+            blended(&q_vec, &ortho, (i as f32) * 0.01)
+        } else {
+            let mut v = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+            v[(i % (EMBEDDING_DIMENSIONS - 1)) + 1] = 1.0;
+            v[0] = (i as f32) * 1e-4;
+            normalised(&v)
+        };
+        let id = insert_entry_row(
+            &database,
+            (
+                &format!("Entry title {i:04}"),
+                &format!("Entry body {i:04} with deterministic context."),
+            ),
+            &vec,
+            false,
+        );
+        entry_ids.push(id);
+    }
+    database
+        .connection_for_tests()
+        .execute_batch("COMMIT")
+        .unwrap();
+
+    // 1. KnowledgeDatabase::open x 100
+    let t0 = Instant::now();
+    for _ in 0..100 {
+        let reopened = black_box(KnowledgeDatabase::open(&db_path).unwrap());
+        assert!(reopened.enabled().unwrap());
+    }
+    let open_100_us = t0.elapsed().as_secs_f64() * 1e6;
+
+    // 2. search_entries over 2,000 entries x 768 dims (20 queries)
+    let t1 = Instant::now();
+    for _ in 0..20 {
+        let hits =
+            black_box(search_entries(&database, &embedder, "retry crashed terminal", 50).unwrap());
+        assert!(!hits.is_empty());
+        assert!(hits[0].similarity >= hits[hits.len() - 1].similarity);
+    }
+    let search_2000_us = t1.elapsed().as_secs_f64() * 1e6 / 20.0;
+
+    // 3. record_references x 100 entries (10 rounds)
+    let first_100 = &entry_ids[..100];
+    let t2 = Instant::now();
+    for _ in 0..10 {
+        database.record_references(first_100, now()).unwrap();
+    }
+    let record_refs_100_us = t2.elapsed().as_secs_f64() * 1e6 / 10.0;
+
+    // 4. run_project with existing sources + 25 conversations
+    database
+        .connection_for_tests()
+        .execute_batch("BEGIN")
+        .unwrap();
+    for i in 0..100 {
+        let src = test_source(&embedder, &format!("existing source text {i}"));
+        database
+            .connection_for_tests()
+            .execute(
+                "INSERT INTO sources (entry_id, provider, session_id, transcript_path, exchange_index, recorded_at, text, vector)
+                 VALUES (?1, 'claude', ?2, ?3, 0, ?4, ?5, ?6)",
+                rusqlite::params![
+                    entry_ids[i % 20],
+                    format!("s-{i:03}"),
+                    "/nonexistent/s.jsonl",
+                    now() as i64,
+                    src.text,
+                    vector_to_blob(&src.vector),
+                ],
+            )
+            .unwrap();
+    }
+    database
+        .connection_for_tests()
+        .execute_batch("COMMIT")
+        .unwrap();
+
+    let mut sessions = Vec::with_capacity(25);
+    let mut answers = Vec::new();
+    for i in 0..25 {
+        let transcript = root.join(format!("session-{i:02}.jsonl"));
+        write_claude_transcript(
+            &transcript,
+            &[&format!(
+                "How do we handle topic {i}?\n\nWe follow rule {i} in src/knowledge.rs and verify with cargo test."
+            )],
+        );
+        sessions.push(claude_session(&transcript, &format!("sess-{i:02}")));
+        answers.push(JudgeOutcome::Answer("[]".to_owned()));
+    }
+    let judge = RecordingJudge::answering(answers);
+    let t3 = Instant::now();
+    let report = run_project(
+        &mut database,
+        &sessions,
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    let run_project_us = t3.elapsed().as_secs_f64() * 1e6;
+    assert_eq!(report.processed, KNOWLEDGE_SESSIONS_PER_RUN);
+
+    // 5. principal_plane on 500 x 768-dim vectors
+    let map_vecs: Vec<Vec<f32>> = (0..500)
+        .map(|i| {
+            let mut v = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+            for (d, slot) in v.iter_mut().enumerate() {
+                *slot = ((i * 31 + d * 17) as f32).sin();
+            }
+            normalised(&v)
+        })
+        .collect();
+    let map_refs: Vec<&[f32]> = map_vecs.iter().map(Vec::as_slice).collect();
+    let t4 = Instant::now();
+    for _ in 0..10 {
+        let coords = black_box(principal_plane(&map_refs));
+        assert_eq!(coords.len(), 500);
+        assert!(coords[0][0].is_finite() && coords[0][1].is_finite());
+    }
+    let principal_plane_us = t4.elapsed().as_secs_f64() * 1e6 / 10.0;
+
+    println!(
+        "METRIC b5_knowledge open_100_us={open_100_us:.2} search_2000_us={search_2000_us:.2} record_refs_100_us={record_refs_100_us:.2} run_project_25_us={run_project_us:.2} principal_plane_500_us={principal_plane_us:.2}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_exec_tmux_git_fonts() {
+    use std::hint::black_box;
+
+    // 1. 100 short /bin/echo subprocess calls via run_command_with_timeout
+    let t0 = Instant::now();
+    for _ in 0..100 {
+        let mut cmd = Command::new("/bin/echo");
+        cmd.arg("ok");
+        let out = run_command_with_timeout(&mut cmd, Duration::from_secs(5)).unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"ok\n");
+    }
+    let exec_100_us = t0.elapsed().as_secs_f64() * 1e6;
+
+    // 2. TmuxPanes::observation + parse_ps_cpu_centis x 1,000
+    let mut stdout = String::new();
+    for s in 0..20 {
+        for p in 0..3 {
+            let active = if p == 0 { "1" } else { "0" };
+            stdout.push_str(&format!(
+                "{active}\t0\t0\t/dev/ttys0{s:02}\toperon-s{s:02}\n"
+            ));
+        }
+    }
+    let panes = tmux_panes_result(true, &stdout, "");
+    let t1 = Instant::now();
+    for i in 0..1_000 {
+        let obs = black_box(panes.observation(&format!("operon-s{:02}", i % 20)));
+        assert_eq!(obs.state, TmuxState::Alive);
+    }
+    let tmux_obs_1000_us = t1.elapsed().as_secs_f64() * 1e6;
+
+    let samples = ["0:01.23", "12:34:56", "2-03:04:05"];
+    let t2 = Instant::now();
+    for i in 0..1_000 {
+        let val = black_box(parse_ps_cpu_centis(samples[i % samples.len()]));
+        assert!(val.is_some());
+    }
+    let ps_centis_1000_us = t2.elapsed().as_secs_f64() * 1e6;
+
+    // 3. parse_unified_diff (word-level LCS changed_spans) on 1,000 modified lines
+    let mut diff_text =
+        String::from("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n");
+    for h in 0..50 {
+        diff_text.push_str(&format!("@@ -{},20 +{},20 @@\n", h * 20 + 1, h * 20 + 1));
+        for l in 0..20 {
+            diff_text.push_str(&format!(
+                "-fn process_item_{l}(ctx: &Context, old_val_{h}: usize, flag: bool) -> Result<usize> {{ ok({l}) }}\n"
+            ));
+        }
+        for l in 0..20 {
+            diff_text.push_str(&format!(
+                "+fn process_item_{l}(ctx: &Context, new_val_{h}: usize, flag: bool) -> Result<usize> {{ ok({l}) }}\n"
+            ));
+        }
+    }
+    let t3 = Instant::now();
+    for _ in 0..5 {
+        let parsed = black_box(parse_unified_diff(&diff_text));
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].lines.iter().any(|l| !l.highlights.is_empty()));
+    }
+    let diff_lcs_1000_us = t3.elapsed().as_secs_f64() * 1e6 / 5.0;
+
+    // 4. configure_macos_fonts font_data bytes & warm switch time
+    let ctx_cold = egui::Context::default();
+    let t4 = Instant::now();
+    configure_macos_fonts(&ctx_cold, TerminalFont::default());
+    let _ = ctx_cold.run_ui(egui::RawInput::default(), |_| {});
+    let font_cold_us = t4.elapsed().as_secs_f64() * 1e6;
+
+    let (font_data_count, font_data_bytes) = ctx_cold.fonts_mut(|fonts| {
+        let defs = fonts.definitions();
+        let bytes: usize = defs
+            .font_data
+            .values()
+            .map(|fd| (*fd.font).as_ref().len())
+            .sum();
+        (defs.font_data.len(), bytes)
+    });
+
+    let fonts_cycle = [
+        TerminalFont::SarasaMonoJ,
+        TerminalFont::SarasaTermJ,
+        TerminalFont::SarasaMonoK,
+        TerminalFont::SarasaFixedJ,
+    ];
+    let t5 = Instant::now();
+    for i in 0..12 {
+        configure_macos_fonts(&ctx_cold, fonts_cycle[i % fonts_cycle.len()]);
+    }
+    let font_warm_switch_us = t5.elapsed().as_secs_f64() * 1e6 / 12.0;
+
+    println!(
+        "METRIC b6_exec_tmux_git_fonts exec_100_us={exec_100_us:.2} exec_per_call_us={:.2} tmux_obs_1000_us={tmux_obs_1000_us:.2} ps_centis_1000_us={ps_centis_1000_us:.2} diff_lcs_1000_us={diff_lcs_1000_us:.2} font_cold_us={font_cold_us:.2} font_warm_switch_us={font_warm_switch_us:.2} font_data_count={font_data_count} font_data_bytes={font_data_bytes}",
+        exec_100_us / 100.0
+    );
+}
+
+#[test]
+pub(crate) fn chal2_b5_cosine_blob_and_top_k_differential_equivalence() {
+    let root = temporary_directory("chal2-b5-topk");
+    let embedder = KnowledgeTestEmbedder::new();
+    let (database, _) = enabled_knowledge_database(&root);
+    let q_text = "retry crashed terminal";
+    let q_vec = embedder
+        .embed(&[query_input(q_text)])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let q2_text = "release package macos";
+    let q2_vec = embedder
+        .embed(&[query_input(q2_text)])
+        .unwrap()
+        .pop()
+        .unwrap();
+
+    let mut ortho = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+    ortho[0] = 1.0;
+
+    let tie_vec = blended(&q_vec, &ortho, 0.12);
+    let high_vec = blended(&q_vec, &ortho, 0.03);
+    let mid_vec = blended(&q_vec, &ortho, 0.20);
+    let q2_hit_vec = blended(&q2_vec, &ortho, 0.02);
+
+    database
+        .connection_for_tests()
+        .execute_batch("BEGIN")
+        .unwrap();
+    for i in 0..8 {
+        insert_entry_row(
+            &database,
+            (&format!("Tie {i}"), &format!("Tie body {i}")),
+            &tie_vec,
+            false,
+        );
+    }
+    insert_entry_row(&database, ("High unpinned", "body"), &high_vec, false);
+    insert_entry_row(&database, ("Mid unpinned", "body"), &mid_vec, false);
+    insert_entry_row(&database, ("Q2 pinned", "body"), &q2_hit_vec, true);
+    insert_entry_row(&database, ("Q2 unpinned", "body"), &q2_hit_vec, false);
+    insert_entry_row(
+        &database,
+        ("Zero norm", "zero"),
+        &vec![0.0_f32; EMBEDDING_DIMENSIONS],
+        false,
+    );
+    insert_entry_row(
+        &database,
+        ("NaN vec", "nan"),
+        &vec![f32::NAN; EMBEDDING_DIMENSIONS],
+        false,
+    );
+    database
+        .connection_for_tests()
+        .execute(
+            "INSERT INTO entries (kind, title, body, created_at, reinforced_at, referenced_at,
+                                  reference_count, recurrences, pinned, vector)
+             VALUES ('fact', 'Corrupt blob', 'bad len', 10, 10, 10, 0, 0, 0, ?1)",
+            rusqlite::params![vec![1_u8; 16]],
+        )
+        .unwrap();
+    database
+        .connection_for_tests()
+        .execute_batch("COMMIT")
+        .unwrap();
+
+    // Verify cosine_blob vs cosine on valid, zero, NaN, and malformed blobs.
+    assert!(cosine_blob(&q_vec, &[0u8; 16]).is_none());
+    assert!(cosine_blob(&[1.0; 4], &vector_to_blob(&q_vec)).is_none());
+    assert_eq!(
+        cosine_blob(
+            &q_vec,
+            &vector_to_blob(&vec![0.0_f32; EMBEDDING_DIMENSIONS])
+        ),
+        Some(0.0)
+    );
+    assert!(cosine_blob(
+        &q_vec,
+        &vector_to_blob(&vec![f32::NAN; EMBEDDING_DIMENSIONS])
+    )
+    .unwrap()
+    .is_nan());
+    assert!(
+        (cosine_blob(&q_vec, &vector_to_blob(&tie_vec)).unwrap() - cosine(&q_vec, &tie_vec)).abs()
+            < 1e-6
+    );
+
+    // Reference oracle for search_entries across limit = 0, 1, 3, 50.
+    let all_entries: HashMap<i64, KnowledgeEntry> = database
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.id, entry))
+        .collect();
+    let entry_vecs = database.entry_vectors().unwrap();
+    for limit in [0_usize, 1, 3, 50] {
+        let actual = search_entries(&database, &embedder, q_text, limit).unwrap();
+        let expected: Vec<(i64, f32)> = if limit == 0 {
+            Vec::new()
+        } else {
+            let mut scored: Vec<(i64, f32)> = entry_vecs
+                .iter()
+                .map(|(id, vec)| (*id, cosine(&q_vec, vec)))
+                .filter(|(_, sim)| *sim >= KNOWLEDGE_SEARCH_MIN_COSINE)
+                .collect();
+            scored.sort_by(|left, right| right.1.total_cmp(&left.1));
+            scored.truncate(limit);
+            scored
+        };
+        let actual_ids: Vec<(i64, f32)> = actual
+            .iter()
+            .map(|hit| (hit.entry.id, hit.similarity))
+            .collect();
+        assert_eq!(
+            actual_ids, expected,
+            "search_entries mismatch for limit={limit}"
+        );
+        for hit in &actual {
+            assert_eq!(&hit.entry, &all_entries[&hit.entry.id]);
+        }
+    }
+
+    // Reference oracle for related_entries: empty, multi-query, NaN query, pinned excluded.
+    assert!(database.related_entries(&[]).unwrap().is_empty());
+    let queries = vec![
+        vec![f32::NAN; EMBEDDING_DIMENSIONS],
+        q_vec.clone(),
+        q2_vec.clone(),
+    ];
+    let related = database.related_entries(&queries).unwrap();
+    let mut expected_related: Vec<(i64, f32)> = entry_vecs
+        .iter()
+        .filter(|(id, _)| !all_entries[id].pinned)
+        .map(|(id, vec)| {
+            let best = queries
+                .iter()
+                .map(|query| cosine(query, vec))
+                .fold(f32::MIN, f32::max);
+            (*id, best)
+        })
+        .filter(|(_, sim)| *sim >= KNOWLEDGE_SEARCH_MIN_COSINE)
+        .collect();
+    expected_related.sort_by(|left, right| right.1.total_cmp(&left.1));
+    expected_related.truncate(KNOWLEDGE_JUDGE_KNOWN_ENTRIES);
+    let actual_related_ids: Vec<i64> = related.iter().map(|entry| entry.id).collect();
+    let expected_related_ids: Vec<i64> = expected_related.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(actual_related_ids, expected_related_ids);
+
+    // Reference oracle for search_indexed_sessions across enabled + disabled projects.
+    let p1 = Uuid::new_v4();
+    let p2 = Uuid::new_v4();
+    let p_disabled = Uuid::new_v4();
+    let db1 = KnowledgeDatabase::open(&knowledge_database_path(&root, p1)).unwrap();
+    db1.set_enabled(true).unwrap();
+    let db2 = KnowledgeDatabase::open(&knowledge_database_path(&root, p2)).unwrap();
+    db2.set_enabled(true).unwrap();
+    let db3 = KnowledgeDatabase::open(&knowledge_database_path(&root, p_disabled)).unwrap();
+    db3.set_enabled(false).unwrap();
+
+    for (idx, vec) in [
+        ("s1-tie-a", &tie_vec),
+        ("s1-tie-b", &tie_vec),
+        ("s1-zero", &vec![0.0_f32; EMBEDDING_DIMENSIONS]),
+        ("s1-nan", &vec![f32::NAN; EMBEDDING_DIMENSIONS]),
+    ] {
+        let row = ConversationRow {
+            provider: CliProvider::Claude,
+            session_id: idx.to_owned(),
+            transcript_path: root.join(format!("{idx}.jsonl")),
+            mtime: 100,
+            size: 10,
+            cursor: 1,
+            state: ConversationState::Pending,
+            attempts: 0,
+            processed_at: 100,
+            paused_at: None,
+            title: Some(idx.to_owned()),
+            indexed: true,
+        };
+        db1.save_conversation(&row).unwrap();
+        db1.index_conversation(CliProvider::Claude, idx, idx, vec)
+            .unwrap();
+    }
+    // Also insert a malformed-length vector blob directly in sessions.
+    db1.connection_for_tests()
+        .execute(
+            "INSERT INTO sessions (provider, session_id, transcript_path, mtime, size, vector)
+             VALUES ('claude', 's1-corrupt', '/tmp/c.jsonl', 100, 10, ?1)",
+            rusqlite::params![vec![0_u8; 8]],
+        )
+        .unwrap();
+
+    for (idx, vec) in [("s2-high", &high_vec), ("s2-tie-c", &tie_vec)] {
+        let row = ConversationRow {
+            provider: CliProvider::Codex,
+            session_id: idx.to_owned(),
+            transcript_path: root.join(format!("{idx}.jsonl")),
+            mtime: 200,
+            size: 20,
+            cursor: 1,
+            state: ConversationState::Pending,
+            attempts: 0,
+            processed_at: 200,
+            paused_at: None,
+            title: Some(idx.to_owned()),
+            indexed: true,
+        };
+        db2.save_conversation(&row).unwrap();
+        db2.index_conversation(CliProvider::Codex, idx, idx, vec)
+            .unwrap();
+    }
+    let disabled_row = ConversationRow {
+        provider: CliProvider::Claude,
+        session_id: "s3-disabled".to_owned(),
+        transcript_path: root.join("s3.jsonl"),
+        mtime: 300,
+        size: 30,
+        cursor: 1,
+        state: ConversationState::Pending,
+        attempts: 0,
+        processed_at: 300,
+        paused_at: None,
+        title: Some("disabled".to_owned()),
+        indexed: true,
+    };
+    db3.save_conversation(&disabled_row).unwrap();
+    db3.index_conversation(CliProvider::Claude, "s3-disabled", "s3", &high_vec)
+        .unwrap();
+
+    let projects = vec![
+        (p1, "proj1".to_owned()),
+        (p2, "proj2".to_owned()),
+        (p_disabled, "proj3".to_owned()),
+    ];
+    for limit in [0_usize, 1, 2, 50] {
+        let hits = search_indexed_sessions(&root, &projects, &embedder, q_text, limit).unwrap();
+        let expected_ids: Vec<&str> = match limit {
+            0 => vec![],
+            1 => vec!["s2-high"],
+            2 => vec!["s2-high", "s1-tie-a"],
+            _ => vec!["s2-high", "s1-tie-a", "s1-tie-b", "s2-tie-c"],
+        };
+        let actual_ids: Vec<&str> = hits.iter().map(|hit| hit.session_id.as_str()).collect();
+        assert_eq!(
+            actual_ids, expected_ids,
+            "search_indexed_sessions mismatch for limit={limit}"
+        );
+    }
+
+    // add_or_reinforce on DB with zero-norm + corrupt blobs: zero-norm does not reinforce.
+    let (clean_db, _) = enabled_knowledge_database(&root);
+    insert_entry_row(
+        &clean_db,
+        ("zero", "zero"),
+        &vec![0.0_f32; EMBEDDING_DIMENSIONS],
+        false,
+    );
+    clean_db
+        .connection_for_tests()
+        .execute(
+            "INSERT INTO entries (kind, title, body, created_at, reinforced_at, referenced_at,
+                                  reference_count, recurrences, pinned, vector)
+             VALUES ('fact', 'corrupt', 'bad', 1, 1, 1, 0, 0, 0, ?1)",
+            rusqlite::params![vec![0_u8; 12]],
+        )
+        .unwrap();
+    let new_entry = NewEntry {
+        kind: KnowledgeKind::Decision,
+        title: "Fresh entry".to_owned(),
+        body: "Fresh body".to_owned(),
+        verified: true,
+        vector: high_vec.clone(),
+    };
+    let src = test_source(&embedder, HELD_OUT_KEEP[0]);
+    let outcome1 = clean_db
+        .add_or_reinforce(&new_entry, &src, 10, true)
+        .unwrap();
+    assert!(matches!(outcome1, AddOutcome::Added(_)));
+    let outcome2 = clean_db
+        .add_or_reinforce(&new_entry, &src, 20, true)
+        .unwrap();
+    assert_eq!(
+        outcome2,
+        AddOutcome::Reinforced(match outcome1 {
+            AddOutcome::Added(id) => id,
+            _ => unreachable!(),
+        })
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn chal2_b5_database_open_migration_layout_and_record_references_atomicity() {
+    let root = temporary_directory("chal2-b5-db");
+
+    // 1. Reopen after DROP TABLE layout; when user_version == 1.
+    let (database, db_path) = enabled_knowledge_database(&root);
+    let e1 = insert_entry_row(
+        &database,
+        ("E1", "B1"),
+        &vec![0.1_f32; EMBEDDING_DIMENSIONS],
+        false,
+    );
+    let e2 = insert_entry_row(
+        &database,
+        ("E2", "B2"),
+        &vec![0.2_f32; EMBEDDING_DIMENSIONS],
+        false,
+    );
+    let e3 = insert_entry_row(
+        &database,
+        ("E3", "B3"),
+        &vec![0.3_f32; EMBEDDING_DIMENSIONS],
+        false,
+    );
+    database
+        .connection_for_tests()
+        .execute_batch("DROP TABLE layout;")
+        .unwrap();
+    let user_ver: i64 = database
+        .connection_for_tests()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(user_ver, 1);
+    drop(database);
+
+    let mut reopened = KnowledgeDatabase::open(&db_path).unwrap();
+    assert!(reopened.saved_layout().unwrap().is_empty());
+    assert!(reopened
+        .save_layout(&[SavedPosition {
+            entry_id: e1,
+            x: 1.5,
+            y: -2.5,
+            vector_hash: 42,
+        }])
+        .unwrap()
+        .is_some());
+    assert_eq!(reopened.saved_layout().unwrap().len(), 1);
+
+    // 2. record_references: empty, single, multi, and rollback atomicity.
+    reopened.record_references(&[], 100).unwrap();
+    reopened.record_references(&[e1], 111).unwrap();
+    reopened.record_references(&[e1, e2, e3], 222).unwrap();
+    let entries_before = reopened.entries().unwrap();
+    assert_eq!(entries_before[0].reference_count, 2);
+    assert_eq!(entries_before[0].referenced_at, 222);
+    assert_eq!(entries_before[1].reference_count, 1);
+    assert_eq!(entries_before[2].reference_count, 1);
+
+    // Install a BEFORE UPDATE trigger to fail on e2 mid-batch and assert full rollback.
+    reopened
+        .connection_for_tests()
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER fail_e2 BEFORE UPDATE ON entries
+             WHEN NEW.id = {e2}
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected failure');
+             END;"
+        ))
+        .unwrap();
+    let err = reopened.record_references(&[e1, e2, e3], 999);
+    assert!(err.is_err(), "expected failure from injected trigger");
+    let entries_after = reopened.entries().unwrap();
+    assert_eq!(
+        entries_after[0].reference_count, 2,
+        "e1 must roll back when e2 fails in multi-entry batch"
+    );
+    assert_eq!(entries_after[0].referenced_at, 222);
+    assert_eq!(entries_after[1].reference_count, 1);
+    assert_eq!(entries_after[2].reference_count, 1);
+
+    // Connection must not be left inside an aborted transaction.
+    reopened
+        .connection_for_tests()
+        .execute_batch("DROP TRIGGER temp.fail_e2;")
+        .unwrap();
+    reopened.record_references(&[e1], 333).unwrap();
+    assert_eq!(reopened.entries().unwrap()[0].reference_count, 3);
+    drop(reopened);
+
+    // 3. Legacy DB migration: user_version = 0 without `verified` column.
+    let legacy_no_ver = root.join("legacy_no_ver.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&legacy_no_ver).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE entries (
+                 id INTEGER PRIMARY KEY,
+                 kind TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 body TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 reinforced_at INTEGER NOT NULL,
+                 referenced_at INTEGER NOT NULL,
+                 reference_count INTEGER NOT NULL DEFAULT 0,
+                 recurrences INTEGER NOT NULL DEFAULT 0,
+                 pinned INTEGER NOT NULL DEFAULT 0,
+                 vector BLOB NOT NULL
+             );
+             PRAGMA user_version = 0;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO entries (kind, title, body, created_at, reinforced_at, referenced_at, vector)
+             VALUES ('fact', 'Legacy', 'Old row', 10, 10, 10, ?1)",
+            rusqlite::params![vector_to_blob(&vec![0.1_f32; EMBEDDING_DIMENSIONS])],
+        )
+        .unwrap();
+    }
+    let migrated = KnowledgeDatabase::open(&legacy_no_ver).unwrap();
+    let ver_after: i64 = migrated
+        .connection_for_tests()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(ver_after, 1);
+    let migrated_entries = migrated.entries().unwrap();
+    assert_eq!(migrated_entries.len(), 1);
+    assert!(!migrated_entries[0].verified);
+    drop(migrated);
+    assert_eq!(
+        KnowledgeDatabase::open(&legacy_no_ver)
+            .unwrap()
+            .entries()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 4. Legacy DB migration: user_version = 0 ALREADY having `verified` column.
+    let legacy_has_ver = root.join("legacy_has_ver.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&legacy_has_ver).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE entries (
+                 id INTEGER PRIMARY KEY,
+                 kind TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 body TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 reinforced_at INTEGER NOT NULL,
+                 referenced_at INTEGER NOT NULL,
+                 reference_count INTEGER NOT NULL DEFAULT 0,
+                 recurrences INTEGER NOT NULL DEFAULT 0,
+                 pinned INTEGER NOT NULL DEFAULT 0,
+                 verified INTEGER NOT NULL DEFAULT 0,
+                 vector BLOB NOT NULL
+             );
+             PRAGMA user_version = 0;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO entries (kind, title, body, created_at, reinforced_at, referenced_at, verified, vector)
+             VALUES ('fact', 'Verified legacy', 'Kept', 10, 10, 10, 1, ?1)",
+            rusqlite::params![vector_to_blob(&vec![0.1_f32; EMBEDDING_DIMENSIONS])],
+        )
+        .unwrap();
+    }
+    let migrated2 = KnowledgeDatabase::open(&legacy_has_ver).unwrap();
+    let ver_after2: i64 = migrated2
+        .connection_for_tests()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(ver_after2, 1);
+    assert!(migrated2.entries().unwrap()[0].verified);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn chal2_b5_run_project_source_vectors_cache_consistency() {
+    let root = temporary_directory("chal2-b5-cache");
+    let embedder = KnowledgeTestEmbedder::new();
+
+    // 1. Added: Conv 1 adds entry; Conv 2 in same run_project repeats exact exchange -> skipped via source_vectors cache.
+    {
+        let (mut db, _) = enabled_knowledge_database(&root.join("added"));
+        let t1 = root.join("add-1.jsonl");
+        let t2 = root.join("add-2.jsonl");
+        write_claude_transcript(&t1, &[HELD_OUT_KEEP[0]]);
+        write_claude_transcript(&t2, &[HELD_OUT_KEEP[0]]);
+        let judge = RecordingJudge::answering(vec![judged_answer(&[("cause", ENTRY_RESTORE, 1)])]);
+        let report = run_project(
+            &mut db,
+            &[claude_session(&t1, "a1"), claude_session(&t2, "a2")],
+            &embedder,
+            &judge,
+            now(),
+            knowledge_test_limits(),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(report.added, 1);
+        assert_eq!(
+            judge.calls(),
+            1,
+            "Conv 2 must skip judge because Added pushed source_vectors"
+        );
+    }
+
+    // 2. Reinforced: Pre-existing entry reinforced in Conv 1 -> Conv 2 repeats exchange -> skipped via source_vectors cache.
+    {
+        let (mut db, _) = enabled_knowledge_database(&root.join("reinforced"));
+        db.add_or_reinforce(
+            &golden_entry(&embedder, ENTRY_RELEASE, KnowledgeKind::Procedure),
+            &test_source(&embedder, HELD_OUT_KEEP[4]),
+            now(),
+            true,
+        )
+        .unwrap();
+        let t1 = root.join("reinf-1.jsonl");
+        let t2 = root.join("reinf-2.jsonl");
+        write_claude_transcript(&t1, &[HELD_OUT_KEEP[1]]);
+        write_claude_transcript(&t2, &[HELD_OUT_KEEP[1]]);
+        let judge =
+            RecordingJudge::answering(vec![judged_answer(&[("procedure", ENTRY_RELEASE, 1)])]);
+        let report = run_project(
+            &mut db,
+            &[claude_session(&t1, "r1"), claude_session(&t2, "r2")],
+            &embedder,
+            &judge,
+            now(),
+            knowledge_test_limits(),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(report.reinforced, 1);
+        assert_eq!(
+            judge.calls(),
+            1,
+            "Conv 2 must skip judge because Reinforced pushed source_vectors"
+        );
+    }
+
+    // 3. Replaced: Pre-existing entry replaced in Conv 1 -> Conv 2 repeats exchange -> skipped via source_vectors cache.
+    {
+        let (mut db, _) = enabled_knowledge_database(&root.join("replaced"));
+        let query_vec = embedder
+            .embed(&[query_input(HELD_OUT_KEEP[1])])
+            .unwrap()
+            .pop()
+            .unwrap();
+        insert_entry_row(&db, ENTRY_RETRY, &query_vec, false);
+        let t1 = root.join("repl-1.jsonl");
+        let t2 = root.join("repl-2.jsonl");
+        write_claude_transcript(&t1, &[HELD_OUT_KEEP[1]]);
+        write_claude_transcript(&t2, &[HELD_OUT_KEEP[1]]);
+        let judge = RecordingJudge::answering(vec![JudgeOutcome::Answer(
+            serde_json::json!([{
+                "kind": "fact",
+                "title": "Updated retry rule",
+                "body": "Updated body",
+                "candidate": 1,
+                "replaces": 1
+            }])
+            .to_string(),
+        )]);
+        let report = run_project(
+            &mut db,
+            &[claude_session(&t1, "p1"), claude_session(&t2, "p2")],
+            &embedder,
+            &judge,
+            now(),
+            knowledge_test_limits(),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(report.replaced, 1);
+        assert_eq!(
+            judge.calls(),
+            1,
+            "Conv 2 must skip judge because Replaced pushed source_vectors"
+        );
+    }
+
+    // 4. Refused: DB full of pinned entries -> Conv 1 is Refused -> Conv 2 must NOT see cached source_vectors.
+    {
+        let (mut db, _) = enabled_knowledge_database(&root.join("refused"));
+        db.connection_for_tests().execute_batch("BEGIN").unwrap();
+        let mut ortho = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+        ortho[EMBEDDING_DIMENSIONS - 1] = 1.0;
+        let blob = vector_to_blob(&ortho);
+        let ts = now() as i64;
+        {
+            let mut stmt = db
+                .connection_for_tests()
+                .prepare(
+                    "INSERT INTO entries (kind, title, body, created_at, reinforced_at, referenced_at,
+                                          reference_count, recurrences, pinned, vector)
+                     VALUES ('decision', ?1, 'pinned', ?2, ?2, ?2, 0, 0, 1, ?3)",
+                )
+                .unwrap();
+            for i in 0..KNOWLEDGE_MAX_ENTRIES {
+                stmt.execute(rusqlite::params![format!("Pinned {i}"), ts, &blob])
+                    .unwrap();
+            }
+        }
+        db.connection_for_tests().execute_batch("COMMIT").unwrap();
+
+        let t1 = root.join("ref-1.jsonl");
+        let t2 = root.join("ref-2.jsonl");
+        write_claude_transcript(&t1, &[HELD_OUT_KEEP[3]]);
+        write_claude_transcript(&t2, &[HELD_OUT_KEEP[3]]);
+        let judge = RecordingJudge::answering(vec![
+            judged_answer(&[("decision", ENTRY_WORDS, 1)]),
+            judged_answer(&[("decision", ENTRY_WORDS, 1)]),
+        ]);
+        let report = run_project(
+            &mut db,
+            &[claude_session(&t1, "x1"), claude_session(&t2, "x2")],
+            &embedder,
+            &judge,
+            now(),
+            knowledge_test_limits(),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert!(report.full_of_pinned);
+        assert_eq!(report.added, 0);
+        assert_eq!(
+            judge.calls(),
+            2,
+            "Refused must NOT cache source_vectors for Conv 2"
+        );
+        let src_count: i64 = db
+            .connection_for_tests()
+            .query_row("SELECT COUNT(*) FROM sources", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(src_count, 0);
+    }
+
+    // 5. Disabled mid-run: ClearingJudge disables DB during Conv 1 -> nothing written, stops early.
+    {
+        let project = Uuid::new_v4();
+        let dis_root = root.join("disabled");
+        let path = knowledge_database_path(&dis_root, project);
+        let mut db = KnowledgeDatabase::open(&path).unwrap();
+        db.set_enabled(true).unwrap();
+        let t1 = dis_root.join("d1.jsonl");
+        let t2 = dis_root.join("d2.jsonl");
+        write_claude_transcript(&t1, &[HELD_OUT_KEEP[0]]);
+        write_claude_transcript(&t2, &[HELD_OUT_KEEP[1]]);
+        let judge = ClearingJudge {
+            root: dis_root.clone(),
+            project,
+            answer: judged_answer(&[("cause", ENTRY_RESTORE, 1)]),
+        };
+        let report = run_project(
+            &mut db,
+            &[claude_session(&t1, "d1"), claude_session(&t2, "d2")],
+            &embedder,
+            &judge,
+            now(),
+            knowledge_test_limits(),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(report.processed, 0);
+        assert_eq!(report.added, 0);
+        let after = KnowledgeDatabase::open(&path).unwrap();
+        assert!(!after.enabled().unwrap());
+        assert!(after.entries().unwrap().is_empty());
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn chal2_b5_principal_plane_numerical_accuracy() {
+    assert!(principal_plane(&[]).is_empty());
+    let empty_slices: [&[f32]; 2] = [&[], &[]];
+    assert_eq!(principal_plane(&empty_slices), vec![[0.0, 0.0], [0.0, 0.0]]);
+
+    let single = [1.0_f32, -2.0, 3.0];
+    assert_eq!(principal_plane(&[&single]), vec![[0.0, 0.0]]);
+
+    // 2D plane embedded in 768D: variance 9.0 along dim 0, variance 4.0 along dim 1.
+    let mut vecs = Vec::new();
+    for (x, y) in [(-3.0_f32, -2.0_f32), (-3.0, 2.0), (3.0, -2.0), (3.0, 2.0)] {
+        let mut v = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+        v[0] = x;
+        v[1] = y;
+        vecs.push(v);
+    }
+    let refs: Vec<&[f32]> = vecs.iter().map(Vec::as_slice).collect();
+    let coords = principal_plane(&refs);
+    assert_eq!(coords.len(), 4);
+    // Largest component sign convention: dim 0 -> +3.0, dim 1 -> +2.0.
+    let expected = [[-3.0_f32, -2.0_f32], [-3.0, 2.0], [3.0, -2.0], [3.0, 2.0]];
+    for (got, want) in coords.iter().zip(expected.iter()) {
+        assert!((got[0] - want[0]).abs() < 1e-4, "got={got:?} want={want:?}");
+        assert!((got[1] - want[1]).abs() < 1e-4, "got={got:?} want={want:?}");
+    }
+}
+
+#[test]
+pub(crate) fn chal2_b6_exec_concurrency_truncation_cancel_and_non_utf8() {
+    // 1. Rapid burst concurrency: 50 concurrent commands via run_command_with_timeout.
+    let handles: Vec<_> = (0..50_usize)
+        .map(|i| {
+            thread::spawn(move || {
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args(["-c", &format!("printf 'burst-{i}'")]);
+                let out = run_command_with_timeout(&mut cmd, Duration::from_secs(10)).unwrap();
+                assert!(out.status.success());
+                assert_eq!(out.stdout, format!("burst-{i}").into_bytes());
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    // 2. Grandchild holding stdout open past deadline (KILLED_OUTPUT_GRACE).
+    let start = Instant::now();
+    let mut grandchild_cmd = Command::new("/bin/sh");
+    grandchild_cmd.args(["-c", "(sleep 5) & printf 'parent-done'"]);
+    let out = run_command_with_timeout(&mut grandchild_cmd, Duration::from_millis(600)).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(out.stdout, b"parent-done");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "waited for grandchild past deadline/grace: {elapsed:?}"
+    );
+
+    let start_to = Instant::now();
+    let mut timeout_group_cmd = Command::new("/bin/sh");
+    timeout_group_cmd.args(["-c", "sleep 5 & wait"]);
+    let err_to =
+        run_command_with_timeout(&mut timeout_group_cmd, Duration::from_millis(150)).unwrap_err();
+    assert!(
+        err_to.to_string().contains("タイムアウトしました"),
+        "{err_to}"
+    );
+    assert!(
+        start_to.elapsed() < Duration::from_secs(2),
+        "timeout kill_process_group took {:?}",
+        start_to.elapsed()
+    );
+
+    // 3. Cancellation mid-stream while child writes output.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_writer = Arc::clone(&cancel);
+    let t_cancel = Instant::now();
+    let trigger = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        cancel_writer.store(true, Ordering::Release);
+    });
+    let mut stream_cmd = Command::new("/bin/sh");
+    stream_cmd.args(["-c", "while true; do printf 'tick\\n'; sleep 0.01; done"]);
+    let res = run_command_cancellable(
+        &mut stream_cmd,
+        Duration::from_secs(10),
+        1024,
+        1024,
+        &cancel,
+    );
+    trigger.join().unwrap();
+    let err = res.unwrap_err();
+    assert!(err.downcast_ref::<CommandCancelled>().is_some(), "{err}");
+    assert!(
+        t_cancel.elapsed() < Duration::from_millis(600),
+        "cancellation took {:?}",
+        t_cancel.elapsed()
+    );
+
+    // 4. COMMAND_OUTPUT_MAX_BYTES and COMMAND_ERROR_MAX_BYTES truncation boundaries.
+    let mut exact_out = Command::new("/bin/sh");
+    exact_out.args([
+        "-c",
+        &format!("head -c {COMMAND_OUTPUT_MAX_BYTES} /dev/zero"),
+    ]);
+    let exact_res = run_command_with_timeout(&mut exact_out, Duration::from_secs(10)).unwrap();
+    assert_eq!(exact_res.stdout.len(), COMMAND_OUTPUT_MAX_BYTES);
+
+    let mut over_out = Command::new("/bin/sh");
+    over_out.args([
+        "-c",
+        &format!("head -c {} /dev/zero", COMMAND_OUTPUT_MAX_BYTES + 1),
+    ]);
+    assert!(run_command_with_timeout(&mut over_out, Duration::from_secs(10)).is_err());
+
+    let mut exact_err = Command::new("/bin/sh");
+    exact_err.args([
+        "-c",
+        &format!("head -c {COMMAND_ERROR_MAX_BYTES} /dev/zero >&2"),
+    ]);
+    let exact_err_res = run_command_with_timeout(&mut exact_err, Duration::from_secs(10)).unwrap();
+    assert_eq!(exact_err_res.stderr.len(), COMMAND_ERROR_MAX_BYTES);
+
+    let mut over_err = Command::new("/bin/sh");
+    over_err.args([
+        "-c",
+        &format!("head -c {} /dev/zero >&2", COMMAND_ERROR_MAX_BYTES + 1),
+    ]);
+    let over_err_res = run_command_with_timeout(&mut over_err, Duration::from_secs(10)).unwrap();
+    assert!(over_err_res
+        .stderr
+        .ends_with(tr("\n... コマンドのエラー出力を切り詰めました").as_bytes()));
+
+    // 5. Non-UTF8 stdout & stderr bytes preserved verbatim.
+    let mut raw_cmd = Command::new("/bin/sh");
+    raw_cmd.args([
+        "-c",
+        "printf '\\377\\376\\000\\200'; printf '\\300\\257\\201' >&2",
+    ]);
+    let raw_out = run_command_with_timeout(&mut raw_cmd, Duration::from_secs(5)).unwrap();
+    assert_eq!(raw_out.stdout, b"\xff\xfe\x00\x80");
+    assert_eq!(raw_out.stderr, b"\xc0\xaf\x81");
+
+    // 6. run_command_silently_with_timeout fast exit & timeout.
+    let t_silent = Instant::now();
+    let status = run_command_silently_with_timeout(
+        &mut Command::new("/usr/bin/true"),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(status.success());
+    assert!(t_silent.elapsed() < Duration::from_millis(500));
+
+    let false_status = run_command_silently_with_timeout(
+        &mut Command::new("/usr/bin/false"),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(!false_status.success());
+
+    let mut slow_silent = Command::new("sleep");
+    slow_silent.arg("2");
+    assert!(
+        run_command_silently_with_timeout(&mut slow_silent, Duration::from_millis(40)).is_err()
+    );
+}
+
+#[test]
+pub(crate) fn chal2_b6_tmux_panes_and_extended_ps_edge_cases() {
+    // 1. Multi-pane dead+alive mixes and non-parseable dead status.
+    let listing = "\
+1\t1\t2\t/dev/ttys001\tmix-dead-then-alive\r\n\
+1\t0\t\t/dev/ttys002\tmix-dead-then-alive\r\n\
+1\t0\t\t/dev/ttys003\tmix-alive-then-dead\n\
+1\t1\t0\t/dev/ttys004\tmix-alive-then-dead\n\
+0\t0\t\t/dev/ttys005\tinactive-alive-active-dead\n\
+1\t1\t0\t/dev/ttys006\tinactive-alive-active-dead\n\
+1\t1\tbad\t/dev/ttys007\tdead-bad-and-zero\n\
+1\t1\t0\t/dev/ttys008\tdead-bad-and-zero\n\
+1\t1\t\t/dev/ttys009\tdead-empty-and-seven\n\
+1\t1\t7\t/dev/ttys010\tdead-empty-and-seven\n\
+1\t1\t3\t/dev/ttys011\tdead-two-nonzero\n\
+1\t1\t5\t/dev/ttys012\tdead-two-nonzero\n";
+    let panes = tmux_panes_result(true, listing, "");
+    assert_eq!(
+        panes.observation("mix-dead-then-alive"),
+        TmuxObservation {
+            state: TmuxState::Alive,
+            exit_status: None
+        }
+    );
+    assert_eq!(
+        panes.observation("mix-alive-then-dead"),
+        TmuxObservation {
+            state: TmuxState::Alive,
+            exit_status: None
+        }
+    );
+    assert_eq!(
+        panes.observation("inactive-alive-active-dead"),
+        TmuxObservation {
+            state: TmuxState::Dead,
+            exit_status: Some(0)
+        }
+    );
+    assert_eq!(
+        panes.observation("dead-bad-and-zero"),
+        TmuxObservation {
+            state: TmuxState::Dead,
+            exit_status: None
+        }
+    );
+    assert_eq!(
+        panes.observation("dead-empty-and-seven"),
+        TmuxObservation {
+            state: TmuxState::Dead,
+            exit_status: Some(7)
+        }
+    );
+    assert_eq!(
+        panes.observation("dead-two-nonzero"),
+        TmuxObservation {
+            state: TmuxState::Dead,
+            exit_status: Some(3)
+        }
+    );
+    assert_eq!(panes.device("mix-dead-then-alive"), Some("ttys001"));
+    assert_eq!(panes.device("inactive-alive-active-dead"), Some("ttys006"));
+
+    // 2. parse_ps_cpu_centis boundary cases.
+    assert_eq!(parse_ps_cpu_centis("0:00.00"), Some(0));
+    assert_eq!(parse_ps_cpu_centis("0:05."), Some(500));
+    assert_eq!(parse_ps_cpu_centis("0:05.5"), Some(550));
+    assert_eq!(parse_ps_cpu_centis("0:05.59"), Some(559));
+    assert_eq!(parse_ps_cpu_centis("0:05.599"), Some(559));
+    assert_eq!(parse_ps_cpu_centis("1-00:00:05.5"), Some(8_640_550));
+    assert_eq!(parse_ps_cpu_centis("10-23:59:59.99"), Some(95_039_999));
+    assert_eq!(parse_ps_cpu_centis("1:2:3:4"), None);
+    assert_eq!(parse_ps_cpu_centis("0:05.ab"), None);
+    assert_eq!(parse_ps_cpu_centis("0:05.+5"), None);
+    assert_eq!(parse_ps_cpu_centis("99999999999999999999-00:00:00"), None);
+
+    // 3. parse_foreground_cli_from_extended & parse_pane_process_health with spaces in comm & DD-HH:MM:SS.
+    let ps_spaces = "\
+  100   1 100 100 S+ 1-02:03:04 /Applications/My App/claude\n\
+  200 100 100 100 R+   0:05.5 /Users/dev user/bin/codex\n\
+  300   1 300 100 S    0:01.00 /Applications/Other App/gemini\n";
+    assert_eq!(
+        parse_foreground_cli_from_extended(ps_spaces),
+        Some(CliProvider::Claude)
+    );
+    let health = parse_pane_process_health(ps_spaces).unwrap();
+    assert_eq!(health.state, PaneProcessState::Normal);
+    assert_eq!(health.total_cpu_centis, 9_378_400 + 550);
+    assert!(!health.has_active_child);
+
+    let ps_spaces_only_codex = "  200 100 200 200 S+ 0:05.25 /Applications/Codex App/codex\n";
+    assert_eq!(
+        parse_foreground_cli_from_extended(ps_spaces_only_codex),
+        Some(CliProvider::Codex)
+    );
+}
+
+#[test]
+pub(crate) fn chal1_b1_palette_diff_tree_sidebar_and_unordered_hash_probes() {
+    use std::hash::Hasher as _;
+
+    // 1. UnorderedHash order-invariance & collision resistance
+    let uuids: Vec<Uuid> = (0..64).map(|_| Uuid::new_v4()).collect();
+    let mut uh_fwd = UnorderedHash::default();
+    for id in &uuids {
+        uh_fwd.insert(id);
+    }
+    let mut uh_rev = UnorderedHash::default();
+    for id in uuids.iter().rev() {
+        uh_rev.insert(id);
+    }
+    let finish_uh = |uh: UnorderedHash| {
+        let mut h = FastHasher::new();
+        uh.finish(&mut h);
+        h.finish()
+    };
+    assert_eq!(
+        finish_uh(uh_fwd),
+        finish_uh(uh_rev),
+        "UnorderedHash must be order-invariant"
+    );
+
+    // Distinct sets/multisets must produce distinct hashes
+    let a = uuids[0];
+    let b = uuids[1];
+    let mut uh_empty = UnorderedHash::default();
+    let _ = &mut uh_empty;
+    let mut uh_a = UnorderedHash::default();
+    uh_a.insert(&a);
+    let mut uh_aa = UnorderedHash::default();
+    uh_aa.insert(&a);
+    uh_aa.insert(&a);
+    let mut uh_ab = UnorderedHash::default();
+    uh_ab.insert(&a);
+    uh_ab.insert(&b);
+    let mut uh_zero = UnorderedHash::default();
+    uh_zero.insert(&0u64);
+    let mut uh_zero2 = UnorderedHash::default();
+    uh_zero2.insert(&0u64);
+    uh_zero2.insert(&0u64);
+    let mut uh_max = UnorderedHash::default();
+    uh_max.insert(&u64::MAX);
+    let hashes = [
+        finish_uh(uh_empty),
+        finish_uh(uh_a),
+        finish_uh(uh_aa),
+        finish_uh(uh_ab),
+        finish_uh(uh_zero),
+        finish_uh(uh_zero2),
+        finish_uh(uh_max),
+    ];
+    let unique: HashSet<u64> = hashes.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        hashes.len(),
+        "UnorderedHash collision on edge inputs: {hashes:?}"
+    );
+
+    // 2. Palette fingerprint: empty vs whitespace vs non-empty, keymap chord, viewer vs buffer, same-len buffer edits
+    let root = temporary_directory("chal1-b1-palette");
+    let (mut app, project_id, _ids) = session_285_app(&root, &["alpha-s"]);
+    app.open_command_palette();
+
+    // Empty vs whitespace-only should hit same cache entry
+    app.command_search.clear();
+    let (empty_entries, _) = app.palette_visible_entries_cached();
+    let b0 = app.palette_cache.builds;
+    app.command_search = "   ".to_owned();
+    let (ws_entries, _) = app.palette_visible_entries_cached();
+    assert_eq!(
+        app.palette_cache.builds, b0,
+        "whitespace query should hit empty cache"
+    );
+    assert_eq!(empty_entries.len(), ws_entries.len());
+
+    // Keymap chord change while query is empty MUST invalidate
+    app.keymap = resolve_keymap(r#"{"keybindings": {"session.new": "Mod+Alt+N"}}"#).unwrap();
+    let (rebound_entries, _) = app.palette_visible_entries_cached();
+    assert_eq!(
+        app.palette_cache.builds,
+        b0 + 1,
+        "keymap chord change must invalidate palette cache"
+    );
+    assert!(
+        rebound_entries
+            .iter()
+            .any(|e| matches!(e.kind, PaletteKind::Action("New session")) && e.chord.contains('N')),
+        "rebound chord must appear in palette entries"
+    );
+
+    // Non-empty query + viewer vs editable buffer + identical-length buffer edits
+    let doc_disk = "fn disk_alpha_sym() {}\n".to_owned();
+    let doc_buf1 = "fn edit_bravo_sym() {}\n".to_owned();
+    let doc_buf2 = "fn edit_charl_sym() {}\n".to_owned();
+    assert_eq!(doc_disk.len(), doc_buf1.len());
+    assert_eq!(doc_buf1.len(), doc_buf2.len());
+    let viewer = Arc::new(viewer_rows(&doc_disk));
+    app.open_documents.push(OpenDocument {
+        project: project_id,
+        root: root.clone(),
+        path: PathBuf::from("src/probe.rs"),
+        branch: None,
+        project_rooted: true,
+        disk: doc_disk.clone(),
+        buffer: String::new(),
+        read_only: Some("ro".to_owned()),
+        save_error: None,
+        external_change: false,
+        image_data: None,
+        viewer: Some(Arc::clone(&viewer)),
+    });
+
+    app.command_search = "disk_alpha_sym".to_owned();
+    let (e_disk, _) = app.palette_visible_entries_cached();
+    assert!(e_disk.iter().any(|e| e.label.contains("disk_alpha_sym")));
+    let b_disk = app.palette_cache.builds;
+
+    // Switch from viewer (empty buffer) to editable buffer with identical length
+    app.open_documents[0].buffer = doc_buf1.clone();
+    app.command_search = "edit_bravo_sym".to_owned();
+    let (e_buf1, _) = app.palette_visible_entries_cached();
+    assert!(app.palette_cache.builds > b_disk);
+    assert!(e_buf1.iter().any(|e| e.label.contains("edit_bravo_sym")));
+
+    // Identical-length buffer edit with same query prefix ("edit_")
+    app.command_search = "edit_".to_owned();
+    let (e_pre1, _) = app.palette_visible_entries_cached();
+    assert!(e_pre1.iter().any(|e| e.label.contains("edit_bravo_sym")));
+    let b_pre1 = app.palette_cache.builds;
+    app.open_documents[0].buffer = doc_buf2.clone();
+    let (e_pre2, _) = app.palette_visible_entries_cached();
+    assert_eq!(
+        app.palette_cache.builds,
+        b_pre1 + 1,
+        "same-len buffer edit must invalidate"
+    );
+    assert!(e_pre2.iter().any(|e| e.label.contains("edit_charl_sym")));
+    assert!(!e_pre2.iter().any(|e| e.label.contains("edit_bravo_sym")));
+
+    // Switch back to viewer (clearing buffer) without changing query
+    app.command_search = "sym".to_owned();
+    let _ = app.palette_visible_entries_cached();
+    let b_sw = app.palette_cache.builds;
+    app.open_documents[0].buffer.clear();
+    let (e_back, _) = app.palette_visible_entries_cached();
+    assert_eq!(
+        app.palette_cache.builds,
+        b_sw + 1,
+        "clearing buffer back to viewer must invalidate"
+    );
+    assert!(e_back.iter().any(|e| e.label.contains("disk_alpha_sym")));
+
+    // 3. DiffRenderCache & diff_files_fingerprint probes
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 400.0),
+        )),
+        ..Default::default()
+    };
+    let mut diff_files = vec![DiffFile {
+        path: "src/a.rs".to_owned(),
+        renamed_from: None,
+        change: DiffFileChange::Modified,
+        lines: vec![
+            DiffLine {
+                kind: DiffLineKind::Added,
+                old_number: None,
+                new_number: Some(1),
+                text: "let alpha = 100;".to_owned(),
+                highlights: vec![4..9],
+            },
+            DiffLine {
+                kind: DiffLineKind::Context,
+                old_number: Some(2),
+                new_number: Some(2),
+                text: "let beta = 200;".to_owned(),
+                highlights: Vec::new(),
+            },
+        ],
+        added: 1,
+        removed: 0,
+        widest: 16,
+        note: None,
+    }];
+    let mut collapsed = HashSet::new();
+    let mut annotations = DiffAnnotations::default();
+    let mut diff_cache = DiffRenderCache::default();
+    let run_diff = |files: &[DiffFile],
+                    coll: &mut HashSet<String>,
+                    ann: &mut DiffAnnotations,
+                    cache: &mut DiffRenderCache| {
+        let _ = ctx.run_ui(raw_input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut action = None;
+                diff_pane_with_cache(
+                    ui,
+                    files,
+                    coll,
+                    palette,
+                    300.0,
+                    project_id,
+                    ann,
+                    &mut action,
+                    true,
+                    Some(cache),
+                );
+            });
+        });
+    };
+    run_diff(
+        &diff_files,
+        &mut collapsed,
+        &mut annotations,
+        &mut diff_cache,
+    );
+    let rb0 = diff_cache.row_builds();
+    let gb0 = diff_cache.galley_builds();
+
+    // Edit line.highlights (same range len or shifted range) -> must rebuild both rows & galleys
+    diff_files[0].lines[0].highlights = vec![4..8, 8..9];
+    run_diff(
+        &diff_files,
+        &mut collapsed,
+        &mut annotations,
+        &mut diff_cache,
+    );
+    assert!(
+        diff_cache.row_builds() > rb0,
+        "highlights edit must invalidate rows_fp"
+    );
+    assert!(
+        diff_cache.galley_builds() > gb0,
+        "highlights edit must invalidate galley style_key"
+    );
+    let rb1 = diff_cache.row_builds();
+    let gb1 = diff_cache.galley_builds();
+
+    // Toggle collapsed -> rows rebuild, galleys stay cached!
+    collapsed.insert("src/a.rs".to_owned());
+    run_diff(
+        &diff_files,
+        &mut collapsed,
+        &mut annotations,
+        &mut diff_cache,
+    );
+    assert_eq!(
+        diff_cache.row_builds(),
+        rb1 + 1,
+        "collapse toggle must rebuild rows"
+    );
+    assert_eq!(
+        diff_cache.galley_builds(),
+        gb1,
+        "collapse toggle must NOT clear galley cache"
+    );
+    collapsed.remove("src/a.rs");
+    run_diff(
+        &diff_files,
+        &mut collapsed,
+        &mut annotations,
+        &mut diff_cache,
+    );
+    let rb2 = diff_cache.row_builds();
+
+    // Annotation comment & note_heights edits
+    annotations.comments.push(DiffComment {
+        project: project_id,
+        file: "src/a.rs".to_owned(),
+        line: 1,
+        anchor: "let alpha = 100;".to_owned(),
+        body: "first".to_owned(),
+        sent: false,
+        resolved: false,
+    });
+    run_diff(
+        &diff_files,
+        &mut collapsed,
+        &mut annotations,
+        &mut diff_cache,
+    );
+    assert!(
+        diff_cache.row_builds() > rb2,
+        "adding comment must rebuild rows"
+    );
+    let rb3 = diff_cache.row_builds();
+    annotations.comments[0].body = "secon".to_owned(); // same length!
+    run_diff(
+        &diff_files,
+        &mut collapsed,
+        &mut annotations,
+        &mut diff_cache,
+    );
+    assert!(
+        diff_cache.row_builds() > rb3,
+        "same-len comment body edit must rebuild rows"
+    );
+    let rb4 = diff_cache.row_builds();
+    annotations
+        .note_heights
+        .entry("src/a.rs".to_owned())
+        .or_default()
+        .insert((project_id, 1), 99.0);
+    run_diff(
+        &diff_files,
+        &mut collapsed,
+        &mut annotations,
+        &mut diff_cache,
+    );
+    assert!(
+        diff_cache.row_builds() > rb4,
+        "note_heights edit must rebuild rows"
+    );
+
+    // 4. FileTreeRowCache badge & expanded toggles + other-project isolation
+    let tree = build_file_tree(&[PathBuf::from("dir/a.rs"), PathBuf::from("dir/b.rs")]);
+    let mut expanded = HashSet::new();
+    let mut badges = HashMap::new();
+    let mut tree_cache = FileTreeRowCache::default();
+    let run_tree = |exp: &HashSet<(Uuid, PathBuf)>,
+                    bdg: &HashMap<String, String>,
+                    cache: &mut FileTreeRowCache| {
+        let _ = ctx.run_ui(raw_input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut actions = Vec::new();
+                file_tree_rows_cached(
+                    ui,
+                    &tree,
+                    project_id,
+                    exp,
+                    bdg,
+                    None,
+                    false,
+                    palette,
+                    &mut actions,
+                    Some(cache),
+                );
+            });
+        });
+    };
+    run_tree(&expanded, &badges, &mut tree_cache);
+    assert_eq!(tree_cache.builds(), 1);
+    expanded.insert((project_id, PathBuf::from("dir")));
+    run_tree(&expanded, &badges, &mut tree_cache);
+    assert_eq!(
+        tree_cache.builds(),
+        2,
+        "expanding dir must invalidate FileTreeRowCache"
+    );
+    badges.insert("dir/a.rs".to_owned(), "M".to_owned());
+    run_tree(&expanded, &badges, &mut tree_cache);
+    assert_eq!(
+        tree_cache.builds(),
+        3,
+        "adding badge must invalidate FileTreeRowCache"
+    );
+    badges.insert("dir/a.rs".to_owned(), "D".to_owned());
+    run_tree(&expanded, &badges, &mut tree_cache);
+    assert_eq!(
+        tree_cache.builds(),
+        4,
+        "same-len badge edit must invalidate FileTreeRowCache"
+    );
+    // Unrelated project expansion must hit cache
+    let other_proj = Uuid::new_v4();
+    expanded.insert((other_proj, PathBuf::from("dir")));
+    let hits_before = tree_cache.hits();
+    run_tree(&expanded, &badges, &mut tree_cache);
+    assert_eq!(tree_cache.builds(), 4);
+    assert_eq!(tree_cache.hits(), hits_before + 1);
+
+    // 5. SidebarViewCache: unfolded, pinned, project_workspaces toggles
+    let _ = app.ensure_sidebar_view_cache();
+    let sb0 = app.sidebar_view_cache.builds;
+    app.session_arrangement.unfolded.push(project_id);
+    let _ = app.ensure_sidebar_view_cache();
+    assert_eq!(app.sidebar_view_cache.builds, sb0 + 1);
+    // Reordering unfolded with same set should hit!
+    let extra_pid = Uuid::new_v4();
+    app.session_arrangement.unfolded.push(extra_pid);
+    let _ = app.ensure_sidebar_view_cache();
+    let sb1 = app.sidebar_view_cache.builds;
+    app.session_arrangement.unfolded.reverse();
+    let sb_hits = app.sidebar_view_cache.hits;
+    let _ = app.ensure_sidebar_view_cache();
+    assert_eq!(
+        app.sidebar_view_cache.builds, sb1,
+        "unfolded order must not invalidate"
+    );
+    assert_eq!(app.sidebar_view_cache.hits, sb_hits + 1);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn chal1_b2_markdown_grid_resize_links_and_telemetry() {
+    // Doc with Bullet (including task), Quote, Table (wide row 2 forcing Grid resize), and Links
+    let md = "\
+- [x] Task bullet **item** with `code`\n\
+- Plain bullet with [bullet-link](https://example.com/bullet) inside\n\
+\n\
+> Quote block with *emphasis* and `inline`\n\
+\n\
+> Quote with [quote-link](https://example.com/quote)\n\
+\n\
+| col1 | col2 |\n\
+|------|------|\n\
+| short | a |\n\
+| much_wider_column_cell_to_expand_grid | [table-link](https://example.com/table) |\n\
+| cell_three | plain_cell |\n";
+
+    let palette = AppTheme::Dark.palette();
+    let mut cache = MarkdownPreviewCache::default();
+    let doc = cache.document_for(md, palette);
+
+    let ctx = egui::Context::default();
+    let mut raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(720.0, 900.0),
+        )),
+        ..Default::default()
+    };
+
+    let mut link_rects: Vec<(String, egui::Rect)> = Vec::new();
+    let mut run_at = |width: f32, input: egui::RawInput| {
+        link_rects.clear();
+        let mut inp = input;
+        inp.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 900.0),
+        ));
+        ctx.run_ui(inp, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                markdown_view(ui, doc, palette);
+            });
+        })
+    };
+
+    // Frame 1: initial build (egui::Grid may not yet know final column widths)
+    let _out1 = run_at(720.0, raw_input.clone());
+    let b1 = doc.galley_builds();
+    let _h1 = doc.galley_hits();
+    assert!(b1 > 0, "Frame 1 must build galleys");
+
+    // Frame 2 & 3: if Grid resized columns between Frame 1 and Frame 2, Frame 2 rebuilds resized cells,
+    // and Frame 3 MUST settle to 0 builds and all hits!
+    let _out2 = run_at(720.0, raw_input.clone());
+    let b2 = doc.galley_builds();
+    let h2 = doc.galley_hits();
+    let _out3 = run_at(720.0, raw_input.clone());
+    let b3 = doc.galley_builds();
+    let h3 = doc.galley_hits();
+    assert_eq!(
+        b3, b2,
+        "Frame 3 after Grid stabilization must have 0 galley builds"
+    );
+    assert!(
+        h3 > h2,
+        "Frame 3 must record galley hits (got h2={h2}, h3={h3})"
+    );
+
+    // Frame 4: resize viewport narrower -> Bullet, Quote, and Table cells must rebuild cleanly
+    let _out4 = run_at(260.0, raw_input.clone());
+    let b4 = doc.galley_builds();
+    assert!(
+        b4 > b3,
+        "Viewport width shrink must rebuild Bullet/Quote/Table galleys"
+    );
+    let _out5 = run_at(260.0, raw_input.clone());
+    let b5 = doc.galley_builds();
+    let _out6 = run_at(260.0, raw_input.clone());
+    let b6 = doc.galley_builds();
+    assert_eq!(b6, b5, "Steady narrow frames must settle to 0 builds");
+
+    // Verify Link clicks inside cached blocks (Bullet / Quote / Table)
+    // First locate a hyperlink rect via hover/accessibility or cursor: check rendered output shapes/commands.
+    // Click across the y-span of the CentralPanel at x=80..400 where links sit? Better: inspect a11y tree!
+    raw_input.events.clear();
+    let out_tree = run_at(720.0, raw_input.clone());
+    // Find hyperlink nodes in accesskit update if available, or test markdown_line_cached directly on link spans!
+    let _ = out_tree;
+
+    // Direct hyperlink click test inside markdown_view across multiple cached frames:
+    let link_md = "[target-link](https://example.com/clicked)\n\nCached paragraph after link\n";
+    let mut link_cache = MarkdownPreviewCache::default();
+    let link_doc = link_cache.document_for(link_md, palette);
+    let link_ctx = egui::Context::default();
+    let mut found_pos: Option<egui::Pos2> = None;
+    for frame in 0..3 {
+        let mut inp = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(500.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        if frame == 1 {
+            if let Some(pos) = found_pos {
+                inp.events.push(egui::Event::PointerMoved(pos));
+                inp.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        } else if frame == 2 {
+            if let Some(pos) = found_pos {
+                inp.events.push(egui::Event::PointerMoved(pos));
+                inp.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        let out = link_ctx.run_ui(inp, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                markdown_view(ui, link_doc, palette);
+            });
+        });
+        if frame == 0 {
+            // Link sits near top-left of CentralPanel (margin ~8, spacing ~6)
+            // Find the first text shape rect in out.shapes
+            for clipped in &out.shapes {
+                if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+                    if ts.galley.text().contains("target-link") {
+                        found_pos = Some(ts.pos + ts.galley.size() * 0.5);
+                        break;
+                    }
+                }
+            }
+            assert!(
+                found_pos.is_some(),
+                "must find rendered link galley position"
+            );
+        }
+        if frame == 2 {
+            let opened = out.platform_output.commands.iter().any(|cmd| {
+                matches!(cmd, egui::OutputCommand::OpenUrl(u) if u.url == "https://example.com/clicked")
+            });
+            assert!(
+                opened,
+                "clicking link inside cached markdown_view must emit OpenUrl command"
+            );
+        }
+    }
+    // Cached paragraph after link still hit cache on frames 1 & 2 (1 build + 2 hits)
+    assert_eq!(link_doc.galley_builds(), 1);
+    assert_eq!(link_doc.galley_hits(), 2);
+}
+
+#[test]
+pub(crate) fn chal1_b3_syntax_theme_switching_and_gutter_digits() {
+    // 1. Rapid theme switches across Dark -> Light -> HighContrast -> >8 distinct custom Palettes
+    let code = "pub fn answer(x: i32) -> &'static str { \"ok\" } // comment\n";
+    let mut custom_palettes = Vec::new();
+    for i in 0..12u8 {
+        let mut p = *AppTheme::Dark.palette();
+        p.accent_text = Color32::from_rgb(200 - i * 10, 40 + i * 12, 50 + i * 8);
+        p.success = Color32::from_rgb(30 + i * 15, 220 - i * 10, 80);
+        p.text_muted = Color32::from_rgb(120 + i * 5, 130, 140);
+        custom_palettes.push(p);
+    }
+
+    let first_colors =
+        |job: &LayoutJob| -> Vec<Color32> { job.sections.iter().map(|s| s.format.color).collect() };
+
+    let dark_cols = first_colors(&syntax_layout(
+        code,
+        EditorLanguage::Rust,
+        AppTheme::Dark.palette(),
+    ));
+    let light_cols = first_colors(&syntax_layout(
+        code,
+        EditorLanguage::Rust,
+        AppTheme::Light.palette(),
+    ));
+    let hc_cols = first_colors(&syntax_layout(
+        code,
+        EditorLanguage::Rust,
+        AppTheme::HighContrast.palette(),
+    ));
+    assert_ne!(dark_cols, light_cols);
+    assert_ne!(dark_cols, hc_cols);
+    assert_ne!(light_cols, hc_cols);
+
+    // Cycle through >8 custom palettes (exceeding MAX_CACHED_THEMES = 8) and back to Dark/Light
+    let mut seen_custom = Vec::new();
+    for p in &custom_palettes {
+        let cols = first_colors(&syntax_layout(code, EditorLanguage::Rust, p));
+        seen_custom.push(cols);
+    }
+    for i in 0..custom_palettes.len() {
+        for j in (i + 1)..custom_palettes.len() {
+            assert_ne!(
+                seen_custom[i], seen_custom[j],
+                "custom palette {i} and {j} must not collide in theme cache"
+            );
+        }
+    }
+    // Re-check Dark and Light after >8 evictions
+    assert_eq!(
+        first_colors(&syntax_layout(
+            code,
+            EditorLanguage::Rust,
+            AppTheme::Dark.palette()
+        )),
+        dark_cols
+    );
+    assert_eq!(
+        first_colors(&syntax_layout(
+            code,
+            EditorLanguage::Rust,
+            AppTheme::Light.palette()
+        )),
+        light_cols
+    );
+
+    // 2. EditorTextLayoutCache::layout_for & viewer_chunk_layout multi-digit line numbers
+    let palette = AppTheme::Dark.palette();
+    for line_count in [1usize, 9, 10, 99, 100, 999, 1000, 1234] {
+        let text = (1..=line_count)
+            .map(|n| format!("l{n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut cache = EditorTextLayoutCache::default();
+        let entry = cache.layout_for(&text, EditorLanguage::Plain, palette);
+        assert_eq!(entry.line_count, line_count);
+        let digits = line_count.to_string().len();
+        let expected: String = (1..=line_count)
+            .map(|n| format!("{n:>digits$}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            entry.line_numbers, expected,
+            "gutter mismatch at line_count={line_count}"
+        );
+
+        let rows = Arc::new(viewer_rows(&text));
+        let mut vcache = ViewerLayoutCache::default();
+        let last_row = vcache
+            .row(&rows, &text, EditorLanguage::Plain, palette, line_count - 1)
+            .unwrap();
+        assert_eq!(last_row.gutter(), format!("{line_count:>digits$}"));
+        let first_row = vcache
+            .row(&rows, &text, EditorLanguage::Plain, palette, 0)
+            .unwrap();
+        assert_eq!(first_row.gutter(), format!("{:>digits$}", 1));
+    }
+
+    // Empty text edge case
+    let mut empty_cache = EditorTextLayoutCache::default();
+    let empty_entry = empty_cache.layout_for("", EditorLanguage::Plain, palette);
+    assert_eq!(empty_entry.line_count, 1);
+    assert_eq!(empty_entry.line_numbers, "1");
+}
+
+#[test]
+pub(crate) fn chal1_b4_terminal_sgr_utf8_search_targets_and_incremental() {
+    let palette = AppTheme::Dark.palette();
+
+    // 1. SGR >16 parameters (overflow path), empty ;/:, malformed, 256/RGB
+    let mut style = TerminalTextStyle::default();
+    let many_params = "1;22;1;22;1;22;1;22;1;22;1;22;1;22;1;22;1;7;38;5;196;48;2;12;34;56";
+    apply_terminal_sgr(many_params, &mut style, palette);
+    assert!(style.bright);
+    assert!(style.inverse);
+    assert_eq!(
+        style.foreground,
+        Some(terminal_ansi_256_color(196, palette))
+    );
+    assert_eq!(style.background, Some(Color32::from_rgb(12, 34, 56)));
+
+    // >16 colon subparameters in a single token (overflow in apply_colon_sgr_subparameters)
+    let mut style_colon = TerminalTextStyle::default();
+    apply_terminal_sgr(
+        "38:2::10:20:30:0:0:0:0:0:0:0:0:0:0:0:0:0:99",
+        &mut style_colon,
+        palette,
+    );
+    assert_eq!(style_colon.foreground, Some(Color32::from_rgb(10, 20, 30)));
+
+    // Empty ; and : parameters, malformed tokens, clamping
+    let mut style_empty = TerminalTextStyle {
+        foreground: Some(Color32::RED),
+        background: Some(Color32::BLUE),
+        bright: true,
+        inverse: true,
+    };
+    apply_terminal_sgr(";;", &mut style_empty, palette);
+    assert_eq!(
+        style_empty,
+        TerminalTextStyle::default(),
+        "empty ;; resets style"
+    );
+
+    let mut style_bad = TerminalTextStyle::default();
+    apply_terminal_sgr(
+        "abc;999999;38;5;300;48;2;999;1;2;58;2;1;2;3;7",
+        &mut style_bad,
+        palette,
+    );
+    assert_eq!(
+        style_bad.foreground,
+        Some(terminal_ansi_256_color(255, palette))
+    );
+    assert_eq!(style_bad.background, Some(Color32::from_rgb(255, 1, 2)));
+    assert!(style_bad.inverse);
+
+    // Incomplete extended SGR must not panic or corrupt
+    let mut style_trunc = TerminalTextStyle::default();
+    apply_terminal_sgr("38;5", &mut style_trunc, palette);
+    apply_terminal_sgr("38;2;1;2", &mut style_trunc, palette);
+    apply_terminal_sgr("38:2:1:2", &mut style_trunc, palette);
+    apply_terminal_sgr(":", &mut style_trunc, palette);
+    assert_eq!(style_trunc, TerminalTextStyle::default());
+
+    // 2. append_terminal_line with multi-byte UTF-8 / CJK / emoji around \x1b[...m and \r, unterminated ESC
+    let inputs = [
+        "日本語\x1b[31m赤字\x1b[0m😀🎉\r",
+        "あ\rい\x1b[32mう\x1b[0mえ",
+        "unterminated\x1b",
+        "unterminated\x1b[",
+        "unterminated\x1b[31",
+        "unterminated\x1b[38;2;1;2",
+        "osc\x1b]0;タイトル\x07本文",
+        "\x1bあいう\x1b[33m黄\x1b[0m",
+        "\x1b[あm普通",
+        "\x1b\x1b[31mok\x1b[0m",
+        "e\u{0301}か\u{3099}\x1b[34m👩‍💻⚙️\x1b[0m",
+    ];
+    for raw in inputs {
+        let jobs = terminal_line_layouts(raw, palette);
+        assert!(!jobs.is_empty());
+        for job in &jobs {
+            // Every section byte_range must fall on valid UTF-8 char boundaries and within job.text
+            for sec in &job.sections {
+                let s = sec.byte_range.start.0;
+                let e = sec.byte_range.end.0;
+                assert!(s <= e && e <= job.text.len());
+                assert!(job.text.is_char_boundary(s) && job.text.is_char_boundary(e));
+            }
+        }
+    }
+
+    // 3. terminal_search_matches: CJK prefix columns, overlapping matches, case folding, max matches
+    let search_lines = terminal_line_layouts("日本語fooBAR\naaaa\nababa\nA_B_a_b\n", palette);
+    let m1 = terminal_search_matches(&search_lines, "foo");
+    assert_eq!(
+        m1,
+        vec![TerminalMatch {
+            line: 0,
+            column: 6,
+            columns: 3
+        }]
+    );
+    let m2 = terminal_search_matches(&search_lines, "bar");
+    assert_eq!(
+        m2,
+        vec![TerminalMatch {
+            line: 0,
+            column: 9,
+            columns: 3
+        }]
+    );
+    let m3 = terminal_search_matches(&search_lines, "日本語");
+    assert_eq!(
+        m3,
+        vec![TerminalMatch {
+            line: 0,
+            column: 0,
+            columns: 6
+        }]
+    );
+    // Non-overlapping matches in "aaaa" for "aa" -> columns 0 and 2
+    let m4 = terminal_search_matches(&search_lines, "aa");
+    assert_eq!(
+        m4,
+        vec![
+            TerminalMatch {
+                line: 1,
+                column: 0,
+                columns: 2
+            },
+            TerminalMatch {
+                line: 1,
+                column: 2,
+                columns: 2
+            },
+        ]
+    );
+    // "aba" in "ababa" -> only column 0 (non-overlapping advances past match)
+    let m5 = terminal_search_matches(&search_lines, "aba");
+    assert_eq!(
+        m5,
+        vec![TerminalMatch {
+            line: 2,
+            column: 0,
+            columns: 3
+        }]
+    );
+
+    // 4. terminal_targets: CJK prefixes, Unicode whitespace after URLs, non-ASCII inside tool-call (...)
+    let t_line =
+        "前置き https://example.com/a\u{3000}次 Read(日本語/src/main.rs:42) 後 src/lib.rs:7";
+    let targets = terminal_targets(t_line);
+    assert_eq!(
+        targets,
+        vec![
+            TerminalTarget {
+                column: 7, // "前置き " = 3*2 + 1 = 7
+                columns: 21,
+                kind: TerminalTargetKind::Url("https://example.com/a".to_owned()),
+            },
+            TerminalTarget {
+                column: 33,  // 7 + 21 + 2(\u{3000}) + 2(次) + 1(' ')
+                columns: 27, // "Read(日本語/src/main.rs:42)" = 5 + 6 + 16 = 27
+                kind: TerminalTargetKind::Path {
+                    path: "日本語/src/main.rs".to_owned(),
+                    line: Some(42),
+                },
+            },
+            TerminalTarget {
+                column: 64,
+                columns: 12,
+                kind: TerminalTargetKind::Path {
+                    path: "src/lib.rs".to_owned(),
+                    line: Some(7),
+                },
+            },
+        ]
+    );
+    // Verify exact column formula against terminal_display_columns for each target substring
+    for (idx, substr) in [
+        "https://example.com/a",
+        "Read(日本語/src/main.rs:42)",
+        "src/lib.rs:7",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let byte_pos = t_line.find(substr).unwrap();
+        assert_eq!(
+            targets[idx].column,
+            terminal_display_columns(&t_line[..byte_pos]),
+            "column mismatch for {substr}"
+        );
+        assert_eq!(
+            targets[idx].columns,
+            terminal_display_columns(substr),
+            "width mismatch for {substr}"
+        );
+    }
+
+    // 5. terminal_line_layouts_incremental: differential check vs full parse across large shifts/insertions/deletions
+    let make_lines = |start: usize, count: usize, sgr_carry: bool| -> String {
+        let mut s = String::new();
+        for i in start..start + count {
+            if sgr_carry && i == start {
+                s.push_str("\x1b[38;5;75m");
+            }
+            s.push_str(&format!("row_{i:05} 日本語 content\n"));
+            if sgr_carry && i == start + count - 1 {
+                s.push_str("\x1b[0m");
+            }
+        }
+        s
+    };
+    let assert_matches_full =
+        |text: &str, prev: Option<&IncrementalTerminalLayout>| -> IncrementalTerminalLayout {
+            let (inc, inc_jobs, _) = terminal_line_layouts_incremental(text, AppTheme::Dark, prev);
+            let full_jobs = terminal_line_layouts(text, palette);
+            assert_eq!(inc_jobs.len(), full_jobs.len());
+            for (idx, (a, b)) in inc_jobs.iter().zip(&full_jobs).enumerate() {
+                assert_eq!(a.text, b.text, "text mismatch at line {idx}");
+                assert_eq!(
+                    a.sections.len(),
+                    b.sections.len(),
+                    "sections len mismatch at line {idx}"
+                );
+                for (sa, sb) in a.sections.iter().zip(&b.sections) {
+                    assert_eq!(sa.byte_range, sb.byte_range, "range mismatch at line {idx}");
+                    assert_eq!(
+                        sa.format.color, sb.format.color,
+                        "color mismatch at line {idx}"
+                    );
+                    assert_eq!(
+                        sa.format.background, sb.format.background,
+                        "bg mismatch at line {idx}"
+                    );
+                }
+            }
+            inc
+        };
+
+    let base_1500 = make_lines(0, 1500, false);
+    let inc0 = assert_matches_full(&base_1500, None);
+
+    // Top insertion >32 lines (45 lines)
+    let mut inserted_45 = make_lines(90_000, 45, false);
+    inserted_45.push_str(&base_1500);
+    let _ = assert_matches_full(&inserted_45, Some(&inc0));
+
+    // Top deletion >32 lines (50 lines)
+    let deleted_50 = make_lines(50, 1450, false);
+    let inc_del50 = assert_matches_full(&deleted_50, Some(&inc0));
+    assert_eq!(
+        inc_del50.parsed_lines(),
+        0,
+        "50-line scrollback shift should reuse all lines"
+    );
+
+    // Scrollback shift >1024 lines (1100 lines)
+    let shifted_1100 = make_lines(1100, 400, false);
+    let _ = assert_matches_full(&shifted_1100, Some(&inc0));
+
+    // Middle insertion >32 lines (40 lines) with SGR carry across insertion
+    let mut sgr_base = make_lines(0, 100, true);
+    sgr_base.push_str(&make_lines(100, 100, false));
+    let inc_sgr = assert_matches_full(&sgr_base, None);
+    let mut sgr_mid_insert = make_lines(0, 50, true);
+    sgr_mid_insert.push_str(&make_lines(50_000, 40, false));
+    sgr_mid_insert.push_str(&make_lines(50, 150, false));
+    let _ = assert_matches_full(&sgr_mid_insert, Some(&inc_sgr));
+}
+
+#[test]
+pub(crate) fn chal1_b6_git_changed_spans_and_dynamic_fonts() {
+    // 1. parse_unified_diff / changed_spans boundary probes
+    let diff_cases = [
+        // 0 tokens / empty line vs non-empty
+        ("", "hello world"),
+        ("hello world", ""),
+        // >128 tokens in middle (exceeds DIFF_WORD_TOKEN_LIMIT = 128)
+        (
+            &(0..140)
+                .map(|i| format!("old_{i}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            &(0..140)
+                .map(|i| format!("new_{i}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        // >128 tokens total with common prefix/suffix leaving <=128 middle tokens
+        (
+            &format!(
+                "{} old_a old_b {}",
+                (0..100)
+                    .map(|i| format!("p{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                (0..100)
+                    .map(|i| format!("s{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            &format!(
+                "{} new_a new_b {}",
+                (0..100)
+                    .map(|i| format!("p{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                (0..100)
+                    .map(|i| format!("s{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        ),
+        // CJK + punctuation + adjacent merged tokens
+        (
+            "セッションを復元しました。foo(1, 2);",
+            "セッションを保存しました。foo(1, 3);",
+        ),
+    ];
+    for (idx, (old, new)) in diff_cases.iter().enumerate() {
+        let patch = format!(
+            "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,1 +1,1 @@\n-{old}\n+{new}\n"
+        );
+        let parsed = parse_unified_diff(&patch);
+        assert_eq!(parsed.len(), 1);
+        for line in &parsed[0].lines {
+            // Every highlight range must be strictly ordered, non-overlapping, and on UTF-8 char boundaries
+            let mut prev_end = 0usize;
+            for span in &line.highlights {
+                assert!(
+                    span.start < span.end && span.end <= line.text.len(),
+                    "case {idx}: invalid span {span:?}"
+                );
+                assert!(
+                    span.start >= prev_end,
+                    "case {idx}: overlapping/unsorted span {span:?}"
+                );
+                assert!(
+                    line.text.is_char_boundary(span.start) && line.text.is_char_boundary(span.end),
+                    "case {idx}: non-UTF8 boundary {span:?}"
+                );
+                prev_end = span.end;
+            }
+        }
+        if idx == 3 {
+            // Common prefix+suffix of 200 tokens keeps LCS active on the small middle ("old_a" and "old_b" separated by common " ")
+            let old_line = &parsed[0].lines[1];
+            let new_line = &parsed[0].lines[2];
+            assert_eq!(
+                old_line.highlights.len(),
+                2,
+                "2 separated middle tokens should highlight: {:?}",
+                old_line.highlights
+            );
+            assert_eq!(
+                new_line.highlights.len(),
+                2,
+                "2 separated middle tokens should highlight: {:?}",
+                new_line.highlights
+            );
+        }
+        if idx == 4 {
+            // "復元" -> "保存" are 2 adjacent CJK chars that must merge into 1 span, and "2" -> "3" into 1 span
+            let old_line = &parsed[0].lines[1];
+            let new_line = &parsed[0].lines[2];
+            assert_eq!(
+                old_line.highlights.len(),
+                2,
+                "CJK pair + digit must yield 2 merged spans: {:?}",
+                old_line.highlights
+            );
+            assert_eq!(
+                new_line.highlights.len(),
+                2,
+                "CJK pair + digit must yield 2 merged spans: {:?}",
+                new_line.highlights
+            );
+        }
+    }
+
+    // 2. configure_macos_fonts dynamic switching across all 4 variants + chain invariants
+    let ctx = egui::Context::default();
+    install_terminal_font_fallback(&ctx);
+    let variants = [
+        TerminalFont::SarasaMonoJ,
+        TerminalFont::SarasaMonoK,
+        TerminalFont::SarasaTermJ,
+        TerminalFont::SarasaFixedJ,
+        TerminalFont::SarasaMonoJ,
+    ];
+    for variant in variants {
+        configure_macos_fonts(&ctx, variant);
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        ctx.fonts_mut(|fonts| {
+            let defs = fonts.definitions();
+            let mono = &defs.families[&egui::FontFamily::Monospace];
+            let prop = &defs.families[&egui::FontFamily::Proportional];
+            assert_eq!(mono[0], variant.font_name(), "{variant:?} primary mismatch");
+            assert_eq!(mono[1], variant.fallback_font_name(), "{variant:?} fallback mismatch");
+            assert_eq!(mono[2], TERMINAL_SYMBOLS_FACE, "{variant:?} symbols position mismatch");
+            assert_eq!(prop, &proportional_ui_font_chain(), "{variant:?} proportional chain mismatch");
+
+            // Every referenced face in Monospace & Proportional must exist in font_data
+            for name in mono.iter().chain(prop.iter()) {
+                assert!(defs.font_data.contains_key(name), "missing font_data for {name}");
+            }
+            // Unused Sarasa variants must NOT be loaded into font_data
+            for other in [
+                "sarasa-mono-j",
+                "sarasa-mono-k",
+                "sarasa-term-j",
+                "sarasa-fixed-j",
+            ] {
+                let expected_loaded = other == variant.font_name() || other == variant.fallback_font_name();
+                assert_eq!(
+                    defs.font_data.contains_key(other),
+                    expected_loaded,
+                    "{variant:?}: font_data presence for {other} was {}, expected {expected_loaded}",
+                    defs.font_data.contains_key(other)
+                );
+            }
+
+            // Glyph coverage across ASCII, Japanese, Korean, and Phosphor/Nerd icons
+            let mono_id = egui::FontId::monospace(MONOSPACE_SIZE);
+            let ui_id = egui::FontId::proportional(13.0);
+            for ch in ['A', 'あ', '漢', '한', '\u{f418}', '\u{e61f}'] {
+                assert!(fonts.has_glyph(&mono_id, ch), "{variant:?} missing mono glyph {ch}");
+            }
+            for ch in ['A', 'あ', '漢', '한'] {
+                assert!(fonts.has_glyph(&ui_id, ch), "{variant:?} missing ui glyph {ch}");
+            }
+        });
+    }
+}
+
+#[test]
+pub(crate) fn chal1_b4_sgr_mixed_semicolon_colon_order_bug() {
+    let palette = AppTheme::Dark.palette();
+    // 1. Reset followed by colon-subparameter RGB: "0;38:2::255:0:0"
+    let mut style = TerminalTextStyle {
+        bright: true,
+        inverse: true,
+        foreground: Some(Color32::BLUE),
+        background: Some(Color32::GREEN),
+    };
+    apply_terminal_sgr("0;38:2::255:0:0", &mut style, palette);
+    assert_eq!(
+        style.foreground,
+        Some(Color32::from_rgb(255, 0, 0)),
+        "0;38:2::255:0:0 must apply 0 reset BEFORE 38:2::255:0:0"
+    );
+
+    // 2. Colon RGB followed by semicolon reset: "38:2::255:0:0;0"
+    let mut style2 = TerminalTextStyle::default();
+    apply_terminal_sgr("38:2::255:0:0;0", &mut style2, palette);
+    assert_eq!(
+        style2.foreground, None,
+        "38:2::255:0:0;0 must reset at the end"
+    );
+
+    // 3. Semicolon 31 overridden by later colon RGB: "31;38:2::0:255:0"
+    let mut style3 = TerminalTextStyle::default();
+    apply_terminal_sgr("31;38:2::0:255:0", &mut style3, palette);
+    assert_eq!(
+        style3.foreground,
+        Some(Color32::from_rgb(0, 255, 0)),
+        "31;38:2::0:255:0 must let later 38:2::0:255:0 override 31"
+    );
+}
+
+#[test]
+pub(crate) fn chal1_extra_edge_probes() {
+    let palette = AppTheme::Dark.palette();
+
+    // 1. DiffRenderCache UnorderedHash order-invariance across recreated HashSet/HashMap
+    let project_id = Uuid::new_v4();
+    let files = vec![DiffFile {
+        path: "src/a.rs".to_owned(),
+        renamed_from: None,
+        change: DiffFileChange::Modified,
+        lines: vec![DiffLine {
+            kind: DiffLineKind::Added,
+            old_number: None,
+            new_number: Some(1),
+            text: "let x = 1;".to_owned(),
+            highlights: vec![4..5],
+        }],
+        added: 1,
+        removed: 0,
+        widest: 10,
+        note: None,
+    }];
+    let mut collapsed_fwd = HashSet::new();
+    let mut collapsed_rev = HashSet::new();
+    let mut ann_fwd = DiffAnnotations::default();
+    let mut ann_rev = DiffAnnotations::default();
+    for i in 0..32 {
+        collapsed_fwd.insert(format!("src/other_{i:02}.rs"));
+        collapsed_rev.insert(format!("src/other_{:02}.rs", 31 - i));
+        ann_fwd
+            .note_heights
+            .entry(format!("src/note_{i:02}.rs"))
+            .or_default()
+            .insert((project_id, i + 1), 24.0 + i as f32);
+        ann_rev
+            .note_heights
+            .entry(format!("src/note_{:02}.rs", 31 - i))
+            .or_default()
+            .insert((project_id, (31 - i) + 1), 24.0 + (31 - i) as f32);
+    }
+    let ctx = egui::Context::default();
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 400.0),
+        )),
+        ..Default::default()
+    };
+    let mut diff_cache = DiffRenderCache::default();
+    let run_d =
+        |coll: &mut HashSet<String>, ann: &mut DiffAnnotations, cache: &mut DiffRenderCache| {
+            let _ = ctx.run_ui(raw_input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut act = None;
+                    diff_pane_with_cache(
+                        ui,
+                        &files,
+                        coll,
+                        palette,
+                        300.0,
+                        project_id,
+                        ann,
+                        &mut act,
+                        true,
+                        Some(cache),
+                    );
+                });
+            });
+        };
+    run_d(&mut collapsed_fwd, &mut ann_fwd, &mut diff_cache);
+    assert_eq!(diff_cache.row_builds(), 1);
+    run_d(&mut collapsed_rev, &mut ann_rev, &mut diff_cache);
+    assert_eq!(
+        diff_cache.row_builds(),
+        1,
+        "recreated HashSet/HashMap with identical entries in reverse insertion order must hit DiffRenderCache"
+    );
+
+    // 2. Markdown Table column resize check + wrapping row adaptation + viewport culling
+    // Table where row 1 col 0 is narrow ("a") and row 2 col 0 is wide, forcing Grid to shrink
+    // column 1 on Frame 2, and row 1 col 1 has wrapping text!
+    let table_md = "\
+| c1 | c2 |\n\
+|----|----|\n\
+| a | b wrapping text that must adapt when column one expands on frame two |\n\
+| alphabeta gammadelta epsilonzeta | second column value |\n";
+    let mut t_cache = MarkdownPreviewCache::default();
+    let t_doc = t_cache.document_for(table_md, palette);
+    let t_ctx = egui::Context::default();
+    let mut row1_x_spans = Vec::new();
+    let mut row1_widths = Vec::new();
+    for frame in 0..4 {
+        let out = t_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(520.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    markdown_view(ui, t_doc, palette);
+                });
+            },
+        );
+        let mut cell_b = None;
+        for clipped in &out.shapes {
+            if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+                if ts.galley.text().starts_with("b wrapping text") {
+                    cell_b = Some((ts.pos.x, ts.galley.size().x));
+                }
+            }
+        }
+        let (bx, bw) = cell_b.unwrap();
+        row1_x_spans.push(bx);
+        row1_widths.push(bw);
+        if frame == 2 || frame == 3 {
+            assert_eq!(
+                row1_x_spans[frame], row1_x_spans[1],
+                "Table column layout must remain stable after Frame 2 Grid resize"
+            );
+            assert_eq!(
+                row1_widths[frame], row1_widths[1],
+                "Table wrapping width must remain stable after Frame 2 Grid resize"
+            );
+        }
+    }
+    let builds_at_4 = t_doc.galley_builds();
+    let hits_at_4 = t_doc.galley_hits();
+    let _ = t_ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(520.0, 400.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                markdown_view(ui, t_doc, palette);
+            });
+        },
+    );
+    assert_eq!(t_doc.galley_builds(), builds_at_4);
+    assert_eq!(t_doc.galley_hits(), hits_at_4 + 4);
+
+    // 2b. Markdown viewport culling (> MARKDOWN_VIEWPORT_CULL_THRESHOLD) across scroll
+    let mut long_md = String::new();
+    for i in 0..80 {
+        long_md.push_str(&format!("- Bullet {i} body text\n\n> Quote {i} line\n\n"));
+    }
+    let mut cull_cache = MarkdownPreviewCache::default();
+    let cull_doc = cull_cache.document_for(&long_md, palette);
+    assert!(cull_doc.blocks.len() > MARKDOWN_VIEWPORT_CULL_THRESHOLD);
+    let cull_ctx = egui::Context::default();
+    for _ in 0..3 {
+        let _ = cull_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        markdown_view(ui, cull_doc, palette);
+                    });
+                });
+            },
+        );
+    }
+    let cull_builds_steady = cull_doc.galley_builds();
+    assert!(
+        cull_builds_steady < cull_doc.blocks.len(),
+        "culling must skip offscreen blocks"
+    );
+    let _ = cull_ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    markdown_view(ui, cull_doc, palette);
+                });
+            });
+        },
+    );
+    assert_eq!(cull_doc.galley_builds(), cull_builds_steady);
+
+    // 3. terminal_search_matches: UTF-8 continuation bytes + TERMINAL_SEARCH_MAX_MATCHES cap
+    let mut utf8_needle = "あ".to_owned();
+    assert_eq!(utf8_needle.len(), 3);
+    // Construct a line with other 3-byte UTF-8 chars sharing continuation bytes + exact matches
+    let utf8_jobs = terminal_line_layouts("いうあえおあ", palette);
+    let u_matches = terminal_search_matches(&utf8_jobs, &utf8_needle);
+    assert_eq!(
+        u_matches,
+        vec![
+            TerminalMatch {
+                line: 0,
+                column: 4,
+                columns: 2
+            },
+            TerminalMatch {
+                line: 0,
+                column: 10,
+                columns: 2
+            },
+        ]
+    );
+    utf8_needle.clear();
+    let _ = utf8_needle;
+
+    let cap_line = "x ".repeat(TERMINAL_SEARCH_MAX_MATCHES + 50);
+    let cap_jobs = terminal_line_layouts(&cap_line, palette);
+    let cap_matches = terminal_search_matches(&cap_jobs, "x");
+    assert_eq!(cap_matches.len(), TERMINAL_SEARCH_MAX_MATCHES);
+
+    // 4. git changed_spans adjacent token merge (word + punct + word with no common separator)
+    let adj_patch = "diff --git a/g.rs b/g.rs\n--- a/g.rs\n+++ b/g.rs\n@@ -1,1 +1,1 @@\n-fn keep_prefix(old_a!old_b, keep_suffix)\n+fn keep_prefix(new_a?new_b, keep_suffix)\n";
+    let adj_parsed = parse_unified_diff(adj_patch);
+    assert_eq!(adj_parsed[0].lines[1].highlights.len(), 1);
+    assert_eq!(adj_parsed[0].lines[2].highlights.len(), 1);
+    let old_hl = &adj_parsed[0].lines[1].text[adj_parsed[0].lines[1].highlights[0].clone()];
+    let new_hl = &adj_parsed[0].lines[2].text[adj_parsed[0].lines[2].highlights[0].clone()];
+    assert_eq!(old_hl, "old_a!old_b");
+    assert_eq!(new_hl, "new_a?new_b");
+}
