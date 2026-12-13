@@ -850,12 +850,15 @@ impl OperonApp {
         ui.add_space(SPACE_MD);
         hairline(ui, palette);
         ui.add_space(SPACE_SM);
-        let command_line = self.knowledge.command_line.clone();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(tr("エージェントから参照:")).color(palette.text_muted));
-            ui.label(RichText::new(&command_line).monospace().size(12.0));
+            ui.label(
+                RichText::new(&self.knowledge.command_line)
+                    .monospace()
+                    .size(12.0),
+            );
             if small_icon_button(ui, palette, ICON_COPY, tr("コピー")).clicked() {
-                ui.ctx().copy_text(command_line.clone());
+                ui.ctx().copy_text(self.knowledge.command_line.clone());
             }
         });
     }
@@ -1011,25 +1014,28 @@ impl OperonApp {
         snapshot: &KnowledgeSnapshot,
     ) {
         let palette = self.store.theme.palette();
-        let searched = self
-            .knowledge
-            .hits
-            .as_ref()
-            .filter(|(id, _, _)| *id == project.id)
-            .map(|(_, _, hits)| hits.clone());
-        let rows: Vec<(usize, Option<f32>)> = match &searched {
-            Some(hits) => hits
-                .iter()
-                .filter_map(|hit| {
-                    snapshot
-                        .entries
-                        .iter()
-                        .position(|entry| entry.id == hit.entry.id)
-                        .map(|index| (index, Some(hit.similarity)))
-                })
-                .collect(),
-            None => {
-                let (sort, kind) = (self.knowledge.sort, self.knowledge.kind_filter);
+        let (is_empty_search, rows): (bool, Vec<(usize, Option<f32>)>) = if let Some((_, _, hits)) =
+            self.knowledge
+                .hits
+                .as_ref()
+                .filter(|(id, _, _)| *id == project.id)
+        {
+            (
+                hits.is_empty(),
+                hits.iter()
+                    .filter_map(|hit| {
+                        snapshot
+                            .entries
+                            .iter()
+                            .position(|entry| entry.id == hit.entry.id)
+                            .map(|index| (index, Some(hit.similarity)))
+                    })
+                    .collect(),
+            )
+        } else {
+            let (sort, kind) = (self.knowledge.sort, self.knowledge.kind_filter);
+            (
+                false,
                 self.knowledge
                     .views
                     .get_mut(&project.id)
@@ -1039,10 +1045,10 @@ impl OperonApp {
                             .map(|index| (*index, None))
                             .collect()
                     })
-                    .unwrap_or_default()
-            }
+                    .unwrap_or_default(),
+            )
         };
-        if searched.as_ref().is_some_and(Vec::is_empty) {
+        if is_empty_search {
             ui.add_space(SPACE_SM);
             ui.label(RichText::new(tr("一致するナレッジはありません。")).color(palette.text_muted));
             return;
@@ -1305,8 +1311,7 @@ impl OperonApp {
                     .entries
                     .iter()
                     .find(|candidate| candidate.id == entry)
-            })
-            .cloned();
+            });
         if let Some(entry) = open {
             if icon_text_button(ui, ICON_BACK, tr("グループ一覧")).clicked() {
                 self.knowledge.open_entry = None;
@@ -1329,7 +1334,7 @@ impl OperonApp {
                         .color(palette.text_muted),
                 );
             });
-            self.ui_knowledge_detail(ui, project, &entry);
+            self.ui_knowledge_detail(ui, project, entry);
             return;
         }
         let choice = self
@@ -1344,31 +1349,24 @@ impl OperonApp {
                     view.map_frame = Some((map.min, map.max));
                 }
             }
-            let members: Vec<usize> = match choice {
+            let (name, count) = match choice {
                 MapGroupChoice::Group(group) => map
                     .groups
                     .get(group)
-                    .map(|group| group.members.clone())
-                    .unwrap_or_default(),
-                MapGroupChoice::Ungrouped => (0..map.points.len())
-                    .filter(|index| map.group_of[*index].is_none())
-                    .collect(),
-            };
-            let name = match choice {
-                MapGroupChoice::Group(group) => map
-                    .groups
-                    .get(group)
-                    .map(|group| group.name.clone())
-                    .unwrap_or_default(),
-                MapGroupChoice::Ungrouped => tr("その他").to_owned(),
+                    .map_or(("", 0), |group| (group.name.as_str(), group.members.len())),
+                MapGroupChoice::Ungrouped => (
+                    tr("その他"),
+                    map.group_of.iter().filter(|group| group.is_none()).count(),
+                ),
             };
             ui.label(
-                RichText::new(tf!("{name}  {n} 件", name = name, n = members.len()))
+                RichText::new(tf!("{name}  {n} 件", name = name, n = count))
                     .color(palette.text_strong),
             );
-            for index in members {
+            let mut open_entry_id = None;
+            let mut draw_member = |index: usize| {
                 let Some(entry) = from.entries.get(index) else {
-                    continue;
+                    return;
                 };
                 if map_panel_row(ui, palette, |ui| {
                     let (rect, _) =
@@ -1384,8 +1382,27 @@ impl OperonApp {
                 })
                 .clicked()
                 {
-                    self.open_knowledge_entry(project.id, entry.id);
+                    open_entry_id = Some(entry.id);
                 }
+            };
+            match choice {
+                MapGroupChoice::Group(group) => {
+                    if let Some(group) = map.groups.get(group) {
+                        for &index in &group.members {
+                            draw_member(index);
+                        }
+                    }
+                }
+                MapGroupChoice::Ungrouped => {
+                    for (index, group) in map.group_of.iter().enumerate().take(map.points.len()) {
+                        if group.is_none() {
+                            draw_member(index);
+                        }
+                    }
+                }
+            }
+            if let Some(entry_id) = open_entry_id {
+                self.open_knowledge_entry(project.id, entry_id);
             }
             return;
         }
@@ -1512,8 +1529,8 @@ impl OperonApp {
         let palette = self.store.theme.palette();
         ui.add_space(SPACE_SM);
         ui.label(RichText::new(tr("意味で一致 (ナレッジが有効なプロジェクト)")).strong());
-        let hits = self.knowledge.session_hits.clone();
-        for hit in &hits {
+        let mut open_hit: Option<(Uuid, CliProvider, String, PathBuf)> = None;
+        for hit in &self.knowledge.session_hits {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&hit.project_name).color(palette.text_muted));
                 ui.label(
@@ -1528,14 +1545,17 @@ impl OperonApp {
                         .color(palette.text_muted),
                 );
                 if quiet_button(ui, palette, tr("会話を開く")).clicked() {
-                    self.open_knowledge_conversation(
+                    open_hit = Some((
                         hit.project_id,
                         hit.provider,
-                        &hit.session_id,
-                        &hit.transcript_path,
-                    );
+                        hit.session_id.clone(),
+                        hit.transcript_path.clone(),
+                    ));
                 }
             });
+        }
+        if let Some((project_id, provider, session_id, transcript_path)) = open_hit {
+            self.open_knowledge_conversation(project_id, provider, &session_id, &transcript_path);
         }
     }
 }
@@ -1639,15 +1659,15 @@ fn knowledge_row(
     let title_width = (ui.available_width() - right_width).max(80.0);
     ui.add_sized(
         egui::vec2(title_width, CONTROL_HEIGHT),
-        egui::Label::new(match similarity {
-            Some(similarity) => tf!(
+        match similarity {
+            Some(similarity) => egui::Label::new(tf!(
                 "{title} ({p0}%)",
                 title = entry.title,
                 p0 = (similarity * 100.0).round() as u32
-            ),
-            None => entry.title.clone(),
-        })
-        .truncate(),
+            ))
+            .truncate(),
+            None => egui::Label::new(entry.title.as_str()).truncate(),
+        },
     );
     freshness_bar(ui, palette, entry.freshness(now));
     ui.label(

@@ -58,38 +58,43 @@ pub(crate) fn tmux_observation(name: &str) -> TmuxObservation {
 }
 
 pub(crate) fn parse_tmux_observation(output: &str) -> TmuxObservation {
-    let panes = output
-        .lines()
-        .filter_map(|line| {
-            let (dead, status) = line.trim_end_matches('\r').split_once('\t')?;
-            Some((dead == "1", status.parse::<i32>().ok()))
-        })
-        .collect::<Vec<_>>();
-    if panes.is_empty() {
+    parse_tmux_observation_lines(output.lines())
+}
+
+fn parse_tmux_observation_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> TmuxObservation {
+    let mut count = 0usize;
+    let mut first_nonzero: Option<i32> = None;
+    let mut all_zero = true;
+    for line in lines {
+        let Some((dead, status)) = line.trim_end_matches('\r').split_once('\t') else {
+            continue;
+        };
+        count += 1;
+        if dead != "1" {
+            return TmuxObservation {
+                state: TmuxState::Alive,
+                exit_status: None,
+            };
+        }
+        let parsed = status.parse::<i32>().ok();
+        if parsed != Some(0) {
+            all_zero = false;
+        }
+        if first_nonzero.is_none() {
+            if let Some(code) = parsed.filter(|&code| code != 0) {
+                first_nonzero = Some(code);
+            }
+        }
+    }
+    if count == 0 {
         return TmuxObservation {
             state: TmuxState::Unknown,
             exit_status: None,
         };
     }
-    if panes.iter().any(|(dead, _)| !dead) {
-        return TmuxObservation {
-            state: TmuxState::Alive,
-            exit_status: None,
-        };
-    }
-    let exit_status = panes
-        .iter()
-        .filter_map(|(_, status)| *status)
-        .find(|status| *status != 0)
-        .or_else(|| {
-            panes
-                .iter()
-                .all(|(_, status)| *status == Some(0))
-                .then_some(0)
-        });
     TmuxObservation {
         state: TmuxState::Dead,
-        exit_status,
+        exit_status: first_nonzero.or_else(|| all_zero.then_some(0)),
     }
 }
 
@@ -104,10 +109,9 @@ const TMUX_PANES_FORMAT: &str =
 /// forty-odd processes and twice as many reader threads a tick. One listing
 /// answers for all of them.
 pub(crate) struct TmuxPanes {
-    /// Each session's panes in its current window, which is what
-    /// `list-panes -t <name>` lists: `pane_dead\tpane_dead_status`, and the
-    /// pane's terminal device.
-    sessions: HashMap<String, Vec<(String, String)>>,
+    /// Each session's panes in its current window (`pane_dead\tpane_dead_status`
+    /// lines), plus the first pane's terminal device.
+    sessions: HashMap<String, (Vec<String>, String)>,
     /// What every session reads as when the listing itself failed.
     failed: Option<TmuxState>,
 }
@@ -138,7 +142,7 @@ pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> Tm
             failed: Some(tmux_error_state(stderr)),
         };
     }
-    let mut sessions: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut sessions: HashMap<String, (Vec<String>, String)> = HashMap::new();
     for line in stdout.lines() {
         let mut fields = line.trim_end_matches('\r').splitn(5, '\t');
         let (Some(active), Some(dead), Some(status), Some(device), Some(name)) = (
@@ -153,10 +157,10 @@ pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> Tm
         if active != "1" {
             continue;
         }
-        sessions
+        let entry = sessions
             .entry(name.to_owned())
-            .or_default()
-            .push((format!("{dead}\t{status}"), device.to_owned()));
+            .or_insert_with(|| (Vec::new(), device.to_owned()));
+        entry.0.push(format!("{dead}\t{status}"));
     }
     TmuxPanes {
         sessions,
@@ -176,10 +180,7 @@ impl TmuxPanes {
             };
         }
         match self.sessions.get(name) {
-            Some(panes) => {
-                let listing: String = panes.iter().map(|(pane, _)| format!("{pane}\n")).collect();
-                parse_tmux_observation(&listing)
-            }
+            Some((panes, _)) => parse_tmux_observation_lines(panes.iter().map(String::as_str)),
             None => TmuxObservation {
                 state: TmuxState::Gone,
                 exit_status: None,
@@ -190,7 +191,7 @@ impl TmuxPanes {
     /// The terminal device of the session's first pane, as `pane_device`
     /// reads it.
     pub(crate) fn device(&self, name: &str) -> Option<&str> {
-        let (_, device) = self.sessions.get(name)?.first()?;
+        let (_, device) = self.sessions.get(name)?;
         pane_device(device)
     }
 }
@@ -287,20 +288,28 @@ pub(crate) fn parse_ps_cpu_centis(raw: &str) -> Option<u64> {
         Some((d, r)) => (d.parse::<u64>().ok()?, r),
         None => (0, trimmed),
     };
-    let parts: Vec<&str> = rest.split(':').collect();
-    let (hours, minutes, secs_raw) = match parts.as_slice() {
-        [m, s] => (0u64, m.parse::<u64>().ok()?, *s),
-        [h, m, s] => (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?, *s),
-        _ => return None,
+    let (first, after_first) = rest.split_once(':')?;
+    let (hours, minutes, secs_raw) = match after_first.split_once(':') {
+        Some((m, s)) => {
+            if s.contains(':') {
+                return None;
+            }
+            (first.parse::<u64>().ok()?, m.parse::<u64>().ok()?, s)
+        }
+        None => (0u64, first.parse::<u64>().ok()?, after_first),
     };
     let (secs, centis) = match secs_raw.split_once('.') {
         Some((s, frac)) => {
             let secs = s.parse::<u64>().ok()?;
-            let mut digits = frac.chars().take(2).collect::<String>();
-            while digits.len() < 2 {
-                digits.push('0');
-            }
-            (secs, digits.parse::<u64>().ok()?)
+            let mut chars = frac.chars();
+            let centis = match (chars.next(), chars.next()) {
+                (None, _) => 0,
+                (Some(d1), None) => u64::from(d1.to_digit(10)?) * 10,
+                (Some(d1), Some(d2)) => {
+                    u64::from(d1.to_digit(10)?) * 10 + u64::from(d2.to_digit(10)?)
+                }
+            };
+            (secs, centis)
         }
         None => (secs_raw.parse::<u64>().ok()?, 0),
     };
@@ -312,47 +321,42 @@ pub(crate) fn parse_ps_cpu_centis(raw: &str) -> Option<u64> {
     total_secs.checked_mul(100)?.checked_add(centis)
 }
 
-fn parse_extended_ps_rows(listing: &str) -> Vec<(u32, u32, u32, u32, &str, u64, &str)> {
-    listing
-        .lines()
-        .filter_map(|line| {
-            let mut rest = line.trim_start();
-            let mut numbers = [0u32; 4];
-            for number in &mut numbers {
-                let end = rest.find(char::is_whitespace)?;
-                *number = rest[..end].parse().ok()?;
-                rest = rest[end..].trim_start();
-            }
-            let stat_end = rest.find(char::is_whitespace)?;
-            let stat = &rest[..stat_end];
-            rest = rest[stat_end..].trim_start();
-            let time_end = rest.find(char::is_whitespace)?;
-            let cpu_centis = parse_ps_cpu_centis(&rest[..time_end])?;
-            let comm = rest[time_end..].trim();
-            Some((
-                numbers[0], numbers[1], numbers[2], numbers[3], stat, cpu_centis, comm,
-            ))
-        })
-        .collect()
+fn parse_extended_ps_rows(
+    listing: &str,
+) -> impl Iterator<Item = (u32, u32, u32, u32, &str, u64, &str)> {
+    listing.lines().filter_map(|line| {
+        let mut rest = line.trim_start();
+        let mut numbers = [0u32; 4];
+        for number in &mut numbers {
+            let end = rest.find(char::is_whitespace)?;
+            *number = rest[..end].parse().ok()?;
+            rest = rest[end..].trim_start();
+        }
+        let stat_end = rest.find(char::is_whitespace)?;
+        let stat = &rest[..stat_end];
+        rest = rest[stat_end..].trim_start();
+        let time_end = rest.find(char::is_whitespace)?;
+        let cpu_centis = parse_ps_cpu_centis(&rest[..time_end])?;
+        let comm = rest[time_end..].trim();
+        Some((
+            numbers[0], numbers[1], numbers[2], numbers[3], stat, cpu_centis, comm,
+        ))
+    })
 }
 
-/// Extracts foreground CLI from the 7-column `pane_device_processes` output by
-/// normalizing to the 5-column shape `parse_foreground_cli` reads.
+/// Extracts foreground CLI from the 7-column `pane_device_processes` output
+/// directly without formatting an intermediate 5-column `String`.
 pub(crate) fn parse_foreground_cli_from_extended(listing: &str) -> Option<CliProvider> {
-    let mut five_col = String::new();
-    for (pid, ppid, pgid, tpgid, _stat, _cpu, comm) in parse_extended_ps_rows(listing) {
-        use std::fmt::Write as _;
-        let _ = writeln!(five_col, "{pid} {ppid} {pgid} {tpgid} {comm}");
-    }
-    parse_foreground_cli(&five_col)
+    select_foreground_cli(
+        parse_extended_ps_rows(listing)
+            .map(|(pid, ppid, pgid, tpgid, _stat, _cpu, comm)| (pid, ppid, pgid, tpgid, comm)),
+    )
 }
 
 /// Summarises the OS state, cumulative CPU time, and active child presence of
 /// the foreground process group (`pgid == tpgid`) on a pane's terminal device.
 pub(crate) fn parse_pane_process_health(listing: &str) -> Option<PaneProcessHealth> {
-    let rows = parse_extended_ps_rows(listing);
-    let foreground: Vec<_> = rows
-        .into_iter()
+    let foreground: Vec<_> = parse_extended_ps_rows(listing)
         .filter(|&(_, _, pgid, tpgid, _, _, _)| tpgid != 0 && pgid == tpgid)
         .collect();
     if foreground.is_empty() {
@@ -420,19 +424,30 @@ pub(crate) fn pane_device(listing: &str) -> Option<&str> {
 /// CLI — Claude running `codex exec` as a tool — is the outer one's, so a named
 /// process with a named ancestor in the group is passed over. Two CLIs left
 /// side by side are not guessed between.
+#[cfg(test)]
 pub(crate) fn parse_foreground_cli(listing: &str) -> Option<CliProvider> {
-    let foreground = listing
-        .lines()
-        .filter_map(|line| {
-            let mut rest = line.trim_start();
-            let mut numbers = [0u32; 4];
-            for number in &mut numbers {
-                let end = rest.find(char::is_whitespace)?;
-                *number = rest[..end].parse().ok()?;
-                rest = rest[end..].trim_start();
+    select_foreground_cli(listing.lines().filter_map(|line| {
+        let mut rest = line.trim_start();
+        let mut numbers = [0u32; 4];
+        for number in &mut numbers {
+            let end = rest.find(char::is_whitespace)?;
+            *number = rest[..end].parse().ok()?;
+            rest = rest[end..].trim_start();
+        }
+        let [pid, ppid, pgid, tpgid] = numbers;
+        Some((pid, ppid, pgid, tpgid, rest))
+    }))
+}
+
+fn select_foreground_cli<'a>(
+    rows: impl Iterator<Item = (u32, u32, u32, u32, &'a str)>,
+) -> Option<CliProvider> {
+    let foreground = rows
+        .filter_map(|(pid, ppid, pgid, tpgid, comm)| {
+            if pgid != tpgid {
+                return None;
             }
-            let [pid, ppid, pgid, tpgid] = numbers;
-            let executable = rest.trim_end().rsplit('/').next()?;
+            let executable = comm.trim_end().rsplit('/').next()?;
             let provider = [
                 CliProvider::Claude,
                 CliProvider::Codex,
@@ -441,7 +456,7 @@ pub(crate) fn parse_foreground_cli(listing: &str) -> Option<CliProvider> {
             ]
             .into_iter()
             .find(|provider| provider.executable() == executable);
-            (pgid == tpgid).then_some((pid, ppid, provider))
+            Some((pid, ppid, provider))
         })
         .collect::<Vec<_>>();
     let named_parent = |mut pid: u32| {

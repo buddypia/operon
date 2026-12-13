@@ -1,0 +1,17 @@
+# The evidence for change 347.
+digest: "7f4bc3e246e3f3db"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked chal1_b1_palette_diff_tree_sidebar_and_unordered_hash_probes
+  - F2 empirical-test :: cargo test --locked chal1_b2_markdown_grid_resize_links_and_telemetry
+  - F3 empirical-test :: cargo test --locked chal1_b3_syntax_theme_switching_and_gutter_digits
+  - F4 empirical-test :: cargo test --locked chal1_b4_terminal_sgr_utf8_search_targets_and_incremental
+  - F5 empirical-test :: cargo test --locked chal1_b4_sgr_mixed_semicolon_colon_order_bug
+  - F6 empirical-test :: cargo test --locked chal1_b6_git_changed_spans_and_dynamic_fonts
+  - F7 empirical-test :: cargo test --locked chal2_b5_cosine_blob_and_top_k_differential_equivalence
+  - F8 empirical-test :: cargo test --locked chal2_b5_database_open_migration_layout_and_record_references_atomicity
+  - F9 empirical-test :: cargo test --locked chal2_b5_run_project_source_vectors_cache_consistency
+  - F10 empirical-test :: cargo test --locked chal2_b5_principal_plane_numerical_accuracy
+  - F11 empirical-test :: cargo test --locked chal2_b6_exec_concurrency_truncation_cancel_and_non_utf8
+  - F12 empirical-test :: cargo test --locked chal2_b6_tmux_panes_and_extended_ps_edge_cases
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/347-production-perf-optimization/mutations.py

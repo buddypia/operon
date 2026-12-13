@@ -1,4 +1,162 @@
 use crate::prelude::*;
+use std::hash::{Hash, Hasher};
+
+#[inline]
+pub(crate) const fn mix_unordered_u64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FastHasher {
+    state: u64,
+}
+
+impl FastHasher {
+    const SEED: u64 = 0x517c_c1b7_2722_0a95;
+    const PRIME: u64 = 0x9e37_79b9_7f4a_7c15;
+
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self { state: Self::SEED }
+    }
+
+    #[inline]
+    fn combine(&mut self, word: u64) {
+        self.state = (self.state.rotate_left(5) ^ word).wrapping_mul(Self::PRIME);
+    }
+}
+
+impl Default for FastHasher {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        mix_unordered_u64(self.state)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, mut rest) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.combine(u64::from_le_bytes(chunk));
+        }
+        if rest.len() >= 4 {
+            let (head, tail) = rest.split_at(4);
+            let word = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as u64;
+            self.combine(word);
+            rest = tail;
+        }
+        if rest.len() >= 2 {
+            let (head, tail) = rest.split_at(2);
+            let word = u16::from_le_bytes([head[0], head[1]]) as u64;
+            self.combine(word);
+            rest = tail;
+        }
+        if let Some(&last) = rest.first() {
+            self.combine(last as u64);
+        }
+        self.combine(bytes.len() as u64);
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.combine(i as u64);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.combine(i as u64);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.combine(i as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.combine(i);
+    }
+
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        self.combine(i as u64);
+        self.combine((i >> 64) as u64);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.combine(i as u64);
+    }
+
+    #[inline]
+    fn write_i8(&mut self, i: i8) {
+        self.combine(i as u8 as u64);
+    }
+
+    #[inline]
+    fn write_i16(&mut self, i: i16) {
+        self.combine(i as u16 as u64);
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.combine(i as u32 as u64);
+    }
+
+    #[inline]
+    fn write_i64(&mut self, i: i64) {
+        self.combine(i as u64);
+    }
+
+    #[inline]
+    fn write_i128(&mut self, i: i128) {
+        self.write_u128(i as u128);
+    }
+
+    #[inline]
+    fn write_isize(&mut self, i: isize) {
+        self.combine(i as usize as u64);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct UnorderedHash {
+    sum: u64,
+    xor: u64,
+    count: u64,
+}
+
+impl UnorderedHash {
+    #[inline]
+    pub(crate) fn insert_hash(&mut self, entry_hash: u64) {
+        let mixed = mix_unordered_u64(entry_hash);
+        self.sum = self.sum.wrapping_add(mixed);
+        self.xor ^= mixed;
+        self.count = self.count.wrapping_add(1);
+    }
+
+    #[inline]
+    pub(crate) fn insert<T: Hash>(&mut self, value: &T) {
+        let mut h = FastHasher::new();
+        value.hash(&mut h);
+        self.insert_hash(h.finish());
+    }
+
+    #[inline]
+    pub(crate) fn finish(self, into: &mut FastHasher) {
+        self.sum.hash(into);
+        self.xor.hash(into);
+        self.count.hash(into);
+    }
+}
 
 pub(crate) fn now() -> u64 {
     SystemTime::now()

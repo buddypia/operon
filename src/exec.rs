@@ -1,4 +1,5 @@
 use crate::*;
+use std::sync::{Condvar, Mutex};
 
 #[derive(Debug)]
 pub(crate) struct LimitedCommandOutput {
@@ -85,34 +86,62 @@ pub(crate) fn run_command_cancellable(
         .stderr
         .take()
         .context(tr("コマンドの標準エラー出力の取得"))?;
-    let (sender, chunks) = mpsc::channel();
-    forward_stream(stdout, OutputStream::Stdout, stdout_limit, sender.clone());
-    forward_stream(stderr, OutputStream::Stderr, stderr_limit, sender);
-    let mut captured = CapturedOutput::new(stdout_limit, stderr_limit);
+    let shared = Arc::new(SharedCaptureState::new(stdout_limit, stderr_limit));
+    let _caller_done = CallerDoneGuard(Arc::clone(&shared));
+    forward_stream(stdout, OutputStream::Stdout, Arc::clone(&shared));
+    forward_stream(stderr, OutputStream::Stderr, Arc::clone(&shared));
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     let mut cancelled = false;
     let mut output_limited = false;
-    let mut poll_sleep = Duration::from_millis(1);
+    let mut seen_generation;
+    let mut yield_spins = 4_u8;
+    let mut wait_step = Duration::from_micros(100);
     let status = loop {
-        captured.take_ready(&chunks);
+        {
+            let guard = shared.lock();
+            seen_generation = guard.generation;
+            if guard.output.stdout.truncated {
+                drop(guard);
+                output_limited = true;
+                break kill_process_group(&mut child)?;
+            }
+        }
         match child.try_wait()? {
             Some(status) => break status,
             None if cancel.load(Ordering::Acquire) => {
                 cancelled = true;
                 break kill_process_group(&mut child)?;
             }
-            None if captured.stdout.truncated => {
-                output_limited = true;
-                break kill_process_group(&mut child)?;
-            }
-            None => match poll_pause(poll_sleep, deadline) {
-                Some(next) => poll_sleep = next,
-                None => {
+            None => {
+                let now = Instant::now();
+                if now >= deadline {
                     timed_out = true;
                     break kill_process_group(&mut child)?;
                 }
-            },
+                if yield_spins > 0 {
+                    yield_spins -= 1;
+                    thread::yield_now();
+                    continue;
+                }
+                let mut guard = shared.lock();
+                if guard.generation == seen_generation && !guard.output.stdout.truncated {
+                    let wait_for = wait_step.min(deadline - now);
+                    let (next_guard, result) = shared
+                        .cvar
+                        .wait_timeout(guard, wait_for)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard = next_guard;
+                    if result.timed_out() {
+                        wait_step = (wait_step * 2).min(Duration::from_millis(25));
+                    }
+                }
+                if guard.output.stdout.truncated {
+                    drop(guard);
+                    output_limited = true;
+                    break kill_process_group(&mut child)?;
+                }
+            }
         }
     };
     // The child is gone; its output ends when the last holder closes it. After
@@ -126,10 +155,27 @@ pub(crate) fn run_command_cancellable(
     } else {
         deadline.max(Instant::now() + KILLED_OUTPUT_GRACE)
     };
-    captured.take_until(&chunks, read_until, cancel);
-    let CapturedOutput { stdout, stderr } = captured;
-    let (stdout, stdout_truncated) = (stdout.bytes, stdout.truncated);
-    let (stderr, stderr_truncated) = (stderr.bytes, stderr.truncated);
+    let (stdout, stdout_truncated, stderr, stderr_truncated) = {
+        let mut guard = shared.lock();
+        while !(guard.output.stdout.ended && guard.output.stderr.ended)
+            && !cancel.load(Ordering::Acquire)
+        {
+            let Some(left) = read_until.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (next_guard, _) = shared
+                .cvar
+                .wait_timeout(guard, left.min(Duration::from_millis(25)))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next_guard;
+        }
+        (
+            std::mem::take(&mut guard.output.stdout.bytes),
+            guard.output.stdout.truncated,
+            std::mem::take(&mut guard.output.stderr.bytes),
+            guard.output.stderr.truncated,
+        )
+    };
     if cancelled {
         return Err(anyhow::Error::new(CommandCancelled));
     }
@@ -194,11 +240,12 @@ pub(crate) fn run_command_silently_with_timeout(
     let mut child = command.spawn()?;
     let deadline = Instant::now() + timeout;
     let mut poll_sleep = Duration::from_millis(1);
+    let mut yield_spins = 4_u8;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        match poll_pause(poll_sleep, deadline) {
+        match poll_pause(poll_sleep, deadline, &mut yield_spins) {
             Some(next) => poll_sleep = next,
             None => {
                 let _ = child.kill();
@@ -212,14 +259,18 @@ pub(crate) fn run_command_silently_with_timeout(
     }
 }
 
-/// One step of a child's poll: sleeps `poll_sleep`, or less if `deadline` is
-/// nearer, and returns the next step, doubled up to 25 ms. `None` once the
-/// deadline has passed. The one sleep every poll here takes, so a fast command
-/// is never held to a floor (change 201, lesson 064).
-fn poll_pause(poll_sleep: Duration, deadline: Instant) -> Option<Duration> {
+/// One step of a child's poll: yields briefly first, then sleeps `poll_sleep`
+/// (or less if `deadline` is nearer) and returns the next step, doubled up to
+/// 25 ms. `None` once the deadline has passed.
+fn poll_pause(poll_sleep: Duration, deadline: Instant, yield_spins: &mut u8) -> Option<Duration> {
     let now = Instant::now();
     if now >= deadline {
         return None;
+    }
+    if *yield_spins > 0 {
+        *yield_spins -= 1;
+        thread::yield_now();
+        return Some(poll_sleep);
     }
     thread::sleep(poll_sleep.min(deadline - now));
     let poll_sleep = (poll_sleep * 2).min(Duration::from_millis(25));
@@ -237,35 +288,91 @@ enum OutputStream {
     Stderr,
 }
 
-/// One read from a child's stream, or `None` at its end.
-type OutputChunk = (OutputStream, Option<Vec<u8>>);
+struct SharedCapture {
+    output: CapturedOutput,
+    generation: u64,
+}
 
-/// Reads `reader` on a thread of its own and hands what it reads to `sender`:
-/// everything up to `limit` and the read that crosses it, so the receiver can
-/// see the limit was passed, and nothing after — the rest is read and dropped,
-/// so a child writing without end neither blocks nor fills memory before it is
+struct SharedCaptureState {
+    inner: Mutex<SharedCapture>,
+    cvar: Condvar,
+    caller_done: AtomicBool,
+}
+
+impl SharedCaptureState {
+    fn new(stdout_limit: usize, stderr_limit: usize) -> Self {
+        Self {
+            inner: Mutex::new(SharedCapture {
+                output: CapturedOutput::new(stdout_limit, stderr_limit),
+                generation: 0,
+            }),
+            cvar: Condvar::new(),
+            caller_done: AtomicBool::new(false),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SharedCapture> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+struct CallerDoneGuard(Arc<SharedCaptureState>);
+
+impl Drop for CallerDoneGuard {
+    fn drop(&mut self) {
+        self.0.caller_done.store(true, Ordering::Release);
+        self.0.cvar.notify_all();
+    }
+}
+
+/// Reads `reader` on a detached thread and writes directly into `state` up to
+/// each stream's limit, waking `run_command_cancellable` via `Condvar` on new
+/// output, truncation, or EOF. Past the limit the rest is read and dropped so
+/// a child writing without end neither blocks nor fills memory before it is
 /// killed. The thread outlives the call only while something else still holds
-/// the pipe, and stops at its next read once nobody is listening.
+/// the pipe, and exits at its next read once `caller_done` is set.
 fn forward_stream(
     mut reader: impl Read + Send + 'static,
     which: OutputStream,
-    limit: usize,
-    sender: Sender<OutputChunk>,
+    state: Arc<SharedCaptureState>,
 ) {
     thread::spawn(move || {
         let mut buffer = [0_u8; 16 * 1024];
-        let mut forwarded = 0_usize;
-        while let Ok(count) = reader.read(&mut buffer) {
+        let mut stop_buffering = false;
+        loop {
+            if state.caller_done.load(Ordering::Acquire) {
+                return;
+            }
+            let Ok(count) = reader.read(&mut buffer) else {
+                break;
+            };
             if count == 0 {
                 break;
             }
-            let chunk = (forwarded <= limit).then(|| buffer[..count].to_vec());
-            forwarded = forwarded.saturating_add(count);
-            if chunk.is_some() && sender.send((which, chunk)).is_err() {
+            if state.caller_done.load(Ordering::Acquire) {
                 return;
             }
+            if !stop_buffering {
+                let mut guard = state.lock();
+                let stream = guard.output.stream_mut(which);
+                stream.push(&buffer[..count]);
+                if stream.truncated {
+                    stop_buffering = true;
+                }
+                guard.generation = guard.generation.wrapping_add(1);
+                drop(guard);
+                state.cvar.notify_all();
+            }
         }
-        let _ = sender.send((which, None));
+        if !state.caller_done.load(Ordering::Acquire) {
+            let mut guard = state.lock();
+            guard.output.stream_mut(which).ended = true;
+            guard.generation = guard.generation.wrapping_add(1);
+            drop(guard);
+            state.cvar.notify_all();
+        }
     });
 }
 
@@ -286,14 +393,10 @@ impl CapturedStream {
         }
     }
 
-    fn take(&mut self, chunk: Option<Vec<u8>>) {
-        let Some(chunk) = chunk else {
-            self.ended = true;
-            return;
-        };
-        let retained = self.limit.saturating_sub(self.bytes.len()).min(chunk.len());
-        self.bytes.extend_from_slice(&chunk[..retained]);
-        if retained < chunk.len() {
+    fn push(&mut self, data: &[u8]) {
+        let retained = self.limit.saturating_sub(self.bytes.len()).min(data.len());
+        self.bytes.extend_from_slice(&data[..retained]);
+        if retained < data.len() {
             self.truncated = true;
         }
     }
@@ -312,32 +415,10 @@ impl CapturedOutput {
         }
     }
 
-    fn take(&mut self, (which, chunk): OutputChunk) {
+    fn stream_mut(&mut self, which: OutputStream) -> &mut CapturedStream {
         match which {
-            OutputStream::Stdout => self.stdout.take(chunk),
-            OutputStream::Stderr => self.stderr.take(chunk),
-        }
-    }
-
-    /// Everything already read, without waiting.
-    fn take_ready(&mut self, chunks: &Receiver<OutputChunk>) {
-        while let Ok(chunk) = chunks.try_recv() {
-            self.take(chunk);
-        }
-    }
-
-    /// Both streams to their end, or as much as arrives before `until` or
-    /// `cancel`, which is looked at as often as the poll looks at it.
-    fn take_until(&mut self, chunks: &Receiver<OutputChunk>, until: Instant, cancel: &AtomicBool) {
-        while !(self.stdout.ended && self.stderr.ended) && !cancel.load(Ordering::Acquire) {
-            let Some(left) = until.checked_duration_since(Instant::now()) else {
-                return;
-            };
-            match chunks.recv_timeout(left.min(Duration::from_millis(25))) {
-                Ok(chunk) => self.take(chunk),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
+            OutputStream::Stdout => &mut self.stdout,
+            OutputStream::Stderr => &mut self.stderr,
         }
     }
 }

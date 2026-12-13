@@ -27,7 +27,8 @@ struct MarkdownPreviewKey {
 #[derive(Default)]
 struct MarkdownBlockLayoutSlot {
     height: f32,
-    galley: Option<Arc<egui::Galley>>,
+    galley: Option<(u32, Arc<egui::Galley>)>,
+    table_cells: Vec<Option<(u32, Arc<egui::Galley>)>>,
 }
 
 #[derive(Default)]
@@ -203,7 +204,7 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
     let clip = ui.clip_rect();
 
     let code_key = (ppp_bits, colours);
-    if let Ok(mut cache) = document.layout_cache.lock() {
+    let (mut slots, mut code_galleys) = if let Ok(mut cache) = document.layout_cache.lock() {
         if cache.key.as_ref() != Some(&key) || cache.slots.len() != document.blocks.len() {
             cache.key = Some(key);
             cache.slots = (0..document.blocks.len()).map(|_| None).collect();
@@ -214,30 +215,25 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
             cache.code_key = Some(code_key);
             cache.code_galleys = vec![None; document.blocks.len()];
         }
-    }
+        (
+            std::mem::take(&mut cache.slots),
+            std::mem::take(&mut cache.code_galleys),
+        )
+    } else {
+        (
+            (0..document.blocks.len()).map(|_| None).collect(),
+            vec![None; document.blocks.len()],
+        )
+    };
+    let mut frame_hits = 0usize;
+    let mut frame_builds = 0usize;
 
     for (idx, block) in document.blocks.iter().enumerate() {
-        let (cached, cached_code) = document
-            .layout_cache
-            .lock()
-            .ok()
-            .map(|cache| {
-                (
-                    cache
-                        .slots
-                        .get(idx)
-                        .and_then(|s| s.as_ref())
-                        .map(|s| (s.height, s.galley.clone())),
-                    cache.code_galleys.get(idx).and_then(|g| g.clone()),
-                )
-            })
-            .unwrap_or((None, None));
-
         let y = ui.cursor().top();
         if cull {
-            if let Some((height, _)) = &cached {
-                if y + *height < clip.top() - 300.0 || y > clip.bottom() + 300.0 {
-                    ui.allocate_space(egui::vec2(avail_w, *height));
+            if let Some(slot) = slots.get(idx).and_then(|s| s.as_ref()) {
+                if y + slot.height < clip.top() - 300.0 || y > clip.bottom() + 300.0 {
+                    ui.allocate_space(egui::vec2(avail_w, slot.height));
                     continue;
                 }
             } else if y > clip.bottom() + 300.0 {
@@ -247,7 +243,10 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
         }
 
         let y_before = ui.cursor().top();
-        let mut shaped_galley: Option<Arc<egui::Galley>> = None;
+        let mut slot = slots
+            .get_mut(idx)
+            .and_then(Option::take)
+            .unwrap_or_default();
         match block {
             RenderedBlock::Heading { level, spans } => {
                 ui.add_space(if *level <= 2 { 12.0 } else { 8.0 });
@@ -257,7 +256,7 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                     3 => 16.0,
                     _ => 14.0,
                 };
-                shaped_galley = markdown_line_cached(
+                markdown_line_cached(
                     ui,
                     spans,
                     palette,
@@ -266,8 +265,9 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                         strong: true,
                         color: palette.text_strong,
                     },
-                    cached.as_ref().and_then(|(_, g)| g.as_ref()),
-                    &document.layout_cache,
+                    &mut slot.galley,
+                    &mut frame_hits,
+                    &mut frame_builds,
                 );
                 if *level <= 2 {
                     ui.add_space(2.0);
@@ -276,13 +276,14 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
             }
             RenderedBlock::Paragraph(spans) => {
                 ui.add_space(6.0);
-                shaped_galley = markdown_line_cached(
+                markdown_line_cached(
                     ui,
                     spans,
                     palette,
                     MarkdownInk::body(palette),
-                    cached.as_ref().and_then(|(_, g)| g.as_ref()),
-                    &document.layout_cache,
+                    &mut slot.galley,
+                    &mut frame_hits,
+                    &mut frame_builds,
                 );
             }
             RenderedBlock::Bullet {
@@ -313,7 +314,15 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                     } else {
                         ui.label(RichText::new(marker).size(14.0).color(palette.accent_soft));
                     }
-                    markdown_line(ui, spans, palette, MarkdownInk::body(palette));
+                    markdown_line_cached(
+                        ui,
+                        spans,
+                        palette,
+                        MarkdownInk::body(palette),
+                        &mut slot.galley,
+                        &mut frame_hits,
+                        &mut frame_builds,
+                    );
                 });
             }
             RenderedBlock::Quote(spans) => {
@@ -322,7 +331,7 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                     .fill(palette.card)
                     .inner_margin(egui::Margin::symmetric(10, 6))
                     .show(ui, |ui| {
-                        markdown_line(
+                        markdown_line_cached(
                             ui,
                             spans,
                             palette,
@@ -331,6 +340,9 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                                 strong: false,
                                 color: palette.text_muted,
                             },
+                            &mut slot.galley,
+                            &mut frame_hits,
+                            &mut frame_builds,
                         );
                     });
             }
@@ -344,30 +356,22 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                         if !language.is_empty() {
                             ui.label(RichText::new(language).size(11.5).color(palette.text_faint));
                         }
-                        if let Some(galley) = cached_code.as_ref() {
-                            if let Ok(mut cache) = document.layout_cache.lock() {
-                                cache.galley_hits += 1;
-                            }
+                        if let Some(galley) = code_galleys.get(idx).and_then(|g| g.as_ref()) {
+                            frame_hits += 1;
                             let (rect, _) =
                                 ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                             ui.painter()
                                 .galley(rect.min, Arc::clone(galley), palette.text);
-                            shaped_galley = Some(Arc::clone(galley));
                         } else {
                             let galley = ui.fonts_mut(|fonts| fonts.layout_job(job.clone()));
-                            if let Ok(mut cache) = document.layout_cache.lock() {
-                                cache.galley_builds += 1;
-                                if cache.code_key.as_ref() == Some(&code_key) {
-                                    if let Some(slot) = cache.code_galleys.get_mut(idx) {
-                                        *slot = Some(Arc::clone(&galley));
-                                    }
-                                }
+                            frame_builds += 1;
+                            if let Some(code_slot) = code_galleys.get_mut(idx) {
+                                *code_slot = Some(Arc::clone(&galley));
                             }
                             let (rect, _) =
                                 ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                             ui.painter()
                                 .galley(rect.min, Arc::clone(&galley), palette.text);
-                            shaped_galley = Some(galley);
                         }
                     });
             }
@@ -377,6 +381,11 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
             }
             RenderedBlock::Table { header, rows } => {
                 ui.add_space(8.0);
+                let total_cells: usize = rows.iter().map(Vec::len).sum();
+                if slot.table_cells.len() != total_cells {
+                    slot.table_cells.resize_with(total_cells, || None);
+                }
+                let mut cell_idx = 0usize;
                 egui::Grid::new(ui.next_auto_id())
                     .striped(true)
                     .spacing(egui::vec2(14.0, 5.0))
@@ -387,23 +396,40 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                         ui.end_row();
                         for row in rows {
                             for cell in row {
-                                markdown_line(ui, cell, palette, MarkdownInk::body(palette));
+                                if let Some(cell_slot) = slot.table_cells.get_mut(cell_idx) {
+                                    markdown_line_cached(
+                                        ui,
+                                        cell,
+                                        palette,
+                                        MarkdownInk::body(palette),
+                                        cell_slot,
+                                        &mut frame_hits,
+                                        &mut frame_builds,
+                                    );
+                                } else {
+                                    markdown_line(ui, cell, palette, MarkdownInk::body(palette));
+                                }
+                                cell_idx += 1;
                             }
                             ui.end_row();
                         }
                     });
             }
         }
-        let delta = (ui.cursor().top() - y_before - ui.spacing().item_spacing.y).max(0.0);
-        if let Ok(mut cache) = document.layout_cache.lock() {
-            if cache.key.as_ref() == Some(&key) {
-                if let Some(slot) = cache.slots.get_mut(idx) {
-                    *slot = Some(MarkdownBlockLayoutSlot {
-                        height: delta,
-                        galley: shaped_galley.or_else(|| cached.and_then(|(_, g)| g)),
-                    });
-                }
-            }
+        slot.height = (ui.cursor().top() - y_before - ui.spacing().item_spacing.y).max(0.0);
+        if let Some(target) = slots.get_mut(idx) {
+            *target = Some(slot);
+        }
+    }
+
+    if let Ok(mut cache) = document.layout_cache.lock() {
+        cache.galley_hits += frame_hits;
+        cache.galley_builds += frame_builds;
+        if cache.key.as_ref() == Some(&key) {
+            cache.slots = slots;
+        }
+        if cache.code_key.as_ref() == Some(&code_key) {
+            cache.code_galleys = code_galleys;
         }
     }
 }
@@ -413,24 +439,25 @@ fn markdown_line_cached(
     spans: &[MarkdownSpan],
     palette: &Palette,
     ink: MarkdownInk,
-    cached_galley: Option<&Arc<egui::Galley>>,
-    cache_lock: &std::sync::Mutex<MarkdownLayoutCache>,
-) -> Option<Arc<egui::Galley>> {
+    slot: &mut Option<(u32, Arc<egui::Galley>)>,
+    hits: &mut usize,
+    builds: &mut usize,
+) {
     if spans
         .iter()
         .any(|span| matches!(span, MarkdownSpan::Link { .. }))
     {
         markdown_line(ui, spans, palette, ink);
-        return None;
+        return;
     }
     let avail_w = ui.available_width();
-    if let Some(galley) = cached_galley {
-        if let Ok(mut cache) = cache_lock.lock() {
-            cache.galley_hits += 1;
+    let width_bits = avail_w.to_bits();
+    if let Some((cached_width, galley)) = slot.as_ref() {
+        if *cached_width == width_bits {
+            *hits += 1;
+            ui.add(egui::Label::new(Arc::clone(galley)));
+            return;
         }
-        let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-        ui.painter().galley(rect.min, Arc::clone(galley), ink.color);
-        return Some(Arc::clone(galley));
     }
     let mut job = LayoutJob::default();
     for span in spans {
@@ -444,13 +471,9 @@ fn markdown_line_cached(
     }
     job.wrap.max_width = avail_w;
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    if let Ok(mut cache) = cache_lock.lock() {
-        cache.galley_builds += 1;
-    }
-    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-    ui.painter()
-        .galley(rect.min, Arc::clone(&galley), ink.color);
-    Some(galley)
+    *builds += 1;
+    *slot = Some((width_bits, Arc::clone(&galley)));
+    ui.add(egui::Label::new(galley));
 }
 
 /// How a run of Markdown text is drawn before its own markers have their say.

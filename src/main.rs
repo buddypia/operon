@@ -226,38 +226,57 @@ fn native_options() -> eframe::NativeOptions {
     }
 }
 
+static MACOS_MONOSPACE_FONT: std::sync::OnceLock<Option<Arc<[u8]>>> = std::sync::OnceLock::new();
+static MACOS_SYMBOLS_FONT: std::sync::OnceLock<Option<Arc<[u8]>>> = std::sync::OnceLock::new();
+
+fn bundled_sarasa_font_bytes(name: &str) -> Option<&'static [u8]> {
+    match name {
+        "sarasa-mono-j" => {
+            Some(include_bytes!("../assets/fonts/SarasaMonoJ-Regular.ttf").as_slice())
+        }
+        "sarasa-mono-k" => {
+            Some(include_bytes!("../assets/fonts/SarasaMonoK-Regular.ttf").as_slice())
+        }
+        "sarasa-term-j" => {
+            Some(include_bytes!("../assets/fonts/SarasaTermJ-Regular.ttf").as_slice())
+        }
+        "sarasa-fixed-j" => {
+            Some(include_bytes!("../assets/fonts/SarasaFixedJ-Regular.ttf").as_slice())
+        }
+        "sarasa-ui-j" => Some(include_bytes!("../assets/fonts/SarasaUiJ-Regular.ttf").as_slice()),
+        _ => None,
+    }
+}
+
+fn cached_system_font(
+    cache: &'static std::sync::OnceLock<Option<Arc<[u8]>>>,
+    path: &str,
+) -> Option<&'static [u8]> {
+    cache
+        .get_or_init(|| fs::read(path).ok().map(Arc::from))
+        .as_deref()
+}
+
 fn configure_macos_fonts(ctx: &egui::Context, terminal_font: TerminalFont) {
     let mut fonts = egui::FontDefinitions::default();
 
     // These copies are bundled so a Finder-launched app has the same readable
     // Japanese, Korean, and English terminal font as a shell-launched app.
     // Sarasa Mono is distributed under the SIL Open Font License 1.1; see
-    // assets/fonts/LICENSE-SARASA.txt.
-    for (name, data) in [
-        (
-            "sarasa-mono-j",
-            include_bytes!("../assets/fonts/SarasaMonoJ-Regular.ttf").as_slice(),
-        ),
-        (
-            "sarasa-mono-k",
-            include_bytes!("../assets/fonts/SarasaMonoK-Regular.ttf").as_slice(),
-        ),
-        (
-            "sarasa-term-j",
-            include_bytes!("../assets/fonts/SarasaTermJ-Regular.ttf").as_slice(),
-        ),
-        (
-            "sarasa-fixed-j",
-            include_bytes!("../assets/fonts/SarasaFixedJ-Regular.ttf").as_slice(),
-        ),
-        (
-            "sarasa-ui-j",
-            include_bytes!("../assets/fonts/SarasaUiJ-Regular.ttf").as_slice(),
-        ),
+    // assets/fonts/LICENSE-SARASA.txt. Only register the active primary,
+    // fallback, and UI faces so unused bundled fonts (~49 MB) stay out of
+    // egui's font registry.
+    for name in [
+        terminal_font.font_name(),
+        terminal_font.fallback_font_name(),
+        "sarasa-ui-j",
     ] {
-        fonts
-            .font_data
-            .insert(name.to_owned(), egui::FontData::from_static(data).into());
+        if let Some(data) = bundled_sarasa_font_bytes(name) {
+            fonts
+                .font_data
+                .entry(name.to_owned())
+                .or_insert_with(|| egui::FontData::from_static(data).into());
+        }
     }
 
     add_icon_face(&mut fonts);
@@ -272,26 +291,28 @@ fn configure_macos_fonts(ctx: &egui::Context, terminal_font: TerminalFont) {
         fonts_in_family.insert(0, terminal_font.font_name().to_owned());
     }
 
-    for (name, path, family, first) in [
+    for (name, path, cache, family, first) in [
         (
             "macos-monospace",
             "/System/Library/Fonts/SFNSMono.ttf",
+            &MACOS_MONOSPACE_FONT,
             egui::FontFamily::Monospace,
             false,
         ),
         (
             "macos-symbols",
             "/System/Library/Fonts/Apple Symbols.ttf",
+            &MACOS_SYMBOLS_FONT,
             egui::FontFamily::Proportional,
             false,
         ),
     ] {
-        let Ok(bytes) = fs::read(path) else {
+        let Some(bytes) = cached_system_font(cache, path) else {
             continue;
         };
         fonts
             .font_data
-            .insert(name.to_owned(), egui::FontData::from_owned(bytes).into());
+            .insert(name.to_owned(), egui::FontData::from_static(bytes).into());
         if let Some(fonts_in_family) = fonts.families.get_mut(&family) {
             if first {
                 fonts_in_family.insert(0, name.to_owned());

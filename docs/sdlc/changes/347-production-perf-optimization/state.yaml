@@ -1,0 +1,33 @@
+# The state of change 347. Field meanings and closed sets:
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "refactor"
+  stage: "test"
+  status: "done"
+  attempts: "1 2"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "approved"
+  features: "app-shell session-column terminal-pane status-detection git-changes files-editor knowledge palette"
+  remaining: "none"
+
+resume: "Push feature/347-production-perf-optimization, open PR, wait for CI, and merge on approval."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; cargo test --locked passes (1743 active tests verified)"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 (0 propose breaches; largest_module_lines 9419 at diagnose, unsafe_blocks 4 at warn)"
+  release-binary: "machine passed touches release sources under src/ beyond src/tests.rs; repackage /Applications/Operon.app from main after merge"
+  guards-verified-by-mutation: "machine passed python3 docs/sdlc/changes/347-production-perf-optimization/mutations.py catches 8 of 8 mutations"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

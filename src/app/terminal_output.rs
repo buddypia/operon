@@ -2,7 +2,6 @@
 //! `tmux -C` output stream manager (changes 276, 292).
 
 use crate::*;
-use std::hash::{Hash, Hasher};
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::{atomic::AtomicU8, Condvar, Mutex};
@@ -46,9 +45,21 @@ pub(crate) fn terminal_empty_placeholder(
 }
 
 pub(crate) fn terminal_output_fingerprint(output: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    output.hash(&mut hasher);
-    hasher.finish()
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let bytes = output.as_bytes();
+    let mut hash: u64 = (bytes.len() as u64).wrapping_mul(K) ^ 0x9e37_79b9_7f4a_7c15;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        let word = u64::from_le_bytes(chunk);
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
+    }
+    for &byte in remainder {
+        hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(K);
+    }
+    hash ^= hash >> 32;
+    hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    hash ^= hash >> 32;
+    hash
 }
 
 /// Lays `output` out unless its fingerprint is `known`. Runs off the frame.
@@ -156,33 +167,44 @@ pub(crate) fn classify_captured_snapshot(
     last_delivered: &mut Option<LastDeliveredSnapshot>,
 ) -> Option<StreamedTerminalUpdate> {
     let fingerprint = terminal_output_fingerprint(&capture.output);
-    let text_unchanged = last_delivered.as_ref().is_some_and(|prev| {
-        prev.theme == theme && prev.fingerprint == fingerprint && prev.output == capture.output
-    });
-    if text_unchanged {
-        let prev = last_delivered.as_mut().expect("checked Some");
-        if prev.cursor == capture.cursor {
-            return None;
+    if let Some(prev) = last_delivered.as_mut() {
+        if prev.theme == theme && prev.fingerprint == fingerprint && prev.output == capture.output {
+            if prev.cursor == capture.cursor {
+                return None;
+            }
+            prev.cursor = capture.cursor;
+            return Some(StreamedTerminalUpdate::CursorOnly {
+                session_id,
+                theme,
+                fingerprint,
+                cursor: capture.cursor,
+            });
         }
-        prev.cursor = capture.cursor;
-        return Some(StreamedTerminalUpdate::CursorOnly {
-            session_id,
-            theme,
-            fingerprint,
-            cursor: capture.cursor,
-        });
     }
     let (mut inc, jobs, line_ids) =
         terminal_line_layouts_incremental(&capture.output, theme, worker_inc.as_deref());
     let dirty_lines = inc.take_dirty_lines();
     let inc_arc = Arc::new(inc);
     *worker_inc = Some(Arc::clone(&inc_arc));
-    *last_delivered = Some(LastDeliveredSnapshot {
-        theme,
-        fingerprint,
-        output: capture.output.clone(),
-        cursor: capture.cursor,
-    });
+    if let Some(prev) = last_delivered.as_mut() {
+        prev.theme = theme;
+        prev.fingerprint = fingerprint;
+        prev.output.clear();
+        prev.output.push_str(&capture.output);
+        if prev.output.capacity() > capture.output.len().saturating_mul(4)
+            && prev.output.capacity() > 64 * 1024
+        {
+            prev.output.shrink_to(capture.output.len());
+        }
+        prev.cursor = capture.cursor;
+    } else {
+        *last_delivered = Some(LastDeliveredSnapshot {
+            theme,
+            fingerprint,
+            output: capture.output.clone(),
+            cursor: capture.cursor,
+        });
+    }
     Some(StreamedTerminalUpdate::Full {
         session_id,
         capture,
@@ -977,10 +999,16 @@ impl OperonApp {
         } else {
             self.terminal_cursors.remove(&session_id);
         }
-        if self
-            .session_output
-            .get(&session_id)
-            .is_some_and(|existing| *existing == output)
+        let known_fp = self.terminal_output_fingerprints.get(&session_id).copied();
+        let fp_differs = prelaid.as_ref().is_some_and(|laid_out| {
+            laid_out.theme == self.store.theme
+                && known_fp.is_some_and(|known| known != laid_out.fingerprint)
+        });
+        if !fp_differs
+            && self
+                .session_output
+                .get(&session_id)
+                .is_some_and(|existing| *existing == output)
             && self.terminal_layouts.contains_key(&session_id)
         {
             if let Some(laid_out) = prelaid.filter(|laid_out| laid_out.theme == self.store.theme) {
