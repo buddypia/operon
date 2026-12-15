@@ -2554,6 +2554,14 @@ function cmdCleanupWorktree(args, { verifiedMerged = false } = {}) {
   const worktreeCleaned = !existsSync(absWtPath);
   if (branch) deleteBranchAndStashes(branch);
   for (const swept of sweepAgentWorktrees()) warnings.push(`removed a leftover subagent worktree: ${swept}`);
+  // Change 348: a worktree that carried other changes and was never the one shipped (it ended on a
+  // detached base) is not reached above; this removes every clean, landed tree idle for a day.
+  try {
+    const out = execFileSync('bash', [join(PROJECT_DIR, 'scripts/prune-landed-worktrees.sh')], {
+      cwd: PROJECT_DIR, encoding: 'utf8', timeout: 600_000, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    for (const line of out.split('\n')) if (line.trim()) warnings.push(line.trim());
+  } catch {}
 
   clearWorktreeFromContext(wtPath, warnings);
 

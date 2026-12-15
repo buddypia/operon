@@ -1,0 +1,15 @@
+# The evidence for change 348. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1 plants units in cargo 1.100's build-dir layout and checks which go. F2
+# seeds a worktree from a build/-only cache and checks its CMake cache moved.
+# F3 runs the landed-worktree sweep on a fixture with every kind of tree it
+# must keep or take, and checks both callers run it. I1 undoes each guard in
+# turn; every one turns a test red.
+digest: "447d86e0d9102fab"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked prune_target_removes_superseded_units_in_the_build_dir_layout
+  - F2 empirical-test :: cargo test --locked seed_target_clones_a_build_dir_layout_cache_and_resets_its_cmake_caches
+  - F3 empirical-test :: cargo test --locked landed_idle_worktrees_are_removed_and_nothing_else
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/348-worktree-build-output-is-reclaimed/mutations.py
