@@ -208,6 +208,60 @@ prune_one() {
       done <<< "$old_sessions"
     fi
   done
+
+  # 3. Superseded units in Cargo's build-dir layout (change 348). Since cargo
+  # 1.100 a unit lives in <profile>/build/<package>/<hash>/{fingerprint,out}
+  # and <profile>/deps/ is gone, so steps 1-2 found nothing while one worktree's
+  # target/ reached 54 GB. A dependency bump, a toolchain update or a feature
+  # change gives every affected unit a new hash and never removes the old one.
+  # A unit goes when it was last built over 7 days ago AND its package has a
+  # unit built more than a day after it: a package nobody rebuilt keeps all of
+  # its units, so a stable dependency is never taken from a build that uses it.
+  # A unit's build time is the newest file in its fingerprint/, which cargo
+  # rewrites on every build of the unit and leaves alone while it is fresh. One
+  # find and one stat batch per profile: a stat per file took over a minute.
+  local build_dir unit cutoff
+  cutoff=$(( $(date +%s) - 7 * 86400 ))
+  for profile in debug release; do
+    build_dir="$target_dir/$profile/build"
+    [ -d "$build_dir" ] || continue
+    while IFS= read -r unit; do
+      [ -n "$unit" ] || continue
+      sz=$(get_size_bytes "$unit")
+      total_bytes=$((total_bytes + sz))
+      pruned_count=$((pruned_count + 1))
+      if [ "$dry_run" -eq 1 ]; then
+        echo "[dry-run] Would prune superseded unit: $unit ($(format_bytes "$sz"))"
+      else
+        rm -rf "$unit"
+        echo "Pruned superseded unit: $unit ($(format_bytes "$sz"))"
+      fi
+    done < <(superseded_units "$build_dir" "$cutoff")
+  done
+}
+
+# Prints each <build>/<package>/<hash> unit last built before $2 whose package
+# has a unit built more than a day after it.
+superseded_units() {
+  local stat_format=(-f '%m %N') stat_command=/usr/bin/stat
+  [ -x "$stat_command" ] || { stat_command=stat; stat_format=(-c '%Y %n'); }
+  find "$1" -mindepth 4 -maxdepth 4 -type f -path '*/fingerprint/*' \
+      -exec "$stat_command" "${stat_format[@]}" {} + 2>/dev/null |
+    awk -v cutoff="$2" '
+      {
+        mtime = $1 + 0
+        unit = substr($0, length($1) + 2)
+        sub(/\/fingerprint\/[^\/]*$/, "", unit)
+        package = unit
+        sub(/\/[^\/]*$/, "", package)
+        if (mtime > built[unit]) built[unit] = mtime
+        if (mtime > newest[package]) newest[package] = mtime
+        owner[unit] = package
+      }
+      END {
+        for (unit in built)
+          if (built[unit] < cutoff && built[unit] < newest[owner[unit]] - 86400) print unit
+      }'
 }
 
 finish() {

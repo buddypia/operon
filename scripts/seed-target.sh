@@ -30,7 +30,9 @@ reset_seeded_cmake_caches() {
   local root_real
   root_real=$(cd -- "$root_dir" && pwd -P) || exit 1
   local cache parent backup
-  for cache in "$root_dir"/target/*/build/*/out/build/CMakeCache.txt; do
+  # build/<package>-<hash>/ before cargo 1.100, build/<package>/<hash>/ since.
+  for cache in "$root_dir"/target/*/build/*/out/build/CMakeCache.txt \
+               "$root_dir"/target/*/build/*/*/out/build/CMakeCache.txt; do
     [ -f "$cache" ] || continue
     # A copied or restored build directory (or the file itself) may be a symlink
     # into another tree. Reset only configuration physically inside this tree.
@@ -69,14 +71,18 @@ worktree="$main_root/.worktrees/$branch"
 [ -e "$worktree/target" ] && exit 0
 
 source_debug=""
-if [ -d "$main/deps" ]; then
+# A built target/debug holds deps/ before cargo 1.100 and only build/ since
+# (change 348): checking deps/ alone made every worktree build cold.
+has_units() { [ -d "$1/deps" ] || [ -d "$1/build" ]; }
+
+if has_units "$main"; then
   if [ -f "$main_root/scripts/prune-target.sh" ]; then
     (cd "$main_root" && bash scripts/prune-target.sh >/dev/null 2>&1) || true
   fi
   source_debug="$main"
 else
   for candidate in "$main_root"/.worktrees/*/*/target/debug "$main_root"/.worktrees/*/target/debug; do
-    [ -d "$candidate/deps" ] || continue
+    has_units "$candidate" || continue
     [ "$candidate" = "$worktree/target/debug" ] && continue
     source_debug="$candidate"
     break

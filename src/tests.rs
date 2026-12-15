@@ -112028,3 +112028,201 @@ pub(crate) fn chal1_extra_edge_probes() {
     assert_eq!(old_hl, "old_a!old_b");
     assert_eq!(new_hl, "new_a?new_b");
 }
+
+/// Change 348. Cargo 1.100 keeps each unit in `<profile>/build/<pkg>/<hash>/`
+/// and has no `<profile>/deps/`, so the prune found nothing while one
+/// worktree's target/ reached 54 GB. A unit last built over a week ago whose
+/// package has a newer unit goes; a package nobody rebuilt keeps its units.
+#[test]
+pub(crate) fn prune_target_removes_superseded_units_in_the_build_dir_layout() {
+    let repo = prune_fixture_repository("prune-build-dir");
+    let build = repo.join("target/debug/build");
+    let unit = |package: &str, hash: &str, stamp: Option<&str>| -> PathBuf {
+        let path = build.join(package).join(hash);
+        fs::create_dir_all(path.join("fingerprint")).unwrap();
+        fs::create_dir_all(path.join("out")).unwrap();
+        fs::write(path.join("out/payload"), b"artifact").unwrap();
+        let fingerprint = path.join("fingerprint/lib-x.json");
+        fs::write(&fingerprint, b"{}").unwrap();
+        if let Some(stamp) = stamp {
+            assert!(Command::new("touch")
+                .args(["-t", stamp])
+                .arg(&fingerprint)
+                .status()
+                .unwrap()
+                .success());
+        }
+        path
+    };
+    let superseded = unit("dep", "1111111111111111", Some("202001010000"));
+    let current = unit("dep", "2222222222222222", None);
+    let stable = unit("stable", "3333333333333333", Some("202001010000"));
+    let (code, log) = run_prune_script(&repo, &["--dry-run"], &[]);
+    assert_eq!(code, Some(0), "{log}");
+    assert!(
+        superseded.exists() && log.contains("Would prune superseded unit"),
+        "{log}"
+    );
+    let (code, log) = run_prune_script(&repo, &[], &[]);
+    assert_eq!(code, Some(0), "{log}");
+    assert!(!superseded.exists(), "a superseded unit survived: {log}");
+    assert!(current.exists(), "the newest unit was removed: {log}");
+    assert!(
+        stable.exists(),
+        "a package with no newer unit lost its only unit: {log}"
+    );
+}
+
+/// Change 348. Seeding looked for `target/debug/deps`, which cargo 1.100 no
+/// longer writes, so every new worktree compiled everything from nothing; and
+/// the CMake caches it must reset sit one directory deeper.
+#[test]
+pub(crate) fn seed_target_clones_a_build_dir_layout_cache_and_resets_its_cmake_caches() {
+    let fixture = worktree_fixture_repository("seed-build-dir");
+    let unit = fixture.join("target/debug/build/llama-cpp-sys-2/aaaaaaaaaaaaaaaa");
+    fs::create_dir_all(unit.join("fingerprint")).unwrap();
+    fs::create_dir_all(unit.join("out/build")).unwrap();
+    fs::write(unit.join("out/build/CMakeCache.txt"), "CMAKE_HOME=/old\n").unwrap();
+    let worktree = fixture.join(".worktrees/feature/new");
+    git_in(
+        &fixture,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature/new",
+            worktree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let mut command = Command::new("bash");
+    forget_inherited_repository(&mut command)
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/seed-target.sh"))
+        .arg("feature/new")
+        .current_dir(&fixture);
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(60))
+        .expect("scripts/seed-target.sh が時間内に終わりませんでした");
+    let seeded = worktree.join("target/debug/build/llama-cpp-sys-2/aaaaaaaaaaaaaaaa/out/build");
+    let cache_left = seeded.join("CMakeCache.txt").exists();
+    let backed_up = fs::read_dir(&seeded)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("CMakeCache.txt.operon-seeded.")
+            })
+        })
+        .unwrap_or(false);
+    let main_cache = unit.join("out/build/CMakeCache.txt").exists();
+    fs::remove_dir_all(&fixture).ok();
+    assert!(
+        output.status.success() && backed_up && !cache_left && main_cache,
+        "build/ だけの target/debug が複製されていないか、CMakeCache.txt が退避されていません: {}",
+        both_streams(&output)
+    );
+}
+
+/// Change 348. One worktree carried ten changes by switching branches inside
+/// it and ended on a detached origin/main, so the landing cleanup — which
+/// removes the tree it shipped — never reached it. The sweep removes a tree
+/// only when it is clean, all of it is on origin/main, and no git write touched
+/// it for the idle window; a branch cut from main's tip with no commit yet, a
+/// dirty tree and unlanded work stay.
+#[test]
+pub(crate) fn landed_idle_worktrees_are_removed_and_nothing_else() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let makefile = fs::read_to_string(root.join("Makefile")).unwrap();
+    let seeds = makefile.find("bash scripts/seed-target.sh \"$(BR)\"");
+    let sweeps = makefile.find("bash scripts/prune-landed-worktrees.sh");
+    assert!(
+        matches!((seeds, sweeps), (Some(s), Some(w)) if s < w),
+        "make wt.new が着地済みの worktree を掃除していません"
+    );
+    let ops = fs::read_to_string(root.join(".claude/scripts/create-pr/ops.mjs")).unwrap();
+    assert!(
+        ops.contains("scripts/prune-landed-worktrees.sh"),
+        "着地時のクリーンアップが着地済みの worktree を掃除していません"
+    );
+
+    let repo = worktree_fixture_repository_with_origin("prune-landed");
+    fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+    git_in(&repo, &["add", ".gitignore"]);
+    git_in(&repo, &["commit", "-q", "-m", "ignore target"]);
+    let tree = |name: &str| repo.join(".worktrees").join(name);
+    let add = |arguments: &[&str]| {
+        let mut all = vec!["worktree", "add", "-q"];
+        all.extend_from_slice(arguments);
+        git_in(&repo, &all);
+    };
+    let commit_in = |path: &Path, file: &str| {
+        fs::write(path.join(file), "work\n").unwrap();
+        git_in(path, &["add", file]);
+        git_in(path, &["commit", "-q", "-m", file]);
+    };
+    let landed = tree("fix/landed");
+    add(&["-b", "fix/landed", landed.to_str().unwrap(), "main"]);
+    commit_in(&landed, "landed.txt");
+    git_in(
+        &repo,
+        &["merge", "-q", "--no-ff", "-m", "land", "fix/landed"],
+    );
+    let unlanded = tree("fix/unlanded");
+    add(&["-b", "fix/unlanded", unlanded.to_str().unwrap(), "main"]);
+    commit_in(&unlanded, "unlanded.txt");
+    git_in(&repo, &["push", "-q", "origin", "main"]);
+    git_in(&repo, &["fetch", "-q", "origin"]);
+    let detached = tree("chore/detached");
+    add(&["--detach", detached.to_str().unwrap(), "origin/main"]);
+    fs::create_dir_all(detached.join("target/debug")).unwrap();
+    fs::write(detached.join("target/debug/big"), "build output\n").unwrap();
+    let fresh = tree("feature/fresh");
+    add(&[
+        "-b",
+        "feature/fresh",
+        fresh.to_str().unwrap(),
+        "origin/main",
+    ]);
+    let dirty = tree("chore/dirty");
+    add(&["--detach", dirty.to_str().unwrap(), "origin/main"]);
+    fs::write(dirty.join("notes.txt"), "unsaved\n").unwrap();
+
+    let run = |idle: &str| {
+        let mut command = Command::new("bash");
+        forget_inherited_repository(&mut command)
+            .arg(root.join("scripts/prune-landed-worktrees.sh"))
+            .env("PRUNE_WORKTREE_IDLE_SECONDS", idle)
+            .current_dir(&repo);
+        run_command_with_timeout(&mut command, Duration::from_secs(60))
+            .expect("scripts/prune-landed-worktrees.sh が時間内に終わりませんでした")
+    };
+    let busy = run("86400");
+    assert!(
+        busy.status.success() && landed.exists() && detached.exists(),
+        "使われたばかりの worktree を消しました: {}",
+        both_streams(&busy)
+    );
+    let idle = run("0");
+    let log = both_streams(&idle);
+    let landed_branch = git_in(&repo, &["branch", "--list", "fix/landed"]);
+    let outcome = [
+        (
+            !landed.exists(),
+            "着地済みのブランチの worktree が残っています",
+        ),
+        (landed_branch.is_empty(), "着地済みのブランチが残っています"),
+        (
+            !detached.exists(),
+            "origin/main 上の detached worktree が残っています",
+        ),
+        (unlanded.exists(), "未着地の作業を消しました"),
+        (fresh.exists(), "コミット前の新しいブランチを消しました"),
+        (dirty.exists(), "未追跡ファイルのある worktree を消しました"),
+    ];
+    fs::remove_dir_all(&repo).ok();
+    assert!(idle.status.success(), "{log}");
+    for (holds, message) in outcome {
+        assert!(holds, "{message}: {log}");
+    }
+}
