@@ -51933,6 +51933,117 @@ pub(crate) fn an_advisory_in_what_ships_turns_the_branch_red() {
     );
 }
 
+/// Change 349. GitHub-hosted macOS arm64 runners (`macos-latest`) failed to be
+/// acquired within 15 minutes across five consecutive runs (`49566550565`,
+/// `49558563884`, `49355505064`, `48858362988`, `48831164582`). Keep macOS
+/// runner demand at most 1 concurrent job per workflow run, drop the duplicate
+/// `pull_request:` CI trigger, offload non-build checks and weekly `audit` to
+/// `ubuntu-latest`, and stay off deprecated Node.js 20 `actions/checkout@v4`.
+#[test]
+pub(crate) fn ci_and_weekly_scan_minimize_macos_runner_demand() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let job_lines = |workflow: &str, name: &str| -> Vec<String> {
+        let header = format!("  {name}:");
+        workflow
+            .lines()
+            .skip_while(|line| *line != header)
+            .skip(1)
+            .take_while(|line| {
+                !(line.starts_with("  ")
+                    && !line.starts_with("   ")
+                    && line.trim_end().ends_with(':')
+                    && !line.trim_start().starts_with('#'))
+            })
+            .map(|line| line.trim().to_owned())
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect()
+    };
+
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    assert!(
+        !ci.lines().any(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with('#') && trimmed.starts_with("pull_request:")
+        }),
+        "ci.yml に重複する pull_request トリガーがあります（push と二重起動して macOS 枠を倍消費します）"
+    );
+
+    let macos_jobs = ci
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with('#') && trimmed.starts_with("runs-on: macos-")
+        })
+        .count();
+    assert!(
+        macos_jobs <= 2,
+        "ci.yml の macOS ジョブは test と package の最大 2 つまでです: {macos_jobs}"
+    );
+
+    for linux_job in ["checks", "audit"] {
+        let job = job_lines(&ci, linux_job);
+        assert!(
+            job.iter().any(|line| line == "runs-on: ubuntu-latest"),
+            "ci.yml の {linux_job} ジョブは ubuntu-latest で動く必要があります: {job:?}"
+        );
+    }
+
+    let package = job_lines(&ci, "package");
+    assert!(
+        package
+            .iter()
+            .any(|line| line == "if: github.ref == 'refs/heads/main'")
+            && package.iter().any(|line| line == "needs: test"),
+        "ci.yml の package ジョブは main 限定かつ needs: test で直列化する必要があります: {package:?}"
+    );
+
+    let test_job = job_lines(&ci, "test");
+    for (needle, label) in [
+        ("cargo install --locked kani-verifier", "Kani 導入"),
+        ("bash scripts/run-obligations.sh", "検証記録の再実行"),
+    ] {
+        let pos = test_job
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("ci.yml の test ジョブに {label} がありません"));
+        let step_start = test_job[..pos]
+            .iter()
+            .rposition(|line| line.starts_with("- name:"))
+            .unwrap_or(0);
+        assert!(
+            test_job[step_start..pos]
+                .iter()
+                .any(|line| line == "if: github.ref != 'refs/heads/main'"),
+            "ci.yml の test ジョブで {label} が main でスキップされていません: {:?}",
+            &test_job[step_start..=pos]
+        );
+    }
+
+    let scan = fs::read_to_string(root.join(".github/workflows/scheduled-scan.yml")).unwrap();
+    let scan_audit = job_lines(&scan, "audit");
+    assert!(
+        scan_audit
+            .iter()
+            .any(|line| line == "runs-on: ubuntu-latest"),
+        "scheduled-scan.yml の audit ジョブが ubuntu-latest ではありません: {scan_audit:?}"
+    );
+
+    let mut workflows: Vec<PathBuf> = fs::read_dir(root.join(".github/workflows"))
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "yml"))
+        .collect();
+    workflows.sort();
+    for path in workflows {
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("actions/checkout@v4"),
+            "{} に非推奨 Node.js 20 の actions/checkout@v4 が残っています",
+            path.display()
+        );
+    }
+}
+
 /// Change 335. The weekly scan of 2026-12-07 failed on serde_json 1.0.154
 /// (RUSTSEC-2026-0649, RUSTSEC-2026-0650) and url 2.5.8 (RUSTSEC-2026-0592).
 /// None was reachable in this build — both serde_json ones need its
@@ -68860,10 +68971,7 @@ fn workspace_session_tab_shows_its_status_glyph() {
 #[test]
 fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_cmake() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for (rel, expected_jobs) in [(
-        ".github/workflows/ci.yml",
-        &["checks", "test", "verify", "package"][..],
-    )] {
+    for (rel, expected_jobs) in [(".github/workflows/ci.yml", &["test", "package"][..])] {
         let workflow = fs::read_to_string(repo_root.join(rel))
             .unwrap_or_else(|err| panic!("{rel} を読めません: {err}"));
         assert!(
@@ -70124,10 +70232,11 @@ pub(crate) fn an_obligation_command_outside_its_method_prefix_is_refused() {
 pub(crate) fn the_verify_job_installs_kani_before_it_runs_a_recorded_proof() {
     let workflow = include_str!("../.github/workflows/ci.yml");
     let verify = &workflow[workflow
-        .find("\n  verify:\n")
-        .expect("ci.yml に verify ジョブがありません")..];
+        .find("\n  test:\n")
+        .expect("ci.yml に test ジョブがありません")..];
     let verify = &verify[..verify[1..]
-        .find("\n  package:")
+        .find("\n  audit:")
+        .or_else(|| verify[1..].find("\n  package:"))
         .map_or(verify.len(), |end| end + 1)];
     let install = verify
         .find("cargo install --locked kani-verifier --version 0.68.0")
