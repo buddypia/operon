@@ -1,0 +1,1 @@
+2026-12-16T01:42:50Z person gate-configuration plan.md ea8cf5f07325ec51 approve 「(Recommended) macOS ジョブを同時 1 本に統合し、ランナーは macos-latest (arm64) のまま維持する」: the person approved consolidating macOS jobs to 1 concurrent macos-latest runner, removing duplicate pull_request CI triggers, moving non-build checks and weekly audit to ubuntu-latest, and upgrading actions/checkout to v6.

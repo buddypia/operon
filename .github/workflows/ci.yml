@@ -8,23 +8,22 @@ name: CI
 # on the branch head. So it runs on the branches changes are made on, not only
 # on main. The workflow file name is what ci-verified.sh asks for.
 #
-# Three jobs, each a macOS runner (change 191). A free account runs five macOS
-# jobs at once; a landing used to start seven — five here and two in
-# harness.yml — so a branch pushed during a landing queued behind it. What
-# merged into `checks` needs no build of its own: the band check reads files,
-# and the hook checks are `bash -n`. What went: a job running the ignored tests
-# with `continue-on-error` and `|| true`, which could not fail and had no agent
-# CLI to pass with; AGENTS.md says when to run those, locally.
-#
-# Change 242 added a fourth, `verify`, which re-runs the evidence a change
-# recorded. A branch push now starts three here (`package` is main-only) and
-# two in harness.yml: five, which is the account's ceiling and not past it.
-# Change 343's `audit` runs on Linux and takes none of the five.
+# Change 349: GitHub-hosted macOS arm64 runners (`macos-latest`) failed to be
+# acquired within 15 minutes when multiple macOS jobs competed concurrently and
+# `push` + `pull_request` fired duplicate CI runs per push. Now:
+# - `push` only (no duplicate `pull_request` trigger) + `workflow_dispatch`.
+# - Two Linux (`ubuntu-latest`) jobs take no macOS slots: `checks` (landing
+#   gate, rustfmt, hook checks, harness metrics, control bands) and `audit`
+#   (cargo-audit judged by scripts/check-audit.sh, change 343).
+# - One macOS job `test` runs clippy, the test suite, and (on branches only)
+#   Kani + recorded verification obligations, sharing a single target/.
+# - `package` (`main` only) depends on `test` (`needs: test`), so at most 1
+#   macOS runner is requested concurrently per CI run.
 
 on:
   push:
     branches: [main, 'feature/**', 'fix/**', 'hotfix/**', 'docs/**', 'refactor/**', 'chore/**', 'test/**']
-  pull_request:
+  workflow_dispatch:
 
 # A newer push of the same branch supersedes the run in flight: the merge gate
 # asks about the head, and a run on an older commit is minutes spent on an answer
@@ -42,21 +41,27 @@ env:
 
 jobs:
   checks:
-    name: fmt / clippy / bands
-    runs-on: macos-latest
+    name: fmt / hooks / bands / landing
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          # The merge base with main decides which change directories the
+          # branch touches.
+          fetch-depth: 0
+      # Change 338. A merge made on GitHub is past every local gate: the git
+      # hook first sees it on the pull, already on main (#20, 07cfa20). This
+      # builds that merge and asks main's review gate about it, so a record
+      # naming another diff turns the branch red before anyone merges it.
+      # First, because it needs no toolchain and takes seconds.
+      - name: Judge the landing merge with main's review gate
+        if: github.ref != 'refs/heads/main'
+        run: bash scripts/check-landing.sh "${{ github.sha }}" origin/main
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ env.ImageOS }}-${{ env.ImageVersion }}-no-openssl
-      - name: Reset restored native CMake caches
-        run: bash scripts/seed-target.sh --reset-only .
+          components: rustfmt
       - run: cargo fmt --check
-      - run: cargo clippy --locked -- -D warnings
       - name: Hook scripts are executable
         run: |
           missing=0
@@ -85,7 +90,7 @@ jobs:
         run: bash scripts/check-bands.sh --metrics metrics.json
 
   test:
-    name: test suite
+    name: clippy / test suite / obligations
     runs-on: macos-latest
     # The tests are built with warnings as errors (change 207). The commit
     # gate's clippy does not build them, so two warnings sat in them unread.
@@ -93,56 +98,30 @@ jobs:
     # the build it restores is the build this step would make.
     env:
       RUSTFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ env.ImageOS }}-${{ env.ImageVersion }}-no-openssl
-      - name: Reset restored native CMake caches
-        run: bash scripts/seed-target.sh --reset-only .
-      - name: Full locked test suite
-        run: cargo test --locked
-
-  # Change 242. A change lands on evidence, and this is where the evidence is
-  # run rather than believed: every obligation in the verification.yaml of
-  # every change this branch touches, on the branch head. The commit gate binds
-  # the record to its diff; this job is what makes a recorded command that does
-  # not hold a red workflow, and .claude/hooks/gate-merge.sh does not merge one.
-  verify:
-    name: verification obligations
-    runs-on: macos-latest
-    env:
-      RUSTFLAGS: -D warnings
     timeout-minutes: 65
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           # The merge base with main decides which change directories the
           # branch touches.
           fetch-depth: 0
-      # Change 338. A merge made on GitHub is past every local gate: the git
-      # hook first sees it on the pull, already on main (#20, 07cfa20). This
-      # builds that merge and asks main's review gate about it, so a record
-      # naming another diff turns the branch red before anyone merges it.
-      # First, because it needs no toolchain and takes seconds.
-      - name: Judge the landing merge with main's review gate
-        if: github.ref != 'refs/heads/main'
-        run: bash scripts/check-landing.sh "${{ github.event.pull_request.head.sha || github.sha }}" origin/main
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ env.ImageOS }}-${{ env.ImageVersion }}-no-openssl
       - name: Reset restored native CMake caches
         run: bash scripts/seed-target.sh --reset-only .
+      - run: cargo clippy --locked -- -D warnings
+      - name: Full locked test suite
+        run: cargo test --locked
       # Change 244. Kani only when an obligation of this branch asks for a
       # proof: the install and setup take under a minute, the proof about
       # seven, and a branch that records none pays for neither.
       - name: Install Kani when a proof is recorded
+        if: github.ref != 'refs/heads/main'
         run: |
           base=$(git merge-base origin/main HEAD)
           records=$(git diff --name-only "$base" HEAD -- 'docs/sdlc/changes/*/verification.yaml')
@@ -150,7 +129,12 @@ jobs:
             cargo install --locked kani-verifier --version 0.68.0
             cargo kani setup
           fi
+      # Change 242. A change lands on evidence, and this is where the evidence is
+      # run rather than believed: every obligation in the verification.yaml of
+      # every change this branch touches, on the branch head. Skipped on main
+      # where origin/main..HEAD is empty.
       - name: Re-run every recorded obligation
+        if: github.ref != 'refs/heads/main'
         run: bash scripts/run-obligations.sh origin/main
 
   # Change 343. The weekly scan (scheduled-scan.yml) failed three Mondays in
@@ -166,7 +150,7 @@ jobs:
     name: dependency audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
@@ -182,9 +166,10 @@ jobs:
   package:
     name: macos app bundle packaging
     if: github.ref == 'refs/heads/main'
+    needs: test
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0

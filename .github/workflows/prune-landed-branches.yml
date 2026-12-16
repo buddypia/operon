@@ -26,7 +26,7 @@ jobs:
     # A hung fetch or push would hold the queue every later prune waits in.
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - run: bash scripts/prune-landed-branches.sh
