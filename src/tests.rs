@@ -113719,3 +113719,356 @@ pub(crate) fn change_353_dragging_a_project_onto_a_group_heading_files_it() {
         assert!(column_rect(&output, "仕事").is_some());
     });
 }
+
+#[test]
+pub(crate) fn project_rename_commits_trims_persists_resets_and_guards() {
+    let (mut app, root, first, second) = project_329_two_projects("project-rename-state");
+
+    // 1. Begin, trim, commit, and persist.
+    app.begin_project_rename(second);
+    assert_eq!(app.renaming_project, Some(second));
+    assert_eq!(app.project_rename_input, "q");
+    assert!(!app.project_rename_in_detail);
+    assert!(app.project_rename_needs_focus);
+
+    app.project_rename_input = "  API Server  ".to_owned();
+    app.commit_project_rename();
+    assert_eq!(app.renaming_project, None);
+    assert!(app.project_rename_input.is_empty());
+    assert!(!app.project_rename_needs_focus);
+    let stored = load_store(&app.data_file).unwrap();
+    assert_eq!(
+        stored
+            .projects
+            .iter()
+            .find(|p| p.id == second)
+            .unwrap()
+            .name,
+        "API Server"
+    );
+
+    // 2. Empty/whitespace input rejects with notice and preserves previous name.
+    app.begin_project_rename(second);
+    app.project_rename_input = "   ".to_owned();
+    app.commit_project_rename();
+    assert_eq!(app.renaming_project, None);
+    assert_eq!(
+        app.store
+            .projects
+            .iter()
+            .find(|p| p.id == second)
+            .unwrap()
+            .name,
+        "API Server"
+    );
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(tr(
+            "プロジェクト名は空にできません。前の名前のままにしました。"
+        ))
+    );
+    app.notice = None;
+
+    // 3. Cancel discards edits.
+    app.begin_project_rename(second);
+    app.project_rename_input = "Discarded".to_owned();
+    app.cancel_project_rename();
+    assert_eq!(app.renaming_project, None);
+    assert!(app.project_rename_input.is_empty());
+    assert_eq!(
+        app.store
+            .projects
+            .iter()
+            .find(|p| p.id == second)
+            .unwrap()
+            .name,
+        "API Server"
+    );
+
+    // 4. Reset to folder name restores default directory name and persists.
+    app.reset_project_name_to_folder(second);
+    assert_eq!(
+        app.store
+            .projects
+            .iter()
+            .find(|p| p.id == second)
+            .unwrap()
+            .name,
+        "q"
+    );
+    assert_eq!(
+        load_store(&app.data_file)
+            .unwrap()
+            .projects
+            .iter()
+            .find(|p| p.id == second)
+            .unwrap()
+            .name,
+        "q"
+    );
+
+    // 5. UNSORTED_PROJECT_ID is never renameable or resettable.
+    app.store.projects.push(unsorted_330_project(&root));
+    app.begin_project_rename(UNSORTED_PROJECT_ID);
+    assert_eq!(app.renaming_project, None);
+    app.begin_project_rename_in_detail(UNSORTED_PROJECT_ID);
+    assert_eq!(app.renaming_project, None);
+    app.reset_project_name_to_folder(UNSORTED_PROJECT_ID);
+
+    // 6. Mutual exclusion with session rename and cleanup on project removal.
+    let session = app.store.sessions[0].clone();
+    app.begin_project_rename(first);
+    assert_eq!(app.renaming_project, Some(first));
+    app.begin_session_rename(&session);
+    assert_eq!(app.renaming_session, Some(session.id));
+    assert_eq!(app.renaming_project, None);
+    app.begin_project_rename(second);
+    assert_eq!(app.renaming_project, Some(second));
+    assert_eq!(app.renaming_session, None);
+    app.remove_project(second);
+    assert_eq!(app.renaming_project, None);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn project_rename_from_sidebar_double_click_and_context_menu() {
+    for menu in [false, true] {
+        let (mut app, root, _first, second) = project_329_two_projects("project-rename-sidebar");
+        app.store.projects.push(unsorted_330_project(&root));
+        app.page = Page::Sessions;
+        let ctx = egui::Context::default();
+        let out = sidebar_302_settled(&mut app, &ctx);
+        let right = column_right(&out);
+        let q_rect = column_rect(&out, "q").expect("q in left column");
+        // Test double-click on the empty right part of the heading slot too.
+        let hit_pos = egui::pos2((q_rect.right() + 24.0).min(right - 40.0), q_rect.center().y);
+
+        if menu {
+            sidebar_302_click(&mut app, &ctx, hit_pos, egui::PointerButton::Secondary);
+            let menu_out = sidebar_302_frame(&mut app, &ctx, Vec::new());
+            assert_eq!(menu_331_entry(&menu_out, tr("名前を変更")).0, ICON_EDIT);
+            assert!(
+                drawn_text_rect(&menu_out, |t| t == tr("フォルダ名に戻す")).is_none(),
+                "reset option hidden when name matches folder"
+            );
+            let item = drawn_text_rect(&menu_out, |t| t == tr("名前を変更")).unwrap();
+            sidebar_302_click(&mut app, &ctx, item.center(), egui::PointerButton::Primary);
+        } else {
+            for _ in 0..2 {
+                sidebar_302_click(&mut app, &ctx, hit_pos, egui::PointerButton::Primary);
+            }
+        }
+        assert_eq!(app.renaming_project, Some(second), "menu={menu}");
+        assert!(!app.project_rename_in_detail);
+
+        sidebar_302_frame(&mut app, &ctx, Vec::new());
+        app.project_rename_input = "バックエンド".to_owned();
+        sidebar_302_frame(
+            &mut app,
+            &ctx,
+            vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.renaming_project, None);
+        assert_eq!(
+            load_store(&app.data_file)
+                .unwrap()
+                .projects
+                .iter()
+                .find(|p| p.id == second)
+                .unwrap()
+                .name,
+            "バックエンド"
+        );
+        let out = sidebar_302_settled(&mut app, &ctx);
+        assert!(column_rect(&out, "バックエンド").is_some());
+
+        // Escape cancels without saving.
+        app.begin_project_rename(second);
+        sidebar_302_frame(&mut app, &ctx, Vec::new());
+        app.project_rename_input = "取り消す名前".to_owned();
+        sidebar_302_frame(
+            &mut app,
+            &ctx,
+            vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.renaming_project, None);
+        assert_eq!(
+            app.store
+                .projects
+                .iter()
+                .find(|p| p.id == second)
+                .unwrap()
+                .name,
+            "バックエンド"
+        );
+
+        // Blur commits.
+        app.begin_project_rename(second);
+        sidebar_302_frame(&mut app, &ctx, Vec::new());
+        app.project_rename_input = "フォーカス外で保存".to_owned();
+        sidebar_302_click(
+            &mut app,
+            &ctx,
+            egui::pos2(2.0, 800.0),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(app.renaming_project, None);
+        assert_eq!(
+            app.store
+                .projects
+                .iter()
+                .find(|p| p.id == second)
+                .unwrap()
+                .name,
+            "フォーカス外で保存"
+        );
+
+        // Context menu now offers フォルダ名に戻す and clicking it restores "q".
+        let out = sidebar_302_settled(&mut app, &ctx);
+        let renamed_rect = column_rect(&out, "フォーカス外で保存").unwrap();
+        sidebar_302_click(
+            &mut app,
+            &ctx,
+            renamed_rect.center(),
+            egui::PointerButton::Secondary,
+        );
+        let menu_out = sidebar_302_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(
+            menu_331_entry(&menu_out, tr("フォルダ名に戻す")).0,
+            ICON_RESUME
+        );
+        let reset_item = drawn_text_rect(&menu_out, |t| t == tr("フォルダ名に戻す")).unwrap();
+        sidebar_302_click(
+            &mut app,
+            &ctx,
+            reset_item.center(),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(
+            app.store
+                .projects
+                .iter()
+                .find(|p| p.id == second)
+                .unwrap()
+                .name,
+            "q"
+        );
+
+        // 未分類 cannot be renamed via double-click or context menu.
+        let out = sidebar_302_settled(&mut app, &ctx);
+        let unsorted_rect = column_rect(&out, tr("未分類")).expect("unsorted row");
+        for _ in 0..2 {
+            sidebar_302_click(
+                &mut app,
+                &ctx,
+                unsorted_rect.center(),
+                egui::PointerButton::Primary,
+            );
+        }
+        assert_eq!(app.renaming_project, None);
+        sidebar_302_click(
+            &mut app,
+            &ctx,
+            unsorted_rect.center(),
+            egui::PointerButton::Secondary,
+        );
+        let menu_out = sidebar_302_frame(&mut app, &ctx, Vec::new());
+        assert!(drawn_text_rect(&menu_out, |t| t == tr("名前を変更")).is_none());
+
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+pub(crate) fn project_rename_from_project_detail_header() {
+    let (mut app, root, first, _second) = project_329_two_projects("project-rename-detail");
+    app.open_project_detail(first);
+    let ctx = egui::Context::default();
+    let out = sidebar_302_settled(&mut app, &ctx);
+    let right = column_right(&out);
+    let detail_title = drawn_text_rects(&out, |t| t == "p")
+        .into_iter()
+        .find(|rect| rect.left() > right)
+        .expect("project detail header title");
+
+    // 1. Double-clicking detail header title begins inline detail rename.
+    for _ in 0..2 {
+        sidebar_302_click(
+            &mut app,
+            &ctx,
+            detail_title.center(),
+            egui::PointerButton::Primary,
+        );
+    }
+    assert_eq!(app.renaming_project, Some(first));
+    assert!(app.project_rename_in_detail);
+
+    sidebar_302_frame(&mut app, &ctx, Vec::new());
+    app.project_rename_input = "フロントエンド".to_owned();
+    sidebar_302_frame(
+        &mut app,
+        &ctx,
+        vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    assert_eq!(app.renaming_project, None);
+    let out = sidebar_302_settled(&mut app, &ctx);
+    assert!(column_rect(&out, "フロントエンド").is_some());
+    assert!(drawn_text_rects(&out, |t| t == "フロントエンド")
+        .into_iter()
+        .any(|rect| rect.left() > right));
+
+    // 2. Clicking the ICON_EDIT button in the detail header starts inline rename; Escape cancels.
+    let edit_btn = drawn_text_rects(&out, |t| t == ICON_EDIT)
+        .into_iter()
+        .find(|rect| rect.left() > right)
+        .expect("edit icon button in detail header");
+    sidebar_302_click(
+        &mut app,
+        &ctx,
+        edit_btn.center(),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(app.renaming_project, Some(first));
+    assert!(app.project_rename_in_detail);
+    sidebar_302_frame(&mut app, &ctx, Vec::new());
+    app.project_rename_input = "キャンセル対象".to_owned();
+    sidebar_302_frame(
+        &mut app,
+        &ctx,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    );
+    assert_eq!(app.renaming_project, None);
+    assert_eq!(
+        app.store
+            .projects
+            .iter()
+            .find(|p| p.id == first)
+            .unwrap()
+            .name,
+        "フロントエンド"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn project_rename_i18n_translations() {
+    let keys = [
+        "ダブルクリックで名前を変更",
+        "ダブルクリックで名前を変更 · ドラッグで並べ替え",
+        "フォルダ名に戻す",
+        "プロジェクト名",
+        "プロジェクト名は空にできません。前の名前のままにしました。",
+    ];
+    crate::i18n::with_test_language(Language::En, || {
+        for key in keys {
+            assert_ne!(tr(key), key, "EN missing translation for {key}");
+        }
+    });
+    crate::i18n::with_test_language(Language::Ko, || {
+        for key in keys {
+            assert_ne!(tr(key), key, "KO missing translation for {key}");
+        }
+    });
+}
