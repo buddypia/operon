@@ -253,6 +253,9 @@ pub(crate) enum TerminalInput {
     /// asked for bracketed paste — the way a terminal hands over files
     /// dropped on it, so an agent CLI can attach an image by its path.
     Paste(String),
+    /// Raw bytes, for escape sequences no key name spells — a mouse wheel
+    /// report in the encoding the CLI asked for (change 355).
+    Bytes(Vec<u8>),
 }
 
 /// The cursor tmux reports, in its own grid coordinates.
@@ -266,6 +269,23 @@ pub(crate) struct TerminalCursor {
     pub(crate) x: u16,
     pub(crate) y: u16,
     pub(crate) pane_rows: u16,
+    pub(crate) mouse: TerminalMouse,
+}
+
+/// What the program in the pane asked of the mouse, as tmux reports it.
+///
+/// A full-screen CLI on the alternate screen keeps its history itself; tmux
+/// has none to show, so the pane's own scroll area has nothing to scroll. The
+/// wheel belongs to the CLI then, as it does in any native terminal (change
+/// 355).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TerminalMouse {
+    /// `#{alternate_on}`: the pane is on the alternate screen.
+    pub(crate) alternate: bool,
+    /// `#{mouse_any_flag}`: the program turned on mouse reporting.
+    pub(crate) tracking: bool,
+    /// `#{mouse_sgr_flag}`: reports go in the SGR (1006) encoding.
+    pub(crate) sgr: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

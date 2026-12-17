@@ -1122,11 +1122,13 @@ pub(crate) fn parse_tmux_cursor_coordinate(text: &str) -> Result<(u16, u16)> {
     Ok((x, y))
 }
 
-/// The three-field marker form: `x,y,pane_height`.
+/// The marker form: `x,y,pane_height[,alternate,mouse,sgr]`.
 ///
 /// `pane_height` rides along so the pane can translate a row of the pane's grid
 /// into a row of the capture, which is scrollback-taller than the grid (change
-/// 155). Two coordinates cannot say where the grid sits in the capture.
+/// 155). Two coordinates cannot say where the grid sits in the capture. The
+/// three flags say who owns the wheel (change 355); a marker without them
+/// reads as a plain screen.
 pub(crate) fn parse_tmux_cursor_line(text: &str) -> Result<TerminalCursor> {
     let mut parts = text.split(',');
     let (x, y, pane_rows) = (
@@ -1138,10 +1140,17 @@ pub(crate) fn parse_tmux_cursor_line(text: &str) -> Result<TerminalCursor> {
             .ok_or_else(|| anyhow!("missing y coordinate"))?,
         parts.next().ok_or_else(|| anyhow!("missing pane height"))?,
     );
+    let mut flag = || parts.next().is_some_and(|flag| flag.trim() == "1");
+    let mouse = TerminalMouse {
+        alternate: flag(),
+        tracking: flag(),
+        sgr: flag(),
+    };
     Ok(TerminalCursor {
         x: x.trim().parse::<u16>()?,
         y: y.trim().parse::<u16>()?,
         pane_rows: pane_rows.trim().parse::<u16>()?,
+        mouse,
     })
 }
 
@@ -1183,7 +1192,9 @@ pub(crate) fn parse_tmux_capture_with_cursor(raw: &str) -> TerminalCapture {
 
 pub(crate) fn tmux_capture_with_cursor(name: &str) -> Result<TerminalCapture> {
     let scrollback = format!("-{TERMINAL_SCROLLBACK_LINES}");
-    let marker_arg = format!("{OPERON_CURSOR_MARKER}#{{cursor_x}},#{{cursor_y}},#{{pane_height}}");
+    let marker_arg = format!(
+        "{OPERON_CURSOR_MARKER}#{{cursor_x}},#{{cursor_y}},#{{pane_height}},#{{alternate_on}},#{{mouse_any_flag}},#{{mouse_sgr_flag}}"
+    );
     let mut command = tmux_command();
     command.args([
         "capture-pane",
@@ -2084,6 +2095,10 @@ pub(crate) fn tmux_send_input_arguments(name: &str, input: &[TerminalInput]) -> 
                 arguments.extend(
                     ["paste-buffer", "-p", "-d", "-b", &buffer, "-t", name].map(str::to_owned),
                 );
+            }
+            TerminalInput::Bytes(bytes) => {
+                arguments.extend(["send-keys", "-t", name, "-H"].map(str::to_owned));
+                arguments.extend(bytes.iter().map(|byte| format!("{byte:02x}")));
             }
         }
         if index + 1 < input.len() {

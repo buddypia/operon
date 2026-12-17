@@ -1288,6 +1288,67 @@ impl OperonApp {
         None
     }
 
+    /// With per-session path cache partitioning, switching focus preserves
+    /// previously resolved paths in terminal_path_caches.
+    pub(crate) fn switch_terminal_path_cache(&mut self, session_id: Uuid) {
+        if self.resolved_paths_session == Some(session_id) {
+            return;
+        }
+        if let Some(prev) = self.resolved_paths_session {
+            if !self.resolved_paths.is_empty() {
+                self.terminal_path_caches
+                    .insert(prev, std::mem::take(&mut self.resolved_paths));
+            }
+        }
+        self.resolved_paths = self
+            .terminal_path_caches
+            .get(&session_id)
+            .cloned()
+            .unwrap_or_default();
+        self.negative_path_probed_at.clear();
+        self.resolved_paths_session = Some(session_id);
+        self.resolved_paths_generation += 1;
+    }
+
+    /// Hand the wheel over the pane to a CLI on the alternate screen, which
+    /// keeps its own history; tmux has none for the pane's scroll area to show
+    /// (change 355). The scroll is taken out of the frame's input so the scroll
+    /// area underneath stays put, and the remainder of a notch carries into
+    /// the next frame so a slow trackpad still scrolls.
+    pub(crate) fn forward_terminal_wheel(
+        &mut self,
+        ui: &egui::Ui,
+        session_id: Uuid,
+        cursor: Option<TerminalCursor>,
+        pane: egui::Vec2,
+        cell: egui::Vec2,
+    ) {
+        let Some(cursor) = cursor.filter(|cursor| cursor.mouse.alternate) else {
+            return;
+        };
+        let pane = egui::Rect::from_min_size(ui.cursor().min, pane);
+        if !ui.rect_contains_pointer(pane) {
+            return;
+        }
+        let delta = ui.input_mut(|input| std::mem::replace(&mut input.smooth_scroll_delta.y, 0.0));
+        let carry_id = egui::Id::unique(("terminal-wheel-carry", session_id));
+        let carried = ui
+            .data(|data| data.get_temp::<f32>(carry_id))
+            .unwrap_or(0.0)
+            + delta;
+        let notches = (carried / cell.y.max(1.0)).trunc();
+        ui.data_mut(|data| data.insert_temp(carry_id, carried - notches * cell.y.max(1.0)));
+        // The cell under the pointer, inside the frame's 8-point margin.
+        let pointer = ui
+            .input(|input| input.pointer.hover_pos())
+            .unwrap_or(pane.min);
+        let column = ((pointer.x - pane.min.x - 8.0) / cell.x).max(0.0) as u16;
+        let row = (((pointer.y - pane.min.y - 8.0) / cell.y).max(0.0) as u16)
+            .min(cursor.pane_rows.saturating_sub(1));
+        let input = terminal_wheel_input(cursor.mouse, notches as i32, column, row);
+        self.queue_terminal_input(session_id, input);
+    }
+
     pub(crate) fn queue_terminal_input(&mut self, session_id: Uuid, input: Vec<TerminalInput>) {
         if input.is_empty() {
             return;

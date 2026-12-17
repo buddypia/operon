@@ -28392,7 +28392,8 @@ pub(crate) fn parses_tmux_capture_with_cursor_marker() {
         Some(TerminalCursor {
             x: 12,
             y: 34,
-            pane_rows: 40
+            pane_rows: 40,
+            mouse: TerminalMouse::default(),
         })
     );
 
@@ -28412,7 +28413,8 @@ pub(crate) fn parses_tmux_cursor_line_needs_all_three_fields() {
         TerminalCursor {
             x: 12,
             y: 34,
-            pane_rows: 40
+            pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }
     );
     // tmux 3.8's pane_height is a plain number, but a hand-built marker can
@@ -28457,6 +28459,7 @@ pub(crate) fn a_caret_inside_the_drawn_rows_reports_its_rect_and_a_scrolled_one_
         x: 2,
         y: 20,
         pane_rows: 40,
+        mouse: TerminalMouse::default(),
     };
     #[derive(Debug)]
     struct Paned {
@@ -28572,6 +28575,7 @@ pub(crate) fn a_caret_below_the_last_fully_visible_row_reports_none() {
         x: 2,
         y: 20,
         pane_rows: 40,
+        mouse: TerminalMouse::default(),
     };
     #[derive(Debug)]
     struct Paned {
@@ -28656,6 +28660,7 @@ pub(crate) fn a_caret_past_the_pane_width_reports_none() {
             x,
             y: 20,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         };
         let _ = ctx.run_ui(input.clone(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -28726,6 +28731,7 @@ pub(crate) fn a_caret_scrolled_above_the_viewport_reports_none() {
         x: 2,
         y: 2,
         pane_rows: 40,
+        mouse: TerminalMouse::default(),
     };
     let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -28775,6 +28781,7 @@ pub(crate) fn a_capture_without_a_cursor_clears_the_stored_one() {
         x: 2,
         y: 16,
         pane_rows: 36,
+        mouse: TerminalMouse::default(),
     };
 
     app.set_session_output(session_id, "line 1\n".into(), Some(known));
@@ -28805,7 +28812,8 @@ pub(crate) fn a_pane_echoed_marker_loses_to_the_real_one() {
         Some(TerminalCursor {
             x: 8,
             y: 2,
-            pane_rows: 20
+            pane_rows: 20,
+            mouse: TerminalMouse::default(),
         })
     );
     // The pane's own copy is body text: it survives into the output, while
@@ -28837,7 +28845,8 @@ pub(crate) fn a_pane_echoed_marker_without_the_real_one_reports_none() {
         Some(TerminalCursor {
             x: 7,
             y: 2,
-            pane_rows: 18
+            pane_rows: 18,
+            mouse: TerminalMouse::default(),
         })
     );
 }
@@ -37785,6 +37794,7 @@ pub(crate) fn test_terminal_panel_pointer_event_e2e_cmd_click_and_plain_click() 
             x: 0,
             y: 0,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -41431,6 +41441,7 @@ fn ime_pane_fixture(label: &str) -> (PathBuf, OperonApp, Session) {
             x: 2,
             y: 0,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     );
     (root, app, session)
@@ -41680,6 +41691,7 @@ pub(crate) fn a_full_terminal_pane_still_answers_a_click() {
             x: 0,
             y: 0,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -54767,6 +54779,7 @@ pub(crate) fn test_set_session_output_skips_redundant_relayout_and_generation_bu
             x: 2,
             y: 1,
             pane_rows: 2,
+            mouse: TerminalMouse::default(),
         }),
     );
     let gen_after_first = app.resolved_paths_generation;
@@ -54781,6 +54794,7 @@ pub(crate) fn test_set_session_output_skips_redundant_relayout_and_generation_bu
             x: 6,
             y: 1,
             pane_rows: 2,
+            mouse: TerminalMouse::default(),
         }),
     );
     assert_eq!(
@@ -54788,7 +54802,8 @@ pub(crate) fn test_set_session_output_skips_redundant_relayout_and_generation_bu
         Some(&TerminalCursor {
             x: 6,
             y: 1,
-            pane_rows: 2
+            pane_rows: 2,
+            mouse: TerminalMouse::default(),
         })
     );
     assert_eq!(
@@ -54808,6 +54823,7 @@ pub(crate) fn test_set_session_output_skips_redundant_relayout_and_generation_bu
             x: 0,
             y: 2,
             pane_rows: 3,
+            mouse: TerminalMouse::default(),
         }),
     );
     assert!(app.resolved_paths_generation > gen_after_first);
@@ -65834,6 +65850,7 @@ fn session_255_pane_size_change_reuses_rows_and_moves_the_caret() {
         x: 2,
         y: 4,
         pane_rows: 5,
+        mouse: TerminalMouse::default(),
     };
     let session_id = Uuid::new_v4();
     let mut cache = TerminalPaneRenderCache::default();
@@ -66246,6 +66263,7 @@ fn adversarial_varying_content_and_cursor_positions_focus_invariance() {
             x: 15,
             y: 3,
             pane_rows: 24,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -66259,6 +66277,7 @@ fn adversarial_varying_content_and_cursor_positions_focus_invariance() {
             x: 4,
             y: 18,
             pane_rows: 24,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -84867,6 +84886,7 @@ pub(crate) fn tui_perf_292_unchanged_capture_skips_repaint_and_cursor_only_prese
         x: 0,
         y: 1,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     let first_update = app::terminal_output::classify_captured_snapshot(
         session_id,
@@ -84936,6 +84956,7 @@ pub(crate) fn tui_perf_292_unchanged_capture_skips_repaint_and_cursor_only_prese
         x: 8,
         y: 1,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     let cursor_update = app::terminal_output::classify_captured_snapshot(
         session_id,
@@ -85450,6 +85471,7 @@ pub(crate) fn tui_perf_292_session_workspace_steady_frame_and_module_budget() {
             x: 3,
             y: 10,
             pane_rows: 24,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -85742,11 +85764,13 @@ pub(crate) fn tui_perf_292_f1_stream_folding_baseline_attach_font_key_and_split_
         x: 0,
         y: 0,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     let c1 = Some(TerminalCursor {
         x: 5,
         y: 0,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     app.set_session_output(s1_id, "sync-seeded\n".into(), c0);
     assert!(!app.terminal_output_fingerprints.contains_key(&s1_id));
@@ -85783,6 +85807,7 @@ pub(crate) fn tui_perf_292_f1_stream_folding_baseline_attach_font_key_and_split_
         x: 12,
         y: 0,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     let u_cur = app::terminal_output::classify_captured_snapshot(
         s1_id,
@@ -86968,6 +86993,7 @@ pub(crate) fn cursor_290_wide_and_four_byte_glyphs_span_two_cells() {
                                 x,
                                 y: 0,
                                 pane_rows: 1,
+                                mouse: TerminalMouse::default(),
                             }),
                             None,
                         );
@@ -87208,6 +87234,7 @@ pub(crate) fn cursor_290_focused_pane_draws_filled_theme_block_with_inverted_gly
                     x,
                     y: 0,
                     pane_rows: 1,
+                    mouse: TerminalMouse::default(),
                 }),
             );
             let output = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87304,6 +87331,7 @@ pub(crate) fn cursor_290_focused_pane_draws_filled_theme_block_with_inverted_gly
                 x: 0,
                 y: 0,
                 pane_rows: 1,
+                mouse: TerminalMouse::default(),
             }),
         );
         let _ = ime_pane_pass(
@@ -87369,6 +87397,7 @@ pub(crate) fn cursor_290_unfocused_pane_draws_hollow_outline_and_inactive_sessio
                 x,
                 y: 0,
                 pane_rows: 1,
+                mouse: TerminalMouse::default(),
             }),
         );
         let output = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87437,6 +87466,7 @@ pub(crate) fn cursor_290_unfocused_pane_draws_hollow_outline_and_inactive_sessio
             x: 0,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     app.set_session_output(
@@ -87446,6 +87476,7 @@ pub(crate) fn cursor_290_unfocused_pane_draws_hollow_outline_and_inactive_sessio
             x: 0,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     let g_left = app.workspace.open(WorkspaceTab::Session(session.id));
@@ -87568,6 +87599,7 @@ pub(crate) fn cursor_290_ime_anchor_and_galley_cache_follow_wide_caret() {
             x: 0,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     app.terminal_focus_request = Some(session.id);
@@ -87589,6 +87621,7 @@ pub(crate) fn cursor_290_ime_anchor_and_galley_cache_follow_wide_caret() {
             x: 1,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     let out_wide_lead = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87612,6 +87645,7 @@ pub(crate) fn cursor_290_ime_anchor_and_galley_cache_follow_wide_caret() {
             x: 2,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     let out_wide_trail = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87651,6 +87685,7 @@ pub(crate) fn cursor_290_ime_anchor_and_galley_cache_follow_wide_caret() {
             x: 0,
             y: 39,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     );
     app.terminal_search.entry(session.id).or_default().scroll_to = Some(0);
@@ -87714,6 +87749,7 @@ pub(crate) fn cursor_290_variation_selector_clusters_do_not_overflow_caret_or_dr
                 x: cluster_x,
                 y: 0,
                 pane_rows: 1,
+                mouse: TerminalMouse::default(),
             }),
         );
         let on_cluster = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87765,6 +87801,7 @@ pub(crate) fn cursor_290_variation_selector_clusters_do_not_overflow_caret_or_dr
                 x: next_x,
                 y: 0,
                 pane_rows: 1,
+                mouse: TerminalMouse::default(),
             }),
         );
         let on_z = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -88272,6 +88309,7 @@ pub(crate) fn model_check_cursor_290_viewport_edge_and_focus_paint() {
                                 x: u16::from(cursor_x),
                                 y: 0,
                                 pane_rows: 1,
+                                mouse: TerminalMouse::default(),
                             }),
                             None,
                         );
@@ -109693,6 +109731,7 @@ pub(crate) fn perf_terminal_pipeline() {
             x: 1,
             y: 1,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     };
     let first = classify_captured_snapshot(
@@ -109712,6 +109751,7 @@ pub(crate) fn perf_terminal_pipeline() {
                 x: (step % 80) as u16,
                 y: 1,
                 pane_rows: 40,
+                mouse: TerminalMouse::default(),
             }),
         };
         let update = black_box(classify_captured_snapshot(
@@ -112944,6 +112984,7 @@ impl crate::remote::bridge::RemoteTargetHost for FakeRemoteTargetHost {
                 x: 2,
                 y: 4,
                 pane_rows: 24,
+                mouse: TerminalMouse::default(),
             }),
         })
     }
@@ -113718,6 +113759,158 @@ pub(crate) fn change_353_dragging_a_project_onto_a_group_heading_files_it() {
         assert!(column_rect(&output, "beta").is_none(), "{texts:#?}");
         assert!(column_rect(&output, "仕事").is_some());
     });
+}
+
+#[test]
+fn wheel_355_marker_flags_say_who_owns_the_wheel() {
+    let cursor = parse_tmux_cursor_line("3,4,40,1,1,1").unwrap();
+    assert_eq!(
+        cursor.mouse,
+        TerminalMouse {
+            alternate: true,
+            tracking: true,
+            sgr: true,
+        }
+    );
+    assert_eq!(
+        parse_tmux_cursor_line("3,4,40,1,0,0").unwrap().mouse,
+        TerminalMouse {
+            alternate: true,
+            tracking: false,
+            sgr: false,
+        }
+    );
+    // A marker without the flags reads as a plain screen.
+    assert_eq!(
+        parse_tmux_cursor_line("3,4,40").unwrap().mouse,
+        TerminalMouse::default()
+    );
+}
+
+#[test]
+fn wheel_355_normal_screen_keeps_the_wheel() {
+    // tmux holds the history there, so the pane's own scroll area shows it.
+    assert!(terminal_wheel_input(TerminalMouse::default(), 3, 0, 0).is_empty());
+    let alternate = TerminalMouse {
+        alternate: true,
+        ..TerminalMouse::default()
+    };
+    assert!(terminal_wheel_input(alternate, 0, 0, 0).is_empty());
+}
+
+#[test]
+fn wheel_355_alternate_screen_sends_the_reports_the_cli_asked_for() {
+    let sgr = TerminalMouse {
+        alternate: true,
+        tracking: true,
+        sgr: true,
+    };
+    assert_eq!(
+        terminal_wheel_input(sgr, 2, 4, 9),
+        vec![TerminalInput::Bytes(
+            b"\x1b[<64;5;10M\x1b[<64;5;10M".to_vec()
+        )]
+    );
+    assert_eq!(
+        terminal_wheel_input(sgr, -1, 0, 0),
+        vec![TerminalInput::Bytes(b"\x1b[<65;1;1M".to_vec())]
+    );
+    // A fling is capped rather than queued behind the next keystroke.
+    let TerminalInput::Bytes(flung) = &terminal_wheel_input(sgr, 500, 0, 0)[0] else {
+        panic!("a mouse report");
+    };
+    assert_eq!(
+        flung.len(),
+        b"\x1b[<64;1;1M".len() * TERMINAL_WHEEL_MAX_NOTCHES as usize
+    );
+    let legacy = TerminalMouse { sgr: false, ..sgr };
+    assert_eq!(
+        terminal_wheel_input(legacy, -1, 0, 300),
+        vec![TerminalInput::Bytes(vec![0x1b, b'[', b'M', 97, 33, 255])]
+    );
+    // No mouse asked for: arrow keys, as xterm's alternate scroll does.
+    let keys = TerminalMouse {
+        tracking: false,
+        ..sgr
+    };
+    assert_eq!(
+        terminal_wheel_input(keys, -2, 0, 0),
+        vec![TerminalInput::Key("Down".into()); 2]
+    );
+}
+
+#[test]
+fn wheel_355_bytes_reach_tmux_as_hex() {
+    assert_eq!(
+        tmux_send_input_arguments("s", &[TerminalInput::Bytes(b"\x1b[<64;1;1M".to_vec())]),
+        [
+            "send-keys",
+            "-t",
+            "s",
+            "-H",
+            "1b",
+            "5b",
+            "3c",
+            "36",
+            "34",
+            "3b",
+            "31",
+            "3b",
+            "31",
+            "4d"
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    );
+}
+
+#[test]
+fn wheel_355_a_real_pane_reports_its_mouse_mode() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let plain = format!("operon-wheel355-plain-{}", Uuid::new_v4().simple());
+    start_empty_tmux_session(&plain, Path::new("/tmp"), &[]).unwrap();
+    // What a full-screen CLI asks for on start: the alternate screen, every
+    // mouse event, and the SGR encoding.
+    let full = format!("operon-wheel355-full-{}", Uuid::new_v4().simple());
+    start_tmux_agent_session(
+        &full,
+        Path::new("/tmp"),
+        r"printf '\033[?1049h\033[?1003h\033[?1006h'; sleep 30",
+        &[],
+    )
+    .unwrap();
+    let mut mouse = TerminalMouse::default();
+    for _ in 0..100 {
+        mouse = tmux_capture_with_cursor(&full)
+            .unwrap()
+            .cursor
+            .map(|cursor| cursor.mouse)
+            .unwrap_or_default();
+        if mouse.alternate {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        mouse,
+        TerminalMouse {
+            alternate: true,
+            tracking: true,
+            sgr: true,
+        }
+    );
+    assert_eq!(
+        tmux_capture_with_cursor(&plain)
+            .unwrap()
+            .cursor
+            .unwrap()
+            .mouse,
+        TerminalMouse::default()
+    );
+    kill_tmux_session(&plain);
+    kill_tmux_session(&full);
 }
 
 #[test]
