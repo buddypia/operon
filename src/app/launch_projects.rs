@@ -85,11 +85,7 @@ impl OperonApp {
         {
             return Ok(RegisteredProject::Existing(existing.id));
         }
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Project")
-            .to_owned();
+        let name = project_default_name(&path);
         let project = Project {
             id: Uuid::new_v4(),
             path,
