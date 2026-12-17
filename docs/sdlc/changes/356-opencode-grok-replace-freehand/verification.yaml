@@ -1,5 +1,5 @@
 # The evidence for change 356.
-digest: "807c946b706f2be3"
+digest: "78b11c557f88e782"
 
 obligations:
   - R1 empirical-test :: cargo test --locked grok_356_launch_allocate_and_resume_carry_options
