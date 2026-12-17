@@ -1748,20 +1748,43 @@ impl OperonApp {
                 self.agent_extra_args_input.trim(),
             )
         };
-        self.acknowledged_launch
-            .as_ref()
-            .is_some_and(|acknowledged| {
-                let flags_match = if is_custom {
-                    acknowledged.flags.is_empty()
-                } else {
-                    flags_match_ignoring_order(&acknowledged.flags, &self.agent_flag_inputs)
-                };
-                acknowledged.agent == self.selected_agent
-                    && acknowledged.mode.trim() == mode
-                    && acknowledged.custom_command.trim() == custom_command
-                    && acknowledged.extra_args.trim() == extra_args
-                    && flags_match
-            })
+        let matches = |acknowledged: &LaunchAcknowledgement| {
+            let flags_match = if is_custom {
+                acknowledged.flags.is_empty()
+            } else {
+                flags_match_ignoring_order(&acknowledged.flags, &self.agent_flag_inputs)
+            };
+            acknowledged.agent == self.selected_agent
+                && acknowledged.mode.trim() == mode
+                && acknowledged.custom_command.trim() == custom_command
+                && acknowledged.extra_args.trim() == extra_args
+                && flags_match
+        };
+        self.acknowledged_launch.as_ref().is_some_and(matches)
+            || self.recent_agent_settings.acknowledged.iter().any(matches)
+    }
+
+    /// The checkbox: ticked, the combination is remembered on disk so the
+    /// next sheet (another project, or after a restart) does not ask again;
+    /// unticked, it is forgotten there too.
+    pub(crate) fn set_launch_acknowledged(&mut self, acknowledged: bool) {
+        let pending = self.pending_launch();
+        self.recent_agent_settings
+            .acknowledged
+            .retain(|held| held != &pending);
+        if acknowledged {
+            self.recent_agent_settings
+                .acknowledged
+                .push(pending.clone());
+            let excess = self
+                .recent_agent_settings
+                .acknowledged
+                .len()
+                .saturating_sub(MAX_ACKNOWLEDGED_LAUNCHES);
+            self.recent_agent_settings.acknowledged.drain(..excess);
+        }
+        self.acknowledged_launch = acknowledged.then_some(pending);
+        self.save_pinned_launch();
     }
 
     /// One agent on the sheet's single row: its mark, its name, and whether
@@ -2480,8 +2503,7 @@ impl OperonApp {
                 .checkbox(&mut acknowledged, tr("理解したうえで起動する"))
                 .changed()
             {
-                let pending = self.pending_launch();
-                self.acknowledged_launch = acknowledged.then_some(pending);
+                self.set_launch_acknowledged(acknowledged);
             }
         }
         // Change 138: the next sheet opens on the pin, whatever this one does.
@@ -7063,6 +7085,8 @@ impl OperonApp {
         if drag_ended {
             self.finish_layout_drag();
         }
+        // Each pane's tab row and its tabs, for the reorder drop below.
+        let mut tab_strips: Vec<(Uuid, egui::Rect, Vec<egui::Rect>)> = Vec::new();
         for (group, rect) in &layout.panes {
             let mut pane = ui.new_child(
                 egui::UiBuilder::new()
@@ -7082,7 +7106,8 @@ impl OperonApp {
             };
             let mut chosen = None;
             let mut close = None;
-            pane.horizontal(|ui| {
+            let mut tab_rects = Vec::with_capacity(tabs.tabs.len());
+            let strip = pane.horizontal(|ui| {
                 // Keep the action outside the scrolling and clipped tab region.
                 // The region shrinks to its tabs, so the + follows the last
                 // one, and grows only to `width`, where the + holds the pane's
@@ -7247,24 +7272,6 @@ impl OperonApp {
                                                 if label.drag_started() {
                                                     self.workspace_drag = Some(tab.clone());
                                                 }
-                                                if self.workspace_drag.is_some()
-                                                    && ui.input(|i| {
-                                                        i.pointer
-                                                            .hover_pos()
-                                                            .is_some_and(|pos| label.rect.contains(pos))
-                                                            && i.pointer.primary_released()
-                                                            && !i.key_pressed(egui::Key::Escape)
-                                                    })
-                                                {
-                                                    if let Some(moved) = self.workspace_drag.take() {
-                                                        if self.workspace.insert_tab(&moved, *group, index)
-                                                        {
-                                                            self.follow_tab_drop(*group);
-                                                            self.activate_workspace_tab(&moved);
-                                                        }
-                                                        self.finish_layout_drag();
-                                                    }
-                                                }
                                                 }
                                                 if dirty {
                                                     ui.label(
@@ -7287,6 +7294,7 @@ impl OperonApp {
                                                 }
                                             });
                                         });
+                                    tab_rects.push(tab_frame.response.rect);
                                     if active {
                                         let rect = tab_frame.response.rect;
                                         ui.painter().line_segment(
@@ -7308,6 +7316,7 @@ impl OperonApp {
                 add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tr("ターミナルや AI を起動")));
                 self.ui_workspace_launch_menu(&add, Some(*group));
             });
+            tab_strips.push((*group, strip.response.rect, tab_rects));
             if let Some(tab) = chosen {
                 self.workspace.select(*group, &tab);
                 self.activate_workspace_tab(&tab);
@@ -7402,6 +7411,44 @@ impl OperonApp {
             if cancel {
                 self.workspace_drag = None;
                 self.finish_layout_drag();
+            } else if let Some((p, (group, strip, rects))) = pos.and_then(|p| {
+                tab_strips
+                    .iter()
+                    .find(|(_, strip, _)| strip.contains(p))
+                    .map(|found| (p, found))
+            }) {
+                // Reorder within a tab row (change 354): a vertical bar marks
+                // the gap the tab will land in, and the release puts it there.
+                let (group, strip) = (*group, *strip);
+                let slot = tab_insert_slot(rects, p.x);
+                let x =
+                    tab_slot_x(rects, slot, strip).clamp(strip.left() + 1.0, strip.right() - 1.0);
+                ui.ctx()
+                    .layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::unique("workspace-tab-insert"),
+                    ))
+                    .line_segment(
+                        [
+                            egui::pos2(x, strip.top() + 2.0),
+                            egui::pos2(x, strip.bottom() - 2.0),
+                        ],
+                        egui::Stroke::new(2.0_f32, palette.accent),
+                    );
+                if released {
+                    let index = self
+                        .workspace
+                        .groups
+                        .iter()
+                        .find(|g| g.id == group)
+                        .map_or(slot, |g| tab_insert_index(&g.tabs, &tab, slot));
+                    if self.workspace.insert_tab(&tab, group, index) {
+                        self.follow_tab_drop(group);
+                        self.activate_workspace_tab(&tab);
+                    }
+                    self.workspace_drag = None;
+                    self.finish_layout_drag();
+                }
             } else {
                 let landing = pos.and_then(|p| {
                     layout

@@ -1589,6 +1589,37 @@ pub(crate) fn pane_drop(pos: egui::Pos2, rect: egui::Rect) -> Option<PaneDrop> {
     )
 }
 
+/// The gap in a tab row a dragged tab released at `x` lands in: `0` before
+/// the first tab, `rects.len()` after the last. A tab's own midpoint splits
+/// its left gap from its right one (change 354).
+pub(crate) fn tab_insert_slot(rects: &[egui::Rect], x: f32) -> usize {
+    rects.iter().take_while(|rect| rect.center().x < x).count()
+}
+
+/// Where the bar marking `slot` is drawn: halfway across the gap between its
+/// neighbours, or at the row's edge when it has none.
+pub(crate) fn tab_slot_x(rects: &[egui::Rect], slot: usize, strip: egui::Rect) -> f32 {
+    match (
+        slot.checked_sub(1).and_then(|i| rects.get(i)),
+        rects.get(slot),
+    ) {
+        (Some(before), Some(after)) => (before.right() + after.left()) / 2.0,
+        (Some(before), None) => before.right() + 2.0,
+        (None, Some(after)) => after.left() - 2.0,
+        (None, None) => strip.left(),
+    }
+}
+
+/// The index `insert_tab` takes for a drop into `slot` of `tabs`: a tab moving
+/// right within its own row leaves a hole before the slot, so the slot shifts
+/// one left.
+pub(crate) fn tab_insert_index(tabs: &[WorkspaceTab], tab: &WorkspaceTab, slot: usize) -> usize {
+    match tabs.iter().position(|candidate| candidate == tab) {
+        Some(from) if from < slot => slot - 1,
+        _ => slot,
+    }
+}
+
 /// The part of the terminal in `rect` a session dropped at `drop` takes.
 pub(crate) fn pane_drop_zone(rect: egui::Rect, drop: PaneDrop) -> egui::Rect {
     let center = rect.center();

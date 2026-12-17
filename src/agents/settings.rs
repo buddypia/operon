@@ -43,7 +43,15 @@ pub(crate) struct RecentAgentSettings {
     /// destination CLI's own defaults.
     #[serde(default)]
     pub(crate) handoff: HashMap<String, HandoffLaunchSettings>,
+    /// Every combination 「理解したうえで起動する」 was ticked for, so the
+    /// tick survives a project switch and a restart. Keyed by combination: an
+    /// edit still asks again, and unticking removes the entry.
+    #[serde(default)]
+    pub(crate) acknowledged: Vec<LaunchAcknowledgement>,
 }
+
+/// How many acknowledged combinations are kept; the oldest goes first.
+pub(crate) const MAX_ACKNOWLEDGED_LAUNCHES: usize = 32;
 
 /// The model and reasoning depth one handoff destination starts with. Kept
 /// apart from `AgentLaunchSettings`: a continuation is often meant to run on a
@@ -111,6 +119,26 @@ fn sanitized_recent_agent_settings(mut settings: RecentAgentSettings) -> RecentA
     for (agent, launch) in settings.handoff.iter_mut() {
         sanitize_handoff_launch_settings(agent, launch);
     }
+    // Only agents this build knows; a combination the sanitiser would change
+    // is not the one consent was given for, so it is dropped rather than fixed.
+    settings.acknowledged.retain(|ack| {
+        let known = ack.agent == "custom" || !agent_mode_options(&ack.agent).is_empty();
+        let mut launch = AgentLaunchSettings {
+            mode: ack.mode.clone(),
+            flags: ack.flags.clone(),
+            custom_command: ack.custom_command.clone(),
+            extra_args: ack.extra_args.clone(),
+            ..Default::default()
+        };
+        let written = launch.clone();
+        sanitize_agent_launch_settings(&ack.agent, &mut launch);
+        known && launch == written
+    });
+    let excess = settings
+        .acknowledged
+        .len()
+        .saturating_sub(MAX_ACKNOWLEDGED_LAUNCHES);
+    settings.acknowledged.drain(..excess);
 
     settings
 }
