@@ -55,3 +55,10 @@ __pycache__/
 relay/node_modules/
 relay/dist/
 relay/.cloudflare/
+
+# Native iOS app build artifacts
+ios/OperonRemoteKit/.build/
+ios/.build/
+ios/DerivedData/
+*.xcuserdata
+*.xcworkspace/xcuserdata/

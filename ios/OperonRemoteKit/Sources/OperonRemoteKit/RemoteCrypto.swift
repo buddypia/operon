@@ -1,0 +1,496 @@
+import CryptoKit
+import Foundation
+
+public enum RemoteCryptoConstants {
+    public static let protocolVersion = 1
+    public static let relayGatePrefix = Data("operon-relay-gate-v1:".utf8)
+    public static let relayClientPrefix = Data("operon-relay-client-v1:".utf8)
+    public static let e2eeTranscriptPrefix = Data("operon-e2ee-v1\0".utf8)
+    public static let clientFinishPrefix = Data("operon-client-finish-v1\0".utf8)
+    public static let pairProofPrefix = Data("operon-pair-proof-v1\0".utf8)
+    public static let hkdfInfoH2C = Data("operon-h2c-v1".utf8)
+    public static let hkdfInfoC2H = Data("operon-c2h-v1".utf8)
+}
+
+public enum RemoteCryptoError: Error, LocalizedError, Equatable {
+    case invalidRelayUrl(String)
+    case invalidPairingUri(String)
+    case invalidChannelId
+    case invalidKeyLength(String)
+    case unexpectedServerHello
+    case hostSignatureVerificationFailed
+    case invalidCiphertext
+    case replayOrOutOfOrderFrame
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidRelayUrl(let detail):
+            return detail
+        case .invalidPairingUri(let detail):
+            return detail
+        case .invalidChannelId:
+            return "Invalid 64-hex channel ID"
+        case .invalidKeyLength(let detail):
+            return detail
+        case .unexpectedServerHello:
+            return "Unexpected server_hello frame"
+        case .hostSignatureVerificationFailed:
+            return "Host identity signature verification failed"
+        case .invalidCiphertext:
+            return "Invalid encrypted payload"
+        case .replayOrOutOfOrderFrame:
+            return "Replay or out-of-order encrypted frame"
+        }
+    }
+}
+
+public struct PairingPayload: Codable, Equatable, Sendable {
+    public let v: Int
+    public var relay: String
+    public var ch: String
+    public let hp: String
+    public let pc: String
+    public let hn: String
+}
+
+public enum HandshakeMode: String, Codable, Sendable {
+    case pair
+    case session
+}
+
+public struct ClientHelloMsg: Codable, Equatable, Sendable {
+    public let type: String
+    public let v: Int
+    public let client_id: String
+    public let client_pub: String
+    public let client_eph_pub: String
+    public let client_nonce: String
+    public let mode: HandshakeMode
+    public let device_name: String?
+}
+
+public struct ServerHelloMsg: Codable, Equatable, Sendable {
+    public let type: String
+    public let host_eph_pub: String
+    public let host_nonce: String
+    public let host_sig: String
+}
+
+public struct ClientFinishPayload: Codable, Equatable, Sendable {
+    public let client_sig: String
+    public let pair_proof: String?
+    public let device_name: String?
+}
+
+public struct EncryptedEnvelope: Codable, Equatable, Sendable {
+    public let type: String
+    public let seq: UInt64
+    public let ct: String
+
+    public init(type: String = "enc", seq: UInt64, ct: String) {
+        self.type = type
+        self.seq = seq
+        self.ct = ct
+    }
+}
+
+public enum RemoteCrypto {
+    public static func sha256Data(_ parts: [Data]) -> Data {
+        var hasher = SHA256()
+        for part in parts {
+            hasher.update(data: part)
+        }
+        return Data(hasher.finalize())
+    }
+
+    public static func sha256Hex(_ parts: [Data]) -> String {
+        sha256Data(parts).hexEncodedString()
+    }
+
+    public static func isHex64(_ value: String) -> Bool {
+        value.range(of: "^[0-9a-fA-F]{64}$", options: .regularExpression) != nil
+    }
+
+    public static func pairingGateHash(_ pairingCode32: Data) -> String {
+        sha256Hex([RemoteCryptoConstants.relayGatePrefix, pairingCode32])
+    }
+
+    public static func clientAllowHash(_ clientPub65: Data) -> String {
+        sha256Hex([RemoteCryptoConstants.relayClientPrefix, clientPub65])
+    }
+
+    public static func validateRelayOrigin(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty
+        else {
+            throw RemoteCryptoError.invalidRelayUrl("Invalid relay URL")
+        }
+        let isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+        guard scheme == "https" || (scheme == "http" && isLoopback) else {
+            throw RemoteCryptoError.invalidRelayUrl("Relay URL must use https:// (or http:// on loopback)")
+        }
+        guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+            throw RemoteCryptoError.invalidRelayUrl("Relay URL cannot contain credentials, query, or hash")
+        }
+        if let port = url.port {
+            return "\(scheme)://\(host):\(port)"
+        }
+        return "\(scheme)://\(host)"
+    }
+
+    public static func parsePairingUri(_ uri: String) throws -> PairingPayload {
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let hashIdx = trimmed.firstIndex(of: "#") else {
+            throw RemoteCryptoError.invalidPairingUri("Pairing link is missing #pair= fragment")
+        }
+        let fragment = String(trimmed[trimmed.index(after: hashIdx)...])
+        guard fragment.hasPrefix("pair=") else {
+            throw RemoteCryptoError.invalidPairingUri("Invalid pairing fragment prefix")
+        }
+        let encoded = String(fragment.dropFirst("pair=".count))
+        let jsonData = try Data(base64UrlEncoded: encoded)
+        var payload = try JSONDecoder().decode(PairingPayload.self, from: jsonData)
+        guard payload.v == RemoteCryptoConstants.protocolVersion else {
+            throw RemoteCryptoError.invalidPairingUri("Unsupported protocol version \(payload.v)")
+        }
+        payload.relay = try validateRelayOrigin(payload.relay)
+        guard isHex64(payload.ch) else {
+            throw RemoteCryptoError.invalidChannelId
+        }
+        payload.ch = payload.ch.lowercased()
+
+        let hpBytes = try Data(base64UrlEncoded: payload.hp)
+        guard hpBytes.count == 65, hpBytes.first == 0x04 else {
+            throw RemoteCryptoError.invalidKeyLength("Host public key must be 65-byte uncompressed SEC1")
+        }
+        let pcBytes = try Data(base64UrlEncoded: payload.pc)
+        guard pcBytes.count == 32 else {
+            throw RemoteCryptoError.invalidKeyLength("Pairing code must be 32 bytes")
+        }
+        return payload
+    }
+
+    public static func computeTranscriptT1(
+        channelId: String,
+        hostPub65: Data,
+        clientId: String,
+        clientPub65: Data,
+        clientEphPub65: Data,
+        clientNonce32: Data,
+        hostEphPub65: Data,
+        hostNonce32: Data,
+        mode: HandshakeMode
+    ) -> Data {
+        sha256Data([
+            RemoteCryptoConstants.e2eeTranscriptPrefix,
+            Data(channelId.lowercased().utf8),
+            Data([0]),
+            hostPub65,
+            Data(clientId.lowercased().utf8),
+            Data([0]),
+            clientPub65,
+            clientEphPub65,
+            clientNonce32,
+            hostEphPub65,
+            hostNonce32,
+            Data(mode.rawValue.utf8),
+        ])
+    }
+
+    public static func computeClientFinishMessage(t1: Data) -> Data {
+        sha256Data([RemoteCryptoConstants.clientFinishPrefix, t1])
+    }
+
+    public static func computePairProof(pairingCode32: Data, t1: Data) -> Data {
+        let key = SymmetricKey(data: pairingCode32)
+        var mac = HMAC<SHA256>(key: key)
+        mac.update(data: RemoteCryptoConstants.pairProofPrefix)
+        mac.update(data: t1)
+        return Data(mac.finalize())
+    }
+
+    public static func deriveSessionKeys(
+        t1: Data,
+        sharedSecret32: Data,
+        pairingCode32: Data? = nil
+    ) -> (kH2c: Data, kC2h: Data) {
+        var ikm = Data(sharedSecret32)
+        if let code = pairingCode32 {
+            ikm.append(code)
+        }
+        let inputKey = SymmetricKey(data: ikm)
+        let h2c = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: inputKey,
+            salt: t1,
+            info: RemoteCryptoConstants.hkdfInfoH2C,
+            outputByteCount: 32
+        )
+        let c2h = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: inputKey,
+            salt: t1,
+            info: RemoteCryptoConstants.hkdfInfoC2H,
+            outputByteCount: 32
+        )
+        return (
+            h2c.withUnsafeBytes { Data($0) },
+            c2h.withUnsafeBytes { Data($0) }
+        )
+    }
+
+    public static func randomBytes(_ count: Int) -> Data {
+        var bytes = [UInt8](repeating: 0, count: count)
+        let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        if status == errSecSuccess {
+            return Data(bytes)
+        }
+        // Fallback only if SecRandomCopyBytes fails unexpectedly.
+        for idx in 0..<count {
+            bytes[idx] = UInt8.random(in: 0...255)
+        }
+        return Data(bytes)
+    }
+}
+
+public final class E2eeSession {
+    public let channelId: String
+    private let txKey: SymmetricKey
+    private let rxKey: SymmetricKey
+    private let txDirTag: UInt8
+    private let txDirLabel: String
+    private let rxDirTag: UInt8
+    private let rxDirLabel: String
+    private(set) public var txSeq: UInt64
+    private(set) public var nextRxSeq: UInt64
+
+    private init(
+        channelId: String,
+        txKey: SymmetricKey,
+        rxKey: SymmetricKey,
+        txDirTag: UInt8,
+        txDirLabel: String,
+        rxDirTag: UInt8,
+        rxDirLabel: String,
+        txSeq: UInt64 = 0,
+        nextRxSeq: UInt64 = 0
+    ) {
+        self.channelId = channelId.lowercased()
+        self.txKey = txKey
+        self.rxKey = rxKey
+        self.txDirTag = txDirTag
+        self.txDirLabel = txDirLabel
+        self.rxDirTag = rxDirTag
+        self.rxDirLabel = rxDirLabel
+        self.txSeq = txSeq
+        self.nextRxSeq = nextRxSeq
+    }
+
+    public static func createClient(channelId: String, kH2c: Data, kC2h: Data, txSeq: UInt64 = 0) -> E2eeSession {
+        E2eeSession(
+            channelId: channelId,
+            txKey: SymmetricKey(data: kC2h),
+            rxKey: SymmetricKey(data: kH2c),
+            txDirTag: 0x02,
+            txDirLabel: "c2h",
+            rxDirTag: 0x01,
+            rxDirLabel: "h2c",
+            txSeq: txSeq,
+            nextRxSeq: 0
+        )
+    }
+
+    public static func createHost(channelId: String, kH2c: Data, kC2h: Data, nextRxSeq: UInt64 = 0) -> E2eeSession {
+        E2eeSession(
+            channelId: channelId,
+            txKey: SymmetricKey(data: kH2c),
+            rxKey: SymmetricKey(data: kC2h),
+            txDirTag: 0x01,
+            txDirLabel: "h2c",
+            rxDirTag: 0x02,
+            rxDirLabel: "c2h",
+            txSeq: 0,
+            nextRxSeq: nextRxSeq
+        )
+    }
+
+    private func buildNonce(dirTag: UInt8, seq: UInt64) throws -> AES.GCM.Nonce {
+        var bytes = Data(count: 12)
+        bytes[0] = dirTag
+        var bigEndianSeq = seq.bigEndian
+        withUnsafeBytes(of: &bigEndianSeq) { src in
+            bytes.replaceSubrange(4..<12, with: src)
+        }
+        return try AES.GCM.Nonce(data: bytes)
+    }
+
+    private func buildAad(dirLabel: String, seq: UInt64) -> Data {
+        Data("operon-v1:\(dirLabel):\(channelId):\(seq)".utf8)
+    }
+
+    public func encryptData(_ plaintext: Data) throws -> EncryptedEnvelope {
+        let seq = txSeq
+        let nonce = try buildNonce(dirTag: txDirTag, seq: seq)
+        let aad = buildAad(dirLabel: txDirLabel, seq: seq)
+        let sealed = try AES.GCM.seal(plaintext, using: txKey, nonce: nonce, authenticating: aad)
+        var combined = Data(sealed.ciphertext)
+        combined.append(sealed.tag)
+        txSeq += 1
+        return EncryptedEnvelope(seq: seq, ct: combined.base64UrlEncodedString())
+    }
+
+    public func encryptJSON<T: Encodable>(_ value: T) throws -> EncryptedEnvelope {
+        let encoded = try JSONEncoder().encode(value)
+        return try encryptData(encoded)
+    }
+
+    public func decryptData(_ envelope: EncryptedEnvelope) throws -> Data {
+        guard envelope.type == "enc", envelope.seq >= nextRxSeq else {
+            throw RemoteCryptoError.replayOrOutOfOrderFrame
+        }
+        let raw = try Data(base64UrlEncoded: envelope.ct)
+        guard raw.count >= 16 else {
+            throw RemoteCryptoError.invalidCiphertext
+        }
+        let ciphertext = raw.prefix(raw.count - 16)
+        let tag = raw.suffix(16)
+        let nonce = try buildNonce(dirTag: rxDirTag, seq: envelope.seq)
+        let aad = buildAad(dirLabel: rxDirLabel, seq: envelope.seq)
+        let sealedBox = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+        let plaintext = try AES.GCM.open(sealedBox, using: rxKey, authenticating: aad)
+        nextRxSeq = envelope.seq + 1
+        return plaintext
+    }
+
+    public func decryptJSON<T: Decodable>(_ envelope: EncryptedEnvelope, as type: T.Type) throws -> T {
+        let plaintext = try decryptData(envelope)
+        return try JSONDecoder().decode(type, from: plaintext)
+    }
+}
+
+public struct ClientHandshake {
+    public let channelId: String
+    public let hostPub65: Data
+    public let clientId: String
+    private let clientPrivateKey: P256.Signing.PrivateKey
+    public let clientPub65: Data
+    public let mode: HandshakeMode
+    public let pairingCode32: Data?
+    public let deviceName: String
+    private let ephemeralKey: P256.KeyAgreement.PrivateKey
+    public let clientEphPub65: Data
+    public let clientNonce32: Data
+    public let hello: ClientHelloMsg
+
+    public static func start(
+        channelId: String,
+        hostPub65: Data,
+        clientId: String,
+        clientPrivateKey: P256.Signing.PrivateKey,
+        mode: HandshakeMode,
+        pairingCode32: Data? = nil,
+        deviceName: String = "iPhone",
+        ephemeralKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
+        clientNonce32: Data? = nil
+    ) throws -> ClientHandshake {
+        let normalizedChannelId = channelId.lowercased()
+        let normalizedClientId = clientId.lowercased()
+        guard RemoteCrypto.isHex64(normalizedChannelId) else {
+            throw RemoteCryptoError.invalidChannelId
+        }
+        guard hostPub65.count == 65, hostPub65.first == 0x04 else {
+            throw RemoteCryptoError.invalidKeyLength("Host public key must be 65 bytes")
+        }
+        let clientPub65 = clientPrivateKey.publicKey.x963Representation
+        let clientEphPub65 = ephemeralKey.publicKey.x963Representation
+        let nonce32 = clientNonce32 ?? RemoteCrypto.randomBytes(32)
+        guard nonce32.count == 32 else {
+            throw RemoteCryptoError.invalidKeyLength("Client nonce must be 32 bytes")
+        }
+        let hello = ClientHelloMsg(
+            type: "hello",
+            v: RemoteCryptoConstants.protocolVersion,
+            client_id: normalizedClientId,
+            client_pub: clientPub65.base64UrlEncodedString(),
+            client_eph_pub: clientEphPub65.base64UrlEncodedString(),
+            client_nonce: nonce32.base64UrlEncodedString(),
+            mode: mode,
+            device_name: deviceName
+        )
+        return ClientHandshake(
+            channelId: normalizedChannelId,
+            hostPub65: hostPub65,
+            clientId: normalizedClientId,
+            clientPrivateKey: clientPrivateKey,
+            clientPub65: clientPub65,
+            mode: mode,
+            pairingCode32: pairingCode32,
+            deviceName: deviceName,
+            ephemeralKey: ephemeralKey,
+            clientEphPub65: clientEphPub65,
+            clientNonce32: nonce32,
+            hello: hello
+        )
+    }
+
+    public func finish(_ serverHello: ServerHelloMsg) throws -> (finishEnvelope: EncryptedEnvelope, session: E2eeSession) {
+        guard serverHello.type == "server_hello" else {
+            throw RemoteCryptoError.unexpectedServerHello
+        }
+        let hostEphPub65 = try Data(base64UrlEncoded: serverHello.host_eph_pub)
+        let hostNonce32 = try Data(base64UrlEncoded: serverHello.host_nonce)
+        let hostSig64 = try Data(base64UrlEncoded: serverHello.host_sig)
+        guard hostEphPub65.count == 65, hostEphPub65.first == 0x04,
+              hostNonce32.count == 32, hostSig64.count == 64
+        else {
+            throw RemoteCryptoError.invalidKeyLength("Invalid server_hello key or nonce length")
+        }
+
+        let t1 = RemoteCrypto.computeTranscriptT1(
+            channelId: channelId,
+            hostPub65: hostPub65,
+            clientId: clientId,
+            clientPub65: clientPub65,
+            clientEphPub65: clientEphPub65,
+            clientNonce32: clientNonce32,
+            hostEphPub65: hostEphPub65,
+            hostNonce32: hostNonce32,
+            mode: mode
+        )
+
+        let hostVerifyKey = try P256.Signing.PublicKey(x963Representation: hostPub65)
+        let hostSig = try P256.Signing.ECDSASignature(rawRepresentation: hostSig64)
+        guard hostVerifyKey.isValidSignature(hostSig, for: t1) else {
+            throw RemoteCryptoError.hostSignatureVerificationFailed
+        }
+
+        let peerEphPub = try P256.KeyAgreement.PublicKey(x963Representation: hostEphPub65)
+        let sharedSecret = try ephemeralKey.sharedSecretFromKeyAgreement(with: peerEphPub)
+        let sharedSecret32 = sharedSecret.withUnsafeBytes { Data($0) }
+
+        let (kH2c, kC2h) = RemoteCrypto.deriveSessionKeys(
+            t1: t1,
+            sharedSecret32: sharedSecret32,
+            pairingCode32: mode == .pair ? pairingCode32 : nil
+        )
+
+        let session = E2eeSession.createClient(channelId: channelId, kH2c: kH2c, kC2h: kC2h, txSeq: 0)
+        let finishMsg = RemoteCrypto.computeClientFinishMessage(t1: t1)
+        let clientSig = try clientPrivateKey.signature(for: finishMsg).rawRepresentation
+        let pairProofB64: String? = if mode == .pair, let code = pairingCode32 {
+            RemoteCrypto.computePairProof(pairingCode32: code, t1: t1).base64UrlEncodedString()
+        } else {
+            nil
+        }
+
+        let finishPayload = ClientFinishPayload(
+            client_sig: clientSig.base64UrlEncodedString(),
+            pair_proof: pairProofB64,
+            device_name: deviceName
+        )
+        let finishEnvelope = try session.encryptJSON(finishPayload)
+        return (finishEnvelope, session)
+    }
+}

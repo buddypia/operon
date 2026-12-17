@@ -1,0 +1,31 @@
+name: OperonRemote
+options:
+  bundleIdPrefix: dev.operon
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  OperonRemoteKit:
+    path: OperonRemoteKit
+targets:
+  OperonRemote:
+    type: application
+    platform: iOS
+    sources:
+      - path: OperonRemoteApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.operon.remote
+        INFOPLIST_FILE: OperonRemoteApp/Info.plist
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - package: OperonRemoteKit
+        product: OperonRemoteKit
+schemes:
+  OperonRemote:
+    build:
+      targets:
+        OperonRemote: all

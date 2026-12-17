@@ -1,0 +1,616 @@
+import Foundation
+import OperonRemoteKit
+import UIKit
+
+enum ConnectionPhase: Equatable {
+    case offline
+    case checkingAuth
+    case connecting(HandshakeMode)
+    case online
+    case reconnecting(Int)
+    case revoked(String)
+    case error(String)
+
+    var label: String {
+        switch self {
+        case .offline:
+            return "未接続"
+        case .checkingAuth:
+            return "認証を確認中…"
+        case .connecting(let mode):
+            return mode == .pair ? "ペアリング中 (E2EE)…" : "接続中 (E2EE)…"
+        case .online:
+            return "E2EE 接続中"
+        case .reconnecting(let attempt):
+            return "再接続中 (#\(attempt))…"
+        case .revoked(let reason):
+            return "アクセス取消 (\(reason))"
+        case .error(let msg):
+            return msg
+        }
+    }
+
+    var isOnline: Bool {
+        if case .online = self { return true }
+        return false
+    }
+}
+
+struct SessionDetailState: Equatable {
+    let sessionId: String
+    let preview: ConversationPreview?
+    let tail: String
+    let diffSummary: String?
+}
+
+struct AuthChallenge: Identifiable, Equatable {
+    let id = UUID()
+    let relayOrigin: String
+    let locked: Bool
+    let misconfigured: Bool
+    let pendingPairingUri: String?
+    let pendingDeviceName: String?
+}
+
+@MainActor
+final class RemoteConnectionManager: ObservableObject {
+    @Published private(set) var identity: DeviceIdentity?
+    @Published private(set) var pairedHost: PairedHostRecord?
+    @Published private(set) var phase: ConnectionPhase = .offline
+    @Published private(set) var permissionMode: RemotePermissionMode = .readOnly
+    @Published private(set) var projects: [RemoteProjectEntry] = []
+    @Published private(set) var sessions: [RemoteSessionEntry] = []
+    @Published var selectedSessionId: String?
+    @Published private(set) var sessionDetail: SessionDetailState?
+    @Published private(set) var liveTerminalText: String = ""
+    @Published private(set) var subscribedSessionId: String?
+    @Published private(set) var lastCommandError: String?
+    @Published private(set) var authRequired: Bool = false
+    @Published var authChallenge: AuthChallenge?
+    @Published var showingScanner: Bool = false
+
+    private let keychain = KeychainStore.shared
+    private let authClient = RelayAuthClient()
+    private var wsTask: URLSessionWebSocketTask?
+    private var receiveLoopTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var e2eeSession: E2eeSession?
+    private var reqCounter: Int = 0
+    private var reconnectAttempt: Int = 0
+    private var intentionalDisconnect = false
+
+    init() {
+        do {
+            self.identity = try keychain.loadOrCreateDeviceIdentity()
+        } catch {
+            self.phase = .error("Keychainの初期化に失敗しました")
+        }
+        self.pairedHost = keychain.loadPairedHost()
+    }
+
+    func startupIfNeeded() {
+        if let pairedHost, wsTask == nil {
+            connectPairedHost(host: pairedHost)
+        }
+    }
+
+    func projectName(for projectId: String) -> String {
+        projects.first(where: { $0.id == projectId })?.name ?? "Workspace"
+    }
+
+    var waitingSessionsCount: Int {
+        sessions.filter { $0.state.lowercased() == "waiting" }.count
+    }
+
+    func pairFromUri(_ uri: String, deviceName: String?) {
+        do {
+            let payload = try RemoteCrypto.parsePairingUri(uri)
+            let code32 = try Data(base64UrlEncoded: payload.pc)
+            let hp65 = try Data(base64UrlEncoded: payload.hp)
+            let cleanName = String((deviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+            let effectiveName = cleanName.isEmpty ? UIDevice.current.name : cleanName
+
+            let record = PairedHostRecord(
+                relayOrigin: payload.relay,
+                channelId: payload.ch,
+                hostPubB64: hp65.base64UrlEncodedString(),
+                hostId: nil,
+                hostName: payload.hn.isEmpty ? "Operon Mac" : payload.hn,
+                deviceName: effectiveName
+            )
+            cancelReconnect()
+            Task {
+                await authorizeAndConnect(
+                    host: record,
+                    mode: .pair,
+                    pairingCode32: code32,
+                    rawPairingUri: uri
+                )
+            }
+        } catch {
+            phase = .error(error.localizedDescription)
+        }
+    }
+
+    func connectPairedHost(host: PairedHostRecord? = nil) {
+        guard let target = host ?? pairedHost else { return }
+        cancelReconnect()
+        Task {
+            await authorizeAndConnect(
+                host: target,
+                mode: .session,
+                pairingCode32: nil,
+                rawPairingUri: nil
+            )
+        }
+    }
+
+    func submitOwnerLogin(password: String) async throws {
+        guard let challenge = authChallenge else { return }
+        let res = try await authClient.login(relayOrigin: challenge.relayOrigin, password: password)
+        if let token = res.sessionToken, !token.isEmpty {
+            try keychain.saveOwnerSession(
+                OwnerSessionRecord(token: token, expiresAt: res.expiresAt),
+                for: challenge.relayOrigin
+            )
+        }
+        let pendingUri = challenge.pendingPairingUri
+        let pendingDevice = challenge.pendingDeviceName
+        authChallenge = nil
+
+        if let pendingUri {
+            pairFromUri(pendingUri, deviceName: pendingDevice)
+        } else if let pairedHost {
+            connectPairedHost(host: pairedHost)
+        }
+    }
+
+    func recheckLockStatus() {
+        guard let challenge = authChallenge else { return }
+        Task {
+            let stored = keychain.loadOwnerSession(for: challenge.relayOrigin)
+            if let status = try? await authClient.fetchStatus(
+                relayOrigin: challenge.relayOrigin,
+                bearerToken: stored?.token
+            ) {
+                if status.locked != true && status.misconfigured != true {
+                    authChallenge = AuthChallenge(
+                        relayOrigin: challenge.relayOrigin,
+                        locked: false,
+                        misconfigured: false,
+                        pendingPairingUri: challenge.pendingPairingUri,
+                        pendingDeviceName: challenge.pendingDeviceName
+                    )
+                }
+            }
+        }
+    }
+
+    func signOutOwner() {
+        cancelReconnect()
+        closeCurrentSocket()
+        guard let relayOrigin = pairedHost?.relayOrigin ?? authChallenge?.relayOrigin else { return }
+        let token = keychain.loadOwnerSession(for: relayOrigin)?.token
+        keychain.clearOwnerSession(for: relayOrigin)
+        Task {
+            await authClient.logout(relayOrigin: relayOrigin, bearerToken: token)
+        }
+        if authRequired {
+            authChallenge = AuthChallenge(
+                relayOrigin: relayOrigin,
+                locked: false,
+                misconfigured: false,
+                pendingPairingUri: nil,
+                pendingDeviceName: nil
+            )
+        }
+    }
+
+    func forgetPairedHost() {
+        cancelReconnect()
+        closeCurrentSocket()
+        keychain.clearPairedHost()
+        pairedHost = nil
+        projects = []
+        sessions = []
+        selectedSessionId = nil
+        sessionDetail = nil
+        liveTerminalText = ""
+        subscribedSessionId = nil
+        phase = .offline
+    }
+
+    // MARK: - Encrypted Commands
+
+    func refreshSnapshot() {
+        sendCommand(.getSnapshot(requestId: nextReqId()))
+    }
+
+    func selectSession(_ sessionId: String) {
+        selectedSessionId = sessionId
+        sessionDetail = SessionDetailState(
+            sessionId: sessionId,
+            preview: nil,
+            tail: "読み込み中…",
+            diffSummary: nil
+        )
+        sendCommand(.getSessionDetail(requestId: nextReqId(), sessionId: sessionId, tailLines: 120))
+    }
+
+    func subscribeTerminal(sessionId: String) {
+        if let current = subscribedSessionId, current != sessionId {
+            sendCommand(.unsubscribeTerminal(requestId: nextReqId(), sessionId: current))
+        }
+        subscribedSessionId = sessionId
+        sendCommand(.subscribeTerminal(requestId: nextReqId(), sessionId: sessionId))
+    }
+
+    func unsubscribeTerminal() {
+        guard let current = subscribedSessionId else { return }
+        subscribedSessionId = nil
+        sendCommand(.unsubscribeTerminal(requestId: nextReqId(), sessionId: current))
+    }
+
+    func sendApproval(_ action: ApprovalAction, sessionId: String) {
+        sendCommand(.sendApproval(requestId: nextReqId(), sessionId: sessionId, action: action))
+    }
+
+    func sendPrompt(_ text: String, sessionId: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        sendCommand(.sendPrompt(requestId: nextReqId(), sessionId: sessionId, text: trimmed))
+    }
+
+    func sendRawInput(_ data: String, sessionId: String) {
+        guard !data.isEmpty else { return }
+        sendCommand(.sendRawInput(requestId: nextReqId(), sessionId: sessionId, data: data))
+    }
+
+    func resizeTerminal(cols: UInt16, rows: UInt16, sessionId: String) {
+        sendCommand(.resizeTerminal(requestId: nextReqId(), sessionId: sessionId, cols: cols, rows: rows))
+    }
+
+    // MARK: - Internal Networking & E2EE
+
+    private func nextReqId() -> String {
+        reqCounter += 1
+        return "ios-\(reqCounter)"
+    }
+
+    private func authorizeAndConnect(
+        host: PairedHostRecord,
+        mode: HandshakeMode,
+        pairingCode32: Data?,
+        rawPairingUri: String?
+    ) async {
+        phase = .checkingAuth
+        lastCommandError = nil
+
+        let ownerRecord = keychain.loadOwnerSession(for: host.relayOrigin)
+        var bearerToken = ownerRecord?.token
+
+        do {
+            let status = try await authClient.fetchStatus(relayOrigin: host.relayOrigin, bearerToken: bearerToken)
+            authRequired = status.authRequired
+            if status.locked == true || status.misconfigured == true {
+                phase = .offline
+                authChallenge = AuthChallenge(
+                    relayOrigin: host.relayOrigin,
+                    locked: status.locked == true,
+                    misconfigured: status.misconfigured == true,
+                    pendingPairingUri: rawPairingUri,
+                    pendingDeviceName: host.deviceName
+                )
+                return
+            }
+            if status.authRequired && !status.authenticated {
+                keychain.clearOwnerSession(for: host.relayOrigin)
+                bearerToken = nil
+                phase = .offline
+                authChallenge = AuthChallenge(
+                    relayOrigin: host.relayOrigin,
+                    locked: false,
+                    misconfigured: false,
+                    pendingPairingUri: rawPairingUri,
+                    pendingDeviceName: host.deviceName
+                )
+                return
+            }
+        } catch {
+            // Check failures during session reconnect fall back to backoff unless offline.
+            if mode == .pair {
+                phase = .error("リレーへの認証確認に失敗しました: \(error.localizedDescription)")
+                return
+            }
+        }
+
+        await openWebSocket(host: host, mode: mode, pairingCode32: pairingCode32, bearerToken: bearerToken)
+    }
+
+    private func openWebSocket(
+        host: PairedHostRecord,
+        mode: HandshakeMode,
+        pairingCode32: Data?,
+        bearerToken: String?
+    ) async {
+        guard let identity else {
+            phase = .error("デバイス鍵がありません")
+            return
+        }
+
+        closeCurrentSocket()
+        intentionalDisconnect = false
+        e2eeSession = nil
+        phase = .connecting(mode)
+
+        let wsOrigin = host.relayOrigin
+            .replacingOccurrences(of: "^https://", with: "wss://", options: .regularExpression)
+            .replacingOccurrences(of: "^http://", with: "ws://", options: .regularExpression)
+
+        let query: String
+        if mode == .pair, let code = pairingCode32 {
+            query = "gate=\(RemoteCrypto.pairingGateHash(code))"
+        } else {
+            query = "allow=\(identity.allowHash)"
+        }
+
+        guard let url = URL(string: "\(wsOrigin)/ws/client/\(host.channelId)?\(query)") else {
+            phase = .error("不正なWebSocket URLです")
+            return
+        }
+
+        var request = URLRequest(url: url)
+        if let bearerToken, !bearerToken.isEmpty {
+            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
+
+        let hostPub65: Data
+        let handshake: ClientHandshake
+        do {
+            hostPub65 = try Data(base64UrlEncoded: host.hostPubB64)
+            handshake = try ClientHandshake.start(
+                channelId: host.channelId,
+                hostPub65: hostPub65,
+                clientId: identity.clientId,
+                clientPrivateKey: identity.signingKey,
+                mode: mode,
+                pairingCode32: pairingCode32,
+                deviceName: host.deviceName
+            )
+        } catch {
+            phase = .error(error.localizedDescription)
+            return
+        }
+
+        let task = URLSession.shared.webSocketTask(with: request)
+        self.wsTask = task
+        task.resume()
+
+        do {
+            let helloData = try JSONEncoder().encode(handshake.hello)
+            guard let helloText = String(data: helloData, encoding: .utf8) else {
+                throw RemoteCryptoError.invalidCiphertext
+            }
+            try await task.send(.string(helloText))
+        } catch {
+            handleSocketEnded(host: host, closeCode: task.closeCode, error: error)
+            return
+        }
+
+        receiveLoopTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runReceiveLoop(task: task, host: host, mode: mode, handshake: handshake)
+        }
+    }
+
+    private func runReceiveLoop(
+        task: URLSessionWebSocketTask,
+        host: PairedHostRecord,
+        mode: HandshakeMode,
+        handshake: ClientHandshake
+    ) async {
+        var workingHost = host
+        while !Task.isCancelled && self.wsTask === task {
+            do {
+                let message = try await task.receive()
+                let text: String
+                switch message {
+                case .string(let s):
+                    text = s
+                case .data(let d):
+                    text = String(data: d, encoding: .utf8) ?? ""
+                @unknown default:
+                    continue
+                }
+                guard let data = text.data(using: .utf8) else { continue }
+                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let msgType = json["type"] as? String
+                else { continue }
+
+                if msgType == "relay_error" {
+                    let frame = try JSONDecoder().decode(RelayErrorFrame.self, from: data)
+                    phase = .error(frame.message ?? frame.code ?? "Relay error")
+                    continue
+                }
+
+                if msgType == "server_hello", e2eeSession == nil {
+                    let serverHello = try JSONDecoder().decode(ServerHelloMsg.self, from: data)
+                    let (finishEnv, session) = try handshake.finish(serverHello)
+                    e2eeSession = session
+                    if mode == .pair {
+                        try keychain.savePairedHost(workingHost)
+                        self.pairedHost = workingHost
+                    }
+                    let finishData = try JSONEncoder().encode(finishEnv)
+                    if let finishText = String(data: finishData, encoding: .utf8) {
+                        try await task.send(.string(finishText))
+                    }
+                    continue
+                }
+
+                if msgType == "enc", let session = e2eeSession {
+                    let envelope = try JSONDecoder().decode(EncryptedEnvelope.self, from: data)
+                    let event = try session.decryptJSON(envelope, as: RemoteEvent.self)
+                    handleRemoteEvent(event, hostRecord: &workingHost)
+                }
+            } catch {
+                if !Task.isCancelled && self.wsTask === task {
+                    handleSocketEnded(host: workingHost, closeCode: task.closeCode, error: error)
+                }
+                break
+            }
+        }
+    }
+
+    private func handleRemoteEvent(_ event: RemoteEvent, hostRecord: inout PairedHostRecord) {
+        switch event {
+        case .welcome(let hostId, let hostName, let mode, _):
+            reconnectAttempt = 0
+            hostRecord.hostId = hostId
+            hostRecord.hostName = hostName
+            try? keychain.savePairedHost(hostRecord)
+            self.pairedHost = hostRecord
+            self.permissionMode = mode
+            self.phase = .online
+
+        case .snapshot(_, let mode, let projects, let sessions):
+            self.permissionMode = mode
+            self.projects = projects
+            self.sessions = sessions
+            if selectedSessionId == nil || !sessions.contains(where: { $0.id == selectedSessionId }) {
+                let candidate = sessions.first(where: { $0.state.lowercased() == "waiting" }) ?? sessions.first
+                if let candidate {
+                    selectSession(candidate.id)
+                }
+            }
+
+        case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
+            guard sessionId == selectedSessionId else { return }
+            self.sessionDetail = SessionDetailState(
+                sessionId: sessionId,
+                preview: preview,
+                tail: stripAnsiEscapeCodes(tail),
+                diffSummary: diffSummary
+            )
+
+        case .terminalFrame(let sessionId, _, let output, _):
+            if sessionId == selectedSessionId {
+                self.liveTerminalText = stripAnsiEscapeCodes(output)
+            }
+
+        case .commandResult(_, let ok, let code, let message):
+            if !ok {
+                self.lastCommandError = message ?? code ?? "コマンドが拒否されました"
+            } else {
+                self.lastCommandError = nil
+            }
+
+        case .pong:
+            break
+
+        case .revoked(let reason):
+            intentionalDisconnect = true
+            closeCurrentSocket()
+            keychain.clearPairedHost()
+            pairedHost = nil
+            e2eeSession = nil
+            sessions = []
+            projects = []
+            phase = .revoked(reason)
+        }
+    }
+
+    private func sendCommand(_ command: RemoteCommand) {
+        guard let task = wsTask, let session = e2eeSession else {
+            lastCommandError = "E2EEセッションが未確立です"
+            return
+        }
+        do {
+            let envelope = try session.encryptJSON(command)
+            let data = try JSONEncoder().encode(envelope)
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            Task {
+                do {
+                    try await task.send(.string(text))
+                } catch {
+                    await MainActor.run {
+                        self.lastCommandError = error.localizedDescription
+                    }
+                }
+            }
+        } catch {
+            lastCommandError = error.localizedDescription
+        }
+    }
+
+    private func handleSocketEnded(
+        host: PairedHostRecord,
+        closeCode: URLSessionWebSocketTask.CloseCode,
+        error: Error
+    ) {
+        wsTask = nil
+        e2eeSession = nil
+        receiveLoopTask?.cancel()
+        receiveLoopTask = nil
+
+        guard !intentionalDisconnect else { return }
+
+        if closeCode.rawValue == 4001 {
+            keychain.clearPairedHost()
+            pairedHost = nil
+            phase = .revoked("Mac側でアクセスが取り消されました")
+            return
+        }
+
+        guard let activeHost = pairedHost ?? (host.hostId != nil ? host : nil) else {
+            phase = .error(error.localizedDescription)
+            return
+        }
+
+        Task {
+            let stored = keychain.loadOwnerSession(for: activeHost.relayOrigin)
+            if let status = try? await authClient.fetchStatus(
+                relayOrigin: activeHost.relayOrigin,
+                bearerToken: stored?.token
+            ), status.authRequired && (!status.authenticated || status.locked == true) {
+                keychain.clearOwnerSession(for: activeHost.relayOrigin)
+                phase = .offline
+                authChallenge = AuthChallenge(
+                    relayOrigin: activeHost.relayOrigin,
+                    locked: status.locked == true,
+                    misconfigured: status.misconfigured == true,
+                    pendingPairingUri: nil,
+                    pendingDeviceName: activeHost.deviceName
+                )
+                return
+            }
+            scheduleReconnect(host: activeHost)
+        }
+    }
+
+    private func scheduleReconnect(host: PairedHostRecord) {
+        reconnectAttempt += 1
+        let delaySec = min(15, reconnectAttempt <= 1 ? 2 : (reconnectAttempt == 2 ? 5 : 10))
+        phase = .reconnecting(reconnectAttempt)
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.connectPairedHost(host: host)
+        }
+    }
+
+    private func cancelReconnect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+    }
+
+    private func closeCurrentSocket() {
+        intentionalDisconnect = true
+        receiveLoopTask?.cancel()
+        receiveLoopTask = nil
+        wsTask?.cancel(with: .normalClosure, reason: nil)
+        wsTask = nil
+        e2eeSession = nil
+    }
+}
