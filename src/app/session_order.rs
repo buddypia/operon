@@ -9,7 +9,41 @@ use std::hash::{Hash, Hasher};
 pub(crate) struct SidebarGroupCount {
     pub(crate) group: SessionStatusGroup,
     pub(crate) count: usize,
-    pub(crate) first: Uuid,
+    /// The group's sessions in the column's order; the chip steps through
+    /// them one click at a time.
+    pub(crate) sessions: Vec<Uuid>,
+}
+
+/// Where a project's status chip left off: the session it opened and that
+/// session's place in the group then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StatusChipCycle {
+    pub(crate) project: Uuid,
+    pub(crate) group: SessionStatusGroup,
+    pub(crate) session: Uuid,
+    pub(crate) index: usize,
+}
+
+/// Which of a status group's sessions a chip click opens: the first, or the
+/// one after the session the same chip opened last while that is still the
+/// one shown, wrapping to the first. A session that has left the group since
+/// leaves the next one in its place, so that one is opened.
+pub(crate) fn next_status_chip_session(
+    sessions: &[Uuid],
+    previous: Option<(Uuid, usize)>,
+) -> Option<(Uuid, usize)> {
+    if sessions.is_empty() {
+        return None;
+    }
+    let index = match previous {
+        Some((session, index)) => match sessions.iter().position(|id| *id == session) {
+            Some(at) => (at + 1) % sessions.len(),
+            None if index < sessions.len() => index,
+            None => 0,
+        },
+        None => 0,
+    };
+    Some((sessions[index], index))
 }
 
 #[derive(Clone, Debug)]
@@ -281,7 +315,7 @@ impl OperonApp {
         for project in refs {
             let tab_sessions = self.project_tab_sessions(project.id);
             let mut rows = Vec::new();
-            let mut group_buckets: [Option<(usize, Uuid)>; 3] = [None; 3];
+            let mut group_buckets: [Option<Vec<Uuid>>; 3] = Default::default();
             for session in tab_sessions {
                 if !self.session_matches_filters(session) {
                     continue;
@@ -295,10 +329,7 @@ impl OperonApp {
                 };
                 if let Some(group) = group {
                     let entry = &mut group_buckets[group.index()];
-                    match entry {
-                        Some((count, _)) => *count += 1,
-                        None => *entry = Some((1, session.id)),
-                    }
+                    entry.get_or_insert_with(Vec::new).push(session.id);
                 }
                 let title = session_list_title(
                     session,
@@ -324,11 +355,11 @@ impl OperonApp {
                 SessionStatusGroup::Busy,
                 SessionStatusGroup::NeedsYou,
             ] {
-                if let Some((count, first)) = group_buckets[group.index()] {
+                if let Some(sessions) = group_buckets[group.index()].take() {
                     group_counts.push(SidebarGroupCount {
                         group,
-                        count,
-                        first,
+                        count: sessions.len(),
+                        sessions,
                     });
                 }
             }
@@ -997,6 +1028,33 @@ impl OperonApp {
 
     /// Opens a session someone is waiting on, ⌘J's way or a pinned row's: the
     /// keyboard goes to its pane when there is a live one to type into.
+    /// A project's status chip was clicked: opens the group's next session.
+    pub(crate) fn open_status_chip_session(
+        &mut self,
+        project: Uuid,
+        group: SessionStatusGroup,
+        sessions: &[Uuid],
+    ) {
+        let previous = self
+            .status_chip_cycle
+            .filter(|cycle| {
+                cycle.project == project
+                    && cycle.group == group
+                    && self.selected_session == Some(cycle.session)
+            })
+            .map(|cycle| (cycle.session, cycle.index));
+        let Some((session, index)) = next_status_chip_session(sessions, previous) else {
+            return;
+        };
+        self.open_waiting_session(session);
+        self.status_chip_cycle = Some(StatusChipCycle {
+            project,
+            group,
+            session,
+            index,
+        });
+    }
+
     pub(crate) fn open_waiting_session(&mut self, session_id: Uuid) {
         self.open_session_in_terminal(session_id);
         let running = self
