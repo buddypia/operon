@@ -67,7 +67,8 @@ pub(crate) fn recover_cli_conversation_in(
             }
             None => Ok(None),
         },
-        CliProvider::Freehand => recover_managed_freehand_session(workspace, started_at),
+        // Launched with an ID Operon chose; nothing to recover without one.
+        CliProvider::OpenCode | CliProvider::Grok => Ok(None),
     }
 }
 
@@ -994,6 +995,25 @@ impl OperonApp {
 
         if !is_safe_cli_session_id(&native_session_id) {
             return Err(tr("保存されているネイティブ再開 ID は安全に実行できません。").into());
+        }
+        // Neither keeps a transcript file Operon reads. OpenCode's database says
+        // whether the conversation is there; Grok Build's are kept by Grok
+        // Build, and its own `--resume` is the only judge of one.
+        match provider {
+            CliProvider::OpenCode | CliProvider::Grok => {
+                let found =
+                    provider == CliProvider::Grok || opencode_session_exists(&native_session_id);
+                return Ok(Some(if found {
+                    NativeResume::Ready {
+                        native_id: native_session_id,
+                        path: None,
+                        repaired_bytes: None,
+                    }
+                } else {
+                    NativeResume::NoTranscript
+                }));
+            }
+            _ => {}
         }
         Ok(Some(
             match validate_session_transcript_for_resume(

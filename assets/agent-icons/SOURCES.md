@@ -15,7 +15,8 @@ in an issue, and it will be replaced with a generic glyph.
 | `claude-code.png` | Claude Code | `/Applications/Claude.app/Contents/Resources/electron.icns` |
 | `codex.png` | Codex CLI | `/Applications/ChatGPT.app/Contents/Resources/icon-codex-light.png` |
 | `antigravity.png` | Antigravity CLI (`agy`) | `/Applications/Antigravity.app/Contents/Resources/icon.icns` |
-| `freehand.png` | Freehand (`freehand`) | `microsoft/FreeHand` `desktop/build/icon-mac.png` |
+| `opencode.png` | OpenCode (`opencode`) | `https://opencode.ai/web-app-manifest-512x512.png` |
+| `grok.png` | Grok Build (`grok`) | `https://grok.com/images/android-chrome-512x512.png` |
 
 Take the app icon, not the bare logotype a vendor also ships. Every macOS app
 icon is the same rounded square, so three of them line up as one row; three
@@ -38,6 +39,11 @@ ship their icon with the soft drop shadow macOS draws under a Dock tile, and
 that shadow is 2% of the canvas wider and sits low; trimming to it would leave
 their plates smaller than Antigravity's shadowless one and nudged up inside the
 box, which is the misalignment this framing exists to remove.
+
+OpenCode and Grok Build ship no macOS app, so their marks are the official
+512x512 web-app icons their sites publish. Those are full-bleed squares rather
+than plates, so they get the macOS plate's corner radius (22.37% of the side)
+as an alpha mask while being resized to 128x128 instead of the crop below.
 
 ```python
 from PIL import Image

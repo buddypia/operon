@@ -1,0 +1,15 @@
+# The evidence for change 356.
+digest: "807c946b706f2be3"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked grok_356_launch_allocate_and_resume_carry_options
+  - R2 empirical-test :: cargo test --locked opencode_356_
+  - R3 empirical-test :: cargo test --locked grok_356_
+  - R4 empirical-test :: cargo test --locked opencode_and_grok_356_working_footers_read_as_working
+  - R5 empirical-test :: cargo test --locked every_launchable_agent_ships_a_decodable_mark
+  - I1 empirical-test :: cargo test --locked every_theme_stays_readable
+  - I2 empirical-test :: cargo test --locked design_md_documents_exactly_what_the_app_paints
+  - I3 empirical-test :: cargo test --locked every_message_row_is_one_the_code_shows
+  - I4 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break
+  - I5 empirical-mutation :: python3 docs/sdlc/changes/356-opencode-grok-replace-freehand/mutations.py
+  - I6 formal-model :: cargo test --locked model_check_store_survives_every_interruption_of_a_write

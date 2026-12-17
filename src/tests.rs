@@ -3577,7 +3577,6 @@ pub(crate) fn the_transcript_vocabulary_is_well_formed() {
         let provider = match entry.provider {
             "claude" => CliProvider::Claude,
             "codex" => CliProvider::Codex,
-            "freehand" => CliProvider::Freehand,
             _ => CliProvider::Gemini,
         };
         assert_eq!(
@@ -4707,7 +4706,8 @@ pub(crate) fn every_supported_cli_can_restore_its_conversation_into_every_cli() 
         CliProvider::Codex,
         CliProvider::Claude,
         CliProvider::Gemini,
-        CliProvider::Freehand,
+        CliProvider::OpenCode,
+        CliProvider::Grok,
     ];
     for source in providers {
         assert_eq!(
@@ -7490,7 +7490,7 @@ pub(crate) fn every_displayed_provider_option_passes_its_typed_contract() {
 }
 #[test]
 pub(crate) fn every_launchable_agent_ships_a_decodable_mark() {
-    for agent in ["codex", "claude", "gemini", "freehand"] {
+    for agent in ["codex", "claude", "gemini", "opencode", "grok"] {
         let (name, bytes) =
             agent_icon_asset(agent).unwrap_or_else(|| panic!("{agent} has no mark"));
         let mark =
@@ -7557,7 +7557,8 @@ pub(crate) fn every_bundled_mark_is_small_enough_to_ship() {
         ("AGENT_ICON_CLAUDE", AGENT_ICON_CLAUDE),
         ("AGENT_ICON_CODEX", AGENT_ICON_CODEX),
         ("AGENT_ICON_ANTIGRAVITY", AGENT_ICON_ANTIGRAVITY),
-        ("AGENT_ICON_FREEHAND", AGENT_ICON_FREEHAND),
+        ("AGENT_ICON_OPENCODE", AGENT_ICON_OPENCODE),
+        ("AGENT_ICON_GROK", AGENT_ICON_GROK),
     ] {
         assert!(
             bytes.len() <= CEILING,
@@ -7692,7 +7693,8 @@ pub(crate) fn every_theme_stays_readable() {
             ("agent_codex", palette.agent_codex, 4.5),
             ("agent_claude", palette.agent_claude, 4.5),
             ("agent_antigravity", palette.agent_antigravity, 4.5),
-            ("agent_freehand", palette.agent_freehand, 4.5),
+            ("agent_opencode", palette.agent_opencode, 4.5),
+            ("agent_grok", palette.agent_grok, 4.5),
             ("agent_unknown", palette.agent_unknown, 4.5),
         ];
         for (ink_name, ink, minimum) in inks {
@@ -7737,7 +7739,8 @@ pub(crate) fn every_theme_stays_readable() {
             ("agent_codex", palette.agent_codex),
             ("agent_claude", palette.agent_claude),
             ("agent_antigravity", palette.agent_antigravity),
-            ("agent_freehand", palette.agent_freehand),
+            ("agent_opencode", palette.agent_opencode),
+            ("agent_grok", palette.agent_grok),
             ("agent_unknown", palette.agent_unknown),
             ("control", palette.control),
         ] {
@@ -8197,7 +8200,7 @@ pub(crate) fn design_md_documents_exactly_what_the_app_paints() {
     // to document the new role and give it a value in all three themes.
     assert_eq!(
         AppTheme::Dark.palette().tokens().len(),
-        63,
+        64,
         "a role was added to or removed from Palette::tokens"
     );
 
@@ -32049,7 +32052,8 @@ pub(crate) fn removing_hooks_restores_each_settings_file_to_its_foreign_entries(
         codex: true,
         claude: true,
         antigravity: true,
-        freehand: true,
+        opencode: true,
+        grok: true,
         gh: false,
     };
     let socket = root.join("hook.sock");
@@ -32114,7 +32118,8 @@ pub(crate) fn a_missing_cli_is_reported_rather_than_registered() {
         codex: false,
         claude: true,
         antigravity: false,
-        freehand: false,
+        opencode: false,
+        grok: false,
         gh: false,
     };
     let (installs, _) = apply_hooks(
@@ -32930,7 +32935,8 @@ pub(crate) fn an_installed_hook_command_posts_a_reading_end_to_end() {
         codex: true,
         claude: true,
         antigravity: true,
-        freehand: true,
+        opencode: true,
+        grok: true,
         gh: false,
     };
     let (installs, _) = apply_hooks(
@@ -35053,9 +35059,9 @@ pub(crate) fn no_source_file_can_force_a_push() {
 #[test]
 pub(crate) fn builds_a_read_only_draft_command_for_every_agent_operon_launches() {
     for agent in AGENTS {
-        if matches!(*agent, "custom" | "freehand") {
-            // Custom commands have unknown flags, and Freehand intentionally
-            // ships without a read-only sandbox; Operon never runs an
+        if matches!(*agent, "custom" | "opencode" | "grok") {
+            // Custom commands have unknown flags, and OpenCode and Grok Build
+            // have no read-only run Operon has verified; Operon never runs an
             // unsandboxed CLI to draft a commit message.
             assert!(commit_message_command(agent, "prompt").is_none());
             continue;
@@ -36087,7 +36093,8 @@ pub(crate) fn the_installed_usage_reader_posts_a_reading_end_to_end() {
         codex: false,
         claude: true,
         antigravity: false,
-        freehand: false,
+        opencode: false,
+        grok: false,
         gh: false,
     };
     apply_hooks(
@@ -38994,7 +39001,8 @@ pub(crate) fn the_usage_reader_reaches_every_account_and_survives_a_toggle() {
         codex: false,
         claude: true,
         antigravity: false,
-        freehand: false,
+        opencode: false,
+        grok: false,
         gh: false,
     };
     let socket = hook_socket_path(&data_file);
@@ -39089,7 +39097,8 @@ pub(crate) fn the_shared_usage_marker_becomes_the_machines_own() {
         codex: false,
         claude: true,
         antigravity: false,
-        freehand: false,
+        opencode: false,
+        grok: false,
         gh: false,
     };
     apply_hooks(
@@ -40095,7 +40104,8 @@ fn launch_screen_fixture(label: &str) -> (OperonApp, Project, PathBuf) {
             codex: true,
             claude: true,
             antigravity: true,
-            freehand: true,
+            opencode: true,
+            grok: true,
             gh: true,
         },
         None,
@@ -57350,7 +57360,7 @@ pub(crate) fn cli_judge_falls_back_to_an_available_cli_and_skips_failed_ones() {
             match candidate {
                 CliProvider::Gemini => JudgeOutcome::Pause("agy failed".to_owned()),
                 CliProvider::Claude => JudgeOutcome::Answer("[]".to_owned()),
-                CliProvider::Codex | CliProvider::Freehand => {
+                CliProvider::Codex | CliProvider::OpenCode | CliProvider::Grok => {
                     unreachable!("unavailable CLI must not be run")
                 }
             }
@@ -71584,7 +71594,7 @@ fn sidebar_251_filter_combinations() {
     // Every combination of the two independent dimensions. Change 252 folded
     // the narrow waiting choice into 要対応. Unknown and terminal IDs belong
     // to the Other choice.
-    for agent_bits in 0..32 {
+    for agent_bits in 0..64 {
         app.agent_filter = std::array::from_fn(|i| agent_bits & (1 << i) != 0);
         for status_bits in 0..8 {
             app.status_filter = std::array::from_fn(|i| status_bits & (1 << i) != 0);
@@ -71592,10 +71602,11 @@ fn sidebar_251_filter_combinations() {
                 ("codex", 0),
                 ("claude", 1),
                 ("gemini", 2),
-                ("freehand", 3),
-                ("terminal", 4),
-                ("custom", 4),
-                ("legacy-command", 4),
+                ("opencode", 3),
+                ("grok", 4),
+                ("terminal", 5),
+                ("custom", 5),
+                ("legacy-command", 5),
             ] {
                 for ended in [false, true] {
                     let mut session = waiting.clone();
@@ -71625,7 +71636,7 @@ fn sidebar_251_filter_combinations() {
     app.toggle_status_filter(SessionStatusGroup::NeedsYou);
     assert_eq!(app.pending_session_close, None);
     app.show_status_group(SessionStatusGroup::Busy);
-    assert_eq!(app.agent_filter, [false; 5]);
+    assert_eq!(app.agent_filter, [false; 6]);
     assert_eq!(app.status_filter, [false, true, false]);
     app.clear_session_filters();
     assert!(!app.has_session_filters());
@@ -71701,7 +71712,7 @@ fn sidebar_251_marks_and_accessible_filters() {
     let output = sidebar_251_click(&mut app, &ctx, filter_mark.center());
     assert_eq!(
         app.agent_filter,
-        [false, false, true, false, false],
+        [false, false, true, false, false, false],
         "official mark is an actual filter button"
     );
     assert!(!drawn_text_rects(&output, |text| text == "second")
@@ -71750,7 +71761,7 @@ fn sidebar_251_unknown_cli_does_not_push_title_outside_column() {
     app.store.sessions[0].agent = "older-cli-command-with-a-very-long-name-".repeat(12);
     app.select_session(first);
     app.show_session_inspector = false;
-    app.agent_filter[4] = true;
+    app.agent_filter[5] = true;
     let ctx = egui::Context::default();
     workspace_pointer_frame(&mut app, &ctx, Vec::new());
     let output = workspace_pointer_frame(&mut app, &ctx, Vec::new());
@@ -71841,7 +71852,7 @@ fn sidebar_251_terminal_and_custom_fallbacks_remain_named() {
     app.store.sessions[1].agent = "custom".into();
     app.select_session(first);
     app.show_session_inspector = false;
-    app.agent_filter[4] = true;
+    app.agent_filter[5] = true;
     let ctx = egui::Context::default();
     app.apply_appearance(&ctx);
     workspace_pointer_frame(&mut app, &ctx, Vec::new());
@@ -72985,12 +72996,13 @@ pub(crate) fn session_260_plus_stays_clear_at_every_tab_count() {
 // Change 273: the + offers what to start, and the session tabs are compact.
 
 /// The names the + menu shows, top to bottom (Requirement 1).
-const SESSION_273_ROWS: [&str; 5] = [
+const SESSION_273_ROWS: [&str; 6] = [
     "ターミナル",
     "Claude Code",
     "Codex CLI",
     "Antigravity",
-    "Freehand",
+    "OpenCode",
+    "Grok Build",
 ];
 
 /// The rows of the menu that opened under `add`: each name's nearest text
@@ -73006,7 +73018,7 @@ fn session_273_menu_rows(
                 .into_iter()
                 .filter(|r| {
                     r.top() >= add.bottom() - 1.0
-                        && r.top() <= add.bottom() + 6.0 * CONTROL_HEIGHT
+                        && r.top() <= add.bottom() + 7.0 * CONTROL_HEIGHT
                         && r.right() > add.left() - 320.0
                         && r.left() < add.right() + 320.0
                 })
@@ -106987,458 +106999,324 @@ pub(crate) fn with_test_language_isolates_parallel_threads_and_restores_on_panic
     assert_eq!(crate::i18n::active_language(), Language::Ja);
 }
 
-/// Change 333: Freehand launch command building, resume option preservation,
-/// and owned-option rejection match Freehand's real CLI flags.
+/// Change 356: Grok Build launches with its own model, effort and permission
+/// mode, allocates its conversation ID up front, resumes by that ID with the
+/// same options, and refuses the options Operon owns.
 #[test]
-pub(crate) fn freehand_333_launch_and_resume_preserve_all_options() {
-    let cmd = build_agent_launch_command(
-        "freehand",
-        "",
-        "gpt-6-astra",
-        "openai-responses",
-        "high",
-        &[],
-        "",
-    )
-    .expect("valid Freehand launch command");
+pub(crate) fn grok_356_launch_allocate_and_resume_carry_options() {
+    let cmd = build_agent_launch_command("grok", "", "grok-4.7", "plan", "high", &[], "")
+        .expect("valid Grok Build launch command");
     assert_eq!(
         cmd,
-        "freehand --model gpt-6-astra --effort high --provider openai-responses"
+        "grok --model grok-4.7 --effort high --permission-mode plan"
     );
-
-    let shell = agent_shell_command(&cmd, "fix failing tests");
     assert_eq!(
-        shell,
-        "freehand --model gpt-6-astra --effort high --provider openai-responses 'fix failing tests'"
+        agent_shell_command(&cmd, "fix failing tests"),
+        "grok --model grok-4.7 --effort high --permission-mode plan 'fix failing tests'"
     );
 
-    let sid = "20261207-222100-abc123";
-    let resumed = launch_command_resuming("freehand", &cmd, sid).expect("resume carries options");
+    let id = Uuid::new_v4();
+    let (launched, allocated) = command_with_managed_native_session_id("grok", cmd.clone(), id);
+    assert_eq!(allocated, Some(id.to_string()));
+    assert_eq!(launched, format!("{cmd} --session-id {id}"));
+    assert!(
+        !is_native_resume_command(&launched),
+        "an allocation takes the goal"
+    );
+    assert_eq!(
+        native_session_id_from_agent_command(CliProvider::Grok, &launched),
+        allocated
+    );
+
+    let resumed =
+        launch_command_resuming("grok", &cmd, &id.to_string()).expect("resume carries options");
     assert!(is_native_resume_command(&resumed));
-    assert_eq!(
-        native_session_id_from_agent_command(CliProvider::Freehand, &resumed).as_deref(),
-        Some(sid)
-    );
-    assert!(resumed.contains("--model gpt-6-astra"));
+    assert!(resumed.contains("--model grok-4.7"));
     assert!(resumed.contains("--effort high"));
-    assert!(resumed.contains("--provider openai-responses"));
-    assert!(resumed.contains(&format!("--resume {sid}")));
+    assert!(resumed.contains("--permission-mode plan"));
+    assert!(resumed.ends_with(&format!("--resume {id}")));
+    assert_eq!(
+        native_session_id_from_agent_command(CliProvider::Grok, &resumed).as_deref(),
+        Some(id.to_string().as_str())
+    );
 
-    // Owned flags must be refused in extra_args so interactive sessions are not
-    // silently switched to print/continue/fork modes.
-    for owned in ["-p", "--print", "-c", "--continue", "--fork", "--json"] {
+    // The skip-every-prompt switch and a permission mode are one question.
+    let always = vec!["always-approve".to_owned()];
+    assert!(build_agent_launch_command("grok", "", "", "plan", "", &always, "").is_err());
+    assert_eq!(
+        build_agent_launch_command("grok", "", "", "", "", &always, "").unwrap(),
+        "grok --always-approve"
+    );
+    for owned in ["-c", "--continue", "-r", "-p", "--prompt", "--fork-session"] {
         assert!(
-            build_agent_launch_command("freehand", "", "", "", "", &[], owned).is_err(),
+            build_agent_launch_command("grok", "", "", "", "", &[], owned).is_err(),
             "{owned} must be rejected in extra_args"
         );
     }
-
-    // Freehand requires a visible terminal for first-time folder trust prompts,
-    // and never runs unsandboxed as a read-only commit-message drafter.
-    assert!(agent_requires_visible_terminal("freehand"));
-    assert!(commit_message_command("freehand", "draft").is_none());
+    assert!(agent_requires_visible_terminal("grok"));
+    assert!(commit_message_command("grok", "draft").is_none());
 }
 
-/// Change 333: Freehand lifecycle hook installation preserves user hooks in
-/// `~/.freehand/config.json`, removes only Operon's entries on uninstall, and
-/// maps every Freehand hook event to the right AgentActivity.
+/// Change 356: OpenCode takes its first request through `--prompt` (its
+/// positional is a directory), takes no model at launch, and gets an ID in its
+/// own `ses_` shape: `-s` on the allocating launch, `--session` on a resume.
 #[test]
-pub(crate) fn freehand_333_hooks_install_remove_and_report_activity() {
-    let root = temporary_directory("freehand-333-hooks");
-    let data_file = root.join("store.json");
-    let fh_home = root.join(".freehand");
-    fs::create_dir_all(&fh_home).unwrap();
-    let cfg_path = freehand_config_path(&fh_home);
-    fs::write(
-        &cfg_path,
-        serde_json::to_string_pretty(&serde_json::json!({
-            "model": "gpt-6-astra",
-            "hooks": {
-                "pre_bash": ["/usr/local/bin/user-audit.sh"],
-                "post_turn": [{"command": "/usr/local/bin/user-notify.sh", "timeout_s": 5}]
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+pub(crate) fn opencode_356_launch_allocate_and_resume() {
+    assert_eq!(
+        build_agent_launch_command("opencode", "", "", "", "", &[], "").unwrap(),
+        "opencode"
+    );
+    assert!(
+        build_agent_launch_command("opencode", "", "anthropic/claude", "", "", &[], "").is_err(),
+        "OpenCode's TUI has no model option"
+    );
+    assert!(!agent_accepts_model("opencode"));
+    assert!(agent_accepts_model("grok"));
+    assert_eq!(
+        agent_shell_command("opencode", "fix it"),
+        "opencode --prompt 'fix it'"
+    );
 
-    install_freehand_hooks(&data_file, &fh_home, false).expect("install freehand hooks");
-    let installed: serde_json::Value =
-        serde_json::from_slice(&fs::read(&cfg_path).unwrap()).unwrap();
-    assert_eq!(installed["model"], "gpt-6-astra");
-    let marker = hook_command_marker(CliProvider::Freehand);
-    for (event, _) in hook_events(CliProvider::Freehand) {
-        let entries = installed["hooks"][event]
-            .as_array()
-            .unwrap_or_else(|| panic!("missing hook array for {event}"));
+    let id = Uuid::new_v4();
+    let (launched, allocated) =
+        command_with_managed_native_session_id("opencode", "opencode".to_owned(), id);
+    let allocated = allocated.expect("OpenCode accepts a caller-chosen ID");
+    assert!(allocated.starts_with("ses_"));
+    assert_eq!(allocated.len(), 30);
+    assert!(is_safe_cli_session_id(&allocated));
+    assert_eq!(launched, format!("opencode -s {allocated}"));
+    assert!(
+        !is_native_resume_command(&launched),
+        "an allocation takes the goal"
+    );
+    assert_eq!(
+        agent_shell_command(&launched, "fix it"),
+        format!("opencode -s {allocated} --prompt 'fix it'")
+    );
+    assert_eq!(
+        native_session_id_from_agent_command(CliProvider::OpenCode, &launched).as_deref(),
+        Some(allocated.as_str())
+    );
+
+    let resumed = launch_command_resuming("opencode", "opencode --auto", &allocated).unwrap();
+    assert_eq!(resumed, format!("opencode --auto --session {allocated}"));
+    assert!(is_native_resume_command(&resumed));
+    assert_eq!(agent_shell_command(&resumed, "fix it"), resumed);
+
+    // Ascending with time, as OpenCode's own IDs are.
+    assert_eq!(&opencode_session_id(id, 0x1234)[4..16], "000001234000");
+    assert!(opencode_session_id(id, 1_000) < opencode_session_id(id, 2_000));
+
+    for owned in ["-c", "--continue", "-p", "--prompt", "--fork"] {
         assert!(
-            entries.iter().any(|entry| {
-                entry
-                    .get("command")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|cmd| cmd.contains(&marker))
-            }),
-            "{event} missing Operon managed hook"
+            build_agent_launch_command("opencode", "", "", "", "", &[], owned).is_err(),
+            "{owned} must be rejected in extra_args"
         );
     }
-    // Foreign user hooks must survive intact.
-    assert!(installed["hooks"]["pre_bash"]
-        .as_array()
+    assert!(!agent_requires_visible_terminal("opencode"));
+}
+
+#[test]
+pub(crate) fn cli_session_ids_allow_underscores_and_nothing_a_shell_reads() {
+    assert!(is_safe_cli_session_id("ses_0123456789abOperonProbe01"));
+    assert!(is_safe_cli_session_id(
+        "0f8fad5b-d9cb-469f-a165-70867728950e"
+    ));
+    for unsafe_id in ["", "a b", "a/b", "a;b", "$(x)", &"a".repeat(65)] {
+        assert!(!is_safe_cli_session_id(unsafe_id), "{unsafe_id:?}");
+    }
+}
+
+/// Change 356: an OpenCode conversation can be resumed when OpenCode's
+/// database holds it, in either generation of its session table.
+#[test]
+pub(crate) fn opencode_356_resume_reads_the_session_from_its_database() {
+    let root = temporary_directory("opencode-356-db");
+    let database = root.join("opencode.db");
+    assert!(!opencode_session_exists_in(&database, "ses_a"));
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY);
+             INSERT INTO session_v2 VALUES ('ses_new');",
+        )
+        .unwrap();
+    drop(connection);
+    assert!(opencode_session_exists_in(&database, "ses_new"));
+    assert!(!opencode_session_exists_in(&database, "ses_old"));
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE session (id TEXT PRIMARY KEY);
+             INSERT INTO session VALUES ('ses_old');",
+        )
+        .unwrap();
+    drop(connection);
+    assert!(opencode_session_exists_in(&database, "ses_old"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 356: Grok Build's hooks live in a file of Operon's own in its hooks
+/// folder, in Claude Code's shape; removal deletes that file and nothing else.
+#[test]
+pub(crate) fn grok_356_hooks_install_into_a_file_of_their_own_and_remove_cleanly() {
+    let root = temporary_directory("grok-356-hooks");
+    let data_file = root.join("data").join("store-v2.json");
+    fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+    let grok_home = root.join(".grok");
+    let path = grok_hooks_path(&grok_home);
+
+    // A root Grok Build has never run in is not created.
+    install_grok_hooks(&data_file, &grok_home, false).unwrap();
+    assert!(!grok_home.exists());
+
+    let theirs = grok_home.join("hooks").join("mine.json");
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    fs::write(&theirs, "{\"hooks\":{}}").unwrap();
+    install_grok_hooks(&data_file, &grok_home, false).unwrap();
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let marker = hook_command_marker(CliProvider::Grok);
+    for (event, needs_matcher) in hook_events(CliProvider::Grok) {
+        let group = &written["hooks"][*event][0];
+        assert_eq!(group.get("matcher").is_some(), *needs_matcher, "{event}");
+        let command = group["hooks"][0]["command"].as_str().unwrap();
+        assert!(command.contains(&marker), "{event}");
+        assert!(command.contains(&format!("'{event}'")), "{event}");
+    }
+
+    install_grok_hooks(&data_file, &grok_home, true).unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "{\"hooks\":{}}");
+    // Removing twice is not an error.
+    install_grok_hooks(&data_file, &grok_home, true).unwrap();
+    assert!(hook_events(CliProvider::OpenCode).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Grok Build also runs the hooks in Claude Code's settings file. Claude's
+/// script answers it and posts nothing, so a Grok pane is reported once and
+/// under its own name.
+#[test]
+pub(crate) fn grok_356_claude_script_stands_aside_in_a_grok_pane() {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(hook_script(CliProvider::Claude))
+        .env(GROK_HOOK_EVENT_ENV, "Stop")
+        .env(HOOK_EVENT_ENV, "Stop")
+        .env_remove(HOOK_SOCKET_ENV)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
         .unwrap()
-        .iter()
-        .any(|e| e.as_str() == Some("/usr/local/bin/user-audit.sh")));
-    assert!(installed["hooks"]["post_turn"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e.get("command").and_then(serde_json::Value::as_str)
-            == Some("/usr/local/bin/user-notify.sh")));
-
-    // Activity mapping for all four Freehand lifecycle events.
-    let sid = "20261207-222100-abc123";
-    let start_ev = HookEvent {
-        source: CliProvider::Freehand,
-        session: "operon-sess".into(),
-        launch_token: "tok".into(),
-        event: "on_session_start".into(),
-        payload: serde_json::json!({"session": sid, "cwd": "/tmp/proj"}),
-    };
-    let start_reading = normalise_hook_event(&start_ev).expect("on_session_start reading");
-    assert_eq!(start_reading.activity, AgentActivity::Idle);
-    assert!(start_reading.boundary);
-    assert_eq!(start_reading.session_id.as_deref(), Some(sid));
-
-    let pre_bash = HookEvent {
-        event: "pre_bash".into(),
-        payload: serde_json::json!({"session": sid, "command": "cargo test"}),
-        ..start_ev.clone()
-    };
-    let pre_reading = normalise_hook_event(&pre_bash).expect("pre_bash reading");
-    assert_eq!(pre_reading.activity, AgentActivity::Working);
-    assert_eq!(pre_reading.tool.as_deref(), Some("bash"));
-
-    let post_turn = HookEvent {
-        event: "post_turn".into(),
-        payload: serde_json::json!({"session": sid, "status": "replied", "elapsed_s": 4.2}),
-        ..start_ev
-    };
-    let done_reading = normalise_hook_event(&post_turn).expect("post_turn reading");
-    assert_eq!(done_reading.activity, AgentActivity::Idle);
-
-    // Removal strips only Operon's entries and leaves user hooks intact.
-    install_freehand_hooks(&data_file, &fh_home, true).expect("remove freehand hooks");
-    let after: serde_json::Value = serde_json::from_slice(&fs::read(&cfg_path).unwrap()).unwrap();
-    assert_eq!(after["model"], "gpt-6-astra");
-    assert_eq!(
-        after["hooks"]["pre_bash"],
-        serde_json::json!(["/usr/local/bin/user-audit.sh"])
-    );
-    assert_eq!(
-        after["hooks"]["post_turn"],
-        serde_json::json!([{"command": "/usr/local/bin/user-notify.sh", "timeout_s": 5}])
-    );
-    assert!(after["hooks"].get("on_session_start").is_none());
-    assert!(after["hooks"].get("post_bash").is_none());
-    fs::remove_dir_all(root).ok();
-}
-
-/// Change 333: Freehand sessions are discovered per project, their journals
-/// parse cleanly with `<context>` stripped and 0 unclassified records, and
-/// bidirectional cross-CLI handoff works with Claude/Codex/Antigravity.
-#[test]
-pub(crate) fn freehand_333_session_discovery_transcript_and_handoff() {
-    let root = temporary_directory("freehand-333-history");
-    let project_dir = root.join("proj");
-    let other_dir = root.join("other");
-    let sessions_root = root.join("freehand-sessions");
-    let archive_root = root.join("archives");
-    fs::create_dir_all(&project_dir).unwrap();
-    fs::create_dir_all(&other_dir).unwrap();
-    let sid = "20261207-222100-abc123";
-    let sess_dir = sessions_root.join(sid);
-    fs::create_dir_all(sess_dir.join("log")).unwrap();
-    fs::create_dir_all(sess_dir.join(".state")).unwrap();
-    fs::write(
-        sess_dir.join("session.json"),
-        serde_json::to_string(&serde_json::json!({
-            "id": sid,
-            "cwd": project_dir,
-            "project": project_dir,
-            "title": "Fix parser bug",
-            "created": "2026-12-07T22:21:00+0900",
-            "interactive": true
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let journal_lines = [
-        serde_json::json!({"kind": "user", "text": "<context>\ncwd: /tmp\n</context>\nFix the parser bug"}),
-        serde_json::json!({"kind": "reasoning", "text": "Inspecting parser.rs first"}),
-        serde_json::json!({"kind": "tool_call", "tool": "bash", "args": "{\"command\":\"cargo test\"}"}),
-        serde_json::json!({"kind": "tool_result", "tool": "bash", "exit_code": 0, "output": "log/outputs/1.txt"}),
-        serde_json::json!({"kind": "transcript_edit", "items_before": 12, "items_after": 4}),
-        serde_json::json!({"kind": "model_call", "model": "gpt-6-astra", "input_tokens": 12000}),
-        serde_json::json!({"kind": "assistant", "text": "Fixed parser.rs and verified tests pass."}),
-        serde_json::json!({"kind": "turn_end", "status": "replied"}),
-    ];
-    let journal_body = journal_lines
-        .iter()
-        .map(serde_json::Value::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    fs::write(sess_dir.join("log/journal.jsonl"), &journal_body).unwrap();
-
-    // Unrelated session must not appear for `project_dir`.
-    let other_sess = sessions_root.join("20261207-222200-def456");
-    fs::create_dir_all(&other_sess).unwrap();
-    fs::write(
-        other_sess.join("session.json"),
-        serde_json::to_string(&serde_json::json!({
-            "id": "20261207-222200-def456",
-            "cwd": other_dir,
-            "project": other_dir
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let scan = scan_freehand_cli_sessions_in(&sessions_root, &project_dir, 10);
-    assert_eq!(scan.sessions.len(), 1);
-    let found = &scan.sessions[0];
-    assert_eq!(found.provider, CliProvider::Freehand);
-    assert_eq!(found.native_id, sid);
-    assert_eq!(found.title.as_deref(), Some("Fix parser bug"));
-    assert_eq!(
-        found.last_user_message.as_deref(),
-        Some("Fix the parser bug")
-    );
-
-    let (turns, classification) =
-        read_transcript_conversation(&found.path, CliProvider::Freehand).unwrap();
-    assert_eq!(classification.unclassified, 0);
-    assert_eq!(classification.reasoning_fragments, 1);
-    assert!(turns
-        .iter()
-        .any(|(role, text)| *role == "user" && text == "Fix the parser bug"));
-    assert!(turns
-        .iter()
-        .any(|(role, text)| *role == "assistant" && text.contains("Fixed parser.rs")));
-
-    // Handoff Freehand -> Claude and Freehand -> Freehand (fork).
-    let project = Project {
-        id: Uuid::new_v4(),
-        path: project_dir.clone(),
-        name: "proj".into(),
-        added_at: now(),
-    };
-    let to_claude =
-        import_full_cli_history(&project, found, "claude", &archive_root, Uuid::new_v4())
-            .expect("handoff Freehand -> Claude");
-    assert_eq!(to_claude.provider, CliProvider::Claude);
-    assert!(to_claude.handoff_bundle.contains("Fix the parser bug"));
-
-    let to_freehand =
-        import_full_cli_history(&project, found, "freehand", &archive_root, Uuid::new_v4())
-            .expect("handoff Freehand -> Freehand");
-    assert_eq!(to_freehand.provider, CliProvider::Freehand);
-    assert_eq!(to_freehand.agent_command, "freehand");
-    fs::remove_dir_all(root).ok();
-}
-
-/// Change 333: Local runtime meter accurately computes pricing, context %,
-/// cache hit %, context self-edits, caching, and 7-day cross-agent aggregation
-/// across Freehand, Codex CLI, and Claude Code with zero network calls.
-#[test]
-pub(crate) fn freehand_333_runtime_meter_reads_freehand_codex_and_claude_and_aggregates() {
-    assert_eq!(canonical_model_key("gw/gpt-6-astra@team-a"), "gpt-6-astra");
-    assert_eq!(
-        canonical_model_key("anthropic/claude-opus-5-5-20261101"),
-        "claude-opus-5-5"
-    );
-    assert_eq!(model_context_window("claude-opus-5-5"), Some(1_000_000));
-    assert!(estimate_cost_usd("unknown-local-model", 10_000, 0, 0, 500).is_none());
-
-    // Exact pricing check: 1M input (800K cached @ $0.20, 200K plain @ $4.00) + 100K output @ $20 = $2.96
-    let cost = estimate_cost_usd("claude-opus-5-5", 1_000_000, 800_000, 0, 100_000).unwrap();
-    assert!((cost - 2.96).abs() < 1e-6, "cost={cost}");
-
-    let root = temporary_directory("freehand-333-meter");
-    let fh_sessions = root.join("fh-sessions");
-    let codex_sessions = root.join("codex-sessions");
-    let claude_projects = root.join("claude-projects");
-    fs::create_dir_all(fh_sessions.join("20261207-100000-aaa111/.state")).unwrap();
-    fs::create_dir_all(fh_sessions.join("20261207-100000-aaa111/log")).unwrap();
-    fs::create_dir_all(&codex_sessions).unwrap();
-    fs::create_dir_all(claude_projects.join("proj")).unwrap();
-
-    // 1. Freehand fixture
-    let fh_dir = fh_sessions.join("20261207-100000-aaa111");
-    fs::write(
-        fh_dir.join("config.json"),
-        r#"{"model": "gpt-6-astra", "context_window": 272000}"#,
-    )
-    .unwrap();
-    fs::write(
-        fh_dir.join(".state/meta.json"),
-        r#"{"model_calls": 6, "input_tokens": 100000, "cached_tokens": 90000, "cache_write_tokens": 0, "output_tokens": 2000, "last_context_tokens": 48000, "cost_usd": 0.29, "cost_known": true}"#,
-    )
-    .unwrap();
-    fs::write(
-        fh_dir.join("log/journal.jsonl"),
-        "{\"kind\":\"transcript_edit\"}\n{\"kind\":\"transcript_edit\"}\n",
-    )
-    .unwrap();
-
-    // 2. Codex fixture
-    let codex_file = codex_sessions.join("rollout-2026-12-07.jsonl");
-    fs::write(
-        &codex_file,
-        concat!(
-            r#"{"type":"turn_context","payload":{"model":"gpt-6-astra"}}"#,
-            "\n",
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":272000,"total_token_usage":{"input_tokens":200000,"cached_input_tokens":150000,"output_tokens":4000},"last_token_usage":{"input_tokens":220000}}}}"#,
-            "\n"
-        ),
-    )
-    .unwrap();
-
-    // 3. Claude Code fixture (includes duplicate message.id+requestId to verify dedup)
-    let claude_file = claude_projects.join("proj/sess-1.jsonl");
-    fs::write(
-        &claude_file,
-        concat!(
-            r#"{"type":"assistant","requestId":"req-1","message":{"id":"msg-1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"cache_read_input_tokens":49000,"cache_creation_input_tokens":0,"output_tokens":500}}}"#,
-            "\n",
-            r#"{"type":"assistant","requestId":"req-1","message":{"id":"msg-1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"cache_read_input_tokens":49000,"cache_creation_input_tokens":0,"output_tokens":500}}}"#,
-            "\n"
-        ),
-    )
-    .unwrap();
-
-    let fh = read_freehand_session_meter(&fh_dir).expect("freehand meter");
-    assert_eq!(fh.calls, 6);
-    assert_eq!(fh.cache_hit_percent(), Some(90));
-    assert_eq!(fh.context_percent(), Some(17));
-    assert_eq!(fh.context_edits, 2);
-    assert!(!fh.is_context_high());
-    assert!(fh.compact_label().contains("90% cache"));
-    assert!(fh.compact_label().contains("$0.29"));
-
-    let cx = read_codex_session_meter(&codex_file).expect("codex meter");
-    assert_eq!(cx.input_tokens, 200_000);
-    assert_eq!(cx.cache_hit_percent(), Some(75));
-    assert_eq!(cx.context_percent(), Some(80));
-    assert!(cx.is_context_high());
-
-    let cl = read_claude_session_meter(&claude_file).expect("claude meter");
-    assert_eq!(cl.calls, 1, "duplicate requestId must be deduplicated");
-    assert_eq!(cl.input_tokens, 50_000);
-    assert_eq!(cl.cache_hit_percent(), Some(98));
-
-    // Cache hit & refresh behavior
-    let mut cache = MeterCache::default();
-    assert_eq!(
-        cache.read_cached(CliProvider::Codex, &codex_file),
-        Some(cx.clone())
-    );
-    assert_eq!(cache.read_cached(CliProvider::Codex, &codex_file), Some(cx));
-
-    // 7-day cross-agent summary sorts by input_tokens descending
-    let summary =
-        collect_harness_efficiency_in(&fh_sessions, &codex_sessions, &claude_projects, 7, now());
-    assert_eq!(summary.rows.len(), 3);
-    assert_eq!(summary.rows[0].provider, CliProvider::Codex);
-    assert_eq!(summary.rows[1].provider, CliProvider::Freehand);
-    assert_eq!(summary.rows[2].provider, CliProvider::Claude);
-    assert_eq!(summary.rows[1].context_edits, 2);
-
-    // Localized tooltip check across Japanese, English, and Korean
-    let ja_tip = crate::i18n::with_test_language(Language::Ja, || {
-        crate::meter_view::session_meter_tooltip(&fh)
-    });
-    assert!(ja_tip.contains("モデルによるコンテキスト整理: 2 回"));
-    let en_tip = crate::i18n::with_test_language(Language::En, || {
-        crate::meter_view::session_meter_tooltip(&fh)
-    });
-    assert!(en_tip.contains("Model context prunes: 2"));
-    let ko_tip = crate::i18n::with_test_language(Language::Ko, || {
-        crate::meter_view::session_meter_tooltip(&fh)
-    });
-    assert!(ko_tip.contains("모델 자율 컨텍스트 정리: 2회"));
-
-    fs::remove_dir_all(root).ok();
-}
-
-/// Change 333: The session header paints the live runtime meter and Home paints
-/// the 7-day cross-agent efficiency card using Palette roles.
-#[test]
-pub(crate) fn freehand_333_ui_renders_session_meter_and_home_efficiency_card() {
-    let root = temporary_directory("freehand-333-ui");
-    let (mut app, first, _) = app_with_two_sessions(&root);
-    app.store.sessions[0].agent = "freehand".into();
-    app.select_session(first);
-    let meter = SessionMeter {
-        model: Some("gpt-6-astra".into()),
-        calls: 5,
-        input_tokens: 100_000,
-        cached_tokens: 92_000,
-        cache_write_tokens: 0,
-        output_tokens: 1_500,
-        last_context_tokens: 48_000,
-        context_window: Some(1_000_000),
-        cost_usd: Some(0.42),
-        context_edits: 1,
-    };
-    app.meter.by_session.insert(first, meter.clone());
-    app.meter.summary = HarnessEfficiencySummary {
-        window_days: 7,
-        rows: vec![HarnessStatsRow {
-            provider: CliProvider::Freehand,
-            sessions: 3,
-            calls: 18,
-            input_tokens: 300_000,
-            cached_tokens: 270_000,
-            cache_write_tokens: 0,
-            output_tokens: 6_000,
-            cost_usd: 1.26,
-            unpriced_tokens: 0,
-            context_edits: 4,
-        }],
-    };
-    app.last_meter_poll = Some(Instant::now());
-
-    let ctx = egui::Context::default();
-    app.apply_appearance(&ctx);
-    let out_session = workspace_pointer_frame(&mut app, &ctx, Vec::new());
-    let expected_badge = meter.compact_label();
+        .write_all(b"{\"session_id\":\"x\"}")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    // The guard runs before the script reads its payload, so nothing of a
+    // Grok event reaches the Claude reporting path.
+    let claude = hook_script(CliProvider::Claude);
+    let guard = claude
+        .find(&format!("${{{GROK_HOOK_EVENT_ENV}}}"))
+        .expect("the Claude script checks for a Grok pane");
     assert!(
-        text_positions(&out_session)
-            .iter()
-            .any(|(text, _)| text.contains(&expected_badge)),
-        "session header must render live meter badge '{expected_badge}'"
+        guard
+            < claude
+                .find("payload=$(")
+                .expect("the script reads its payload")
     );
+    assert!(!hook_script(CliProvider::Grok).contains(GROK_HOOK_EVENT_ENV));
+}
 
-    app.page = Page::Home;
-    let out_home = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1280.0, 900.0),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.ui_home(ui));
-        },
+/// Change 356: Grok Build's hook events read as the states the row shows.
+#[test]
+pub(crate) fn grok_356_hook_events_map_to_activity() {
+    let reading = |event: &str, payload: serde_json::Value| {
+        normalise_hook_event(&HookEvent {
+            source: CliProvider::Grok,
+            session: "s".to_owned(),
+            launch_token: String::new(),
+            event: event.to_owned(),
+            payload,
+        })
+    };
+    let activity = |event: &str, payload: serde_json::Value| {
+        reading(event, payload).map(|reading| reading.activity)
+    };
+    use serde_json::json;
+    assert_eq!(
+        activity("UserPromptSubmit", json!({"prompt": "go"})),
+        Some(AgentActivity::Working)
+    );
+    assert_eq!(
+        activity("PreToolUse", json!({"tool_name": "Bash"})),
+        Some(AgentActivity::Working)
+    );
+    assert_eq!(
+        activity("PreToolUse", json!({"tool_name": "AskUserQuestion"})),
+        Some(AgentActivity::AwaitingInput)
+    );
+    assert_eq!(
+        activity("PostToolUseFailure", json!({"tool_name": "Bash"})),
+        Some(AgentActivity::Working)
+    );
+    assert_eq!(
+        activity(
+            "Notification",
+            json!({"notification_type": "permission_prompt"})
+        ),
+        Some(AgentActivity::AwaitingInput)
+    );
+    assert_eq!(
+        activity("Notification", json!({"notification_type": "idle_prompt"})),
+        Some(AgentActivity::Idle)
+    );
+    assert_eq!(
+        activity("Notification", json!({"notification_type": "auth"})),
+        None
+    );
+    assert_eq!(activity("Stop", json!({})), Some(AgentActivity::Idle));
+    assert_eq!(
+        activity("StopFailure", json!({})),
+        Some(AgentActivity::Idle)
     );
     assert!(
-        text_positions(&out_home)
-            .iter()
-            .any(|(text, _)| text.contains("直近 7 日間のエージェント効率")),
-        "home screen must render 7-day efficiency card"
+        reading("SessionStart", json!({"source": "startup"}))
+            .unwrap()
+            .boundary
     );
-    fs::remove_dir_all(root).ok();
+
+    let envelope = |source: &str| {
+        parse_hook_envelope(
+            format!(
+                "{{\"source\":\"{source}\",\"session\":\"x\",\"event\":\"Stop\",\"payload\":{{}}}}"
+            )
+            .as_bytes(),
+        )
+    };
+    assert_eq!(
+        envelope("grok").map(|event| event.source),
+        Some(CliProvider::Grok)
+    );
+    assert!(envelope("opencode").is_none(), "OpenCode posts no hooks");
+}
+
+/// Change 356: both CLIs' working footers keep a row yellow, and their idle
+/// footers do not.
+#[test]
+pub(crate) fn opencode_and_grok_356_working_footers_read_as_working() {
+    assert!(is_agent_working("  ⬝⬝⬝  esc interrupt"));
+    assert!(is_agent_working("Thinking…  [stop] Ctrl+c:cancel"));
+    assert!(!is_agent_working("Ctrl+;:queue  Ctrl+t:transcript"));
+    assert!(!is_agent_working("ctrl+p commands"));
+    assert_eq!(screen_grammar(CliProvider::OpenCode).request, '┃');
+    assert_eq!(screen_grammar(CliProvider::Grok).request, '❯');
 }
 
 #[test]
@@ -107482,7 +107360,8 @@ pub(crate) fn unhobble_345_one_shot_commands_calibrate_effort_and_ephemerality()
             _ => unreachable!(),
         }
     }
-    assert!(ai_diff_review_command("freehand", "P").is_none());
+    assert!(ai_diff_review_command("opencode", "P").is_none());
+    assert!(ai_diff_review_command("grok", "P").is_none());
     assert!(ai_diff_review_command("custom", "P").is_none());
     assert!(
         AI_REVIEW_TIMEOUT_SECONDS >= 90,

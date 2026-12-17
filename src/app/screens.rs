@@ -1501,26 +1501,28 @@ impl OperonApp {
         };
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("モデル（任意）"))
-                    .size(12.0)
-                    .color(palette.text_muted),
-            );
-            let response = ui
-                .add(
-                    egui::TextEdit::singleline(&mut launch.model)
-                        .char_limit(MAX_FIELD_STRING_LEN)
-                        .hint_text(tr("既定のモデルを使う"))
-                        .desired_width(170.0),
-                )
-                .on_hover_ui(|ui| {
-                    let name = agent_choice_copy(target).0;
-                    ui.label(tf!(
-                        "{p0} への Handoff で使うモデル。空欄なら {p0} の既定のモデルです。",
-                        p0 = name
-                    ));
-                });
-            changed |= response.lost_focus();
+            if agent_accepts_model(target) {
+                ui.label(
+                    RichText::new(tr("モデル（任意）"))
+                        .size(12.0)
+                        .color(palette.text_muted),
+                );
+                let response = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut launch.model)
+                            .char_limit(MAX_FIELD_STRING_LEN)
+                            .hint_text(tr("既定のモデルを使う"))
+                            .desired_width(170.0),
+                    )
+                    .on_hover_ui(|ui| {
+                        let name = agent_choice_copy(target).0;
+                        ui.label(tf!(
+                            "{p0} への Handoff で使うモデル。空欄なら {p0} の既定のモデルです。",
+                            p0 = name
+                        ));
+                    });
+                changed |= response.lost_focus();
+            }
             if !efforts.is_empty() {
                 ui.label(
                     RichText::new(tr("推論の深さ"))
@@ -2090,7 +2092,8 @@ impl OperonApp {
                         CliProvider::Claude,
                         CliProvider::Codex,
                         CliProvider::Gemini,
-                        CliProvider::Freehand,
+                        CliProvider::OpenCode,
+                        CliProvider::Grok,
                     ]
                     .into_iter()
                     .filter(|p| self.tools.agent_available(p.agent()))
@@ -2101,7 +2104,8 @@ impl OperonApp {
                         CliProvider::Claude,
                         CliProvider::Codex,
                         CliProvider::Gemini,
-                        CliProvider::Freehand,
+                        CliProvider::OpenCode,
+                        CliProvider::Grok,
                     ] {
                         let available = self.tools.agent_available(provider.agent());
                         let mut selected = available && self.arena_agents.contains(&provider);
@@ -2346,7 +2350,7 @@ impl OperonApp {
                             .desired_width(240.0),
                     );
                 });
-                if self.selected_agent != "custom" {
+                if agent_accepts_model(&self.selected_agent) {
                     ui.horizontal(|ui| {
                         ui.label(tr("モデル（任意）"));
                         let response = ui.add(
@@ -4920,7 +4924,8 @@ impl OperonApp {
             tools.codex,
             tools.claude,
             tools.antigravity,
-            tools.freehand,
+            tools.opencode,
+            tools.grok,
             tools.git,
             tools.gh,
         ]
@@ -4932,9 +4937,9 @@ impl OperonApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("ツール")).strong());
                 ui.label(
-                    RichText::new(tf!("{p0}/7 使用可能", p0 = present))
+                    RichText::new(tf!("{p0}/8 使用可能", p0 = present))
                         .size(12.5)
-                        .color(if present == 7 {
+                        .color(if present == 8 {
                             palette.success
                         } else {
                             palette.accent_soft
@@ -4978,12 +4983,21 @@ impl OperonApp {
                     ),
                 ),
                 (
-                    "freehand",
-                    "Freehand",
-                    tools.freehand,
+                    "opencode",
+                    "OpenCode",
+                    tools.opencode,
                     (
-                        tr("Freehand のセットアップを開く"),
-                        "https://github.com/microsoft/FreeHand",
+                        tr("OpenCode のセットアップを開く"),
+                        "https://opencode.ai/docs/",
+                    ),
+                ),
+                (
+                    "grok",
+                    "Grok Build (grok)",
+                    tools.grok,
+                    (
+                        tr("Grok Build のセットアップを開く"),
+                        "https://docs.grok.com/build",
                     ),
                 ),
             ] {

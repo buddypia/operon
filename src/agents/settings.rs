@@ -122,7 +122,7 @@ fn sanitized_recent_agent_settings(mut settings: RecentAgentSettings) -> RecentA
     // Only agents this build knows; a combination the sanitiser would change
     // is not the one consent was given for, so it is dropped rather than fixed.
     settings.acknowledged.retain(|ack| {
-        let known = ack.agent == "custom" || !agent_mode_options(&ack.agent).is_empty();
+        let known = AGENTS.contains(&ack.agent.as_str());
         let mut launch = AgentLaunchSettings {
             mode: ack.mode.clone(),
             flags: ack.flags.clone(),
@@ -166,8 +166,7 @@ pub(crate) fn save_recent_agent_settings(
 /// had to change keeps the rest but loses its acknowledgement: that consent
 /// was for the combination as it was written, not the one now held.
 fn sanitize_pinned_launch(mut pinned: PinnedLaunch) -> Option<PinnedLaunch> {
-    // The mode table names every built-in agent; "custom" has no modes.
-    if pinned.agent != "custom" && agent_mode_options(&pinned.agent).is_empty() {
+    if !AGENTS.contains(&pinned.agent.as_str()) {
         return None;
     }
     let written = pinned.settings.clone();
@@ -213,6 +212,9 @@ pub(crate) fn sanitize_agent_launch_settings(agent: &str, settings: &mut AgentLa
         .collect::<String>()
         .trim()
         .to_owned();
+    if !agent_accepts_model(agent) {
+        settings.model.clear();
+    }
 
     // Verify mode is known.
     let modes = agent_mode_options(agent);
@@ -265,7 +267,9 @@ pub(crate) fn sanitize_agent_launch_settings(agent: &str, settings: &mut AgentLa
 /// the destination does not list is dropped too.
 pub(crate) fn sanitize_handoff_launch_settings(agent: &str, settings: &mut HandoffLaunchSettings) {
     let model = settings.model.trim();
-    settings.model = if model.chars().count() <= MAX_FIELD_STRING_LEN && is_safe_agent_option(model)
+    settings.model = if agent_accepts_model(agent)
+        && model.chars().count() <= MAX_FIELD_STRING_LEN
+        && is_safe_agent_option(model)
     {
         model.to_owned()
     } else {

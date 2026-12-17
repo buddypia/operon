@@ -386,7 +386,8 @@ pub(crate) fn parse_pane_process_health(listing: &str) -> Option<PaneProcessHeal
             CliProvider::Claude,
             CliProvider::Codex,
             CliProvider::Gemini,
-            CliProvider::Freehand,
+            CliProvider::OpenCode,
+            CliProvider::Grok,
         ]
         .iter()
         .any(|provider| provider.executable() == executable);
@@ -452,7 +453,8 @@ fn select_foreground_cli<'a>(
                 CliProvider::Claude,
                 CliProvider::Codex,
                 CliProvider::Gemini,
-                CliProvider::Freehand,
+                CliProvider::OpenCode,
+                CliProvider::Grok,
             ]
             .into_iter()
             .find(|provider| provider.executable() == executable);
@@ -1425,6 +1427,10 @@ pub(crate) fn is_agent_working(tail: &str) -> bool {
         // Antigravity CLI replaces `? for shortcuts` with this while working.
         "esc to cancel",
         "ctrl+c to interrupt",
+        // OpenCode's footer while a turn runs (no "to").
+        "esc interrupt",
+        // Grok Build's footer while a turn runs.
+        "ctrl+c:cancel",
     ]
     .iter()
     .any(|marker| lowercase.contains(marker));
@@ -1511,8 +1517,16 @@ pub(crate) fn screen_grammar(provider: CliProvider) -> ScreenGrammar {
             request: '>',
             reply: None,
         },
-        CliProvider::Freehand => ScreenGrammar {
-            request: '›',
+        // OpenCode frames what was sent in a `┃` bar and leaves its answer
+        // unmarked.
+        CliProvider::OpenCode => ScreenGrammar {
+            request: '┃',
+            reply: None,
+        },
+        // Grok Build marks its thinking and tool calls with `◆` and leaves the
+        // answer itself unmarked.
+        CliProvider::Grok => ScreenGrammar {
+            request: '❯',
             reply: None,
         },
     }
