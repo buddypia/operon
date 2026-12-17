@@ -7,7 +7,7 @@
 # turn; every one turns a test red. src/models.rs is on the store surface, but
 # TerminalCursor and TerminalMouse are never written to disk; I3 is the
 # store's model check, unchanged, still holding.
-digest: "3b4566d85d510947"
+digest: "a31584773b9cd7bd"
 
 obligations:
   - F1 empirical-test :: cargo test --locked wheel_355_alternate_screen_sends_the_reports_the_cli_asked_for
