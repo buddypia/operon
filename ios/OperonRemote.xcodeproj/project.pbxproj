@@ -1,0 +1,380 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		018B7ABFE9BA537FB3712852 /* RemoteConnectionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B32F85D7BDA9254EDEC3031 /* RemoteConnectionManager.swift */; };
+		2D053B258682ABAFF2FA880D /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47A4F73E6BAA11308CDA0DBA /* Theme.swift */; };
+		2FB40DCB766267296A1A4FDD /* SessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCF10469E108240A48A4B1F2 /* SessionsView.swift */; };
+		44E22C6D26CDF4195E4F32B2 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0D1A2AA31892402327134F /* KeychainStore.swift */; };
+		5699640DE8350774AC17FB48 /* OperonRemoteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9D394D75CF445D2160ECB3D /* OperonRemoteApp.swift */; };
+		659BFCD7192B03C80931082D /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 963F42BCB4CC2DB56E93C4AA /* PairingView.swift */; };
+		701DA9778AD2D52E839786C3 /* OwnerLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2778B8E7D10233DED2CAC29 /* OwnerLoginView.swift */; };
+		86033A55ABA34F2ECEDD1152 /* OperonRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = D29BFFD8E03B7658FBA75ECB /* OperonRemoteKit */; };
+		97320AE998EFB60B3987D960 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F5D5B6A89E90D430B812419 /* SettingsView.swift */; };
+		9E17CFD6533953F87E25CE40 /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ED299A2C3A0266A22B6A21D /* TerminalView.swift */; };
+		D972EEB4B4C20313E00543A7 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8247B04E10E0F712AFDF7837 /* QRScannerView.swift */; };
+		FC0819A63C719DB396E01EA1 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14EE76DFE7B188F18CFC2D03 /* RootView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		03753215277E2E3479E73FD7 /* OperonRemoteKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OperonRemoteKit; path = OperonRemoteKit; sourceTree = SOURCE_ROOT; };
+		14EE76DFE7B188F18CFC2D03 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		2A0D1A2AA31892402327134F /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		47A4F73E6BAA11308CDA0DBA /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		4F5D5B6A89E90D430B812419 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		5B32F85D7BDA9254EDEC3031 /* RemoteConnectionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConnectionManager.swift; sourceTree = "<group>"; };
+		5ED299A2C3A0266A22B6A21D /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
+		8247B04E10E0F712AFDF7837 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
+		8D504A36B49910118AC4E49F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		963F42BCB4CC2DB56E93C4AA /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
+		B9D394D75CF445D2160ECB3D /* OperonRemoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperonRemoteApp.swift; sourceTree = "<group>"; };
+		BCF10469E108240A48A4B1F2 /* SessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsView.swift; sourceTree = "<group>"; };
+		E2778B8E7D10233DED2CAC29 /* OwnerLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnerLoginView.swift; sourceTree = "<group>"; };
+		FB955263CBC702BEAAA486EC /* OperonRemote.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = OperonRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F6F8FE3A9109E8B5EDAFD14C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				86033A55ABA34F2ECEDD1152 /* OperonRemoteKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		031BAE5CA38A8CBC23987676 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				03753215277E2E3479E73FD7 /* OperonRemoteKit */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		6ED461D111CC7A5966C6C1AD /* OperonRemoteApp */ = {
+			isa = PBXGroup;
+			children = (
+				8D504A36B49910118AC4E49F /* Info.plist */,
+				2A0D1A2AA31892402327134F /* KeychainStore.swift */,
+				B9D394D75CF445D2160ECB3D /* OperonRemoteApp.swift */,
+				5B32F85D7BDA9254EDEC3031 /* RemoteConnectionManager.swift */,
+				47A4F73E6BAA11308CDA0DBA /* Theme.swift */,
+				9DB6A5482144CE2B7A931234 /* Views */,
+			);
+			path = OperonRemoteApp;
+			sourceTree = "<group>";
+		};
+		8506C65DD2BC89FF0DDB311A = {
+			isa = PBXGroup;
+			children = (
+				6ED461D111CC7A5966C6C1AD /* OperonRemoteApp */,
+				031BAE5CA38A8CBC23987676 /* Packages */,
+				DFB5A266D4CC1040EA5EE36C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		9DB6A5482144CE2B7A931234 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				E2778B8E7D10233DED2CAC29 /* OwnerLoginView.swift */,
+				963F42BCB4CC2DB56E93C4AA /* PairingView.swift */,
+				8247B04E10E0F712AFDF7837 /* QRScannerView.swift */,
+				14EE76DFE7B188F18CFC2D03 /* RootView.swift */,
+				BCF10469E108240A48A4B1F2 /* SessionsView.swift */,
+				4F5D5B6A89E90D430B812419 /* SettingsView.swift */,
+				5ED299A2C3A0266A22B6A21D /* TerminalView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		DFB5A266D4CC1040EA5EE36C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				FB955263CBC702BEAAA486EC /* OperonRemote.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		DA876A709C7147D3B6C18B31 /* OperonRemote */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3F0B66F20DFBB31213B5D5F6 /* Build configuration list for PBXNativeTarget "OperonRemote" */;
+			buildPhases = (
+				72538C537ACA2F9FE47EE45A /* Sources */,
+				F6F8FE3A9109E8B5EDAFD14C /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = OperonRemote;
+			packageProductDependencies = (
+				D29BFFD8E03B7658FBA75ECB /* OperonRemoteKit */,
+			);
+			productName = OperonRemote;
+			productReference = FB955263CBC702BEAAA486EC /* OperonRemote.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		8E4497EE43573CFB331AD441 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					DA876A709C7147D3B6C18B31 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 9A67923D473D5210E6494BB7 /* Build configuration list for PBXProject "OperonRemote" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 8506C65DD2BC89FF0DDB311A;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				D0345C208CD388353C608FD0 /* XCLocalSwiftPackageReference "OperonRemoteKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = DFB5A266D4CC1040EA5EE36C /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				DA876A709C7147D3B6C18B31 /* OperonRemote */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		72538C537ACA2F9FE47EE45A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				44E22C6D26CDF4195E4F32B2 /* KeychainStore.swift in Sources */,
+				5699640DE8350774AC17FB48 /* OperonRemoteApp.swift in Sources */,
+				701DA9778AD2D52E839786C3 /* OwnerLoginView.swift in Sources */,
+				659BFCD7192B03C80931082D /* PairingView.swift in Sources */,
+				D972EEB4B4C20313E00543A7 /* QRScannerView.swift in Sources */,
+				018B7ABFE9BA537FB3712852 /* RemoteConnectionManager.swift in Sources */,
+				FC0819A63C719DB396E01EA1 /* RootView.swift in Sources */,
+				2FB40DCB766267296A1A4FDD /* SessionsView.swift in Sources */,
+				97320AE998EFB60B3987D960 /* SettingsView.swift in Sources */,
+				9E17CFD6533953F87E25CE40 /* TerminalView.swift in Sources */,
+				2D053B258682ABAFF2FA880D /* Theme.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		1B88DDA8C964A0C5FF45B4D2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = OperonRemoteApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.operon.remote;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		211B1E21FB46E135E62FC4D8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		903FEFA886496DAEC74DB924 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		BE19216B7D8445566FF0A329 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = OperonRemoteApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.operon.remote;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		3F0B66F20DFBB31213B5D5F6 /* Build configuration list for PBXNativeTarget "OperonRemote" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1B88DDA8C964A0C5FF45B4D2 /* Debug */,
+				BE19216B7D8445566FF0A329 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		9A67923D473D5210E6494BB7 /* Build configuration list for PBXProject "OperonRemote" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				211B1E21FB46E135E62FC4D8 /* Debug */,
+				903FEFA886496DAEC74DB924 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		D0345C208CD388353C608FD0 /* XCLocalSwiftPackageReference "OperonRemoteKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = OperonRemoteKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		D29BFFD8E03B7658FBA75ECB /* OperonRemoteKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OperonRemoteKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 8E4497EE43573CFB331AD441 /* Project object */;
+}

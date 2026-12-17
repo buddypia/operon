@@ -1,0 +1,377 @@
+import Foundation
+
+public enum RemotePermissionMode: String, Codable, CaseIterable, Sendable {
+    case readOnly = "read_only"
+    case chatAndApprove = "chat_and_approve"
+    case fullControl = "full_control"
+
+    public var displayLabel: String {
+        switch self {
+        case .readOnly:
+            return "読み取り専用"
+        case .chatAndApprove:
+            return "対話と承認"
+        case .fullControl:
+            return "フル操作"
+        }
+    }
+
+    public var allowsChatAndApprove: Bool {
+        self == .chatAndApprove || self == .fullControl
+    }
+
+    public var allowsFullControl: Bool {
+        self == .fullControl
+    }
+}
+
+public enum ApprovalAction: String, Codable, Sendable {
+    case approve
+    case deny
+    case enter
+    case escape
+    case ctrlC = "ctrl_c"
+    case up
+    case down
+    case tab
+}
+
+public enum RemoteCommand: Codable, Equatable, Sendable {
+    case getSnapshot(requestId: String)
+    case getSessionDetail(requestId: String, sessionId: String, tailLines: Int = 120)
+    case subscribeTerminal(requestId: String, sessionId: String)
+    case unsubscribeTerminal(requestId: String, sessionId: String)
+    case sendPrompt(requestId: String, sessionId: String, text: String)
+    case sendApproval(requestId: String, sessionId: String, action: ApprovalAction)
+    case sendRawInput(requestId: String, sessionId: String, data: String)
+    case resizeTerminal(requestId: String, sessionId: String, cols: UInt16, rows: UInt16)
+    case ping(ts: UInt64)
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case request_id
+        case session_id
+        case tail_lines
+        case text
+        case action
+        case data
+        case cols
+        case rows
+        case ts
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .getSnapshot(let requestId):
+            try c.encode("get_snapshot", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+        case .getSessionDetail(let requestId, let sessionId, let tailLines):
+            try c.encode("get_session_detail", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(tailLines, forKey: .tail_lines)
+        case .subscribeTerminal(let requestId, let sessionId):
+            try c.encode("subscribe_terminal", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+        case .unsubscribeTerminal(let requestId, let sessionId):
+            try c.encode("unsubscribe_terminal", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+        case .sendPrompt(let requestId, let sessionId, let text):
+            try c.encode("send_prompt", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(text, forKey: .text)
+        case .sendApproval(let requestId, let sessionId, let action):
+            try c.encode("send_approval", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(action, forKey: .action)
+        case .sendRawInput(let requestId, let sessionId, let data):
+            try c.encode("send_raw_input", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(data, forKey: .data)
+        case .resizeTerminal(let requestId, let sessionId, let cols, let rows):
+            try c.encode("resize_terminal", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(cols, forKey: .cols)
+            try c.encode(rows, forKey: .rows)
+        case .ping(let ts):
+            try c.encode("ping", forKey: .type)
+            try c.encode(ts, forKey: .ts)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let type = try c.decode(String.self, forKey: .type)
+        switch type {
+        case "get_snapshot":
+            self = .getSnapshot(requestId: try c.decode(String.self, forKey: .request_id))
+        case "get_session_detail":
+            self = .getSessionDetail(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                tailLines: try c.decodeIfPresent(Int.self, forKey: .tail_lines) ?? 120
+            )
+        case "subscribe_terminal":
+            self = .subscribeTerminal(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id)
+            )
+        case "unsubscribe_terminal":
+            self = .unsubscribeTerminal(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id)
+            )
+        case "send_prompt":
+            self = .sendPrompt(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                text: try c.decode(String.self, forKey: .text)
+            )
+        case "send_approval":
+            self = .sendApproval(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                action: try c.decode(ApprovalAction.self, forKey: .action)
+            )
+        case "send_raw_input":
+            self = .sendRawInput(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                data: try c.decode(String.self, forKey: .data)
+            )
+        case "resize_terminal":
+            self = .resizeTerminal(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                cols: try c.decode(UInt16.self, forKey: .cols),
+                rows: try c.decode(UInt16.self, forKey: .rows)
+            )
+        case "ping":
+            self = .ping(ts: try c.decode(UInt64.self, forKey: .ts))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .type,
+                in: c,
+                debugDescription: "Unknown remote command type: \(type)"
+            )
+        }
+    }
+}
+
+public struct RemoteProjectEntry: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let project_id: String
+    public let name: String
+    public let agent: String
+    public let branch: String?
+    public let state: String
+    public let working_since: UInt64?
+    public let context_percent: UInt8?
+
+    public init(
+        id: String,
+        project_id: String,
+        name: String,
+        agent: String,
+        branch: String?,
+        state: String,
+        working_since: UInt64? = nil,
+        context_percent: UInt8? = nil
+    ) {
+        self.id = id
+        self.project_id = project_id
+        self.name = name
+        self.agent = agent
+        self.branch = branch
+        self.state = state
+        self.working_since = working_since
+        self.context_percent = context_percent
+    }
+}
+
+public struct ConversationPreview: Codable, Equatable, Sendable {
+    public let user: String?
+    public let assistant: String?
+
+    public init(user: String?, assistant: String?) {
+        self.user = user
+        self.assistant = assistant
+    }
+}
+
+public enum RemoteEvent: Codable, Equatable, Sendable {
+    case welcome(hostId: String, hostName: String, permissionMode: RemotePermissionMode, protocolVersion: UInt32)
+    case snapshot(
+        requestId: String?,
+        permissionMode: RemotePermissionMode,
+        projects: [RemoteProjectEntry],
+        sessions: [RemoteSessionEntry]
+    )
+    case sessionDetail(
+        requestId: String,
+        sessionId: String,
+        preview: ConversationPreview?,
+        tail: String,
+        diffSummary: String?
+    )
+    case terminalFrame(sessionId: String, fingerprint: UInt64, output: String, cursor: [UInt16]?)
+    case commandResult(requestId: String, ok: Bool, code: String?, message: String?)
+    case pong(ts: UInt64)
+    case revoked(reason: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case host_id
+        case host_name
+        case permission_mode
+        case protocol_version
+        case request_id
+        case projects
+        case sessions
+        case session_id
+        case preview
+        case tail
+        case diff_summary
+        case fingerprint
+        case output
+        case cursor
+        case ok
+        case code
+        case message
+        case ts
+        case reason
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .welcome(let hostId, let hostName, let permissionMode, let protocolVersion):
+            try c.encode("welcome", forKey: .type)
+            try c.encode(hostId, forKey: .host_id)
+            try c.encode(hostName, forKey: .host_name)
+            try c.encode(permissionMode, forKey: .permission_mode)
+            try c.encode(protocolVersion, forKey: .protocol_version)
+        case .snapshot(let requestId, let permissionMode, let projects, let sessions):
+            try c.encode("snapshot", forKey: .type)
+            try c.encodeIfPresent(requestId, forKey: .request_id)
+            try c.encode(permissionMode, forKey: .permission_mode)
+            try c.encode(projects, forKey: .projects)
+            try c.encode(sessions, forKey: .sessions)
+        case .sessionDetail(let requestId, let sessionId, let preview, let tail, let diffSummary):
+            try c.encode("session_detail", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId, forKey: .session_id)
+            try c.encodeIfPresent(preview, forKey: .preview)
+            try c.encode(tail, forKey: .tail)
+            try c.encodeIfPresent(diffSummary, forKey: .diff_summary)
+        case .terminalFrame(let sessionId, let fingerprint, let output, let cursor):
+            try c.encode("terminal_frame", forKey: .type)
+            try c.encode(sessionId, forKey: .session_id)
+            try c.encode(fingerprint, forKey: .fingerprint)
+            try c.encode(output, forKey: .output)
+            try c.encodeIfPresent(cursor, forKey: .cursor)
+        case .commandResult(let requestId, let ok, let code, let message):
+            try c.encode("command_result", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(ok, forKey: .ok)
+            try c.encodeIfPresent(code, forKey: .code)
+            try c.encodeIfPresent(message, forKey: .message)
+        case .pong(let ts):
+            try c.encode("pong", forKey: .type)
+            try c.encode(ts, forKey: .ts)
+        case .revoked(let reason):
+            try c.encode("revoked", forKey: .type)
+            try c.encode(reason, forKey: .reason)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let type = try c.decode(String.self, forKey: .type)
+        switch type {
+        case "welcome":
+            self = .welcome(
+                hostId: try c.decode(String.self, forKey: .host_id),
+                hostName: try c.decode(String.self, forKey: .host_name),
+                permissionMode: try c.decode(RemotePermissionMode.self, forKey: .permission_mode),
+                protocolVersion: try c.decode(UInt32.self, forKey: .protocol_version)
+            )
+        case "snapshot":
+            self = .snapshot(
+                requestId: try c.decodeIfPresent(String.self, forKey: .request_id),
+                permissionMode: try c.decode(RemotePermissionMode.self, forKey: .permission_mode),
+                projects: try c.decode([RemoteProjectEntry].self, forKey: .projects),
+                sessions: try c.decode([RemoteSessionEntry].self, forKey: .sessions)
+            )
+        case "session_detail":
+            self = .sessionDetail(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                preview: try c.decodeIfPresent(ConversationPreview.self, forKey: .preview),
+                tail: try c.decode(String.self, forKey: .tail),
+                diffSummary: try c.decodeIfPresent(String.self, forKey: .diff_summary)
+            )
+        case "terminal_frame":
+            self = .terminalFrame(
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                fingerprint: try c.decode(UInt64.self, forKey: .fingerprint),
+                output: try c.decode(String.self, forKey: .output),
+                cursor: try c.decodeIfPresent([UInt16].self, forKey: .cursor)
+            )
+        case "command_result":
+            self = .commandResult(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                ok: try c.decode(Bool.self, forKey: .ok),
+                code: try c.decodeIfPresent(String.self, forKey: .code),
+                message: try c.decodeIfPresent(String.self, forKey: .message)
+            )
+        case "pong":
+            self = .pong(ts: try c.decode(UInt64.self, forKey: .ts))
+        case "revoked":
+            self = .revoked(reason: try c.decode(String.self, forKey: .reason))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .type,
+                in: c,
+                debugDescription: "Unknown remote event type: \(type)"
+            )
+        }
+    }
+}
+
+public struct RelayErrorFrame: Codable, Equatable, Sendable {
+    public let type: String
+    public let code: String?
+    public let message: String?
+}
+
+/// Strip ANSI CSI and OSC escape codes for readable monospace rendering on iOS.
+public func stripAnsiEscapeCodes(_ text: String) -> String {
+    let withoutCsi = text.replacingOccurrences(
+        of: #"\u{001B}\[[0-9;?]*[ -/]*[@-~]"#,
+        with: "",
+        options: .regularExpression
+    )
+    return withoutCsi.replacingOccurrences(
+        of: #"\u{001B}\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\)"#,
+        with: "",
+        options: .regularExpression
+    )
+}
