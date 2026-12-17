@@ -99,6 +99,10 @@ Antigravity CLI(`agy`), Freehand(`freehand`), 그 밖의 커스텀 에이전트 
   워크스페이스를 스캔해 Git 저장소를 한 번에 가져올 수도 있습니다.
   프로젝트는 임의의 로컬 작업 디렉터리이며, Git 체크아웃이라면 Git 전용
   화면도 그대로 사용할 수 있습니다.
+- 실행 중인 세션의 터미널에 파일이나 이미지를 드롭하면 Terminal.app처럼 경로를
+  붙여 넣기(bracketed paste)로 전달하므로 Claude Code, Codex, Antigravity CLI가
+  바로 첨부로 받습니다. 터미널이 앞에 없을 때 폴더를 드롭하면 이전처럼 프로젝트를
+  추가합니다.
 - Codex, Claude Code, Antigravity CLI(`agy`), 커스텀 에이전트를 격리된 tmux
   세션에서 실행하거나, 빈 tmux 세션만 만들어 직접 작업에 쓸 수 있습니다.
 - 실행마다 모델, 권한/샌드박스 모드, 추론 노력량을 설정합니다. 각 CLI가 실제로

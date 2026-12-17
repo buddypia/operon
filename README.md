@@ -118,6 +118,10 @@ Settings. The projects, sessions, and agent output in them are a demo.
   folders in from Finder; scan a workspace and import all of its Git
   repositories at once. A project is any local working directory — Git-only
   views simply stay available when it happens to be a checkout.
+- Drop files or images on a running session's terminal to paste their paths
+  as a bracketed paste, the way Terminal.app does, so Claude Code, Codex and
+  Antigravity CLI attach them. With no terminal in front, a dropped folder
+  still adds a project.
 - Launch Codex, Claude Code, Antigravity CLI (`agy`), or a custom agent in an
   isolated tmux session, or start an empty tmux session for manual work.
 - Configure each launch's model, permission/sandbox mode, and reasoning

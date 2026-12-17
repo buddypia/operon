@@ -1,0 +1,15 @@
+# The evidence for change 357. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1 routes a drop on the focused live pane into a bracketed paste of the
+# escaped path. R2 escapes paths as Terminal.app does. R3 is the tmux argument
+# list. F1 walks every printable ASCII character through a real /bin/sh and
+# every picker x sheet x pane state through the router. I1 undoes each guard and confirms a test fails on every mutation.
+digest: "88fd6877cf1ce5c2"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked dropped_file_is_pasted_into_the_terminal_in_front
+  - R2 empirical-test :: cargo test --locked terminal_drop_text_escapes_paths_like_a_terminal
+  - R3 empirical-test :: cargo test --locked terminal_paste_reaches_tmux_as_a_bracketed_paste
+  - F1 formal-model :: cargo test --locked model_check_357_terminal_drop_escapes_every_character_and_routes_every_state
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/357-terminal-file-drop/mutations.py

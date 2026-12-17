@@ -2233,6 +2233,31 @@ fn terminal_row_links_at_pointer(
     under_pointer
 }
 
+/// What a terminal types for files dropped on it: each path with the shell's
+/// special characters escaped by `\`, as Terminal.app does, separated and
+/// followed by a space. Claude Code, Codex and Gemini read a pasted image
+/// path in this form as an attachment. `None` when nothing has a path.
+pub(crate) fn terminal_drop_text<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<String> {
+    let mut text = String::new();
+    for path in paths {
+        let path = path.to_string_lossy();
+        if path.is_empty() {
+            continue;
+        }
+        for character in path.chars() {
+            if character.is_ascii()
+                && !character.is_ascii_alphanumeric()
+                && !"-_./,:@+%=".contains(character)
+            {
+                text.push('\\');
+            }
+            text.push(character);
+        }
+        text.push(' ');
+    }
+    (!text.is_empty()).then_some(text)
+}
+
 /// Most wheel notches forwarded in one frame: a flung trackpad must not queue
 /// pages of reports behind the next keystroke.
 pub(crate) const TERMINAL_WHEEL_MAX_NOTCHES: u32 = 10;

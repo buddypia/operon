@@ -6104,9 +6104,7 @@ impl OperonApp {
             !split || self.selected_session == Some(session_id)
         };
         if focused {
-            if let Some(wait) = self.poll_terminal_echo(session_id, Instant::now()) {
-                ui.ctx().request_repaint_after(wait);
-            }
+            self.focused_terminal_pane_frame(ui.ctx(), session);
         }
         let cancellation_pending = self.cancellation_pending(session_id);
         let project = self
