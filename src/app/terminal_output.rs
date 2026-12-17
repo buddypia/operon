@@ -1276,6 +1276,28 @@ impl OperonApp {
         None
     }
 
+    /// With per-session path cache partitioning, switching focus preserves
+    /// previously resolved paths in terminal_path_caches.
+    pub(crate) fn switch_terminal_path_cache(&mut self, session_id: Uuid) {
+        if self.resolved_paths_session == Some(session_id) {
+            return;
+        }
+        if let Some(prev) = self.resolved_paths_session {
+            if !self.resolved_paths.is_empty() {
+                self.terminal_path_caches
+                    .insert(prev, std::mem::take(&mut self.resolved_paths));
+            }
+        }
+        self.resolved_paths = self
+            .terminal_path_caches
+            .get(&session_id)
+            .cloned()
+            .unwrap_or_default();
+        self.negative_path_probed_at.clear();
+        self.resolved_paths_session = Some(session_id);
+        self.resolved_paths_generation += 1;
+    }
+
     /// Hand the wheel over the pane to a CLI on the alternate screen, which
     /// keeps its own history; tmux has none for the pane's scroll area to show
     /// (change 355). The scroll is taken out of the frame's input so the scroll
@@ -1286,12 +1308,13 @@ impl OperonApp {
         ui: &egui::Ui,
         session_id: Uuid,
         cursor: Option<TerminalCursor>,
-        pane: egui::Rect,
+        pane: egui::Vec2,
         cell: egui::Vec2,
     ) {
         let Some(cursor) = cursor.filter(|cursor| cursor.mouse.alternate) else {
             return;
         };
+        let pane = egui::Rect::from_min_size(ui.cursor().min, pane);
         if !ui.rect_contains_pointer(pane) {
             return;
         }

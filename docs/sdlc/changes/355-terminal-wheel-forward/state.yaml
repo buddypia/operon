@@ -20,7 +20,7 @@ resume: "Push feature/355-terminal-wheel-forward, open the PR, wait for CI, and 
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; wheel_355_ (5 of 5) pass, wheel_355_a_real_pane_reports_its_mouse_mode against a real tmux here; the full suite ran here, 1760 passed and 2 tmux tests (session_254_terminal_context, retry_preparation_preserves_live_tmux_and_removes_dead_tmux) failed under parallel load and passed alone"
-  bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9433 (diagnose) is src/app/screens.rs, 10 lines over main for the wheel call; unsafe_blocks 4 and approval_escapes 1 (warn) are main's"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9483 (diagnose) is src/app/screens.rs, 16 lines under main: the wheel call is 2 lines and the path-cache switch moved to terminal_output.rs to stay under the 9500-line test cap; unsafe_blocks 4 and approval_escapes 1 (warn) are main's"
   release-binary: "machine passed yes: src/ui/terminal.rs, src/tmux.rs, src/models.rs and src/app/ are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing"
   guards-verified-by-mutation: "machine passed 6 of 6 caught, each by a failing test: python3 docs/sdlc/changes/355-terminal-wheel-forward/mutations.py"
   approval: "human passed the person answered 「承認進めて」 on 2026-12-17 to the report of this fix (approvals.log)"

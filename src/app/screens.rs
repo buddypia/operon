@@ -6412,23 +6412,8 @@ impl OperonApp {
                         ui.available_height().max(if split { 0.0 } else { 320.0 });
                     ui.set_min_width(terminal_w);
                     let cell = terminal_cell_size(ui);
-                    // With per-session path cache partitioning, switching focus
-                    // preserves previously resolved paths in terminal_path_caches.
-                    if focused && self.resolved_paths_session != Some(session_id) {
-                        if let Some(prev) = self.resolved_paths_session {
-                            if !self.resolved_paths.is_empty() {
-                                self.terminal_path_caches
-                                    .insert(prev, std::mem::take(&mut self.resolved_paths));
-                            }
-                        }
-                        if let Some(cached) = self.terminal_path_caches.get(&session_id) {
-                            self.resolved_paths = cached.clone();
-                        } else {
-                            self.resolved_paths = HashMap::new();
-                        }
-                        self.negative_path_probed_at.clear();
-                        self.resolved_paths_session = Some(session_id);
-                        self.resolved_paths_generation += 1;
+                    if focused {
+                        self.switch_terminal_path_cache(session_id);
                     }
                     if self.selected_session.is_none() {
                         self.selected_session = Some(session_id);
@@ -6438,16 +6423,8 @@ impl OperonApp {
                     let cursor = self.terminal_cursors.get(&session_id).copied();
 
                     self.request_initial_pane_output_if_needed(session);
-                    self.forward_terminal_wheel(
-                        ui,
-                        session_id,
-                        cursor,
-                        egui::Rect::from_min_size(
-                            ui.cursor().min,
-                            egui::vec2(terminal_w, terminal_height),
-                        ),
-                        cell,
-                    );
+                    let pane = egui::vec2(terminal_w, terminal_height);
+                    self.forward_terminal_wheel(ui, session_id, cursor, pane, cell);
 
                     let fallback_holder = if self.terminal_layouts.contains_key(&session_id)
                         || self.terminal_fallback_layouts.contains_key(&session_id)
