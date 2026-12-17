@@ -48357,6 +48357,25 @@ pub(crate) fn brief_notice_expires_only_for_its_own_text() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A successful launch, cancel or terminal start is a toast that goes away by
+/// itself rather than a notice the user has to close.
+#[test]
+pub(crate) fn external_transition_success_is_a_brief_notice() {
+    let root = temporary_directory("external-transition-brief");
+    let mut app = test_app(root.join("store.json"));
+    let success = "エージェントセッションを起動し、アプリ内ターミナルで開きました。";
+
+    app.persist_external_transition(success, "エージェントセッションは tmux で起動しました");
+    assert_eq!(app.notice.as_deref(), Some(success));
+    assert!(notice_is_brief(&app.notice, &app.brief_notice));
+    let set_at = app.brief_notice.as_ref().map(|(_, at)| *at).unwrap();
+    let lifetime = Duration::from_secs(NOTICE_TOAST_SECONDS);
+    assert_eq!(app.expire_brief_notice(set_at + lifetime), None);
+    assert_eq!(app.notice, None);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Change 088: two sessions launched on one project without a name or a
 /// request share the fallback title; the first prompt tells them apart.
 #[test]
