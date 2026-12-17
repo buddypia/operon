@@ -113031,55 +113031,73 @@ pub(crate) fn remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command() {
 
         let peer_id = "peer-loopback-1".to_owned();
         let mut sent_connected = false;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
-            if let Ok(frame) = client_to_relay_rx.try_recv() {
-                let wrapped = RelayFrame::PeerFrame {
-                    peer_id: peer_id.clone(),
-                    frame,
-                };
-                if ws
-                    .send(Message::Text(
-                        serde_json::to_string(&wrapped).unwrap().into(),
-                    ))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            match ws.read() {
-                Ok(Message::Text(txt)) => {
-                    if let Ok(frame) = serde_json::from_str::<RelayFrame>(&txt) {
-                        match frame {
-                            RelayFrame::RelayPolicy {
-                                pairing_gate_hash, ..
-                            } => {
-                                if pairing_gate_hash.is_some() && !sent_connected {
-                                    sent_connected = true;
-                                    let _ = ws.send(Message::Text(
-                                        serde_json::to_string(&RelayFrame::PeerConnected {
-                                            peer_id: peer_id.clone(),
-                                        })
-                                        .unwrap()
-                                        .into(),
-                                    ));
-                                }
-                            }
-                            RelayFrame::PeerFrame { frame, .. } => {
-                                let _ = relay_to_client_tx.send(frame);
-                            }
-                            RelayFrame::DisconnectPeer { .. } => {
-                                let _ = relay_to_client_tx
-                                    .send(serde_json::json!({ "type": "relay_disconnected" }));
-                            }
-                            _ => {}
-                        }
+            if sent_connected {
+                while let Ok(frame) = client_to_relay_rx.try_recv() {
+                    let wrapped = RelayFrame::PeerFrame {
+                        peer_id: peer_id.clone(),
+                        frame,
+                    };
+                    if ws
+                        .send(Message::Text(
+                            serde_json::to_string(&wrapped).unwrap().into(),
+                        ))
+                        .is_err()
+                    {
+                        return;
                     }
                 }
-                Ok(Message::Close(_)) => break,
-                Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => break,
-                _ => {}
+            }
+            let mut closed = false;
+            loop {
+                match ws.read() {
+                    Ok(Message::Text(txt)) => {
+                        if let Ok(frame) = serde_json::from_str::<RelayFrame>(&txt) {
+                            match frame {
+                                RelayFrame::RelayPolicy {
+                                    pairing_gate_hash, ..
+                                } => {
+                                    if pairing_gate_hash.is_some() && !sent_connected {
+                                        sent_connected = true;
+                                        let _ = ws.send(Message::Text(
+                                            serde_json::to_string(&RelayFrame::PeerConnected {
+                                                peer_id: peer_id.clone(),
+                                            })
+                                            .unwrap()
+                                            .into(),
+                                        ));
+                                    }
+                                }
+                                RelayFrame::PeerFrame { frame, .. } => {
+                                    let _ = relay_to_client_tx.send(frame);
+                                }
+                                RelayFrame::DisconnectPeer { .. } => {
+                                    let _ = relay_to_client_tx
+                                        .send(serde_json::json!({ "type": "relay_disconnected" }));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Ok(Message::Close(_)) => {
+                        closed = true;
+                        break;
+                    }
+                    Err(tungstenite::Error::Io(e))
+                        if e.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        break;
+                    }
+                    Err(_) => {
+                        closed = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if closed {
+                break;
             }
             thread::sleep(Duration::from_millis(10));
         }
