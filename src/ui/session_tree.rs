@@ -126,6 +126,11 @@ pub(crate) struct SessionArrangement {
     /// before the field existed pins nothing.
     #[serde(default)]
     pub(crate) pinned: Vec<Uuid>,
+    /// Project groups (change 353): each group's id stands in `projects`
+    /// where its heading is drawn. A file written before the field existed
+    /// groups nothing.
+    #[serde(default)]
+    pub(crate) groups: Vec<ProjectGroup>,
 }
 
 pub(crate) fn session_arrangement_path(data_file: &Path) -> PathBuf {
@@ -390,14 +395,19 @@ pub(crate) fn slot_line_y(rects: &[egui::Rect], slot: usize, gap: f32) -> Option
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColumnDrag {
     Project(Uuid),
-    Session { project: Uuid, session: Uuid },
+    /// A project group's heading (change 353).
+    Group(Uuid),
+    Session {
+        project: Uuid,
+        session: Uuid,
+    },
 }
 
 impl ColumnDrag {
     /// The project or session being moved.
     pub(crate) fn moved(self) -> Uuid {
         match self {
-            Self::Project(project) => project,
+            Self::Project(project) | Self::Group(project) => project,
             Self::Session { session, .. } => session,
         }
     }
