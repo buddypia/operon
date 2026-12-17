@@ -113,6 +113,7 @@ impl OperonApp {
                 .iter()
                 .find(|s| s.id == *id)
                 .and_then(|s| s.worktree_path.as_ref())
+                .filter(|path| !same_folder(path, &project.path))
                 .map(|path| path.display().to_string())
                 .unwrap_or_default(),
             _ => String::new(),
@@ -284,8 +285,13 @@ impl OperonApp {
                     self.resume_conversation_input.clear();
                     self.agent_account_input = None;
                 }
-                self.session_path_project = Some(project_id);
-                self.session_path_input = path_input;
+                if path_input.trim().is_empty() {
+                    self.session_path_project = None;
+                    self.session_path_input.clear();
+                } else {
+                    self.session_path_project = Some(project_id);
+                    self.session_path_input = path_input;
+                }
             }
         }
     }

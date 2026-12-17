@@ -126,6 +126,11 @@ pub(crate) struct SessionArrangement {
     /// before the field existed pins nothing.
     #[serde(default)]
     pub(crate) pinned: Vec<Uuid>,
+    /// Project groups (change 353): each group's id stands in `projects`
+    /// where its heading is drawn. A file written before the field existed
+    /// groups nothing.
+    #[serde(default)]
+    pub(crate) groups: Vec<ProjectGroup>,
 }
 
 pub(crate) fn session_arrangement_path(data_file: &Path) -> PathBuf {
@@ -280,23 +285,24 @@ pub(crate) fn sort_column_sessions<S: std::borrow::Borrow<Session>>(
 
 /// Where a session stands in the session page's one order (change 285): the
 /// column's rows and every tab group's session tabs sort by this key alone.
-/// Pinned first; then as the column arranges them — what the arrangement does
-/// not list ahead of what it lists, newest first among those, then in its
-/// order. A lookup, not a sort of its own, so it allocates nothing.
+/// Pinned first (leftmost / top); then arranged sessions in their saved order;
+/// then newly created / unlisted sessions at the end (rightmost / bottom),
+/// oldest first so a newly added session lands at the far right beside +.
+/// A lookup, not a sort of its own, so it allocates nothing.
 pub(crate) fn workspace_session_rank(
     session: &Session,
     arrangement: &SessionArrangement,
-) -> (bool, bool, usize, Reverse<u64>) {
+) -> (bool, bool, usize, u64) {
     let listed = arrangement.sessions.iter().position(|id| *id == session.id);
     (
         !arrangement.pinned.contains(&session.id),
-        listed.is_some(),
+        listed.is_none(),
         listed.unwrap_or(0),
-        Reverse(if listed.is_some() {
+        if listed.is_some() {
             0
         } else {
             session.created_at
-        }),
+        },
     )
 }
 
@@ -389,14 +395,19 @@ pub(crate) fn slot_line_y(rects: &[egui::Rect], slot: usize, gap: f32) -> Option
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColumnDrag {
     Project(Uuid),
-    Session { project: Uuid, session: Uuid },
+    /// A project group's heading (change 353).
+    Group(Uuid),
+    Session {
+        project: Uuid,
+        session: Uuid,
+    },
 }
 
 impl ColumnDrag {
     /// The project or session being moved.
     pub(crate) fn moved(self) -> Uuid {
         match self {
-            Self::Project(project) => project,
+            Self::Project(project) | Self::Group(project) => project,
             Self::Session { session, .. } => session,
         }
     }

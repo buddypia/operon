@@ -28395,7 +28395,8 @@ pub(crate) fn parses_tmux_capture_with_cursor_marker() {
         Some(TerminalCursor {
             x: 12,
             y: 34,
-            pane_rows: 40
+            pane_rows: 40,
+            mouse: TerminalMouse::default(),
         })
     );
 
@@ -28415,7 +28416,8 @@ pub(crate) fn parses_tmux_cursor_line_needs_all_three_fields() {
         TerminalCursor {
             x: 12,
             y: 34,
-            pane_rows: 40
+            pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }
     );
     // tmux 3.8's pane_height is a plain number, but a hand-built marker can
@@ -28460,6 +28462,7 @@ pub(crate) fn a_caret_inside_the_drawn_rows_reports_its_rect_and_a_scrolled_one_
         x: 2,
         y: 20,
         pane_rows: 40,
+        mouse: TerminalMouse::default(),
     };
     #[derive(Debug)]
     struct Paned {
@@ -28489,6 +28492,7 @@ pub(crate) fn a_caret_inside_the_drawn_rows_reports_its_rect_and_a_scrolled_one_
                 resolved: &HashMap::new(),
                 unresolved: &mut Vec::new(),
                 palette,
+                raw_output: None,
             };
             let visible = ui.clip_rect();
             outcomes.push(Paned {
@@ -28520,6 +28524,7 @@ pub(crate) fn a_caret_inside_the_drawn_rows_reports_its_rect_and_a_scrolled_one_
                 resolved: &HashMap::new(),
                 unresolved: &mut Vec::new(),
                 palette,
+                raw_output: None,
             };
             let visible = ui.clip_rect();
             outcomes.push(Paned {
@@ -28575,6 +28580,7 @@ pub(crate) fn a_caret_below_the_last_fully_visible_row_reports_none() {
         x: 2,
         y: 20,
         pane_rows: 40,
+        mouse: TerminalMouse::default(),
     };
     #[derive(Debug)]
     struct Paned {
@@ -28597,6 +28603,7 @@ pub(crate) fn a_caret_below_the_last_fully_visible_row_reports_none() {
                     resolved: &HashMap::new(),
                     unresolved: &mut Vec::new(),
                     palette,
+                    raw_output: None,
                 };
                 outcomes.push(Paned {
                     caret: terminal_rows(
@@ -28659,6 +28666,7 @@ pub(crate) fn a_caret_past_the_pane_width_reports_none() {
             x,
             y: 20,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         };
         let _ = ctx.run_ui(input.clone(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -28668,6 +28676,7 @@ pub(crate) fn a_caret_past_the_pane_width_reports_none() {
                     resolved: &HashMap::new(),
                     unresolved: &mut Vec::new(),
                     palette,
+                    raw_output: None,
                 };
                 let search = TerminalSearchOverlay {
                     matches: &[],
@@ -28729,6 +28738,7 @@ pub(crate) fn a_caret_scrolled_above_the_viewport_reports_none() {
         x: 2,
         y: 2,
         pane_rows: 40,
+        mouse: TerminalMouse::default(),
     };
     let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -28744,6 +28754,7 @@ pub(crate) fn a_caret_scrolled_above_the_viewport_reports_none() {
                 resolved: &HashMap::new(),
                 unresolved: &mut Vec::new(),
                 palette,
+                raw_output: None,
             };
             let caret = terminal_rows(
                 ui,
@@ -28778,6 +28789,7 @@ pub(crate) fn a_capture_without_a_cursor_clears_the_stored_one() {
         x: 2,
         y: 16,
         pane_rows: 36,
+        mouse: TerminalMouse::default(),
     };
 
     app.set_session_output(session_id, "line 1\n".into(), Some(known));
@@ -28808,7 +28820,8 @@ pub(crate) fn a_pane_echoed_marker_loses_to_the_real_one() {
         Some(TerminalCursor {
             x: 8,
             y: 2,
-            pane_rows: 20
+            pane_rows: 20,
+            mouse: TerminalMouse::default(),
         })
     );
     // The pane's own copy is body text: it survives into the output, while
@@ -28840,7 +28853,8 @@ pub(crate) fn a_pane_echoed_marker_without_the_real_one_reports_none() {
         Some(TerminalCursor {
             x: 7,
             y: 2,
-            pane_rows: 18
+            pane_rows: 18,
+            mouse: TerminalMouse::default(),
         })
     );
 }
@@ -37792,6 +37806,7 @@ pub(crate) fn test_terminal_panel_pointer_event_e2e_cmd_click_and_plain_click() 
             x: 0,
             y: 0,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -41441,6 +41456,7 @@ fn ime_pane_fixture(label: &str) -> (PathBuf, OperonApp, Session) {
             x: 2,
             y: 0,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     );
     (root, app, session)
@@ -41690,6 +41706,7 @@ pub(crate) fn a_full_terminal_pane_still_answers_a_click() {
             x: 0,
             y: 0,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -54777,6 +54794,7 @@ pub(crate) fn test_set_session_output_skips_redundant_relayout_and_generation_bu
             x: 2,
             y: 1,
             pane_rows: 2,
+            mouse: TerminalMouse::default(),
         }),
     );
     let gen_after_first = app.resolved_paths_generation;
@@ -54791,6 +54809,7 @@ pub(crate) fn test_set_session_output_skips_redundant_relayout_and_generation_bu
             x: 6,
             y: 1,
             pane_rows: 2,
+            mouse: TerminalMouse::default(),
         }),
     );
     assert_eq!(
@@ -54798,7 +54817,8 @@ pub(crate) fn test_set_session_output_skips_redundant_relayout_and_generation_bu
         Some(&TerminalCursor {
             x: 6,
             y: 1,
-            pane_rows: 2
+            pane_rows: 2,
+            mouse: TerminalMouse::default(),
         })
     );
     assert_eq!(
@@ -54818,6 +54838,7 @@ pub(crate) fn test_set_session_output_skips_redundant_relayout_and_generation_bu
             x: 0,
             y: 2,
             pane_rows: 3,
+            mouse: TerminalMouse::default(),
         }),
     );
     assert!(app.resolved_paths_generation > gen_after_first);
@@ -59640,6 +59661,7 @@ pub(crate) fn test_change_181_column_keeps_todays_order_until_arranged() {
         sessions: Vec::new(),
         unfolded: Vec::new(),
         pinned: Vec::new(),
+        groups: Vec::new(),
     };
     sort_column_projects(&mut projects, &arrangement);
     assert_eq!(
@@ -59663,6 +59685,7 @@ pub(crate) fn test_change_181_column_keeps_todays_order_until_arranged() {
         sessions: vec![one.id, three.id],
         unfolded: Vec::new(),
         pinned: Vec::new(),
+        groups: Vec::new(),
     };
     sort_column_sessions(&mut sessions, &arrangement);
     assert_eq!(ids(&sessions), [two.id, one.id, three.id]);
@@ -59685,6 +59708,7 @@ pub(crate) fn test_change_181_column_keeps_todays_order_until_arranged() {
         sessions: vec![column.second, column.first, column.third],
         unfolded: Vec::new(),
         pinned: Vec::new(),
+        groups: Vec::new(),
     };
     let texts = column_181_settled(&mut column.app, &context, 700.0);
     assert_eq!(
@@ -60001,6 +60025,7 @@ pub(crate) fn test_change_181_arrangement_file_is_bounded_and_fails_towards_defa
         sessions: vec![Uuid::new_v4(), Uuid::new_v4()],
         unfolded: vec![Uuid::new_v4()],
         pinned: Vec::new(),
+        groups: Vec::new(),
     };
     save_session_arrangement(&data_file, &arrangement).unwrap();
     assert_eq!(load_session_arrangement(&data_file), arrangement);
@@ -60953,6 +60978,7 @@ pub(crate) fn a_terminal_row_is_read_for_links_only_under_the_pointer() {
                             resolved,
                             unresolved: &mut unresolved,
                             palette,
+                            raw_output: None,
                         },
                     );
                 });
@@ -65840,6 +65866,7 @@ fn session_255_pane_size_change_reuses_rows_and_moves_the_caret() {
         x: 2,
         y: 4,
         pane_rows: 5,
+        mouse: TerminalMouse::default(),
     };
     let session_id = Uuid::new_v4();
     let mut cache = TerminalPaneRenderCache::default();
@@ -65875,6 +65902,7 @@ fn session_255_pane_size_change_reuses_rows_and_moves_the_caret() {
                         resolved: &HashMap::new(),
                         unresolved: &mut Vec::new(),
                         palette,
+                        raw_output: None,
                     };
                     carets.push(
                         terminal_rows(
@@ -66252,6 +66280,7 @@ fn adversarial_varying_content_and_cursor_positions_focus_invariance() {
             x: 15,
             y: 3,
             pane_rows: 24,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -66265,6 +66294,7 @@ fn adversarial_varying_content_and_cursor_positions_focus_invariance() {
             x: 4,
             y: 18,
             pane_rows: 24,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -68407,8 +68437,8 @@ fn workspace_project_rows_keep_the_tab_order_and_open_on_click() {
     let (mut app, _populated, empty, first, second) = status_column_fixture(&root);
     // Unfolded, so the empty project says so (change 311).
     app.session_arrangement.unfolded.push(empty);
-    // The newer of the two, so the one order lists it first.
-    app.store.sessions[0].created_at += 10;
+    // The newer of the two, so the one order lists it after `first` (rightmost).
+    app.store.sessions[1].created_at += 10;
     app.select_session(second);
     let ctx = egui::Context::default();
     workspace_pointer_frame(&mut app, &ctx, Vec::new());
@@ -70929,7 +70959,7 @@ pub(crate) fn session_column_project_heading_keeps_its_operations() {
         "toggle_project_fold",
         "open_project_session_setup(project.id)",
         "Some(ColumnDrag::Project(project.id))",
-        "targets.push(project.id,",
+        "targets.push_project(project_id, card.response.rect, in_group, project.unsorted)",
         "open_detail = Some(project_id)",
     ] {
         assert!(
@@ -81146,9 +81176,9 @@ fn session_285_rows_and_tabs_share_one_order() {
     );
     let ctx = egui::Context::default();
     let output = session_285_frame(&mut app, &ctx);
-    let newest_first = vec!["newest", "middle", "oldest"];
-    assert_eq!(session_285_rows(&output, &names), newest_first, "rows");
-    assert_eq!(session_285_tabs(&output, &names), newest_first, "tabs");
+    let oldest_first = vec!["oldest", "middle", "newest"];
+    assert_eq!(session_285_rows(&output, &names), oldest_first, "rows");
+    assert_eq!(session_285_tabs(&output, &names), oldest_first, "tabs");
     // An arranged order moves both.
     app.session_arrangement.sessions = vec![ids[1], ids[0], ids[2]];
     let front = app.workspace.active().cloned();
@@ -81204,16 +81234,16 @@ fn session_285_dragging_a_row_reorders_its_tabs() {
     let (mut app, _project, ids) = session_285_app(&root, &names);
     let ctx = egui::Context::default();
     let output = session_285_frame(&mut app, &ctx);
-    let from = column_rect(&output, "oldest").unwrap().center();
-    let to = column_rect(&output, "newest").unwrap().left_top() - egui::vec2(0.0, 3.0);
+    let from = column_rect(&output, "newest").unwrap().center();
+    let to = column_rect(&output, "oldest").unwrap().left_top() - egui::vec2(0.0, 3.0);
     workspace_drag_positions(&mut app, &ctx, from, to);
-    let moved = vec!["oldest", "newest", "middle"];
+    let moved = vec!["newest", "oldest", "middle"];
     let output = session_285_frame(&mut app, &ctx);
     assert_eq!(session_285_rows(&output, &names), moved, "rows");
     assert_eq!(session_285_tabs(&output, &names), moved, "tabs follow");
     assert_eq!(
         load_session_arrangement(&app.data_file).sessions,
-        vec![ids[0], ids[2], ids[1]],
+        vec![ids[2], ids[0], ids[1]],
         "the order file holds the move"
     );
     fs::remove_dir_all(root).unwrap();
@@ -81318,16 +81348,16 @@ fn session_285_dragging_a_tab_reorders_the_rows() {
             .find(|rect| rect.left() > right)
             .unwrap()
     };
-    let from = tab(&output, "oldest").center();
-    let to = tab(&output, "newest").center();
+    let from = tab(&output, "newest").center();
+    let to = tab(&output, "oldest").center();
     workspace_drag_positions(&mut app, &ctx, from, to);
-    let moved = vec!["oldest", "newest", "middle"];
+    let moved = vec!["newest", "oldest", "middle"];
     let output = session_285_frame(&mut app, &ctx);
     assert_eq!(session_285_tabs(&output, &names), moved, "the drop holds");
     assert_eq!(session_285_rows(&output, &names), moved, "rows follow");
     assert_eq!(
         load_session_arrangement(&app.data_file).sessions,
-        vec![ids[0], ids[2], ids[1]]
+        vec![ids[2], ids[0], ids[1]]
     );
     fs::remove_dir_all(root).unwrap();
 }
@@ -81340,24 +81370,24 @@ fn session_285_pin_from_row_or_tab_moves_it_first_in_both() {
     let ctx = egui::Context::default();
     // From the row.
     let output = session_285_frame(&mut app, &ctx);
-    let row = column_rect(&output, "oldest").unwrap().center();
+    let row = column_rect(&output, "newest").unwrap().center();
     session_285_click(&mut app, &ctx, row, egui::PointerButton::Secondary);
     let menu = workspace_pointer_frame(&mut app, &ctx, Vec::new());
     let entry = drawn_text_rect(&menu, |text| text == "ピン留め").expect("the row offers ピン留め");
     session_285_click(&mut app, &ctx, entry.center(), egui::PointerButton::Primary);
-    assert!(app.is_session_pinned(ids[0]));
+    assert!(app.is_session_pinned(ids[2]));
     let output = session_285_frame(&mut app, &ctx);
-    let pinned_first = vec!["oldest", "newest", "middle"];
+    let pinned_first = vec!["newest", "oldest", "middle"];
     assert_eq!(session_285_rows(&output, &names), pinned_first, "rows");
     assert_eq!(session_285_tabs(&output, &names), pinned_first, "tabs");
-    let oldest = column_rect(&output, "oldest").unwrap();
+    let newest = column_rect(&output, "newest").unwrap();
     assert!(
-        column_line(&output, oldest).iter().any(|t| t == ICON_PIN),
+        column_line(&output, newest).iter().any(|t| t == ICON_PIN),
         "the row shows its pin"
     );
     // From the tab: 「ピン留めを外す」 on the pinned one.
     let right = column_right(&output);
-    let tab = drawn_text_rects(&output, |text| text == "oldest")
+    let tab = drawn_text_rects(&output, |text| text == "newest")
         .into_iter()
         .find(|rect| rect.left() > right)
         .unwrap();
@@ -81366,11 +81396,11 @@ fn session_285_pin_from_row_or_tab_moves_it_first_in_both() {
     let entry = drawn_text_rect(&menu, |text| text == "ピン留めを外す")
         .expect("the tab offers ピン留めを外す");
     session_285_click(&mut app, &ctx, entry.center(), egui::PointerButton::Primary);
-    assert!(!app.is_session_pinned(ids[0]));
+    assert!(!app.is_session_pinned(ids[2]));
     let output = session_285_frame(&mut app, &ctx);
     assert_eq!(
         session_285_tabs(&output, &names),
-        vec!["newest", "middle", "oldest"],
+        vec!["oldest", "middle", "newest"],
         "unpinned, it goes back to its place"
     );
     fs::remove_dir_all(root).unwrap();
@@ -81605,7 +81635,7 @@ fn session_286_row_menu_closes_the_tab() {
         "the row offers 閉じる"
     );
     let output = session_285_frame(&mut app, &ctx);
-    let left = vec!["newest", "oldest"];
+    let left = vec!["oldest", "newest"];
     assert_eq!(session_285_rows(&output, &names), left, "the row is gone");
     assert_eq!(session_285_tabs(&output, &names), left, "and its tab");
     assert!(!app.session_has_a_tab(ids[1]));
@@ -81639,7 +81669,7 @@ fn session_286_tab_menu_closes_the_tab() {
         "the tab offers 閉じる"
     );
     let output = session_285_frame(&mut app, &ctx);
-    let left = vec!["newest", "oldest"];
+    let left = vec!["oldest", "newest"];
     assert_eq!(session_285_tabs(&output, &names), left, "the tab is gone");
     assert_eq!(session_285_rows(&output, &names), left, "and its row");
     assert!(!app.session_has_a_tab(ids[1]));
@@ -84875,6 +84905,7 @@ pub(crate) fn tui_perf_292_unchanged_capture_skips_repaint_and_cursor_only_prese
         x: 0,
         y: 1,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     let first_update = app::terminal_output::classify_captured_snapshot(
         session_id,
@@ -84944,6 +84975,7 @@ pub(crate) fn tui_perf_292_unchanged_capture_skips_repaint_and_cursor_only_prese
         x: 8,
         y: 1,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     let cursor_update = app::terminal_output::classify_captured_snapshot(
         session_id,
@@ -85327,12 +85359,14 @@ pub(crate) fn tui_perf_292_hovering_non_file_token_during_streaming_does_not_rep
                                 resolved: &empty_resolved,
                                 unresolved: &mut probe_when_uncached,
                                 palette,
+                                raw_output: None,
                             }
                         } else {
                             TerminalLinkOverlay {
                                 resolved: &app.resolved_paths,
                                 unresolved: &mut unresolved,
                                 palette,
+                                raw_output: None,
                             }
                         };
                         let _ = terminal_rows(
@@ -85458,6 +85492,7 @@ pub(crate) fn tui_perf_292_session_workspace_steady_frame_and_module_budget() {
             x: 3,
             y: 10,
             pane_rows: 24,
+            mouse: TerminalMouse::default(),
         }),
     );
 
@@ -85750,11 +85785,13 @@ pub(crate) fn tui_perf_292_f1_stream_folding_baseline_attach_font_key_and_split_
         x: 0,
         y: 0,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     let c1 = Some(TerminalCursor {
         x: 5,
         y: 0,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     app.set_session_output(s1_id, "sync-seeded\n".into(), c0);
     assert!(!app.terminal_output_fingerprints.contains_key(&s1_id));
@@ -85791,6 +85828,7 @@ pub(crate) fn tui_perf_292_f1_stream_folding_baseline_attach_font_key_and_split_
         x: 12,
         y: 0,
         pane_rows: 24,
+        mouse: TerminalMouse::default(),
     });
     let u_cur = app::terminal_output::classify_captured_snapshot(
         s1_id,
@@ -86964,6 +87002,7 @@ pub(crate) fn cursor_290_wide_and_four_byte_glyphs_span_two_cells() {
                             resolved: &HashMap::new(),
                             unresolved: &mut Vec::new(),
                             palette,
+                            raw_output: None,
                         };
                         let res = terminal_rows(
                             ui,
@@ -86976,6 +87015,7 @@ pub(crate) fn cursor_290_wide_and_four_byte_glyphs_span_two_cells() {
                                 x,
                                 y: 0,
                                 pane_rows: 1,
+                                mouse: TerminalMouse::default(),
                             }),
                             None,
                         );
@@ -87216,6 +87256,7 @@ pub(crate) fn cursor_290_focused_pane_draws_filled_theme_block_with_inverted_gly
                     x,
                     y: 0,
                     pane_rows: 1,
+                    mouse: TerminalMouse::default(),
                 }),
             );
             let output = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87312,6 +87353,7 @@ pub(crate) fn cursor_290_focused_pane_draws_filled_theme_block_with_inverted_gly
                 x: 0,
                 y: 0,
                 pane_rows: 1,
+                mouse: TerminalMouse::default(),
             }),
         );
         let _ = ime_pane_pass(
@@ -87377,6 +87419,7 @@ pub(crate) fn cursor_290_unfocused_pane_draws_hollow_outline_and_inactive_sessio
                 x,
                 y: 0,
                 pane_rows: 1,
+                mouse: TerminalMouse::default(),
             }),
         );
         let output = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87445,6 +87488,7 @@ pub(crate) fn cursor_290_unfocused_pane_draws_hollow_outline_and_inactive_sessio
             x: 0,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     app.set_session_output(
@@ -87454,6 +87498,7 @@ pub(crate) fn cursor_290_unfocused_pane_draws_hollow_outline_and_inactive_sessio
             x: 0,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     let g_left = app.workspace.open(WorkspaceTab::Session(session.id));
@@ -87576,6 +87621,7 @@ pub(crate) fn cursor_290_ime_anchor_and_galley_cache_follow_wide_caret() {
             x: 0,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     app.terminal_focus_request = Some(session.id);
@@ -87597,6 +87643,7 @@ pub(crate) fn cursor_290_ime_anchor_and_galley_cache_follow_wide_caret() {
             x: 1,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     let out_wide_lead = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87620,6 +87667,7 @@ pub(crate) fn cursor_290_ime_anchor_and_galley_cache_follow_wide_caret() {
             x: 2,
             y: 0,
             pane_rows: 1,
+            mouse: TerminalMouse::default(),
         }),
     );
     let out_wide_trail = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87659,6 +87707,7 @@ pub(crate) fn cursor_290_ime_anchor_and_galley_cache_follow_wide_caret() {
             x: 0,
             y: 39,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     );
     app.terminal_search.entry(session.id).or_default().scroll_to = Some(0);
@@ -87722,6 +87771,7 @@ pub(crate) fn cursor_290_variation_selector_clusters_do_not_overflow_caret_or_dr
                 x: cluster_x,
                 y: 0,
                 pane_rows: 1,
+                mouse: TerminalMouse::default(),
             }),
         );
         let on_cluster = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -87773,6 +87823,7 @@ pub(crate) fn cursor_290_variation_selector_clusters_do_not_overflow_caret_or_dr
                 x: next_x,
                 y: 0,
                 pane_rows: 1,
+                mouse: TerminalMouse::default(),
             }),
         );
         let on_z = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
@@ -88268,6 +88319,7 @@ pub(crate) fn model_check_cursor_290_viewport_edge_and_focus_paint() {
                             resolved: &HashMap::new(),
                             unresolved: &mut Vec::new(),
                             palette,
+                            raw_output: None,
                         };
                         let res = terminal_rows(
                             ui,
@@ -88280,6 +88332,7 @@ pub(crate) fn model_check_cursor_290_viewport_edge_and_focus_paint() {
                                 x: u16::from(cursor_x),
                                 y: 0,
                                 pane_rows: 1,
+                                mouse: TerminalMouse::default(),
                             }),
                             None,
                         );
@@ -90544,7 +90597,7 @@ fn sidebar_302_session_rows_and_project_headings_are_compact() {
 
     let alpha_heading = column_rect(&output, "alpha-proj").expect("alpha-proj heading");
     let beta_heading = column_rect(&output, "beta-proj").expect("beta-proj heading");
-    let row_rects = ["r4", "r3", "r2", "r1"]
+    let row_rects = ["r1", "r2", "r3", "r4"]
         .iter()
         .map(|name| column_rect(&output, name).unwrap_or_else(|| panic!("row `{name}` missing")))
         .collect::<Vec<_>>();
@@ -90704,11 +90757,11 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
     app.page = Page::Sessions;
     let ctx = egui::Context::default();
     let output = sidebar_302_settled(&mut app, &ctx);
-    let initial = vec!["newest", "middle", "oldest"];
+    let initial = vec!["oldest", "middle", "newest"];
     assert_eq!(session_285_rows(&output, &names), initial);
     assert_eq!(session_285_tabs(&output, &names), initial);
 
-    let row = column_rect(&output, "oldest").unwrap().center();
+    let row = column_rect(&output, "newest").unwrap().center();
     sidebar_302_click(&mut app, &ctx, row, egui::PointerButton::Secondary);
     let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
     let pin_entry = drawn_text_rect(&menu, |t| t == "ピン留め").expect("row menu ピン留め");
@@ -90718,10 +90771,10 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
         pin_entry.center(),
         egui::PointerButton::Primary,
     );
-    assert!(app.is_session_pinned(ids[0]));
+    assert!(app.is_session_pinned(ids[2]));
 
     let output = sidebar_302_settled(&mut app, &ctx);
-    let pinned_order = vec!["oldest", "newest", "middle"];
+    let pinned_order = vec!["newest", "oldest", "middle"];
     assert_eq!(session_285_rows(&output, &names), pinned_order);
     assert_eq!(session_285_tabs(&output, &names), pinned_order);
     let col_right = column_right(&output);
@@ -90736,8 +90789,8 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
     );
 
     let from = column_rect(&output, "middle").unwrap().center();
-    let newest_rect = column_rect(&output, "newest").unwrap();
-    let to = egui::pos2(newest_rect.center().x, newest_rect.top() + 1.0);
+    let oldest_rect = column_rect(&output, "oldest").unwrap();
+    let to = egui::pos2(oldest_rect.center().x, oldest_rect.top() + 1.0);
     sidebar_302_frame(
         &mut app,
         &ctx,
@@ -90753,7 +90806,7 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
     let drag_out = sidebar_302_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(to)]);
     let palette = app.store.theme.palette();
     let drop_y = sidebar_302_hline(&drag_out, palette.accent);
-    let expected_drop_y = newest_rect.center().y
+    let expected_drop_y = oldest_rect.center().y
         - COLUMN_SESSION_MARK_SIZE / 2.0
         - SIDEBAR_ROW_PAD_Y
         - SIDEBAR_ROW_GAP / 2.0;
@@ -90764,7 +90817,7 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
     sidebar_302_frame(&mut app, &ctx, vec![column_181_button(to, false)]);
 
     let output = sidebar_302_settled(&mut app, &ctx);
-    let reordered = vec!["oldest", "middle", "newest"];
+    let reordered = vec!["newest", "middle", "oldest"];
     assert_eq!(session_285_rows(&output, &names), reordered);
     assert_eq!(session_285_tabs(&output, &names), reordered);
 
@@ -90835,7 +90888,7 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
     let ctx = egui::Context::default();
     let custom_out = sidebar_302_settled(&mut app, &ctx);
     let alpha_heading = column_rect(&custom_out, "alpha-proj").expect("alpha-proj heading");
-    let custom_rows = ["c3", "c2", "c1"]
+    let custom_rows = ["c1", "c2", "c3"]
         .iter()
         .map(|name| {
             column_rect(&custom_out, name).unwrap_or_else(|| panic!("row `{name}` missing"))
@@ -90868,7 +90921,7 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
         session.agent = "claude".into();
         session.agent_command = "claude".into();
     }
-    let top_id = ids[2];
+    let top_id = ids[0];
     let second_id = ids[1];
     app.select_session(second_id);
     let out_second_selected = sidebar_302_settled(&mut app, &ctx);
@@ -90921,12 +90974,12 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
         );
     }
     let expected_ring_r = COLUMN_SESSION_MARK_SIZE * STATUS_DOT_RATIO / 2.0 + STATUS_DOT_RING;
-    let c3_rect = column_rect(&out_second_selected, "c3").expect("c3 rect");
+    let c1_rect = column_rect(&out_second_selected, "c1").expect("c1 rect");
     let top_ring = circles
         .iter()
         .filter(|c| {
             (c.radius - expected_ring_r).abs() < 0.05
-                && (c.center.y - c3_rect.center().y).abs() < 16.0
+                && (c.center.y - c1_rect.center().y).abs() < 16.0
         })
         .min_by(|a, b| a.center.y.total_cmp(&b.center.y))
         .expect("top row badge outer ring");
@@ -90956,16 +91009,16 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
         );
     }
     let expected_dot_r = COLUMN_SESSION_MARK_SIZE * STATUS_DOT_RATIO / 2.0;
-    let c3_rect_sel = column_rect(&out_top_selected, "c3").expect("c3 selected rect");
+    let c1_rect_sel = column_rect(&out_top_selected, "c1").expect("c1 selected rect");
     let top_selected_rect = selected_rects
         .iter()
-        .find(|r| r.contains(c3_rect_sel.center()))
+        .find(|r| r.contains(c1_rect_sel.center()))
         .expect("top row selected background");
     let top_dot = circles
         .iter()
         .find(|c| {
             (c.radius - expected_dot_r).abs() < 0.05
-                && (c.center.y - c3_rect_sel.center().y).abs() < 16.0
+                && (c.center.y - c1_rect_sel.center().y).abs() < 16.0
         })
         .expect("top row colored status dot");
     assert!(
@@ -109568,6 +109621,7 @@ pub(crate) fn perf_terminal_pipeline() {
             x: 1,
             y: 1,
             pane_rows: 40,
+            mouse: TerminalMouse::default(),
         }),
     };
     let first = classify_captured_snapshot(
@@ -109587,6 +109641,7 @@ pub(crate) fn perf_terminal_pipeline() {
                 x: (step % 80) as u16,
                 y: 1,
                 pane_rows: 40,
+                mouse: TerminalMouse::default(),
             }),
         };
         let update = black_box(classify_captured_snapshot(
@@ -112819,6 +112874,7 @@ impl crate::remote::bridge::RemoteTargetHost for FakeRemoteTargetHost {
                 x: 2,
                 y: 4,
                 pane_rows: 24,
+                mouse: TerminalMouse::default(),
             }),
         })
     }
@@ -113291,6 +113347,617 @@ pub(crate) fn remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command() {
     fs::remove_dir_all(&root).ok();
 }
 
+// ── Change 353: project groups in the session column ────────────────────────
+
+#[test]
+pub(crate) fn change_353_tree_moves_projects_into_out_of_and_among_groups() {
+    let [a, b, c, g] = [(); 4].map(|_| Uuid::new_v4());
+    let mut arrangement = SessionArrangement {
+        groups: vec![ProjectGroup {
+            id: g,
+            name: "仕事".into(),
+            projects: vec![b],
+            folded: false,
+        }],
+        ..Default::default()
+    };
+    arrangement.projects = vec![a, g, b, c];
+    let ordered = [a, b, c];
+    let tree = column_tree(&ordered, &arrangement);
+    assert_eq!(
+        tree,
+        [
+            ColumnItem::Project(a),
+            ColumnItem::Group {
+                id: g,
+                members: vec![b]
+            },
+            ColumnItem::Project(c),
+        ]
+    );
+
+    // Into the group, before its member.
+    let mut moved = tree.clone();
+    assert!(move_in_tree(
+        &mut moved,
+        c,
+        ColumnDrop::Group {
+            group: g,
+            before: Some(b)
+        }
+    ));
+    assert_eq!(
+        moved,
+        [
+            ColumnItem::Project(a),
+            ColumnItem::Group {
+                id: g,
+                members: vec![c, b]
+            },
+        ]
+    );
+    // Out of the group, to the top.
+    assert!(move_in_tree(
+        &mut moved,
+        b,
+        ColumnDrop::Top { before: Some(a) }
+    ));
+    assert_eq!(moved[0], ColumnItem::Project(b));
+    // The group moves whole, and never into a group.
+    assert!(move_in_tree(
+        &mut moved,
+        g,
+        ColumnDrop::Top { before: Some(a) }
+    ));
+    assert_eq!(
+        moved,
+        [
+            ColumnItem::Project(b),
+            ColumnItem::Group {
+                id: g,
+                members: vec![c]
+            },
+            ColumnItem::Project(a),
+        ]
+    );
+    assert!(!move_in_tree(
+        &mut moved,
+        g,
+        ColumnDrop::Group {
+            group: g,
+            before: None
+        }
+    ));
+    // Where it already is: no move.
+    assert!(!move_in_tree(
+        &mut moved,
+        c,
+        ColumnDrop::Group {
+            group: g,
+            before: None
+        }
+    ));
+
+    // Written back: members and the flattened order.
+    write_column_tree(&mut arrangement, &moved);
+    assert_eq!(arrangement.groups[0].projects, [c]);
+    assert_eq!(arrangement.projects, [b, g, c, a]);
+    assert_eq!(column_tree(&ordered, &arrangement), moved);
+
+    // A project two groups list belongs to the first; a gone one is dropped.
+    let gone = Uuid::new_v4();
+    let h = Uuid::new_v4();
+    arrangement.groups.push(ProjectGroup {
+        id: h,
+        name: "趣味".into(),
+        projects: vec![c, gone],
+        folded: false,
+    });
+    let tree = column_tree(&ordered, &arrangement);
+    assert!(tree.contains(&ColumnItem::Group {
+        id: h,
+        members: Vec::new()
+    }));
+}
+
+#[test]
+pub(crate) fn change_353_drop_geometry_reads_the_group_block() {
+    let rect = |top: f32, bottom: f32| {
+        egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(200.0, bottom))
+    };
+    let [a, g, m] = [(); 3].map(|_| Uuid::new_v4());
+    let header = rect(30.0, 50.0);
+    let member = rect(54.0, 74.0);
+    let block = header.union(member);
+    let top = [(a, rect(0.0, 26.0)), (g, block)];
+    let blocks = [GroupBlock {
+        id: g,
+        header,
+        block,
+        members: vec![(m, member)],
+    }];
+    let at = |y: f32| project_drop_at(egui::pos2(10.0, y), &top, &blocks, 4.0, 4.0).0;
+    assert_eq!(at(5.0), ColumnDrop::Top { before: Some(a) });
+    assert_eq!(
+        at(35.0),
+        ColumnDrop::Top { before: Some(g) },
+        "the heading's upper half is before the group"
+    );
+    assert_eq!(
+        at(45.0),
+        ColumnDrop::Group {
+            group: g,
+            before: Some(m)
+        }
+    );
+    assert_eq!(
+        at(70.0),
+        ColumnDrop::Group {
+            group: g,
+            before: None
+        },
+        "the block's last half-row appends to the group"
+    );
+    assert_eq!(at(90.0), ColumnDrop::Top { before: None });
+
+    // A folded or empty group takes the project last, shown by its outline.
+    let blocks = [GroupBlock {
+        id: g,
+        header,
+        block: header,
+        members: Vec::new(),
+    }];
+    let (drop, mark) = project_drop_at(egui::pos2(10.0, 45.0), &top, &blocks, 4.0, 4.0);
+    assert_eq!(
+        drop,
+        ColumnDrop::Group {
+            group: g,
+            before: None
+        }
+    );
+    assert_eq!(mark, Some(DropMark::Outline(header)));
+    // A dragged group only ever lands among the top-level items.
+    assert_eq!(
+        group_drop_at(egui::pos2(10.0, 45.0), &top, 4.0).0,
+        ColumnDrop::Top { before: Some(g) }
+    );
+    assert_eq!(
+        group_drop_at(egui::pos2(10.0, 60.0), &top, 4.0).0,
+        ColumnDrop::Top { before: None }
+    );
+}
+
+#[test]
+pub(crate) fn change_353_groups_persist_and_old_files_still_load() {
+    let mut column = ArrangedColumn::new("change-353-persist");
+    let group = column.app.create_project_group();
+    assert_eq!(column.app.renaming_group, Some(group));
+    column.app.group_rename_input = "  仕事  ".into();
+    column.app.finish_group_rename(true);
+    assert!(column.app.apply_column_drop(
+        column.beta,
+        ColumnDrop::Group {
+            group,
+            before: None
+        }
+    ));
+    let reopened = column.reopened();
+    assert_eq!(reopened.session_arrangement.groups.len(), 1);
+    let saved = &reopened.session_arrangement.groups[0];
+    assert_eq!(saved.name, "仕事");
+    assert_eq!(saved.projects, [column.beta]);
+    assert_eq!(
+        reopened.project_column_tree(),
+        [
+            ColumnItem::Group {
+                id: group,
+                members: vec![column.beta]
+            },
+            ColumnItem::Project(column.alpha),
+        ]
+    );
+    // The terminal page's flat list draws grouped projects together.
+    let mut projects = column.app.store.projects.iter().collect::<Vec<_>>();
+    sort_column_projects(&mut projects, &column.app.session_arrangement);
+    assert_eq!(
+        projects.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [column.beta, column.alpha]
+    );
+
+    // A blank name keeps the old one; deleting keeps the members in place.
+    column.app.begin_group_rename(group);
+    column.app.group_rename_input = "   ".into();
+    column.app.finish_group_rename(true);
+    assert_eq!(column.app.session_arrangement.groups[0].name, "仕事");
+    column.app.delete_project_group(group);
+    assert!(column.app.session_arrangement.groups.is_empty());
+    assert_eq!(
+        column.app.project_column_tree(),
+        [
+            ColumnItem::Project(column.beta),
+            ColumnItem::Project(column.alpha)
+        ]
+    );
+
+    // A file from before groups existed reads with none.
+    let old: SessionArrangement =
+        serde_json::from_str(r#"{"projects":[],"sessions":[],"unfolded":[],"pinned":[]}"#).unwrap();
+    assert!(old.groups.is_empty());
+}
+
+#[test]
+pub(crate) fn change_353_dragging_a_project_onto_a_group_heading_files_it() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let mut column = ArrangedColumn::new("change-353-drag");
+        column.app.page = Page::Sessions;
+        column.app.session_library_open = false;
+        column.app.show_session_inspector = false;
+        let group = column.app.create_project_group();
+        column.app.group_rename_input = "仕事".into();
+        column.app.finish_group_rename(true);
+        let ctx = egui::Context::default();
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let heading = column_rect(&output, "仕事").expect("the group heading is drawn");
+        let beta = column_rect(&output, "beta").expect("beta is drawn");
+        assert!(heading.top() < beta.top(), "a new group heads the column");
+
+        // Press on beta's name, hold it over the heading's lower half, let go.
+        let from = beta.center();
+        let to = egui::pos2(heading.center().x, heading.center().y + 4.0);
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        sidebar_302_frame(
+            &mut column.app,
+            &ctx,
+            vec![egui::Event::PointerMoved(from), press(from, true)],
+        );
+        for step in 1..=4 {
+            let pos = from + (to - from) * (step as f32 / 4.0);
+            sidebar_302_frame(&mut column.app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        }
+        sidebar_302_frame(&mut column.app, &ctx, vec![press(to, false)]);
+        assert_eq!(
+            column.app.session_arrangement.groups[0].projects,
+            [column.beta],
+            "beta was dropped into the group"
+        );
+
+        // Drawn indented under the heading.
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let heading = column_rect(&output, "仕事").unwrap();
+        let beta = column_rect(&output, "beta").unwrap();
+        let alpha = column_rect(&output, "alpha").unwrap();
+        assert!(heading.top() < beta.top() && beta.top() < alpha.top());
+        assert!(
+            beta.left() >= alpha.left() + PROJECT_GROUP_INDENT - 1.0,
+            "a member sits in from a top-level project: {beta:?} vs {alpha:?}"
+        );
+
+        // Folding the group hides its member.
+        column.app.toggle_group_fold(group);
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let right = column_right(&output);
+        let texts = text_positions(&output)
+            .into_iter()
+            .filter(|(_, pos)| pos.x < right)
+            .map(|(t, p)| format!("{t}@{p:?}"))
+            .collect::<Vec<_>>();
+        assert!(column_rect(&output, "beta").is_none(), "{texts:#?}");
+        assert!(column_rect(&output, "仕事").is_some());
+    });
+}
+
+#[test]
+fn wheel_355_marker_flags_say_who_owns_the_wheel() {
+    let cursor = parse_tmux_cursor_line("3,4,40,1,1,1").unwrap();
+    assert_eq!(
+        cursor.mouse,
+        TerminalMouse {
+            alternate: true,
+            tracking: true,
+            sgr: true,
+        }
+    );
+    assert_eq!(
+        parse_tmux_cursor_line("3,4,40,1,0,0").unwrap().mouse,
+        TerminalMouse {
+            alternate: true,
+            tracking: false,
+            sgr: false,
+        }
+    );
+    // A marker without the flags reads as a plain screen.
+    assert_eq!(
+        parse_tmux_cursor_line("3,4,40").unwrap().mouse,
+        TerminalMouse::default()
+    );
+}
+
+#[test]
+fn wheel_355_normal_screen_keeps_the_wheel() {
+    // tmux holds the history there, so the pane's own scroll area shows it.
+    assert!(terminal_wheel_input(TerminalMouse::default(), 3, 0, 0).is_empty());
+    let alternate = TerminalMouse {
+        alternate: true,
+        ..TerminalMouse::default()
+    };
+    assert!(terminal_wheel_input(alternate, 0, 0, 0).is_empty());
+}
+
+#[test]
+fn wheel_355_alternate_screen_sends_the_reports_the_cli_asked_for() {
+    let sgr = TerminalMouse {
+        alternate: true,
+        tracking: true,
+        sgr: true,
+    };
+    assert_eq!(
+        terminal_wheel_input(sgr, 2, 4, 9),
+        vec![TerminalInput::Bytes(
+            b"\x1b[<64;5;10M\x1b[<64;5;10M".to_vec()
+        )]
+    );
+    assert_eq!(
+        terminal_wheel_input(sgr, -1, 0, 0),
+        vec![TerminalInput::Bytes(b"\x1b[<65;1;1M".to_vec())]
+    );
+    // A fling is capped rather than queued behind the next keystroke.
+    let TerminalInput::Bytes(flung) = &terminal_wheel_input(sgr, 500, 0, 0)[0] else {
+        panic!("a mouse report");
+    };
+    assert_eq!(
+        flung.len(),
+        b"\x1b[<64;1;1M".len() * TERMINAL_WHEEL_MAX_NOTCHES as usize
+    );
+    let legacy = TerminalMouse { sgr: false, ..sgr };
+    assert_eq!(
+        terminal_wheel_input(legacy, -1, 0, 300),
+        vec![TerminalInput::Bytes(vec![0x1b, b'[', b'M', 97, 33, 255])]
+    );
+    // No mouse asked for: arrow keys, as xterm's alternate scroll does.
+    let keys = TerminalMouse {
+        tracking: false,
+        ..sgr
+    };
+    assert_eq!(
+        terminal_wheel_input(keys, -2, 0, 0),
+        vec![TerminalInput::Key("Down".into()); 2]
+    );
+}
+
+#[test]
+fn wheel_355_bytes_reach_tmux_as_hex() {
+    assert_eq!(
+        tmux_send_input_arguments("s", &[TerminalInput::Bytes(b"\x1b[<64;1;1M".to_vec())]),
+        [
+            "send-keys",
+            "-t",
+            "s",
+            "-H",
+            "1b",
+            "5b",
+            "3c",
+            "36",
+            "34",
+            "3b",
+            "31",
+            "3b",
+            "31",
+            "4d"
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    );
+}
+
+#[test]
+fn wheel_355_a_real_pane_reports_its_mouse_mode() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let plain = format!("operon-wheel355-plain-{}", Uuid::new_v4().simple());
+    start_empty_tmux_session(&plain, Path::new("/tmp"), &[]).unwrap();
+    // What a full-screen CLI asks for on start: the alternate screen, every
+    // mouse event, and the SGR encoding.
+    let full = format!("operon-wheel355-full-{}", Uuid::new_v4().simple());
+    start_tmux_agent_session(
+        &full,
+        Path::new("/tmp"),
+        r"printf '\033[?1049h\033[?1003h\033[?1006h'; sleep 30",
+        &[],
+    )
+    .unwrap();
+    let mut mouse = TerminalMouse::default();
+    for _ in 0..100 {
+        mouse = tmux_capture_with_cursor(&full)
+            .unwrap()
+            .cursor
+            .map(|cursor| cursor.mouse)
+            .unwrap_or_default();
+        if mouse.alternate {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        mouse,
+        TerminalMouse {
+            alternate: true,
+            tracking: true,
+            sgr: true,
+        }
+    );
+    assert_eq!(
+        tmux_capture_with_cursor(&plain)
+            .unwrap()
+            .cursor
+            .unwrap()
+            .mouse,
+        TerminalMouse::default()
+    );
+    kill_tmux_session(&plain);
+    kill_tmux_session(&full);
+}
+
+#[test]
+fn session_new_tab_appends_at_rightmost_with_arrangement_and_pins() {
+    let root = temporary_directory("session-new-rightmost");
+    let (mut app, _project, ids) = session_285_app(&root, &["first", "second", "third"]);
+    let ctx = egui::Context::default();
+    let output = session_285_frame(&mut app, &ctx);
+    assert_eq!(
+        session_285_tabs(&output, &["first", "second", "third"]),
+        vec!["first", "second", "third"]
+    );
+    assert_eq!(
+        session_285_rows(&output, &["first", "second", "third"]),
+        vec!["first", "second", "third"]
+    );
+
+    // After manual arrangement, a newly created session appears at the far right.
+    app.session_arrangement.sessions = vec![ids[1], ids[0], ids[2]];
+    let mut fourth = app.store.sessions[0].clone();
+    fourth.id = Uuid::new_v4();
+    fourth.tmux_name = managed_tmux_name(fourth.id);
+    fourth.name = "fourth".into();
+    fourth.created_at = 11_800;
+    let fourth_id = fourth.id;
+    app.store.sessions.push(fourth);
+    app.select_session(fourth_id);
+    let output = session_285_frame(&mut app, &ctx);
+    let names4 = ["first", "second", "third", "fourth"];
+    assert_eq!(
+        session_285_tabs(&output, &names4),
+        vec!["second", "first", "third", "fourth"]
+    );
+    assert_eq!(
+        session_285_rows(&output, &names4),
+        vec!["second", "first", "third", "fourth"]
+    );
+
+    // With a pinned session, the pinned tab stays leftmost and the 5th session appends at the far right.
+    app.toggle_session_pin(ids[2]);
+    let mut fifth = app.store.sessions[0].clone();
+    fifth.id = Uuid::new_v4();
+    fifth.tmux_name = managed_tmux_name(fifth.id);
+    fifth.name = "fifth".into();
+    fifth.created_at = 15_400;
+    let fifth_id = fifth.id;
+    app.store.sessions.push(fifth);
+    app.select_session(fifth_id);
+    let output = session_285_frame(&mut app, &ctx);
+    let names5 = ["first", "second", "third", "fourth", "fifth"];
+    assert_eq!(
+        session_285_tabs(&output, &names5),
+        vec!["third", "second", "first", "fourth", "fifth"]
+    );
+    assert_eq!(
+        session_285_rows(&output, &names5),
+        vec!["third", "second", "first", "fourth", "fifth"]
+    );
+
+    // Two sessions created within the same second keep their creation order (newer on the right).
+    let mut sixth_a = app.store.sessions[0].clone();
+    sixth_a.id = Uuid::new_v4();
+    sixth_a.tmux_name = managed_tmux_name(sixth_a.id);
+    sixth_a.name = "sixth_a".into();
+    sixth_a.created_at = 20_000;
+    let sixth_a_id = sixth_a.id;
+
+    let mut sixth_b = app.store.sessions[0].clone();
+    sixth_b.id = Uuid::new_v4();
+    sixth_b.tmux_name = managed_tmux_name(sixth_b.id);
+    sixth_b.name = "sixth_b".into();
+    sixth_b.created_at = 20_000;
+    let sixth_b_id = sixth_b.id;
+
+    app.store.sessions.push(sixth_a);
+    app.store.sessions.push(sixth_b);
+    app.select_session(sixth_a_id);
+    app.select_session(sixth_b_id);
+    let output = session_285_frame(&mut app, &ctx);
+    let names7 = [
+        "first", "second", "third", "fourth", "fifth", "sixth_a", "sixth_b",
+    ];
+    assert_eq!(
+        session_285_tabs(&output, &names7),
+        vec!["third", "second", "first", "fourth", "fifth", "sixth_a", "sixth_b"]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn session_new_rightmost_tab_scrolls_into_view_when_overflowing() {
+    let root = temporary_directory("session-new-rightmost-scroll");
+    let (mut app, first, _) = app_with_two_sessions(&root);
+    app.select_session(first);
+    app.show_session_inspector = false;
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    let base = app.store.sessions[0].created_at;
+    for i in 0..24 {
+        let mut session = app.store.sessions[0].clone();
+        session.id = Uuid::new_v4();
+        session.tmux_name = managed_tmux_name(session.id);
+        session.name = format!("overflow-tab-{i:02}");
+        session.created_at = base + 10 + i as u64 * 10;
+        app.store.sessions.push(session);
+    }
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+
+    // Add one more newest session at the far right and activate it.
+    let mut latest = app.store.sessions[0].clone();
+    latest.id = Uuid::new_v4();
+    latest.tmux_name = managed_tmux_name(latest.id);
+    latest.name = "latest-rightmost".into();
+    latest.created_at = base + 5_000;
+    let latest_id = latest.id;
+    app.store.sessions.push(latest);
+    app.select_session(latest_id);
+
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    let output = workspace_pointer_frame(&mut app, &ctx, Vec::new());
+
+    assert_eq!(
+        app.workspace.groups[0].tabs.last(),
+        Some(&WorkspaceTab::Session(latest_id)),
+        "new session tab is placed at the rightmost end"
+    );
+    assert_eq!(
+        app.workspace.active(),
+        Some(&WorkspaceTab::Session(latest_id))
+    );
+
+    let add = session_254_add_rect(&app, &output);
+    let col_right = project_column_right(&app);
+    let visible_latest = output.shapes.iter().any(|shape| match &shape.shape {
+        egui::Shape::Text(t) => {
+            t.pos.x > col_right
+                && t.pos.y < add.bottom()
+                && t.galley.text() == "latest-rightmost"
+                && {
+                    let shown = t
+                        .galley
+                        .rect
+                        .translate(t.pos.to_vec2())
+                        .intersect(shape.clip_rect);
+                    shown.is_positive() && shown.right() <= add.left()
+                }
+        }
+        _ => false,
+    });
+    assert!(
+        visible_latest,
+        "newly activated rightmost tab must be scrolled into view to the left of +"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 pub(crate) fn project_rename_commits_trims_persists_resets_and_guards() {
     let (mut app, root, first, second) = project_329_two_projects("project-rename-state");
@@ -113642,4 +114309,289 @@ pub(crate) fn project_rename_i18n_translations() {
             assert_ne!(tr(key), key, "KO missing translation for {key}");
         }
     });
+}
+
+#[test]
+pub(crate) fn workspace_pane_place_and_confirm_keep_root_folder_empty() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (mut app, project, root) = launch_screen_fixture("pane-root-folder");
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.project_id = project.id;
+        session.worktree_path = Some(project.path.clone());
+        let session_id = session.id;
+        app.store.sessions.push(session);
+        app.select_session(session_id);
+
+        let (found_project, path) = app.workspace_pane_place(None).expect("pane place");
+        assert_eq!(found_project.id, project.id);
+        assert!(
+            path.is_empty(),
+            "root folder must map to project root, not worktree path: {path:?}"
+        );
+
+        app.recent_agent_settings.agents.insert(
+            "claude".into(),
+            AgentLaunchSettings {
+                mode: "bypassPermissions".into(),
+                ..Default::default()
+            },
+        );
+        app.launch_workspace_agent(crate::launch_menu::LaunchPlace::Pane(None), "claude");
+        assert!(app.launch_sheet_open);
+        assert!(app.session_path_input.is_empty());
+        assert_eq!(app.session_path_project, None);
+
+        let context = egui::Context::default();
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            texts.iter().any(|t| t == tr("プロジェクト直下")),
+            "root launch shows プロジェクト直下: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "worktree"),
+            "root launch must not show worktree: {texts:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn column_project_add_and_launch_setup_clear_stale_worktree_state() {
+    let (mut app, project_a, root) = launch_screen_fixture("column-stale-wt");
+    let project_b_dir = root.join("project-b");
+    let wt_a = root.join("wt-a");
+    fs::create_dir_all(&project_b_dir).unwrap();
+    fs::create_dir_all(&wt_a).unwrap();
+    let mut dep_a = test_session(Uuid::new_v4(), SessionStatus::Active);
+    dep_a.project_id = project_a.id;
+    let dep_a_id = dep_a.id;
+    app.store.sessions.push(dep_a);
+
+    app.page = Page::Sessions;
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_a.id);
+    app.depends_on_input = Some(dep_a_id);
+
+    app.apply_column_project_folder(Some(project_b_dir.clone()));
+
+    let project_b_id = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id != project_a.id)
+        .expect("project B registered")
+        .id;
+    assert_eq!(app.selected_project, Some(project_b_id));
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    assert_eq!(app.depends_on_input, None);
+    assert!(notice_is_brief(&app.notice, &app.brief_notice));
+
+    // Even if `selected_project` already points to project B without calling `select_project`,
+    // `open_project_session_setup` drops foreign paths, redundant root paths, and foreign deps.
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_a.id);
+    app.depends_on_input = Some(dep_a_id);
+    app.open_project_session_setup(project_b_id);
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    assert_eq!(app.depends_on_input, None);
+
+    app.session_path_input = project_b_dir.display().to_string();
+    app.session_path_project = Some(project_b_id);
+    app.open_project_session_setup(project_b_id);
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+
+    // Launching clears the worktree path once the session is queued/started.
+    let mut dep_b = test_session(Uuid::new_v4(), SessionStatus::Active);
+    dep_b.project_id = project_b_id;
+    let dep_b_id = dep_b.id;
+    app.store.sessions.push(dep_b);
+    app.select_agent("gemini");
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_b_id);
+    app.depends_on_input = Some(dep_b_id);
+    app.launch_session();
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn switching_launch_project_preserves_pinned_acknowledgement_only() {
+    let (mut app, project, root) = launch_screen_fixture("switch-pinned-ack");
+    let other_dir = root.join("other");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other = Project {
+        id: Uuid::new_v4(),
+        name: "other".into(),
+        path: other_dir.canonicalize().unwrap(),
+        added_at: 0,
+    };
+    app.store.projects.push(other.clone());
+    app.page = Page::Home;
+
+    app.select_agent("gemini");
+    app.toggle_launch_flag(agent_flag("gemini", "skip-permissions").unwrap(), true);
+    app.acknowledged_launch = Some(app.pending_launch());
+    app.pin_launch_settings();
+
+    app.open_project_session_setup(project.id);
+    assert!(app.launch_acknowledged());
+    assert!(app.launch_ready(&project));
+
+    app.switch_launch_project(other.id);
+    assert!(
+        app.launch_acknowledged(),
+        "pinned acknowledgement survives project switch when form still matches pin"
+    );
+    assert!(app.launch_ready(&other));
+
+    // Editing away from the pin before switching still clears consent.
+    app.select_agent("claude");
+    app.toggle_launch_flag(agent_flag("claude", "skip-permissions").unwrap(), true);
+    app.acknowledged_launch = Some(app.pending_launch());
+    app.switch_launch_project(project.id);
+    assert!(
+        !app.launch_acknowledged(),
+        "edited/unpinned dangerous settings still require fresh consent"
+    );
+    assert!(!app.launch_ready(&project));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn launch_sheet_footer_hides_brief_success_notices_and_shows_refusals() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (mut app, project, root) = launch_screen_fixture("sheet-notice-filter");
+        app.open_project_session_setup(project.id);
+        let success = tr("エージェントセッションを起動し、アプリ内ターミナルで開きました。");
+        app.persist_external_transition(
+            success,
+            tr("エージェントセッションは tmux で起動しました"),
+        );
+
+        let context = egui::Context::default();
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            !texts.iter().any(|t| t == success),
+            "brief success toast must not show in launch sheet footer: {texts:?}"
+        );
+
+        let refusal = tr("その作業ディレクトリは別のプロジェクト用に選択されています。worktree を選び直してください。");
+        app.notice = Some(refusal.into());
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            texts.iter().any(|t| t == refusal),
+            "persistent launch refusal must remain visible in launch sheet footer: {texts:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// Claude Code prints its source links as OSC 8 hyperlinks. The pane dropped
+/// only the `ESC`, so `]8;id=…;https://…\` was drawn beside the label, and the
+/// URL the pane then found ran into the label: `…/7426039/\Kindel`.
+const OSC8_LINE: &str = "出典は \x1b]8;id=qbe8v9;https://www.pexels.com/video/man-doing-exercise-7426039/\x1b\\Kindel Media · Pexels\x1b]8;;\x1b\\です。";
+
+#[test]
+pub(crate) fn an_osc8_hyperlink_draws_only_its_label() {
+    let palette = AppTheme::Dark.palette();
+    let lines = terminal_line_layouts(
+        &format!("{OSC8_LINE}\n\x1b]0;title\x07\x1b[31mred\x1b[0m\nkept \x1b]8;;https://cut"),
+        palette,
+    );
+    assert_eq!(lines[0].text, "出典は Kindel Media · Pexelsです。");
+    // BEL closes an OSC as well as `ESC \`, and colour after it still applies.
+    assert_eq!(lines[1].text, "red");
+    assert_eq!(lines[1].sections[0].format.color, palette.danger);
+    // A sequence the line ends inside is not text.
+    assert_eq!(lines[2].text, "kept ");
+}
+
+#[test]
+pub(crate) fn an_osc8_hyperlink_opens_its_own_url_from_its_label() {
+    let links = terminal_hyperlinks(OSC8_LINE);
+    assert_eq!(
+        links,
+        vec![TerminalTarget {
+            // `出典は ` is three double-width characters and a space.
+            column: 7,
+            columns: terminal_display_columns("Kindel Media · Pexels"),
+            kind: TerminalTargetKind::Url(
+                "https://www.pexels.com/video/man-doing-exercise-7426039/".to_owned()
+            ),
+        }]
+    );
+    // Only web links: a friendly label is not a way to hand `open` a file or
+    // an application scheme.
+    for uri in [
+        "file:///etc/passwd",
+        "x-apple.systempreferences:",
+        "https://a b",
+    ] {
+        let line = format!("\x1b]8;;{uri}\x07label\x1b]8;;\x07");
+        assert_eq!(terminal_hyperlinks(&line), Vec::new(), "{uri}");
+    }
+    // An unclosed link runs to the end of the line, as a terminal draws it.
+    assert_eq!(
+        terminal_hyperlinks("\x1b]8;;https://x.test/\x07\x1b[1mopen")[0].columns,
+        4
+    );
+}
+
+#[test]
+pub(crate) fn hovering_an_osc8_label_opens_the_link_not_the_label() {
+    let palette = AppTheme::Dark.palette();
+    let lines = terminal_line_layouts(OSC8_LINE, palette);
+    let text = lines[0].text.clone();
+    let probe = |raw_output: &str| {
+        let ctx = egui::Context::default();
+        let mut hovered = None;
+        let mut cell = egui::Vec2::ZERO;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| cell = terminal_cell_size(ui));
+        });
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(800.0, cell.y));
+        // On `Media`, the middle of the label.
+        let pointer = egui::pos2(15.5 * cell.x, row.center().y);
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    hovered = terminal_row_links(
+                        ui,
+                        &text,
+                        row,
+                        cell,
+                        &mut TerminalLinkOverlay {
+                            resolved: &HashMap::new(),
+                            unresolved: &mut Vec::new(),
+                            palette,
+                            raw_output: Some(raw_output),
+                        },
+                    );
+                });
+            },
+        );
+        hovered
+    };
+    assert_eq!(
+        probe(OSC8_LINE),
+        Some(TerminalTargetKind::Url(
+            "https://www.pexels.com/video/man-doing-exercise-7426039/".to_owned()
+        ))
+    );
+    // A capture that has moved on since the row was laid out is not trusted.
+    assert_eq!(probe(&OSC8_LINE.replace("Kindel", "Other")), None);
 }

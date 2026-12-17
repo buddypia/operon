@@ -34,12 +34,32 @@ pub(crate) struct SidebarProjectData {
     pub(crate) rows: Vec<SidebarRowData>,
 }
 
+/// One line of the column, top to bottom (change 353): a group's heading,
+/// or a project, by its index in `SidebarViewData::projects`, with the group
+/// it is drawn in.
+#[derive(Clone, Debug)]
+pub(crate) enum SidebarLine {
+    Group {
+        id: Uuid,
+        name: String,
+        folded: bool,
+        members: usize,
+    },
+    Project {
+        index: usize,
+        group: Option<Uuid>,
+    },
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct SidebarViewData {
     pub(crate) filtering: bool,
     pub(crate) has_any_projects: bool,
     pub(crate) has_matches: bool,
     pub(crate) projects: Vec<SidebarProjectData>,
+    pub(crate) lines: Vec<SidebarLine>,
+    /// Every group, in the column's order, for 「グループへ移動」.
+    pub(crate) groups: Vec<(Uuid, String)>,
 }
 
 #[derive(Default)]
@@ -190,6 +210,7 @@ impl OperonApp {
         self.session_arrangement.projects.hash(&mut h);
         self.session_arrangement.sessions.hash(&mut h);
         self.session_arrangement.pinned.hash(&mut h);
+        self.session_arrangement.groups.hash(&mut h);
         let mut unfolded_hash = UnorderedHash::default();
         for id in &self.session_arrangement.unfolded {
             unfolded_hash.insert(id);
@@ -339,16 +360,74 @@ impl OperonApp {
                 },
             );
         }
+        let (lines, groups) = self.sidebar_lines(&projects, filtering);
         let data = Arc::new(SidebarViewData {
             filtering,
             has_any_projects,
             has_matches,
             projects,
+            lines,
+            groups,
         });
         self.sidebar_view_cache.fingerprint = Some(fp);
         self.sidebar_view_cache.data = Arc::clone(&data);
         self.sidebar_view_cache.builds += 1;
         data
+    }
+
+    /// The column's lines (change 353): 「未分類」 first, then the top-level
+    /// items, each group's heading followed by its members unless folded.
+    /// A filter unfolds every group and leaves out one with no match.
+    fn sidebar_lines(
+        &self,
+        projects: &[SidebarProjectData],
+        filtering: bool,
+    ) -> (Vec<SidebarLine>, Vec<(Uuid, String)>) {
+        let index_of = |id: Uuid| projects.iter().position(|project| project.id == id);
+        let mut lines = projects
+            .iter()
+            .enumerate()
+            .filter(|(_, project)| project.unsorted)
+            .map(|(index, _)| SidebarLine::Project { index, group: None })
+            .collect::<Vec<_>>();
+        let mut groups = Vec::new();
+        for item in self.project_column_tree() {
+            match item {
+                ColumnItem::Project(id) => {
+                    if let Some(index) = index_of(id) {
+                        lines.push(SidebarLine::Project { index, group: None });
+                    }
+                }
+                ColumnItem::Group { id, members } => {
+                    let Some(group) = self.session_arrangement.groups.iter().find(|g| g.id == id)
+                    else {
+                        continue;
+                    };
+                    groups.push((id, group.name.clone()));
+                    let shown = members
+                        .iter()
+                        .filter_map(|member| index_of(*member))
+                        .collect::<Vec<_>>();
+                    if filtering && shown.is_empty() {
+                        continue;
+                    }
+                    let folded = group.folded && !filtering;
+                    lines.push(SidebarLine::Group {
+                        id,
+                        name: group.name.clone(),
+                        folded,
+                        members: members.len(),
+                    });
+                    if !folded {
+                        lines.extend(shown.into_iter().map(|index| SidebarLine::Project {
+                            index,
+                            group: Some(id),
+                        }));
+                    }
+                }
+            }
+        }
+        (lines, groups)
     }
 
     /// Add newly available live sessions once — every project's, each into
@@ -762,9 +841,14 @@ impl OperonApp {
     /// this run and says so.
     pub(crate) fn commit_session_arrangement(&mut self, mut arrangement: SessionArrangement) {
         let (projects, sessions) = (&self.store.projects, &self.store.sessions);
+        let is_project = |id: &Uuid| projects.iter().any(|project| project.id == *id);
+        for group in &mut arrangement.groups {
+            group.projects.retain(is_project);
+        }
+        let groups = &arrangement.groups;
         arrangement
             .projects
-            .retain(|id| projects.iter().any(|project| project.id == *id));
+            .retain(|id| is_project(id) || groups.iter().any(|group| group.id == *id));
         arrangement
             .sessions
             .retain(|id| sessions.iter().any(|session| session.id == *id));
@@ -1494,6 +1578,7 @@ impl OperonApp {
 
     /// One level of a move inside the session column, once its targets are
     /// drawn.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ui_column_drop(
         &mut self,
         ui: &egui::Ui,
@@ -1502,6 +1587,7 @@ impl OperonApp {
         slot: Option<usize>,
         span: egui::Rangef,
         gap: f32,
+        workspace_order: bool,
     ) {
         let Some(slot) = slot else {
             return;
@@ -1512,25 +1598,45 @@ impl OperonApp {
                 .hline(span, y, egui::Stroke::new(2.0_f32, palette.accent));
         }
         if ui.input(|i| i.pointer.primary_released()) {
-            self.finish_column_drag(drag, &targets.ids, slot);
+            self.finish_column_drag_ordered(drag, &targets.ids, slot, workspace_order);
         }
     }
 
-    /// Ends a move inside the session column.
+    /// Ends a move inside the session column (test-only direct entry point).
+    #[cfg(test)]
     pub(crate) fn finish_column_drag(&mut self, drag: ColumnDrag, visible: &[Uuid], slot: usize) {
+        self.finish_column_drag_ordered(drag, visible, slot, false);
+    }
+
+    fn finish_column_drag_ordered(
+        &mut self,
+        drag: ColumnDrag,
+        visible: &[Uuid],
+        slot: usize,
+        workspace_order: bool,
+    ) {
         let mut arrangement = self.session_arrangement.clone();
         match drag {
-            ColumnDrag::Project(moved) => {
-                let mut projects = self.store.projects.iter().collect::<Vec<_>>();
-                sort_column_projects(&mut projects, &arrangement);
-                let mut order = projects
-                    .iter()
-                    .map(|project| project.id)
-                    .collect::<Vec<_>>();
-                if !place(&mut order, moved, visible, slot) {
+            // The terminal page's flat list (change 353): the project joins
+            // the group of the row it is dropped before, or the top level.
+            ColumnDrag::Project(moved) | ColumnDrag::Group(moved) => {
+                if !slot_moves(visible, moved, slot) {
                     return;
                 }
-                arrangement.projects = order;
+                let before = visible.get(slot).copied();
+                let group = before.and_then(|anchor| {
+                    arrangement
+                        .groups
+                        .iter()
+                        .find(|group| group.projects.contains(&anchor))
+                        .map(|group| group.id)
+                });
+                let drop = match group {
+                    Some(group) => ColumnDrop::Group { group, before },
+                    None => ColumnDrop::Top { before },
+                };
+                self.apply_column_drop(moved, drop);
+                return;
             }
             ColumnDrag::Session { project, session } => {
                 let mut sessions = self
@@ -1539,7 +1645,11 @@ impl OperonApp {
                     .iter()
                     .filter(|candidate| candidate.project_id == project)
                     .collect::<Vec<_>>();
-                sort_column_sessions(&mut sessions, &arrangement);
+                if workspace_order {
+                    sort_workspace_sessions(&mut sessions, &arrangement);
+                } else {
+                    sort_column_sessions(&mut sessions, &arrangement);
+                }
                 let mut order = sessions
                     .iter()
                     .map(|candidate| candidate.id)

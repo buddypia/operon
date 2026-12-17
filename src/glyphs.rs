@@ -143,6 +143,10 @@ pub(crate) const ICON_UNSORTED: &str = icons::TRAY;
 pub(crate) const ICON_ADD_PROJECT: &str = icons::FOLDER_PLUS;
 /// 「プロジェクトを削除」, drawn in the danger colour (change 331).
 pub(crate) const ICON_DELETE: &str = icons::TRASH;
+/// A project group's heading and its 「グループへ移動」 entries (change 353).
+pub(crate) const ICON_GROUP: &str = icons::FOLDERS;
+/// 「グループを作成」 (change 353).
+pub(crate) const ICON_ADD_GROUP: &str = icons::FOLDER_SIMPLE_PLUS;
 /// 「全体を表示」 on the knowledge map: fit every point in view.
 pub(crate) const ICON_FIT: &str = icons::ARROWS_OUT;
 
@@ -223,6 +227,8 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_MOVE", ICON_MOVE),
     ("ICON_UNSORTED", ICON_UNSORTED),
     ("ICON_ADD_PROJECT", ICON_ADD_PROJECT),
+    ("ICON_GROUP", ICON_GROUP),
+    ("ICON_ADD_GROUP", ICON_ADD_GROUP),
     ("ICON_DELETE", ICON_DELETE),
     ("ICON_FIT", ICON_FIT),
 ];

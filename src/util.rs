@@ -333,7 +333,7 @@ pub(crate) fn strip_terminal_escapes(text: &str) -> String {
 /// `BEL` and `ESC \` both close one. xterm has accepted either for decades and
 /// the agent CLIs use both, so a reader that knows only the standard one stops
 /// at the wrong byte on half the terminals it meets.
-fn operating_system_command_end(bytes: &[u8], start: usize) -> Option<usize> {
+pub(crate) fn operating_system_command_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut index = start;
     while index < bytes.len() {
         match bytes[index] {

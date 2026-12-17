@@ -17,6 +17,8 @@ pub(crate) mod launch_projects;
 pub(crate) mod meter_view;
 mod panicked_job;
 pub(crate) mod ports_view;
+pub(crate) mod project_groups;
+pub(crate) use project_groups::*;
 pub(crate) mod project_rename;
 pub(crate) mod relaunch;
 pub(crate) mod screens;
@@ -37,7 +39,9 @@ pub(crate) use knowledge::*;
 pub(crate) use launch_menu::LaunchPlace;
 pub(crate) use launch_projects::*;
 pub(crate) use relaunch::*;
-pub(crate) use session_order::{registered_projects, session_can_move, session_runs_at_home};
+pub(crate) use session_order::{
+    registered_projects, session_can_move, session_runs_at_home, SidebarLine,
+};
 #[cfg(test)]
 pub(crate) use terminal_output::{stream_coalesce_delay, terminal_echo_poll_wait};
 pub(crate) use terminal_output::{
@@ -928,6 +932,11 @@ pub(crate) struct OperonApp {
     /// A project heading or a session row being dragged in the session
     /// page's column (change 285 added the rows).
     pub(crate) workspace_column_drag: Option<ColumnDrag>,
+    /// The project group whose name is being edited in the column, and the
+    /// editor's text (change 353).
+    pub(crate) renaming_group: Option<Uuid>,
+    pub(crate) group_rename_input: String,
+    pub(crate) group_rename_needs_focus: bool,
     pub(crate) project_workspaces: HashMap<Uuid, (WorkspaceTabs, Option<Uuid>)>,
     /// A tab closed by the person stays closed when that project is revisited.
     pub(crate) workspace_seen_sessions: HashSet<Uuid>,
@@ -971,6 +980,9 @@ pub(crate) struct OperonApp {
     /// One syntax/preview cache per visible group, bounded by PANE_MAX.
     pub(crate) workspace_editor_caches:
         HashMap<Uuid, (EditorTextLayoutCache, MarkdownPreviewCache)>,
+    /// Last active tab scrolled into view per workspace group, so a newly
+    /// opened rightmost tab is shown without fighting manual horizontal scroll.
+    pub(crate) workspace_scrolled_active_tabs: HashMap<Uuid, WorkspaceTab>,
     pub(crate) workspace_editor_jumps: HashMap<DocumentId, usize>,
     /// The rect the session workspace was last drawn into; a dock move is
     /// judged against it (change 146).
@@ -1455,6 +1467,9 @@ impl OperonApp {
             workspace_initialized: false,
             workspace_project: None,
             workspace_column_drag: None,
+            renaming_group: None,
+            group_rename_input: String::new(),
+            group_rename_needs_focus: false,
             project_workspaces: HashMap::new(),
             workspace_seen_sessions: HashSet::new(),
             saved_workspace_layout: None,
@@ -1474,6 +1489,7 @@ impl OperonApp {
             workspace_drag: None,
             workspace_editor_views: HashMap::new(),
             workspace_editor_caches: HashMap::new(),
+            workspace_scrolled_active_tabs: HashMap::new(),
             workspace_editor_jumps: HashMap::new(),
             dock_area: None,
             session_file_filter: String::new(),
@@ -5110,6 +5126,8 @@ impl OperonApp {
         self.session_name_input.clear();
         self.resume_conversation_input.clear();
         self.depends_on_input = None;
+        self.session_path_input.clear();
+        self.session_path_project = None;
         if should_queue {
             self.notice = Some(tr("依存セッションの完了までキューに入れました。").into());
         } else {
@@ -5133,8 +5151,13 @@ impl OperonApp {
             self.notice = Some(tr("先にプロジェクトを選んでください。").into());
             return;
         };
+        let before = self.store.sessions.len();
         let input = self.session_path_input.clone();
         self.launch_empty_session_at(project, self.session_path_project, &input);
+        if self.store.sessions.len() > before {
+            self.session_path_input.clear();
+            self.session_path_project = None;
+        }
     }
 
     pub(crate) fn launch_workspace_terminal(&mut self, group: Option<Uuid>) {
@@ -6266,6 +6289,36 @@ impl OperonApp {
             // workspace's terminal context before saving its tab layout.
             self.set_terminal_session_context(workspace_context);
             self.select_workspace_project(project_id);
+        }
+        // If `selected_project` already held `project_id` (e.g., via workspace
+        // switching), `select_project` skipped resetting the draft; drop any path
+        // or dependency tied to another project, or a redundant root folder path.
+        let project_path = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .map(|project| project.path.clone());
+        let trimmed_path = self.session_path_input.trim();
+        let foreign_path =
+            !trimmed_path.is_empty() && self.session_path_project != Some(project_id);
+        let root_path = !trimmed_path.is_empty()
+            && project_path
+                .as_deref()
+                .is_some_and(|root| same_folder(Path::new(trimmed_path), root));
+        if foreign_path || root_path {
+            self.session_path_input.clear();
+            self.session_path_project = None;
+        }
+        if let Some(dep_id) = self.depends_on_input {
+            let same_project = self
+                .store
+                .sessions
+                .iter()
+                .any(|session| session.id == dep_id && session.project_id == project_id);
+            if !same_project {
+                self.depends_on_input = None;
+            }
         }
         self.apply_pinned_launch();
         self.launch_project_filter.clear();
@@ -7480,6 +7533,15 @@ pub(crate) fn resolve_session_path(project_path: &Path, input: &str) -> UiResult
         return Err(tr("選択した作業ディレクトリが存在しません。").into());
     }
     Ok(candidate.canonicalize().unwrap_or(candidate))
+}
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
 }
 pub(crate) fn resolve_selected_session_path(
     project_id: Uuid,

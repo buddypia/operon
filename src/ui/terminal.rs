@@ -379,12 +379,93 @@ pub(crate) fn append_terminal_line(
             }
             index = sequence_end + 1;
             text_start = index;
+        } else if bytes.get(esc_index + 1) == Some(&b']') {
+            // OSC: a hyperlink (`ESC ]8;;URL ESC \`), a window title, and the
+            // like. None of it is text. Dropping only the `ESC` left
+            // `]8;id=…;https://…\` on screen beside the link's own label.
+            append_terminal_text(job, &line[text_start..esc_index], style, palette);
+            let Some(end) = crate::util::operating_system_command_end(bytes, esc_index + 2) else {
+                // Cut off by the end of the line: the rest is not text either.
+                return style;
+            };
+            index = end;
+            text_start = index;
         } else {
             index = esc_index + 1;
         }
     }
     append_terminal_text(job, &line[text_start..], style, palette);
     style
+}
+
+/// The OSC 8 hyperlinks on one captured line: where each label sits, in the
+/// cells the pane draws, and the URL it points at.
+///
+/// The label is what a terminal shows and what a click on it opens, so the URL
+/// has to come from the raw line — the laid-out row no longer carries it. Only
+/// `http`/`https` are kept: a label is chosen by whatever printed it, and an
+/// arbitrary scheme behind a friendly label is not something to hand to `open`.
+pub(crate) fn terminal_hyperlinks(line: &str) -> Vec<TerminalTarget> {
+    let bytes = line.as_bytes();
+    let mut links = Vec::new();
+    let mut column = 0usize;
+    let mut open: Option<(usize, String)> = None;
+    let mut text_start = 0;
+    let mut index = 0;
+    let mut close = |open: &mut Option<(usize, String)>, column: usize| {
+        if let Some((start, url)) = open.take() {
+            if column > start {
+                links.push(TerminalTarget {
+                    column: start,
+                    columns: column - start,
+                    kind: TerminalTargetKind::Url(url),
+                });
+            }
+        }
+    };
+
+    while let Some(esc_offset) = bytes[index..].iter().position(|&byte| byte == 0x1b) {
+        let esc_index = index + esc_offset;
+        column += terminal_display_columns(&line[text_start..esc_index]);
+        match bytes.get(esc_index + 1) {
+            Some(b'[') => {
+                let Some(offset) = bytes[esc_index + 2..]
+                    .iter()
+                    .position(|byte| (0x40..=0x7e).contains(byte))
+                else {
+                    // As `append_terminal_line` does: the rest is drawn as text.
+                    text_start = esc_index;
+                    break;
+                };
+                index = esc_index + 2 + offset + 1;
+            }
+            Some(b']') => {
+                let Some(end) = crate::util::operating_system_command_end(bytes, esc_index + 2)
+                else {
+                    close(&mut open, column);
+                    return links;
+                };
+                let body = line[esc_index + 2..end]
+                    .trim_end_matches('\u{7}')
+                    .trim_end_matches("\u{1b}\\");
+                if let Some(rest) = body.strip_prefix("8;") {
+                    // `8;params;URI` — an empty URI closes the link.
+                    let uri = rest.split_once(';').map_or("", |(_, uri)| uri);
+                    close(&mut open, column);
+                    let web = uri.starts_with("https://") || uri.starts_with("http://");
+                    if web && !uri.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+                        open = Some((column, uri.to_owned()));
+                    }
+                }
+                index = end;
+            }
+            _ => index = esc_index + 1,
+        }
+        text_start = index;
+    }
+    column += terminal_display_columns(&line[text_start..]);
+    close(&mut open, column);
+    links
 }
 
 /// One layout job per captured line. The terminal pane draws thousands of
@@ -1076,9 +1157,12 @@ pub(crate) fn terminal_rows(
 
             if !line.is_empty() && hover_pos.is_some_and(|position| row_rect.contains(position)) {
                 // Only the hovered row on screen is read for paths and links.
-                if let Some(kind) =
-                    terminal_row_links_at_pointer(ui, hover_pos, &line.text, row_rect, cell, links)
-                {
+                let raw_line = links
+                    .raw_output
+                    .and_then(|raw| raw.split('\n').nth(line_idx));
+                if let Some(kind) = terminal_row_links_at_pointer(
+                    ui, hover_pos, &line.text, raw_line, row_rect, cell, links,
+                ) {
                     under_pointer = Some(kind);
                 }
             }
@@ -2058,6 +2142,9 @@ pub(crate) struct TerminalLinkOverlay<'a> {
     /// draw path is what the draw-path/Rust invariant tests in `src/tests.rs` forbids.
     pub(crate) unresolved: &'a mut Vec<String>,
     pub(crate) palette: &'a Palette,
+    /// The captured text the rows were laid out from, one line per row. Read
+    /// only for the hovered row, for the OSC 8 links its layout has dropped.
+    pub(crate) raw_output: Option<&'a str>,
 }
 
 /// Draw the underline under everything openable on this row, and answer which
@@ -2075,13 +2162,15 @@ pub(crate) fn terminal_row_links(
     overlay: &mut TerminalLinkOverlay<'_>,
 ) -> Option<TerminalTargetKind> {
     let hover_pos = ui.input(|input| input.pointer.hover_pos());
-    terminal_row_links_at_pointer(ui, hover_pos, text, rect, cell, overlay)
+    let raw_line = overlay.raw_output.and_then(|raw| raw.split('\n').next());
+    terminal_row_links_at_pointer(ui, hover_pos, text, raw_line, rect, cell, overlay)
 }
 
 fn terminal_row_links_at_pointer(
     ui: &egui::Ui,
     hover_pos: Option<egui::Pos2>,
     text: &str,
+    raw_line: Option<&str>,
     rect: egui::Rect,
     cell: egui::Vec2,
     overlay: &mut TerminalLinkOverlay<'_>,
@@ -2091,7 +2180,21 @@ fn terminal_row_links_at_pointer(
     // nothing (change 208); a path is probed the first time it is hovered.
     let pointer = hover_pos.filter(|position| rect.contains(*position))?;
     let mut under_pointer = None;
-    for target in terminal_targets(text) {
+    // OSC 8 links first, so a label that is itself a URL opens the link's own
+    // target. The raw line is only trusted while it still lays out to the row
+    // being drawn; a capture that moved on since would place them wrongly.
+    let mut targets = raw_line
+        .filter(|raw| raw.contains("\u{1b}]8;"))
+        .map(clean_terminal_line)
+        .filter(|raw| {
+            let mut job = LayoutJob::default();
+            append_terminal_line(&mut job, raw, TerminalTextStyle::default(), overlay.palette);
+            job.text == text
+        })
+        .map(|raw| terminal_hyperlinks(&raw))
+        .unwrap_or_default();
+    targets.extend(terminal_targets(text));
+    for target in targets {
         let openable = match &target.kind {
             TerminalTargetKind::Url(_) => true,
             TerminalTargetKind::Path { path, .. } => match overlay.resolved.get(path) {
@@ -2116,7 +2219,7 @@ fn terminal_row_links_at_pointer(
             egui::pos2(rect.left() + target.column as f32 * cell.x, rect.top()),
             egui::vec2(target.columns as f32 * cell.x, cell.y),
         );
-        if span.contains(pointer) {
+        if span.contains(pointer) && under_pointer.is_none() {
             // Only on hover. A pane of permanently underlined words is a pane
             // that is harder to read than the plain text it replaced.
             ui.painter().hline(
@@ -2128,4 +2231,45 @@ fn terminal_row_links_at_pointer(
         }
     }
     under_pointer
+}
+
+/// Most wheel notches forwarded in one frame: a flung trackpad must not queue
+/// pages of reports behind the next keystroke.
+pub(crate) const TERMINAL_WHEEL_MAX_NOTCHES: u32 = 10;
+
+/// The input a native terminal would send for `notches` wheel notches at the
+/// grid cell `(column, row)` (zero-based); positive is up, toward older output.
+///
+/// Empty on the normal screen: there the history is tmux's, and the pane's
+/// own scroll area shows it. On the alternate screen the CLI keeps its
+/// history itself, so the wheel goes to it — as a mouse report in the
+/// encoding it asked for, or, when it asked for no mouse, as arrow keys, the
+/// way xterm's alternate-scroll mode does (change 355).
+pub(crate) fn terminal_wheel_input(
+    mouse: TerminalMouse,
+    notches: i32,
+    column: u16,
+    row: u16,
+) -> Vec<TerminalInput> {
+    if !mouse.alternate || notches == 0 {
+        return Vec::new();
+    }
+    let count = notches.unsigned_abs().min(TERMINAL_WHEEL_MAX_NOTCHES) as usize;
+    let up = notches > 0;
+    if !mouse.tracking {
+        let key = if up { "Up" } else { "Down" };
+        return vec![TerminalInput::Key(key.to_owned()); count];
+    }
+    // Button 64 is wheel up and 65 wheel down; reports are one-based.
+    let button: u16 = if up { 64 } else { 65 };
+    let (x, y) = (column.saturating_add(1), row.saturating_add(1));
+    let report = if mouse.sgr {
+        format!("\x1b[<{button};{x};{y}M").into_bytes()
+    } else {
+        // The legacy encoding is one byte per value offset by 32 and cannot
+        // name a cell past 223.
+        let byte = |value: u16| (value.min(223) + 32) as u8;
+        vec![0x1b, b'[', b'M', byte(button), byte(x), byte(y)]
+    };
+    vec![TerminalInput::Bytes(report.repeat(count))]
 }
