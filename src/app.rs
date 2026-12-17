@@ -980,6 +980,9 @@ pub(crate) struct OperonApp {
     /// One syntax/preview cache per visible group, bounded by PANE_MAX.
     pub(crate) workspace_editor_caches:
         HashMap<Uuid, (EditorTextLayoutCache, MarkdownPreviewCache)>,
+    /// Last active tab scrolled into view per workspace group, so a newly
+    /// opened rightmost tab is shown without fighting manual horizontal scroll.
+    pub(crate) workspace_scrolled_active_tabs: HashMap<Uuid, WorkspaceTab>,
     pub(crate) workspace_editor_jumps: HashMap<DocumentId, usize>,
     /// The rect the session workspace was last drawn into; a dock move is
     /// judged against it (change 146).
@@ -1486,6 +1489,7 @@ impl OperonApp {
             workspace_drag: None,
             workspace_editor_views: HashMap::new(),
             workspace_editor_caches: HashMap::new(),
+            workspace_scrolled_active_tabs: HashMap::new(),
             workspace_editor_jumps: HashMap::new(),
             dock_area: None,
             session_file_filter: String::new(),

@@ -68,11 +68,20 @@ pub(crate) struct GroupBlock {
 /// items — a group as its whole block — and each group's drawn members.
 #[derive(Debug, Default)]
 pub(crate) struct ProjectTargets {
+    /// A filter lists every match, whatever a group's fold.
+    pub(crate) filtering: bool,
     pub(crate) top: Vec<(Uuid, egui::Rect)>,
     pub(crate) blocks: Vec<GroupBlock>,
 }
 
 impl ProjectTargets {
+    pub(crate) fn new(filtering: bool) -> Self {
+        Self {
+            filtering,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn push_group(&mut self, id: Uuid, header: egui::Rect) {
         self.top.push((id, header));
         self.blocks.push(GroupBlock {
@@ -89,10 +98,10 @@ impl ProjectTargets {
         &mut self,
         id: Uuid,
         rect: egui::Rect,
-        in_group: bool,
+        in_group: Option<Uuid>,
         unsorted: bool,
     ) {
-        match self.blocks.last_mut().filter(|_| in_group) {
+        match self.blocks.last_mut().filter(|_| in_group.is_some()) {
             Some(block) => {
                 block.members.push((id, rect));
                 block.block = block.block.union(rect);
@@ -423,6 +432,15 @@ impl OperonApp {
 /// disclosure button, so a member's sits under the group's name.
 pub(crate) const PROJECT_GROUP_INDENT: f32 = 20.0;
 
+/// A project heading's margin, indented under its group (change 353).
+pub(crate) fn project_heading_margin(in_group: Option<Uuid>) -> egui::Margin {
+    let indent = in_group.map_or(0.0, |_| PROJECT_GROUP_INDENT);
+    egui::Margin {
+        left: (SPACE_XS + indent) as i8,
+        ..egui::Margin::symmetric(SPACE_XS as i8, 0)
+    }
+}
+
 impl OperonApp {
     /// A group's heading in the session page's column: its disclosure, its
     /// name — a drag handle, double-click or the menu to rename — and how
@@ -547,7 +565,10 @@ impl OperonApp {
     }
 
     /// A project into `group`, last, or out of its group with `None`.
-    pub(crate) fn regroup_project(&mut self, project: Uuid, group: Option<Uuid>) {
+    pub(crate) fn regroup_project(&mut self, regroup: Option<(Uuid, Option<Uuid>)>) {
+        let Some((project, group)) = regroup else {
+            return;
+        };
         match group {
             Some(group) => {
                 self.apply_column_drop(
@@ -584,9 +605,9 @@ impl OperonApp {
         &mut self,
         ui: &mut egui::Ui,
         line: &SidebarLine,
-        filtering: bool,
         targets: &mut ProjectTargets,
     ) -> Option<(usize, Option<Uuid>)> {
+        let filtering = targets.filtering;
         match line {
             SidebarLine::Group {
                 id,
@@ -603,14 +624,32 @@ impl OperonApp {
         }
     }
 
+    /// Where a drag over the column lands: a session among its project's
+    /// rows; a project or a group in the tree (change 353).
     pub(crate) fn ui_project_column_drop(
         &mut self,
         ui: &egui::Ui,
         drag: ColumnDrag,
-        pos: egui::Pos2,
-        targets: &ProjectTargets,
+        pos: Option<egui::Pos2>,
+        (targets, sessions): (&ProjectTargets, &ColumnTargets),
         view: egui::Rect,
     ) {
+        if let ColumnDrag::Session { .. } = drag {
+            let slot = sessions.slot(drag.moved(), pos);
+            self.ui_column_drop(
+                ui,
+                drag,
+                sessions,
+                slot,
+                view.x_range(),
+                SIDEBAR_ROW_GAP,
+                true,
+            );
+            return;
+        }
+        let Some(pos) = pos else {
+            return;
+        };
         let (drop, mark) = match drag {
             ColumnDrag::Group(_) => group_drop_at(pos, &targets.top, SPACE_XS),
             _ => project_drop_at(pos, &targets.top, &targets.blocks, SPACE_XS, SPACE_XS),

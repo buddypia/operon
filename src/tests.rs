@@ -68401,8 +68401,8 @@ fn workspace_project_rows_keep_the_tab_order_and_open_on_click() {
     let (mut app, _populated, empty, first, second) = status_column_fixture(&root);
     // Unfolded, so the empty project says so (change 311).
     app.session_arrangement.unfolded.push(empty);
-    // The newer of the two, so the one order lists it first.
-    app.store.sessions[0].created_at += 10;
+    // The newer of the two, so the one order lists it after `first` (rightmost).
+    app.store.sessions[1].created_at += 10;
     app.select_session(second);
     let ctx = egui::Context::default();
     workspace_pointer_frame(&mut app, &ctx, Vec::new());
@@ -70923,7 +70923,7 @@ pub(crate) fn session_column_project_heading_keeps_its_operations() {
         "toggle_project_fold",
         "open_project_session_setup(project.id)",
         "Some(ColumnDrag::Project(project.id))",
-        "targets.push_project(project_id, card.response.rect, grouped, unsorted)",
+        "targets.push_project(project_id, card.response.rect, in_group, project.unsorted)",
         "open_detail = Some(project_id)",
     ] {
         assert!(
@@ -81138,9 +81138,9 @@ fn session_285_rows_and_tabs_share_one_order() {
     );
     let ctx = egui::Context::default();
     let output = session_285_frame(&mut app, &ctx);
-    let newest_first = vec!["newest", "middle", "oldest"];
-    assert_eq!(session_285_rows(&output, &names), newest_first, "rows");
-    assert_eq!(session_285_tabs(&output, &names), newest_first, "tabs");
+    let oldest_first = vec!["oldest", "middle", "newest"];
+    assert_eq!(session_285_rows(&output, &names), oldest_first, "rows");
+    assert_eq!(session_285_tabs(&output, &names), oldest_first, "tabs");
     // An arranged order moves both.
     app.session_arrangement.sessions = vec![ids[1], ids[0], ids[2]];
     let front = app.workspace.active().cloned();
@@ -81196,16 +81196,16 @@ fn session_285_dragging_a_row_reorders_its_tabs() {
     let (mut app, _project, ids) = session_285_app(&root, &names);
     let ctx = egui::Context::default();
     let output = session_285_frame(&mut app, &ctx);
-    let from = column_rect(&output, "oldest").unwrap().center();
-    let to = column_rect(&output, "newest").unwrap().left_top() - egui::vec2(0.0, 3.0);
+    let from = column_rect(&output, "newest").unwrap().center();
+    let to = column_rect(&output, "oldest").unwrap().left_top() - egui::vec2(0.0, 3.0);
     workspace_drag_positions(&mut app, &ctx, from, to);
-    let moved = vec!["oldest", "newest", "middle"];
+    let moved = vec!["newest", "oldest", "middle"];
     let output = session_285_frame(&mut app, &ctx);
     assert_eq!(session_285_rows(&output, &names), moved, "rows");
     assert_eq!(session_285_tabs(&output, &names), moved, "tabs follow");
     assert_eq!(
         load_session_arrangement(&app.data_file).sessions,
-        vec![ids[0], ids[2], ids[1]],
+        vec![ids[2], ids[0], ids[1]],
         "the order file holds the move"
     );
     fs::remove_dir_all(root).unwrap();
@@ -81310,16 +81310,16 @@ fn session_285_dragging_a_tab_reorders_the_rows() {
             .find(|rect| rect.left() > right)
             .unwrap()
     };
-    let from = tab(&output, "oldest").center();
-    let to = tab(&output, "newest").center();
+    let from = tab(&output, "newest").center();
+    let to = tab(&output, "oldest").center();
     workspace_drag_positions(&mut app, &ctx, from, to);
-    let moved = vec!["oldest", "newest", "middle"];
+    let moved = vec!["newest", "oldest", "middle"];
     let output = session_285_frame(&mut app, &ctx);
     assert_eq!(session_285_tabs(&output, &names), moved, "the drop holds");
     assert_eq!(session_285_rows(&output, &names), moved, "rows follow");
     assert_eq!(
         load_session_arrangement(&app.data_file).sessions,
-        vec![ids[0], ids[2], ids[1]]
+        vec![ids[2], ids[0], ids[1]]
     );
     fs::remove_dir_all(root).unwrap();
 }
@@ -81332,24 +81332,24 @@ fn session_285_pin_from_row_or_tab_moves_it_first_in_both() {
     let ctx = egui::Context::default();
     // From the row.
     let output = session_285_frame(&mut app, &ctx);
-    let row = column_rect(&output, "oldest").unwrap().center();
+    let row = column_rect(&output, "newest").unwrap().center();
     session_285_click(&mut app, &ctx, row, egui::PointerButton::Secondary);
     let menu = workspace_pointer_frame(&mut app, &ctx, Vec::new());
     let entry = drawn_text_rect(&menu, |text| text == "ピン留め").expect("the row offers ピン留め");
     session_285_click(&mut app, &ctx, entry.center(), egui::PointerButton::Primary);
-    assert!(app.is_session_pinned(ids[0]));
+    assert!(app.is_session_pinned(ids[2]));
     let output = session_285_frame(&mut app, &ctx);
-    let pinned_first = vec!["oldest", "newest", "middle"];
+    let pinned_first = vec!["newest", "oldest", "middle"];
     assert_eq!(session_285_rows(&output, &names), pinned_first, "rows");
     assert_eq!(session_285_tabs(&output, &names), pinned_first, "tabs");
-    let oldest = column_rect(&output, "oldest").unwrap();
+    let newest = column_rect(&output, "newest").unwrap();
     assert!(
-        column_line(&output, oldest).iter().any(|t| t == ICON_PIN),
+        column_line(&output, newest).iter().any(|t| t == ICON_PIN),
         "the row shows its pin"
     );
     // From the tab: 「ピン留めを外す」 on the pinned one.
     let right = column_right(&output);
-    let tab = drawn_text_rects(&output, |text| text == "oldest")
+    let tab = drawn_text_rects(&output, |text| text == "newest")
         .into_iter()
         .find(|rect| rect.left() > right)
         .unwrap();
@@ -81358,11 +81358,11 @@ fn session_285_pin_from_row_or_tab_moves_it_first_in_both() {
     let entry = drawn_text_rect(&menu, |text| text == "ピン留めを外す")
         .expect("the tab offers ピン留めを外す");
     session_285_click(&mut app, &ctx, entry.center(), egui::PointerButton::Primary);
-    assert!(!app.is_session_pinned(ids[0]));
+    assert!(!app.is_session_pinned(ids[2]));
     let output = session_285_frame(&mut app, &ctx);
     assert_eq!(
         session_285_tabs(&output, &names),
-        vec!["newest", "middle", "oldest"],
+        vec!["oldest", "middle", "newest"],
         "unpinned, it goes back to its place"
     );
     fs::remove_dir_all(root).unwrap();
@@ -81597,7 +81597,7 @@ fn session_286_row_menu_closes_the_tab() {
         "the row offers 閉じる"
     );
     let output = session_285_frame(&mut app, &ctx);
-    let left = vec!["newest", "oldest"];
+    let left = vec!["oldest", "newest"];
     assert_eq!(session_285_rows(&output, &names), left, "the row is gone");
     assert_eq!(session_285_tabs(&output, &names), left, "and its tab");
     assert!(!app.session_has_a_tab(ids[1]));
@@ -81631,7 +81631,7 @@ fn session_286_tab_menu_closes_the_tab() {
         "the tab offers 閉じる"
     );
     let output = session_285_frame(&mut app, &ctx);
-    let left = vec!["newest", "oldest"];
+    let left = vec!["oldest", "newest"];
     assert_eq!(session_285_tabs(&output, &names), left, "the tab is gone");
     assert_eq!(session_285_rows(&output, &names), left, "and its row");
     assert!(!app.session_has_a_tab(ids[1]));
@@ -90536,7 +90536,7 @@ fn sidebar_302_session_rows_and_project_headings_are_compact() {
 
     let alpha_heading = column_rect(&output, "alpha-proj").expect("alpha-proj heading");
     let beta_heading = column_rect(&output, "beta-proj").expect("beta-proj heading");
-    let row_rects = ["r4", "r3", "r2", "r1"]
+    let row_rects = ["r1", "r2", "r3", "r4"]
         .iter()
         .map(|name| column_rect(&output, name).unwrap_or_else(|| panic!("row `{name}` missing")))
         .collect::<Vec<_>>();
@@ -90696,11 +90696,11 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
     app.page = Page::Sessions;
     let ctx = egui::Context::default();
     let output = sidebar_302_settled(&mut app, &ctx);
-    let initial = vec!["newest", "middle", "oldest"];
+    let initial = vec!["oldest", "middle", "newest"];
     assert_eq!(session_285_rows(&output, &names), initial);
     assert_eq!(session_285_tabs(&output, &names), initial);
 
-    let row = column_rect(&output, "oldest").unwrap().center();
+    let row = column_rect(&output, "newest").unwrap().center();
     sidebar_302_click(&mut app, &ctx, row, egui::PointerButton::Secondary);
     let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
     let pin_entry = drawn_text_rect(&menu, |t| t == "ピン留め").expect("row menu ピン留め");
@@ -90710,10 +90710,10 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
         pin_entry.center(),
         egui::PointerButton::Primary,
     );
-    assert!(app.is_session_pinned(ids[0]));
+    assert!(app.is_session_pinned(ids[2]));
 
     let output = sidebar_302_settled(&mut app, &ctx);
-    let pinned_order = vec!["oldest", "newest", "middle"];
+    let pinned_order = vec!["newest", "oldest", "middle"];
     assert_eq!(session_285_rows(&output, &names), pinned_order);
     assert_eq!(session_285_tabs(&output, &names), pinned_order);
     let col_right = column_right(&output);
@@ -90728,8 +90728,8 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
     );
 
     let from = column_rect(&output, "middle").unwrap().center();
-    let newest_rect = column_rect(&output, "newest").unwrap();
-    let to = egui::pos2(newest_rect.center().x, newest_rect.top() + 1.0);
+    let oldest_rect = column_rect(&output, "oldest").unwrap();
+    let to = egui::pos2(oldest_rect.center().x, oldest_rect.top() + 1.0);
     sidebar_302_frame(
         &mut app,
         &ctx,
@@ -90745,7 +90745,7 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
     let drag_out = sidebar_302_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(to)]);
     let palette = app.store.theme.palette();
     let drop_y = sidebar_302_hline(&drag_out, palette.accent);
-    let expected_drop_y = newest_rect.center().y
+    let expected_drop_y = oldest_rect.center().y
         - COLUMN_SESSION_MARK_SIZE / 2.0
         - SIDEBAR_ROW_PAD_Y
         - SIDEBAR_ROW_GAP / 2.0;
@@ -90756,7 +90756,7 @@ fn sidebar_302_compact_rows_still_pin_reorder_and_sync_with_top_tabs() {
     sidebar_302_frame(&mut app, &ctx, vec![column_181_button(to, false)]);
 
     let output = sidebar_302_settled(&mut app, &ctx);
-    let reordered = vec!["oldest", "middle", "newest"];
+    let reordered = vec!["newest", "middle", "oldest"];
     assert_eq!(session_285_rows(&output, &names), reordered);
     assert_eq!(session_285_tabs(&output, &names), reordered);
 
@@ -90827,7 +90827,7 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
     let ctx = egui::Context::default();
     let custom_out = sidebar_302_settled(&mut app, &ctx);
     let alpha_heading = column_rect(&custom_out, "alpha-proj").expect("alpha-proj heading");
-    let custom_rows = ["c3", "c2", "c1"]
+    let custom_rows = ["c1", "c2", "c3"]
         .iter()
         .map(|name| {
             column_rect(&custom_out, name).unwrap_or_else(|| panic!("row `{name}` missing"))
@@ -90860,7 +90860,7 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
         session.agent = "claude".into();
         session.agent_command = "claude".into();
     }
-    let top_id = ids[2];
+    let top_id = ids[0];
     let second_id = ids[1];
     app.select_session(second_id);
     let out_second_selected = sidebar_302_settled(&mut app, &ctx);
@@ -90913,12 +90913,12 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
         );
     }
     let expected_ring_r = COLUMN_SESSION_MARK_SIZE * STATUS_DOT_RATIO / 2.0 + STATUS_DOT_RING;
-    let c3_rect = column_rect(&out_second_selected, "c3").expect("c3 rect");
+    let c1_rect = column_rect(&out_second_selected, "c1").expect("c1 rect");
     let top_ring = circles
         .iter()
         .filter(|c| {
             (c.radius - expected_ring_r).abs() < 0.05
-                && (c.center.y - c3_rect.center().y).abs() < 16.0
+                && (c.center.y - c1_rect.center().y).abs() < 16.0
         })
         .min_by(|a, b| a.center.y.total_cmp(&b.center.y))
         .expect("top row badge outer ring");
@@ -90948,16 +90948,16 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
         );
     }
     let expected_dot_r = COLUMN_SESSION_MARK_SIZE * STATUS_DOT_RATIO / 2.0;
-    let c3_rect_sel = column_rect(&out_top_selected, "c3").expect("c3 selected rect");
+    let c1_rect_sel = column_rect(&out_top_selected, "c1").expect("c1 selected rect");
     let top_selected_rect = selected_rects
         .iter()
-        .find(|r| r.contains(c3_rect_sel.center()))
+        .find(|r| r.contains(c1_rect_sel.center()))
         .expect("top row selected background");
     let top_dot = circles
         .iter()
         .find(|c| {
             (c.radius - expected_dot_r).abs() < 0.05
-                && (c.center.y - c3_rect_sel.center().y).abs() < 16.0
+                && (c.center.y - c1_rect_sel.center().y).abs() < 16.0
         })
         .expect("top row colored status dot");
     assert!(
@@ -113718,6 +113718,161 @@ pub(crate) fn change_353_dragging_a_project_onto_a_group_heading_files_it() {
         assert!(column_rect(&output, "beta").is_none(), "{texts:#?}");
         assert!(column_rect(&output, "仕事").is_some());
     });
+}
+
+#[test]
+fn session_new_tab_appends_at_rightmost_with_arrangement_and_pins() {
+    let root = temporary_directory("session-new-rightmost");
+    let (mut app, _project, ids) = session_285_app(&root, &["first", "second", "third"]);
+    let ctx = egui::Context::default();
+    let output = session_285_frame(&mut app, &ctx);
+    assert_eq!(
+        session_285_tabs(&output, &["first", "second", "third"]),
+        vec!["first", "second", "third"]
+    );
+    assert_eq!(
+        session_285_rows(&output, &["first", "second", "third"]),
+        vec!["first", "second", "third"]
+    );
+
+    // After manual arrangement, a newly created session appears at the far right.
+    app.session_arrangement.sessions = vec![ids[1], ids[0], ids[2]];
+    let mut fourth = app.store.sessions[0].clone();
+    fourth.id = Uuid::new_v4();
+    fourth.tmux_name = managed_tmux_name(fourth.id);
+    fourth.name = "fourth".into();
+    fourth.created_at = 11_800;
+    let fourth_id = fourth.id;
+    app.store.sessions.push(fourth);
+    app.select_session(fourth_id);
+    let output = session_285_frame(&mut app, &ctx);
+    let names4 = ["first", "second", "third", "fourth"];
+    assert_eq!(
+        session_285_tabs(&output, &names4),
+        vec!["second", "first", "third", "fourth"]
+    );
+    assert_eq!(
+        session_285_rows(&output, &names4),
+        vec!["second", "first", "third", "fourth"]
+    );
+
+    // With a pinned session, the pinned tab stays leftmost and the 5th session appends at the far right.
+    app.toggle_session_pin(ids[2]);
+    let mut fifth = app.store.sessions[0].clone();
+    fifth.id = Uuid::new_v4();
+    fifth.tmux_name = managed_tmux_name(fifth.id);
+    fifth.name = "fifth".into();
+    fifth.created_at = 15_400;
+    let fifth_id = fifth.id;
+    app.store.sessions.push(fifth);
+    app.select_session(fifth_id);
+    let output = session_285_frame(&mut app, &ctx);
+    let names5 = ["first", "second", "third", "fourth", "fifth"];
+    assert_eq!(
+        session_285_tabs(&output, &names5),
+        vec!["third", "second", "first", "fourth", "fifth"]
+    );
+    assert_eq!(
+        session_285_rows(&output, &names5),
+        vec!["third", "second", "first", "fourth", "fifth"]
+    );
+
+    // Two sessions created within the same second keep their creation order (newer on the right).
+    let mut sixth_a = app.store.sessions[0].clone();
+    sixth_a.id = Uuid::new_v4();
+    sixth_a.tmux_name = managed_tmux_name(sixth_a.id);
+    sixth_a.name = "sixth_a".into();
+    sixth_a.created_at = 20_000;
+    let sixth_a_id = sixth_a.id;
+
+    let mut sixth_b = app.store.sessions[0].clone();
+    sixth_b.id = Uuid::new_v4();
+    sixth_b.tmux_name = managed_tmux_name(sixth_b.id);
+    sixth_b.name = "sixth_b".into();
+    sixth_b.created_at = 20_000;
+    let sixth_b_id = sixth_b.id;
+
+    app.store.sessions.push(sixth_a);
+    app.store.sessions.push(sixth_b);
+    app.select_session(sixth_a_id);
+    app.select_session(sixth_b_id);
+    let output = session_285_frame(&mut app, &ctx);
+    let names7 = [
+        "first", "second", "third", "fourth", "fifth", "sixth_a", "sixth_b",
+    ];
+    assert_eq!(
+        session_285_tabs(&output, &names7),
+        vec!["third", "second", "first", "fourth", "fifth", "sixth_a", "sixth_b"]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn session_new_rightmost_tab_scrolls_into_view_when_overflowing() {
+    let root = temporary_directory("session-new-rightmost-scroll");
+    let (mut app, first, _) = app_with_two_sessions(&root);
+    app.select_session(first);
+    app.show_session_inspector = false;
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    let base = app.store.sessions[0].created_at;
+    for i in 0..24 {
+        let mut session = app.store.sessions[0].clone();
+        session.id = Uuid::new_v4();
+        session.tmux_name = managed_tmux_name(session.id);
+        session.name = format!("overflow-tab-{i:02}");
+        session.created_at = base + 10 + i as u64 * 10;
+        app.store.sessions.push(session);
+    }
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+
+    // Add one more newest session at the far right and activate it.
+    let mut latest = app.store.sessions[0].clone();
+    latest.id = Uuid::new_v4();
+    latest.tmux_name = managed_tmux_name(latest.id);
+    latest.name = "latest-rightmost".into();
+    latest.created_at = base + 5_000;
+    let latest_id = latest.id;
+    app.store.sessions.push(latest);
+    app.select_session(latest_id);
+
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    let output = workspace_pointer_frame(&mut app, &ctx, Vec::new());
+
+    assert_eq!(
+        app.workspace.groups[0].tabs.last(),
+        Some(&WorkspaceTab::Session(latest_id)),
+        "new session tab is placed at the rightmost end"
+    );
+    assert_eq!(
+        app.workspace.active(),
+        Some(&WorkspaceTab::Session(latest_id))
+    );
+
+    let add = session_254_add_rect(&app, &output);
+    let col_right = project_column_right(&app);
+    let visible_latest = output.shapes.iter().any(|shape| match &shape.shape {
+        egui::Shape::Text(t) => {
+            t.pos.x > col_right
+                && t.pos.y < add.bottom()
+                && t.galley.text() == "latest-rightmost"
+                && {
+                    let shown = t
+                        .galley
+                        .rect
+                        .translate(t.pos.to_vec2())
+                        .intersect(shape.clip_rect);
+                    shown.is_positive() && shown.right() <= add.left()
+                }
+        }
+        _ => false,
+    });
+    assert!(
+        visible_latest,
+        "newly activated rightmost tab must be scrolled into view to the left of +"
+    );
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

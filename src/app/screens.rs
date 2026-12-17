@@ -6020,7 +6020,15 @@ impl OperonApp {
                     let inside = pointer.filter(|pointer| card.response.rect.contains(*pointer));
                     let slot = session_targets.slot(drag.moved(), inside);
                     let span = card.response.rect.shrink(SPACE_SM).x_range();
-                    self.ui_column_drop(ui, drag, &session_targets, slot, span, 2.0 * SPACE_XS + 1.0);
+                    self.ui_column_drop(
+                        ui,
+                        drag,
+                        &session_targets,
+                        slot,
+                        span,
+                        2.0 * SPACE_XS + 1.0,
+                        false,
+                    );
                 }
                 if matches!(column_drag, Some(ColumnDrag::Project(_))) {
                     project_targets.push(project_id, card.response.rect);
@@ -6030,7 +6038,7 @@ impl OperonApp {
             if let Some(drag) = column_drag.filter(|drag| matches!(drag, ColumnDrag::Project(_))) {
                 let inside = pointer.filter(|pointer| view.contains(*pointer));
                 let slot = project_targets.slot(drag.moved(), inside);
-                self.ui_column_drop(ui, drag, &project_targets, slot, view.x_range(), SPACE_SM);
+                self.ui_column_drop(ui, drag, &project_targets, slot, view.x_range(), SPACE_SM, false);
             }
             if !needle.is_empty() && matching_indices.is_empty() {
                 ui.label(RichText::new(tr("検索条件に一致するセッションはありません。")).weak());
@@ -6853,6 +6861,8 @@ impl OperonApp {
         });
         self.workspace_editor_caches
             .retain(|id, _| self.workspace.groups.iter().any(|group| group.id == *id));
+        self.workspace_scrolled_active_tabs
+            .retain(|id, _| self.workspace.groups.iter().any(|group| group.id == *id));
         let palette = self.store.theme.palette();
         let area = ui.available_rect_before_wrap();
         // The project column stays on the left; inspector views retain their
@@ -7103,6 +7113,7 @@ impl OperonApp {
                         egui::ScrollArea::horizontal()
                         .id_salt(("workspace-tabs", group))
                         .auto_shrink([true, true])
+                        .animated(false)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 // Compact tabs (change 273): 4px between them.
@@ -7275,6 +7286,13 @@ impl OperonApp {
                                         });
                                     tab_rects.push(tab_frame.response.rect);
                                     if active {
+                                        if self.workspace_scrolled_active_tabs.get(group)
+                                            != Some(tab)
+                                        {
+                                            tab_frame.response.scroll_to_me(None);
+                                            self.workspace_scrolled_active_tabs
+                                                .insert(*group, tab.clone());
+                                        }
                                         let rect = tab_frame.response.rect;
                                         ui.painter().line_segment(
                                             [
@@ -7520,9 +7538,7 @@ impl OperonApp {
         let mut reset_project_name = None;
         let mut project_rename_finished = None;
         let mut move_to: Option<(Uuid, Uuid)> = None;
-        // A project sent into a group, or out of one, from its menu
-        // (change 353).
-        let mut regroup: Option<(Uuid, Option<Uuid>)> = None;
+        let mut regroup = None;
         if !view_cache.has_any_projects {
             ui.label(RichText::new(tr("プロジェクトがありません")).weak());
             if secondary_button(ui, ColumnAdd::Project.label()).clicked() {
@@ -7556,8 +7572,7 @@ impl OperonApp {
                         ui.ctx().request_repaint();
                     }
                 }
-                // What a dragged project or group can land among (change 353).
-                let mut targets = ProjectTargets::default();
+                let mut targets = ProjectTargets::new(filtering);
                 // The rows a dragged session can land among: its project's,
                 // of its own pin state.
                 let mut session_targets = ColumnTargets::default();
@@ -7582,12 +7597,10 @@ impl OperonApp {
                     _ => None,
                 };
                 for line in &view_cache.lines {
-                    let Some((index, in_group)) =
-                        self.ui_sidebar_line(ui, line, filtering, &mut targets)
-                    else {
+                    let Some((i, in_group)) = self.ui_sidebar_line(ui, line, &mut targets) else {
                         continue;
                     };
-                    let project = &view_cache.projects[index];
+                    let project = &view_cache.projects[i];
                     let project_id = project.id;
                     let renaming_project_here = !project.unsorted
                         && self.renaming_project == Some(project_id)
@@ -7599,12 +7612,8 @@ impl OperonApp {
                     // A heading, not a card (change 245): the project groups
                     // its sessions here; its name opens the detail beside
                     // the column, and no fill makes it look like a card.
-                    let indent = in_group.map_or(0.0, |_| PROJECT_GROUP_INDENT);
                     let card = egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: (SPACE_XS + indent) as i8,
-                            ..egui::Margin::symmetric(SPACE_XS as i8, 0)
-                        })
+                        .inner_margin(project_heading_margin(in_group))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = SIDEBAR_ROW_GAP;
@@ -8083,8 +8092,7 @@ impl OperonApp {
                             }
                         });
                     // 「未分類」 stays first, so no project lands above it.
-                    let (grouped, unsorted) = (in_group.is_some(), project.unsorted);
-                    targets.push_project(project_id, card.response.rect, grouped, unsorted);
+                    targets.push_project(project_id, card.response.rect, in_group, project.unsorted);
                     // Another project's block under a dragged session: an
                     // outline, the hint, and on release the move.
                     if let Some((_, session)) = movable.filter(|(from, _)| *from != project_id) {
@@ -8127,13 +8135,8 @@ impl OperonApp {
                 if let Some(drag) = drag.filter(|_| !over_other) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                     let pos = pointer.filter(|pos| view.contains(*pos));
-                    if let ColumnDrag::Session { .. } = drag {
-                        let (targets, gap) = (&session_targets, SIDEBAR_ROW_GAP);
-                        let slot = targets.slot(drag.moved(), pos);
-                        self.ui_column_drop(ui, drag, targets, slot, view.x_range(), gap);
-                    } else if let Some(pos) = pos {
-                        self.ui_project_column_drop(ui, drag, pos, &targets, view);
-                    }
+                    let both = (&targets, &session_targets);
+                    self.ui_project_column_drop(ui, drag, pos, both, view);
                 }
             });
         if ui.input(|i| i.pointer.primary_released()) {
@@ -8153,9 +8156,7 @@ impl OperonApp {
         if let Some(project) = fold {
             self.toggle_project_fold(project);
         }
-        if let Some((project, group)) = regroup {
-            self.regroup_project(project, group);
-        }
+        self.regroup_project(regroup);
         if let Some(project) = start_in {
             self.open_project_session_setup(project);
         }

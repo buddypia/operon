@@ -285,23 +285,24 @@ pub(crate) fn sort_column_sessions<S: std::borrow::Borrow<Session>>(
 
 /// Where a session stands in the session page's one order (change 285): the
 /// column's rows and every tab group's session tabs sort by this key alone.
-/// Pinned first; then as the column arranges them — what the arrangement does
-/// not list ahead of what it lists, newest first among those, then in its
-/// order. A lookup, not a sort of its own, so it allocates nothing.
+/// Pinned first (leftmost / top); then arranged sessions in their saved order;
+/// then newly created / unlisted sessions at the end (rightmost / bottom),
+/// oldest first so a newly added session lands at the far right beside +.
+/// A lookup, not a sort of its own, so it allocates nothing.
 pub(crate) fn workspace_session_rank(
     session: &Session,
     arrangement: &SessionArrangement,
-) -> (bool, bool, usize, Reverse<u64>) {
+) -> (bool, bool, usize, u64) {
     let listed = arrangement.sessions.iter().position(|id| *id == session.id);
     (
         !arrangement.pinned.contains(&session.id),
-        listed.is_some(),
+        listed.is_none(),
         listed.unwrap_or(0),
-        Reverse(if listed.is_some() {
+        if listed.is_some() {
             0
         } else {
             session.created_at
-        }),
+        },
     )
 }
 
