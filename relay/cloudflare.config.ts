@@ -8,7 +8,7 @@ export default defineConfig({
     assets: {
       htmlHandling: "auto-trailing-slash",
       notFoundHandling: "single-page-application",
-      runWorkerFirst: ["/api/*", "/ws/*"],
+      runWorkerFirst: true,
     },
     env: {
       ASSETS: bindings.assets(),

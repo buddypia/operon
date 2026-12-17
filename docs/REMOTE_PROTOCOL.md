@@ -252,3 +252,16 @@ All host (`src/tests.rs::remote_350_e2ee_cross_language_test_vectors`) and WebCr
 - Nonce (12 bytes hex): `010000000000000000000000`
 - AAD: `"operon-v1:h2c:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:0"`
 - Output `ciphertext || tag` (hex): `"aff3424467db0c0c329a53cd95ac5804c0eac9bd7fe0093b09c987931639231c"`
+
+---
+
+## 8. Optional Owner Authentication Gate (`v1`)
+
+To protect personal self-hosted deployments from public access to the PWA or relay routes while preserving OSS zero-config defaults (`mode: "open"` when no `SITE_AUTH_*` secrets exist):
+
+- **Lock / Misconfiguration fail-closed**: `SITE_AUTH_LOCKED=true` or invalid/partial `SITE_AUTH_*` returns `503` on all UI/API routes and `403` on `/ws/host/*`.
+- **Owner Login Gate (`SITE_AUTH_PASSWORD_HASH` + `SITE_AUTH_SESSION_SECRET`)**:
+  - Password verification uses PBKDF2-SHA256 (`>= 100,000` iterations) with 16-byte random salt and constant-time digest check.
+  - Durable Object `__auth_gate__` tracks per-IP (max 5 failures / 15m) and global (max 20 failures / 15m) rate limits returning `429` + `Retry-After`.
+  - Browsers receive `HttpOnly; Secure; SameSite=Strict` `__Host-operon_session` HMAC-SHA256 session cookies (`Cache-Control: no-store`); native mobile clients sending `X-Operon-Client: native` also receive a bearer `sessionToken` for `Authorization: Bearer <token>`.
+  - While owner authentication is active, `/ws/host/:channelId` fails closed (`403`) unless `RELAY_DEPLOY_TOKEN` is configured and matched via `X-Operon-Relay-Token`.

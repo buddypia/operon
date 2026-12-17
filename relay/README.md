@@ -52,18 +52,33 @@ DO_NOT_TRACK=1 npx cf deploy --dry-run --prebuilt
 
 ---
 
-## Optional Production Hardening
+## Production Security & Owner Lock (Single-User Site Auth)
 
-### 1. Protect `/ws/host/*` with a Deploy Token (`RELAY_DEPLOY_TOKEN`)
+### 1. Owner Login Gate (`SITE_AUTH_*`) & Fail-Closed Lock
 
-If you want only your Mac to register host channels on your Worker URL, set `RELAY_DEPLOY_TOKEN` on the Worker and paste the exact same secret into Operon → 設定 → リモート接続 → Relay deploy token (`X-Operon-Relay-Token`):
+To lock the relay site (`/` and all dashboard assets, `/api/*`, and `/ws/client/*`) so **only you** can open or pair with your Worker URL:
+
+1. Run the interactive setup script from your local terminal (password input is masked; secrets are uploaded directly via `cf workers secrets bulk-edit --file` and never placed on CLI argv):
 
 ```sh
-npx cf workers secrets update operon-remote-relay \
-  --secret RELAY_DEPLOY_TOKEN
+cd relay
+npm ci
+npm run auth:set-password
 ```
 
-### 2. Zero-Payload Web Push Wakeup (VAPID)
+2. This generates a salted PBKDF2-SHA256 hash (`100,000` iterations, `SITE_AUTH_PASSWORD_HASH`) and a 256-bit HMAC session signing secret (`SITE_AUTH_SESSION_SECRET`), removes `SITE_AUTH_LOCKED`, and enables:
+   - **Fail-closed static asset & API gating** (`runWorkerFirst: true` in `cloudflare.config.ts`) — unauthenticated requests to `/index.html`, `/app.js`, `/crypto.js`, `/sw.js`, `/manifest.webmanifest`, `/api/health`, `/api/push/*`, and `/ws/client/*` receive `401`.
+   - **`HttpOnly; Secure; SameSite=Strict` `__Host-operon_session` cookies** for browsers, and optional `Authorization: Bearer <sessionToken>` for native mobile apps logging in with `X-Operon-Client: native`.
+   - **Durable Object brute-force lockout** (`__auth_gate__`): 5 failed logins per IP (or 20 globally) within 15 minutes triggers a `429` lockout for 15 minutes.
+   - **Strict `RELAY_DEPLOY_TOKEN` requirement**: while owner authentication is active, `/ws/host/*` fails closed (`403`) unless `RELAY_DEPLOY_TOKEN` is configured and matched via `X-Operon-Relay-Token`.
+
+> If `SITE_AUTH_LOCKED=true` is set or `SITE_AUTH_*` secrets are partial/malformed, the Worker fails closed with HTTP `503`.
+
+### 2. Protect `/ws/host/*` with a Deploy Token (`RELAY_DEPLOY_TOKEN`)
+
+When owner authentication is enabled, `RELAY_DEPLOY_TOKEN` is mandatory so only your Mac can register host channels on your Worker URL. Store it securely via Keychain / `cf workers secrets bulk-edit --file` (never put secret values on command-line arguments) and paste the same secret into Operon → 設定 → リモート接続 → Relay deploy token (`X-Operon-Relay-Token`).
+
+### 3. Zero-Payload Web Push Wakeup (VAPID)
 
 When configured, the host sends `control.push_notify` metadata when a session awaits approval, errors, or finishes; the Worker sends an **empty payloadless Web Push tickle** so mobile browsers wake up the PWA without ever sending task content through Apple/Google/Mozilla push services.
 

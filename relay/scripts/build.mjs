@@ -57,6 +57,7 @@ execFileSync(
     "--sourceMap",
     "false",
     path.join(root, "src/index.ts"),
+    path.join(root, "src/auth.ts"),
     path.join(root, "src/channel_do.ts"),
     path.join(root, "src/webpush.ts"),
   ],
