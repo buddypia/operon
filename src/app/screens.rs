@@ -6118,9 +6118,7 @@ impl OperonApp {
             !split || self.selected_session == Some(session_id)
         };
         if focused {
-            if let Some(wait) = self.poll_terminal_echo(session_id, Instant::now()) {
-                ui.ctx().request_repaint_after(wait);
-            }
+            self.focused_terminal_pane_frame(ui.ctx(), session);
         }
         let cancellation_pending = self.cancellation_pending(session_id);
         let project = self
@@ -7534,6 +7532,7 @@ impl OperonApp {
         let pointer = ui.input(|i| i.pointer.latest_pos());
         let view_cache = self.ensure_sidebar_view_cache();
         let mut open = None;
+        let mut open_status: Option<(Uuid, SidebarGroupCount)> = None;
         let mut fold = None;
         let mut pin = None;
         let mut close = None;
@@ -7672,7 +7671,6 @@ impl OperonApp {
                                             for item in &project.group_counts {
                                                 let group = item.group;
                                                 let count = item.count;
-                                                let first = item.first;
                                                 // Tight, so a short name stays whole
                                                 // beside three counts.
                                                 let chip =
@@ -7687,7 +7685,7 @@ impl OperonApp {
                                                     );
                                                 }
                                                 if chip.clicked() {
-                                                    open = Some(first);
+                                                    open_status = Some((project_id, item.clone()));
                                                 }
                                             }
                                         }
@@ -8182,6 +8180,9 @@ impl OperonApp {
         }
         if let Some(id) = open {
             self.open_waiting_session(id);
+        }
+        if let Some((project, item)) = open_status {
+            self.open_status_chip_session(project, item.group, &item.sessions);
         }
         if let Some((session, project)) = move_to {
             self.move_session_to_project(session, project);

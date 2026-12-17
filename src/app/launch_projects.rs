@@ -133,6 +133,32 @@ impl OperonApp {
             && self.restore_progress.is_none()
     }
 
+    /// The session a drop is pasted into: the live pane the keyboard is on,
+    /// unless a sheet that takes folders is in front of it.
+    pub(crate) fn dropped_files_paste_into(&self, terminal: Option<Uuid>) -> Option<Uuid> {
+        if self.folder_picker.is_some() || self.launch_sheet_shows() {
+            return None;
+        }
+        terminal
+    }
+
+    /// Dropped files: their paths pasted into the terminal in front, as a
+    /// terminal does, so an agent CLI attaches them; folders for the sheet
+    /// or the project list when no terminal is.
+    pub(crate) fn route_dropped_files(
+        &mut self,
+        dropped: Vec<egui::DroppedFileHandle>,
+        terminal: Option<Uuid>,
+    ) {
+        let Some(session_id) = self.dropped_files_paste_into(terminal) else {
+            self.route_dropped_folders(dropped);
+            return;
+        };
+        if let Some(text) = terminal_drop_text(dropped.iter().map(|file| file.path())) {
+            self.queue_terminal_input(session_id, vec![TerminalInput::Paste(text)]);
+        }
+    }
+
     /// Dropped folders: the sheet's while it shows, added as projects
     /// otherwise.
     pub(crate) fn route_dropped_folders(&mut self, dropped: Vec<egui::DroppedFileHandle>) {

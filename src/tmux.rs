@@ -2088,16 +2088,30 @@ pub(crate) fn tmux_literal_argument(text: &str) -> std::borrow::Cow<'_, str> {
 pub(crate) fn tmux_send_input_arguments(name: &str, input: &[TerminalInput]) -> Vec<String> {
     let mut arguments = Vec::new();
     for (index, event) in input.iter().enumerate() {
-        arguments.extend(["send-keys", "-t", name].map(str::to_owned));
         match event {
             TerminalInput::Text(text) => {
+                arguments.extend(["send-keys", "-t", name].map(str::to_owned));
                 // `--` ends the flags: text that begins with `-` is text.
                 arguments.extend(["-l", "--"].map(str::to_owned));
                 arguments.push(tmux_literal_argument(text).into_owned());
             }
-            TerminalInput::Key(key) => arguments.push(key.clone()),
+            TerminalInput::Key(key) => {
+                arguments.extend(["send-keys", "-t", name].map(str::to_owned));
+                arguments.push(key.clone());
+            }
+            TerminalInput::Paste(text) => {
+                // A buffer of the session's own, deleted by the paste (`-d`);
+                // `-p` brackets it only when the program asked for that.
+                let buffer = format!("paste-{name}");
+                arguments.extend(["set-buffer", "-b", &buffer, "--"].map(str::to_owned));
+                arguments.push(tmux_literal_argument(text).into_owned());
+                arguments.push(";".to_owned());
+                arguments.extend(
+                    ["paste-buffer", "-p", "-d", "-b", &buffer, "-t", name].map(str::to_owned),
+                );
+            }
             TerminalInput::Bytes(bytes) => {
-                arguments.push("-H".to_owned());
+                arguments.extend(["send-keys", "-t", name, "-H"].map(str::to_owned));
                 arguments.extend(bytes.iter().map(|byte| format!("{byte:02x}")));
             }
         }

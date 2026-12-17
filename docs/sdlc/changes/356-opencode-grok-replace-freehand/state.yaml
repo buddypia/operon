@@ -11,7 +11,7 @@ state:
   remaining: "none"
   features: "history-handoff knowledge local-data new-session session-column status-detection terminal-pane"
 
-resume: "Implemented and verified locally; awaiting review and merge approval."
+resume: "Implemented and verified locally; the person approved the merge (「承認」, 2026-12-18); main (#44, #46) merged in before landing."
 
 contract:
   three-gates: "machine passed fmt clean, clippy clean, full run 1769 passed 0 failed 6 ignored; a rerun after the test tightening timed out 3 subprocess tests under load, all 12 pass in isolation"

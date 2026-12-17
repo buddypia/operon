@@ -40,7 +40,8 @@ pub(crate) use launch_menu::LaunchPlace;
 pub(crate) use launch_projects::*;
 pub(crate) use relaunch::*;
 pub(crate) use session_order::{
-    registered_projects, session_can_move, session_runs_at_home, SidebarLine,
+    registered_projects, session_can_move, session_runs_at_home, SidebarGroupCount, SidebarLine,
+    StatusChipCycle,
 };
 #[cfg(test)]
 pub(crate) use terminal_output::{stream_coalesce_delay, terminal_echo_poll_wait};
@@ -584,6 +585,9 @@ pub(crate) struct OperonApp {
     pub(crate) project_rename_in_detail: bool,
     pub(crate) remove_after_close: HashSet<Uuid>,
     pub(crate) selected_session: Option<Uuid>,
+    /// The session a project's status chip last opened, so the next click on
+    /// the same chip moves on to the group's next session.
+    pub(crate) status_chip_cycle: Option<StatusChipCycle>,
     pub(crate) session_output: HashMap<Uuid, String>,
     pub(crate) session_activity: HashMap<Uuid, ActivityTracker>,
     /// The last exchange each managed terminal showed, as its row quotes it.
@@ -706,6 +710,11 @@ pub(crate) struct OperonApp {
     /// When typing last went to a pane, which shortens that interval while a
     /// person is waiting to see their own keystrokes.
     pub(crate) last_terminal_input: Option<Instant>,
+    /// The live session whose focused pane the last frame drew: files
+    /// dropped on the window are pasted into it as paths. winit reports no
+    /// pointer while a drag from Finder is over the window, so the pane the
+    /// keyboard is on stands for "where it was dropped".
+    pub(crate) terminal_drop_target: Option<Uuid>,
     pub(crate) command_palette_open: bool,
     pub(crate) command_selection: usize,
     pub(crate) command_palette_needs_focus: bool,
@@ -1309,6 +1318,7 @@ impl OperonApp {
             project_rename_in_detail: false,
             remove_after_close: HashSet::new(),
             selected_session: None,
+            status_chip_cycle: None,
             session_output: HashMap::new(),
             session_activity: HashMap::new(),
             session_previews: HashMap::new(),
@@ -1376,6 +1386,7 @@ impl OperonApp {
             repaint: None,
             last_output_poll: None,
             last_terminal_input: None,
+            terminal_drop_target: None,
             command_palette_open: false,
             command_selection: 0,
             command_palette_needs_focus: false,
@@ -7213,9 +7224,11 @@ impl eframe::App for OperonApp {
         if self.command_palette_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.close_command_palette();
         }
+        // The pane drawn last frame; this frame's panes name it again.
+        let terminal_drop_target = self.terminal_drop_target.take();
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
         if !dropped.is_empty() {
-            self.route_dropped_folders(dropped);
+            self.route_dropped_files(dropped, terminal_drop_target);
         }
         self.ui_topbar(root);
         // A delayed history click belongs to the page where it was made.
@@ -7243,6 +7256,11 @@ impl eframe::App for OperonApp {
                 egui::Align2::CENTER_CENTER,
                 if self.launch_sheet_shows() {
                     tr("フォルダをドロップして、このセッションのプロジェクトにする")
+                } else if self
+                    .dropped_files_paste_into(self.terminal_drop_target)
+                    .is_some()
+                {
+                    tr("ドロップしたファイルのパスをターミナルに貼り付けます")
                 } else {
                     tr("フォルダをドロップしてプロジェクトを追加")
                 },
