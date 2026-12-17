@@ -1761,7 +1761,8 @@ impl OperonApp {
             Ok(WriteOutcome::Durable) => {
                 self.store_retry_pending = false;
                 self.durability_warning = None;
-                self.notice = Some(success.into());
+                // A success only needs to be seen; it goes away by itself.
+                self.notice_briefly(success);
             }
             Ok(WriteOutcome::CommittedButNotSynced(error)) => {
                 self.store_retry_pending = true;
@@ -2152,6 +2153,7 @@ impl OperonApp {
                                 self.terminal_focus_request = Some(session_id);
                             }
                             let shown = self.notice.clone();
+                            let shown_brief = self.brief_notice.clone();
                             let success = tr(
                                 "エージェントセッションを起動し、アプリ内ターミナルで開きました。",
                             );
@@ -2163,6 +2165,7 @@ impl OperonApp {
                             // all of them; a warning or an error still shows.
                             if quiet && self.notice.as_deref() == Some(success) {
                                 self.notice = shown;
+                                self.brief_notice = shown_brief;
                             }
                             if quiet && self.is_session_on_screen(session_id) {
                                 self.request_session_output(session_id);
