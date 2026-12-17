@@ -28489,6 +28489,7 @@ pub(crate) fn a_caret_inside_the_drawn_rows_reports_its_rect_and_a_scrolled_one_
                 resolved: &HashMap::new(),
                 unresolved: &mut Vec::new(),
                 palette,
+                raw_output: None,
             };
             let visible = ui.clip_rect();
             outcomes.push(Paned {
@@ -28520,6 +28521,7 @@ pub(crate) fn a_caret_inside_the_drawn_rows_reports_its_rect_and_a_scrolled_one_
                 resolved: &HashMap::new(),
                 unresolved: &mut Vec::new(),
                 palette,
+                raw_output: None,
             };
             let visible = ui.clip_rect();
             outcomes.push(Paned {
@@ -28598,6 +28600,7 @@ pub(crate) fn a_caret_below_the_last_fully_visible_row_reports_none() {
                     resolved: &HashMap::new(),
                     unresolved: &mut Vec::new(),
                     palette,
+                    raw_output: None,
                 };
                 outcomes.push(Paned {
                     caret: terminal_rows(
@@ -28670,6 +28673,7 @@ pub(crate) fn a_caret_past_the_pane_width_reports_none() {
                     resolved: &HashMap::new(),
                     unresolved: &mut Vec::new(),
                     palette,
+                    raw_output: None,
                 };
                 let search = TerminalSearchOverlay {
                     matches: &[],
@@ -28747,6 +28751,7 @@ pub(crate) fn a_caret_scrolled_above_the_viewport_reports_none() {
                 resolved: &HashMap::new(),
                 unresolved: &mut Vec::new(),
                 palette,
+                raw_output: None,
             };
             let caret = terminal_rows(
                 ui,
@@ -60963,6 +60968,7 @@ pub(crate) fn a_terminal_row_is_read_for_links_only_under_the_pointer() {
                             resolved,
                             unresolved: &mut unresolved,
                             palette,
+                            raw_output: None,
                         },
                     );
                 });
@@ -65886,6 +65892,7 @@ fn session_255_pane_size_change_reuses_rows_and_moves_the_caret() {
                         resolved: &HashMap::new(),
                         unresolved: &mut Vec::new(),
                         palette,
+                        raw_output: None,
                     };
                     carets.push(
                         terminal_rows(
@@ -85340,12 +85347,14 @@ pub(crate) fn tui_perf_292_hovering_non_file_token_during_streaming_does_not_rep
                                 resolved: &empty_resolved,
                                 unresolved: &mut probe_when_uncached,
                                 palette,
+                                raw_output: None,
                             }
                         } else {
                             TerminalLinkOverlay {
                                 resolved: &app.resolved_paths,
                                 unresolved: &mut unresolved,
                                 palette,
+                                raw_output: None,
                             }
                         };
                         let _ = terminal_rows(
@@ -86981,6 +86990,7 @@ pub(crate) fn cursor_290_wide_and_four_byte_glyphs_span_two_cells() {
                             resolved: &HashMap::new(),
                             unresolved: &mut Vec::new(),
                             palette,
+                            raw_output: None,
                         };
                         let res = terminal_rows(
                             ui,
@@ -88297,6 +88307,7 @@ pub(crate) fn model_check_cursor_290_viewport_edge_and_focus_paint() {
                             resolved: &HashMap::new(),
                             unresolved: &mut Vec::new(),
                             palette,
+                            raw_output: None,
                         };
                         let res = terminal_rows(
                             ui,
@@ -114744,4 +114755,104 @@ pub(crate) fn launch_sheet_footer_hides_brief_success_notices_and_shows_refusals
         );
         fs::remove_dir_all(&root).ok();
     });
+}
+
+/// Claude Code prints its source links as OSC 8 hyperlinks. The pane dropped
+/// only the `ESC`, so `]8;id=…;https://…\` was drawn beside the label, and the
+/// URL the pane then found ran into the label: `…/7426039/\Kindel`.
+const OSC8_LINE: &str = "出典は \x1b]8;id=qbe8v9;https://www.pexels.com/video/man-doing-exercise-7426039/\x1b\\Kindel Media · Pexels\x1b]8;;\x1b\\です。";
+
+#[test]
+pub(crate) fn an_osc8_hyperlink_draws_only_its_label() {
+    let palette = AppTheme::Dark.palette();
+    let lines = terminal_line_layouts(
+        &format!("{OSC8_LINE}\n\x1b]0;title\x07\x1b[31mred\x1b[0m\nkept \x1b]8;;https://cut"),
+        palette,
+    );
+    assert_eq!(lines[0].text, "出典は Kindel Media · Pexelsです。");
+    // BEL closes an OSC as well as `ESC \`, and colour after it still applies.
+    assert_eq!(lines[1].text, "red");
+    assert_eq!(lines[1].sections[0].format.color, palette.danger);
+    // A sequence the line ends inside is not text.
+    assert_eq!(lines[2].text, "kept ");
+}
+
+#[test]
+pub(crate) fn an_osc8_hyperlink_opens_its_own_url_from_its_label() {
+    let links = terminal_hyperlinks(OSC8_LINE);
+    assert_eq!(
+        links,
+        vec![TerminalTarget {
+            // `出典は ` is three double-width characters and a space.
+            column: 7,
+            columns: terminal_display_columns("Kindel Media · Pexels"),
+            kind: TerminalTargetKind::Url(
+                "https://www.pexels.com/video/man-doing-exercise-7426039/".to_owned()
+            ),
+        }]
+    );
+    // Only web links: a friendly label is not a way to hand `open` a file or
+    // an application scheme.
+    for uri in [
+        "file:///etc/passwd",
+        "x-apple.systempreferences:",
+        "https://a b",
+    ] {
+        let line = format!("\x1b]8;;{uri}\x07label\x1b]8;;\x07");
+        assert_eq!(terminal_hyperlinks(&line), Vec::new(), "{uri}");
+    }
+    // An unclosed link runs to the end of the line, as a terminal draws it.
+    assert_eq!(
+        terminal_hyperlinks("\x1b]8;;https://x.test/\x07\x1b[1mopen")[0].columns,
+        4
+    );
+}
+
+#[test]
+pub(crate) fn hovering_an_osc8_label_opens_the_link_not_the_label() {
+    let palette = AppTheme::Dark.palette();
+    let lines = terminal_line_layouts(OSC8_LINE, palette);
+    let text = lines[0].text.clone();
+    let probe = |raw_output: &str| {
+        let ctx = egui::Context::default();
+        let mut hovered = None;
+        let mut cell = egui::Vec2::ZERO;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| cell = terminal_cell_size(ui));
+        });
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(800.0, cell.y));
+        // On `Media`, the middle of the label.
+        let pointer = egui::pos2(15.5 * cell.x, row.center().y);
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    hovered = terminal_row_links(
+                        ui,
+                        &text,
+                        row,
+                        cell,
+                        &mut TerminalLinkOverlay {
+                            resolved: &HashMap::new(),
+                            unresolved: &mut Vec::new(),
+                            palette,
+                            raw_output: Some(raw_output),
+                        },
+                    );
+                });
+            },
+        );
+        hovered
+    };
+    assert_eq!(
+        probe(OSC8_LINE),
+        Some(TerminalTargetKind::Url(
+            "https://www.pexels.com/video/man-doing-exercise-7426039/".to_owned()
+        ))
+    );
+    // A capture that has moved on since the row was laid out is not trusted.
+    assert_eq!(probe(&OSC8_LINE.replace("Kindel", "Other")), None);
 }
