@@ -2445,12 +2445,15 @@ impl OperonApp {
         let worktree_mutation_running = self.worktree_mutation_running(project.id);
         // A refusal from `launch_session` is set as the notice, which the
         // central panel draws under the scrim. Repeated here, where it is read.
-        if let Some(notice) = &self.notice {
-            ui.label(
-                RichText::new(notice.as_str())
-                    .small()
-                    .color(palette.accent_soft),
-            );
+        // Brief success toasts belong in the corner overlay alone.
+        if !notice_is_brief(&self.notice, &self.brief_notice) {
+            if let Some(notice) = &self.notice {
+                ui.label(
+                    RichText::new(notice.as_str())
+                        .small()
+                        .color(palette.accent_soft),
+                );
+            }
         }
         let dangerous_mode = launch_needs_acknowledgement(
             &self.selected_agent,
