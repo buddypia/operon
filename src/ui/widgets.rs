@@ -374,8 +374,9 @@ pub(crate) fn session_agent_filter_index(agent: &str) -> usize {
         "codex" => 0,
         "claude" => 1,
         "gemini" => 2,
-        "freehand" => 3,
-        _ => 4,
+        "opencode" => 3,
+        "grok" => 4,
+        _ => 5,
     }
 }
 

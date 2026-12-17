@@ -38,8 +38,8 @@
 ## Code and tests
 - Symbols:
   - `src/tmux/hooks.rs::hook_events`, `hook_runs_async`, `hook_stdout_answer`, `hook_script`: what is registered and how it answers.
-  - `src/tmux/hooks.rs::apply_hooks`, `install_claude_hooks`, `install_codex_hooks`, `install_antigravity_hooks`, `install_freehand_hooks`, `apply_codex_config`: install and removal per CLI.
-  - `src/meter.rs::read_session_meter`, `collect_harness_efficiency`, `refresh_meter_snapshot`: local runtime meter (context %, prompt cache %, estimated cost, Freehand context edits).
+  - `src/tmux/hooks.rs::apply_hooks`, `install_claude_hooks`, `install_codex_hooks`, `install_antigravity_hooks`, `install_grok_hooks`, `apply_codex_config`: install and removal per CLI.
+  - `src/meter.rs::read_session_meter`, `collect_harness_efficiency`, `refresh_meter_snapshot`: local runtime meter (context %, prompt cache %, estimated cost).
   - `src/app/meter_view.rs::poll_meter_when_due`, `ui_session_meter`, `ui_home_efficiency_summary`: background polling and draw-path rendering.
   - `src/tmux/hooks.rs::HookListener`, `serve_hook_connection`, `parse_hook_envelope`: the socket.
   - `src/tmux/hooks.rs::normalise_hook_event`, `HookReading`: an event to working/waiting/done.
@@ -92,4 +92,5 @@
 - Change 301: Claude's tool hooks run async so every tool call is not blocked; the ordering guard (seen tool ids) absorbs the resulting races.
 - Change 308: 「未開始」 is a separate live state inside 「アイドル」, so a broadcast line cannot become another agent's first request by accident.
 - Change 292: the output watcher coalesces bursts and does not poll blindly.
+- Change 356: Grok Build reports through Claude-shaped hooks in a file of Operon's own (`~/.grok/hooks/operon-status.json`, `install_grok_hooks`), and Claude's script stands aside when `GROK_HOOK_EVENT` says Grok Build borrowed it. OpenCode has no command hooks; its state comes from the screen (`esc interrupt`), as Grok Build's also can (`ctrl+c:cancel`).
 - Change 344: the poll's liveness is one `tmux list-panes -a`, not a `list-panes` per session and another per terminal; the capture stays per session, since it also feeds the conversation preview.

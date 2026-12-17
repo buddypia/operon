@@ -21,6 +21,8 @@ pub(crate) fn agent_shell_command(agent: &str, goal: &str) -> String {
         // `-p` is Claude's non-interactive print mode. Sessions need the interactive
         // terminal so their agent can receive follow-up messages from the inspector.
         "agy" => format!("{launched} --prompt-interactive {quoted}"),
+        // OpenCode's positional is the project directory, not a prompt.
+        "opencode" => format!("{launched} --prompt {quoted}"),
         _ => format!("{launched} {quoted}"),
     }
 }
@@ -76,25 +78,52 @@ pub(crate) fn goal_with_native_tracking_token(
     }
 }
 
-/// Claude supports allocating a caller-chosen UUID for a new persisted
+/// Claude Code, Grok Build and OpenCode accept a caller-chosen ID for a new
 /// interactive session. Storing it before launch avoids a later transcript
-/// scan and lets the very first managed Claude session be resumed by ID.
-/// Codex allocates its own ID, which is captured from its local session file
+/// scan and lets the very first managed session be resumed by ID. Codex
+/// allocates its own ID, which is captured from its local session file
 /// immediately after launch instead.
+///
+/// OpenCode's `-s` and `--session` are one option ("continue, or create if it
+/// does not exist"), so the launch writes the short spelling and the resume the
+/// long one: the stored command is then the only record needed to tell an
+/// allocation, which takes the launch goal, from a resume, which must not.
 pub(crate) fn command_with_managed_native_session_id(
     agent: &str,
     command: String,
     session_id: Uuid,
 ) -> (String, Option<String>) {
-    if agent == "claude" {
-        let session_id = session_id.to_string();
-        (
-            format!("{command} --session-id {session_id}"),
-            Some(session_id),
-        )
-    } else {
-        (command, None)
+    match agent {
+        "claude" | "grok" => {
+            let session_id = session_id.to_string();
+            (
+                format!("{command} --session-id {session_id}"),
+                Some(session_id),
+            )
+        }
+        "opencode" => {
+            let session_id = opencode_session_id(session_id, now_millis());
+            (format!("{command} -s {session_id}"), Some(session_id))
+        }
+        _ => (command, None),
     }
+}
+
+/// An ID in OpenCode's own shape: `ses_`, twelve hex digits of the creation
+/// time (milliseconds shifted left by twelve bits, as OpenCode's ascending IDs
+/// are, so its time-sorted lists keep this one in place), then fourteen
+/// characters taken from the session's UUID.
+pub(crate) fn opencode_session_id(session_id: Uuid, now_ms: u64) -> String {
+    let time = now_ms.wrapping_mul(0x1000) & 0xFFFF_FFFF_FFFF;
+    let random = session_id.simple().to_string();
+    format!("ses_{time:012x}{}", &random[..14])
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or_default()
 }
 
 /// Recover a provider-owned ID from a durable managed launch command. This is
@@ -121,7 +150,8 @@ pub(crate) fn native_session_id_from_agent_command(
         // same id with `--resume`. Both are this terminal's conversation.
         CliProvider::Claude => flagged("--session-id").or_else(|| flagged("--resume")),
         CliProvider::Gemini => flagged("--conversation"),
-        CliProvider::Freehand => flagged("--resume"),
+        CliProvider::OpenCode => flagged("-s").or_else(|| flagged("--session")),
+        CliProvider::Grok => flagged("--session-id").or_else(|| flagged("--resume")),
     }?;
     is_safe_cli_session_id(candidate).then(|| candidate.to_owned())
 }
@@ -156,7 +186,10 @@ pub(crate) fn is_native_resume_command(command: &str) -> bool {
         }
         "claude" => flagged("--resume"),
         ANTIGRAVITY_COMMAND => flagged("--conversation"),
-        "freehand" => flagged("--resume"),
+        // `-s` is the allocating launch (see
+        // `command_with_managed_native_session_id`); only the long form resumes.
+        "opencode" => flagged("--session"),
+        "grok" => flagged("--resume"),
         _ => false,
     }
 }
@@ -268,7 +301,19 @@ pub(crate) fn launch_option_shapes(agent: &str) -> &'static [LaunchOptionShape] 
                 role: LaunchOptionRole::RefusedByResume,
             },
         ],
-        "freehand" => &[
+        "opencode" => &[
+            LaunchOptionShape {
+                name: "-s",
+                takes_value: true,
+                role: LaunchOptionRole::RefusedByResume,
+            },
+            LaunchOptionShape {
+                name: "--session",
+                takes_value: true,
+                role: LaunchOptionRole::RefusedByResume,
+            },
+        ],
+        "grok" => &[
             LaunchOptionShape {
                 name: "--model",
                 takes_value: true,
@@ -280,9 +325,14 @@ pub(crate) fn launch_option_shapes(agent: &str) -> &'static [LaunchOptionShape] 
                 role: LaunchOptionRole::Effort,
             },
             LaunchOptionShape {
-                name: "--provider",
+                name: "--permission-mode",
                 takes_value: true,
                 role: LaunchOptionRole::Mode,
+            },
+            LaunchOptionShape {
+                name: "--session-id",
+                takes_value: true,
+                role: LaunchOptionRole::RefusedByResume,
             },
             LaunchOptionShape {
                 name: "--resume",
@@ -508,7 +558,9 @@ pub(crate) fn native_resume_display(provider: CliProvider, native_session_id: &s
 /// surfaces as an error after they press the restore button.
 pub(crate) fn default_handoff_target(source: CliProvider, tools: &ToolStatus) -> &'static str {
     let preferred = match source {
-        CliProvider::Claude | CliProvider::Gemini | CliProvider::Freehand => "codex",
+        CliProvider::Claude | CliProvider::Gemini | CliProvider::OpenCode | CliProvider::Grok => {
+            "codex"
+        }
         CliProvider::Codex => "claude",
     };
     if tools.agent_available(preferred) {
@@ -557,7 +609,8 @@ pub(crate) fn cli_provider_for_agent(agent: &str) -> Option<CliProvider> {
         "codex" => Some(CliProvider::Codex),
         "claude" => Some(CliProvider::Claude),
         "gemini" => Some(CliProvider::Gemini),
-        "freehand" => Some(CliProvider::Freehand),
+        "opencode" => Some(CliProvider::OpenCode),
+        "grok" => Some(CliProvider::Grok),
         _ => None,
     }
 }
@@ -677,7 +730,8 @@ pub(crate) fn provider_from_label(label: &str) -> Option<CliProvider> {
         "Codex CLI" | "Codex" => Some(CliProvider::Codex),
         "Claude Code" | "Claude" => Some(CliProvider::Claude),
         "Antigravity CLI" | "Antigravity" => Some(CliProvider::Gemini),
-        "Freehand" => Some(CliProvider::Freehand),
+        "OpenCode" => Some(CliProvider::OpenCode),
+        "Grok Build" | "Grok" => Some(CliProvider::Grok),
         _ => None,
     }
 }
@@ -832,10 +886,8 @@ pub(crate) fn agent_choice_copy(agent: &str) -> (&'static str, &'static str) {
             "Antigravity",
             tr("Google のコーディングエージェント（agy）"),
         ),
-        "freehand" => (
-            "Freehand",
-            tr("最小ハーネス型の高効率コーディングエージェント"),
-        ),
+        "opencode" => ("OpenCode", tr("オープンソースのコーディングエージェント")),
+        "grok" => ("Grok Build", tr("xAI のコーディングエージェント")),
         "custom" => (tr(CUSTOM_AGENT_LABEL), tr("任意の対応 CLI を指定します")),
         _ => (tr("不明な AI"), tr("利用できません")),
     }
@@ -849,7 +901,8 @@ pub(crate) fn agent_short_label(agent: &str) -> &str {
         "codex" => "Codex",
         "claude" => "Claude",
         "gemini" => "Antigravity",
-        "freehand" => "Freehand",
+        "opencode" => "OpenCode",
+        "grok" => "Grok",
         "terminal" => tr("ターミナル"),
         "existing terminal" => tr("復旧ターミナル"),
         "custom" => tr("カスタム CLI"),
@@ -872,7 +925,8 @@ pub(crate) fn agent_icon_asset(agent: &str) -> Option<(&'static str, &'static [u
         "claude" => Some(("claude-code", AGENT_ICON_CLAUDE)),
         "gemini" => Some(("antigravity", AGENT_ICON_ANTIGRAVITY)),
         "codex" => Some(("codex", AGENT_ICON_CODEX)),
-        "freehand" => Some(("freehand", AGENT_ICON_FREEHAND)),
+        "opencode" => Some(("opencode", AGENT_ICON_OPENCODE)),
+        "grok" => Some(("grok", AGENT_ICON_GROK)),
         _ => None,
     }
 }
@@ -931,10 +985,10 @@ pub(crate) fn agent_chip(ui: &mut egui::Ui, agent: &str, size: f32, palette: &Pa
 }
 
 pub(crate) fn agent_requires_visible_terminal(agent: &str) -> bool {
-    // Claude Code and Freehand ask to trust an untrusted folder before their
+    // Claude Code and Grok Build ask to trust an untrusted folder before their
     // first interactive use there. A detached tmux session cannot surface that
     // prompt, so open the terminal after launch instead of looking stuck.
-    matches!(agent, "claude" | "freehand")
+    matches!(agent, "claude" | "grok")
 }
 
 pub(crate) fn shell_quote(value: &str) -> String {
@@ -980,7 +1034,14 @@ pub(crate) fn agent_mode_options(agent: &str) -> &'static [&'static str] {
             "bypassPermissions",
         ],
         "gemini" => &["accept-edits", "plan"],
-        "freehand" => &["openai-responses", "anthropic", "openai-chat", "copilot"],
+        "grok" => &[
+            "default",
+            "acceptEdits",
+            "auto",
+            "dontAsk",
+            "plan",
+            "bypassPermissions",
+        ],
         _ => &[],
     }
 }
@@ -993,7 +1054,7 @@ pub(crate) fn agent_mode_label(agent: &str) -> &'static str {
         "codex" => tr("サンドボックス"),
         "claude" => tr("権限モード"),
         "gemini" => tr("実行モード"),
-        "freehand" => tr("プロバイダー"),
+        "grok" => tr("権限モード"),
         _ => tr("モード"),
     }
 }
@@ -1003,7 +1064,7 @@ pub(crate) fn agent_effort_options(agent: &str) -> &'static [&'static str] {
         "codex" => &["minimal", "low", "medium", "high", "xhigh"],
         "claude" => &["low", "medium", "high", "xhigh", "max"],
         "gemini" => &["low", "medium", "high"],
-        "freehand" => &["none", "low", "medium", "high", "xhigh", "max"],
+        "grok" => &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
         _ => &[],
     }
 }
@@ -1488,13 +1549,14 @@ pub(crate) fn operon_owned_launch_options(agent: &str) -> &'static [&'static str
             "-i",
             "--prompt-interactive",
         ],
-        "freehand" => &[
+        "opencode" => &["-c", "--continue", "-p", "--prompt", "--fork"],
+        "grok" => &[
             "-c",
             "--continue",
+            "-r",
+            "-s",
             "-p",
-            "--print",
-            "--json",
-            "--fork",
+            "--prompt",
             "--fork-session",
         ],
         _ => &[],
@@ -1543,9 +1605,10 @@ pub(crate) fn launch_command_resuming(
         return Err(tr("このエージェントでは会話を再開できません。").into());
     };
     if !is_safe_cli_session_id(conversation_id) {
-        return Err(
-            tr("会話 ID には英数字とハイフンだけを、64 文字以内で入力してください。").into(),
-        );
+        return Err(tr(
+            "会話 ID には英数字・ハイフン・アンダースコアだけを、64 文字以内で入力してください。",
+        )
+        .into());
     }
     if let Some(argument) = command
         .split_whitespace()
@@ -1618,6 +1681,12 @@ pub(crate) fn build_agent_launch_command(
             effort = effort
         ));
     }
+    if !model.is_empty() && !agent_accepts_model(agent) {
+        return Err(tf!(
+            "{agent} は起動時のモデル指定に対応していません。CLI の設定で指定してください。",
+            agent = agent_choice_copy(agent).0
+        ));
+    }
     let selected_flags = resolve_agent_flags(agent, mode, flags)?;
     let typed = typed_launch_arguments(agent, extra_args)?;
     let mut parts = vec![if agent == "gemini" {
@@ -1659,7 +1728,7 @@ pub(crate) fn build_agent_launch_command(
                 parts.extend(["--mode".into(), mode.to_owned()]);
             }
         }
-        "freehand" => {
+        "grok" => {
             if !model.is_empty() {
                 parts.extend(["--model".into(), model.to_owned()]);
             }
@@ -1667,7 +1736,7 @@ pub(crate) fn build_agent_launch_command(
                 parts.extend(["--effort".into(), effort.to_owned()]);
             }
             if !mode.is_empty() {
-                parts.extend(["--provider".into(), mode.to_owned()]);
+                parts.extend(["--permission-mode".into(), mode.to_owned()]);
             }
         }
         _ => {}
@@ -1679,12 +1748,21 @@ pub(crate) fn build_agent_launch_command(
     Ok(parts.join(" "))
 }
 
+/// Whether the launch screen offers a model for this agent. OpenCode's
+/// interactive command takes no model option; its model lives in its own
+/// configuration.
+pub(crate) fn agent_accepts_model(agent: &str) -> bool {
+    !matches!(agent, "custom" | "opencode")
+}
+
+/// Letters, digits, `-` and `_` (OpenCode's IDs are `ses_…`): nothing a shell
+/// or a path would read as anything but part of one word.
 pub(crate) fn is_safe_cli_session_id(session_id: &str) -> bool {
     !session_id.is_empty()
         && session_id.len() <= 64
         && session_id
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 pub(crate) const CODEX_FLAGS: &[AgentFlag] = &[
@@ -1801,12 +1879,36 @@ pub(crate) const ANTIGRAVITY_FLAGS: &[AgentFlag] = &[
         conflicts_with_mode: false,
     },
 ];
+pub(crate) const OPENCODE_FLAGS: &[AgentFlag] = &[AgentFlag {
+    id: "auto-approve",
+    args: &["--auto"],
+    label: "権限確認をすべてスキップする",
+    detail: "確認なしにファイルとコマンドを実行します。",
+    group: "",
+    dangerous: true,
+    conflicts_with_mode: false,
+}];
+
+pub(crate) const GROK_FLAGS: &[AgentFlag] = &[AgentFlag {
+    id: "always-approve",
+    args: &["--always-approve"],
+    label: "権限確認をすべてスキップする",
+    detail: "確認なしにファイルとコマンドを実行します。",
+    group: "",
+    dangerous: true,
+    // The same switch as `--permission-mode bypassPermissions`; naming a
+    // mode beside it would be two answers to one question.
+    conflicts_with_mode: true,
+}];
+
 pub(crate) fn agent_flag_options(agent: &str) -> &'static [AgentFlag] {
     match agent {
         "codex" => CODEX_FLAGS,
         "claude" => CLAUDE_FLAGS,
         // The persisted ID stayed "gemini" while the binary became Antigravity.
         "gemini" => ANTIGRAVITY_FLAGS,
+        "opencode" => OPENCODE_FLAGS,
+        "grok" => GROK_FLAGS,
         _ => &[],
     }
 }
@@ -1881,10 +1983,12 @@ pub(crate) fn knowledge_judge_command(
                 "--print".to_owned(),
             ],
         ),
-        // Freehand intentionally has no read-only sandbox; `knowledge_judge_providers`
-        // routes Freehand sessions to the sandboxed CLIs instead, and this arm stays
-        // exhaustive without inventing an unsupported flag.
-        CliProvider::Freehand => ("freehand", vec!["-p".to_owned()]),
+        // Neither is a judge: `knowledge_judge_providers` never names them, and
+        // a caller that does still gets Claude's read-only form rather than an
+        // unsandboxed run of theirs.
+        CliProvider::OpenCode | CliProvider::Grok => {
+            return knowledge_judge_command(CliProvider::Claude, prompt);
+        }
     };
     arguments.push(prompt.to_owned());
     (program.to_owned(), arguments)
@@ -1896,7 +2000,7 @@ pub(crate) fn knowledge_judge_command(
 /// (`claude`, `codex`, `agy`).
 pub(crate) fn knowledge_judge_providers(preferred: CliProvider) -> [CliProvider; 3] {
     match preferred {
-        CliProvider::Claude | CliProvider::Freehand => {
+        CliProvider::Claude | CliProvider::OpenCode | CliProvider::Grok => {
             [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini]
         }
         CliProvider::Codex => [CliProvider::Codex, CliProvider::Claude, CliProvider::Gemini],

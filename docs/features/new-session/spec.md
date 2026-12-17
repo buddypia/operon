@@ -90,3 +90,4 @@
 - Change 261: arena launches, `@` mentions and template/issue sources feed the request without Operon expanding them.
 - Change 273: the + menu starts a terminal or agent in the pane's place without touching the sheet's draft, and sends dangerous options through the sheet.
 - Change 294: adding a project happens inside the sheet, and the sheet never closes just because no project exists.
+- Change 356: OpenCode and Grok Build replace Freehand. Grok Build offers model, effort, permission mode and `--always-approve`; OpenCode offers `--auto` and no model field (`agent_accepts_model`), since its interactive command takes none.

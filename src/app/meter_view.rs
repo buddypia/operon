@@ -84,8 +84,8 @@ impl OperonApp {
         response.on_hover_text(session_meter_tooltip(meter));
     }
 
-    /// Compact 7-day local efficiency comparison across Freehand, Codex CLI,
-    /// and Claude Code on the Home screen. Drawn only when local logs hold
+    /// Compact 7-day local efficiency comparison across Codex CLI and Claude
+    /// Code on the Home screen. Drawn only when local logs hold
     /// activity in the window.
     pub(crate) fn ui_home_efficiency_summary(&self, ui: &mut egui::Ui, palette: &Palette) {
         if self.meter.summary.rows.is_empty() {
@@ -148,14 +148,6 @@ impl OperonApp {
                                 .color(cache_color),
                         );
                     }
-                    if row.context_edits > 0 {
-                        meta_separator(ui, palette);
-                        ui.label(
-                            RichText::new(tf!("自律整理 {n} 回", n = row.context_edits))
-                                .size(12.0)
-                                .color(palette.info),
-                        );
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let cost_label = if row.unpriced_tokens > 0 && row.cost_usd == 0.0 {
                             tr("単価未登録").to_owned()
@@ -216,12 +208,6 @@ pub(crate) fn session_meter_tooltip(meter: &SessionMeter) -> String {
         lines.push(tf!(
             "推定コスト (API 単価): {cost}",
             cost = format_usd(cost)
-        ));
-    }
-    if meter.context_edits > 0 {
-        lines.push(tf!(
-            "モデルによるコンテキスト整理: {n} 回",
-            n = meter.context_edits
         ));
     }
     lines.join("\n")

@@ -1143,7 +1143,7 @@ impl OperonApp {
     }
 
     pub(crate) fn clear_agent_filter(&mut self) {
-        self.agent_filter = [false; 5];
+        self.agent_filter = [false; 6];
         self.forget_pending_session_close();
     }
 
@@ -1591,7 +1591,7 @@ impl OperonApp {
         hairline(ui, palette);
     }
 
-    /// Codex, Claude Code, Antigravity, Freehand and every other CLI, as marks
+    /// Codex, Claude Code, Antigravity, OpenCode, Grok Build and every other CLI, as marks
     /// in one hairline segment; the marks not chosen fade while any is.
     pub(crate) fn ui_sidebar_agent_segment(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let narrowed = self.agent_filter.iter().any(|selected| *selected);
@@ -1602,9 +1602,9 @@ impl OperonApp {
             .inner_margin(egui::Margin::same(1))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-                for agent in ["codex", "claude", "gemini", "freehand", "other"] {
+                for agent in ["codex", "claude", "gemini", "opencode", "grok", "other"] {
                     let index = session_agent_filter_index(agent);
-                    let (label, mark) = if index == 4 {
+                    let (label, mark) = if index == 5 {
                         (tr("その他"), None)
                     } else {
                         (agent_choice_copy(agent).0, Some(agent))

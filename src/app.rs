@@ -534,7 +534,7 @@ pub(crate) struct OperonApp {
     /// Deliberately not in the store: a filter that survived a restart would
     /// open the app on a list with sessions missing and no memory of why.
     pub(crate) status_filter: [bool; 3],
-    pub(crate) agent_filter: [bool; 5],
+    pub(crate) agent_filter: [bool; 6],
     pub(crate) git_selected_file: Option<String>,
     pub(crate) selected_file: Option<PathBuf>,
     pub(crate) workspace_scan_input: String,
@@ -1283,7 +1283,7 @@ impl OperonApp {
             session_library_open: false,
             pending_history_open: None,
             status_filter: [false; 3],
-            agent_filter: [false; 5],
+            agent_filter: [false; 6],
             git_selected_file: None,
             selected_file: None,
             workspace_scan_input: String::new(),
@@ -6191,10 +6191,9 @@ impl OperonApp {
                     workspace,
                     source.launched_at.unwrap_or(source.created_at),
                 ),
-                CliProvider::Freehand => recover_managed_freehand_session(
-                    workspace,
-                    source.launched_at.unwrap_or(source.created_at),
-                ),
+                // Both are launched with an ID Operon chose, so a terminal of
+                // theirs without one has no conversation to find.
+                CliProvider::OpenCode | CliProvider::Grok => Ok(None),
             };
             match recovered {
                 Ok(session) => session,
@@ -6389,7 +6388,7 @@ impl OperonApp {
         }
         if !is_safe_cli_session_id(resume_id) {
             return Some(
-                tr("会話 ID には英数字とハイフンだけを、64 文字以内で入力してください。").into(),
+                tr("会話 ID には英数字・ハイフン・アンダースコアだけを、64 文字以内で入力してください。").into(),
             );
         }
         // A resume never carries a prompt (`agent_shell_command`): a retry
@@ -7534,8 +7533,10 @@ pub(crate) fn default_agent(tools: &ToolStatus) -> &'static str {
         "claude"
     } else if tools.antigravity {
         "gemini"
-    } else if tools.freehand {
-        "freehand"
+    } else if tools.opencode {
+        "opencode"
+    } else if tools.grok {
+        "grok"
     } else {
         "custom"
     }

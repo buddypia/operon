@@ -138,7 +138,8 @@ pub(crate) struct ToolStatus {
     pub(crate) codex: bool,
     pub(crate) claude: bool,
     pub(crate) antigravity: bool,
-    pub(crate) freehand: bool,
+    pub(crate) opencode: bool,
+    pub(crate) grok: bool,
     pub(crate) gh: bool,
 }
 
@@ -587,7 +588,8 @@ impl ToolStatus {
             codex: tool_available("codex"),
             claude: tool_available("claude"),
             antigravity: tool_available(ANTIGRAVITY_COMMAND),
-            freehand: tool_available("freehand"),
+            opencode: tool_available("opencode"),
+            grok: tool_available("grok"),
             gh: tool_available("gh"),
         }
     }
@@ -598,7 +600,8 @@ impl ToolStatus {
             "claude" => self.claude,
             // Keep the old persisted ID while using Antigravity's `agy` CLI.
             "gemini" => self.antigravity,
-            "freehand" => self.freehand,
+            "opencode" => self.opencode,
+            "grok" => self.grok,
             "custom" => true,
             _ => false,
         }
@@ -619,10 +622,16 @@ impl ToolStatus {
     }
 
     pub(crate) fn available_agent_count(&self) -> usize {
-        [self.codex, self.claude, self.antigravity, self.freehand]
-            .into_iter()
-            .filter(|available| *available)
-            .count()
+        [
+            self.codex,
+            self.claude,
+            self.antigravity,
+            self.opencode,
+            self.grok,
+        ]
+        .into_iter()
+        .filter(|available| *available)
+        .count()
     }
 }
 

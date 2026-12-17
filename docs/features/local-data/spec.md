@@ -77,3 +77,4 @@
 - Change 142: the semantic-search model is built in and opt-in, stored under `models/`, with no external daemon.
 - Change 307: the store files keep layout and projects through `load_store_safely`, pinned by a model check.
 - Change 346: `Store::folder_picker_view` persists folder picker sort order and hidden-folder visibility with field-level lenient deserialization, pinned by `model_check_backlog_346_folder_picker_view_survives_saves_downgrades_and_relaunches`.
+- Change 356: `ToolStatus` detects `opencode` and `grok` in place of `freehand`.

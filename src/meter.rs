@@ -1,7 +1,6 @@
 //! Local runtime meter and cross-agent efficiency telemetry (change 333).
 //!
-//! Inspired by Freehand's runtime meter and `freehand stats`: reads local
-//! session logs for Freehand, Codex CLI, and Claude Code with zero network
+//! Reads local session logs for Codex CLI and Claude Code with zero network
 //! calls, bounded file reads, and `(len, mtime)` caching so Operon surfaces
 //! live context fullness, prompt-cache hit ratio, token usage, and estimated
 //! API cost per session and across the last 7 days.
@@ -48,7 +47,7 @@ const fn tiered_rates(
     }
 }
 
-/// Built-in API pricing table synchronized with Freehand's runtime price table.
+/// Built-in API pricing table.
 /// Models absent from this table are counted without fabricating a dollar cost.
 const MODEL_PRICING: &[(&str, ModelRates)] = &[
     // OpenAI
@@ -323,17 +322,9 @@ pub(crate) struct SessionMeter {
     pub(crate) last_context_tokens: u64,
     pub(crate) context_window: Option<u64>,
     pub(crate) cost_usd: Option<f64>,
-    pub(crate) context_edits: u64,
 }
 
 impl SessionMeter {
-    pub(crate) fn has_data(&self) -> bool {
-        self.calls > 0
-            || self.input_tokens > 0
-            || self.output_tokens > 0
-            || self.last_context_tokens > 0
-    }
-
     pub(crate) fn cache_hit_percent(&self) -> Option<u8> {
         if self.input_tokens == 0 {
             return None;
@@ -406,7 +397,7 @@ pub(crate) fn format_usd(usd: f64) -> String {
     }
 }
 
-/// Aggregated usage for one harness (Freehand, Codex CLI, Claude Code) over the
+/// Aggregated usage for one harness (Codex CLI, Claude Code) over the
 /// configured lookback window (default 7 days).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HarnessStatsRow {
@@ -419,7 +410,6 @@ pub(crate) struct HarnessStatsRow {
     pub(crate) output_tokens: u64,
     pub(crate) cost_usd: f64,
     pub(crate) unpriced_tokens: u64,
-    pub(crate) context_edits: u64,
 }
 
 impl HarnessStatsRow {
@@ -434,7 +424,6 @@ impl HarnessStatsRow {
             output_tokens: 0,
             cost_usd: 0.0,
             unpriced_tokens: 0,
-            context_edits: 0,
         }
     }
 
@@ -447,7 +436,6 @@ impl HarnessStatsRow {
             .cache_write_tokens
             .saturating_add(meter.cache_write_tokens);
         self.output_tokens = self.output_tokens.saturating_add(meter.output_tokens);
-        self.context_edits = self.context_edits.saturating_add(meter.context_edits);
         match meter.cost_usd {
             Some(cost) => self.cost_usd += cost,
             None => self.unpriced_tokens = self.unpriced_tokens.saturating_add(meter.input_tokens),
@@ -497,9 +485,8 @@ impl MeterCache {
         provider: CliProvider,
         path: &Path,
     ) -> Option<SessionMeter> {
-        let key_path = freehand_meter_fingerprint_path(provider, path);
-        let (len, mtime_ns) = file_fingerprint(&key_path)?;
-        if let Some((prev_len, prev_mtime, cached)) = self.entries.get(&key_path) {
+        let (len, mtime_ns) = file_fingerprint(path)?;
+        if let Some((prev_len, prev_mtime, cached)) = self.entries.get(path) {
             if *prev_len == len && *prev_mtime == mtime_ns {
                 return cached.clone();
             }
@@ -509,21 +496,9 @@ impl MeterCache {
             self.entries.clear();
         }
         self.entries
-            .insert(key_path, (len, mtime_ns, reading.clone()));
+            .insert(path.to_path_buf(), (len, mtime_ns, reading.clone()));
         reading
     }
-}
-
-fn freehand_meter_fingerprint_path(provider: CliProvider, path: &Path) -> PathBuf {
-    if provider == CliProvider::Freehand {
-        if let Some(dir) = freehand_session_dir_from_path(path) {
-            let meta = dir.join(FREEHAND_META_RELATIVE_PATH);
-            if meta.is_file() {
-                return meta;
-            }
-        }
-    }
-    path.to_path_buf()
 }
 
 fn file_fingerprint(path: &Path) -> Option<(u64, u64)> {
@@ -537,141 +512,13 @@ fn file_fingerprint(path: &Path) -> Option<(u64, u64)> {
     Some((meta.len(), u64::try_from(mtime_ns).unwrap_or(u64::MAX)))
 }
 
-fn freehand_session_dir_from_path(path: &Path) -> Option<PathBuf> {
-    if path.is_dir() && path.join(FREEHAND_SESSION_FILE).is_file() {
-        return Some(path.to_path_buf());
-    }
-    if path.file_name().and_then(|n| n.to_str()) == Some(FREEHAND_SESSION_FILE) {
-        return path.parent().map(Path::to_path_buf);
-    }
-    if path.file_name().and_then(|n| n.to_str()) == Some("journal.jsonl") {
-        return path.parent().and_then(Path::parent).map(Path::to_path_buf);
-    }
-    None
-}
-
 /// Read one session's runtime meter from its local provider log.
 pub(crate) fn read_session_meter(provider: CliProvider, path: &Path) -> Option<SessionMeter> {
     match provider {
-        CliProvider::Freehand => {
-            let dir = freehand_session_dir_from_path(path)?;
-            read_freehand_session_meter(&dir)
-        }
         CliProvider::Codex => read_codex_session_meter(path),
         CliProvider::Claude => read_claude_session_meter(path),
-        CliProvider::Gemini => None,
+        CliProvider::Gemini | CliProvider::OpenCode | CliProvider::Grok => None,
     }
-}
-
-/// Read a Freehand session's `.state/meta.json` and `config.json`, plus count
-/// any `transcript_edit` self-pruning events in `log/journal.jsonl`.
-pub(crate) fn read_freehand_session_meter(session_dir: &Path) -> Option<SessionMeter> {
-    let meta_path = session_dir.join(FREEHAND_META_RELATIVE_PATH);
-    let raw_meta = read_bounded_bytes(&meta_path, 512 * 1024)?;
-    let meta: serde_json::Value = serde_json::from_slice(&raw_meta).ok()?;
-
-    let cfg = read_bounded_bytes(&session_dir.join(FREEHAND_CONFIG_FILE), 256 * 1024)
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
-    let model = cfg
-        .as_ref()
-        .and_then(|c| c.get("model"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(ToOwned::to_owned);
-    let context_window = cfg
-        .as_ref()
-        .and_then(|c| c.get("context_window"))
-        .and_then(serde_json::Value::as_u64)
-        .or_else(|| model.as_deref().and_then(model_context_window));
-
-    let calls = meta
-        .get("model_calls")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let input_tokens = meta
-        .get("input_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let cached_tokens = meta
-        .get("cached_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let cache_write_tokens = meta
-        .get("cache_write_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let output_tokens = meta
-        .get("output_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let last_context_tokens = meta
-        .get("last_context_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let cost_known = meta
-        .get("cost_known")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
-    let cost_usd = if cost_known {
-        meta.get("cost_usd")
-            .and_then(serde_json::Value::as_f64)
-            .or_else(|| {
-                model.as_deref().and_then(|m| {
-                    estimate_cost_usd(
-                        m,
-                        input_tokens,
-                        cached_tokens,
-                        cache_write_tokens,
-                        output_tokens,
-                    )
-                })
-            })
-    } else {
-        None
-    };
-    let context_edits =
-        count_freehand_context_edits(&session_dir.join(FREEHAND_JOURNAL_RELATIVE_PATH));
-
-    let meter = SessionMeter {
-        model,
-        calls,
-        input_tokens,
-        cached_tokens,
-        cache_write_tokens,
-        output_tokens,
-        last_context_tokens,
-        context_window,
-        cost_usd,
-        context_edits,
-    };
-    meter.has_data().then_some(meter)
-}
-
-fn count_freehand_context_edits(journal_path: &Path) -> u64 {
-    let Ok(file) = fs::File::open(journal_path) else {
-        return 0;
-    };
-    let mut reader = BufReader::new(file.take(METER_FILE_READ_MAX_BYTES));
-    let mut line = String::new();
-    let mut edits = 0u64;
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                if line.contains("\"transcript_edit\"") {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
-                        if value.get("kind").and_then(serde_json::Value::as_str)
-                            == Some("transcript_edit")
-                        {
-                            edits = edits.saturating_add(1);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    edits
 }
 
 /// Read a Codex rollout JSONL file: tracks model from `turn_context`, cumulative
@@ -779,7 +626,6 @@ pub(crate) fn read_codex_session_meter(path: &Path) -> Option<SessionMeter> {
         last_context_tokens,
         context_window,
         cost_usd,
-        context_edits: 0,
     })
 }
 
@@ -884,24 +730,12 @@ pub(crate) fn read_claude_session_meter(path: &Path) -> Option<SessionMeter> {
         last_context_tokens,
         context_window,
         cost_usd: all_priced.then_some(cost_total),
-        context_edits: 0,
     })
 }
 
-fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
-    let file = fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
-    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > max_bytes {
-        return None;
-    }
-    Some(buf)
-}
-
-/// Collect a 7-day cross-agent usage comparison from local Freehand, Codex, and
-/// Claude Code directories under `home` (zero network calls).
+/// Collect a 7-day cross-agent usage comparison from local Codex and Claude
+/// Code directories under `home` (zero network calls).
 pub(crate) fn collect_harness_efficiency_in(
-    freehand_sessions: &Path,
     codex_sessions: &Path,
     claude_projects: &Path,
     window_days: u64,
@@ -909,27 +743,6 @@ pub(crate) fn collect_harness_efficiency_in(
 ) -> HarnessEfficiencySummary {
     let since_secs = now_secs.saturating_sub(window_days.saturating_mul(86_400));
     let mut rows = Vec::new();
-
-    // Freehand
-    let mut fh_row = HarnessStatsRow::new(CliProvider::Freehand);
-    if let Ok(entries) = fs::read_dir(freehand_sessions) {
-        for entry in entries.flatten().take(METER_SCAN_FILE_LIMIT) {
-            let dir = entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let meta = dir.join(FREEHAND_META_RELATIVE_PATH);
-            if !modified_since(&meta, since_secs) {
-                continue;
-            }
-            if let Some(meter) = read_freehand_session_meter(&dir) {
-                fh_row.absorb(&meter);
-            }
-        }
-    }
-    if fh_row.sessions > 0 {
-        rows.push(fh_row);
-    }
 
     // Codex
     let mut codex_row = HarnessStatsRow::new(CliProvider::Codex);
@@ -981,7 +794,6 @@ pub(crate) fn collect_harness_efficiency(window_days: u64) -> HarnessEfficiencyS
         };
     };
     collect_harness_efficiency_in(
-        &freehand_sessions_root_for(&home),
         &home.join(CODEX_STORE_DIRECTORY).join("sessions"),
         &home
             .join(CLAUDE_STORE_DIRECTORY)

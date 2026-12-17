@@ -11,7 +11,7 @@
 ---
 
 Operon は Rust 製のネイティブ macOS アプリです。Codex CLI、Claude Code、
-Antigravity CLI（`agy`）、Freehand（`freehand`）、その他カスタムエージェントといった AI
+Antigravity CLI（`agy`）、OpenCode（`opencode`）、Grok Build（`grok`）、その他カスタムエージェントといった AI
 コーディングエージェントを、すべてのプロジェクトにわたって一箇所で実行・監視できます。
 各エージェントは独立した `tmux` セッション内で動くため、作業はアプリの終了後も生き続け、
 実際のターミナルから attach でき、常にユーザーの管理下にあります。

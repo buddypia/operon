@@ -170,7 +170,8 @@ pub(crate) fn provider_from_key(key: &str) -> Option<CliProvider> {
         CliProvider::Claude,
         CliProvider::Codex,
         CliProvider::Gemini,
-        CliProvider::Freehand,
+        CliProvider::OpenCode,
+        CliProvider::Grok,
     ]
     .into_iter()
     .find(|provider| provider.agent() == key)

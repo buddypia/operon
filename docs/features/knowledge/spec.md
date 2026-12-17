@@ -84,3 +84,4 @@
 - Change 256: each entry records whether it was verified, and reinforcing never lowers it.
 - Change 257: an entry a later conversation shows wrong is replaced (keeping history), never a pinned one.
 - Change 258: sessions receive titles and the search command through a hook, bounded by 10 entries and 3 s, and a missing or empty knowledge base says nothing.
+- Change 356: OpenCode and Grok Build sessions are judged by the read-only Claude, Codex and Antigravity runs, as Claude sessions are.
