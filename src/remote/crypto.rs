@@ -14,7 +14,7 @@ use p256::{
         signature::{Signer, Verifier},
         Signature, SigningKey, VerifyingKey,
     },
-    elliptic_curve::sec1::ToEncodedPoint,
+    elliptic_curve::{sec1::ToSec1Point, Generate},
     PublicKey, SecretKey,
 };
 use rand_core::{OsRng, RngCore};
@@ -73,10 +73,10 @@ impl HostIdentity {
         let mut token_bytes = [0u8; 32];
         OsRng.fill_bytes(&mut channel_bytes);
         OsRng.fill_bytes(&mut token_bytes);
-        let signing_key = SigningKey::random(&mut OsRng);
+        let signing_key = SigningKey::generate();
         let pub_bytes = signing_key
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         Self {
@@ -513,7 +513,7 @@ impl PendingHostHandshake {
         active_offer: Option<&PairingOffer>,
         now_secs: u64,
     ) -> Result<(ServerHelloMsg, Self)> {
-        let eph_secret = SecretKey::random(&mut OsRng);
+        let eph_secret = SecretKey::generate();
         let mut host_nonce = [0u8; 32];
         OsRng.fill_bytes(&mut host_nonce);
         Self::accept_client_hello_with_ephemeral(
@@ -569,7 +569,7 @@ impl PendingHostHandshake {
         let host_sign_key = identity.signing_key()?;
         let host_eph_pub65 = host_eph_secret
             .public_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
 
@@ -689,7 +689,7 @@ impl ClientHandshake {
         pairing_code: Option<[u8; 32]>,
         device_name: String,
     ) -> (ClientHelloMsg, Self) {
-        let client_eph_secret = SecretKey::random(&mut OsRng);
+        let client_eph_secret = SecretKey::generate();
         let mut client_nonce = [0u8; 32];
         OsRng.fill_bytes(&mut client_nonce);
         Self::start_with_ephemeral(
@@ -719,12 +719,12 @@ impl ClientHandshake {
     ) -> (ClientHelloMsg, Self) {
         let client_pub65 = client_sign_key
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let client_eph_pub65 = client_eph_secret
             .public_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let hello = ClientHelloMsg {
@@ -767,13 +767,13 @@ impl ClientHandshake {
         let client_pub65 = self
             .client_sign_key
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let client_eph_pub65 = self
             .client_eph_secret
             .public_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
 

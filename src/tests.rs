@@ -112476,17 +112476,15 @@ pub(crate) fn remote_350_e2ee_three_flight_handshake_and_session_roundtrip() {
         PendingHostHandshake,
     };
     use crate::remote::protocol::RemoteEvent;
-    use p256::ecdsa::SigningKey;
-    use rand_core::OsRng;
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
 
     let identity = HostIdentity::generate();
     let host_pub65 = identity.public_key_bytes().unwrap();
     let offer = PairingOffer::new(500);
 
     let client_id = Uuid::new_v4();
-    let client_sk = SigningKey::random(&mut OsRng);
-    let client_pub_b64 =
-        encode_b64url(client_sk.verifying_key().to_encoded_point(false).as_bytes());
+    let client_sk = SigningKey::generate();
+    let client_pub_b64 = encode_b64url(client_sk.verifying_key().to_sec1_point(false).as_bytes());
 
     let (hello, client_hs) = ClientHandshake::start(
         identity.channel_id.clone(),
@@ -112555,15 +112553,14 @@ pub(crate) fn remote_350_e2ee_rejects_replay_tamper_wrong_dir_and_wrong_pair_pro
         decode_b64url, encode_b64url, ClientHandshake, EncryptedEnvelope, HandshakeMode,
         PairingOffer, PendingHostHandshake,
     };
-    use p256::ecdsa::SigningKey;
-    use rand_core::OsRng;
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
 
     let identity = HostIdentity::generate();
     let host_pub65 = identity.public_key_bytes().unwrap();
     let offer = PairingOffer::new(100);
 
     // Unpaired client cannot open Session handshake without allowlist entry
-    let rogue_sk = SigningKey::random(&mut OsRng);
+    let rogue_sk = SigningKey::generate();
     let (rogue_hello, _) = ClientHandshake::start(
         identity.channel_id.clone(),
         host_pub65.clone(),
@@ -112599,7 +112596,7 @@ pub(crate) fn remote_350_e2ee_rejects_replay_tamper_wrong_dir_and_wrong_pair_pro
     assert!(pending_bad.finish(&bad_finish).is_err());
 
     // Valid session: verify replay, tamper, and direction confusion rejection
-    let client_sk = SigningKey::random(&mut OsRng);
+    let client_sk = SigningKey::generate();
     let (hello, client_hs) = ClientHandshake::start(
         identity.channel_id.clone(),
         host_pub65,
@@ -112642,7 +112639,7 @@ pub(crate) fn remote_350_e2ee_cross_language_test_vectors() {
         compute_transcript_t1, decode_b64url, derive_session_keys, hex_encode, ClientHandshake,
         E2eeSession, HandshakeMode, PairingOffer, PendingHostHandshake, TranscriptInputs,
     };
-    use p256::{ecdsa::SigningKey, elliptic_curve::sec1::ToEncodedPoint, SecretKey};
+    use p256::{ecdsa::SigningKey, elliptic_curve::sec1::ToSec1Point, SecretKey};
 
     let channel_id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let host_sign_sk = SigningKey::from_slice(&[0x11u8; 32]).unwrap();
@@ -112656,22 +112653,22 @@ pub(crate) fn remote_350_e2ee_cross_language_test_vectors() {
 
     let host_pub65 = host_sign_sk
         .verifying_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     let client_pub65 = client_sign_sk
         .verifying_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     let host_eph_pub65 = host_eph_sk
         .public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     let client_eph_pub65 = client_eph_sk
         .public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
 
@@ -112995,8 +112992,7 @@ pub(crate) fn remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command() {
         parse_pairing_uri, ClientHandshake, EncryptedEnvelope, HandshakeMode, ServerHelloMsg,
     };
     use crate::remote::protocol::{RelayFrame, RemoteCommand, RemoteEvent};
-    use p256::ecdsa::SigningKey;
-    use rand_core::OsRng;
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
     use std::net::TcpListener;
     use tungstenite::Message;
 
@@ -113146,7 +113142,7 @@ pub(crate) fn remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command() {
     pair_code_bytes.copy_from_slice(&crate::remote::crypto::decode_b64url(&payload.pc).unwrap());
 
     // Mobile client executes 3-flight handshake through the loopback relay
-    let client_sk = SigningKey::random(&mut OsRng);
+    let client_sk = SigningKey::generate();
     let (hello, client_hs) = ClientHandshake::start(
         payload.ch,
         crate::remote::crypto::decode_b64url(&payload.hp).unwrap(),
