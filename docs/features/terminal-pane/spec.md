@@ -82,7 +82,7 @@
 - `session_255_terminal_resize_waits_until_the_size_settles` pins resize; `terminal_276_unchanged_text_is_not_laid_out_again` pins off-frame layout.
 - `pane_288_configure_tmux_suppresses_dead_pane_banner_and_keeps_scrollback` and `pane_303_missing_pane_does_not_loop_output_requests_or_spam_error_banner` pin dead and missing panes.
 - `counts_a_cjk_character_as_two_terminal_columns` pins wide-character cells.
-- `src/app/terminal_output.rs::forward_terminal_wheel` and `src/ui/terminal.rs::terminal_wheel_input` hand the wheel to an alternate-screen program; `src/models.rs::TerminalMouse` is what tmux says it asked of the mouse; `wheel_355_*` pin them.
+- `src/app/terminal_output.rs::forward_terminal_wheel` and `src/ui/terminal.rs::terminal_wheel_input` hand the wheel to an alternate-screen program; `src/models.rs::TerminalMouse` is what tmux says it asked of the mouse; `wheel_355_marker_flags_say_who_owns_the_wheel` and `wheel_355_bytes_reach_tmux_as_hex` pin them.
 
 ## Decisions inherited
 - Change 014: IME text is entered at the terminal cursor, and the Enter that confirms a conversion is not sent.
