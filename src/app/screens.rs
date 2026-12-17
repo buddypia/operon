@@ -1335,28 +1335,7 @@ impl OperonApp {
             self.page = Page::Sessions;
         }
         ui.add_space(SPACE_XS);
-        let mut remove_requested = false;
-        page_header(
-            ui,
-            palette,
-            &project.name,
-            Some(&friendly_path(&project.path)),
-            |ui| {
-                if secondary_button(ui, tr("削除…"))
-                    .on_hover_text(tr("Operon の記録からこのプロジェクトを外します"))
-                    .clicked()
-                {
-                    remove_requested = true;
-                }
-                if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示")).clicked() {
-                    let path = project.path.clone();
-                    self.request_system_action(tr("Finder で表示"), move || reveal_path(&path));
-                }
-            },
-        );
-        if remove_requested {
-            self.pending_project_removal = Some(project.id);
-        }
+        self.ui_project_detail_header(ui, project);
         if self.pending_project_removal == Some(project.id) {
             card_frame(palette)
                 .stroke(egui::Stroke::new(1.0_f32, palette.danger))
@@ -1748,20 +1727,43 @@ impl OperonApp {
                 self.agent_extra_args_input.trim(),
             )
         };
-        self.acknowledged_launch
-            .as_ref()
-            .is_some_and(|acknowledged| {
-                let flags_match = if is_custom {
-                    acknowledged.flags.is_empty()
-                } else {
-                    flags_match_ignoring_order(&acknowledged.flags, &self.agent_flag_inputs)
-                };
-                acknowledged.agent == self.selected_agent
-                    && acknowledged.mode.trim() == mode
-                    && acknowledged.custom_command.trim() == custom_command
-                    && acknowledged.extra_args.trim() == extra_args
-                    && flags_match
-            })
+        let matches = |acknowledged: &LaunchAcknowledgement| {
+            let flags_match = if is_custom {
+                acknowledged.flags.is_empty()
+            } else {
+                flags_match_ignoring_order(&acknowledged.flags, &self.agent_flag_inputs)
+            };
+            acknowledged.agent == self.selected_agent
+                && acknowledged.mode.trim() == mode
+                && acknowledged.custom_command.trim() == custom_command
+                && acknowledged.extra_args.trim() == extra_args
+                && flags_match
+        };
+        self.acknowledged_launch.as_ref().is_some_and(matches)
+            || self.recent_agent_settings.acknowledged.iter().any(matches)
+    }
+
+    /// The checkbox: ticked, the combination is remembered on disk so the
+    /// next sheet (another project, or after a restart) does not ask again;
+    /// unticked, it is forgotten there too.
+    pub(crate) fn set_launch_acknowledged(&mut self, acknowledged: bool) {
+        let pending = self.pending_launch();
+        self.recent_agent_settings
+            .acknowledged
+            .retain(|held| held != &pending);
+        if acknowledged {
+            self.recent_agent_settings
+                .acknowledged
+                .push(pending.clone());
+            let excess = self
+                .recent_agent_settings
+                .acknowledged
+                .len()
+                .saturating_sub(MAX_ACKNOWLEDGED_LAUNCHES);
+            self.recent_agent_settings.acknowledged.drain(..excess);
+        }
+        self.acknowledged_launch = acknowledged.then_some(pending);
+        self.save_pinned_launch();
     }
 
     /// One agent on the sheet's single row: its mark, its name, and whether
@@ -2480,8 +2482,7 @@ impl OperonApp {
                 .checkbox(&mut acknowledged, tr("理解したうえで起動する"))
                 .changed()
             {
-                let pending = self.pending_launch();
-                self.acknowledged_launch = acknowledged.then_some(pending);
+                self.set_launch_acknowledged(acknowledged);
             }
         }
         // Change 138: the next sheet opens on the pin, whatever this one does.
@@ -7073,6 +7074,8 @@ impl OperonApp {
         if drag_ended {
             self.finish_layout_drag();
         }
+        // Each pane's tab row and its tabs, for the reorder drop below.
+        let mut tab_strips: Vec<(Uuid, egui::Rect, Vec<egui::Rect>)> = Vec::new();
         for (group, rect) in &layout.panes {
             let mut pane = ui.new_child(
                 egui::UiBuilder::new()
@@ -7092,7 +7095,8 @@ impl OperonApp {
             };
             let mut chosen = None;
             let mut close = None;
-            pane.horizontal(|ui| {
+            let mut tab_rects = Vec::with_capacity(tabs.tabs.len());
+            let strip = pane.horizontal(|ui| {
                 // Keep the action outside the scrolling and clipped tab region.
                 // The region shrinks to its tabs, so the + follows the last
                 // one, and grows only to `width`, where the + holds the pane's
@@ -7258,24 +7262,6 @@ impl OperonApp {
                                                 if label.drag_started() {
                                                     self.workspace_drag = Some(tab.clone());
                                                 }
-                                                if self.workspace_drag.is_some()
-                                                    && ui.input(|i| {
-                                                        i.pointer
-                                                            .hover_pos()
-                                                            .is_some_and(|pos| label.rect.contains(pos))
-                                                            && i.pointer.primary_released()
-                                                            && !i.key_pressed(egui::Key::Escape)
-                                                    })
-                                                {
-                                                    if let Some(moved) = self.workspace_drag.take() {
-                                                        if self.workspace.insert_tab(&moved, *group, index)
-                                                        {
-                                                            self.follow_tab_drop(*group);
-                                                            self.activate_workspace_tab(&moved);
-                                                        }
-                                                        self.finish_layout_drag();
-                                                    }
-                                                }
                                                 }
                                                 if dirty {
                                                     ui.label(
@@ -7298,6 +7284,7 @@ impl OperonApp {
                                                 }
                                             });
                                         });
+                                    tab_rects.push(tab_frame.response.rect);
                                     if active {
                                         if self.workspace_scrolled_active_tabs.get(group)
                                             != Some(tab)
@@ -7326,6 +7313,7 @@ impl OperonApp {
                 add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tr("ターミナルや AI を起動")));
                 self.ui_workspace_launch_menu(&add, Some(*group));
             });
+            tab_strips.push((*group, strip.response.rect, tab_rects));
             if let Some(tab) = chosen {
                 self.workspace.select(*group, &tab);
                 self.activate_workspace_tab(&tab);
@@ -7420,6 +7408,44 @@ impl OperonApp {
             if cancel {
                 self.workspace_drag = None;
                 self.finish_layout_drag();
+            } else if let Some((p, (group, strip, rects))) = pos.and_then(|p| {
+                tab_strips
+                    .iter()
+                    .find(|(_, strip, _)| strip.contains(p))
+                    .map(|found| (p, found))
+            }) {
+                // Reorder within a tab row (change 354): a vertical bar marks
+                // the gap the tab will land in, and the release puts it there.
+                let (group, strip) = (*group, *strip);
+                let slot = tab_insert_slot(rects, p.x);
+                let x =
+                    tab_slot_x(rects, slot, strip).clamp(strip.left() + 1.0, strip.right() - 1.0);
+                ui.ctx()
+                    .layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::unique("workspace-tab-insert"),
+                    ))
+                    .line_segment(
+                        [
+                            egui::pos2(x, strip.top() + 2.0),
+                            egui::pos2(x, strip.bottom() - 2.0),
+                        ],
+                        egui::Stroke::new(2.0_f32, palette.accent),
+                    );
+                if released {
+                    let index = self
+                        .workspace
+                        .groups
+                        .iter()
+                        .find(|g| g.id == group)
+                        .map_or(slot, |g| tab_insert_index(&g.tabs, &tab, slot));
+                    if self.workspace.insert_tab(&tab, group, index) {
+                        self.follow_tab_drop(group);
+                        self.activate_workspace_tab(&tab);
+                    }
+                    self.workspace_drag = None;
+                    self.finish_layout_drag();
+                }
             } else {
                 let landing = pos.and_then(|p| {
                     layout
@@ -7508,6 +7534,9 @@ impl OperonApp {
         let mut start_in = None;
         let mut open_detail = None;
         let mut remove_from = None;
+        let mut rename_project = None;
+        let mut reset_project_name = None;
+        let mut project_rename_finished = None;
         let mut move_to: Option<(Uuid, Uuid)> = None;
         if !view_cache.has_any_projects {
             ui.label(RichText::new(tr("プロジェクトがありません")).weak());
@@ -7568,6 +7597,9 @@ impl OperonApp {
                 };
                 for project in &view_cache.projects {
                     let project_id = project.id;
+                    let renaming_project_here = !project.unsorted
+                        && self.renaming_project == Some(project_id)
+                        && !self.project_rename_in_detail;
                     // Folded until opened (change 311); a filter lists its
                     // matches whatever the fold, and does not change it.
                     let unfolded = project.unfolded;
@@ -7599,47 +7631,53 @@ impl OperonApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if project.unsorted {
-                                            // Starts at once at the home
-                                            // folder, as a tab strip's +
-                                            // does in a pane (change 330).
-                                            let add = small_icon_button(
+                                        if !renaming_project_here {
+                                            if project.unsorted {
+                                                // Starts at once at the home
+                                                // folder, as a tab strip's +
+                                                // does in a pane (change 330).
+                                                let add = small_icon_button(
+                                                    ui,
+                                                    palette,
+                                                    ICON_ADD,
+                                                    tr("ターミナルや AI を起動"),
+                                                );
+                                                self.ui_workspace_launch_menu(
+                                                    &add,
+                                                    LaunchPlace::Unsorted,
+                                                );
+                                            } else if small_icon_button(
                                                 ui,
                                                 palette,
                                                 ICON_ADD,
-                                                tr("ターミナルや AI を起動"),
-                                            );
-                                            self.ui_workspace_launch_menu(&add, LaunchPlace::Unsorted);
-                                        } else if small_icon_button(
-                                            ui,
-                                            palette,
-                                            ICON_ADD,
-                                            tr("セッションを開始"),
-                                        )
-                                        .clicked()
-                                        {
-                                            self.open_project_session_setup(project.id);
-                                        }
-                                        // Drawn right to left, so 要対応
-                                        // lands leftmost, nearest the name.
-                                        for item in &project.group_counts {
-                                            let group = item.group;
-                                            let count = item.count;
-                                            let first = item.first;
-                                            // Tight, so a short name stays whole
-                                            // beside three counts.
-                                            let chip = status_count_chip(ui, palette, group, count)
-                                                .on_hover_ui(|ui| {
-                                                    ui.label(tr(group.message_id()));
-                                                    ui.label(tf!("{p0} 件", p0 = count));
-                                                });
-                                            if chip.hovered() {
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
+                                                tr("セッションを開始"),
+                                            )
+                                            .clicked()
+                                            {
+                                                self.open_project_session_setup(project.id);
                                             }
-                                            if chip.clicked() {
-                                                open = Some(first);
+                                            // Drawn right to left, so 要対応
+                                            // lands leftmost, nearest the name.
+                                            for item in &project.group_counts {
+                                                let group = item.group;
+                                                let count = item.count;
+                                                let first = item.first;
+                                                // Tight, so a short name stays whole
+                                                // beside three counts.
+                                                let chip =
+                                                    status_count_chip(ui, palette, group, count)
+                                                        .on_hover_ui(|ui| {
+                                                            ui.label(tr(group.message_id()));
+                                                            ui.label(tf!("{p0} 件", p0 = count));
+                                                        });
+                                                if chip.hovered() {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                if chip.clicked() {
+                                                    open = Some(first);
+                                                }
                                             }
                                         }
                                         ui.with_layout(
@@ -7663,8 +7701,20 @@ impl OperonApp {
                                                     ));
                                                     return;
                                                 }
-                                                let response = ui
-                                                    .add(
+                                                if renaming_project_here {
+                                                    project_rename_finished =
+                                                        workspace_inline_name_editor(
+                                                            ui,
+                                                            &mut self.project_rename_input,
+                                                            &mut self.project_rename_needs_focus,
+                                                            ui.available_width().max(48.0),
+                                                            CONTROL_HEIGHT_SMALL,
+                                                            None,
+                                                            tr("プロジェクト名"),
+                                                        );
+                                                } else {
+                                                    let slot = ui.available_rect_before_wrap();
+                                                    let label = ui.add(
                                                         // Section level above both the 12.5px panel
                                                         // label and 12px rows (change 321).
                                                         egui::Label::new(
@@ -7678,62 +7728,78 @@ impl OperonApp {
                                                                 }),
                                                         )
                                                         .truncate()
-                                                        .selectable(false)
-                                                        .sense(egui::Sense::click_and_drag()),
-                                                    )
-                                                    .on_hover_ui(|ui| {
-                                                        ui.label(&project.name);
-                                                        ui.label(
-                                                            project.path.display().to_string(),
-                                                        );
-                                                        ui.label(tr("ドラッグで並べ替え"));
+                                                        .selectable(false),
+                                                    );
+                                                    let hit_rect = egui::Rect::from_min_max(
+                                                        label.rect.min,
+                                                        egui::pos2(
+                                                            slot.right().max(label.rect.right()),
+                                                            label.rect.max.y,
+                                                        ),
+                                                    );
+                                                    let response = ui
+                                                        .interact(
+                                                            hit_rect,
+                                                            egui::Id::unique((
+                                                                "workspace-project-heading",
+                                                                project_id,
+                                                            )),
+                                                            egui::Sense::click_and_drag(),
+                                                        )
+                                                        .on_hover_ui(|ui| {
+                                                            ui.label(&project.name);
+                                                            ui.label(
+                                                                project.path.display().to_string(),
+                                                            );
+                                                            ui.label(tr(
+                                                                "ダブルクリックで名前を変更 · ドラッグで並べ替え",
+                                                            ));
+                                                        });
+                                                    let mut rename_this = response.double_clicked();
+                                                    let custom_named = project.name
+                                                        != project_default_name(&project.path);
+                                                    response.context_menu(|ui| {
+                                                        match ui_project_heading_menu(
+                                                            ui,
+                                                            palette,
+                                                            custom_named,
+                                                        ) {
+                                                            Some(ProjectHeadingMenuAction::StartSession) => {
+                                                                start_in = Some(project_id);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::Rename) => {
+                                                                rename_this = true;
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::ResetName) => {
+                                                                reset_project_name = Some(project_id);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::AddProject) => {
+                                                                column_add = Some(ColumnAdd::Project);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::Remove) => {
+                                                                remove_from = Some(project_id);
+                                                            }
+                                                            None => {}
+                                                        }
                                                     });
-                                                response.context_menu(|ui| {
-                                                    if menu_item(
-                                                        ui,
-                                                        palette,
-                                                        ICON_START,
-                                                        tr("セッションを開始"),
-                                                        false,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        start_in = Some(project_id);
-                                                        ui.close();
+                                                    // The name opens the project's
+                                                    // detail beside the column
+                                                    // (change 329).
+                                                    if rename_this {
+                                                        rename_project = Some(project_id);
+                                                    } else if response.clicked() {
+                                                        open_detail = Some(project_id);
                                                     }
-                                                    if Self::ui_column_add_project_item(ui, palette)
-                                                    {
-                                                        column_add = Some(ColumnAdd::Project);
+                                                    if response.hovered() && drag.is_none() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::Grab,
+                                                        );
                                                     }
-                                                    // Removal asks in the detail,
-                                                    // where the project is shown
-                                                    // whole (change 329).
-                                                    if menu_item(
-                                                        ui,
-                                                        palette,
-                                                        ICON_DELETE,
-                                                        tr("プロジェクトを削除"),
-                                                        true,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        remove_from = Some(project_id);
-                                                        ui.close();
+                                                    if response.drag_started() {
+                                                        let next =
+                                                            Some(ColumnDrag::Project(project.id));
+                                                        self.workspace_column_drag = next;
                                                     }
-                                                });
-                                                // The name opens the project's
-                                                // detail beside the column
-                                                // (change 329).
-                                                if response.clicked() {
-                                                    open_detail = Some(project_id);
-                                                }
-                                                if response.hovered() && drag.is_none() {
-                                                    ui.ctx()
-                                                        .set_cursor_icon(egui::CursorIcon::Grab);
-                                                }
-                                                if response.drag_started() {
-                                                    self.workspace_column_drag =
-                                                        Some(ColumnDrag::Project(project.id));
                                                 }
                                             },
                                         );
@@ -8071,6 +8137,17 @@ impl OperonApp {
             });
         if ui.input(|i| i.pointer.primary_released()) {
             self.workspace_column_drag = None;
+        }
+        match project_rename_finished {
+            Some(true) => self.commit_project_rename(),
+            Some(false) => self.cancel_project_rename(),
+            None => {}
+        }
+        if let Some(project) = rename_project {
+            self.begin_project_rename(project);
+        }
+        if let Some(project) = reset_project_name {
+            self.reset_project_name_to_folder(project);
         }
         if let Some(project) = fold {
             self.toggle_project_fold(project);
@@ -9127,31 +9204,6 @@ fn flags_match_ignoring_order(a: &[String], b: &[String]) -> bool {
                 a.iter().filter(|item| *item == flag).count()
                     == b.iter().filter(|item| *item == flag).count()
             }))
-}
-
-/// The same editor at either name; return the save/cancel decision so a caller
-/// can finish borrowing row metadata before changing the store.
-fn workspace_session_name_editor(
-    ui: &mut egui::Ui,
-    input: &mut String,
-    needs_focus: &mut bool,
-    width: f32,
-) -> Option<bool> {
-    let editor = ui.add_sized(
-        egui::vec2(width, CONTROL_HEIGHT_SMALL),
-        egui::TextEdit::singleline(input).hint_text(tr("セッション名")),
-    );
-    if *needs_focus {
-        editor.request_focus();
-        *needs_focus = false;
-        None
-    } else if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-        Some(false)
-    } else if editor.lost_focus() {
-        Some(true)
-    } else {
-        None
-    }
 }
 
 impl OperonApp {
