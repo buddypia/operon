@@ -1,0 +1,17 @@
+# The evidence for change 355. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1 is the finding: on the alternate screen the wheel has to reach the CLI.
+# F2 reads the flags off a real tmux pane; CI has no tmux, so it runs locally.
+# I1 keeps the normal screen's wheel with the pane. I2 undoes each claim in
+# turn; every one turns a test red. src/models.rs is on the store surface, but
+# TerminalCursor and TerminalMouse are never written to disk; I3 is the
+# store's model check, unchanged, still holding.
+digest: "d4af0c1cf2d41b4f"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked wheel_355_alternate_screen_sends_the_reports_the_cli_asked_for
+  - F2 empirical-test :: cargo test --locked wheel_355_a_real_pane_reports_its_mouse_mode
+  - I1 empirical-test :: cargo test --locked wheel_355_normal_screen_keeps_the_wheel
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/355-terminal-wheel-forward/mutations.py
+  - I3 formal-model :: cargo test --locked model_check_store_survives_every_interruption_of_a_write

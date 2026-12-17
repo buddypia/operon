@@ -17,6 +17,7 @@
 14. At start, a session that was running at the last quit whose terminal is gone is started again in place; a clean exit, or a stale Exited tab with a dead pane, becomes a plain login shell in the same tab (scrollback kept); a forced or abnormal end during a live run is restored in place with a toast 「強制終了されたセッションを自動で復元しました: {name}」 (or 「…を {count} 件自動で復元しました。」). Consecutive crashes within 15 seconds stop auto-restore and leave the session in 要対応. Pinned by `sessions_running_at_the_quit_come_back_when_their_terminal_is_gone`, `status_291_midrun_crash_auto_restores_in_same_tab_with_toast` and `status_291_auto_restore_cooldown_stops_crash_loop_until_manual_retry`.
 15. Output reaches the pane from an event-driven tmux watcher for each visible Active session (at most 4); a snapshot identical in theme, text and cursor wakes nothing. Text is laid out where it is captured, not on the frame, and cached per pane and row. Pinned by `every_terminal_on_screen_is_polled_and_read`, `terminal_276_unchanged_text_is_not_laid_out_again`.
 16. A click that hands text to an agent's pane (diff notes' 「セッションにまとめて送る」, a commit failure's 「AI で修正」, the editor's 「エージェントに送る」, the pane menu's 「直近のエラーをエージェントに送る」) returns at once: the text and Enter go to tmux off the frame, and the notice comes with tmux's answer. Diff notes count as sent only once tmux took them; a failed send leaves them unsent. A second click while a send to the same pane is in flight starts nothing (change 342). Pinned by `sends_342_a_click_returns_before_tmux_answers`, `sends_342_an_answer_says_what_was_sent`.
+17. The wheel over a pane whose program is on the alternate screen (a full-screen CLI such as Claude Code, which keeps its own history) goes to that program, as in a native terminal: as wheel reports in the encoding it asked for (SGR or legacy), or as ↑/↓ when it asked for no mouse; at most `TERMINAL_WHEEL_MAX_NOTCHES` = 10 a frame, and the pane's own scroll area does not move. On the normal screen the pane scrolls tmux's history as before (change 355). Pinned by `wheel_355_normal_screen_keeps_the_wheel`, `wheel_355_alternate_screen_sends_the_reports_the_cli_asked_for`, `wheel_355_a_real_pane_reports_its_mouse_mode`.
 
 ## States
 - Queued session: 「開始待機中のため、まだターミナル出力はありません。」
@@ -36,6 +37,7 @@
 - A resize is sent to tmux only once the size has settled (the first one at once), not on every frame of a drag.
 - Terminal layout work is never done on the draw path for text already laid out off-frame; unchanged captures cause no repaint.
 - No click that hands text to an agent's pane waits on tmux on the frame (change 342).
+- The wheel never moves the pane's scroll area over an alternate-screen program; it never leaves the pane on the normal screen (change 355).
 - Every tmux session sets `remain-on-exit-format` to empty so no "Pane is dead" footer is written into a managed pane.
 - A stop of a port holder is refused for PID 0, PID 1, Operon's own PID, and when the holder changed.
 
@@ -80,6 +82,7 @@
 - `session_255_terminal_resize_waits_until_the_size_settles` pins resize; `terminal_276_unchanged_text_is_not_laid_out_again` pins off-frame layout.
 - `pane_288_configure_tmux_suppresses_dead_pane_banner_and_keeps_scrollback` and `pane_303_missing_pane_does_not_loop_output_requests_or_spam_error_banner` pin dead and missing panes.
 - `counts_a_cjk_character_as_two_terminal_columns` pins wide-character cells.
+- `src/app/terminal_output.rs::forward_terminal_wheel` and `src/ui/terminal.rs::terminal_wheel_input` hand the wheel to an alternate-screen program; `src/models.rs::TerminalMouse` is what tmux says it asked of the mouse; `wheel_355_marker_flags_say_who_owns_the_wheel` and `wheel_355_bytes_reach_tmux_as_hex` pin them.
 
 ## Decisions inherited
 - Change 014: IME text is entered at the terminal cursor, and the Enter that confirms a conversion is not sent.
@@ -88,6 +91,7 @@
 - Change 146: a panel can never be docked where it is not drawn; a refused move says why.
 - Change 255: resizing is debounced so a window drag does not redraw every terminal repeatedly.
 - Change 264: Shift+Enter is a newline, not a send.
+- Change 355: the wheel belongs to a full-screen CLI on the alternate screen, as in a native terminal.
 - Change 265: protected home folders are not probed for links, to avoid permission prompts naming Operon.
 - Change 270: the workspace, splits and running sessions come back after a relaunch; a closed tab stays closed.
 - Change 273: the + chooses what to start; options needing acknowledgement open the sheet instead of starting.

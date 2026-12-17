@@ -2232,3 +2232,44 @@ fn terminal_row_links_at_pointer(
     }
     under_pointer
 }
+
+/// Most wheel notches forwarded in one frame: a flung trackpad must not queue
+/// pages of reports behind the next keystroke.
+pub(crate) const TERMINAL_WHEEL_MAX_NOTCHES: u32 = 10;
+
+/// The input a native terminal would send for `notches` wheel notches at the
+/// grid cell `(column, row)` (zero-based); positive is up, toward older output.
+///
+/// Empty on the normal screen: there the history is tmux's, and the pane's
+/// own scroll area shows it. On the alternate screen the CLI keeps its
+/// history itself, so the wheel goes to it — as a mouse report in the
+/// encoding it asked for, or, when it asked for no mouse, as arrow keys, the
+/// way xterm's alternate-scroll mode does (change 355).
+pub(crate) fn terminal_wheel_input(
+    mouse: TerminalMouse,
+    notches: i32,
+    column: u16,
+    row: u16,
+) -> Vec<TerminalInput> {
+    if !mouse.alternate || notches == 0 {
+        return Vec::new();
+    }
+    let count = notches.unsigned_abs().min(TERMINAL_WHEEL_MAX_NOTCHES) as usize;
+    let up = notches > 0;
+    if !mouse.tracking {
+        let key = if up { "Up" } else { "Down" };
+        return vec![TerminalInput::Key(key.to_owned()); count];
+    }
+    // Button 64 is wheel up and 65 wheel down; reports are one-based.
+    let button: u16 = if up { 64 } else { 65 };
+    let (x, y) = (column.saturating_add(1), row.saturating_add(1));
+    let report = if mouse.sgr {
+        format!("\x1b[<{button};{x};{y}M").into_bytes()
+    } else {
+        // The legacy encoding is one byte per value offset by 32 and cannot
+        // name a cell past 223.
+        let byte = |value: u16| (value.min(223) + 32) as u8;
+        vec![0x1b, b'[', b'M', byte(button), byte(x), byte(y)]
+    };
+    vec![TerminalInput::Bytes(report.repeat(count))]
+}
