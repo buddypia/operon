@@ -1335,28 +1335,7 @@ impl OperonApp {
             self.page = Page::Sessions;
         }
         ui.add_space(SPACE_XS);
-        let mut remove_requested = false;
-        page_header(
-            ui,
-            palette,
-            &project.name,
-            Some(&friendly_path(&project.path)),
-            |ui| {
-                if secondary_button(ui, tr("削除…"))
-                    .on_hover_text(tr("Operon の記録からこのプロジェクトを外します"))
-                    .clicked()
-                {
-                    remove_requested = true;
-                }
-                if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示")).clicked() {
-                    let path = project.path.clone();
-                    self.request_system_action(tr("Finder で表示"), move || reveal_path(&path));
-                }
-            },
-        );
-        if remove_requested {
-            self.pending_project_removal = Some(project.id);
-        }
+        self.ui_project_detail_header(ui, project);
         if self.pending_project_removal == Some(project.id) {
             card_frame(palette)
                 .stroke(egui::Stroke::new(1.0_f32, palette.danger))
@@ -7547,6 +7526,9 @@ impl OperonApp {
         let mut start_in = None;
         let mut open_detail = None;
         let mut remove_from = None;
+        let mut rename_project = None;
+        let mut reset_project_name = None;
+        let mut project_rename_finished = None;
         let mut move_to: Option<(Uuid, Uuid)> = None;
         if !view_cache.has_any_projects {
             ui.label(RichText::new(tr("プロジェクトがありません")).weak());
@@ -7607,6 +7589,9 @@ impl OperonApp {
                 };
                 for project in &view_cache.projects {
                     let project_id = project.id;
+                    let renaming_project_here = !project.unsorted
+                        && self.renaming_project == Some(project_id)
+                        && !self.project_rename_in_detail;
                     // Folded until opened (change 311); a filter lists its
                     // matches whatever the fold, and does not change it.
                     let unfolded = project.unfolded;
@@ -7638,47 +7623,53 @@ impl OperonApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if project.unsorted {
-                                            // Starts at once at the home
-                                            // folder, as a tab strip's +
-                                            // does in a pane (change 330).
-                                            let add = small_icon_button(
+                                        if !renaming_project_here {
+                                            if project.unsorted {
+                                                // Starts at once at the home
+                                                // folder, as a tab strip's +
+                                                // does in a pane (change 330).
+                                                let add = small_icon_button(
+                                                    ui,
+                                                    palette,
+                                                    ICON_ADD,
+                                                    tr("ターミナルや AI を起動"),
+                                                );
+                                                self.ui_workspace_launch_menu(
+                                                    &add,
+                                                    LaunchPlace::Unsorted,
+                                                );
+                                            } else if small_icon_button(
                                                 ui,
                                                 palette,
                                                 ICON_ADD,
-                                                tr("ターミナルや AI を起動"),
-                                            );
-                                            self.ui_workspace_launch_menu(&add, LaunchPlace::Unsorted);
-                                        } else if small_icon_button(
-                                            ui,
-                                            palette,
-                                            ICON_ADD,
-                                            tr("セッションを開始"),
-                                        )
-                                        .clicked()
-                                        {
-                                            self.open_project_session_setup(project.id);
-                                        }
-                                        // Drawn right to left, so 要対応
-                                        // lands leftmost, nearest the name.
-                                        for item in &project.group_counts {
-                                            let group = item.group;
-                                            let count = item.count;
-                                            let first = item.first;
-                                            // Tight, so a short name stays whole
-                                            // beside three counts.
-                                            let chip = status_count_chip(ui, palette, group, count)
-                                                .on_hover_ui(|ui| {
-                                                    ui.label(tr(group.message_id()));
-                                                    ui.label(tf!("{p0} 件", p0 = count));
-                                                });
-                                            if chip.hovered() {
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
+                                                tr("セッションを開始"),
+                                            )
+                                            .clicked()
+                                            {
+                                                self.open_project_session_setup(project.id);
                                             }
-                                            if chip.clicked() {
-                                                open = Some(first);
+                                            // Drawn right to left, so 要対応
+                                            // lands leftmost, nearest the name.
+                                            for item in &project.group_counts {
+                                                let group = item.group;
+                                                let count = item.count;
+                                                let first = item.first;
+                                                // Tight, so a short name stays whole
+                                                // beside three counts.
+                                                let chip =
+                                                    status_count_chip(ui, palette, group, count)
+                                                        .on_hover_ui(|ui| {
+                                                            ui.label(tr(group.message_id()));
+                                                            ui.label(tf!("{p0} 件", p0 = count));
+                                                        });
+                                                if chip.hovered() {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                if chip.clicked() {
+                                                    open = Some(first);
+                                                }
                                             }
                                         }
                                         ui.with_layout(
@@ -7702,8 +7693,20 @@ impl OperonApp {
                                                     ));
                                                     return;
                                                 }
-                                                let response = ui
-                                                    .add(
+                                                if renaming_project_here {
+                                                    project_rename_finished =
+                                                        workspace_inline_name_editor(
+                                                            ui,
+                                                            &mut self.project_rename_input,
+                                                            &mut self.project_rename_needs_focus,
+                                                            ui.available_width().max(48.0),
+                                                            CONTROL_HEIGHT_SMALL,
+                                                            None,
+                                                            tr("プロジェクト名"),
+                                                        );
+                                                } else {
+                                                    let slot = ui.available_rect_before_wrap();
+                                                    let label = ui.add(
                                                         // Section level above both the 12.5px panel
                                                         // label and 12px rows (change 321).
                                                         egui::Label::new(
@@ -7717,62 +7720,78 @@ impl OperonApp {
                                                                 }),
                                                         )
                                                         .truncate()
-                                                        .selectable(false)
-                                                        .sense(egui::Sense::click_and_drag()),
-                                                    )
-                                                    .on_hover_ui(|ui| {
-                                                        ui.label(&project.name);
-                                                        ui.label(
-                                                            project.path.display().to_string(),
-                                                        );
-                                                        ui.label(tr("ドラッグで並べ替え"));
+                                                        .selectable(false),
+                                                    );
+                                                    let hit_rect = egui::Rect::from_min_max(
+                                                        label.rect.min,
+                                                        egui::pos2(
+                                                            slot.right().max(label.rect.right()),
+                                                            label.rect.max.y,
+                                                        ),
+                                                    );
+                                                    let response = ui
+                                                        .interact(
+                                                            hit_rect,
+                                                            egui::Id::unique((
+                                                                "workspace-project-heading",
+                                                                project_id,
+                                                            )),
+                                                            egui::Sense::click_and_drag(),
+                                                        )
+                                                        .on_hover_ui(|ui| {
+                                                            ui.label(&project.name);
+                                                            ui.label(
+                                                                project.path.display().to_string(),
+                                                            );
+                                                            ui.label(tr(
+                                                                "ダブルクリックで名前を変更 · ドラッグで並べ替え",
+                                                            ));
+                                                        });
+                                                    let mut rename_this = response.double_clicked();
+                                                    let custom_named = project.name
+                                                        != project_default_name(&project.path);
+                                                    response.context_menu(|ui| {
+                                                        match ui_project_heading_menu(
+                                                            ui,
+                                                            palette,
+                                                            custom_named,
+                                                        ) {
+                                                            Some(ProjectHeadingMenuAction::StartSession) => {
+                                                                start_in = Some(project_id);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::Rename) => {
+                                                                rename_this = true;
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::ResetName) => {
+                                                                reset_project_name = Some(project_id);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::AddProject) => {
+                                                                column_add = Some(ColumnAdd::Project);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::Remove) => {
+                                                                remove_from = Some(project_id);
+                                                            }
+                                                            None => {}
+                                                        }
                                                     });
-                                                response.context_menu(|ui| {
-                                                    if menu_item(
-                                                        ui,
-                                                        palette,
-                                                        ICON_START,
-                                                        tr("セッションを開始"),
-                                                        false,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        start_in = Some(project_id);
-                                                        ui.close();
+                                                    // The name opens the project's
+                                                    // detail beside the column
+                                                    // (change 329).
+                                                    if rename_this {
+                                                        rename_project = Some(project_id);
+                                                    } else if response.clicked() {
+                                                        open_detail = Some(project_id);
                                                     }
-                                                    if Self::ui_column_add_project_item(ui, palette)
-                                                    {
-                                                        column_add = Some(ColumnAdd::Project);
+                                                    if response.hovered() && drag.is_none() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::Grab,
+                                                        );
                                                     }
-                                                    // Removal asks in the detail,
-                                                    // where the project is shown
-                                                    // whole (change 329).
-                                                    if menu_item(
-                                                        ui,
-                                                        palette,
-                                                        ICON_DELETE,
-                                                        tr("プロジェクトを削除"),
-                                                        true,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        remove_from = Some(project_id);
-                                                        ui.close();
+                                                    if response.drag_started() {
+                                                        let next =
+                                                            Some(ColumnDrag::Project(project.id));
+                                                        self.workspace_column_drag = next;
                                                     }
-                                                });
-                                                // The name opens the project's
-                                                // detail beside the column
-                                                // (change 329).
-                                                if response.clicked() {
-                                                    open_detail = Some(project_id);
-                                                }
-                                                if response.hovered() && drag.is_none() {
-                                                    ui.ctx()
-                                                        .set_cursor_icon(egui::CursorIcon::Grab);
-                                                }
-                                                if response.drag_started() {
-                                                    self.workspace_column_drag =
-                                                        Some(ColumnDrag::Project(project.id));
                                                 }
                                             },
                                         );
@@ -8110,6 +8129,17 @@ impl OperonApp {
             });
         if ui.input(|i| i.pointer.primary_released()) {
             self.workspace_column_drag = None;
+        }
+        match project_rename_finished {
+            Some(true) => self.commit_project_rename(),
+            Some(false) => self.cancel_project_rename(),
+            None => {}
+        }
+        if let Some(project) = rename_project {
+            self.begin_project_rename(project);
+        }
+        if let Some(project) = reset_project_name {
+            self.reset_project_name_to_folder(project);
         }
         if let Some(project) = fold {
             self.toggle_project_fold(project);
@@ -9166,31 +9196,6 @@ fn flags_match_ignoring_order(a: &[String], b: &[String]) -> bool {
                 a.iter().filter(|item| *item == flag).count()
                     == b.iter().filter(|item| *item == flag).count()
             }))
-}
-
-/// The same editor at either name; return the save/cancel decision so a caller
-/// can finish borrowing row metadata before changing the store.
-fn workspace_session_name_editor(
-    ui: &mut egui::Ui,
-    input: &mut String,
-    needs_focus: &mut bool,
-    width: f32,
-) -> Option<bool> {
-    let editor = ui.add_sized(
-        egui::vec2(width, CONTROL_HEIGHT_SMALL),
-        egui::TextEdit::singleline(input).hint_text(tr("セッション名")),
-    );
-    if *needs_focus {
-        editor.request_focus();
-        *needs_focus = false;
-        None
-    } else if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-        Some(false)
-    } else if editor.lost_focus() {
-        Some(true)
-    } else {
-        None
-    }
 }
 
 impl OperonApp {

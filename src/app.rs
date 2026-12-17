@@ -17,9 +17,12 @@ pub(crate) mod launch_projects;
 pub(crate) mod meter_view;
 mod panicked_job;
 pub(crate) mod ports_view;
+pub(crate) mod project_rename;
 pub(crate) mod relaunch;
 pub(crate) mod screens;
 pub(crate) mod session_order;
+
+pub(crate) use project_rename::*;
 pub(crate) mod terminal_output;
 pub(crate) mod terminal_paths;
 pub(crate) mod toast;
@@ -569,6 +572,12 @@ pub(crate) struct OperonApp {
     pub(crate) rename_input: String,
     pub(crate) rename_needs_focus: bool,
     pub(crate) rename_in_workspace_tab: bool,
+    /// The project whose name is being edited inline (in the left column or on
+    /// its detail header). Committed on Enter/blur and discarded on Escape.
+    pub(crate) renaming_project: Option<Uuid>,
+    pub(crate) project_rename_input: String,
+    pub(crate) project_rename_needs_focus: bool,
+    pub(crate) project_rename_in_detail: bool,
     pub(crate) remove_after_close: HashSet<Uuid>,
     pub(crate) selected_session: Option<Uuid>,
     pub(crate) session_output: HashMap<Uuid, String>,
@@ -1282,6 +1291,10 @@ impl OperonApp {
             rename_input: String::new(),
             rename_needs_focus: false,
             rename_in_workspace_tab: false,
+            renaming_project: None,
+            project_rename_input: String::new(),
+            project_rename_needs_focus: false,
+            project_rename_in_detail: false,
             remove_after_close: HashSet::new(),
             selected_session: None,
             session_output: HashMap::new(),
@@ -1635,6 +1648,9 @@ impl OperonApp {
 
     pub(crate) fn select_project(&mut self, project_id: Option<Uuid>) {
         if self.selected_project != project_id {
+            if self.project_rename_in_detail {
+                self.commit_project_rename();
+            }
             self.goal_input.clear();
             self.session_name_input.clear();
             self.acknowledged_launch = None;
@@ -4855,6 +4871,9 @@ impl OperonApp {
     }
 
     pub(crate) fn remove_project(&mut self, project_id: Uuid) {
+        if self.renaming_project == Some(project_id) {
+            self.cancel_project_rename();
+        }
         if self
             .background_tasks
             .contains(&BackgroundKey::WorktreeMutation(project_id))
@@ -6527,6 +6546,7 @@ impl OperonApp {
     }
 
     pub(crate) fn begin_session_rename(&mut self, session: &Session) {
+        self.cancel_project_rename();
         self.renaming_session = Some(session.id);
         // Seed the editor with what the list shows, not the raw stored name:
         // a legacy record still carries the old internal wording.
