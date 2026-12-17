@@ -1,0 +1,15 @@
+# The evidence for change 353.
+#
+# I1 moving projects into, out of and among groups, and moving a group whole
+# I2 the drop geometry: a header's lower half and the members' rows file into the group
+# I3 groups persist in session-order.json and files from before 353 still load
+# I4 a real drag through egui frames files a project into a group, indents it, and folding hides it
+# I5 each guard above, removed, turns a change_353 test red
+digest: "2c1b555fbe8be5e5"
+
+obligations:
+  - I1 empirical-test :: cargo test --locked change_353_tree_moves_projects_into_out_of_and_among_groups
+  - I2 empirical-test :: cargo test --locked change_353_drop_geometry_reads_the_group_block
+  - I3 empirical-test :: cargo test --locked change_353_groups_persist_and_old_files_still_load
+  - I4 empirical-test :: cargo test --locked change_353_dragging_a_project_onto_a_group_heading_files_it
+  - I5 empirical-mutation :: python3 docs/sdlc/changes/353-project-groups/mutations.py
