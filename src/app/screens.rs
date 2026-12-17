@@ -6019,7 +6019,15 @@ impl OperonApp {
                     let inside = pointer.filter(|pointer| card.response.rect.contains(*pointer));
                     let slot = session_targets.slot(drag.moved(), inside);
                     let span = card.response.rect.shrink(SPACE_SM).x_range();
-                    self.ui_column_drop(ui, drag, &session_targets, slot, span, 2.0 * SPACE_XS + 1.0);
+                    self.ui_column_drop(
+                        ui,
+                        drag,
+                        &session_targets,
+                        slot,
+                        span,
+                        2.0 * SPACE_XS + 1.0,
+                        false,
+                    );
                 }
                 if matches!(column_drag, Some(ColumnDrag::Project(_))) {
                     project_targets.push(project_id, card.response.rect);
@@ -6029,7 +6037,7 @@ impl OperonApp {
             if let Some(drag) = column_drag.filter(|drag| matches!(drag, ColumnDrag::Project(_))) {
                 let inside = pointer.filter(|pointer| view.contains(*pointer));
                 let slot = project_targets.slot(drag.moved(), inside);
-                self.ui_column_drop(ui, drag, &project_targets, slot, view.x_range(), SPACE_SM);
+                self.ui_column_drop(ui, drag, &project_targets, slot, view.x_range(), SPACE_SM, false);
             }
             if !needle.is_empty() && matching_indices.is_empty() {
                 ui.label(RichText::new(tr("検索条件に一致するセッションはありません。")).weak());
@@ -6852,6 +6860,8 @@ impl OperonApp {
         });
         self.workspace_editor_caches
             .retain(|id, _| self.workspace.groups.iter().any(|group| group.id == *id));
+        self.workspace_scrolled_active_tabs
+            .retain(|id, _| self.workspace.groups.iter().any(|group| group.id == *id));
         let palette = self.store.theme.palette();
         let area = ui.available_rect_before_wrap();
         // The project column stays on the left; inspector views retain their
@@ -7099,6 +7109,7 @@ impl OperonApp {
                         egui::ScrollArea::horizontal()
                         .id_salt(("workspace-tabs", group))
                         .auto_shrink([true, true])
+                        .animated(false)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 // Compact tabs (change 273): 4px between them.
@@ -7288,6 +7299,13 @@ impl OperonApp {
                                             });
                                         });
                                     if active {
+                                        if self.workspace_scrolled_active_tabs.get(group)
+                                            != Some(tab)
+                                        {
+                                            tab_frame.response.scroll_to_me(None);
+                                            self.workspace_scrolled_active_tabs
+                                                .insert(*group, tab.clone());
+                                        }
                                         let rect = tab_frame.response.rect;
                                         ui.painter().line_segment(
                                             [
@@ -8048,7 +8066,7 @@ impl OperonApp {
                     };
                     let slot =
                         targets.slot(drag.moved(), pointer.filter(|pos| view.contains(*pos)));
-                    self.ui_column_drop(ui, drag, targets, slot, view.x_range(), gap);
+                    self.ui_column_drop(ui, drag, targets, slot, view.x_range(), gap, true);
                 }
             });
         if ui.input(|i| i.pointer.primary_released()) {

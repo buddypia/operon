@@ -76,8 +76,9 @@ Settings. The projects, sessions, and agent output in them are a demo.
   its name and its counts: the mark beside the name opens its sessions, and
   a filter lists the sessions that match either way. The order, the pins,
   and the projects you opened are kept
-  in `session-order.json`, in the same folder as the local index, and a
-  project or session added later appears at the top, after the pinned ones.
+  in `session-order.json`, in the same folder as the local index; projects
+  added later appear at the top, and newly created sessions appear at the end
+  (the rightmost tab).
 - Quitting and reopening Operon puts the workspace back: every project's
   session tabs, splits, and front tab, kept in `workspace-layout.json` beside
   the local index, with a tab you closed left closed (file tabs are not

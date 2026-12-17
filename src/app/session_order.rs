@@ -1494,6 +1494,7 @@ impl OperonApp {
 
     /// One level of a move inside the session column, once its targets are
     /// drawn.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ui_column_drop(
         &mut self,
         ui: &egui::Ui,
@@ -1502,6 +1503,7 @@ impl OperonApp {
         slot: Option<usize>,
         span: egui::Rangef,
         gap: f32,
+        workspace_order: bool,
     ) {
         let Some(slot) = slot else {
             return;
@@ -1512,12 +1514,23 @@ impl OperonApp {
                 .hline(span, y, egui::Stroke::new(2.0_f32, palette.accent));
         }
         if ui.input(|i| i.pointer.primary_released()) {
-            self.finish_column_drag(drag, &targets.ids, slot);
+            self.finish_column_drag_ordered(drag, &targets.ids, slot, workspace_order);
         }
     }
 
-    /// Ends a move inside the session column.
+    /// Ends a move inside the session column (test-only direct entry point).
+    #[cfg(test)]
     pub(crate) fn finish_column_drag(&mut self, drag: ColumnDrag, visible: &[Uuid], slot: usize) {
+        self.finish_column_drag_ordered(drag, visible, slot, false);
+    }
+
+    fn finish_column_drag_ordered(
+        &mut self,
+        drag: ColumnDrag,
+        visible: &[Uuid],
+        slot: usize,
+        workspace_order: bool,
+    ) {
         let mut arrangement = self.session_arrangement.clone();
         match drag {
             ColumnDrag::Project(moved) => {
@@ -1539,7 +1552,11 @@ impl OperonApp {
                     .iter()
                     .filter(|candidate| candidate.project_id == project)
                     .collect::<Vec<_>>();
-                sort_column_sessions(&mut sessions, &arrangement);
+                if workspace_order {
+                    sort_workspace_sessions(&mut sessions, &arrangement);
+                } else {
+                    sort_column_sessions(&mut sessions, &arrangement);
+                }
                 let mut order = sessions
                     .iter()
                     .map(|candidate| candidate.id)
