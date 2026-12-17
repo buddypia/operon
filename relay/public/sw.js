@@ -1,10 +1,8 @@
-const CACHE_NAME = "operon-remote-v1";
-const STATIC_ASSETS = ["/", "/index.html", "/styles.css", "/app.js", "/crypto.js", "/manifest.webmanifest"];
+const CACHE_NAME = "operon-remote-v2";
+const CACHEABLE_ASSETS = new Set(["/", "/styles.css", "/app.js", "/crypto.js", "/manifest.webmanifest"]);
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).then(() => self.skipWaiting()),
-  );
+  event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener("activate", (event) => {
@@ -21,8 +19,18 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/")) {
     return;
   }
+  // Network-first and strict no-store compliance ensure owner-auth sessions are never cached on disk.
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request)),
+    fetch(event.request)
+      .then((response) => {
+        const cacheControl = (response.headers.get("Cache-Control") || "").toLowerCase();
+        if (response.ok && CACHEABLE_ASSETS.has(url.pathname) && !cacheControl.includes("no-store")) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request)),
   );
 });
 

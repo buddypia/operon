@@ -54,6 +54,7 @@ const ui = {
   btnCloseSettings: $("btn-close-settings"),
   settingsInfo: $("settings-info"),
   btnEnablePush: $("btn-enable-push"),
+  btnLogout: $("btn-logout"),
   btnForgetHost: $("btn-forget-host"),
   settingsStatus: $("settings-status"),
 };
@@ -380,13 +381,25 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
     }
   });
 
-  ws.addEventListener("close", (ev) => {
+  ws.addEventListener("close", async (ev) => {
     if (state.ws !== ws || state.destroyed) return;
     state.ws = null;
     state.session = null;
     if (ev.code === 4001) {
       setStatus("error", "Access revoked by Mac");
       return;
+    }
+    try {
+      const authRes = await fetch("/api/auth/status", { cache: "no-store" });
+      if (authRes.ok) {
+        const authData = await authRes.json();
+        if (authData.authRequired && !authData.authenticated) {
+          location.reload();
+          return;
+        }
+      }
+    } catch {
+      // Ignore offline check failures and fall through to reconnect.
     }
     setStatus("offline", "Reconnecting…");
     if (state.host) {
@@ -594,6 +607,32 @@ function wireEvents() {
     ui.modalSettings.classList.add("hidden");
   });
   ui.btnEnablePush.addEventListener("click", enableWebPush);
+  if (ui.btnLogout) {
+    ui.btnLogout.addEventListener("click", async () => {
+      state.destroyed = true;
+      try {
+        await fetch("/api/auth/logout", { method: "POST" });
+      } catch {
+        // ignore
+      }
+      if (state.ws) {
+        try {
+          state.ws.close(1000, "logout");
+        } catch {
+          // ignore
+        }
+      }
+      if ("caches" in window) {
+        try {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        } catch {
+          // ignore
+        }
+      }
+      location.reload();
+    });
+  }
   ui.btnForgetHost.addEventListener("click", async () => {
     await clearPairedHost();
     state.host = null;
@@ -607,6 +646,17 @@ function wireEvents() {
 async function boot() {
   const fragmentUri = stripPairFragmentIfPresent();
   wireEvents();
+  try {
+    const authRes = await fetch("/api/auth/status", { cache: "no-store" });
+    if (authRes.ok) {
+      const authData = await authRes.json();
+      if (authData.authRequired && ui.btnLogout) {
+        ui.btnLogout.classList.remove("hidden");
+      }
+    }
+  } catch {
+    // Offline fallback continues cleanly.
+  }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }

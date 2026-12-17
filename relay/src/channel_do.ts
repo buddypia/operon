@@ -7,6 +7,10 @@ export interface Env {
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
+  SITE_AUTH_PASSWORD_HASH?: string;
+  SITE_AUTH_SESSION_SECRET?: string;
+  SITE_AUTH_LOCKED?: string;
+  SITE_AUTH_SESSION_TTL_SEC?: string;
 }
 
 export interface SocketAttachment {
@@ -25,6 +29,22 @@ const STORAGE_PAIR_GATE_HASH = "pairing_gate_hash";
 const STORAGE_PAIR_OPEN_UNTIL = "pairing_open_until";
 const STORAGE_PUSH_SUBS = "push_subscriptions";
 const STORAGE_LAST_PUSH_AT = "last_push_at";
+const STORAGE_AUTH_RATE_STATE = "auth_rate_state";
+const AUTH_RATE_WINDOW_SEC = 15 * 60;
+const AUTH_RATE_LOCKOUT_SEC = 15 * 60;
+const AUTH_IP_MAX_FAILS = 5;
+const AUTH_GLOBAL_MAX_FAILS = 20;
+
+interface RateBucket {
+  fails: number;
+  windowStart: number;
+  lockedUntil: number;
+}
+
+interface AuthRateState {
+  global: RateBucket;
+  byIp: Record<string, RateBucket>;
+}
 
 async function sha256Hex(input: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
@@ -151,6 +171,9 @@ export class ChannelRelay {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname.startsWith("/auth/rate-")) {
+      return this.handleAuthRate(request, url.pathname);
+    }
     if (request.method === "POST" && url.pathname === "/push/subscribe") {
       return this.handlePushSubscribe(request);
     }
@@ -493,6 +516,103 @@ export class ChannelRelay {
     if (mutated) {
       await this.ctx.storage.put(STORAGE_PUSH_SUBS, subs);
     }
+  }
+
+  private normalizeRateBucket(existing: RateBucket | undefined, nowSec: number): RateBucket {
+    if (!existing) {
+      return { fails: 0, windowStart: nowSec, lockedUntil: 0 };
+    }
+    if (existing.lockedUntil > nowSec) {
+      return existing;
+    }
+    if (existing.lockedUntil > 0 && existing.lockedUntil <= nowSec) {
+      return { fails: 0, windowStart: nowSec, lockedUntil: 0 };
+    }
+    if (nowSec - existing.windowStart >= AUTH_RATE_WINDOW_SEC) {
+      return { fails: 0, windowStart: nowSec, lockedUntil: 0 };
+    }
+    return existing;
+  }
+
+  private async handleAuthRate(request: Request, pathname: string): Promise<Response> {
+    let body: { ipHash?: unknown };
+    try {
+      body = (await request.json()) as { ipHash?: unknown };
+    } catch {
+      return jsonResponse({ error: "Invalid JSON body" }, 400);
+    }
+    const ipHash = typeof body.ipHash === "string" && isHex64(body.ipHash) ? body.ipHash.toLowerCase() : "unknown";
+    const nowSec = this.nowSecFn();
+    const state = (await this.ctx.storage.get<AuthRateState>(STORAGE_AUTH_RATE_STATE)) ?? {
+      global: { fails: 0, windowStart: nowSec, lockedUntil: 0 },
+      byIp: {},
+    };
+
+    const globalBucket = this.normalizeRateBucket(state.global, nowSec);
+    const ipBucket = this.normalizeRateBucket(state.byIp[ipHash], nowSec);
+
+    if (pathname === "/auth/rate-reset") {
+      delete state.byIp[ipHash];
+      state.global = globalBucket;
+      await this.ctx.storage.put(STORAGE_AUTH_RATE_STATE, state);
+      return jsonResponse({ ok: true, allowed: true, retryAfterSec: 0 });
+    }
+
+    const activeLockUntil = Math.max(globalBucket.lockedUntil, ipBucket.lockedUntil);
+    if (pathname === "/auth/rate-check") {
+      if (activeLockUntil > nowSec) {
+        return jsonResponse({
+          allowed: false,
+          retryAfterSec: Math.max(1, activeLockUntil - nowSec),
+        });
+      }
+      return jsonResponse({ allowed: true, retryAfterSec: 0 });
+    }
+
+    if (pathname === "/auth/rate-fail") {
+      ipBucket.fails += 1;
+      if (ipBucket.fails >= AUTH_IP_MAX_FAILS) {
+        ipBucket.lockedUntil = nowSec + AUTH_RATE_LOCKOUT_SEC;
+      }
+      globalBucket.fails += 1;
+      if (globalBucket.fails >= AUTH_GLOBAL_MAX_FAILS) {
+        globalBucket.lockedUntil = nowSec + AUTH_RATE_LOCKOUT_SEC;
+      }
+
+      // Prune stale IP buckets so Durable Object storage remains bounded.
+      const prunedByIp: Record<string, RateBucket> = {};
+      for (const [k, bucket] of Object.entries(state.byIp)) {
+        const normalized = this.normalizeRateBucket(bucket, nowSec);
+        if (normalized.fails > 0 || normalized.lockedUntil > nowSec) {
+          prunedByIp[k] = normalized;
+        }
+      }
+      prunedByIp[ipHash] = ipBucket;
+      const keys = Object.keys(prunedByIp);
+      if (keys.length > 128) {
+        for (const extra of keys.slice(0, keys.length - 128)) {
+          if (extra !== ipHash) {
+            delete prunedByIp[extra];
+          }
+        }
+      }
+
+      await this.ctx.storage.put(STORAGE_AUTH_RATE_STATE, {
+        global: globalBucket,
+        byIp: prunedByIp,
+      });
+
+      const lockUntil = Math.max(globalBucket.lockedUntil, ipBucket.lockedUntil);
+      if (lockUntil > nowSec) {
+        return jsonResponse({
+          allowed: false,
+          retryAfterSec: Math.max(1, lockUntil - nowSec),
+        });
+      }
+      return jsonResponse({ allowed: true, retryAfterSec: 0 });
+    }
+
+    return jsonResponse({ error: "Not found" }, 404);
   }
 
   async webSocketClose(ws: DurableSocketHandle): Promise<void> {
