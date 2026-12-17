@@ -5,7 +5,7 @@
 # I3 groups persist in session-order.json and files from before 353 still load
 # I4 a real drag through egui frames files a project into a group, indents it, and folding hides it
 # I5 each guard above, removed, turns a change_353 test red
-digest: "089fc49aa6021ec1"
+digest: "37f74163527028be"
 
 obligations:
   - I1 empirical-test :: cargo test --locked change_353_tree_moves_projects_into_out_of_and_among_groups

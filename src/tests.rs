@@ -70923,7 +70923,7 @@ pub(crate) fn session_column_project_heading_keeps_its_operations() {
         "toggle_project_fold",
         "open_project_session_setup(project.id)",
         "Some(ColumnDrag::Project(project.id))",
-        "top_rects.push((project_id, rect))",
+        "targets.push_project(project_id, card.response.rect, grouped, unsorted)",
         "open_detail = Some(project_id)",
     ] {
         assert!(

@@ -64,6 +64,48 @@ pub(crate) struct GroupBlock {
     pub(crate) members: Vec<(Uuid, egui::Rect)>,
 }
 
+/// What a dragged project or group can land among this frame: the top-level
+/// items — a group as its whole block — and each group's drawn members.
+#[derive(Debug, Default)]
+pub(crate) struct ProjectTargets {
+    pub(crate) top: Vec<(Uuid, egui::Rect)>,
+    pub(crate) blocks: Vec<GroupBlock>,
+}
+
+impl ProjectTargets {
+    pub(crate) fn push_group(&mut self, id: Uuid, header: egui::Rect) {
+        self.top.push((id, header));
+        self.blocks.push(GroupBlock {
+            id,
+            header,
+            block: header,
+            members: Vec::new(),
+        });
+    }
+
+    /// A drawn project: a member of the last group when `in_group`, else a
+    /// top-level item unless it is 「未分類」, which stays first.
+    pub(crate) fn push_project(
+        &mut self,
+        id: Uuid,
+        rect: egui::Rect,
+        in_group: bool,
+        unsorted: bool,
+    ) {
+        match self.blocks.last_mut().filter(|_| in_group) {
+            Some(block) => {
+                block.members.push((id, rect));
+                block.block = block.block.union(rect);
+                if let Some(top) = self.top.last_mut() {
+                    top.1 = block.block;
+                }
+            }
+            None if !unsorted => self.top.push((id, rect)),
+            None => {}
+        }
+    }
+}
+
 /// The column's top-level items from `ordered` (every project but
 /// 「未分類」, in the column's order) and the groups. A project listed by two
 /// groups belongs to the first; a member that is no longer a project is
@@ -536,18 +578,42 @@ impl OperonApp {
 impl OperonApp {
     /// A project or group held over the column: the mark where it would
     /// land, when that moves it, and on release the move.
+    /// One line of the column: a group's heading is drawn here and recorded
+    /// in `targets`; a project's line returns its index and group.
+    pub(crate) fn ui_sidebar_line(
+        &mut self,
+        ui: &mut egui::Ui,
+        line: &SidebarLine,
+        filtering: bool,
+        targets: &mut ProjectTargets,
+    ) -> Option<(usize, Option<Uuid>)> {
+        match line {
+            SidebarLine::Group {
+                id,
+                name,
+                folded,
+                members,
+            } => {
+                let header =
+                    self.ui_column_group_heading(ui, *id, name, *folded, *members, filtering);
+                targets.push_group(*id, header);
+                None
+            }
+            SidebarLine::Project { index, group } => Some((*index, *group)),
+        }
+    }
+
     pub(crate) fn ui_project_column_drop(
         &mut self,
         ui: &egui::Ui,
         drag: ColumnDrag,
         pos: egui::Pos2,
-        top: &[(Uuid, egui::Rect)],
-        blocks: &[GroupBlock],
+        targets: &ProjectTargets,
         view: egui::Rect,
     ) {
         let (drop, mark) = match drag {
-            ColumnDrag::Group(_) => group_drop_at(pos, top, SPACE_XS),
-            _ => project_drop_at(pos, top, blocks, SPACE_XS, SPACE_XS),
+            ColumnDrag::Group(_) => group_drop_at(pos, &targets.top, SPACE_XS),
+            _ => project_drop_at(pos, &targets.top, &targets.blocks, SPACE_XS, SPACE_XS),
         };
         let mut tree = self.project_column_tree();
         if !move_in_tree(&mut tree, drag.moved(), drop) {
