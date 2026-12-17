@@ -114716,3 +114716,57 @@ pub(crate) fn hovering_an_osc8_label_opens_the_link_not_the_label() {
     // A capture that has moved on since the row was laid out is not trusted.
     assert_eq!(probe(&OSC8_LINE.replace("Kindel", "Other")), None);
 }
+
+#[test]
+/// A status chip opens its group's first session, then each click moves on
+/// to the next and wraps; a session that left the group hands its place on.
+pub(crate) fn status_chip_steps_through_its_group() {
+    use crate::app::session_order::next_status_chip_session;
+    let [a, b, c] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    assert_eq!(next_status_chip_session(&[], None), None);
+    assert_eq!(next_status_chip_session(&[a, b, c], None), Some((a, 0)));
+    assert_eq!(
+        next_status_chip_session(&[a, b, c], Some((a, 0))),
+        Some((b, 1))
+    );
+    assert_eq!(
+        next_status_chip_session(&[a, b, c], Some((c, 2))),
+        Some((a, 0))
+    );
+    // `b` was opened at 1 and has since left the group: `c` is now at 1.
+    assert_eq!(
+        next_status_chip_session(&[a, c], Some((b, 1))),
+        Some((c, 1))
+    );
+    assert_eq!(next_status_chip_session(&[a], Some((b, 1))), Some((a, 0)));
+}
+
+#[test]
+/// Clicking the same chip again opens the next session of that status; once
+/// a person has moved to another session, or clicks another chip, it starts
+/// from the first again.
+pub(crate) fn status_chip_clicks_cycle_while_its_session_is_shown() {
+    let root = temporary_directory("status-chip-cycle");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let project = app.store.sessions[0].project_id;
+    let idle = [first, second];
+    let free = SessionStatusGroup::Free;
+
+    app.open_status_chip_session(project, free, &idle);
+    assert_eq!(app.selected_session, Some(first));
+    app.open_status_chip_session(project, free, &idle);
+    assert_eq!(app.selected_session, Some(second));
+    app.open_status_chip_session(project, free, &idle);
+    assert_eq!(app.selected_session, Some(first));
+
+    // Another chip starts at its own first session.
+    app.open_status_chip_session(project, SessionStatusGroup::Busy, &[second, first]);
+    assert_eq!(app.selected_session, Some(second));
+
+    // The person opened another session themselves: back to the first.
+    app.open_status_chip_session(project, free, &idle);
+    assert_eq!(app.selected_session, Some(first));
+    app.select_session(second);
+    app.open_status_chip_session(project, free, &idle);
+    assert_eq!(app.selected_session, Some(first));
+}
