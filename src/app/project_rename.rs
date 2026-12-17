@@ -89,8 +89,7 @@ pub(crate) fn ui_project_heading_menu(
     ui: &mut egui::Ui,
     palette: &Palette,
     custom_named: bool,
-    groups: &[(Uuid, String)],
-    in_group: Option<Uuid>,
+    (groups, in_group): (&[(Uuid, String)], Option<Uuid>),
 ) -> Option<ProjectHeadingMenuAction> {
     let mut action = None;
     if menu_item(ui, palette, ICON_START, tr("セッションを開始"), false).clicked() {

@@ -7771,8 +7771,7 @@ impl OperonApp {
                                                             ui,
                                                             palette,
                                                             custom_named,
-                                                            &view_cache.groups,
-                                                            in_group,
+                                                            (&view_cache.groups, in_group),
                                                         ) {
                                                             Some(ProjectHeadingMenuAction::StartSession) => {
                                                                 start_in = Some(project_id);
@@ -8138,8 +8137,7 @@ impl OperonApp {
                 if let Some(drag) = drag.filter(|_| !over_other) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                     let pos = pointer.filter(|pos| view.contains(*pos));
-                    let both = (&targets, &session_targets);
-                    self.ui_project_column_drop(ui, drag, pos, both, view);
+                    self.ui_project_column_drop(ui, drag, pos, (&targets, &session_targets), view);
                 }
             });
         if ui.input(|i| i.pointer.primary_released()) {
