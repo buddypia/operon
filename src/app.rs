@@ -37,7 +37,9 @@ pub(crate) use knowledge::*;
 pub(crate) use launch_menu::LaunchPlace;
 pub(crate) use launch_projects::*;
 pub(crate) use relaunch::*;
-pub(crate) use session_order::{registered_projects, session_can_move, session_runs_at_home};
+pub(crate) use session_order::{
+    registered_projects, session_can_move, session_runs_at_home, SidebarGroupCount, StatusChipCycle,
+};
 #[cfg(test)]
 pub(crate) use terminal_output::{stream_coalesce_delay, terminal_echo_poll_wait};
 pub(crate) use terminal_output::{
@@ -580,6 +582,9 @@ pub(crate) struct OperonApp {
     pub(crate) project_rename_in_detail: bool,
     pub(crate) remove_after_close: HashSet<Uuid>,
     pub(crate) selected_session: Option<Uuid>,
+    /// The session a project's status chip last opened, so the next click on
+    /// the same chip moves on to the group's next session.
+    pub(crate) status_chip_cycle: Option<StatusChipCycle>,
     pub(crate) session_output: HashMap<Uuid, String>,
     pub(crate) session_activity: HashMap<Uuid, ActivityTracker>,
     /// The last exchange each managed terminal showed, as its row quotes it.
@@ -1300,6 +1305,7 @@ impl OperonApp {
             project_rename_in_detail: false,
             remove_after_close: HashSet::new(),
             selected_session: None,
+            status_chip_cycle: None,
             session_output: HashMap::new(),
             session_activity: HashMap::new(),
             session_previews: HashMap::new(),

@@ -73,7 +73,8 @@ Settings. The projects, sessions, and agent output in them are a demo.
   its output can be read.
   Right-click a row or a tab to pin it: a pinned session stays first in both
   and cannot be closed until it is unpinned. Each project starts folded to
-  its name and its counts: the mark beside the name opens its sessions, and
+  its name and its counts; clicking a count opens that status's first session,
+  and each further click the next one. The mark beside the name opens its sessions, and
   a filter lists the sessions that match either way. The order, the pins,
   and the projects you opened are kept
   in `session-order.json`, in the same folder as the local index; projects
