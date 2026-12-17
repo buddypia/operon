@@ -6479,6 +6479,7 @@ impl OperonApp {
                     } else {
                         None
                     };
+                    let raw_output = self.session_output.get(&session_id).map(String::as_str);
                     let cache = &mut self.terminal_pane_render_cache;
 
                     let (terminal_rect, (hovered_target, unresolved, caret, caret_glyph)) = {
@@ -6524,6 +6525,7 @@ impl OperonApp {
                                                 resolved: resolved_paths_ref,
                                                 unresolved: &mut unresolved,
                                                 palette,
+                                                raw_output,
                                             },
                                             cursor,
                                             Some(context),
