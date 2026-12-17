@@ -7491,6 +7491,9 @@ impl OperonApp {
         let mut open_detail = None;
         let mut remove_from = None;
         let mut move_to: Option<(Uuid, Uuid)> = None;
+        // A project sent into a group, or out of one, from its menu
+        // (change 353).
+        let mut regroup: Option<(Uuid, Option<Uuid>)> = None;
         if !view_cache.has_any_projects {
             ui.label(RichText::new(tr("プロジェクトがありません")).weak());
             if secondary_button(ui, ColumnAdd::Project.label()).clicked() {
@@ -7524,7 +7527,11 @@ impl OperonApp {
                         ui.ctx().request_repaint();
                     }
                 }
-                let mut targets = ColumnTargets::default();
+                // What a dragged project or group can land among (change
+                // 353): the top-level items — a group as its whole block —
+                // and each group's members.
+                let mut top_rects: Vec<(Uuid, egui::Rect)> = Vec::new();
+                let mut blocks: Vec<GroupBlock> = Vec::new();
                 // The rows a dragged session can land among: its project's,
                 // of its own pin state.
                 let mut session_targets = ColumnTargets::default();
@@ -7548,7 +7555,29 @@ impl OperonApp {
                         .map(|_| (project, session)),
                     _ => None,
                 };
-                for project in &view_cache.projects {
+                for line in &view_cache.lines {
+                    let (project, in_group) = match line {
+                        SidebarLine::Group {
+                            id,
+                            name,
+                            folded,
+                            members,
+                        } => {
+                            let header = self.ui_column_group_heading(ui, *id, name, *folded, *members, filtering,
+                            );
+                            top_rects.push((*id, header));
+                            blocks.push(GroupBlock {
+                                id: *id,
+                                header,
+                                block: header,
+                                members: Vec::new(),
+                            });
+                            continue;
+                        }
+                        SidebarLine::Project { index, group } => {
+                            (&view_cache.projects[*index], *group)
+                        }
+                    };
                     let project_id = project.id;
                     // Folded until opened (change 311); a filter lists its
                     // matches whatever the fold, and does not change it.
@@ -7557,8 +7586,14 @@ impl OperonApp {
                     // A heading, not a card (change 245): the project groups
                     // its sessions here; its name opens the detail beside
                     // the column, and no fill makes it look like a card.
+                    let indent = if in_group.is_some() { PROJECT_GROUP_INDENT } else { 0.0 };
                     let card = egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(SPACE_XS as i8, 0))
+                        .inner_margin(egui::Margin {
+                            left: (SPACE_XS + indent) as i8,
+                            right: SPACE_XS as i8,
+                            top: 0,
+                            bottom: 0,
+                        })
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = SIDEBAR_ROW_GAP;
@@ -7686,6 +7721,14 @@ impl OperonApp {
                                                     if Self::ui_column_add_project_item(ui, palette)
                                                     {
                                                         column_add = Some(ColumnAdd::Project);
+                                                    }
+                                                    if let Some(choice) = Self::ui_project_group_items(
+                                                        ui,
+                                                        palette,
+                                                        &view_cache.groups,
+                                                        in_group,
+                                                    ) {
+                                                        regroup = Some((project_id, choice));
                                                     }
                                                     // Removal asks in the detail,
                                                     // where the project is shown
@@ -7998,8 +8041,15 @@ impl OperonApp {
                             }
                         });
                     // 「未分類」 stays first, so no project lands above it.
-                    if !project.unsorted {
-                        targets.push(project.id, card.response.rect);
+                    let rect = card.response.rect;
+                    if let Some(block) = blocks.last_mut().filter(|_| in_group.is_some()) {
+                        block.members.push((project_id, rect));
+                        block.block = block.block.union(rect);
+                        if let Some(top) = top_rects.last_mut() {
+                            top.1 = block.block;
+                        }
+                    } else if !project.unsorted {
+                        top_rects.push((project_id, rect));
                     }
                     // Another project's block under a dragged session: an
                     // outline, the hint, and on release the move.
@@ -8040,15 +8090,27 @@ impl OperonApp {
                         });
                 }
                 // Over another project the drop is a move, not a reorder.
-                if let Some(drag) = drag.filter(|_| !over_other) {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                    let (targets, gap) = match drag {
-                        ColumnDrag::Project(_) => (&targets, SPACE_XS),
-                        ColumnDrag::Session { .. } => (&session_targets, SIDEBAR_ROW_GAP),
-                    };
-                    let slot =
-                        targets.slot(drag.moved(), pointer.filter(|pos| view.contains(*pos)));
-                    self.ui_column_drop(ui, drag, targets, slot, view.x_range(), gap);
+                match drag.filter(|_| !over_other) {
+                    Some(drag @ ColumnDrag::Session { .. }) => {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        let slot = session_targets
+                            .slot(drag.moved(), pointer.filter(|pos| view.contains(*pos)));
+                        self.ui_column_drop(
+                            ui,
+                            drag,
+                            &session_targets,
+                            slot,
+                            view.x_range(),
+                            SIDEBAR_ROW_GAP,
+                        );
+                    }
+                    Some(drag) => {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if let Some(pos) = pointer.filter(|pos| view.contains(*pos)) {
+                            self.ui_project_column_drop(ui, drag, pos, &top_rects, &blocks, view);
+                        }
+                    }
+                    None => {}
                 }
             });
         if ui.input(|i| i.pointer.primary_released()) {
@@ -8056,6 +8118,9 @@ impl OperonApp {
         }
         if let Some(project) = fold {
             self.toggle_project_fold(project);
+        }
+        if let Some((project, group)) = regroup {
+            self.regroup_project(project, group);
         }
         if let Some(project) = start_in {
             self.open_project_session_setup(project);

@@ -20,6 +20,8 @@ pub(crate) enum ColumnAdd {
     /// 「ワークスペースをスキャン…」: the Git repositories under a folder, as the
     /// first-launch block offers (change 329: it was the projects page's).
     Scan,
+    /// 「グループを作成」: an empty project group at the top (change 353).
+    Group,
 }
 
 impl ColumnAdd {
@@ -28,6 +30,7 @@ impl ColumnAdd {
             ColumnAdd::Session => tr("新しいセッション…"),
             ColumnAdd::Project => tr("プロジェクトを追加…"),
             ColumnAdd::Scan => tr("ワークスペースをスキャン…"),
+            ColumnAdd::Group => tr("グループを作成"),
         }
     }
 
@@ -37,6 +40,7 @@ impl ColumnAdd {
             ColumnAdd::Session => ICON_ADD,
             ColumnAdd::Project => ICON_ADD_PROJECT,
             ColumnAdd::Scan => ICON_SEARCH,
+            ColumnAdd::Group => ICON_ADD_GROUP,
         }
     }
 }
@@ -48,8 +52,12 @@ pub(crate) fn column_add_menu_id() -> egui::Id {
 }
 
 /// What the + and the empty space offer, top to bottom.
-pub(crate) const COLUMN_ADD_CHOICES: [ColumnAdd; 3] =
-    [ColumnAdd::Session, ColumnAdd::Project, ColumnAdd::Scan];
+pub(crate) const COLUMN_ADD_CHOICES: [ColumnAdd; 4] = [
+    ColumnAdd::Session,
+    ColumnAdd::Project,
+    ColumnAdd::Scan,
+    ColumnAdd::Group,
+];
 
 impl OperonApp {
     /// Acts on a choice from any of the column's menus.
@@ -58,6 +66,9 @@ impl OperonApp {
             ColumnAdd::Session => self.open_new_session(),
             ColumnAdd::Project => self.open_folder_picker(FolderPickerTarget::SessionColumn),
             ColumnAdd::Scan => self.choose_workspace_folder(),
+            ColumnAdd::Group => {
+                self.create_project_group();
+            }
         }
     }
 

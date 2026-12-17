@@ -17,6 +17,8 @@ pub(crate) mod launch_projects;
 pub(crate) mod meter_view;
 mod panicked_job;
 pub(crate) mod ports_view;
+pub(crate) mod project_groups;
+pub(crate) use project_groups::*;
 pub(crate) mod relaunch;
 pub(crate) mod screens;
 pub(crate) mod session_order;
@@ -34,7 +36,9 @@ pub(crate) use knowledge::*;
 pub(crate) use launch_menu::LaunchPlace;
 pub(crate) use launch_projects::*;
 pub(crate) use relaunch::*;
-pub(crate) use session_order::{registered_projects, session_can_move, session_runs_at_home};
+pub(crate) use session_order::{
+    registered_projects, session_can_move, session_runs_at_home, SidebarLine,
+};
 #[cfg(test)]
 pub(crate) use terminal_output::{stream_coalesce_delay, terminal_echo_poll_wait};
 pub(crate) use terminal_output::{
@@ -919,6 +923,11 @@ pub(crate) struct OperonApp {
     /// A project heading or a session row being dragged in the session
     /// page's column (change 285 added the rows).
     pub(crate) workspace_column_drag: Option<ColumnDrag>,
+    /// The project group whose name is being edited in the column, and the
+    /// editor's text (change 353).
+    pub(crate) renaming_group: Option<Uuid>,
+    pub(crate) group_rename_input: String,
+    pub(crate) group_rename_needs_focus: bool,
     pub(crate) project_workspaces: HashMap<Uuid, (WorkspaceTabs, Option<Uuid>)>,
     /// A tab closed by the person stays closed when that project is revisited.
     pub(crate) workspace_seen_sessions: HashSet<Uuid>,
@@ -1442,6 +1451,9 @@ impl OperonApp {
             workspace_initialized: false,
             workspace_project: None,
             workspace_column_drag: None,
+            renaming_group: None,
+            group_rename_input: String::new(),
+            group_rename_needs_focus: false,
             project_workspaces: HashMap::new(),
             workspace_seen_sessions: HashSet::new(),
             saved_workspace_layout: None,
