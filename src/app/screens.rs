@@ -1335,98 +1335,7 @@ impl OperonApp {
             self.page = Page::Sessions;
         }
         ui.add_space(SPACE_XS);
-        let mut remove_requested = false;
-        let mut rename_requested = false;
-        let mut reset_name_requested = false;
-        let mut rename_finished = None;
-        let renaming_here =
-            self.renaming_project == Some(project.id) && self.project_rename_in_detail;
-        ui.horizontal(|ui| {
-            let max_title_width = (ui.available_width() - 200.0).max(160.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(max_title_width);
-                ui.add_space(SPACE_SM);
-                if renaming_here {
-                    rename_finished = workspace_inline_name_editor(
-                        ui,
-                        &mut self.project_rename_input,
-                        &mut self.project_rename_needs_focus,
-                        max_title_width.clamp(160.0, 360.0),
-                        CONTROL_HEIGHT + 4.0,
-                        Some(20.0),
-                        tr("プロジェクト名"),
-                    );
-                } else {
-                    let title_res = ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(&project.name)
-                                    .size(24.0)
-                                    .strong()
-                                    .color(palette.text_strong),
-                            )
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text(tr("ダブルクリックで名前を変更"));
-                    if title_res.double_clicked() {
-                        rename_requested = true;
-                    }
-                    title_res.context_menu(|ui| {
-                        if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false).clicked()
-                        {
-                            rename_requested = true;
-                            ui.close();
-                        }
-                        if project.name != project_default_name(&project.path)
-                            && menu_item(ui, palette, ICON_RESUME, tr("フォルダ名に戻す"), false)
-                                .clicked()
-                        {
-                            reset_name_requested = true;
-                            ui.close();
-                        }
-                    });
-                }
-                ui.label(
-                    RichText::new(friendly_path(&project.path))
-                        .size(12.5)
-                        .color(palette.text_muted),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if secondary_button(ui, tr("削除…"))
-                    .on_hover_text(tr("Operon の記録からこのプロジェクトを外します"))
-                    .clicked()
-                {
-                    remove_requested = true;
-                }
-                if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示")).clicked() {
-                    let path = project.path.clone();
-                    self.request_system_action(tr("Finder で表示"), move || reveal_path(&path));
-                }
-                if !renaming_here && icon_button(ui, palette, ICON_EDIT, tr("名前を変更")).clicked()
-                {
-                    rename_requested = true;
-                }
-            });
-        });
-        ui.add_space(SPACE_MD);
-        hairline(ui, palette);
-        ui.add_space(SPACE_LG);
-        match rename_finished {
-            Some(true) => self.commit_project_rename(),
-            Some(false) => self.cancel_project_rename(),
-            None => {}
-        }
-        if rename_requested {
-            self.begin_project_rename_in_detail(project.id);
-        }
-        if reset_name_requested {
-            self.reset_project_name_to_folder(project.id);
-        }
-        if remove_requested {
-            self.pending_project_removal = Some(project.id);
-        }
+        self.ui_project_detail_header(ui, project);
         if self.pending_project_removal == Some(project.id) {
             card_frame(palette)
                 .stroke(egui::Stroke::new(1.0_f32, palette.danger))
@@ -7785,62 +7694,27 @@ impl OperonApp {
                                                     let custom_named = project.name
                                                         != project_default_name(&project.path);
                                                     response.context_menu(|ui| {
-                                                        if menu_item(
+                                                        match ui_project_heading_menu(
                                                             ui,
                                                             palette,
-                                                            ICON_START,
-                                                            tr("セッションを開始"),
-                                                            false,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            start_in = Some(project_id);
-                                                            ui.close();
-                                                        }
-                                                        if menu_item(
-                                                            ui,
-                                                            palette,
-                                                            ICON_EDIT,
-                                                            tr("名前を変更"),
-                                                            false,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            rename_this = true;
-                                                            ui.close();
-                                                        }
-                                                        if custom_named
-                                                            && menu_item(
-                                                                ui,
-                                                                palette,
-                                                                ICON_RESUME,
-                                                                tr("フォルダ名に戻す"),
-                                                                false,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            reset_project_name = Some(project_id);
-                                                            ui.close();
-                                                        }
-                                                        if Self::ui_column_add_project_item(
-                                                            ui, palette,
+                                                            custom_named,
                                                         ) {
-                                                            column_add = Some(ColumnAdd::Project);
-                                                        }
-                                                        // Removal asks in the detail,
-                                                        // where the project is shown
-                                                        // whole (change 329).
-                                                        if menu_item(
-                                                            ui,
-                                                            palette,
-                                                            ICON_DELETE,
-                                                            tr("プロジェクトを削除"),
-                                                            true,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            remove_from = Some(project_id);
-                                                            ui.close();
+                                                            Some(ProjectHeadingMenuAction::StartSession) => {
+                                                                start_in = Some(project_id);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::Rename) => {
+                                                                rename_this = true;
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::ResetName) => {
+                                                                reset_project_name = Some(project_id);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::AddProject) => {
+                                                                column_add = Some(ColumnAdd::Project);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::Remove) => {
+                                                                remove_from = Some(project_id);
+                                                            }
+                                                            None => {}
                                                         }
                                                     });
                                                     // The name opens the project's
@@ -9265,74 +9139,6 @@ fn flags_match_ignoring_order(a: &[String], b: &[String]) -> bool {
                 a.iter().filter(|item| *item == flag).count()
                     == b.iter().filter(|item| *item == flag).count()
             }))
-}
-
-fn workspace_inline_name_editor(
-    ui: &mut egui::Ui,
-    input: &mut String,
-    needs_focus: &mut bool,
-    width: f32,
-    height: f32,
-    font_size: Option<f32>,
-    hint: &str,
-) -> Option<bool> {
-    let mut text_edit = egui::TextEdit::singleline(input).hint_text(hint);
-    if let Some(size) = font_size {
-        text_edit = text_edit.font(egui::FontId::proportional(size));
-    }
-    let editor = ui.add_sized(egui::vec2(width, height), text_edit);
-    if *needs_focus {
-        editor.request_focus();
-        let mut state = egui::TextEdit::load_state(ui.ctx(), editor.id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(input.chars().count()),
-            )));
-        egui::TextEdit::store_state(ui.ctx(), editor.id, state);
-        *needs_focus = false;
-        return None;
-    }
-    let ime_event = ui.input(|i| {
-        i.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Ime(egui::ImeEvent::Preedit { .. } | egui::ImeEvent::Commit(_))
-            )
-        })
-    });
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if ime_event {
-            editor.request_focus();
-            None
-        } else {
-            Some(false)
-        }
-    } else if editor.lost_focus() {
-        Some(true)
-    } else {
-        None
-    }
-}
-
-/// The same editor at either name; return the save/cancel decision so a caller
-/// can finish borrowing row metadata before changing the store.
-fn workspace_session_name_editor(
-    ui: &mut egui::Ui,
-    input: &mut String,
-    needs_focus: &mut bool,
-    width: f32,
-) -> Option<bool> {
-    workspace_inline_name_editor(
-        ui,
-        input,
-        needs_focus,
-        width,
-        CONTROL_HEIGHT_SMALL,
-        None,
-        tr("セッション名"),
-    )
 }
 
 impl OperonApp {

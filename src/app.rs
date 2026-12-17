@@ -17,9 +17,12 @@ pub(crate) mod launch_projects;
 pub(crate) mod meter_view;
 mod panicked_job;
 pub(crate) mod ports_view;
+pub(crate) mod project_rename;
 pub(crate) mod relaunch;
 pub(crate) mod screens;
 pub(crate) mod session_order;
+
+pub(crate) use project_rename::*;
 pub(crate) mod terminal_output;
 pub(crate) mod terminal_paths;
 pub(crate) mod toast;
@@ -6587,100 +6590,6 @@ impl OperonApp {
         }
     }
 
-    pub(crate) fn begin_project_rename(&mut self, project_id: Uuid) {
-        if project_id == UNSORTED_PROJECT_ID {
-            return;
-        }
-        let Some(project) = self
-            .store
-            .projects
-            .iter()
-            .find(|project| project.id == project_id && !project.is_unsorted())
-            .cloned()
-        else {
-            return;
-        };
-        self.cancel_session_rename();
-        self.renaming_project = Some(project.id);
-        self.project_rename_input = project.name;
-        self.project_rename_in_detail = false;
-        self.project_rename_needs_focus = true;
-    }
-
-    pub(crate) fn begin_project_rename_in_detail(&mut self, project_id: Uuid) {
-        self.begin_project_rename(project_id);
-        if self.renaming_project == Some(project_id) {
-            self.project_rename_in_detail = true;
-        }
-    }
-
-    pub(crate) fn cancel_project_rename(&mut self) {
-        self.renaming_project = None;
-        self.project_rename_input.clear();
-        self.project_rename_needs_focus = false;
-        self.project_rename_in_detail = false;
-    }
-
-    /// Commit an inline project rename. An empty name would leave a project
-    /// without a label in the sidebar and palette, so it keeps the previous one.
-    pub(crate) fn commit_project_rename(&mut self) {
-        let Some(project_id) = self.renaming_project.take() else {
-            return;
-        };
-        let name = self.project_rename_input.trim().to_owned();
-        self.project_rename_input.clear();
-        self.project_rename_needs_focus = false;
-        self.project_rename_in_detail = false;
-        if name.is_empty() {
-            self.notice =
-                Some(tr("プロジェクト名は空にできません。前の名前のままにしました。").into());
-            return;
-        }
-        let previous_store = self.store.clone();
-        let Some(project) = self
-            .store
-            .projects
-            .iter_mut()
-            .find(|project| project.id == project_id && !project.is_unsorted())
-        else {
-            return;
-        };
-        if project.name == name {
-            return;
-        }
-        project.name = name;
-        if !self.persist() {
-            self.store = previous_store;
-        }
-    }
-
-    /// Restore a custom-named project's display name back to its folder name.
-    pub(crate) fn reset_project_name_to_folder(&mut self, project_id: Uuid) {
-        if project_id == UNSORTED_PROJECT_ID {
-            return;
-        }
-        if self.renaming_project == Some(project_id) {
-            self.cancel_project_rename();
-        }
-        let previous_store = self.store.clone();
-        let Some(project) = self
-            .store
-            .projects
-            .iter_mut()
-            .find(|project| project.id == project_id && !project.is_unsorted())
-        else {
-            return;
-        };
-        let default_name = project_default_name(&project.path);
-        if project.name == default_name {
-            return;
-        }
-        project.name = default_name;
-        if !self.persist() {
-            self.store = previous_store;
-        }
-    }
-
     pub(crate) fn start_session(&mut self, session_id: Uuid) {
         self.clear_auto_restore_cooldown(session_id);
         if self.session_launch_running(session_id) {
@@ -9222,13 +9131,6 @@ pub(crate) fn attention_wait_label(waited: Duration) -> String {
     } else {
         tf!("{p0}時間", p0 = minutes / 60)
     }
-}
-
-pub(crate) fn project_default_name(path: &Path) -> String {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("Project")
-        .to_owned()
 }
 
 /// Recognise previously saved numbered names even after changing UI language.

@@ -72,7 +72,7 @@ features:
     screen: session
     domain: sessions
     summary: プロジェクトごとの稼働中セッションを、対応する順に並べ、状態や CLI で絞り込み、ピン留めと並べ替えができる左列。
-    paths: src/app/session_order.rs src/app/column_add.rs src/ui/session_tree.rs src/ui/widgets.rs src/app/screens.rs src/app.rs
+    paths: src/app/session_order.rs src/app/column_add.rs src/app/project_rename.rs src/ui/session_tree.rs src/ui/widgets.rs src/app/screens.rs src/app.rs
     keywords: column pin sidebar session-order sessions 一覧 filter search
     manual: 状態
     image: 07-split.png
@@ -128,7 +128,7 @@ features:
     screen: projects
     domain: code
     summary: 手元のフォルダをプロジェクトとして追加・スキャン・削除し、一覧から開く。初回は不足している準備を案内する。
-    paths: src/app/folder_picker.rs src/app/launch_projects.rs src/models.rs src/app/screens.rs src/app.rs
+    paths: src/app/folder_picker.rs src/app/launch_projects.rs src/app/project_rename.rs src/models.rs src/app/screens.rs src/app.rs
     keywords: project projects プロジェクト scan add onboarding first-launch
     manual: プロジェクトを追加する
 
