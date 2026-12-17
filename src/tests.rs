@@ -114227,3 +114227,188 @@ pub(crate) fn project_rename_i18n_translations() {
         }
     });
 }
+
+#[test]
+pub(crate) fn workspace_pane_place_and_confirm_keep_root_folder_empty() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (mut app, project, root) = launch_screen_fixture("pane-root-folder");
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.project_id = project.id;
+        session.worktree_path = Some(project.path.clone());
+        let session_id = session.id;
+        app.store.sessions.push(session);
+        app.select_session(session_id);
+
+        let (found_project, path) = app.workspace_pane_place(None).expect("pane place");
+        assert_eq!(found_project.id, project.id);
+        assert!(
+            path.is_empty(),
+            "root folder must map to project root, not worktree path: {path:?}"
+        );
+
+        app.recent_agent_settings.agents.insert(
+            "claude".into(),
+            AgentLaunchSettings {
+                mode: "bypassPermissions".into(),
+                ..Default::default()
+            },
+        );
+        app.launch_workspace_agent(crate::launch_menu::LaunchPlace::Pane(None), "claude");
+        assert!(app.launch_sheet_open);
+        assert!(app.session_path_input.is_empty());
+        assert_eq!(app.session_path_project, None);
+
+        let context = egui::Context::default();
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            texts.iter().any(|t| t == tr("プロジェクト直下")),
+            "root launch shows プロジェクト直下: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "worktree"),
+            "root launch must not show worktree: {texts:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn column_project_add_and_launch_setup_clear_stale_worktree_state() {
+    let (mut app, project_a, root) = launch_screen_fixture("column-stale-wt");
+    let project_b_dir = root.join("project-b");
+    let wt_a = root.join("wt-a");
+    fs::create_dir_all(&project_b_dir).unwrap();
+    fs::create_dir_all(&wt_a).unwrap();
+    let mut dep_a = test_session(Uuid::new_v4(), SessionStatus::Active);
+    dep_a.project_id = project_a.id;
+    let dep_a_id = dep_a.id;
+    app.store.sessions.push(dep_a);
+
+    app.page = Page::Sessions;
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_a.id);
+    app.depends_on_input = Some(dep_a_id);
+
+    app.apply_column_project_folder(Some(project_b_dir.clone()));
+
+    let project_b_id = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id != project_a.id)
+        .expect("project B registered")
+        .id;
+    assert_eq!(app.selected_project, Some(project_b_id));
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    assert_eq!(app.depends_on_input, None);
+    assert!(notice_is_brief(&app.notice, &app.brief_notice));
+
+    // Even if `selected_project` already points to project B without calling `select_project`,
+    // `open_project_session_setup` drops foreign paths, redundant root paths, and foreign deps.
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_a.id);
+    app.depends_on_input = Some(dep_a_id);
+    app.open_project_session_setup(project_b_id);
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    assert_eq!(app.depends_on_input, None);
+
+    app.session_path_input = project_b_dir.display().to_string();
+    app.session_path_project = Some(project_b_id);
+    app.open_project_session_setup(project_b_id);
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+
+    // Launching clears the worktree path once the session is queued/started.
+    let mut dep_b = test_session(Uuid::new_v4(), SessionStatus::Active);
+    dep_b.project_id = project_b_id;
+    let dep_b_id = dep_b.id;
+    app.store.sessions.push(dep_b);
+    app.select_agent("gemini");
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_b_id);
+    app.depends_on_input = Some(dep_b_id);
+    app.launch_session();
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn switching_launch_project_preserves_pinned_acknowledgement_only() {
+    let (mut app, project, root) = launch_screen_fixture("switch-pinned-ack");
+    let other_dir = root.join("other");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other = Project {
+        id: Uuid::new_v4(),
+        name: "other".into(),
+        path: other_dir.canonicalize().unwrap(),
+        added_at: 0,
+    };
+    app.store.projects.push(other.clone());
+    app.page = Page::Home;
+
+    app.select_agent("gemini");
+    app.toggle_launch_flag(agent_flag("gemini", "skip-permissions").unwrap(), true);
+    app.acknowledged_launch = Some(app.pending_launch());
+    app.pin_launch_settings();
+
+    app.open_project_session_setup(project.id);
+    assert!(app.launch_acknowledged());
+    assert!(app.launch_ready(&project));
+
+    app.switch_launch_project(other.id);
+    assert!(
+        app.launch_acknowledged(),
+        "pinned acknowledgement survives project switch when form still matches pin"
+    );
+    assert!(app.launch_ready(&other));
+
+    // Editing away from the pin before switching still clears consent.
+    app.select_agent("claude");
+    app.toggle_launch_flag(agent_flag("claude", "skip-permissions").unwrap(), true);
+    app.acknowledged_launch = Some(app.pending_launch());
+    app.switch_launch_project(project.id);
+    assert!(
+        !app.launch_acknowledged(),
+        "edited/unpinned dangerous settings still require fresh consent"
+    );
+    assert!(!app.launch_ready(&project));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn launch_sheet_footer_hides_brief_success_notices_and_shows_refusals() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (mut app, project, root) = launch_screen_fixture("sheet-notice-filter");
+        app.open_project_session_setup(project.id);
+        let success = tr("エージェントセッションを起動し、アプリ内ターミナルで開きました。");
+        app.persist_external_transition(
+            success,
+            tr("エージェントセッションは tmux で起動しました"),
+        );
+
+        let context = egui::Context::default();
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            !texts.iter().any(|t| t == success),
+            "brief success toast must not show in launch sheet footer: {texts:?}"
+        );
+
+        let refusal = tr("その作業ディレクトリは別のプロジェクト用に選択されています。worktree を選び直してください。");
+        app.notice = Some(refusal.into());
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            texts.iter().any(|t| t == refusal),
+            "persistent launch refusal must remain visible in launch sheet footer: {texts:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    });
+}

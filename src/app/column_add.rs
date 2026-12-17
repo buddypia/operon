@@ -117,10 +117,13 @@ impl OperonApp {
         if self.page == Page::Project {
             self.open_project_detail(project_id);
         } else {
+            let workspace_context = self.selected_session;
+            self.select_project(Some(project_id));
+            self.set_terminal_session_context(workspace_context);
             self.page = Page::Sessions;
             self.select_workspace_project(project_id);
         }
-        self.notice = Some(notice.into());
+        self.notice_briefly(notice);
         if !self.session_arrangement.unfolded.contains(&project_id) {
             // Says so itself when the order file cannot be written.
             self.toggle_project_fold(project_id);
