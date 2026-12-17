@@ -1,0 +1,554 @@
+use crate::prelude::*;
+use crate::remote::bridge::*;
+use crate::remote::config::*;
+use crate::*;
+
+use qrcode::QrCode;
+
+impl OperonApp {
+    pub(crate) fn sync_remote_bridge(&mut self) {
+        if self.remote_settings.enabled
+            && self.remote_bridge.is_none()
+            && validate_relay_url(&self.remote_settings.relay_url).is_ok()
+        {
+            if self.remote_identity.is_none() {
+                match load_or_create_host_identity(&self.data_file) {
+                    Ok(id) => self.remote_identity = Some(id),
+                    Err(err) => {
+                        self.remote_error = Some(err.to_string());
+                        return;
+                    }
+                }
+            }
+            if let Some(identity) = self.remote_identity.clone() {
+                let snapshot = self.agent_snapshot(crate::now());
+                self.remote_snapshot_written = serde_json::to_string(&snapshot).ok();
+                self.remote_bridge = Some(RemoteBridgeHandle::start(
+                    self.data_file.clone(),
+                    identity,
+                    self.remote_settings.clone(),
+                    snapshot,
+                ));
+            }
+        }
+
+        let events = self
+            .remote_bridge
+            .as_ref()
+            .map(RemoteBridgeHandle::drain_events)
+            .unwrap_or_default();
+
+        for event in events {
+            match event {
+                BridgeEvent::Status(status) => {
+                    self.remote_status = status;
+                }
+                BridgeEvent::DevicePaired(device) => {
+                    if let Some(existing) = self
+                        .remote_settings
+                        .paired_devices
+                        .iter_mut()
+                        .find(|d| d.client_id == device.client_id)
+                    {
+                        *existing = device;
+                    } else {
+                        self.remote_settings.paired_devices.push(device);
+                    }
+                    let _ = save_remote_settings(&self.data_file, &self.remote_settings);
+                }
+                BridgeEvent::DeviceSeen { client_id, seen_at } => {
+                    if let Some(existing) = self
+                        .remote_settings
+                        .paired_devices
+                        .iter_mut()
+                        .find(|d| d.client_id == client_id)
+                    {
+                        existing.last_seen_at = Some(seen_at);
+                        let _ = save_remote_settings(&self.data_file, &self.remote_settings);
+                    }
+                }
+                BridgeEvent::AuditLogged(entry) => {
+                    self.remote_audit_entries.insert(0, entry);
+                    if self.remote_audit_entries.len() > 20 {
+                        self.remote_audit_entries.truncate(20);
+                    }
+                }
+                BridgeEvent::Error(err) => {
+                    self.remote_error = Some(err);
+                }
+            }
+        }
+
+        if let Some(bridge) = &self.remote_bridge {
+            let mut snapshot = self.agent_snapshot(0);
+            if let Ok(serialized) = serde_json::to_string(&snapshot) {
+                if self.remote_snapshot_written.as_deref() != Some(serialized.as_str()) {
+                    snapshot.written_at = crate::now();
+                    bridge.send(BridgeControl::UpdateSnapshot(snapshot));
+                    self.remote_snapshot_written = Some(serialized);
+                }
+            }
+            let waiting_count = self.attention_order.len();
+            if waiting_count > self.remote_last_waiting_count {
+                bridge.send(BridgeControl::NotifyWaiting(waiting_count));
+            }
+            self.remote_last_waiting_count = waiting_count;
+        }
+    }
+
+    pub(crate) fn shutdown_remote_bridge(&mut self) {
+        if let Some(mut bridge) = self.remote_bridge.take() {
+            bridge.shutdown();
+        }
+    }
+
+    pub(crate) fn trigger_remote_kill_switch(&mut self) {
+        self.remote_settings.enabled = false;
+        let _ = save_remote_settings(&self.data_file, &self.remote_settings);
+        if let Some(bridge) = &self.remote_bridge {
+            bridge.send(BridgeControl::KillSwitch);
+        }
+        self.remote_status.active_clients = 0;
+        self.remote_status.active_client_names.clear();
+        self.remote_status.pairing_active = false;
+        self.remote_status.pairing_uri = None;
+        self.remote_status.pairing_expires_at = None;
+    }
+
+    pub(crate) fn ui_remote_status_pill(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+    ) -> Option<egui::Rect> {
+        if !self.remote_settings.enabled {
+            return None;
+        }
+        let mut combined_rect: Option<egui::Rect> = None;
+        if self.remote_status.active_clients > 0 {
+            let kill_res = verb_button(ui, palette, ICON_STOP, tr("全切断"), true)
+                .on_hover_text(tr("リモート接続をすべて即座に切断します"));
+            combined_rect = Some(kill_res.rect);
+            if kill_res.clicked() {
+                self.trigger_remote_kill_switch();
+            }
+        }
+        let (label, tone) = if self.remote_status.active_clients > 0 {
+            (
+                tf!(
+                    "リモート接続中 ({p0})",
+                    p0 = self.remote_status.active_clients
+                ),
+                palette.accent,
+            )
+        } else if self.remote_status.connected_to_relay {
+            (tr("リモート待機中").to_owned(), palette.calm)
+        } else {
+            (tr("リモート未接続").to_owned(), palette.text_muted)
+        };
+        let pill_res = ui
+            .add(
+                egui::Button::new(RichText::new(label).size(12.0).color(tone))
+                    .stroke(egui::Stroke::new(1.0, palette.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                    .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
+            )
+            .on_hover_text(tr("リモート接続の設定を開きます"));
+        combined_rect = Some(match combined_rect {
+            Some(prev) => prev.union(pill_res.rect),
+            None => pill_res.rect,
+        });
+        if pill_res.clicked() {
+            self.open_settings(SettingsSection::Remote);
+        }
+        combined_rect
+    }
+
+    pub(crate) fn ui_settings_remote(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.ui_settings_remote_connection_card(ui, palette);
+                ui.add_space(SPACE_MD);
+                self.ui_settings_remote_permissions_card(ui, palette);
+                ui.add_space(SPACE_MD);
+                self.ui_settings_remote_pairing_card(ui, palette);
+                ui.add_space(SPACE_MD);
+                self.ui_settings_remote_devices_card(ui, palette);
+                ui.add_space(SPACE_MD);
+                self.ui_settings_remote_audit_card(ui, palette);
+            });
+    }
+
+    fn ui_settings_remote_connection_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        card_frame(palette).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let mut enabled = self.remote_settings.enabled;
+                if ui
+                    .checkbox(
+                        &mut enabled,
+                        tr("モバイルからのリモート接続を有効にする"),
+                    )
+                    .changed()
+                {
+                    if enabled {
+                        match validate_relay_url(&self.remote_relay_url_draft) {
+                            Ok(clean_url) => {
+                                self.remote_error = None;
+                                self.remote_relay_url_draft = clean_url.clone();
+                                self.remote_settings.relay_url = clean_url;
+                                self.remote_settings.relay_deploy_token =
+                                    self.remote_deploy_token_draft.trim().to_owned();
+                                self.remote_settings.enabled = true;
+                                let _ =
+                                    save_remote_settings(&self.data_file, &self.remote_settings);
+                                if let Some(bridge) = &self.remote_bridge {
+                                    bridge.send(BridgeControl::UpdateConfig(
+                                        self.remote_settings.clone(),
+                                    ));
+                                }
+                            }
+                            Err(err) => {
+                                self.remote_error = Some(err.to_string());
+                            }
+                        }
+                    } else {
+                        self.trigger_remote_kill_switch();
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if (self.remote_settings.enabled || self.remote_status.active_clients > 0)
+                        && verb_button(ui, palette, ICON_STOP, tr("今すぐ全切断"), true).clicked()
+                    {
+                        self.trigger_remote_kill_switch();
+                    }
+                    let (badge_text, badge_color) = if self.remote_status.active_clients > 0 {
+                        (
+                            tf!("接続中 ({p0})", p0 = self.remote_status.active_clients),
+                            palette.success,
+                        )
+                    } else if self.remote_status.connected_to_relay {
+                        (tr("リレー待機中").to_owned(), palette.calm)
+                    } else if self.remote_settings.enabled {
+                        (tr("再接続中…").to_owned(), palette.warning)
+                    } else {
+                        (tr("停止中").to_owned(), palette.text_faint)
+                    };
+                    ui.label(RichText::new(badge_text).size(12.5).strong().color(badge_color));
+                });
+            });
+
+            ui.add_space(SPACE_XS);
+            ui.label(
+                RichText::new(tr(
+                    "Mac は外部ポートを開かず、Cloudflare Workers リレーへアウトバウンド接続のみ行います。通信内容は P-256 + AES-256-GCM で端末間暗号化（E2EE）されます。",
+                ))
+                .small()
+                .color(palette.text_muted),
+            );
+
+            if let Some(err) = self
+                .remote_error
+                .as_deref()
+                .or(self.remote_status.last_error.as_deref())
+            {
+                let err_owned = err.to_owned();
+                ui.add_space(SPACE_SM);
+                banner(ui, palette, ICON_ATTENTION, palette.danger, |ui| {
+                    ui.label(RichText::new(err_owned).color(palette.danger));
+                });
+            }
+
+            ui.add_space(SPACE_SM);
+            egui::Grid::new("remote-relay-grid")
+                .num_columns(2)
+                .spacing(egui::vec2(SPACE_MD, SPACE_SM))
+                .show(ui, |ui| {
+                    ui.label(tr("リレー URL"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.remote_relay_url_draft)
+                            .desired_width(360.0)
+                            .hint_text("https://operon-relay.<subdomain>.workers.dev"),
+                    );
+                    ui.end_row();
+
+                    ui.label(tr("デプロイトークン（任意）"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.remote_deploy_token_draft)
+                            .desired_width(360.0)
+                            .password(true)
+                            .hint_text(tr("リレー側に RELAY_DEPLOY_TOKEN を設定した場合のみ")),
+                    );
+                    ui.end_row();
+                });
+
+            ui.add_space(SPACE_SM);
+            ui.horizontal(|ui| {
+                if primary_button(ui, palette, ICON_SAVE, tr("設定を保存")).clicked() {
+                    match validate_relay_url(&self.remote_relay_url_draft) {
+                        Ok(clean_url) => {
+                            self.remote_error = None;
+                            self.remote_relay_url_draft = clean_url.clone();
+                            self.remote_settings.relay_url = clean_url;
+                            self.remote_settings.relay_deploy_token =
+                                self.remote_deploy_token_draft.trim().to_owned();
+                            let _ = save_remote_settings(&self.data_file, &self.remote_settings);
+                            if let Some(bridge) = &self.remote_bridge {
+                                bridge.send(BridgeControl::UpdateConfig(
+                                    self.remote_settings.clone(),
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.remote_error = Some(err.to_string());
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn ui_settings_remote_permissions_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        card_frame(palette).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new(tr("操作権限")).strong());
+            ui.add_space(SPACE_XS);
+            let mut changed = false;
+            for mode in RemotePermissionMode::all() {
+                ui.horizontal(|ui| {
+                    if ui
+                        .radio_value(
+                            &mut self.remote_settings.permission_mode,
+                            mode,
+                            mode.label(),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(mode.summary())
+                            .small()
+                            .color(palette.text_muted),
+                    );
+                });
+            }
+            if changed {
+                let _ = save_remote_settings(&self.data_file, &self.remote_settings);
+                if let Some(bridge) = &self.remote_bridge {
+                    bridge.send(BridgeControl::UpdateConfig(self.remote_settings.clone()));
+                }
+            }
+        });
+    }
+
+    fn ui_settings_remote_pairing_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        card_frame(palette).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("端末のペアリング")).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_pair = self.remote_settings.enabled
+                        && validate_relay_url(&self.remote_settings.relay_url).is_ok();
+                    if self.remote_status.pairing_active {
+                        if secondary_button(ui, tr("キャンセル")).clicked() {
+                            if let Some(bridge) = &self.remote_bridge {
+                                bridge.send(BridgeControl::CancelPairing);
+                            }
+                        }
+                    } else if ui
+                        .add_enabled(can_pair, egui::Button::new(tr("ペアリング QR を表示")))
+                        .clicked()
+                    {
+                        if let Some(bridge) = &self.remote_bridge {
+                            bridge.send(BridgeControl::StartPairing);
+                        }
+                    }
+                });
+            });
+
+            if !self.remote_settings.enabled {
+                ui.label(
+                    RichText::new(tr(
+                        "まず上のチェックボックスでリモート接続を有効にし、リレー URL を保存してください。",
+                    ))
+                    .small()
+                    .color(palette.text_muted),
+                );
+                return;
+            }
+
+            if self.remote_status.pairing_active {
+                if let Some(uri) = self.remote_status.pairing_uri.clone() {
+                    let remaining = self
+                        .remote_status
+                        .pairing_expires_at
+                        .map(|exp| exp.saturating_sub(crate::now()))
+                        .unwrap_or(0);
+                    ui.add_space(SPACE_SM);
+                    ui.horizontal_top(|ui| {
+                        paint_qr_code(ui, palette, &uri);
+                        ui.add_space(SPACE_MD);
+                        ui.vertical(|ui| {
+                            ui.label(tr(
+                                "スマートフォンのカメラで QR コードを読み取るか、リンクを開いてペアリングしてください。",
+                            ));
+                            ui.add_space(SPACE_XS);
+                            ui.label(
+                                RichText::new(tf!(
+                                    "有効期限: 残り {seconds} 秒（1回限り有効）",
+                                    seconds = remaining
+                                ))
+                                .small()
+                                .color(palette.accent_soft),
+                            );
+                            ui.add_space(SPACE_SM);
+                            if icon_text_button(ui, ICON_COPY, tr("ペアリングリンクをコピー"))
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(uri);
+                            }
+                        });
+                    });
+                }
+            }
+        });
+    }
+
+    fn ui_settings_remote_devices_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        card_frame(palette).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new(tr("ペアリング済み端末")).strong());
+            ui.add_space(SPACE_XS);
+            let active_devices: Vec<PairedDevice> = self
+                .remote_settings
+                .paired_devices
+                .iter()
+                .filter(|d| !d.revoked)
+                .cloned()
+                .collect();
+            if active_devices.is_empty() {
+                ui.label(
+                    RichText::new(tr("まだペアリングされた端末はありません。"))
+                        .small()
+                        .color(palette.text_muted),
+                );
+                return;
+            }
+            for device in active_devices {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&device.name).strong());
+                    meta_separator(ui, palette);
+                    ui.label(
+                        RichText::new(device.client_id.to_string())
+                            .small()
+                            .monospace()
+                            .color(palette.text_faint),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if verb_button(ui, palette, ICON_CLOSE, tr("取り消し"), true).clicked()
+                        {
+                            if let Some(existing) = self
+                                .remote_settings
+                                .paired_devices
+                                .iter_mut()
+                                .find(|d| d.client_id == device.client_id)
+                            {
+                                existing.revoked = true;
+                            }
+                            let _ = save_remote_settings(&self.data_file, &self.remote_settings);
+                            if let Some(bridge) = &self.remote_bridge {
+                                bridge.send(BridgeControl::RevokeDevice(device.client_id));
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn ui_settings_remote_audit_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        card_frame(palette).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("リモート監査ログ")).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_text_button(ui, ICON_OPEN_EXTERNAL, tr("リモート設定フォルダを開く"))
+                        .clicked()
+                    {
+                        let dir = remote_dir(&self.data_file);
+                        self.request_system_action(tr("Finder で表示"), move || {
+                            let _ = ensure_private_dir(&dir);
+                            reveal_path(&dir)
+                        });
+                    }
+                });
+            });
+            ui.add_space(SPACE_XS);
+            if self.remote_audit_entries.is_empty() {
+                ui.label(
+                    RichText::new(tr("まだリモート操作の記録はありません。"))
+                        .small()
+                        .color(palette.text_muted),
+                );
+                return;
+            }
+            for entry in self.remote_audit_entries.iter().take(10) {
+                ui.horizontal(|ui| {
+                    let (mark, tone) = if entry.allowed {
+                        (ICON_AVAILABLE, palette.success)
+                    } else {
+                        (ICON_UNAVAILABLE, palette.danger)
+                    };
+                    ui.label(RichText::new(mark).color(tone));
+                    ui.label(RichText::new(&entry.action).monospace().size(12.0));
+                    meta_separator(ui, palette);
+                    ui.label(
+                        RichText::new(&entry.device_name)
+                            .small()
+                            .color(palette.text_muted),
+                    );
+                    meta_separator(ui, palette);
+                    ui.label(
+                        RichText::new(&entry.detail)
+                            .small()
+                            .color(palette.text_faint),
+                    );
+                });
+            }
+        });
+    }
+}
+
+pub(crate) fn paint_qr_code(ui: &mut egui::Ui, palette: &Palette, data: &str) {
+    let Ok(code) = QrCode::new(data.as_bytes()) else {
+        ui.label(
+            RichText::new(tr(
+                "QR コードを生成できませんでした。リンクをコピーしてください。",
+            ))
+            .small()
+            .color(palette.danger),
+        );
+        return;
+    };
+    let width = code.width();
+    let quiet = 3usize;
+    let total = width + quiet * 2;
+    let module_px = 4.0_f32;
+    let size = (total as f32) * module_px;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, egui::CornerRadius::same(4), Color32::WHITE);
+    for y in 0..width {
+        for x in 0..width {
+            if code[(x, y)] == qrcode::Color::Dark {
+                let min = egui::pos2(
+                    rect.min.x + ((x + quiet) as f32) * module_px,
+                    rect.min.y + ((y + quiet) as f32) * module_px,
+                );
+                let cell = egui::Rect::from_min_size(min, egui::vec2(module_px, module_px));
+                painter.rect_filled(cell, 0.0, Color32::BLACK);
+            }
+        }
+    }
+}

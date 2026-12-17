@@ -50,3 +50,8 @@ __pycache__/
 
 # A product-map page a run wrote at the root; committed by mistake in 327 and 328.
 /map.html
+
+# Mobile remote relay dependencies and build output
+relay/node_modules/
+relay/dist/
+relay/.cloudflare/

@@ -34,6 +34,7 @@ mod markdown;
 mod meter;
 mod models;
 mod prelude;
+mod remote;
 mod store;
 mod sys;
 #[cfg(test)]
@@ -58,6 +59,7 @@ pub(crate) use knowledge::*;
 pub(crate) use markdown::*;
 pub(crate) use meter::*;
 pub(crate) use models::*;
+pub(crate) use remote::*;
 pub(crate) use store::*;
 pub(crate) use sys::*;
 pub(crate) use theme::*;

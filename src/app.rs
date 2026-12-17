@@ -768,6 +768,16 @@ pub(crate) struct OperonApp {
     /// The snapshot content last handed to the writer, without its time.
     pub(crate) agent_snapshot_written: Option<String>,
     pub(crate) agent_snapshot_writer: Option<agent_snapshot::AgentSnapshotWriter>,
+    pub(crate) remote_settings: RemoteSettings,
+    pub(crate) remote_identity: Option<HostIdentity>,
+    pub(crate) remote_bridge: Option<RemoteBridgeHandle>,
+    pub(crate) remote_status: RemoteBridgeStatus,
+    pub(crate) remote_relay_url_draft: String,
+    pub(crate) remote_deploy_token_draft: String,
+    pub(crate) remote_audit_entries: Vec<AuditEntry>,
+    pub(crate) remote_snapshot_written: Option<String>,
+    pub(crate) remote_last_waiting_count: usize,
+    pub(crate) remote_error: Option<String>,
     /// The sheet that sends one instruction to every idle agent (change 282).
     pub(crate) broadcast_sheet: Option<broadcast::BroadcastSheet>,
     /// The in-app folder picker, while it shows (change 317).
@@ -1226,6 +1236,9 @@ impl OperonApp {
         };
         let (background_sender, background_receiver) = mpsc::channel();
         let folder_picker_view = store.folder_picker_view;
+        let remote_settings = load_remote_settings(&data_file);
+        let remote_audit_entries = read_recent_audit_entries(&data_file, 20);
+        let remote_relay_url_draft = remote_settings.relay_url.clone();
         let mut app = Self {
             _instance_locks: Vec::new(),
             store,
@@ -1371,6 +1384,16 @@ impl OperonApp {
             agent_snapshot_checked: None,
             agent_snapshot_written: None,
             agent_snapshot_writer: None,
+            remote_settings,
+            remote_identity: None,
+            remote_bridge: None,
+            remote_status: RemoteBridgeStatus::default(),
+            remote_relay_url_draft,
+            remote_deploy_token_draft: String::new(),
+            remote_audit_entries,
+            remote_snapshot_written: None,
+            remote_last_waiting_count: 0,
+            remote_error: None,
             broadcast_sheet: None,
             folder_picker: None,
             folder_picker_view,
@@ -7052,6 +7075,7 @@ impl eframe::App for OperonApp {
         self.stop_model_download_for_exit();
         self.finish_agent_snapshot();
         release_shared_embedder();
+        self.shutdown_remote_bridge();
     }
 
     /// Everything that moves state without drawing. eframe calls this before
@@ -7086,6 +7110,7 @@ impl eframe::App for OperonApp {
         if !dragging {
             self.track_agent_snapshot(Instant::now());
         }
+        self.sync_remote_bridge();
         if self.last_session_refresh.elapsed() >= SESSION_POLL_INTERVAL {
             self.retry_pending_store();
             self.save_workspace_layout_if_changed();
@@ -7726,7 +7751,7 @@ impl GitView {
     }
 }
 
-/// The settings page's five sections, in the order its left list draws them.
+/// The settings page's six sections, in the order its left list draws them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsSection {
     Appearance,
@@ -7734,16 +7759,18 @@ pub(crate) enum SettingsSection {
     Notifications,
     Data,
     Keys,
+    Remote,
 }
 
 impl SettingsSection {
-    pub(crate) fn all() -> [Self; 5] {
+    pub(crate) fn all() -> [Self; 6] {
         [
             Self::Appearance,
             Self::Agents,
             Self::Notifications,
             Self::Data,
             Self::Keys,
+            Self::Remote,
         ]
     }
     pub(crate) fn label(self) -> &'static str {
@@ -7753,6 +7780,7 @@ impl SettingsSection {
             Self::Notifications => tr("通知"),
             Self::Data => tr("データと復旧"),
             Self::Keys => tr("キー割り当て"),
+            Self::Remote => tr("リモート接続"),
         }
     }
     /// The one line under the section's title: what a person will find there.
@@ -7763,6 +7791,7 @@ impl SettingsSection {
             Self::Notifications => tr("セッションの状態が変わったときの通知"),
             Self::Data => tr("この Mac に保存されるデータと、失われた端末の復旧"),
             Self::Keys => tr("ショートカットの一覧。変更はファイルで行います"),
+            Self::Remote => tr("モバイルからの安全な E2EE リモートアクセス"),
         }
     }
 }

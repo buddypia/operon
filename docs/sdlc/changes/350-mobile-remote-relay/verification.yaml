@@ -1,0 +1,16 @@
+# The evidence for change 350.
+digest: "b95bc68456d29c81"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked remote_350_default_settings_disabled_and_sidecar_permissions
+  - R2 empirical-test :: cargo test --locked remote_350_relay_url_validation_rules
+  - R3 empirical-test :: cargo test --locked remote_350_pairing_uri_uses_fragment_and_single_use_ttl
+  - R4 empirical-test :: cargo test --locked remote_350_e2ee_three_flight_handshake_and_session_roundtrip
+  - R5 empirical-test :: cargo test --locked remote_350_e2ee_rejects_replay_tamper_wrong_dir_and_wrong_pair_proof
+  - R6 empirical-test :: cargo test --locked remote_350_e2ee_cross_language_test_vectors
+  - R7 empirical-test :: cargo test --locked remote_350_permission_matrix_read_only_chat_and_full_control
+  - R8 empirical-test :: cargo test --locked remote_350_raw_input_to_terminal_inputs_mapping
+  - R9 empirical-test :: cargo test --locked remote_350_rate_limiter_caps_bursts
+  - R10 empirical-test :: cargo test --locked remote_350_audit_log_redacts_secrets_and_reads_recent
+  - R11 empirical-test :: cargo test --locked remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/350-mobile-remote-relay/mutations.py

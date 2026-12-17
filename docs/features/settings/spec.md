@@ -2,7 +2,7 @@
 
 ## Behaviour
 1. The Settings page (`Page::Settings`) is reached from the toolbar gear, the palette row 「設定を開く」 and the `page.settings` chord (default ⌘,). Those entries keep the last chosen section.
-2. A 200 px left column shows 「設定」 and five rows in this order: 「外観」, 「エージェント」, 「通知」, 「データと復旧」, 「キー割り当て」. The chosen section is drawn to the right under a page header whose one-line summary is fixed per section. The app starts on 「外観」. Pinned by `settings_has_five_sections`, `every_setting_is_in_one_section`, `settings_sidebar_label_is_a_panel_label`.
+2. A 200 px left column shows 「設定」 and six rows in this order: 「外観」, 「エージェント」, 「通知」, 「データと復旧」, 「キー割り当て」, 「リモート接続」. The chosen section is drawn to the right under a page header whose one-line summary is fixed per section. The app starts on 「外観」. Pinned by `settings_has_five_sections`, `every_setting_is_in_one_section`, `settings_sidebar_label_is_a_panel_label`.
 3. The 「エージェント」 row carries a word: 「準備完了」 (success ink) when tmux is present and at least one agent CLI is present, otherwise 「要対応」.
 4. Places that send a person here because a tool is missing (the project page setup link, the launch sheet's 「設定を開く」, the launch-progress modal) call `open_settings(SettingsSection::Agents)`, so they land on 「エージェント」. Pinned by `a_missing_tool_opens_the_agents_section`.
 5. 「外観」 has three pickers, each persisted at once: 「テーマ」 (ダーク default, ライト, ハイコントラスト（ダーク）) with colour swatches and a one-line detail; 「ターミナルとコードのフォント」 (Sarasa Mono J default, Sarasa Mono K, Sarasa Term J, Sarasa Fixed J) with the cell-width note; 「言語」 (English, 日本語, 한국어, each in its own script). Pinned by `every_setting_is_in_one_section`.
@@ -18,6 +18,7 @@
 15. 「通知」 has one checkbox 「ターンの完了・入力待ち・終了を通知する」 (default off). Turning it on asks macOS for notification permission.
 16. 「データと復旧」 shows the data file path, 「データフォルダを表示」 (reveals the folder in Finder), the semantic-search model block, and 「tmux をスキャン」, which lists tmux sessions (safe name, existing working directory) that the store does not know. Each result shows its name and working directory and a 「セッションを引き継ぐ」 button, enabled only when a registered project contains that directory. Pinned by `recovery_scan_failure_is_reported_instead_of_as_zero_results`, `recovery_scan_distinguishes_no_server_from_a_real_tmux_failure`.
 17. 「キー割り当て」 lists every remappable action with its current chord (or 「なし」) and a 「キー割り当てファイルを開く」 button (see the key bindings feature). Pinned by `the_keys_section_lists_every_action`.
+18. 「リモート接続」 lets the user opt in (disabled by default) to outbound-only E2EE remote access through a Cloudflare Workers relay, choose the permission mode (`ReadOnly`, `ChatAndApprove`, `FullControl`), display single-use 300s QR pairing codes (with `#pair=` fragment links), revoke paired devices, trigger the immediate Kill Switch, and inspect the audit log.
 
 ## States
 - A setting that cannot be saved is reverted on screen (theme, font, language, notifications, folder-trust) and a notice 「データを保存できませんでした。直前の変更は適用されていません: …」 is shown.
@@ -51,9 +52,9 @@
     shot keys
 
 ## Code and tests
-- `src/app/screens.rs::ui_settings`: the left list, section header and dispatch to the five section drawers.
-- `src/app/screens.rs::ui_settings_appearance`, `ui_settings_agents`, `ui_settings_notifications`, `ui_settings_data`, `ui_settings_keys`, `ui_agent_accounts`: the section bodies.
-- `src/app.rs::SettingsSection`: the five sections with `label()` and `summary()`; `OperonApp::open_settings` selects one.
+- `src/app/screens.rs::ui_settings`: the left list, section header and dispatch to the six section drawers.
+- `src/app/screens.rs::ui_settings_appearance`, `ui_settings_agents`, `ui_settings_notifications`, `ui_settings_data`, `ui_settings_keys`, `ui_agent_accounts`, `src/remote/ui.rs::ui_settings_remote`: the section bodies.
+- `src/app.rs::SettingsSection`: the six sections with `label()` and `summary()`; `OperonApp::open_settings` selects one.
 - `src/app.rs::apply_appearance`: applies theme, metrics and font when they differ from what is applied.
 - `src/app.rs::persist`, `apply_persist_result`: save and the revert/retry outcome.
 - `src/app.rs::add_agent_account`, `forget_agent_account`, `choose_agent_account_folder`, `scan_orphaned_tmux_sessions`, `adopt_orphaned_tmux_session`: the actions behind the buttons.

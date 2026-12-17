@@ -1,0 +1,254 @@
+# Operon Remote Protocol (v1)
+
+Operon Remote (`v1`) is an open, zero-knowledge end-to-end encrypted protocol that lets a mobile PWA or companion client inspect and drive local Operon sessions over an untrusted relay using outbound-only TLS/WebSockets (TCP port 443).
+
+- **Default state**: Off. Operon makes zero remote network connections unless the user explicitly enables Remote Access in Settings → リモート接続.
+- **Zero-knowledge relay**: The relay forwards opaque ciphertext and verifies only cryptographic gate/allowlist hashes (`SHA-256`). It never receives pairing secrets, ECDH/ECDSA private keys, session plaintext, terminal frames, or prompts.
+- **Reference host**: `src/remote/` in this repository.
+- **Reference relay & PWA**: `relay/` in this repository (self-hostable on Cloudflare Workers + SQLite-backed Durable Objects via `cf`).
+
+---
+
+## 1. Roles & Transport Topology
+
+| Role | Direction | Endpoint | Auth on HTTP Upgrade |
+| --- | --- | --- | --- |
+| **Host** (macOS Operon) | Outbound WSS (`443`) | `GET /ws/host/<channel_id>` | `Authorization: Bearer <host_token>` + optional `X-Operon-Relay-Token` |
+| **Client** (Mobile PWA) | Outbound WSS (`443`) | `GET /ws/client/<channel_id>?gate=<pairing_gate_hash>` or `?allow=<client_allow_hash>` | Query proof verified by relay (`gate` single-use or `allow` allowlisted) |
+| **Relay** (Stateless Edge + DO) | Accepts both | `ChannelRelay` Durable Object keyed by `<channel_id>` | Never sees E2EE keys or decrypted payloads |
+
+### Wire Limits & Caps
+- `<channel_id>`: 64 lowercase hex characters (32 random bytes).
+- Relay frame ceiling: `MAX_RELAY_FRAME_BYTES = 65_536` bytes UTF-8.
+- Connected clients per channel: `MAX_CLIENTS_PER_CHANNEL = 8`.
+- Host rate limits: `MAX_CIPHERTEXT_BYTES = 65_536`, `MAX_DECRYPTED_JSON_BYTES = 32_768`, `MAX_COMMAND_INPUT_BYTES = 4_096`, `RATE_LIMIT_BURST = 30`, `RATE_LIMIT_REFILL_PER_SEC = 10`, `MAX_SNAPSHOT_BYTES = 48_000`.
+
+---
+
+## 2. Cryptographic Primitives & Pre-Shared Identifiers
+
+| Primitive | Choice |
+| --- | --- |
+| Key Agreement | ECDH over NIST P-256 (`p256` / WebCrypto `"ECDH"`, uncompressed 65-byte SEC1 `0x04 \|\| X \|\| Y`) |
+| Peer Signatures | ECDSA over NIST P-256 with SHA-256 (`raw` IEEE P1363 64-byte `(r \|\| s)` on wire) |
+| Key Derivation | HKDF-SHA256 |
+| Pairing MAC | HMAC-SHA256 |
+| AEAD Encryption | AES-256-GCM (12-byte nonce, 16-byte authentication tag appended) |
+
+### Domain-Separated Public Relay Hashes
+The relay stores/validates hashes, never raw secrets or raw identity keys:
+
+```text
+pairing_gate_hash = hex(SHA-256("operon-relay-gate-v1:" || pairing_code_32))
+client_allow_hash = hex(SHA-256("operon-relay-client-v1:" || client_pub_65))
+host_token_hash   = hex(SHA-256(host_token))
+```
+
+All byte comparisons for tokens and hashes MUST be constant-time.
+
+---
+
+## 3. Out-of-Band Pairing Link (`#pair=`)
+
+Pairing QR codes and copyable links encode a Base64url (no padding) JSON payload in the **URL fragment** (`#pair=<b64u>`) so HTTP servers, proxies, and CDN logs never see the pairing material:
+
+```text
+https://<relay-origin>/#pair=<base64url(JSON)>
+```
+
+Payload fields:
+
+```json
+{
+  "v": 1,
+  "relay": "https://relay.example.workers.dev",
+  "ch": "<64-hex channel_id>",
+  "hp": "<base64url of 65-byte uncompressed host_pub>",
+  "pc": "<base64url of 32-byte single-use pairing_code>",
+  "hn": "<optional host display label>"
+}
+```
+
+- Relay URLs MUST use `https://` (`http://` is permitted only for loopback `127.0.0.1`, `localhost`, or `[::1]`) and MUST NOT contain query parameters, fragments, or userinfo credentials.
+- Pairing offers are single-use with a `300` second TTL (`PAIRING_TTL_SECS = 300`). Once consumed or expired, the host pushes `control.pairing` (`open: false`) and clears `pairing_gate_hash` on the relay.
+
+---
+
+## 4. 3-Flight Mutual E2EE Handshake
+
+### Flight 1: Client → Host (`hello`)
+Client generates ephemeral P-256 ECDH keypair `(client_eph_sk, client_eph_pub_65)` and 32-byte `client_nonce`, signs `(pairing` or `reconnect)` metadata if needed, and sends:
+
+```json
+{
+  "t": "hello",
+  "v": 1,
+  "cid": "<uuid>",
+  "cpk": "<base64url 65-byte client_pub>",
+  "cepk": "<base64url 65-byte client_eph_pub>",
+  "cn": "<base64url 32-byte client_nonce>",
+  "mode": "pair"
+}
+```
+(`mode` is `"pair"` or `"reconnect"`).
+
+### Flight 2: Host → Client (`server_hello`)
+Host checks authorization:
+- If `mode == "pair"`: an active single-use pairing offer must exist and not be expired.
+- If `mode == "reconnect"`: `(cid, cpk)` must match an unrevoked paired device record.
+
+Host generates ephemeral P-256 ECDH keypair `(host_eph_sk, host_eph_pub_65)` and 32-byte `host_nonce`, computes transcript hash `t1`:
+
+```text
+t1 = SHA-256(
+  "operon-e2ee-v1\0" ||
+  utf8(channel_id) || 0x00 ||
+  host_pub_65 ||
+  utf8(client_id) || 0x00 ||
+  client_pub_65 ||
+  client_eph_pub_65 ||
+  client_nonce_32 ||
+  host_eph_pub_65 ||
+  host_nonce_32 ||
+  utf8(mode)
+)
+```
+
+Host signs `t1` with its long-term P-256 signing key (`host_sign_sk`) yielding `hsig` (64-byte IEEE P1363 signature) and replies:
+
+```json
+{
+  "t": "server_hello",
+  "v": 1,
+  "hepk": "<base64url 65-byte host_eph_pub>",
+  "hn": "<base64url 32-byte host_nonce>",
+  "hsig": "<base64url 64-byte ECDSA-P256(host_sign_sk, t1)>"
+}
+```
+
+### Flight 3: Client → Host (`client_finish`)
+Client verifies `hsig` against `host_pub` and `t1`, computes the client finish digest and optional pairing proof:
+
+```text
+client_finish_msg = SHA-256("operon-client-finish-v1\0" || t1)
+csig              = ECDSA-P256(client_sign_sk, client_finish_msg)   # 64-byte IEEE P1363
+pair_proof        = HMAC-SHA256(pairing_code_32, "operon-pair-proof-v1\0" || t1)  # when mode == "pair"
+```
+
+And sends:
+
+```json
+{
+  "t": "client_finish",
+  "v": 1,
+  "cid": "<uuid>",
+  "csig": "<base64url 64-byte csig>",
+  "pp": "<base64url 32-byte pair_proof (pair mode only)>"
+}
+```
+
+Host verifies `csig` against `client_pub` and `client_finish_msg`, and in `"pair"` mode verifies `pair_proof` in constant time against `pairing_code_32`, atomically consuming the single-use pairing code and registering `client_allow_hash` with the relay via `control.allowlist`.
+
+### Directional Session Key Derivation
+
+```text
+shared_secret = ECDH-P256(eph_sk, peer_eph_pub)   # 32-byte X coordinate
+ikm = shared_secret || pairing_code_32            # when mode == "pair"
+ikm = shared_secret                               # when mode == "reconnect"
+
+k_h2c = HKDF-SHA256(ikm=ikm, salt=t1, info="operon-h2c-v1", len=32)
+k_c2h = HKDF-SHA256(ikm=ikm, salt=t1, info="operon-c2h-v1", len=32)
+```
+
+---
+
+## 5. Encrypted Wire Envelope & Replay Protection
+
+Every encrypted application frame (`"t": "enc"`) carries:
+
+```json
+{
+  "t": "enc",
+  "v": 1,
+  "cid": "<client_id>",
+  "dir": "h2c",
+  "seq": 0,
+  "ct": "<base64url(ciphertext || 16-byte tag)>"
+}
+```
+
+- **Key selection**: `"h2c"` uses `k_h2c` (dir byte `0x01`); `"c2h"` uses `k_c2h` (dir byte `0x02`). Host rejects `"h2c"` incoming frames; client rejects `"c2h"` incoming frames.
+- **12-byte AES-GCM Nonce**:
+  - Byte `0`: direction tag (`0x01` for `"h2c"`, `0x02` for `"c2h"`)
+  - Bytes `1..3`: `0x00, 0x00, 0x00`
+  - Bytes `4..11`: big-endian `u64(seq)`
+- **Associated Data (AAD)**:
+  - `utf8("operon-v1:" || dir || ":" || channel_id || ":" || decimal(seq))`
+- **Monotonic replay guard**: Receivers track `next_rx_seq` starting at `0` and reject any frame where `seq < next_rx_seq`, advancing `next_rx_seq = seq + 1` only after AES-GCM tag verification succeeds.
+
+---
+
+## 6. Relay Control Frames & Encrypted App Messages
+
+### Host ↔ Relay Control Frames (Metadata Only)
+Sent plaintext ONLY between authenticated Host WS (`/ws/host/:ch`) and its `ChannelRelay` DO:
+- `control.pairing`: `{ t: "control.pairing", open: bool, gateHash?: hex64, expiresAtEpochSec?: u64 }`
+- `control.allowlist`: `{ t: "control.allowlist", allowHashes: hex64[] }` (relay closes evicted clients with WebSocket close code `4001`, `"Device revoked"`)
+- `control.push_notify`: `{ t: "control.push_notify", kind: "approval" | "error" | "completed" }` (triggers empty zero-payload VAPID Web Push tickles, cooldown `15s`)
+
+### Decrypted Host → Client Messages (`dir: "h2c"`)
+- `snapshot`: `{ kind: "snapshot", mode, hostName, sessions, selectedSessionId?, terminal?: { sessionId, text, cols, rows, waitingReason? } }`
+- `terminal_delta`: `{ kind: "terminal_delta", sessionId, text, cols, rows, waitingReason? }`
+- `ack`: `{ kind: "ack", id, ok, message? }`
+- `mode_changed`: `{ kind: "mode_changed", mode }`
+- `audit_notice`: `{ kind: "audit_notice", event }`
+
+### Decrypted Client → Host Messages (`dir: "c2h"`)
+- `select_session`: `{ id, kind: "select_session", sessionId }` (`ReadOnly`+)
+- `refresh_snapshot`: `{ id, kind: "refresh_snapshot" }` (`ReadOnly`+)
+- `send_message`: `{ id, kind: "send_message", sessionId, text }` (`ChatAndApprove`+)
+- `approve_prompt`: `{ id, kind: "approve_prompt", sessionId, option }` (`ChatAndApprove`+)
+- `raw_input`: `{ id, kind: "raw_input", sessionId, key }` (`FullControl` only)
+
+### Host Permission Modes
+1. **`ReadOnly`**: Allows `select_session` and `refresh_snapshot`; rejects all mutations (`send_message`, `approve_prompt`, `raw_input`).
+2. **`ChatAndApprove`**: Adds `send_message` and `approve_prompt` (dispatched onto interactive approval menus via `tmux`); rejects `raw_input`.
+3. **`FullControl`**: Permits all commands including `raw_input` (`text:<s >`, `enter`, `esc`, `up`, `down`, `ctrl_c`, `backspace`, `tab`).
+
+---
+
+## 7. Deterministic Cross-Language Test Vectors (`v1`)
+
+All host (`src/tests.rs::remote_350_e2ee_cross_language_test_vectors`) and WebCrypto PWA (`relay/tests/crypto.test.mjs`) implementations MUST match every value below byte-for-byte.
+
+### Inputs
+- `channel_id`: `"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`
+- `client_id`: `"00112233-4455-6677-8899-aabbccddeeff"`
+- `mode`: `"pair"`
+- `host_sign_sk`: 32 bytes of `0x11`
+- `client_sign_sk`: 32 bytes of `0x22`
+- `host_eph_sk`: 32 bytes of `0x33`
+- `client_eph_sk`: 32 bytes of `0x44`
+- `host_nonce`: 32 bytes of `0x55`
+- `client_nonce`: 32 bytes of `0x66`
+- `pairing_code`: 32 bytes of `0x77`
+
+### Derived Keys & Hashes (hex)
+- `host_pub` (65 B): `"040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794"`
+- `client_pub` (65 B): `"04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285"`
+- `host_eph_pub` (65 B): `"0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1"`
+- `client_eph_pub` (65 B): `"045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a"`
+- `pairing_gate_hash`: `"455be2f17e994f8bc4db05eea47c11171c008b96add71e99816f66a7f2db1de6"`
+- `client_allow_hash`: `"0e3a51fa29447398bc5a4fdc8c606e24827209747aefbb0d59bcfc836f5e6eb2"`
+- `shared_secret`: `"5238f9f956812e75918895390fa057a2063aa66d4d5eefbe6ecdcf78342d2922"`
+- `t1`: `"2462eafcbfe7930e4db9a17d4a4d9b2f4482892c93505850ab47a6d22ff0b52d"`
+- `client_finish_msg`: `"f159c99a9a56a3b448809d949761a6cbd2468cbbfd3104f7c28034c95f01af85"`
+- `pair_proof`: `"8e96e864bb79cd23e9ea98201f1945fbfe86525c83371ffc3be8283959c6fa42"`
+- `k_h2c`: `"63b3102d2ec02398b06b9c6333d8a3a6db49215866eebca0fce860ee2e887851"`
+- `k_c2h`: `"f4c1f8ebc1edffd6b747c5ddd5cd10fe9984e4dd21f07de4145a11cd1a6224df"`
+
+### AEAD Vector (`dir = "h2c"`, `seq = 0`)
+- Plaintext (16 bytes UTF-8): `"operon-vector-v1"`
+- Nonce (12 bytes hex): `010000000000000000000000`
+- AAD: `"operon-v1:h2c:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:0"`
+- Output `ciphertext || tag` (hex): `"aff3424467db0c0c329a53cd95ac5804c0eac9bd7fe0093b09c987931639231c"`

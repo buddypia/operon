@@ -173,6 +173,9 @@ impl OperonApp {
                         // a fact rather than a way somewhere, so it sits before
                         // the things that are.
                         ui.add_space(SPACE_SM);
+                        if let Some(remote_rect) = self.ui_remote_status_pill(ui, palette) {
+                            register_control(remote_rect);
+                        }
                         if let Some(rate_limits_rect) = self.ui_rate_limits(ui, palette) {
                             register_control(rate_limits_rect);
                         }
@@ -4808,6 +4811,7 @@ impl OperonApp {
                     SettingsSection::Notifications => self.ui_settings_notifications(ui),
                     SettingsSection::Data => self.ui_settings_data(ui),
                     SettingsSection::Keys => self.ui_settings_keys(ui, palette),
+                    SettingsSection::Remote => self.ui_settings_remote(ui, palette),
                 }
             });
         });

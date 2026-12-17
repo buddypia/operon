@@ -1,0 +1,10 @@
+//! Zero-knowledge E2EE mobile remote bridge for Operon (change 350).
+
+pub(crate) mod bridge;
+mod config;
+pub(crate) mod crypto;
+pub(crate) mod protocol;
+mod ui;
+
+pub(crate) use bridge::*;
+pub(crate) use config::*;

@@ -482,6 +482,27 @@ Settings. The projects, sessions, and agent output in them are a demo.
   archive sweep looks at 4,096 entries and 256 KiB of each manifest per pass. Use an
   external editor for a complete view of very large repositories.
 
+### Mobile remote access (opt-in)
+
+Monitor running sessions, read terminal snapshots, answer approval prompts, or
+switch to full remote input from a mobile PWA via an outbound-only TLS (`443`)
+relay — no open inbound ports or UDP hole-punching required:
+
+- **Default off**: Operon opens zero remote connections until explicitly enabled
+  in **設定 → リモート接続**.
+- **End-to-end encrypted (`v1`)**: Mutual P-256 ECDSA + ECDH authentication,
+  HKDF-SHA256 directional keys, and AES-256-GCM frames with monotonic sequence
+  numbers (`docs/REMOTE_PROTOCOL.md`). Single-use 300 s QR pairing passes secrets
+  exclusively in the URL fragment (`#pair=`), never query strings.
+- **Permission modes & Kill Switch**: Start in **読み取り専用** (`ReadOnly`),
+  unlock prompt/reply actions with **承認・チャット** (`ChatAndApprove`), or
+  authorize raw terminal keys in **フル操作** (`FullControl`). Cut all mobile
+  connections immediately with the Emergency Stop toggle or revoke individual
+  devices cleanly (`4001`).
+- **Self-hostable Cloudflare Workers + Durable Objects relay (`relay/`)**:
+  Deploy your own zero-knowledge relay and PWA with `cd relay && npm install &&
+  npx cf login && npm run deploy` (`relay/README.md`).
+
 ## Requirements
 
 | Requirement | Notes |
@@ -553,6 +574,11 @@ never in the repository — under the same `0700`/`0600` modes. Its one network
 access is the model download from huggingface.co; embedding runs on this Mac.
 The candidate exchanges it asks a CLI to summarise go to that CLI's provider,
 the same one that already had the conversation.
+
+Mobile remote access, when enabled by the user, opens an outbound WSS (`443`)
+connection only to the configured self-hosted or chosen relay URL. Host keys,
+pairing offers, and paired device identities sit in `0700`/`0600` sidecar
+files, and only AES-256-GCM ciphertext and SHA-256 routing hashes cross the relay.
 
 ## Contributing
 
