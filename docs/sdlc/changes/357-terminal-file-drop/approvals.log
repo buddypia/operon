@@ -1,1 +1,1 @@
-2026-12-17T11:39:04Z person commit-and-pr - - approve 「承認」: the person approved committing the terminal file-drop fix and opening its PR.
+2026-12-17T11:30:00Z person store state.yaml 88fd6877cf1ce5c2 approve 「承認」: the person approved committing change 357 and opening its PR; its only store-surface edit is the new Paste variant on the non-persisted TerminalInput enum in src/models.rs.
