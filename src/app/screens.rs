@@ -1748,20 +1748,43 @@ impl OperonApp {
                 self.agent_extra_args_input.trim(),
             )
         };
-        self.acknowledged_launch
-            .as_ref()
-            .is_some_and(|acknowledged| {
-                let flags_match = if is_custom {
-                    acknowledged.flags.is_empty()
-                } else {
-                    flags_match_ignoring_order(&acknowledged.flags, &self.agent_flag_inputs)
-                };
-                acknowledged.agent == self.selected_agent
-                    && acknowledged.mode.trim() == mode
-                    && acknowledged.custom_command.trim() == custom_command
-                    && acknowledged.extra_args.trim() == extra_args
-                    && flags_match
-            })
+        let matches = |acknowledged: &LaunchAcknowledgement| {
+            let flags_match = if is_custom {
+                acknowledged.flags.is_empty()
+            } else {
+                flags_match_ignoring_order(&acknowledged.flags, &self.agent_flag_inputs)
+            };
+            acknowledged.agent == self.selected_agent
+                && acknowledged.mode.trim() == mode
+                && acknowledged.custom_command.trim() == custom_command
+                && acknowledged.extra_args.trim() == extra_args
+                && flags_match
+        };
+        self.acknowledged_launch.as_ref().is_some_and(matches)
+            || self.recent_agent_settings.acknowledged.iter().any(matches)
+    }
+
+    /// The checkbox: ticked, the combination is remembered on disk so the
+    /// next sheet (another project, or after a restart) does not ask again;
+    /// unticked, it is forgotten there too.
+    pub(crate) fn set_launch_acknowledged(&mut self, acknowledged: bool) {
+        let pending = self.pending_launch();
+        self.recent_agent_settings
+            .acknowledged
+            .retain(|held| held != &pending);
+        if acknowledged {
+            self.recent_agent_settings
+                .acknowledged
+                .push(pending.clone());
+            let excess = self
+                .recent_agent_settings
+                .acknowledged
+                .len()
+                .saturating_sub(MAX_ACKNOWLEDGED_LAUNCHES);
+            self.recent_agent_settings.acknowledged.drain(..excess);
+        }
+        self.acknowledged_launch = acknowledged.then_some(pending);
+        self.save_pinned_launch();
     }
 
     /// One agent on the sheet's single row: its mark, its name, and whether
@@ -2480,8 +2503,7 @@ impl OperonApp {
                 .checkbox(&mut acknowledged, tr("理解したうえで起動する"))
                 .changed()
             {
-                let pending = self.pending_launch();
-                self.acknowledged_launch = acknowledged.then_some(pending);
+                self.set_launch_acknowledged(acknowledged);
             }
         }
         // Change 138: the next sheet opens on the pin, whatever this one does.

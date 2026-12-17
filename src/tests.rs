@@ -10601,6 +10601,44 @@ pub(crate) fn editing_the_combination_withdraws_the_consent_given_for_it() {
     app.select_agent("claude");
     assert_eq!(app.acknowledged_launch, None);
 }
+/// A tick for a combination is not asked again on another project or after a
+/// restart, while an edit to the combination still asks.
+#[test]
+pub(crate) fn launch_acknowledgement_survives_project_switch_and_restart() {
+    let dir = temporary_root().join(format!("operon-ack-persist-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let data_file = dir.join("store.json");
+    let mut app = test_app(data_file.clone());
+    app.selected_agent = "claude".into();
+    app.agent_flag_inputs = flag_ids(&["skip-permissions"]);
+    app.set_launch_acknowledged(true);
+
+    app.select_project(Some(Uuid::new_v4()));
+    assert!(
+        app.launch_acknowledged(),
+        "asked again after a project switch"
+    );
+
+    let mut restarted = test_app(data_file.clone());
+    restarted.recent_agent_settings = load_recent_agent_settings(&data_file);
+    restarted.selected_agent = "claude".into();
+    restarted.agent_flag_inputs = flag_ids(&["skip-permissions"]);
+    assert!(
+        restarted.launch_acknowledged(),
+        "asked again after a restart"
+    );
+
+    restarted.agent_extra_args_input = "--verbose".into();
+    assert!(!restarted.launch_acknowledged(), "an edit kept the consent");
+    restarted.agent_extra_args_input.clear();
+
+    restarted.set_launch_acknowledged(false);
+    assert!(!restarted.launch_acknowledged());
+    assert!(load_recent_agent_settings(&data_file)
+        .acknowledged
+        .is_empty());
+    fs::remove_dir_all(&dir).ok();
+}
 #[test]
 pub(crate) fn parses_porcelain_changes_including_untracked_and_renames() {
     assert_eq!(
