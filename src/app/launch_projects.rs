@@ -206,6 +206,12 @@ impl OperonApp {
     /// to the old project's folder — the 作業場所, the dependency, the danger
     /// acknowledgement — `select_project` still clears.
     pub(crate) fn switch_launch_project(&mut self, project_id: Uuid) {
+        let restore_pinned_ack = self
+            .recent_agent_settings
+            .pinned
+            .as_ref()
+            .is_some_and(|pinned| pinned.acknowledged)
+            && self.launch_matches_pin();
         let goal = std::mem::take(&mut self.goal_input);
         let name = std::mem::take(&mut self.session_name_input);
         let session = self.selected_session;
@@ -215,6 +221,9 @@ impl OperonApp {
         self.session_name_input = name;
         self.selected_session = session;
         self.session_library_open = library_open;
+        if restore_pinned_ack {
+            self.acknowledged_launch = Some(self.pending_launch());
+        }
         self.launch_project_filter.clear();
         self.launch_sheet_is_git = self
             .selected_project()

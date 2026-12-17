@@ -971,6 +971,9 @@ pub(crate) struct OperonApp {
     /// One syntax/preview cache per visible group, bounded by PANE_MAX.
     pub(crate) workspace_editor_caches:
         HashMap<Uuid, (EditorTextLayoutCache, MarkdownPreviewCache)>,
+    /// Last active tab scrolled into view per workspace group, so a newly
+    /// opened rightmost tab is shown without fighting manual horizontal scroll.
+    pub(crate) workspace_scrolled_active_tabs: HashMap<Uuid, WorkspaceTab>,
     pub(crate) workspace_editor_jumps: HashMap<DocumentId, usize>,
     /// The rect the session workspace was last drawn into; a dock move is
     /// judged against it (change 146).
@@ -1474,6 +1477,7 @@ impl OperonApp {
             workspace_drag: None,
             workspace_editor_views: HashMap::new(),
             workspace_editor_caches: HashMap::new(),
+            workspace_scrolled_active_tabs: HashMap::new(),
             workspace_editor_jumps: HashMap::new(),
             dock_area: None,
             session_file_filter: String::new(),
@@ -5110,6 +5114,8 @@ impl OperonApp {
         self.session_name_input.clear();
         self.resume_conversation_input.clear();
         self.depends_on_input = None;
+        self.session_path_input.clear();
+        self.session_path_project = None;
         if should_queue {
             self.notice = Some(tr("依存セッションの完了までキューに入れました。").into());
         } else {
@@ -5133,8 +5139,13 @@ impl OperonApp {
             self.notice = Some(tr("先にプロジェクトを選んでください。").into());
             return;
         };
+        let before = self.store.sessions.len();
         let input = self.session_path_input.clone();
         self.launch_empty_session_at(project, self.session_path_project, &input);
+        if self.store.sessions.len() > before {
+            self.session_path_input.clear();
+            self.session_path_project = None;
+        }
     }
 
     pub(crate) fn launch_workspace_terminal(&mut self, group: Option<Uuid>) {
@@ -6267,6 +6278,36 @@ impl OperonApp {
             // workspace's terminal context before saving its tab layout.
             self.set_terminal_session_context(workspace_context);
             self.select_workspace_project(project_id);
+        }
+        // If `selected_project` already held `project_id` (e.g., via workspace
+        // switching), `select_project` skipped resetting the draft; drop any path
+        // or dependency tied to another project, or a redundant root folder path.
+        let project_path = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .map(|project| project.path.clone());
+        let trimmed_path = self.session_path_input.trim();
+        let foreign_path =
+            !trimmed_path.is_empty() && self.session_path_project != Some(project_id);
+        let root_path = !trimmed_path.is_empty()
+            && project_path
+                .as_deref()
+                .is_some_and(|root| same_folder(Path::new(trimmed_path), root));
+        if foreign_path || root_path {
+            self.session_path_input.clear();
+            self.session_path_project = None;
+        }
+        if let Some(dep_id) = self.depends_on_input {
+            let same_project = self
+                .store
+                .sessions
+                .iter()
+                .any(|session| session.id == dep_id && session.project_id == project_id);
+            if !same_project {
+                self.depends_on_input = None;
+            }
         }
         self.apply_pinned_launch();
         self.launch_project_filter.clear();
@@ -7479,6 +7520,15 @@ pub(crate) fn resolve_session_path(project_path: &Path, input: &str) -> UiResult
         return Err(tr("選択した作業ディレクトリが存在しません。").into());
     }
     Ok(candidate.canonicalize().unwrap_or(candidate))
+}
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
 }
 pub(crate) fn resolve_selected_session_path(
     project_id: Uuid,
