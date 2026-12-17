@@ -9368,37 +9368,6 @@ impl OperonApp {
         }
     }
 
-    pub(crate) fn send_recent_terminal_error_to_agent(&mut self, session_id: Uuid) {
-        let Some(err_block) = self
-            .session_output
-            .get(&session_id)
-            .and_then(|out| extract_recent_terminal_error(out))
-        else {
-            self.notice = Some(tr("直近のターミナル出力にエラーは見つかりませんでした。").into());
-            return;
-        };
-        let Some(s) = self.store.sessions.iter().find(|s| s.id == session_id) else {
-            return;
-        };
-        let is_agent = s.agent != "terminal" && s.status == SessionStatus::Active;
-        let (tid, tmux) = if is_agent {
-            (s.id, s.tmux_name.clone())
-        } else if let Some(t) = self.diff_comment_target(s.project_id) {
-            (t.id, t.tmux_name.clone())
-        } else {
-            self.notice = Some(
-                tr("このプロジェクトで動いているエージェントのセッションがありません。").into(),
-            );
-            return;
-        };
-        if self.session_activity_for(tid) == Some(AgentActivity::Working) {
-            self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
-            return;
-        }
-        let text = format!("```\n{err_block}\n```");
-        self.send_to_agent(tid, tmux, AgentSend::TerminalError, move || text);
-    }
-
     pub(crate) fn launch_parallel_arena_sessions(&mut self, project: &Project) {
         let providers = parallel_arena_agents(&self.arena_agents);
         if providers.len() < 2 {
