@@ -1,0 +1,1456 @@
+use crate::remote::config::*;
+use crate::remote::crypto::*;
+use crate::remote::protocol::*;
+use crate::terminal_output::terminal_output_fingerprint;
+use crate::*;
+
+use std::sync::mpsc::{self, Receiver, Sender};
+use tungstenite::{
+    client::IntoClientRequest, http::HeaderValue, stream::MaybeTlsStream, Error as WsError,
+    Message, WebSocket,
+};
+
+const BRIDGE_POLL_INTERVAL: Duration = Duration::from_millis(80);
+const TERMINAL_STREAM_INTERVAL: Duration = Duration::from_millis(180);
+const MAX_BACKOFF_SECS: u64 = 30;
+const MAX_TERMINAL_OUTPUT_BYTES: usize = 24 * 1024;
+const MAX_DETAIL_TAIL_BYTES: usize = 16 * 1024;
+const MAX_DETAIL_DIFF_BYTES: usize = 8 * 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RemoteBridgeStatus {
+    pub(crate) connected_to_relay: bool,
+    pub(crate) active_clients: usize,
+    pub(crate) active_client_names: Vec<String>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) pairing_active: bool,
+    pub(crate) pairing_expires_at: Option<u64>,
+    pub(crate) pairing_uri: Option<String>,
+}
+
+pub(crate) enum BridgeControl {
+    UpdateConfig(RemoteSettings),
+    UpdateSnapshot(AgentSnapshot),
+    NotifyWaiting(usize),
+    StartPairing,
+    CancelPairing,
+    RevokeDevice(Uuid),
+    KillSwitch,
+    Shutdown,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum BridgeEvent {
+    Status(RemoteBridgeStatus),
+    DevicePaired(PairedDevice),
+    DeviceSeen { client_id: Uuid, seen_at: u64 },
+    AuditLogged(AuditEntry),
+    Error(String),
+}
+
+pub(crate) trait RemoteTargetHost {
+    fn send_input(&mut self, tmux_name: &str, input: &[TerminalInput]) -> Result<()>;
+    fn resize(&mut self, tmux_name: &str, size: (u16, u16)) -> Result<()>;
+    fn capture_with_cursor(&mut self, tmux_name: &str) -> Result<TerminalCapture>;
+    fn diff_summary(&mut self, folder: &Path) -> Option<String>;
+}
+
+pub(crate) struct LiveRemoteTargetHost;
+
+impl RemoteTargetHost for LiveRemoteTargetHost {
+    fn send_input(&mut self, tmux_name: &str, input: &[TerminalInput]) -> Result<()> {
+        tmux_send_input(tmux_name, input)
+    }
+
+    fn resize(&mut self, tmux_name: &str, size: (u16, u16)) -> Result<()> {
+        tmux_resize(tmux_name, size)
+    }
+
+    fn capture_with_cursor(&mut self, tmux_name: &str) -> Result<TerminalCapture> {
+        tmux_capture_with_cursor(tmux_name)
+    }
+
+    fn diff_summary(&mut self, folder: &Path) -> Option<String> {
+        let diff = git_working_tree_diff(folder, None).ok()?;
+        let trimmed = diff.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(truncate_head_utf8(trimmed, MAX_DETAIL_DIFF_BYTES))
+        }
+    }
+}
+
+pub(crate) struct RemoteBridgeHandle {
+    control_tx: Sender<BridgeControl>,
+    event_rx: Receiver<BridgeEvent>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl RemoteBridgeHandle {
+    pub(crate) fn start(
+        data_file: PathBuf,
+        identity: HostIdentity,
+        initial_settings: RemoteSettings,
+        initial_snapshot: AgentSnapshot,
+    ) -> Self {
+        let (control_tx, control_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            run_bridge_loop(
+                data_file,
+                identity,
+                initial_settings,
+                initial_snapshot,
+                control_rx,
+                event_tx,
+            );
+        });
+        Self {
+            control_tx,
+            event_rx,
+            thread: Some(thread),
+        }
+    }
+
+    pub(crate) fn send(&self, control: BridgeControl) {
+        let _ = self.control_tx.send(control);
+    }
+
+    pub(crate) fn drain_events(&self) -> Vec<BridgeEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        let _ = self.control_tx.send(BridgeControl::Shutdown);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for RemoteBridgeHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+enum PeerState {
+    Pending(PendingHostHandshake),
+    Established(EstablishedPeer),
+}
+
+struct EstablishedPeer {
+    client_id: Uuid,
+    device_name: String,
+    session: E2eeSession,
+    rate_limiter: PeerRateLimiter,
+    subscribed_sessions: HashSet<Uuid>,
+    last_terminal_fingerprints: HashMap<Uuid, u64>,
+}
+
+struct BridgeRuntime {
+    data_file: PathBuf,
+    identity: HostIdentity,
+    settings: RemoteSettings,
+    snapshot: AgentSnapshot,
+    active_offer: Option<PairingOffer>,
+    peers: HashMap<String, PeerState>,
+    last_status: RemoteBridgeStatus,
+    last_error: Option<String>,
+}
+
+impl BridgeRuntime {
+    fn build_policy(&self, now_secs: u64) -> RelayFrame {
+        let active_offer = self.active_offer.as_ref().filter(|o| o.is_active(now_secs));
+        let allowed_client_hashes = self
+            .settings
+            .paired_devices
+            .iter()
+            .filter(|d| !d.revoked)
+            .filter_map(|d| decode_b64url(&d.public_key_b64).ok())
+            .filter(|pk| pk.len() == 65 && pk[0] == 0x04)
+            .map(|pk| client_allow_hash(&pk))
+            .collect();
+        RelayFrame::RelayPolicy {
+            pairing_gate_hash: active_offer.map(PairingOffer::pairing_gate_hash),
+            pairing_open_until: active_offer.map_or(0, |o| o.expires_at),
+            allowed_client_hashes,
+        }
+    }
+
+    fn status_snapshot(&self, connected: bool, now_secs: u64) -> RemoteBridgeStatus {
+        let mut active_client_names = Vec::new();
+        for peer in self.peers.values() {
+            if let PeerState::Established(est) = peer {
+                active_client_names.push(est.device_name.clone());
+            }
+        }
+        let offer = self.active_offer.as_ref().filter(|o| o.is_active(now_secs));
+        let pairing_uri = offer.and_then(|o| {
+            o.pairing_uri(
+                &self.settings.relay_url,
+                &self.identity.channel_id,
+                &self.identity.public_key_b64,
+                &host_display_name(),
+            )
+            .ok()
+        });
+        RemoteBridgeStatus {
+            connected_to_relay: connected,
+            active_clients: active_client_names.len(),
+            active_client_names,
+            last_error: self.last_error.clone(),
+            pairing_active: offer.is_some(),
+            pairing_expires_at: offer.map(|o| o.expires_at),
+            pairing_uri,
+        }
+    }
+
+    fn emit_status(&mut self, connected: bool, event_tx: &Sender<BridgeEvent>, now_secs: u64) {
+        let status = self.status_snapshot(connected, now_secs);
+        if status != self.last_status {
+            self.last_status = status.clone();
+            let _ = event_tx.send(BridgeEvent::Status(status));
+        }
+    }
+
+    fn record_audit(&self, event_tx: &Sender<BridgeEvent>, entry: AuditEntry) {
+        let _ = append_audit_entry(&self.data_file, &entry);
+        let _ = event_tx.send(BridgeEvent::AuditLogged(entry));
+    }
+}
+
+fn run_bridge_loop(
+    data_file: PathBuf,
+    identity: HostIdentity,
+    initial_settings: RemoteSettings,
+    initial_snapshot: AgentSnapshot,
+    control_rx: Receiver<BridgeControl>,
+    event_tx: Sender<BridgeEvent>,
+) {
+    let mut rt = BridgeRuntime {
+        data_file,
+        identity,
+        settings: initial_settings,
+        snapshot: initial_snapshot,
+        active_offer: None,
+        peers: HashMap::new(),
+        last_status: RemoteBridgeStatus::default(),
+        last_error: None,
+    };
+    let mut target_host = LiveRemoteTargetHost;
+    let mut backoff_secs = 1u64;
+    rt.emit_status(false, &event_tx, crate::now());
+
+    loop {
+        if drain_controls_when_disconnected(&mut rt, &control_rx, &event_tx) {
+            return;
+        }
+        if !rt.settings.enabled || validate_relay_url(&rt.settings.relay_url).is_err() {
+            if rt.settings.enabled && !rt.settings.relay_url.trim().is_empty() {
+                if let Err(err) = validate_relay_url(&rt.settings.relay_url) {
+                    rt.last_error = Some(err.to_string());
+                    rt.emit_status(false, &event_tx, crate::now());
+                }
+            } else {
+                rt.last_error = None;
+                rt.emit_status(false, &event_tx, crate::now());
+            }
+            match control_rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(ctrl) => {
+                    if apply_disconnected_control(&mut rt, ctrl, &event_tx) {
+                        return;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            continue;
+        }
+
+        let ws_url = match relay_host_ws_url(&rt.settings.relay_url, &rt.identity.channel_id) {
+            Ok(url) => url,
+            Err(err) => {
+                rt.last_error = Some(err.to_string());
+                rt.emit_status(false, &event_tx, crate::now());
+                if wait_interruptible(&mut rt, &control_rx, &event_tx, Duration::from_secs(2)) {
+                    return;
+                }
+                continue;
+            }
+        };
+
+        match connect_relay(&ws_url, &rt.identity, &rt.settings.relay_deploy_token) {
+            Ok(mut ws) => {
+                backoff_secs = 1;
+                rt.last_error = None;
+                let now_secs = crate::now();
+                let _ = send_relay_frame(&mut ws, &rt.build_policy(now_secs));
+                rt.emit_status(true, &event_tx, now_secs);
+
+                let should_exit = run_connected_session(
+                    &mut rt,
+                    &mut ws,
+                    &control_rx,
+                    &event_tx,
+                    &mut target_host,
+                );
+                rt.peers.clear();
+                let _ = ws.close(None);
+                rt.emit_status(false, &event_tx, crate::now());
+                if should_exit {
+                    return;
+                }
+            }
+            Err(err) => {
+                rt.last_error = Some(err.to_string());
+                rt.emit_status(false, &event_tx, crate::now());
+            }
+        }
+
+        if rt.settings.enabled {
+            let delay = Duration::from_secs(backoff_secs);
+            backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+            if wait_interruptible(&mut rt, &control_rx, &event_tx, delay) {
+                return;
+            }
+        }
+    }
+}
+
+fn connect_relay(
+    ws_url: &str,
+    identity: &HostIdentity,
+    deploy_token: &str,
+) -> Result<WebSocket<MaybeTlsStream<std::net::TcpStream>>> {
+    let mut request = ws_url.into_client_request()?;
+    let bearer = format!("Bearer {}", identity.host_token);
+    request
+        .headers_mut()
+        .insert("Authorization", HeaderValue::from_str(&bearer)?);
+    let trimmed_token = deploy_token.trim();
+    if !trimmed_token.is_empty() {
+        request.headers_mut().insert(
+            "X-Operon-Relay-Token",
+            HeaderValue::from_str(trimmed_token)?,
+        );
+    }
+    let (mut ws, _) = tungstenite::connect(request)?;
+    configure_ws_read_timeout(&mut ws, BRIDGE_POLL_INTERVAL);
+    Ok(ws)
+}
+
+fn configure_ws_read_timeout(
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    timeout: Duration,
+) {
+    match ws.get_mut() {
+        MaybeTlsStream::Plain(stream) => {
+            let _ = stream.set_read_timeout(Some(timeout));
+        }
+        MaybeTlsStream::NativeTls(tls) => {
+            let _ = tls.get_mut().set_read_timeout(Some(timeout));
+        }
+        _ => {}
+    }
+}
+
+fn send_relay_frame(
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    frame: &RelayFrame,
+) -> Result<()> {
+    let json = serde_json::to_string(frame)?;
+    if json.len() > REMOTE_MAX_FRAME_BYTES {
+        return Err(anyhow!("outgoing relay frame exceeds size limit"));
+    }
+    ws.send(Message::Text(json.into()))?;
+    Ok(())
+}
+
+fn drain_controls_when_disconnected(
+    rt: &mut BridgeRuntime,
+    control_rx: &Receiver<BridgeControl>,
+    event_tx: &Sender<BridgeEvent>,
+) -> bool {
+    while let Ok(ctrl) = control_rx.try_recv() {
+        if apply_disconnected_control(rt, ctrl, event_tx) {
+            return true;
+        }
+    }
+    false
+}
+
+fn apply_disconnected_control(
+    rt: &mut BridgeRuntime,
+    ctrl: BridgeControl,
+    event_tx: &Sender<BridgeEvent>,
+) -> bool {
+    match ctrl {
+        BridgeControl::Shutdown => return true,
+        BridgeControl::UpdateConfig(settings) => {
+            rt.settings = settings;
+            if !rt.settings.enabled {
+                rt.active_offer = None;
+            }
+        }
+        BridgeControl::UpdateSnapshot(snapshot) => {
+            rt.snapshot = snapshot;
+        }
+        BridgeControl::NotifyWaiting(_) => {}
+        BridgeControl::StartPairing => {
+            if rt.settings.enabled && validate_relay_url(&rt.settings.relay_url).is_ok() {
+                rt.active_offer = Some(PairingOffer::new(crate::now()));
+            }
+        }
+        BridgeControl::CancelPairing => {
+            rt.active_offer = None;
+        }
+        BridgeControl::RevokeDevice(client_id) => {
+            revoke_device_in_settings(&mut rt.settings, client_id);
+        }
+        BridgeControl::KillSwitch => {
+            rt.settings.enabled = false;
+            rt.active_offer = None;
+            rt.peers.clear();
+        }
+    }
+    rt.emit_status(false, event_tx, crate::now());
+    false
+}
+
+fn wait_interruptible(
+    rt: &mut BridgeRuntime,
+    control_rx: &Receiver<BridgeControl>,
+    event_tx: &Sender<BridgeEvent>,
+    duration: Duration,
+) -> bool {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let step = remaining.min(Duration::from_millis(100));
+        match control_rx.recv_timeout(step) {
+            Ok(ctrl) => {
+                let was_enabled = rt.settings.enabled;
+                if apply_disconnected_control(rt, ctrl, event_tx) {
+                    return true;
+                }
+                if !was_enabled && rt.settings.enabled {
+                    return false;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+        }
+    }
+    false
+}
+
+fn run_connected_session(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    control_rx: &Receiver<BridgeControl>,
+    event_tx: &Sender<BridgeEvent>,
+    target_host: &mut dyn RemoteTargetHost,
+) -> bool {
+    let mut last_stream_tick = Instant::now();
+    loop {
+        while let Ok(ctrl) = control_rx.try_recv() {
+            match ctrl {
+                BridgeControl::Shutdown => {
+                    disconnect_all_peers(rt, ws, "host_shutdown");
+                    return true;
+                }
+                BridgeControl::KillSwitch => {
+                    disconnect_all_peers(rt, ws, "kill_switch");
+                    rt.settings.enabled = false;
+                    rt.active_offer = None;
+                    let _ = send_relay_frame(ws, &rt.build_policy(crate::now()));
+                    rt.record_audit(
+                        event_tx,
+                        AuditEntry {
+                            timestamp: crate::now(),
+                            client_id: "host".to_owned(),
+                            device_name: "Operon".to_owned(),
+                            action: "kill_switch".to_owned(),
+                            target_session: None,
+                            allowed: true,
+                            detail: "All remote connections terminated by user".to_owned(),
+                        },
+                    );
+                    rt.emit_status(true, event_tx, crate::now());
+                    return false;
+                }
+                BridgeControl::UpdateConfig(new_settings) => {
+                    let prev_url = rt.settings.relay_url.clone();
+                    let prev_token = rt.settings.relay_deploy_token.clone();
+                    let prev_mode = rt.settings.permission_mode;
+                    rt.settings = new_settings;
+                    if !rt.settings.enabled {
+                        disconnect_all_peers(rt, ws, "disabled");
+                        rt.active_offer = None;
+                        let _ = send_relay_frame(ws, &rt.build_policy(crate::now()));
+                        return false;
+                    }
+                    if rt.settings.relay_url != prev_url
+                        || rt.settings.relay_deploy_token != prev_token
+                    {
+                        disconnect_all_peers(rt, ws, "relay_reconfigured");
+                        return false;
+                    }
+                    let _ = send_relay_frame(ws, &rt.build_policy(crate::now()));
+                    if rt.settings.permission_mode != prev_mode {
+                        broadcast_snapshot(rt, ws);
+                    }
+                }
+                BridgeControl::UpdateSnapshot(snapshot) => {
+                    rt.snapshot = snapshot;
+                    broadcast_snapshot(rt, ws);
+                }
+                BridgeControl::NotifyWaiting(waiting_count) => {
+                    if waiting_count > 0 {
+                        let _ = send_relay_frame(ws, &RelayFrame::PushWakeup { waiting_count });
+                    }
+                }
+                BridgeControl::StartPairing => {
+                    let now_secs = crate::now();
+                    rt.active_offer = Some(PairingOffer::new(now_secs));
+                    let _ = send_relay_frame(ws, &rt.build_policy(now_secs));
+                    rt.emit_status(true, event_tx, now_secs);
+                }
+                BridgeControl::CancelPairing => {
+                    rt.active_offer = None;
+                    let now_secs = crate::now();
+                    let _ = send_relay_frame(ws, &rt.build_policy(now_secs));
+                    rt.emit_status(true, event_tx, now_secs);
+                }
+                BridgeControl::RevokeDevice(client_id) => {
+                    revoke_device_in_settings(&mut rt.settings, client_id);
+                    disconnect_client_by_id(rt, ws, client_id, "revoked");
+                    let now_secs = crate::now();
+                    let _ = send_relay_frame(ws, &rt.build_policy(now_secs));
+                    rt.record_audit(
+                        event_tx,
+                        AuditEntry {
+                            timestamp: now_secs,
+                            client_id: client_id.to_string(),
+                            device_name: "Paired Device".to_owned(),
+                            action: "revoke_device".to_owned(),
+                            target_session: None,
+                            allowed: true,
+                            detail: "Device revoked by host".to_owned(),
+                        },
+                    );
+                    rt.emit_status(true, event_tx, now_secs);
+                }
+            }
+        }
+
+        let now_secs = crate::now();
+        if rt
+            .active_offer
+            .as_ref()
+            .is_some_and(|o| !o.is_active(now_secs))
+        {
+            rt.active_offer = None;
+            let _ = send_relay_frame(ws, &rt.build_policy(now_secs));
+            rt.emit_status(true, event_tx, now_secs);
+        }
+
+        match ws.read() {
+            Ok(Message::Text(text)) => {
+                if text.len() > REMOTE_MAX_FRAME_BYTES {
+                    rt.last_error = Some("incoming relay frame exceeded 64 KiB limit".to_owned());
+                    continue;
+                }
+                if let Ok(frame) = serde_json::from_str::<RelayFrame>(&text) {
+                    handle_relay_frame(rt, ws, frame, event_tx, target_host);
+                    rt.emit_status(true, event_tx, crate::now());
+                }
+            }
+            Ok(Message::Ping(payload)) => {
+                let _ = ws.send(Message::Pong(payload));
+            }
+            Ok(Message::Close(_)) => return false,
+            Ok(_) => {}
+            Err(WsError::Io(ref err))
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(err) => {
+                rt.last_error = Some(err.to_string());
+                return false;
+            }
+        }
+
+        if last_stream_tick.elapsed() >= TERMINAL_STREAM_INTERVAL {
+            last_stream_tick = Instant::now();
+            poll_subscribed_terminals(rt, ws, target_host);
+        }
+    }
+}
+
+fn handle_relay_frame(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    frame: RelayFrame,
+    event_tx: &Sender<BridgeEvent>,
+    target_host: &mut dyn RemoteTargetHost,
+) {
+    match frame {
+        RelayFrame::PeerConnected { peer_id } => {
+            rt.peers.remove(&peer_id);
+        }
+        RelayFrame::PeerDisconnected { peer_id } => {
+            rt.peers.remove(&peer_id);
+        }
+        RelayFrame::RelayError { code, message } => {
+            let msg = format!("{code}: {message}");
+            rt.last_error = Some(msg.clone());
+            let _ = event_tx.send(BridgeEvent::Error(msg));
+        }
+        RelayFrame::PeerFrame { peer_id, frame } => {
+            handle_peer_frame(rt, ws, &peer_id, frame, event_tx, target_host);
+        }
+        RelayFrame::RelayPolicy { .. }
+        | RelayFrame::DisconnectPeer { .. }
+        | RelayFrame::PushWakeup { .. } => {}
+    }
+}
+
+fn handle_peer_frame(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    peer_id: &str,
+    frame: serde_json::Value,
+    event_tx: &Sender<BridgeEvent>,
+    target_host: &mut dyn RemoteTargetHost,
+) {
+    let msg_type = frame.get("type").and_then(serde_json::Value::as_str);
+    if msg_type == Some("hello") {
+        let Ok(hello) = serde_json::from_value::<ClientHelloMsg>(frame) else {
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: peer_id.to_owned(),
+                },
+            );
+            return;
+        };
+        let now_secs = crate::now();
+        match PendingHostHandshake::accept_client_hello(
+            &rt.identity,
+            &hello,
+            &rt.settings.paired_devices,
+            rt.active_offer.as_ref(),
+            now_secs,
+        ) {
+            Ok((server_hello, pending)) => {
+                if let Ok(val) = serde_json::to_value(server_hello) {
+                    let _ = send_relay_frame(
+                        ws,
+                        &RelayFrame::PeerFrame {
+                            peer_id: peer_id.to_owned(),
+                            frame: val,
+                        },
+                    );
+                }
+                rt.peers
+                    .insert(peer_id.to_owned(), PeerState::Pending(pending));
+            }
+            Err(err) => {
+                rt.record_audit(
+                    event_tx,
+                    AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: hello.client_id.to_string(),
+                        device_name: hello.device_name.as_deref().unwrap_or("Unknown").to_owned(),
+                        action: "handshake_hello".to_owned(),
+                        target_session: None,
+                        allowed: false,
+                        detail: err.to_string(),
+                    },
+                );
+                let _ = send_relay_frame(
+                    ws,
+                    &RelayFrame::DisconnectPeer {
+                        peer_id: peer_id.to_owned(),
+                    },
+                );
+            }
+        }
+        return;
+    }
+
+    if msg_type != Some("enc") {
+        return;
+    }
+    let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(frame) else {
+        return;
+    };
+
+    match rt.peers.remove(peer_id) {
+        Some(PeerState::Pending(pending)) => {
+            let mode = pending.mode;
+            let client_id = pending.client_id;
+            let client_pub_b64 = pending.client_pub_b64.clone();
+            match pending.finish(&env) {
+                Ok((mut session, device_name)) => {
+                    let now_secs = crate::now();
+                    if mode == HandshakeMode::Pair {
+                        let consumed = rt.active_offer.as_mut().is_some_and(PairingOffer::consume);
+                        if !consumed {
+                            let _ = send_relay_frame(
+                                ws,
+                                &RelayFrame::DisconnectPeer {
+                                    peer_id: peer_id.to_owned(),
+                                },
+                            );
+                            return;
+                        }
+                        rt.active_offer = None;
+                        let device = PairedDevice {
+                            client_id,
+                            name: device_name.clone(),
+                            public_key_b64: client_pub_b64,
+                            paired_at: now_secs,
+                            last_seen_at: Some(now_secs),
+                            revoked: false,
+                        };
+                        upsert_paired_device(&mut rt.settings.paired_devices, device.clone());
+                        let _ = send_relay_frame(ws, &rt.build_policy(now_secs));
+                        let _ = event_tx.send(BridgeEvent::DevicePaired(device));
+                        rt.record_audit(
+                            event_tx,
+                            AuditEntry {
+                                timestamp: now_secs,
+                                client_id: client_id.to_string(),
+                                device_name: device_name.clone(),
+                                action: "pair_device".to_owned(),
+                                target_session: None,
+                                allowed: true,
+                                detail: "Device paired via E2EE handshake".to_owned(),
+                            },
+                        );
+                    } else {
+                        let _ = event_tx.send(BridgeEvent::DeviceSeen {
+                            client_id,
+                            seen_at: now_secs,
+                        });
+                        rt.record_audit(
+                            event_tx,
+                            AuditEntry {
+                                timestamp: now_secs,
+                                client_id: client_id.to_string(),
+                                device_name: device_name.clone(),
+                                action: "connect_session".to_owned(),
+                                target_session: None,
+                                allowed: true,
+                                detail: "Authenticated session resumed".to_owned(),
+                            },
+                        );
+                    }
+
+                    let welcome = RemoteEvent::Welcome {
+                        host_id: rt.identity.host_id,
+                        host_name: host_display_name(),
+                        permission_mode: rt.settings.permission_mode,
+                        protocol_version: PROTOCOL_VERSION,
+                    };
+                    send_encrypted_event(ws, peer_id, &mut session, &welcome);
+                    let snap = snapshot_event(None, rt.settings.permission_mode, &rt.snapshot);
+                    send_encrypted_event(ws, peer_id, &mut session, &snap);
+
+                    rt.peers.insert(
+                        peer_id.to_owned(),
+                        PeerState::Established(EstablishedPeer {
+                            client_id,
+                            device_name,
+                            session,
+                            rate_limiter: PeerRateLimiter::new(),
+                            subscribed_sessions: HashSet::new(),
+                            last_terminal_fingerprints: HashMap::new(),
+                        }),
+                    );
+                }
+                Err(err) => {
+                    rt.record_audit(
+                        event_tx,
+                        AuditEntry {
+                            timestamp: crate::now(),
+                            client_id: client_id.to_string(),
+                            device_name: "Unknown".to_owned(),
+                            action: "handshake_finish".to_owned(),
+                            target_session: None,
+                            allowed: false,
+                            detail: err.to_string(),
+                        },
+                    );
+                    let _ = send_relay_frame(
+                        ws,
+                        &RelayFrame::DisconnectPeer {
+                            peer_id: peer_id.to_owned(),
+                        },
+                    );
+                }
+            }
+        }
+        Some(PeerState::Established(mut peer)) => {
+            if !peer.rate_limiter.allow(Instant::now()) {
+                let err_ev = RemoteEvent::CommandResult {
+                    request_id: String::new(),
+                    ok: false,
+                    code: Some("RATE_LIMITED".to_owned()),
+                    message: Some("Too many remote commands".to_owned()),
+                };
+                send_encrypted_event(ws, peer_id, &mut peer.session, &err_ev);
+                rt.peers
+                    .insert(peer_id.to_owned(), PeerState::Established(peer));
+                return;
+            }
+            let Ok(plaintext) = peer.session.decrypt_bytes(&env) else {
+                rt.record_audit(
+                    event_tx,
+                    AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: peer.client_id.to_string(),
+                        device_name: peer.device_name.clone(),
+                        action: "decrypt_frame".to_owned(),
+                        target_session: None,
+                        allowed: false,
+                        detail: "AES-GCM verification or sequence check failed; dropping peer"
+                            .to_owned(),
+                    },
+                );
+                let _ = send_relay_frame(
+                    ws,
+                    &RelayFrame::DisconnectPeer {
+                        peer_id: peer_id.to_owned(),
+                    },
+                );
+                return;
+            };
+            if let Ok(cmd) = serde_json::from_slice::<RemoteCommand>(&plaintext) {
+                let (events, audit) = execute_remote_command(
+                    &cmd,
+                    rt.settings.permission_mode,
+                    &rt.snapshot,
+                    &peer.client_id.to_string(),
+                    &peer.device_name,
+                    &mut peer.subscribed_sessions,
+                    &mut peer.last_terminal_fingerprints,
+                    target_host,
+                );
+                for ev in events {
+                    send_encrypted_event(ws, peer_id, &mut peer.session, &ev);
+                }
+                if let Some(entry) = audit {
+                    let _ = append_audit_entry(&rt.data_file, &entry);
+                    let _ = event_tx.send(BridgeEvent::AuditLogged(entry));
+                }
+            }
+            rt.peers
+                .insert(peer_id.to_owned(), PeerState::Established(peer));
+        }
+        None => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_remote_command(
+    command: &RemoteCommand,
+    mode: RemotePermissionMode,
+    snapshot: &AgentSnapshot,
+    client_id: &str,
+    device_name: &str,
+    subscribed_sessions: &mut HashSet<Uuid>,
+    last_terminal_fingerprints: &mut HashMap<Uuid, u64>,
+    target_host: &mut dyn RemoteTargetHost,
+) -> (Vec<RemoteEvent>, Option<AuditEntry>) {
+    if let Err((code, msg)) = check_command_permission(mode, command) {
+        let req_id = command.request_id().unwrap_or_default().to_owned();
+        let audit = AuditEntry {
+            timestamp: crate::now(),
+            client_id: client_id.to_owned(),
+            device_name: device_name.to_owned(),
+            action: command.action_name().to_owned(),
+            target_session: command.target_session_id().map(|id| id.to_string()),
+            allowed: false,
+            detail: msg.to_owned(),
+        };
+        return (
+            vec![RemoteEvent::CommandResult {
+                request_id: req_id,
+                ok: false,
+                code: Some(code.to_owned()),
+                message: Some(msg.to_owned()),
+            }],
+            Some(audit),
+        );
+    }
+
+    match command {
+        RemoteCommand::Ping { ts } => (vec![RemoteEvent::Pong { ts: *ts }], None),
+        RemoteCommand::GetSnapshot { request_id } => (
+            vec![snapshot_event(Some(request_id.clone()), mode, snapshot)],
+            None,
+        ),
+        RemoteCommand::GetSessionDetail {
+            request_id,
+            session_id,
+            tail_lines,
+        } => {
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                let audit = AuditEntry {
+                    timestamp: crate::now(),
+                    client_id: client_id.to_owned(),
+                    device_name: device_name.to_owned(),
+                    action: "get_session_detail".to_owned(),
+                    target_session: Some(session_id.to_string()),
+                    allowed: false,
+                    detail: "Unknown or inactive session_id".to_owned(),
+                };
+                return (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some("SESSION_NOT_FOUND".to_owned()),
+                        message: Some("Session not found in managed workspace".to_owned()),
+                    }],
+                    Some(audit),
+                );
+            };
+            let capped_lines = (*tail_lines).clamp(1, REMOTE_MAX_TAIL_LINES);
+            let capture = target_host.capture_with_cursor(&entry.tmux_name).ok();
+            let (preview, tail) = if let Some(cap) = capture {
+                let conv = read_conversation_preview(&entry.agent, &cap.output);
+                let preview = if conv.is_empty() {
+                    None
+                } else {
+                    Some(ConversationPreviewDto {
+                        user: conv.request,
+                        assistant: conv.reply,
+                    })
+                };
+                let tail = tail_last_lines_utf8(&cap.output, capped_lines, MAX_DETAIL_TAIL_BYTES);
+                (preview, tail)
+            } else {
+                (None, String::new())
+            };
+            let diff_summary = target_host.diff_summary(&entry.folder);
+            (
+                vec![RemoteEvent::SessionDetail {
+                    request_id: request_id.clone(),
+                    session_id: *session_id,
+                    preview,
+                    tail,
+                    diff_summary,
+                }],
+                None,
+            )
+        }
+        RemoteCommand::SubscribeTerminal {
+            request_id,
+            session_id,
+        } => {
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some("SESSION_NOT_FOUND".to_owned()),
+                        message: Some("Session not found in managed workspace".to_owned()),
+                    }],
+                    None,
+                );
+            };
+            subscribed_sessions.insert(*session_id);
+            let mut events = vec![RemoteEvent::CommandResult {
+                request_id: request_id.clone(),
+                ok: true,
+                code: None,
+                message: None,
+            }];
+            if let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) {
+                let output = truncate_tail_utf8(&cap.output, MAX_TERMINAL_OUTPUT_BYTES);
+                let fp = terminal_output_fingerprint(&output);
+                last_terminal_fingerprints.insert(*session_id, fp);
+                events.push(RemoteEvent::TerminalFrame {
+                    session_id: *session_id,
+                    fingerprint: fp,
+                    output,
+                    cursor: cap.cursor.map(|c| (c.x, c.y)),
+                });
+            }
+            (events, None)
+        }
+        RemoteCommand::UnsubscribeTerminal {
+            request_id,
+            session_id,
+        } => {
+            subscribed_sessions.remove(session_id);
+            last_terminal_fingerprints.remove(session_id);
+            (
+                vec![RemoteEvent::CommandResult {
+                    request_id: request_id.clone(),
+                    ok: true,
+                    code: None,
+                    message: None,
+                }],
+                None,
+            )
+        }
+        RemoteCommand::SendPrompt {
+            request_id,
+            session_id,
+            text,
+        } => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() || text.len() > REMOTE_MAX_PROMPT_BYTES {
+                return (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some("INVALID_INPUT".to_owned()),
+                        message: Some("Prompt must be 1..=16384 bytes".to_owned()),
+                    }],
+                    Some(AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: client_id.to_owned(),
+                        device_name: device_name.to_owned(),
+                        action: "send_prompt".to_owned(),
+                        target_session: Some(session_id.to_string()),
+                        allowed: false,
+                        detail: "Rejected empty or oversized prompt".to_owned(),
+                    }),
+                );
+            }
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return session_not_found_with_audit(
+                    request_id,
+                    *session_id,
+                    "send_prompt",
+                    client_id,
+                    device_name,
+                );
+            };
+            let result = target_host.send_input(
+                &entry.tmux_name,
+                &[
+                    TerminalInput::Text(trimmed.to_owned()),
+                    TerminalInput::Key("Enter".to_owned()),
+                ],
+            );
+            command_outcome_with_audit(
+                request_id,
+                *session_id,
+                "send_prompt",
+                client_id,
+                device_name,
+                format!("Sent prompt ({} bytes)", trimmed.len()),
+                result,
+            )
+        }
+        RemoteCommand::SendApproval {
+            request_id,
+            session_id,
+            action,
+        } => {
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return session_not_found_with_audit(
+                    request_id,
+                    *session_id,
+                    "send_approval",
+                    client_id,
+                    device_name,
+                );
+            };
+            let result = target_host.send_input(&entry.tmux_name, &action.to_terminal_inputs());
+            command_outcome_with_audit(
+                request_id,
+                *session_id,
+                "send_approval",
+                client_id,
+                device_name,
+                format!("Sent approval action {}", action.label()),
+                result,
+            )
+        }
+        RemoteCommand::SendRawInput {
+            request_id,
+            session_id,
+            data,
+        } => {
+            if data.is_empty() || data.len() > REMOTE_MAX_RAW_BYTES {
+                return (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some("INVALID_INPUT".to_owned()),
+                        message: Some("Raw input must be 1..=4096 bytes".to_owned()),
+                    }],
+                    Some(AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: client_id.to_owned(),
+                        device_name: device_name.to_owned(),
+                        action: "send_raw_input".to_owned(),
+                        target_session: Some(session_id.to_string()),
+                        allowed: false,
+                        detail: "Rejected empty or oversized raw input".to_owned(),
+                    }),
+                );
+            }
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return session_not_found_with_audit(
+                    request_id,
+                    *session_id,
+                    "send_raw_input",
+                    client_id,
+                    device_name,
+                );
+            };
+            let inputs = raw_input_to_terminal_inputs(data);
+            let result = target_host.send_input(&entry.tmux_name, &inputs);
+            command_outcome_with_audit(
+                request_id,
+                *session_id,
+                "send_raw_input",
+                client_id,
+                device_name,
+                format!("Sent raw input ({} bytes)", data.len()),
+                result,
+            )
+        }
+        RemoteCommand::ResizeTerminal {
+            request_id,
+            session_id,
+            cols,
+            rows,
+        } => {
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return session_not_found_with_audit(
+                    request_id,
+                    *session_id,
+                    "resize_terminal",
+                    client_id,
+                    device_name,
+                );
+            };
+            let clamped = ((*cols).clamp(40, 300), (*rows).clamp(10, 120));
+            let result = target_host.resize(&entry.tmux_name, clamped);
+            command_outcome_with_audit(
+                request_id,
+                *session_id,
+                "resize_terminal",
+                client_id,
+                device_name,
+                format!("Resized terminal to {}x{}", clamped.0, clamped.1),
+                result,
+            )
+        }
+    }
+}
+
+fn session_not_found_with_audit(
+    request_id: &str,
+    session_id: Uuid,
+    action: &str,
+    client_id: &str,
+    device_name: &str,
+) -> (Vec<RemoteEvent>, Option<AuditEntry>) {
+    (
+        vec![RemoteEvent::CommandResult {
+            request_id: request_id.to_owned(),
+            ok: false,
+            code: Some("SESSION_NOT_FOUND".to_owned()),
+            message: Some("Session not found in managed workspace".to_owned()),
+        }],
+        Some(AuditEntry {
+            timestamp: crate::now(),
+            client_id: client_id.to_owned(),
+            device_name: device_name.to_owned(),
+            action: action.to_owned(),
+            target_session: Some(session_id.to_string()),
+            allowed: false,
+            detail: "Rejected unknown session_id".to_owned(),
+        }),
+    )
+}
+
+fn command_outcome_with_audit(
+    request_id: &str,
+    session_id: Uuid,
+    action: &str,
+    client_id: &str,
+    device_name: &str,
+    detail: String,
+    result: Result<()>,
+) -> (Vec<RemoteEvent>, Option<AuditEntry>) {
+    match result {
+        Ok(()) => (
+            vec![RemoteEvent::CommandResult {
+                request_id: request_id.to_owned(),
+                ok: true,
+                code: None,
+                message: None,
+            }],
+            Some(AuditEntry {
+                timestamp: crate::now(),
+                client_id: client_id.to_owned(),
+                device_name: device_name.to_owned(),
+                action: action.to_owned(),
+                target_session: Some(session_id.to_string()),
+                allowed: true,
+                detail,
+            }),
+        ),
+        Err(err) => (
+            vec![RemoteEvent::CommandResult {
+                request_id: request_id.to_owned(),
+                ok: false,
+                code: Some("EXECUTION_FAILED".to_owned()),
+                message: Some(err.to_string()),
+            }],
+            Some(AuditEntry {
+                timestamp: crate::now(),
+                client_id: client_id.to_owned(),
+                device_name: device_name.to_owned(),
+                action: action.to_owned(),
+                target_session: Some(session_id.to_string()),
+                allowed: false,
+                detail: format!("{detail} (failed: {err})"),
+            }),
+        ),
+    }
+}
+
+fn poll_subscribed_terminals(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    target_host: &mut dyn RemoteTargetHost,
+) {
+    let mut subscriptions: HashSet<Uuid> = HashSet::new();
+    for peer in rt.peers.values() {
+        if let PeerState::Established(est) = peer {
+            subscriptions.extend(est.subscribed_sessions.iter().copied());
+        }
+    }
+    if subscriptions.is_empty() {
+        return;
+    }
+    type CachedTerminalFrame = (u64, String, Option<(u16, u16)>);
+    let mut frames: HashMap<Uuid, CachedTerminalFrame> = HashMap::new();
+    for session_id in subscriptions {
+        let Some(entry) = resolve_session_tmux(&rt.snapshot, session_id) else {
+            continue;
+        };
+        let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) else {
+            continue;
+        };
+        let output = truncate_tail_utf8(&cap.output, MAX_TERMINAL_OUTPUT_BYTES);
+        let fp = terminal_output_fingerprint(&output);
+        frames.insert(session_id, (fp, output, cap.cursor.map(|c| (c.x, c.y))));
+    }
+    for (peer_id, peer) in &mut rt.peers {
+        let PeerState::Established(est) = peer else {
+            continue;
+        };
+        for &session_id in &est.subscribed_sessions {
+            let Some((fp, output, cursor)) = frames.get(&session_id) else {
+                continue;
+            };
+            if est.last_terminal_fingerprints.get(&session_id) == Some(fp) {
+                continue;
+            }
+            est.last_terminal_fingerprints.insert(session_id, *fp);
+            let ev = RemoteEvent::TerminalFrame {
+                session_id,
+                fingerprint: *fp,
+                output: output.clone(),
+                cursor: *cursor,
+            };
+            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+        }
+    }
+}
+
+fn broadcast_snapshot(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+) {
+    let ev = snapshot_event(None, rt.settings.permission_mode, &rt.snapshot);
+    for (peer_id, peer) in &mut rt.peers {
+        if let PeerState::Established(est) = peer {
+            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+        }
+    }
+}
+
+fn snapshot_event(
+    request_id: Option<String>,
+    permission_mode: RemotePermissionMode,
+    snapshot: &AgentSnapshot,
+) -> RemoteEvent {
+    RemoteEvent::Snapshot {
+        request_id,
+        permission_mode,
+        projects: snapshot.projects.iter().map(Into::into).collect(),
+        sessions: snapshot.sessions.iter().map(Into::into).collect(),
+    }
+}
+
+fn send_encrypted_event(
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    peer_id: &str,
+    session: &mut E2eeSession,
+    event: &RemoteEvent,
+) {
+    if let Ok(env) = session.encrypt_json(event) {
+        if let Ok(val) = serde_json::to_value(env) {
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::PeerFrame {
+                    peer_id: peer_id.to_owned(),
+                    frame: val,
+                },
+            );
+        }
+    }
+}
+
+fn disconnect_all_peers(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    reason: &str,
+) {
+    let peer_ids: Vec<String> = rt.peers.keys().cloned().collect();
+    for peer_id in peer_ids {
+        if let Some(PeerState::Established(mut est)) = rt.peers.remove(&peer_id) {
+            send_encrypted_event(
+                ws,
+                &peer_id,
+                &mut est.session,
+                &RemoteEvent::Revoked {
+                    reason: reason.to_owned(),
+                },
+            );
+        }
+        let _ = send_relay_frame(ws, &RelayFrame::DisconnectPeer { peer_id });
+    }
+}
+
+fn disconnect_client_by_id(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    client_id: Uuid,
+    reason: &str,
+) {
+    let matching: Vec<String> = rt
+        .peers
+        .iter()
+        .filter_map(|(pid, state)| match state {
+            PeerState::Established(est) if est.client_id == client_id => Some(pid.clone()),
+            PeerState::Pending(pending) if pending.client_id == client_id => Some(pid.clone()),
+            _ => None,
+        })
+        .collect();
+    for peer_id in matching {
+        if let Some(PeerState::Established(mut est)) = rt.peers.remove(&peer_id) {
+            send_encrypted_event(
+                ws,
+                &peer_id,
+                &mut est.session,
+                &RemoteEvent::Revoked {
+                    reason: reason.to_owned(),
+                },
+            );
+        }
+        let _ = send_relay_frame(ws, &RelayFrame::DisconnectPeer { peer_id });
+    }
+}
+
+fn revoke_device_in_settings(settings: &mut RemoteSettings, client_id: Uuid) {
+    for device in &mut settings.paired_devices {
+        if device.client_id == client_id {
+            device.revoked = true;
+        }
+    }
+}
+
+fn upsert_paired_device(devices: &mut Vec<PairedDevice>, device: PairedDevice) {
+    if let Some(existing) = devices.iter_mut().find(|d| d.client_id == device.client_id) {
+        *existing = device;
+    } else {
+        devices.push(device);
+    }
+}
+
+pub(crate) fn raw_input_to_terminal_inputs(data: &str) -> Vec<TerminalInput> {
+    let mut out = Vec::new();
+    let mut text_buf = String::new();
+    let flush = |buf: &mut String, out: &mut Vec<TerminalInput>| {
+        if !buf.is_empty() {
+            out.push(TerminalInput::Text(std::mem::take(buf)));
+        }
+    };
+    for ch in data.chars() {
+        match ch {
+            '\r' | '\n' => {
+                flush(&mut text_buf, &mut out);
+                out.push(TerminalInput::Key("Enter".to_owned()));
+            }
+            '\t' => {
+                flush(&mut text_buf, &mut out);
+                out.push(TerminalInput::Key("Tab".to_owned()));
+            }
+            '\x1b' => {
+                flush(&mut text_buf, &mut out);
+                out.push(TerminalInput::Key("Escape".to_owned()));
+            }
+            '\x03' => {
+                flush(&mut text_buf, &mut out);
+                out.push(TerminalInput::Key("C-c".to_owned()));
+            }
+            '\x7f' | '\x08' => {
+                flush(&mut text_buf, &mut out);
+                out.push(TerminalInput::Key("BSpace".to_owned()));
+            }
+            c if c.is_control() => {}
+            c => text_buf.push(c),
+        }
+    }
+    flush(&mut text_buf, &mut out);
+    out
+}
+
+fn truncate_head_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+fn truncate_tail_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut start = s.len() - max_bytes;
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    s[start..].to_owned()
+}
+
+fn tail_last_lines_utf8(s: &str, max_lines: usize, max_bytes: usize) -> String {
+    let lines: Vec<&str> = s.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let joined = lines[start..].join("\n");
+    truncate_tail_utf8(&joined, max_bytes)
+}

@@ -1,0 +1,9 @@
+{
+  "name": "Operon Remote",
+  "short_name": "Operon",
+  "description": "End-to-end encrypted mobile remote control for Operon CLI agent workspaces",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1B1B1B",
+  "theme_color": "#1B1B1B"
+}

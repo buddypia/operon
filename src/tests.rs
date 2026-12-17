@@ -49794,7 +49794,7 @@ fn settings_texts(app: &mut OperonApp, section: SettingsSection) -> Vec<String> 
     texts
 }
 
-/// Change 094: five sections, in the order the left list draws them.
+/// Change 094 & 350: six sections, in the order the left list draws them.
 #[test]
 pub(crate) fn settings_has_five_sections() {
     let labels: Vec<&str> = SettingsSection::all()
@@ -49809,6 +49809,7 @@ pub(crate) fn settings_has_five_sections() {
             tr("通知"),
             tr("データと復旧"),
             tr("キー割り当て"),
+            tr("リモート接続"),
         ]
     );
 }
@@ -49819,7 +49820,7 @@ pub(crate) fn settings_has_five_sections() {
 pub(crate) fn every_setting_is_in_one_section() {
     let root = temporary_directory("settings-sections");
     let mut app = test_app(root.join("store-v2.json"));
-    let expected: [(&str, SettingsSection); 11] = [
+    let expected: [(&str, SettingsSection); 12] = [
         (tr("テーマ"), SettingsSection::Appearance),
         (
             tr("ターミナルとコードのフォント"),
@@ -49843,6 +49844,10 @@ pub(crate) fn every_setting_is_in_one_section() {
         (tr("データフォルダを表示"), SettingsSection::Data),
         (tr("tmux をスキャン"), SettingsSection::Data),
         (tr("キー割り当てファイルを開く"), SettingsSection::Keys),
+        (
+            tr("モバイルからのリモート接続を有効にする"),
+            SettingsSection::Remote,
+        ),
     ];
     let drawn: Vec<(SettingsSection, Vec<String>)> = SettingsSection::all()
         .into_iter()
@@ -112334,4 +112339,919 @@ pub(crate) fn landed_idle_worktrees_are_removed_and_nothing_else() {
     for (holds, message) in outcome {
         assert!(holds, "{message}: {log}");
     }
+}
+
+#[test]
+pub(crate) fn remote_350_default_settings_disabled_and_sidecar_permissions() {
+    let root = temporary_directory("remote-350-sidecar");
+    let data_file = root.join("store.json");
+
+    let defaults = load_remote_settings(&data_file);
+    assert!(!defaults.enabled);
+    assert_eq!(
+        defaults.permission_mode,
+        RemotePermissionMode::ChatAndApprove
+    );
+    assert!(defaults.paired_devices.is_empty());
+
+    let mut updated = defaults;
+    updated.enabled = true;
+    updated.relay_url = "https://relay.example.workers.dev".to_owned();
+    updated.permission_mode = RemotePermissionMode::ReadOnly;
+    save_remote_settings(&data_file, &updated).expect("save remote settings");
+
+    let loaded = load_remote_settings(&data_file);
+    assert_eq!(loaded, updated);
+
+    let identity = load_or_create_host_identity(&data_file).expect("create host identity");
+    let identity_again = load_or_create_host_identity(&data_file).expect("reload host identity");
+    assert_eq!(identity, identity_again);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = fs::metadata(root.join("remote"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let settings_mode = fs::metadata(root.join("remote/settings.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let identity_mode = fs::metadata(root.join("remote/identity.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(settings_mode, 0o600);
+        assert_eq!(identity_mode, 0o600);
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn remote_350_relay_url_validation_rules() {
+    assert_eq!(
+        validate_relay_url(" https://operon-relay.example.workers.dev/ ").unwrap(),
+        "https://operon-relay.example.workers.dev"
+    );
+    assert_eq!(
+        validate_relay_url("http://127.0.0.1:8787").unwrap(),
+        "http://127.0.0.1:8787"
+    );
+    assert_eq!(
+        validate_relay_url("http://localhost:8787/").unwrap(),
+        "http://localhost:8787"
+    );
+    assert_eq!(
+        validate_relay_url("http://[::1]:8787").unwrap(),
+        "http://[::1]:8787"
+    );
+
+    for bad in [
+        "",
+        "http://operon-relay.example.com",
+        "ws://127.0.0.1:8787",
+        "https://user:pass@relay.example.com",
+        "https://relay.example.com?token=abc",
+        "https://relay.example.com#pair=123",
+        "https://relay.example.com/with space",
+        "https://relay.example.com:99999",
+    ] {
+        assert!(validate_relay_url(bad).is_err(), "expected error for {bad}");
+    }
+
+    assert_eq!(
+        relay_host_ws_url("https://relay.example.com", "ab".repeat(32).as_str()).unwrap(),
+        format!("wss://relay.example.com/ws/host/{}", "ab".repeat(32))
+    );
+    assert_eq!(
+        relay_host_ws_url("http://127.0.0.1:8787", "ab".repeat(32).as_str()).unwrap(),
+        format!("ws://127.0.0.1:8787/ws/host/{}", "ab".repeat(32))
+    );
+}
+
+#[test]
+pub(crate) fn remote_350_pairing_uri_uses_fragment_and_single_use_ttl() {
+    use crate::remote::crypto::{parse_pairing_uri, PairingOffer};
+
+    let identity = HostIdentity::generate();
+    let mut offer = PairingOffer::new(1_000);
+    assert!(offer.is_active(1_000));
+    assert!(offer.is_active(1_300));
+    assert!(!offer.is_active(1_301));
+
+    let uri = offer
+        .pairing_uri(
+            "https://relay.example.workers.dev",
+            &identity.channel_id,
+            &identity.public_key_b64,
+            "My Mac",
+        )
+        .expect("pairing uri");
+    assert!(uri.starts_with("https://relay.example.workers.dev/#pair="));
+    assert!(!uri.contains('?'));
+
+    let parsed = parse_pairing_uri(&uri).expect("parse pairing uri");
+    assert_eq!(parsed.v, 1);
+    assert_eq!(parsed.relay, "https://relay.example.workers.dev");
+    assert_eq!(parsed.ch, identity.channel_id);
+    assert_eq!(parsed.hp, identity.public_key_b64);
+    assert_eq!(parsed.hn, "My Mac");
+
+    assert!(offer.consume());
+    assert!(!offer.consume());
+    assert!(!offer.is_active(1_010));
+    assert!(parse_pairing_uri("https://relay.example.workers.dev/?pair=abc").is_err());
+}
+
+#[test]
+pub(crate) fn remote_350_e2ee_three_flight_handshake_and_session_roundtrip() {
+    use crate::remote::crypto::{
+        decode_b64url, encode_b64url, ClientHandshake, HandshakeMode, PairingOffer,
+        PendingHostHandshake,
+    };
+    use crate::remote::protocol::RemoteEvent;
+    use p256::ecdsa::SigningKey;
+    use rand_core::OsRng;
+
+    let identity = HostIdentity::generate();
+    let host_pub65 = identity.public_key_bytes().unwrap();
+    let offer = PairingOffer::new(500);
+
+    let client_id = Uuid::new_v4();
+    let client_sk = SigningKey::random(&mut OsRng);
+    let client_pub_b64 =
+        encode_b64url(client_sk.verifying_key().to_encoded_point(false).as_bytes());
+
+    let (hello, client_hs) = ClientHandshake::start(
+        identity.channel_id.clone(),
+        host_pub65.clone(),
+        client_id,
+        client_sk.clone(),
+        HandshakeMode::Pair,
+        Some(offer.pairing_code),
+        "iPhone 16".to_owned(),
+    );
+    let (server_hello, pending) =
+        PendingHostHandshake::accept_client_hello(&identity, &hello, &[], Some(&offer), 510)
+            .expect("host accept pair hello");
+    let (finish_env, mut client_session) =
+        client_hs.finish(&server_hello).expect("client finish pair");
+    let (mut host_session, paired_name) = pending.finish(&finish_env).expect("host verify finish");
+    assert_eq!(paired_name, "iPhone 16");
+
+    let welcome = RemoteEvent::Welcome {
+        host_id: identity.host_id,
+        host_name: "Studio Mac".to_owned(),
+        permission_mode: RemotePermissionMode::ChatAndApprove,
+        protocol_version: 1,
+    };
+    let enc_welcome = host_session.encrypt_json(&welcome).unwrap();
+    let dec_welcome: RemoteEvent = client_session.decrypt_json(&enc_welcome).unwrap();
+    assert!(matches!(dec_welcome, RemoteEvent::Welcome { .. }));
+
+    // Reconnect using persistent allowlisted key without pairing offer
+    let paired = PairedDevice {
+        client_id,
+        name: "iPhone 16".to_owned(),
+        public_key_b64: client_pub_b64,
+        paired_at: 510,
+        last_seen_at: None,
+        revoked: false,
+    };
+    assert_eq!(decode_b64url(&paired.public_key_b64).unwrap().len(), 65);
+    let (hello2, client_hs2) = ClientHandshake::start(
+        identity.channel_id.clone(),
+        host_pub65,
+        client_id,
+        client_sk,
+        HandshakeMode::Session,
+        None,
+        "iPhone 16".to_owned(),
+    );
+    let (server_hello2, pending2) =
+        PendingHostHandshake::accept_client_hello(&identity, &hello2, &[paired], None, 600)
+            .expect("host accept session resume");
+    let (finish_env2, mut client_session2) = client_hs2.finish(&server_hello2).unwrap();
+    let (mut host_session2, _) = pending2.finish(&finish_env2).unwrap();
+
+    let ping_env = client_session2
+        .encrypt_bytes(b"{\"type\":\"ping\",\"ts\":42}")
+        .unwrap();
+    assert_eq!(
+        host_session2.decrypt_bytes(&ping_env).unwrap(),
+        b"{\"type\":\"ping\",\"ts\":42}"
+    );
+}
+
+#[test]
+pub(crate) fn remote_350_e2ee_rejects_replay_tamper_wrong_dir_and_wrong_pair_proof() {
+    use crate::remote::crypto::{
+        decode_b64url, encode_b64url, ClientHandshake, EncryptedEnvelope, HandshakeMode,
+        PairingOffer, PendingHostHandshake,
+    };
+    use p256::ecdsa::SigningKey;
+    use rand_core::OsRng;
+
+    let identity = HostIdentity::generate();
+    let host_pub65 = identity.public_key_bytes().unwrap();
+    let offer = PairingOffer::new(100);
+
+    // Unpaired client cannot open Session handshake without allowlist entry
+    let rogue_sk = SigningKey::random(&mut OsRng);
+    let (rogue_hello, _) = ClientHandshake::start(
+        identity.channel_id.clone(),
+        host_pub65.clone(),
+        Uuid::new_v4(),
+        rogue_sk.clone(),
+        HandshakeMode::Session,
+        None,
+        "Rogue".to_owned(),
+    );
+    assert!(PendingHostHandshake::accept_client_hello(
+        &identity,
+        &rogue_hello,
+        &[],
+        Some(&offer),
+        110
+    )
+    .is_err());
+
+    // Wrong pairing_code produces invalid pair_proof
+    let (wrong_hello, wrong_client) = ClientHandshake::start(
+        identity.channel_id.clone(),
+        host_pub65.clone(),
+        Uuid::new_v4(),
+        rogue_sk,
+        HandshakeMode::Pair,
+        Some([0x99u8; 32]),
+        "WrongCode".to_owned(),
+    );
+    let (sh, pending_bad) =
+        PendingHostHandshake::accept_client_hello(&identity, &wrong_hello, &[], Some(&offer), 110)
+            .unwrap();
+    let (bad_finish, _) = wrong_client.finish(&sh).unwrap();
+    assert!(pending_bad.finish(&bad_finish).is_err());
+
+    // Valid session: verify replay, tamper, and direction confusion rejection
+    let client_sk = SigningKey::random(&mut OsRng);
+    let (hello, client_hs) = ClientHandshake::start(
+        identity.channel_id.clone(),
+        host_pub65,
+        Uuid::new_v4(),
+        client_sk,
+        HandshakeMode::Pair,
+        Some(offer.pairing_code),
+        "Phone".to_owned(),
+    );
+    let (server_hello, pending) =
+        PendingHostHandshake::accept_client_hello(&identity, &hello, &[], Some(&offer), 110)
+            .unwrap();
+    let (finish_env, mut client_session) = client_hs.finish(&server_hello).unwrap();
+    let (mut host_session, _) = pending.finish(&finish_env).unwrap();
+
+    let env0 = host_session.encrypt_bytes(b"hello-0").unwrap();
+    assert_eq!(client_session.decrypt_bytes(&env0).unwrap(), b"hello-0");
+    // Replay of seq 0 must fail
+    assert!(client_session.decrypt_bytes(&env0).is_err());
+
+    // Tampered ciphertext byte must fail GCM tag verification
+    let env1 = host_session.encrypt_bytes(b"hello-1").unwrap();
+    let mut ct_bytes = decode_b64url(&env1.ct).unwrap();
+    ct_bytes[0] ^= 0xff;
+    let tampered = EncryptedEnvelope {
+        msg_type: env1.msg_type.clone(),
+        seq: env1.seq,
+        ct: encode_b64url(&ct_bytes),
+    };
+    assert!(client_session.decrypt_bytes(&tampered).is_err());
+
+    // Host cannot decrypt its own directional frame
+    assert!(host_session.decrypt_bytes(&env1).is_err());
+}
+
+#[test]
+pub(crate) fn remote_350_e2ee_cross_language_test_vectors() {
+    use crate::remote::crypto::{
+        client_allow_hash, compute_client_finish_message, compute_pair_proof,
+        compute_transcript_t1, decode_b64url, derive_session_keys, hex_encode, ClientHandshake,
+        E2eeSession, HandshakeMode, PairingOffer, PendingHostHandshake, TranscriptInputs,
+    };
+    use p256::{ecdsa::SigningKey, elliptic_curve::sec1::ToEncodedPoint, SecretKey};
+
+    let channel_id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let host_sign_sk = SigningKey::from_slice(&[0x11u8; 32]).unwrap();
+    let client_sign_sk = SigningKey::from_slice(&[0x22u8; 32]).unwrap();
+    let host_eph_sk = SecretKey::from_slice(&[0x33u8; 32]).unwrap();
+    let client_eph_sk = SecretKey::from_slice(&[0x44u8; 32]).unwrap();
+    let host_nonce = [0x55u8; 32];
+    let client_nonce = [0x66u8; 32];
+    let pairing_code = [0x77u8; 32];
+    let client_id = Uuid::from_u128(0x00112233_4455_6677_8899_aabbccddeeff);
+
+    let host_pub65 = host_sign_sk
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let client_pub65 = client_sign_sk
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let host_eph_pub65 = host_eph_sk
+        .public_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let client_eph_pub65 = client_eph_sk
+        .public_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+
+    let identity = HostIdentity {
+        host_id: Uuid::from_u128(0xaaaaaaaa_bbbb_cccc_dddd_eeeeeeeeeeee),
+        channel_id: channel_id.to_owned(),
+        host_token: "ff".repeat(32),
+        signing_key_b64: crate::remote::crypto::encode_b64url(&host_sign_sk.to_bytes()),
+        public_key_b64: crate::remote::crypto::encode_b64url(&host_pub65),
+    };
+    let offer = PairingOffer::from_code(pairing_code, 1_000);
+
+    let t1 = compute_transcript_t1(&TranscriptInputs {
+        channel_id,
+        host_pub65: &host_pub65,
+        client_id,
+        client_pub65: &client_pub65,
+        client_eph_pub65: &client_eph_pub65,
+        client_nonce32: &client_nonce,
+        host_eph_pub65: &host_eph_pub65,
+        host_nonce32: &host_nonce,
+        mode: HandshakeMode::Pair,
+    });
+    let finish_msg = compute_client_finish_message(&t1);
+    let pair_proof = compute_pair_proof(&pairing_code, &t1).unwrap();
+    let shared = p256::ecdh::diffie_hellman(
+        host_eph_sk.to_nonzero_scalar(),
+        client_eph_sk.public_key().as_affine(),
+    );
+    let (k_h2c, k_c2h) =
+        derive_session_keys(&t1, &shared.raw_secret_bytes()[..], Some(&pairing_code)).unwrap();
+
+    let mut host_enc = E2eeSession::new_host(channel_id.to_owned(), k_h2c, k_c2h, 0);
+    let mut client_dec = E2eeSession::new_client(channel_id.to_owned(), k_h2c, k_c2h, 0);
+    let vec_env = host_enc.encrypt_bytes(b"operon-vector-v1").unwrap();
+    let ct_hex = hex_encode(&decode_b64url(&vec_env.ct).unwrap());
+
+    // Deterministic cross-language test vectors verified against Web Crypto in relay/tests/crypto.test.mjs
+    assert_eq!(
+        offer.pairing_gate_hash(),
+        "455be2f17e994f8bc4db05eea47c11171c008b96add71e99816f66a7f2db1de6"
+    );
+    assert_eq!(
+        client_allow_hash(&client_pub65),
+        "0e3a51fa29447398bc5a4fdc8c606e24827209747aefbb0d59bcfc836f5e6eb2"
+    );
+    assert_eq!(
+        hex_encode(&t1),
+        "2462eafcbfe7930e4db9a17d4a4d9b2f4482892c93505850ab47a6d22ff0b52d"
+    );
+    assert_eq!(
+        hex_encode(&finish_msg),
+        "f159c99a9a56a3b448809d949761a6cbd2468cbbfd3104f7c28034c95f01af85"
+    );
+    assert_eq!(
+        hex_encode(&pair_proof),
+        "8e96e864bb79cd23e9ea98201f1945fbfe86525c83371ffc3be8283959c6fa42"
+    );
+    assert_eq!(
+        hex_encode(&k_h2c),
+        "63b3102d2ec02398b06b9c6333d8a3a6db49215866eebca0fce860ee2e887851"
+    );
+    assert_eq!(
+        hex_encode(&k_c2h),
+        "f4c1f8ebc1edffd6b747c5ddd5cd10fe9984e4dd21f07de4145a11cd1a6224df"
+    );
+    assert_eq!(
+        ct_hex,
+        "aff3424467db0c0c329a53cd95ac5804c0eac9bd7fe0093b09c987931639231c"
+    );
+    assert_eq!(
+        client_dec.decrypt_bytes(&vec_env).unwrap(),
+        b"operon-vector-v1"
+    );
+
+    // Full deterministic 3-flight handshake roundtrip
+    let (hello, client_hs) = ClientHandshake::start_with_ephemeral(
+        channel_id.to_owned(),
+        host_pub65,
+        client_id,
+        client_sign_sk,
+        HandshakeMode::Pair,
+        Some(pairing_code),
+        "Vector Phone".to_owned(),
+        client_eph_sk,
+        client_nonce,
+    );
+    let (server_hello, pending) = PendingHostHandshake::accept_client_hello_with_ephemeral(
+        &identity,
+        &hello,
+        &[],
+        Some(&offer),
+        1_010,
+        &host_eph_sk,
+        host_nonce,
+    )
+    .unwrap();
+    let (finish_env, mut cs) = client_hs.finish(&server_hello).unwrap();
+    let (mut hs, name) = pending.finish(&finish_env).unwrap();
+    assert_eq!(name, "Vector Phone");
+    let ping = hs.encrypt_bytes(b"vector-ok").unwrap();
+    assert_eq!(cs.decrypt_bytes(&ping).unwrap(), b"vector-ok");
+}
+
+struct FakeRemoteTargetHost {
+    sent: Vec<(String, Vec<TerminalInput>)>,
+    resizes: Vec<(String, (u16, u16))>,
+    capture_text: String,
+    diff_text: Option<String>,
+}
+
+impl crate::remote::bridge::RemoteTargetHost for FakeRemoteTargetHost {
+    fn send_input(&mut self, tmux_name: &str, input: &[TerminalInput]) -> Result<()> {
+        self.sent.push((tmux_name.to_owned(), input.to_vec()));
+        Ok(())
+    }
+
+    fn resize(&mut self, tmux_name: &str, size: (u16, u16)) -> Result<()> {
+        self.resizes.push((tmux_name.to_owned(), size));
+        Ok(())
+    }
+
+    fn capture_with_cursor(&mut self, _tmux_name: &str) -> Result<TerminalCapture> {
+        Ok(TerminalCapture {
+            output: self.capture_text.clone(),
+            cursor: Some(TerminalCursor {
+                x: 2,
+                y: 4,
+                pane_rows: 24,
+            }),
+        })
+    }
+
+    fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+        self.diff_text.clone()
+    }
+}
+
+#[test]
+pub(crate) fn remote_350_permission_matrix_read_only_chat_and_full_control() {
+    use crate::remote::protocol::{check_command_permission, ApprovalAction, RemoteCommand};
+
+    let sid = Uuid::new_v4();
+    let get_snap = RemoteCommand::GetSnapshot {
+        request_id: "r1".to_owned(),
+    };
+    let send_prompt = RemoteCommand::SendPrompt {
+        request_id: "r2".to_owned(),
+        session_id: sid,
+        text: "hello".to_owned(),
+    };
+    let approve = RemoteCommand::SendApproval {
+        request_id: "r3".to_owned(),
+        session_id: sid,
+        action: ApprovalAction::Approve,
+    };
+    let raw = RemoteCommand::SendRawInput {
+        request_id: "r4".to_owned(),
+        session_id: sid,
+        data: "\x03".to_owned(),
+    };
+    let resize = RemoteCommand::ResizeTerminal {
+        request_id: "r5".to_owned(),
+        session_id: sid,
+        cols: 80,
+        rows: 40,
+    };
+
+    assert!(check_command_permission(RemotePermissionMode::ReadOnly, &get_snap).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::ReadOnly, &send_prompt).is_err());
+    assert!(check_command_permission(RemotePermissionMode::ReadOnly, &approve).is_err());
+    assert!(check_command_permission(RemotePermissionMode::ReadOnly, &raw).is_err());
+    assert!(check_command_permission(RemotePermissionMode::ReadOnly, &resize).is_err());
+
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &get_snap).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &send_prompt).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &approve).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &raw).is_err());
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &resize).is_err());
+
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &get_snap).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &send_prompt).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &approve).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &raw).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &resize).is_ok());
+
+    // Also verify FakeRemoteTargetHost execution under execute_remote_command
+    let root = temporary_directory("remote-350-exec");
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    let project_id = Uuid::new_v4();
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id,
+        name: "work".to_owned(),
+        agent: "codex".to_owned(),
+        folder: root.clone(),
+        tmux_name: "op-test-tmux".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "waiting".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut target = FakeRemoteTargetHost {
+        sent: Vec::new(),
+        resizes: Vec::new(),
+        capture_text: "Ready >".to_owned(),
+        diff_text: None,
+    };
+    let (events, audit) = crate::remote::bridge::execute_remote_command(
+        &raw,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(target.sent.is_empty());
+    assert!(audit.is_some_and(|a| !a.allowed));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        crate::remote::protocol::RemoteEvent::CommandResult { ok: false, .. }
+    )));
+
+    let (events_ok, audit_ok) = crate::remote::bridge::execute_remote_command(
+        &send_prompt,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(audit_ok.is_some_and(|a| a.allowed));
+    assert!(events_ok.iter().any(|e| matches!(
+        e,
+        crate::remote::protocol::RemoteEvent::CommandResult { ok: true, .. }
+    )));
+    assert_eq!(target.sent.len(), 1);
+    assert_eq!(target.sent[0].0, "op-test-tmux");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn remote_350_raw_input_to_terminal_inputs_mapping() {
+    assert_eq!(
+        raw_input_to_terminal_inputs("ls -la\n\x03\x1b\t\x7f"),
+        vec![
+            TerminalInput::Text("ls -la".to_owned()),
+            TerminalInput::Key("Enter".to_owned()),
+            TerminalInput::Key("C-c".to_owned()),
+            TerminalInput::Key("Escape".to_owned()),
+            TerminalInput::Key("Tab".to_owned()),
+            TerminalInput::Key("BSpace".to_owned()),
+        ]
+    );
+}
+
+#[test]
+pub(crate) fn remote_350_rate_limiter_caps_bursts() {
+    let mut limiter = crate::remote::protocol::PeerRateLimiter::new();
+    let t0 = Instant::now();
+    for i in 0..60 {
+        assert!(limiter.allow(t0), "request {i} within burst should pass");
+    }
+    assert!(
+        !limiter.allow(t0),
+        "61st request at same instant must be capped"
+    );
+    assert!(
+        limiter.allow(t0 + Duration::from_secs(1)),
+        "bucket should refill after 1 second"
+    );
+}
+
+#[test]
+pub(crate) fn remote_350_audit_log_redacts_secrets_and_reads_recent() {
+    let root = temporary_directory("remote-350-audit");
+    let data_file = root.join("store.json");
+
+    for i in 0..5 {
+        let entry = AuditEntry {
+            timestamp: 1_000 + i,
+            client_id: format!("client-{i}"),
+            device_name: "Pixel".to_owned(),
+            action: "send_prompt".to_owned(),
+            target_session: Some("sess-1".to_owned()),
+            allowed: true,
+            detail: format!("Sent prompt metadata only ({} chars)", 10 + i),
+        };
+        append_audit_entry(&data_file, &entry).expect("append audit");
+    }
+
+    let recent = read_recent_audit_entries(&data_file, 3);
+    assert_eq!(recent.len(), 3);
+    assert_eq!(recent[0].timestamp, 1_004);
+    assert_eq!(recent[2].timestamp, 1_002);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(root.join("remote/audit.jsonl"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command() {
+    use crate::remote::crypto::{
+        parse_pairing_uri, ClientHandshake, EncryptedEnvelope, HandshakeMode, ServerHelloMsg,
+    };
+    use crate::remote::protocol::{RelayFrame, RemoteCommand, RemoteEvent};
+    use p256::ecdsa::SigningKey;
+    use rand_core::OsRng;
+    use std::net::TcpListener;
+    use tungstenite::Message;
+
+    let root = temporary_directory("remote-350-loopback-e2e");
+    let data_file = root.join("store.json");
+    let app = test_app(data_file.clone());
+    let identity = HostIdentity::generate();
+    let expected_token = identity.host_token.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral ws relay");
+    let addr = listener.local_addr().unwrap();
+    let relay_url = format!("http://{addr}");
+
+    let (token_tx, token_rx) = mpsc::channel::<Option<String>>();
+    let (relay_to_client_tx, relay_to_client_rx) = mpsc::channel::<serde_json::Value>();
+    let (client_to_relay_tx, client_to_relay_rx) = mpsc::channel::<serde_json::Value>();
+
+    let server_thread = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept host ws");
+        let mut got_auth = None;
+        let mut ws = accept_hdr(
+            stream,
+            |req: &tungstenite::handshake::server::Request,
+             resp: tungstenite::handshake::server::Response| {
+                got_auth = req
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                Ok(resp)
+            },
+        )
+        .expect("ws handshake");
+        let _ = token_tx.send(got_auth);
+        let _ = ws.get_mut().set_nonblocking(true);
+
+        let peer_id = "peer-loopback-1".to_owned();
+        let mut sent_connected = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Ok(frame) = client_to_relay_rx.try_recv() {
+                let wrapped = RelayFrame::PeerFrame {
+                    peer_id: peer_id.clone(),
+                    frame,
+                };
+                if ws
+                    .send(Message::Text(
+                        serde_json::to_string(&wrapped).unwrap().into(),
+                    ))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            match ws.read() {
+                Ok(Message::Text(txt)) => {
+                    if let Ok(frame) = serde_json::from_str::<RelayFrame>(&txt) {
+                        match frame {
+                            RelayFrame::RelayPolicy {
+                                pairing_gate_hash, ..
+                            } => {
+                                if pairing_gate_hash.is_some() && !sent_connected {
+                                    sent_connected = true;
+                                    let _ = ws.send(Message::Text(
+                                        serde_json::to_string(&RelayFrame::PeerConnected {
+                                            peer_id: peer_id.clone(),
+                                        })
+                                        .unwrap()
+                                        .into(),
+                                    ));
+                                }
+                            }
+                            RelayFrame::PeerFrame { frame, .. } => {
+                                let _ = relay_to_client_tx.send(frame);
+                            }
+                            RelayFrame::DisconnectPeer { .. } => {
+                                let _ = relay_to_client_tx
+                                    .send(serde_json::json!({ "type": "relay_disconnected" }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(Message::Close(_)) => break,
+                Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => break,
+                _ => {}
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    fn accept_hdr<S, C>(
+        stream: S,
+        callback: C,
+    ) -> std::result::Result<
+        tungstenite::WebSocket<S>,
+        tungstenite::HandshakeError<tungstenite::ServerHandshake<S, C>>,
+    >
+    where
+        S: std::io::Read + std::io::Write,
+        C: tungstenite::handshake::server::Callback,
+    {
+        tungstenite::accept_hdr(stream, callback)
+    }
+
+    let settings = RemoteSettings {
+        enabled: true,
+        relay_url: relay_url.clone(),
+        permission_mode: RemotePermissionMode::ChatAndApprove,
+        ..RemoteSettings::default()
+    };
+
+    let mut handle = RemoteBridgeHandle::start(
+        data_file,
+        identity.clone(),
+        settings,
+        app.agent_snapshot(crate::now()),
+    );
+
+    // Wait for outbound WS host connection and verify bearer auth header
+    let auth = token_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("host connected to loopback relay");
+    assert_eq!(
+        auth.as_deref(),
+        Some(format!("Bearer {expected_token}").as_str())
+    );
+
+    handle.send(BridgeControl::StartPairing);
+
+    let mut pairing_uri = None;
+    let wait_until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < wait_until && pairing_uri.is_none() {
+        for ev in handle.drain_events() {
+            if let BridgeEvent::Status(status) = ev {
+                if status.pairing_active {
+                    pairing_uri = status.pairing_uri;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    let pairing_uri = pairing_uri.expect("host produced pairing URI");
+    let payload = parse_pairing_uri(&pairing_uri).expect("valid fragment pairing URI");
+    let mut pair_code_bytes = [0u8; 32];
+    pair_code_bytes.copy_from_slice(&crate::remote::crypto::decode_b64url(&payload.pc).unwrap());
+
+    // Mobile client executes 3-flight handshake through the loopback relay
+    let client_sk = SigningKey::random(&mut OsRng);
+    let (hello, client_hs) = ClientHandshake::start(
+        payload.ch,
+        crate::remote::crypto::decode_b64url(&payload.hp).unwrap(),
+        Uuid::new_v4(),
+        client_sk,
+        HandshakeMode::Pair,
+        Some(pair_code_bytes),
+        "Test Phone".to_owned(),
+    );
+    client_to_relay_tx
+        .send(serde_json::to_value(hello).unwrap())
+        .unwrap();
+
+    let server_hello_val = relay_to_client_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("server_hello frame");
+    let server_hello: ServerHelloMsg = serde_json::from_value(server_hello_val).unwrap();
+    let (finish_env, mut client_session) = client_hs.finish(&server_hello).unwrap();
+    client_to_relay_tx
+        .send(serde_json::to_value(finish_env).unwrap())
+        .unwrap();
+
+    // Expect encrypted Welcome + Snapshot events and DevicePaired bridge event
+    let mut saw_welcome = false;
+    let mut saw_snapshot = false;
+    let mut saw_paired = false;
+    let handshake_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < handshake_deadline && !(saw_welcome && saw_snapshot && saw_paired) {
+        if let Ok(val) = relay_to_client_rx.try_recv() {
+            if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                let ev: RemoteEvent = client_session.decrypt_json(&env).unwrap();
+                match ev {
+                    RemoteEvent::Welcome {
+                        protocol_version, ..
+                    } => {
+                        assert_eq!(protocol_version, 1);
+                        saw_welcome = true;
+                    }
+                    RemoteEvent::Snapshot { .. } => {
+                        saw_snapshot = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for ev in handle.drain_events() {
+            if let BridgeEvent::DevicePaired(dev) = ev {
+                assert_eq!(dev.name, "Test Phone");
+                saw_paired = true;
+            }
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(saw_welcome && saw_snapshot && saw_paired);
+
+    // Client sends encrypted GetSnapshot command and gets response
+    let cmd_env = client_session
+        .encrypt_json(&RemoteCommand::GetSnapshot {
+            request_id: "req-e2e-1".to_owned(),
+        })
+        .unwrap();
+    client_to_relay_tx
+        .send(serde_json::to_value(cmd_env).unwrap())
+        .unwrap();
+
+    let mut saw_req_snapshot = false;
+    let cmd_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < cmd_deadline && !saw_req_snapshot {
+        if let Ok(val) = relay_to_client_rx.recv_timeout(Duration::from_millis(200)) {
+            if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                let ev: RemoteEvent = client_session.decrypt_json(&env).unwrap();
+                if let RemoteEvent::Snapshot {
+                    request_id: Some(ref id),
+                    ..
+                } = ev
+                {
+                    if id == "req-e2e-1" {
+                        saw_req_snapshot = true;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        saw_req_snapshot,
+        "client received encrypted Snapshot response"
+    );
+
+    // Kill Switch immediately revokes connected peers
+    handle.send(BridgeControl::KillSwitch);
+    let mut saw_revoked = false;
+    let kill_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < kill_deadline && !saw_revoked {
+        if let Ok(val) = relay_to_client_rx.recv_timeout(Duration::from_millis(200)) {
+            if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                if let Ok(RemoteEvent::Revoked { reason }) = client_session.decrypt_json(&env) {
+                    assert_eq!(reason, "kill_switch");
+                    saw_revoked = true;
+                }
+            }
+        }
+    }
+    assert!(saw_revoked, "KillSwitch sent encrypted Revoked frame");
+
+    handle.shutdown();
+    let _ = server_thread.join();
+    fs::remove_dir_all(&root).ok();
 }

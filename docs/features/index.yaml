@@ -211,8 +211,8 @@ features:
     title: 設定
     screen: settings
     domain: shell
-    summary: 外観・言語・エージェントの状態とアカウント・通知・データと復旧を設定する。
-    paths: src/agents/accounts.rs src/config.rs src/app/keymap.rs src/app/screens.rs src/app.rs
+    summary: 外観・言語・エージェントの状態とアカウント・通知・データと復旧・リモート接続を設定する。
+    paths: src/agents/accounts.rs src/config.rs src/app/keymap.rs src/app/screens.rs src/app.rs src/remote.rs src/remote/
     shared: src/theme.rs src/i18n.rs src/i18n_tables.rs src/glyphs.rs
     keywords: settings theme language i18n account appearance font 設定 palette-color
     manual: 9. 設定と表示言語

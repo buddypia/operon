@@ -47,6 +47,19 @@ uuid = { version = "1.16", features = ["v4", "serde"] }
 # to whatever face macOS has for a glyph (change 334). It turns on epaint's
 # `color_fonts`, which draws Apple Color Emoji's `sbix` bitmaps.
 egui_system_font_provider = "0.37"
+# Zero-knowledge E2EE mobile remote bridge (change 350): pure-Rust NIST P-256
+# ECDH/ECDSA + AES-256-GCM + HKDF/HMAC-SHA256 matching browser Web Crypto API,
+# native QR rendering, and outbound WSS over macOS Security.framework.
+p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2.6"
+rand_core = { version = "0.6", features = ["getrandom"] }
+base64 = "0.23"
+qrcode = { version = "0.14", default-features = false }
+tungstenite = { version = "0.26", default-features = false, features = ["handshake", "native-tls"] }
 
 [profile.release]
 lto = true
