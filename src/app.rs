@@ -1761,7 +1761,8 @@ impl OperonApp {
             Ok(WriteOutcome::Durable) => {
                 self.store_retry_pending = false;
                 self.durability_warning = None;
-                self.notice = Some(success.into());
+                // A success only needs to be seen; it goes away by itself.
+                self.notice_briefly(success);
             }
             Ok(WriteOutcome::CommittedButNotSynced(error)) => {
                 self.store_retry_pending = true;
@@ -2152,6 +2153,7 @@ impl OperonApp {
                                 self.terminal_focus_request = Some(session_id);
                             }
                             let shown = self.notice.clone();
+                            let shown_brief = self.brief_notice.clone();
                             let success = tr(
                                 "エージェントセッションを起動し、アプリ内ターミナルで開きました。",
                             );
@@ -2163,6 +2165,7 @@ impl OperonApp {
                             // all of them; a warning or an error still shows.
                             if quiet && self.notice.as_deref() == Some(success) {
                                 self.notice = shown;
+                                self.brief_notice = shown_brief;
                             }
                             if quiet && self.is_session_on_screen(session_id) {
                                 self.request_session_output(session_id);
@@ -7717,20 +7720,25 @@ impl DocumentId {
 /// tick is simply no longer for this one. The bool this replaced had to be
 /// cleared by hand at every edit site, and the next edit path that forgot would
 /// have carried one launch's consent into another's.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LaunchAcknowledgement {
+    #[serde(default)]
     pub(crate) agent: String,
+    #[serde(default)]
     pub(crate) mode: String,
     /// Sorted, so that ticking two switches in the other order is still the
     /// combination that was agreed to.
+    #[serde(default)]
     pub(crate) flags: Vec<String>,
     /// The typed line, for the one agent whose whole launch is one. Without it,
     /// consent given for `claude --dangerously-skip-permissions` would still be
     /// held after the line was edited to run something else entirely: the other
     /// three fields do not move when a custom command is retyped.
+    #[serde(default)]
     pub(crate) custom_command: String,
     /// The typed switches, for the same reason as `custom_command`: consent to
     /// one line is not consent to the line it was edited into.
+    #[serde(default)]
     pub(crate) extra_args: String,
 }
 

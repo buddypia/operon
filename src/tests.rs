@@ -10601,6 +10601,44 @@ pub(crate) fn editing_the_combination_withdraws_the_consent_given_for_it() {
     app.select_agent("claude");
     assert_eq!(app.acknowledged_launch, None);
 }
+/// A tick for a combination is not asked again on another project or after a
+/// restart, while an edit to the combination still asks.
+#[test]
+pub(crate) fn launch_acknowledgement_survives_project_switch_and_restart() {
+    let dir = temporary_root().join(format!("operon-ack-persist-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let data_file = dir.join("store.json");
+    let mut app = test_app(data_file.clone());
+    app.selected_agent = "claude".into();
+    app.agent_flag_inputs = flag_ids(&["skip-permissions"]);
+    app.set_launch_acknowledged(true);
+
+    app.select_project(Some(Uuid::new_v4()));
+    assert!(
+        app.launch_acknowledged(),
+        "asked again after a project switch"
+    );
+
+    let mut restarted = test_app(data_file.clone());
+    restarted.recent_agent_settings = load_recent_agent_settings(&data_file);
+    restarted.selected_agent = "claude".into();
+    restarted.agent_flag_inputs = flag_ids(&["skip-permissions"]);
+    assert!(
+        restarted.launch_acknowledged(),
+        "asked again after a restart"
+    );
+
+    restarted.agent_extra_args_input = "--verbose".into();
+    assert!(!restarted.launch_acknowledged(), "an edit kept the consent");
+    restarted.agent_extra_args_input.clear();
+
+    restarted.set_launch_acknowledged(false);
+    assert!(!restarted.launch_acknowledged());
+    assert!(load_recent_agent_settings(&data_file)
+        .acknowledged
+        .is_empty());
+    fs::remove_dir_all(&dir).ok();
+}
 #[test]
 pub(crate) fn parses_porcelain_changes_including_untracked_and_renames() {
     assert_eq!(
@@ -48369,6 +48407,25 @@ pub(crate) fn brief_notice_expires_only_for_its_own_text() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A successful launch, cancel or terminal start is a toast that goes away by
+/// itself rather than a notice the user has to close.
+#[test]
+pub(crate) fn external_transition_success_is_a_brief_notice() {
+    let root = temporary_directory("external-transition-brief");
+    let mut app = test_app(root.join("store.json"));
+    let success = "エージェントセッションを起動し、アプリ内ターミナルで開きました。";
+
+    app.persist_external_transition(success, "エージェントセッションは tmux で起動しました");
+    assert_eq!(app.notice.as_deref(), Some(success));
+    assert!(notice_is_brief(&app.notice, &app.brief_notice));
+    let set_at = app.brief_notice.as_ref().map(|(_, at)| *at).unwrap();
+    let lifetime = Duration::from_secs(NOTICE_TOAST_SECONDS);
+    assert_eq!(app.expire_brief_notice(set_at + lifetime), None);
+    assert_eq!(app.notice, None);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Change 088: two sessions launched on one project without a name or a
 /// request share the fallback title; the first prompt tells them apart.
 #[test]
@@ -81167,6 +81224,91 @@ fn session_285_dragging_a_row_reorders_its_tabs() {
         "the order file holds the move"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 354: a tab dragged within its own row lands in the gap the pointer
+/// is in, marked by a vertical bar, not only when released on a title.
+#[test]
+fn tab_354_dragging_a_tab_into_a_gap_reorders_the_row() {
+    let root = temporary_directory("tab-354-gap-drag");
+    let names = ["oldest", "middle", "newest"];
+    let (mut app, _project, _ids) = session_285_app(&root, &names);
+    let ctx = egui::Context::default();
+    let output = session_285_frame(&mut app, &ctx);
+    let before = session_285_tabs(&output, &names);
+    let tab = |name: &str| {
+        let right = column_right(&output);
+        drawn_text_rects(&output, |text| text == name)
+            .into_iter()
+            .find(|rect| rect.left() > right)
+            .unwrap()
+    };
+    // The first tab into the gap between the second and the third.
+    let (first, second, third) = (tab(&before[0]), tab(&before[1]), tab(&before[2]));
+    let gap = egui::pos2((second.right() + third.left()) / 2.0, second.center().y);
+    workspace_pointer_frame(
+        &mut app,
+        &ctx,
+        vec![
+            egui::Event::PointerMoved(first.center()),
+            column_181_button(first.center(), true),
+        ],
+    );
+    for step in 1..=4 {
+        let pos = first.center() + (gap - first.center()) * (step as f32 / 4.0);
+        workspace_pointer_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    let hovering = workspace_pointer_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(gap)]);
+    let bar = hovering.shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::LineSegment { points, .. }
+            if points[0].x == points[1].x
+                && points[0].x > second.right()
+                && points[0].x < third.left())
+    });
+    assert!(bar, "a vertical bar marks the gap between the two tabs");
+    assert!(
+        drawn_text_rects(&hovering, |text| text
+            == pane_drop_hint(PaneDrop::Center, false))
+        .is_empty(),
+        "over the tab row the pane's split hint stays away"
+    );
+    workspace_pointer_frame(&mut app, &ctx, vec![column_181_button(gap, false)]);
+    let output = session_285_frame(&mut app, &ctx);
+    assert_eq!(
+        session_285_tabs(&output, &names),
+        vec![before[1].clone(), before[0].clone(), before[2].clone()],
+        "the tab lands between the two"
+    );
+    assert_eq!(app.workspace.groups.len(), 1, "no split");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tab_354_insert_slot_and_index() {
+    let rects = [0.0_f32, 100.0, 200.0]
+        .map(|x| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(90.0, 20.0)));
+    let strip = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 20.0));
+    assert_eq!(tab_insert_slot(&rects, 10.0), 0);
+    assert_eq!(tab_insert_slot(&rects, 95.0), 1);
+    assert_eq!(tab_insert_slot(&rects, 160.0), 2);
+    assert_eq!(tab_insert_slot(&rects, 380.0), 3);
+    assert_eq!(tab_slot_x(&rects, 1, strip), 95.0);
+    assert_eq!(tab_slot_x(&rects, 0, strip), -2.0);
+    assert_eq!(tab_slot_x(&rects, 3, strip), 292.0);
+    assert_eq!(tab_slot_x(&[], 0, strip), 0.0);
+    let tabs = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()].map(WorkspaceTab::Session);
+    assert_eq!(
+        tab_insert_index(&tabs, &tabs[0], 2),
+        1,
+        "moving right skips its own hole"
+    );
+    assert_eq!(
+        tab_insert_index(&tabs, &tabs[2], 1),
+        1,
+        "moving left keeps the slot"
+    );
+    let other = WorkspaceTab::Session(Uuid::new_v4());
+    assert_eq!(tab_insert_index(&tabs, &other, 3), 3, "from another row");
 }
 
 #[test]
