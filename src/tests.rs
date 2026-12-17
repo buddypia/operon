@@ -81169,6 +81169,91 @@ fn session_285_dragging_a_row_reorders_its_tabs() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Change 354: a tab dragged within its own row lands in the gap the pointer
+/// is in, marked by a vertical bar, not only when released on a title.
+#[test]
+fn tab_354_dragging_a_tab_into_a_gap_reorders_the_row() {
+    let root = temporary_directory("tab-354-gap-drag");
+    let names = ["oldest", "middle", "newest"];
+    let (mut app, _project, _ids) = session_285_app(&root, &names);
+    let ctx = egui::Context::default();
+    let output = session_285_frame(&mut app, &ctx);
+    let before = session_285_tabs(&output, &names);
+    let tab = |name: &str| {
+        let right = column_right(&output);
+        drawn_text_rects(&output, |text| text == name)
+            .into_iter()
+            .find(|rect| rect.left() > right)
+            .unwrap()
+    };
+    // The first tab into the gap between the second and the third.
+    let (first, second, third) = (tab(&before[0]), tab(&before[1]), tab(&before[2]));
+    let gap = egui::pos2((second.right() + third.left()) / 2.0, second.center().y);
+    workspace_pointer_frame(
+        &mut app,
+        &ctx,
+        vec![
+            egui::Event::PointerMoved(first.center()),
+            column_181_button(first.center(), true),
+        ],
+    );
+    for step in 1..=4 {
+        let pos = first.center() + (gap - first.center()) * (step as f32 / 4.0);
+        workspace_pointer_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    let hovering = workspace_pointer_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(gap)]);
+    let bar = hovering.shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::LineSegment { points, .. }
+            if points[0].x == points[1].x
+                && points[0].x > second.right()
+                && points[0].x < third.left())
+    });
+    assert!(bar, "a vertical bar marks the gap between the two tabs");
+    assert!(
+        drawn_text_rects(&hovering, |text| text
+            == pane_drop_hint(PaneDrop::Center, false))
+        .is_empty(),
+        "over the tab row the pane's split hint stays away"
+    );
+    workspace_pointer_frame(&mut app, &ctx, vec![column_181_button(gap, false)]);
+    let output = session_285_frame(&mut app, &ctx);
+    assert_eq!(
+        session_285_tabs(&output, &names),
+        vec![before[1].clone(), before[0].clone(), before[2].clone()],
+        "the tab lands between the two"
+    );
+    assert_eq!(app.workspace.groups.len(), 1, "no split");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tab_354_insert_slot_and_index() {
+    let rects = [0.0_f32, 100.0, 200.0]
+        .map(|x| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(90.0, 20.0)));
+    let strip = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 20.0));
+    assert_eq!(tab_insert_slot(&rects, 10.0), 0);
+    assert_eq!(tab_insert_slot(&rects, 95.0), 1);
+    assert_eq!(tab_insert_slot(&rects, 160.0), 2);
+    assert_eq!(tab_insert_slot(&rects, 380.0), 3);
+    assert_eq!(tab_slot_x(&rects, 1, strip), 95.0);
+    assert_eq!(tab_slot_x(&rects, 0, strip), -2.0);
+    assert_eq!(tab_slot_x(&rects, 3, strip), 292.0);
+    assert_eq!(tab_slot_x(&[], 0, strip), 0.0);
+    let tabs = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()].map(WorkspaceTab::Session);
+    assert_eq!(
+        tab_insert_index(&tabs, &tabs[0], 2),
+        1,
+        "moving right skips its own hole"
+    );
+    assert_eq!(
+        tab_insert_index(&tabs, &tabs[2], 1),
+        1,
+        "moving left keeps the slot"
+    );
+    let other = WorkspaceTab::Session(Uuid::new_v4());
+    assert_eq!(tab_insert_index(&tabs, &other, 3), 3, "from another row");
+}
+
 #[test]
 fn session_285_dragging_a_tab_reorders_the_rows() {
     let root = temporary_directory("session-285-tab-drag");
