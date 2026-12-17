@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/feature/terminal-file-drop")
+ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 1800
 
