@@ -6426,6 +6426,16 @@ impl OperonApp {
                     let cursor = self.terminal_cursors.get(&session_id).copied();
 
                     self.request_initial_pane_output_if_needed(session);
+                    self.forward_terminal_wheel(
+                        ui,
+                        session_id,
+                        cursor,
+                        egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(terminal_w, terminal_height),
+                        ),
+                        cell,
+                    );
 
                     let fallback_holder = if self.terminal_layouts.contains_key(&session_id)
                         || self.terminal_fallback_layouts.contains_key(&session_id)

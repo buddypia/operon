@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extended `.gitignore` to cover macOS metadata (`._*`, `.Spotlight-V100`, `.Trashes`), editor configurations (`.idea/`, `.vscode/`, `*.swp`), and Rust tooling artifacts (`*.rs.bk`, `*.profraw`, `*.profdata`).
 
 ### Changed
+- The mouse wheel over a full-screen CLI (Claude Code, or any program on the alternate screen) scrolls that CLI's own history, as in a native terminal (change 355): the wheel goes to it as mouse reports in the encoding it asked for, or as ↑/↓, instead of moving Operon's view of a screen that had no history to show. Shells and other normal-screen output still scroll in the pane as before.
 - The two-second session poll asks tmux once for every session's liveness (change 344): one `tmux list-panes -a` replaces one or two `list-panes` per session, so twenty idle agents start about twenty fewer processes a tick. Each agent's screen is still captured for its preview. A session is now matched by its exact name, where `-t` could fall back to a window of that name or a longer session name.
 - Session column top label is now a quiet 「セッション一覧」 (12.5px muted), project names use the 15px section scale, and pinned sessions place `ICON_PIN` to the left of the agent mark in both the sidebar gutter (keeping marks aligned) and central workspace tabs.
 - Page titles are larger (24px) with room under the toolbar; the session column's 「プロジェクト」 heading reads above the project names; session rows are 28px tall and indented under their project's name.
