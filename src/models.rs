@@ -249,6 +249,10 @@ pub(crate) enum RetryTmuxAction {
 pub(crate) enum TerminalInput {
     Text(String),
     Key(String),
+    /// Text handed over as one paste — bracketed when the pane's program
+    /// asked for bracketed paste — the way a terminal hands over files
+    /// dropped on it, so an agent CLI can attach an image by its path.
+    Paste(String),
 }
 
 /// The cursor tmux reports, in its own grid coordinates.

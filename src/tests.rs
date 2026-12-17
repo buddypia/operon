@@ -113919,3 +113919,143 @@ pub(crate) fn project_rename_i18n_translations() {
         }
     });
 }
+
+/// Files dropped on a terminal are typed as Terminal.app types them: each
+/// path `\`-escaped, followed by a space, non-ASCII left as it is.
+#[test]
+fn terminal_drop_text_escapes_paths_like_a_terminal() {
+    assert_eq!(
+        terminal_drop_text([Path::new(
+            "/Users/me/Desktop/スクリーンショット 2026-12-17 (1).png"
+        )]),
+        Some(r"/Users/me/Desktop/スクリーンショット\ 2026-12-17\ \(1\).png ".to_owned())
+    );
+    assert_eq!(
+        terminal_drop_text([Path::new("/a/b.txt"), Path::new("/c/it's&$x;")]),
+        Some(r"/a/b.txt /c/it\'s\&\$x\; ".to_owned())
+    );
+    assert_eq!(terminal_drop_text([Path::new("")]), None);
+}
+
+/// A paste goes through a buffer of the session's own, bracketed by tmux
+/// when the agent asked for bracketed paste, and in order with other input.
+#[test]
+fn terminal_paste_reaches_tmux_as_a_bracketed_paste() {
+    let arguments = tmux_send_input_arguments(
+        "s",
+        &[
+            TerminalInput::Paste("/a/b.png ".into()),
+            TerminalInput::Key("Enter".into()),
+        ],
+    );
+    let expected: Vec<String> = [
+        "set-buffer",
+        "-b",
+        "paste-s",
+        "--",
+        "/a/b.png ",
+        ";",
+        "paste-buffer",
+        "-p",
+        "-d",
+        "-b",
+        "paste-s",
+        "-t",
+        "s",
+        ";",
+        "send-keys",
+        "-t",
+        "s",
+        "Enter",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_eq!(arguments, expected);
+}
+
+/// A file dropped while a live session's pane is in front is pasted into it
+/// as its path — what lets Claude Code, Codex and Antigravity attach a
+/// dropped image; with no pane in front a drop still goes to the projects.
+#[test]
+fn dropped_file_is_pasted_into_the_terminal_in_front() {
+    let (root, mut app, _first, second) = reply_279_app("terminal-file-drop");
+    let image = root.join("shot 1.png");
+    fs::write(&image, b"png").unwrap();
+    let ctx = egui::Context::default();
+    reply_279_frame(&mut app, &ctx, Some(second), Vec::new());
+    let target = app.terminal_drop_target;
+    assert_eq!(target, Some(second), "前面のペインがドロップ先になりません");
+
+    app.route_dropped_files(vec![dropped_file(image.clone())], target);
+    assert_eq!(
+        reply_279_queued(&app, second),
+        vec![TerminalInput::Paste(format!(
+            r"{}/shot\ 1.png ",
+            root.display()
+        ))]
+    );
+
+    let projects = app.store.projects.len();
+    app.route_dropped_files(vec![dropped_file(image)], None);
+    assert_eq!(reply_279_queued(&app, second).len(), 1);
+    assert_eq!(app.store.projects.len(), projects);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 357, exhaustively. Every printable ASCII character and tab, in a
+/// path, comes back from a real `/bin/sh` as itself once escaped; and in every
+/// state of the folder picker, the launch sheet and the pane in front, a drop
+/// is pasted into the terminal exactly when nothing that takes folders is in
+/// front of a live pane.
+#[test]
+fn model_check_357_terminal_drop_escapes_every_character_and_routes_every_state() {
+    let paths: Vec<String> = (0x20u8..0x7f)
+        .chain([b'\t'])
+        .map(|byte| format!("/a{}b", byte as char))
+        .collect();
+    let mut script = String::from("printf '%s\\n' ");
+    for path in &paths {
+        let text = terminal_drop_text([Path::new(path)]).expect("a path");
+        assert!(text.ends_with(' '), "{path:?} → {text:?}");
+        script.push_str(&text);
+    }
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let read: Vec<String> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(read, paths, "シェルが読み戻したパスが元と違います");
+
+    let (root, mut app, _first, second) = reply_279_app("model-check-357");
+    let file = root.join("shot.png");
+    fs::write(&file, b"png").unwrap();
+    for picker in [false, true] {
+        for sheet in [false, true] {
+            for target in [None, Some(second)] {
+                app.folder_picker = None;
+                app.launch_sheet_open = sheet;
+                if picker {
+                    app.open_folder_picker(FolderPickerTarget::Projects);
+                    assert!(app.folder_picker.is_some());
+                }
+                app.terminal_input_queue.remove(&second);
+                assert_eq!(app.launch_sheet_shows(), sheet && !picker);
+                let pastes = !picker && !app.launch_sheet_shows() && target.is_some();
+                assert_eq!(app.dropped_files_paste_into(target).is_some(), pastes);
+                app.route_dropped_files(vec![dropped_file(file.clone())], target);
+                let queued = reply_279_queued(&app, second);
+                assert_eq!(
+                    matches!(queued.as_slice(), [TerminalInput::Paste(_)]),
+                    pastes,
+                    "picker={picker} sheet={sheet} target={target:?}: {queued:?}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}

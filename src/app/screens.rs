@@ -6100,6 +6100,9 @@ impl OperonApp {
         } else {
             !split || self.selected_session == Some(session_id)
         };
+        if focused && session.status == SessionStatus::Active {
+            self.terminal_drop_target = Some(session_id);
+        }
         if focused {
             if let Some(wait) = self.poll_terminal_echo(session_id, Instant::now()) {
                 ui.ctx().request_repaint_after(wait);
