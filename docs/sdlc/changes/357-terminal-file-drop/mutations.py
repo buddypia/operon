@@ -17,8 +17,8 @@ CHECKS = [["cargo", "test", "--locked", "--manifest-path", str(ROOT / "Cargo.tom
 
 MUTATIONS = {
     "the-focused-live-pane-is-never-the-drop-target": (
-        ROOT / "src/app/screens.rs",
-        "self.terminal_drop_target = Some(session_id);",
+        ROOT / "src/app/terminal_output.rs",
+        "self.terminal_drop_target = Some(session.id);",
         "self.terminal_drop_target = None;",
     ),
     "a-drop-on-the-terminal-pastes-nothing": (

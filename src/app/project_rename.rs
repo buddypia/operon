@@ -5,6 +5,8 @@ pub(crate) enum ProjectHeadingMenuAction {
     Rename,
     ResetName,
     AddProject,
+    /// Into a group, or out of one with `None` (change 353).
+    Regroup(Option<Uuid>),
     Remove,
 }
 
@@ -87,6 +89,7 @@ pub(crate) fn ui_project_heading_menu(
     ui: &mut egui::Ui,
     palette: &Palette,
     custom_named: bool,
+    (groups, in_group): (&[(Uuid, String)], Option<Uuid>),
 ) -> Option<ProjectHeadingMenuAction> {
     let mut action = None;
     if menu_item(ui, palette, ICON_START, tr("セッションを開始"), false).clicked() {
@@ -104,6 +107,9 @@ pub(crate) fn ui_project_heading_menu(
     }
     if OperonApp::ui_column_add_project_item(ui, palette) {
         action = Some(ProjectHeadingMenuAction::AddProject);
+    }
+    if let Some(choice) = OperonApp::ui_project_group_items(ui, palette, groups, in_group) {
+        action = Some(ProjectHeadingMenuAction::Regroup(choice));
     }
     // Removal asks in the detail, where the project is shown whole (change 329).
     if menu_item(ui, palette, ICON_DELETE, tr("プロジェクトを削除"), true).clicked() {

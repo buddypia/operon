@@ -1129,6 +1129,18 @@ impl OperonApp {
         self.refresh_terminal_search(session_id);
     }
 
+    /// What the focused pane does each frame: poll for its echo, and stand
+    /// as the target of files dropped on the window while its session is
+    /// live (change 357).
+    pub(crate) fn focused_terminal_pane_frame(&mut self, ctx: &egui::Context, session: &Session) {
+        if session.status == SessionStatus::Active {
+            self.terminal_drop_target = Some(session.id);
+        }
+        if let Some(wait) = self.poll_terminal_echo(session.id, Instant::now()) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
     /// Re-read the pane while its echo may still be on the way, and say how
     /// long until the next look; `None` when a `tmux -C` watcher is live, once
     /// nobody has typed for `TERMINAL_ECHO_WINDOW`, or while a capture is in flight.

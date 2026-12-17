@@ -59630,6 +59630,7 @@ pub(crate) fn test_change_181_column_keeps_todays_order_until_arranged() {
         sessions: Vec::new(),
         unfolded: Vec::new(),
         pinned: Vec::new(),
+        groups: Vec::new(),
     };
     sort_column_projects(&mut projects, &arrangement);
     assert_eq!(
@@ -59653,6 +59654,7 @@ pub(crate) fn test_change_181_column_keeps_todays_order_until_arranged() {
         sessions: vec![one.id, three.id],
         unfolded: Vec::new(),
         pinned: Vec::new(),
+        groups: Vec::new(),
     };
     sort_column_sessions(&mut sessions, &arrangement);
     assert_eq!(ids(&sessions), [two.id, one.id, three.id]);
@@ -59675,6 +59677,7 @@ pub(crate) fn test_change_181_column_keeps_todays_order_until_arranged() {
         sessions: vec![column.second, column.first, column.third],
         unfolded: Vec::new(),
         pinned: Vec::new(),
+        groups: Vec::new(),
     };
     let texts = column_181_settled(&mut column.app, &context, 700.0);
     assert_eq!(
@@ -59991,6 +59994,7 @@ pub(crate) fn test_change_181_arrangement_file_is_bounded_and_fails_towards_defa
         sessions: vec![Uuid::new_v4(), Uuid::new_v4()],
         unfolded: vec![Uuid::new_v4()],
         pinned: Vec::new(),
+        groups: Vec::new(),
     };
     save_session_arrangement(&data_file, &arrangement).unwrap();
     assert_eq!(load_session_arrangement(&data_file), arrangement);
@@ -70919,7 +70923,7 @@ pub(crate) fn session_column_project_heading_keeps_its_operations() {
         "toggle_project_fold",
         "open_project_session_setup(project.id)",
         "Some(ColumnDrag::Project(project.id))",
-        "targets.push(project.id,",
+        "targets.push_project(project_id, card.response.rect, in_group, project.unsorted)",
         "open_detail = Some(project_id)",
     ] {
         assert!(
@@ -113412,6 +113416,310 @@ pub(crate) fn remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command() {
     fs::remove_dir_all(&root).ok();
 }
 
+// ── Change 353: project groups in the session column ────────────────────────
+
+#[test]
+pub(crate) fn change_353_tree_moves_projects_into_out_of_and_among_groups() {
+    let [a, b, c, g] = [(); 4].map(|_| Uuid::new_v4());
+    let mut arrangement = SessionArrangement {
+        groups: vec![ProjectGroup {
+            id: g,
+            name: "仕事".into(),
+            projects: vec![b],
+            folded: false,
+        }],
+        ..Default::default()
+    };
+    arrangement.projects = vec![a, g, b, c];
+    let ordered = [a, b, c];
+    let tree = column_tree(&ordered, &arrangement);
+    assert_eq!(
+        tree,
+        [
+            ColumnItem::Project(a),
+            ColumnItem::Group {
+                id: g,
+                members: vec![b]
+            },
+            ColumnItem::Project(c),
+        ]
+    );
+
+    // Into the group, before its member.
+    let mut moved = tree.clone();
+    assert!(move_in_tree(
+        &mut moved,
+        c,
+        ColumnDrop::Group {
+            group: g,
+            before: Some(b)
+        }
+    ));
+    assert_eq!(
+        moved,
+        [
+            ColumnItem::Project(a),
+            ColumnItem::Group {
+                id: g,
+                members: vec![c, b]
+            },
+        ]
+    );
+    // Out of the group, to the top.
+    assert!(move_in_tree(
+        &mut moved,
+        b,
+        ColumnDrop::Top { before: Some(a) }
+    ));
+    assert_eq!(moved[0], ColumnItem::Project(b));
+    // The group moves whole, and never into a group.
+    assert!(move_in_tree(
+        &mut moved,
+        g,
+        ColumnDrop::Top { before: Some(a) }
+    ));
+    assert_eq!(
+        moved,
+        [
+            ColumnItem::Project(b),
+            ColumnItem::Group {
+                id: g,
+                members: vec![c]
+            },
+            ColumnItem::Project(a),
+        ]
+    );
+    assert!(!move_in_tree(
+        &mut moved,
+        g,
+        ColumnDrop::Group {
+            group: g,
+            before: None
+        }
+    ));
+    // Where it already is: no move.
+    assert!(!move_in_tree(
+        &mut moved,
+        c,
+        ColumnDrop::Group {
+            group: g,
+            before: None
+        }
+    ));
+
+    // Written back: members and the flattened order.
+    write_column_tree(&mut arrangement, &moved);
+    assert_eq!(arrangement.groups[0].projects, [c]);
+    assert_eq!(arrangement.projects, [b, g, c, a]);
+    assert_eq!(column_tree(&ordered, &arrangement), moved);
+
+    // A project two groups list belongs to the first; a gone one is dropped.
+    let gone = Uuid::new_v4();
+    let h = Uuid::new_v4();
+    arrangement.groups.push(ProjectGroup {
+        id: h,
+        name: "趣味".into(),
+        projects: vec![c, gone],
+        folded: false,
+    });
+    let tree = column_tree(&ordered, &arrangement);
+    assert!(tree.contains(&ColumnItem::Group {
+        id: h,
+        members: Vec::new()
+    }));
+}
+
+#[test]
+pub(crate) fn change_353_drop_geometry_reads_the_group_block() {
+    let rect = |top: f32, bottom: f32| {
+        egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(200.0, bottom))
+    };
+    let [a, g, m] = [(); 3].map(|_| Uuid::new_v4());
+    let header = rect(30.0, 50.0);
+    let member = rect(54.0, 74.0);
+    let block = header.union(member);
+    let top = [(a, rect(0.0, 26.0)), (g, block)];
+    let blocks = [GroupBlock {
+        id: g,
+        header,
+        block,
+        members: vec![(m, member)],
+    }];
+    let at = |y: f32| project_drop_at(egui::pos2(10.0, y), &top, &blocks, 4.0, 4.0).0;
+    assert_eq!(at(5.0), ColumnDrop::Top { before: Some(a) });
+    assert_eq!(
+        at(35.0),
+        ColumnDrop::Top { before: Some(g) },
+        "the heading's upper half is before the group"
+    );
+    assert_eq!(
+        at(45.0),
+        ColumnDrop::Group {
+            group: g,
+            before: Some(m)
+        }
+    );
+    assert_eq!(
+        at(70.0),
+        ColumnDrop::Group {
+            group: g,
+            before: None
+        },
+        "the block's last half-row appends to the group"
+    );
+    assert_eq!(at(90.0), ColumnDrop::Top { before: None });
+
+    // A folded or empty group takes the project last, shown by its outline.
+    let blocks = [GroupBlock {
+        id: g,
+        header,
+        block: header,
+        members: Vec::new(),
+    }];
+    let (drop, mark) = project_drop_at(egui::pos2(10.0, 45.0), &top, &blocks, 4.0, 4.0);
+    assert_eq!(
+        drop,
+        ColumnDrop::Group {
+            group: g,
+            before: None
+        }
+    );
+    assert_eq!(mark, Some(DropMark::Outline(header)));
+    // A dragged group only ever lands among the top-level items.
+    assert_eq!(
+        group_drop_at(egui::pos2(10.0, 45.0), &top, 4.0).0,
+        ColumnDrop::Top { before: Some(g) }
+    );
+    assert_eq!(
+        group_drop_at(egui::pos2(10.0, 60.0), &top, 4.0).0,
+        ColumnDrop::Top { before: None }
+    );
+}
+
+#[test]
+pub(crate) fn change_353_groups_persist_and_old_files_still_load() {
+    let mut column = ArrangedColumn::new("change-353-persist");
+    let group = column.app.create_project_group();
+    assert_eq!(column.app.renaming_group, Some(group));
+    column.app.group_rename_input = "  仕事  ".into();
+    column.app.finish_group_rename(true);
+    assert!(column.app.apply_column_drop(
+        column.beta,
+        ColumnDrop::Group {
+            group,
+            before: None
+        }
+    ));
+    let reopened = column.reopened();
+    assert_eq!(reopened.session_arrangement.groups.len(), 1);
+    let saved = &reopened.session_arrangement.groups[0];
+    assert_eq!(saved.name, "仕事");
+    assert_eq!(saved.projects, [column.beta]);
+    assert_eq!(
+        reopened.project_column_tree(),
+        [
+            ColumnItem::Group {
+                id: group,
+                members: vec![column.beta]
+            },
+            ColumnItem::Project(column.alpha),
+        ]
+    );
+    // The terminal page's flat list draws grouped projects together.
+    let mut projects = column.app.store.projects.iter().collect::<Vec<_>>();
+    sort_column_projects(&mut projects, &column.app.session_arrangement);
+    assert_eq!(
+        projects.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [column.beta, column.alpha]
+    );
+
+    // A blank name keeps the old one; deleting keeps the members in place.
+    column.app.begin_group_rename(group);
+    column.app.group_rename_input = "   ".into();
+    column.app.finish_group_rename(true);
+    assert_eq!(column.app.session_arrangement.groups[0].name, "仕事");
+    column.app.delete_project_group(group);
+    assert!(column.app.session_arrangement.groups.is_empty());
+    assert_eq!(
+        column.app.project_column_tree(),
+        [
+            ColumnItem::Project(column.beta),
+            ColumnItem::Project(column.alpha)
+        ]
+    );
+
+    // A file from before groups existed reads with none.
+    let old: SessionArrangement =
+        serde_json::from_str(r#"{"projects":[],"sessions":[],"unfolded":[],"pinned":[]}"#).unwrap();
+    assert!(old.groups.is_empty());
+}
+
+#[test]
+pub(crate) fn change_353_dragging_a_project_onto_a_group_heading_files_it() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let mut column = ArrangedColumn::new("change-353-drag");
+        column.app.page = Page::Sessions;
+        column.app.session_library_open = false;
+        column.app.show_session_inspector = false;
+        let group = column.app.create_project_group();
+        column.app.group_rename_input = "仕事".into();
+        column.app.finish_group_rename(true);
+        let ctx = egui::Context::default();
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let heading = column_rect(&output, "仕事").expect("the group heading is drawn");
+        let beta = column_rect(&output, "beta").expect("beta is drawn");
+        assert!(heading.top() < beta.top(), "a new group heads the column");
+
+        // Press on beta's name, hold it over the heading's lower half, let go.
+        let from = beta.center();
+        let to = egui::pos2(heading.center().x, heading.center().y + 4.0);
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        sidebar_302_frame(
+            &mut column.app,
+            &ctx,
+            vec![egui::Event::PointerMoved(from), press(from, true)],
+        );
+        for step in 1..=4 {
+            let pos = from + (to - from) * (step as f32 / 4.0);
+            sidebar_302_frame(&mut column.app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        }
+        sidebar_302_frame(&mut column.app, &ctx, vec![press(to, false)]);
+        assert_eq!(
+            column.app.session_arrangement.groups[0].projects,
+            [column.beta],
+            "beta was dropped into the group"
+        );
+
+        // Drawn indented under the heading.
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let heading = column_rect(&output, "仕事").unwrap();
+        let beta = column_rect(&output, "beta").unwrap();
+        let alpha = column_rect(&output, "alpha").unwrap();
+        assert!(heading.top() < beta.top() && beta.top() < alpha.top());
+        assert!(
+            beta.left() >= alpha.left() + PROJECT_GROUP_INDENT - 1.0,
+            "a member sits in from a top-level project: {beta:?} vs {alpha:?}"
+        );
+
+        // Folding the group hides its member.
+        column.app.toggle_group_fold(group);
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let right = column_right(&output);
+        let texts = text_positions(&output)
+            .into_iter()
+            .filter(|(_, pos)| pos.x < right)
+            .map(|(t, p)| format!("{t}@{p:?}"))
+            .collect::<Vec<_>>();
+        assert!(column_rect(&output, "beta").is_none(), "{texts:#?}");
+        assert!(column_rect(&output, "仕事").is_some());
+    });
+}
+
 #[test]
 fn session_new_tab_appends_at_rightmost_with_arrangement_and_pins() {
     let root = temporary_directory("session-new-rightmost");
@@ -114058,4 +114366,189 @@ fn model_check_357_terminal_drop_escapes_every_character_and_routes_every_state(
         }
     }
     fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn workspace_pane_place_and_confirm_keep_root_folder_empty() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (mut app, project, root) = launch_screen_fixture("pane-root-folder");
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.project_id = project.id;
+        session.worktree_path = Some(project.path.clone());
+        let session_id = session.id;
+        app.store.sessions.push(session);
+        app.select_session(session_id);
+
+        let (found_project, path) = app.workspace_pane_place(None).expect("pane place");
+        assert_eq!(found_project.id, project.id);
+        assert!(
+            path.is_empty(),
+            "root folder must map to project root, not worktree path: {path:?}"
+        );
+
+        app.recent_agent_settings.agents.insert(
+            "claude".into(),
+            AgentLaunchSettings {
+                mode: "bypassPermissions".into(),
+                ..Default::default()
+            },
+        );
+        app.launch_workspace_agent(crate::launch_menu::LaunchPlace::Pane(None), "claude");
+        assert!(app.launch_sheet_open);
+        assert!(app.session_path_input.is_empty());
+        assert_eq!(app.session_path_project, None);
+
+        let context = egui::Context::default();
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            texts.iter().any(|t| t == tr("プロジェクト直下")),
+            "root launch shows プロジェクト直下: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "worktree"),
+            "root launch must not show worktree: {texts:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn column_project_add_and_launch_setup_clear_stale_worktree_state() {
+    let (mut app, project_a, root) = launch_screen_fixture("column-stale-wt");
+    let project_b_dir = root.join("project-b");
+    let wt_a = root.join("wt-a");
+    fs::create_dir_all(&project_b_dir).unwrap();
+    fs::create_dir_all(&wt_a).unwrap();
+    let mut dep_a = test_session(Uuid::new_v4(), SessionStatus::Active);
+    dep_a.project_id = project_a.id;
+    let dep_a_id = dep_a.id;
+    app.store.sessions.push(dep_a);
+
+    app.page = Page::Sessions;
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_a.id);
+    app.depends_on_input = Some(dep_a_id);
+
+    app.apply_column_project_folder(Some(project_b_dir.clone()));
+
+    let project_b_id = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id != project_a.id)
+        .expect("project B registered")
+        .id;
+    assert_eq!(app.selected_project, Some(project_b_id));
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    assert_eq!(app.depends_on_input, None);
+    assert!(notice_is_brief(&app.notice, &app.brief_notice));
+
+    // Even if `selected_project` already points to project B without calling `select_project`,
+    // `open_project_session_setup` drops foreign paths, redundant root paths, and foreign deps.
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_a.id);
+    app.depends_on_input = Some(dep_a_id);
+    app.open_project_session_setup(project_b_id);
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    assert_eq!(app.depends_on_input, None);
+
+    app.session_path_input = project_b_dir.display().to_string();
+    app.session_path_project = Some(project_b_id);
+    app.open_project_session_setup(project_b_id);
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+
+    // Launching clears the worktree path once the session is queued/started.
+    let mut dep_b = test_session(Uuid::new_v4(), SessionStatus::Active);
+    dep_b.project_id = project_b_id;
+    let dep_b_id = dep_b.id;
+    app.store.sessions.push(dep_b);
+    app.select_agent("gemini");
+    app.session_path_input = wt_a.display().to_string();
+    app.session_path_project = Some(project_b_id);
+    app.depends_on_input = Some(dep_b_id);
+    app.launch_session();
+    assert!(app.session_path_input.is_empty());
+    assert_eq!(app.session_path_project, None);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn switching_launch_project_preserves_pinned_acknowledgement_only() {
+    let (mut app, project, root) = launch_screen_fixture("switch-pinned-ack");
+    let other_dir = root.join("other");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other = Project {
+        id: Uuid::new_v4(),
+        name: "other".into(),
+        path: other_dir.canonicalize().unwrap(),
+        added_at: 0,
+    };
+    app.store.projects.push(other.clone());
+    app.page = Page::Home;
+
+    app.select_agent("gemini");
+    app.toggle_launch_flag(agent_flag("gemini", "skip-permissions").unwrap(), true);
+    app.acknowledged_launch = Some(app.pending_launch());
+    app.pin_launch_settings();
+
+    app.open_project_session_setup(project.id);
+    assert!(app.launch_acknowledged());
+    assert!(app.launch_ready(&project));
+
+    app.switch_launch_project(other.id);
+    assert!(
+        app.launch_acknowledged(),
+        "pinned acknowledgement survives project switch when form still matches pin"
+    );
+    assert!(app.launch_ready(&other));
+
+    // Editing away from the pin before switching still clears consent.
+    app.select_agent("claude");
+    app.toggle_launch_flag(agent_flag("claude", "skip-permissions").unwrap(), true);
+    app.acknowledged_launch = Some(app.pending_launch());
+    app.switch_launch_project(project.id);
+    assert!(
+        !app.launch_acknowledged(),
+        "edited/unpinned dangerous settings still require fresh consent"
+    );
+    assert!(!app.launch_ready(&project));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn launch_sheet_footer_hides_brief_success_notices_and_shows_refusals() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (mut app, project, root) = launch_screen_fixture("sheet-notice-filter");
+        app.open_project_session_setup(project.id);
+        let success = tr("エージェントセッションを起動し、アプリ内ターミナルで開きました。");
+        app.persist_external_transition(
+            success,
+            tr("エージェントセッションは tmux で起動しました"),
+        );
+
+        let context = egui::Context::default();
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            !texts.iter().any(|t| t == success),
+            "brief success toast must not show in launch sheet footer: {texts:?}"
+        );
+
+        let refusal = tr("その作業ディレクトリは別のプロジェクト用に選択されています。worktree を選び直してください。");
+        app.notice = Some(refusal.into());
+        let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+        let texts = painted_texts(&drawn);
+        assert!(
+            texts.iter().any(|t| t == refusal),
+            "persistent launch refusal must remain visible in launch sheet footer: {texts:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    });
 }
