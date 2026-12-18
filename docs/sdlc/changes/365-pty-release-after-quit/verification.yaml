@@ -9,7 +9,7 @@
 # on as a pure function and I3 the same reading from a real pane (skipped
 # where tmux is absent). I4 undoes every "keep it running" condition in turn
 # and requires a test to fail.
-digest: "55f5dbde00e1e05a"
+digest: "22d8d5c49aba6880"
 
 obligations:
   - F1 empirical-test :: cargo test --locked closed_365_a_relaunch_restores_only_the_sessions_still_on_screen
