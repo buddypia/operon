@@ -72467,49 +72467,173 @@ pub(crate) fn session_253_rename_from_sidebar_and_tab() {
 
 #[test]
 pub(crate) fn session_253_numbered_defaults() {
-    let root = temporary_directory("session-253-numbers");
-    let (mut app, first, _) = app_with_two_sessions(&root);
-    let project = app.store.sessions[0].project_id;
-    assert_eq!(app.next_session_name(Uuid::new_v4()), "セッション1");
-    assert_eq!(app.next_session_name(project), "セッション3");
-    app.store.sessions[0].name = "Session 3".into();
-    assert_eq!(app.next_session_name(project), "セッション4");
-    app.store.sessions[1].name = "세션 4".into();
-    assert_eq!(app.next_session_name(project), "セッション5");
-    assert_eq!(session_name_number("セッション10"), Some(10));
-    assert_eq!(session_name_number("Session notes"), None);
-    app.begin_session_rename(
-        &app.store
-            .sessions
-            .iter()
-            .find(|s| s.id == first)
-            .unwrap()
-            .clone(),
-    );
-    assert_eq!(app.rename_input, "Session 3");
-    fs::remove_dir_all(root).unwrap();
-    let (mut app, project, root) = launch_screen_fixture("verifier-253-queued");
-    let mut parent = test_session(Uuid::new_v4(), SessionStatus::Active);
-    parent.project_id = project.id;
-    let parent_id = parent.id;
-    app.store.sessions.push(parent);
-    app.selected_agent = "gemini".into();
-    app.goal_input = "調査を始めて".into();
-    app.depends_on_input = Some(parent_id);
-    app.launch_session();
-    assert_eq!(app.store.sessions.len(), 2, "{:?}", app.notice);
-    assert_eq!(app.store.sessions[1].status, SessionStatus::Queued);
-    assert_eq!(app.store.sessions[1].name, "セッション2");
-    app.session_name_input = "自分で付けた名前".into();
-    app.goal_input = "別の依頼".into();
-    app.depends_on_input = Some(parent_id);
-    app.launch_session();
-    assert_eq!(app.store.sessions[2].name, "自分で付けた名前");
-    assert_eq!(
-        load_store(&app.data_file).unwrap().sessions[1].name,
-        "セッション2"
-    );
-    fs::remove_dir_all(root).unwrap();
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("session-253-numbers");
+        let (mut app, first, _) = app_with_two_sessions(&root);
+        let project = app.store.sessions[0].project_id;
+        assert_eq!(app.next_session_name(Uuid::new_v4()), "セッション1");
+        assert_eq!(app.next_session_name(project), "セッション1");
+        app.store.sessions[0].name = "Session 1".into();
+        assert_eq!(app.next_session_name(project), "セッション2");
+        app.store.sessions[1].name = "세션 2".into();
+        assert_eq!(app.next_session_name(project), "セッション3");
+        assert_eq!(session_name_number("セッション10"), Some(10));
+        assert_eq!(session_name_number("Session notes"), None);
+        app.begin_session_rename(
+            &app.store
+                .sessions
+                .iter()
+                .find(|s| s.id == first)
+                .unwrap()
+                .clone(),
+        );
+        assert_eq!(app.rename_input, "Session 1");
+        fs::remove_dir_all(root).unwrap();
+        let (mut app, project, root) = launch_screen_fixture("verifier-253-queued");
+        let mut parent = test_session(Uuid::new_v4(), SessionStatus::Active);
+        parent.project_id = project.id;
+        parent.name = "セッション1".into();
+        let parent_id = parent.id;
+        app.store.sessions.push(parent);
+        app.selected_agent = "gemini".into();
+        app.goal_input = "調査を始めて".into();
+        app.depends_on_input = Some(parent_id);
+        app.launch_session();
+        assert_eq!(app.store.sessions.len(), 2, "{:?}", app.notice);
+        assert_eq!(app.store.sessions[1].status, SessionStatus::Queued);
+        assert_eq!(app.store.sessions[1].name, "セッション2");
+        app.session_name_input = "自分で付けた名前".into();
+        app.goal_input = "別の依頼".into();
+        app.depends_on_input = Some(parent_id);
+        app.launch_session();
+        assert_eq!(app.store.sessions[2].name, "自分で付けた名前");
+        assert_eq!(
+            load_store(&app.data_file).unwrap().sessions[1].name,
+            "セッション2"
+        );
+        fs::remove_dir_all(root).unwrap();
+    });
+}
+
+#[test]
+pub(crate) fn session_reuses_closed_numbers() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("session-reuses-closed-numbers");
+        let mut app = test_app(root.join("store-v2.json"));
+        let project_a = Uuid::new_v4();
+        let project_b = Uuid::new_v4();
+        app.store.projects.push(Project {
+            id: project_a,
+            path: root.join("proj-a"),
+            name: "proj-a".to_owned(),
+            added_at: now(),
+        });
+        app.store.projects.push(Project {
+            id: project_b,
+            path: root.join("proj-b"),
+            name: "proj-b".to_owned(),
+            added_at: now(),
+        });
+        let push_session =
+            |app: &mut OperonApp, project_id: Uuid, name: &str, status: SessionStatus| {
+                let mut s = test_session(Uuid::new_v4(), status);
+                s.project_id = project_id;
+                s.name = name.to_owned();
+                let id = s.id;
+                app.store.sessions.push(s);
+                id
+            };
+
+        // 1. Open tabs セッション1..3 -> next is セッション4
+        let id1 = push_session(&mut app, project_a, "セッション1", SessionStatus::Active);
+        let id2 = push_session(&mut app, project_a, "セッション2", SessionStatus::Active);
+        let id3 = push_session(&mut app, project_a, "セッション3", SessionStatus::Active);
+        app.select_workspace_project(project_a);
+        assert_eq!(app.next_session_name(project_a), "セッション4");
+
+        // 2. Closing セッション2 via close_session_tab while Active releases 2
+        app.close_session_tab(id2);
+        assert_eq!(app.next_session_name(project_a), "セッション2");
+
+        // 3. Closing セッション1 via close_workspace_tab releases 1 (smallest wins)
+        app.close_workspace_tab(&WorkspaceTab::Session(id1));
+        assert_eq!(app.next_session_name(project_a), "セッション1");
+
+        // 4. Reopening セッション1 tab via reopen_closed_tab reserves 1 again
+        app.reopen_closed_tab();
+        assert_eq!(app.next_session_name(project_a), "セッション2");
+
+        // 5. 42 finished/historical sessions without tabs + open セッション43 -> next is 1
+        app.close_session_tab(id1);
+        app.close_session_tab(id3);
+        app.store.sessions.clear();
+        app.workspace = WorkspaceTabs::default();
+        app.workspace_seen_sessions.clear();
+        app.closed_tabs.clear();
+        let closed_statuses = [
+            SessionStatus::Exited,
+            SessionStatus::Cancelled,
+            SessionStatus::Failed,
+            SessionStatus::Lost,
+        ];
+        for n in 1..=42 {
+            let status = closed_statuses[(n - 1) % closed_statuses.len()].clone();
+            push_session(&mut app, project_a, &format!("セッション{n}"), status);
+        }
+        let id43 = push_session(&mut app, project_a, "セッション43", SessionStatus::Active);
+        app.select_workspace_project(project_a);
+        assert!(app.session_has_a_tab(id43));
+        assert_eq!(app.next_session_name(project_a), "セッション1");
+
+        // 6. A pinned Exited session whose tab remains open still holds its number until unpinned and closed
+        let pinned_exited = push_session(&mut app, project_a, "セッション1", SessionStatus::Exited);
+        app.select_session(pinned_exited);
+        app.toggle_session_pin(pinned_exited);
+        assert_eq!(app.next_session_name(project_a), "セッション2");
+        app.close_session_tab(pinned_exited);
+        assert!(app.session_has_a_tab(pinned_exited));
+        assert_eq!(app.next_session_name(project_a), "セッション2");
+        app.toggle_session_pin(pinned_exited);
+        app.close_session_tab(pinned_exited);
+        assert!(!app.session_has_a_tab(pinned_exited));
+        assert_eq!(app.next_session_name(project_a), "セッション1");
+
+        // 7. Deleting a session (remove_session_record) releases its number
+        let id_to_delete = push_session(&mut app, project_a, "セッション1", SessionStatus::Exited);
+        app.select_session(id_to_delete);
+        assert_eq!(app.next_session_name(project_a), "セッション2");
+        app.remove_session_record(id_to_delete);
+        assert_eq!(app.next_session_name(project_a), "セッション1");
+
+        // 8. Non-active project (project_workspaces) after switching workspace project behaves identically
+        // and does not collide across projects
+        let b1 = push_session(&mut app, project_b, "セッション1", SessionStatus::Active);
+        let b2 = push_session(&mut app, project_b, "セッション2", SessionStatus::Active);
+        app.select_workspace_project(project_b);
+        assert_eq!(app.next_session_name(project_b), "セッション3");
+        // Switch back to project_a so project_b lives in project_workspaces
+        app.select_workspace_project(project_a);
+        assert!(app.project_workspaces.contains_key(&project_b));
+        assert_eq!(app.next_session_name(project_b), "セッション3");
+        app.close_session_tab(b1);
+        assert_eq!(app.next_session_name(project_b), "セッション1");
+        // project_a's open セッション43 doesn't affect project_b, and closing b1 doesn't affect project_a
+        assert_eq!(app.next_session_name(project_a), "セッション1");
+        app.close_session_tab(b2);
+
+        // 9. Cross-language recognition: closed "Session 1" releases 1, open "세션 2" holds 2
+        let en_closed = push_session(&mut app, project_b, "Session 1", SessionStatus::Exited);
+        let ko_open = push_session(&mut app, project_b, "세션 2", SessionStatus::Active);
+        app.select_workspace_project(project_b);
+        assert!(!app.session_has_a_tab(en_closed));
+        assert!(app.session_has_a_tab(ko_open));
+        assert_eq!(app.next_session_name(project_b), "セッション1");
+        let reopened_one = push_session(&mut app, project_b, "セッション1", SessionStatus::Active);
+        app.select_session(reopened_one);
+        assert_eq!(app.next_session_name(project_b), "セッション3");
+
+        fs::remove_dir_all(root).unwrap();
+    });
 }
 
 #[test]

@@ -6576,14 +6576,32 @@ impl OperonApp {
         tf!("セッション{p0}", p0 = number)
     }
 
+    /// Whether `session` is still open (has a workspace tab, or is a live
+    /// session waiting for its first workspace sync) and therefore holds its
+    /// numbered default name. Closed tabs and finished historical records
+    /// release their numbers so new sessions reuse them.
+    pub(crate) fn session_holds_number(&self, session: &Session) -> bool {
+        self.session_has_a_tab(session.id)
+            || (!self.workspace_seen_sessions.contains(&session.id)
+                && matches!(
+                    session.status,
+                    SessionStatus::Queued
+                        | SessionStatus::Starting
+                        | SessionStatus::Active
+                        | SessionStatus::Unknown
+                ))
+    }
+
     pub(crate) fn next_session_name(&self, project: Uuid) -> String {
-        let count = self
-            .store
-            .sessions
-            .iter()
-            .filter(|session| session.project_id == project)
-            .count();
-        self.unused_session_name(project, count + 1)
+        let mut number = 1;
+        while self.store.sessions.iter().any(|session| {
+            session.project_id == project
+                && self.session_holds_number(session)
+                && session_name_number(&session.name) == Some(number)
+        }) {
+            number += 1;
+        }
+        tf!("セッション{p0}", p0 = number)
     }
 
     /// Rewrite only the old automatic launch fallback; no store shape changes.
