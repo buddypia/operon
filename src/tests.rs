@@ -70973,11 +70973,83 @@ pub(crate) fn the_model_check_count_excludes_its_own_search() {
 }
 
 #[test]
-pub(crate) fn session_crumb_names_project_then_title() {
+pub(crate) fn session_crumb_names_group_then_project_then_title() {
+    use crate::app::session_crumb::{session_crumb, CrumbStep};
+    let (group, project, session) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     assert_eq!(
-        crate::app::screens::session_crumb("operon", "レビュー対応"),
-        "operon / レビュー対応"
+        session_crumb(None, (project, "operon"), (session, "レビュー対応")),
+        vec![
+            (CrumbStep::Project(project), "operon".to_owned()),
+            (
+                CrumbStep::Session { project, session },
+                "レビュー対応".to_owned()
+            ),
+        ],
+        "a project outside a group starts the crumb"
     );
+    assert_eq!(
+        session_crumb(
+            Some((group, "仕事")),
+            (project, "operon"),
+            (session, "レビュー対応")
+        ),
+        vec![
+            (CrumbStep::Group(group), "仕事".to_owned()),
+            (CrumbStep::Project(project), "operon".to_owned()),
+            (
+                CrumbStep::Session { project, session },
+                "レビュー対応".to_owned()
+            ),
+        ]
+    );
+}
+
+/// A crumb step opens the column down to it — the group, then the project —
+/// and asks the column to scroll there once.
+#[test]
+pub(crate) fn crumb_step_unfolds_the_column_down_to_it() {
+    use crate::app::session_crumb::CrumbStep;
+    let mut column = ArrangedColumn::new("crumb-reveal");
+    let group = column.app.create_project_group();
+    column.app.finish_group_rename(true);
+    assert!(column.app.apply_column_drop(
+        column.alpha,
+        ColumnDrop::Group {
+            group,
+            before: None
+        }
+    ));
+    column.app.toggle_group_fold(group);
+    column.app.session_arrangement.unfolded.clear();
+    assert!(column.app.session_arrangement.groups[0].folded);
+
+    column.app.reveal_in_column(CrumbStep::Group(group));
+    assert!(!column.app.session_arrangement.groups[0].folded);
+    assert!(
+        column.app.session_arrangement.unfolded.is_empty(),
+        "the group alone opens"
+    );
+    assert_eq!(column.app.column_reveal, Some(group));
+
+    column.app.toggle_group_fold(group);
+    column.app.reveal_in_column(CrumbStep::Session {
+        project: column.alpha,
+        session: column.first,
+    });
+    assert!(!column.app.session_arrangement.groups[0].folded);
+    assert_eq!(column.app.session_arrangement.unfolded, [column.alpha]);
+    assert_eq!(column.app.column_reveal, Some(column.first));
+    let reopened = column.reopened();
+    assert!(!reopened.session_arrangement.groups[0].folded, "saved");
+    assert_eq!(reopened.session_arrangement.unfolded, [column.alpha]);
+
+    // A project outside every group opens itself only.
+    column.app.reveal_in_column(CrumbStep::Project(column.beta));
+    assert_eq!(
+        column.app.session_arrangement.unfolded,
+        [column.alpha, column.beta]
+    );
+    assert_eq!(column.app.column_reveal, Some(column.beta));
 }
 
 #[test]
@@ -71060,20 +71132,23 @@ pub(crate) fn terminal_pane_draws_the_crumb_once() {
         .and_then(|after| after.split_once("fn workspace_tab_title"))
         .map(|(inside, _)| inside)
         .expect("ターミナルのペインが見つかりません");
-    assert!(
-        pane.contains("session_crumb(&project_name, &title)"),
-        "ペインの上に現在地が描かれていません"
+    assert_eq!(
+        pane.matches("self.ui_session_crumb(").count(),
+        1,
+        "ペインの上に現在地が一度だけ描かれていません"
     );
-    let crumb_at = pane
-        .find("session_crumb(&project_name, &title)")
-        .expect("現在地が描かれていません");
-    let crumb_block = &pane[crumb_at..pane.len().min(crumb_at + 300)];
+    let crumb = fs::read_to_string("src/app/session_crumb.rs").unwrap();
     assert!(
-        crumb_block.contains(".size(11.5)") && crumb_block.contains("palette.text_muted"),
+        crumb.contains("self.reveal_in_column(step)"),
+        "現在地を押しても左の列へ移動しません"
+    );
+    let row = screens_section(&crumb, "fn session_crumb_row", "\n}\n");
+    assert!(
+        row.contains(".size(11.5)") && row.contains("palette.text_muted"),
         "現在地が小さな薄い文字になっていません"
     );
     assert!(
-        !crumb_block.contains("palette.text_strong"),
+        !row.contains("palette.text_strong"),
         "現在地が主役の強さになっています"
     );
     assert!(
@@ -100173,8 +100248,9 @@ pub(crate) fn column_319_project_names_read_larger_than_their_rows() {
     assert_eq!(heading.1, 12.5, "panel label at the label level");
     assert_eq!(name.1, 15.0, "names at the section level");
     assert!(name.1 > row.1, "above the rows' {}", row.1);
+    // The current project's name wears the brand ink instead.
     assert!(
-        name.2 == palette.text || name.2 == palette.text_strong,
+        name.2 == palette.text || name.2 == palette.text_strong || name.2 == palette.accent_text,
         "names in the plain ink, not muted"
     );
     assert_eq!(heading.2, palette.text_muted);
@@ -114870,4 +114946,57 @@ pub(crate) fn status_chip_clicks_cycle_while_its_session_is_shown() {
     app.select_session(second);
     app.open_status_chip_session(project, free, &idle);
     assert_eq!(app.selected_session, Some(first));
+}
+
+/// The current project's heading reads as where you are: outlined as a
+/// chosen card and its name in the brand ink; the other project keeps plain
+/// text and no outline. The ink stays readable on the column.
+#[test]
+pub(crate) fn current_project_heading_is_marked_in_the_column() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let mut column = ArrangedColumn::new("current-project-heading");
+        column.app.page = Page::Sessions;
+        column.app.session_library_open = false;
+        column.app.show_session_inspector = false;
+        let ctx = egui::Context::default();
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let palette = column.app.store.theme.palette();
+        let ink = |name: &str| {
+            column_319_texts(&output, |t| t == name)
+                .first()
+                .map(|(rect, _, color)| (*rect, *color))
+                .expect("the heading is drawn")
+        };
+        // The frame settles on the workspace's project; read whichever it is.
+        let (current, other) = if column.app.selected_project == Some(column.alpha) {
+            ("alpha", "beta")
+        } else {
+            assert_eq!(column.app.selected_project, Some(column.beta));
+            ("beta", "alpha")
+        };
+        let (current_rect, current_ink) = ink(current);
+        let (other_rect, other_ink) = ink(other);
+        assert_eq!(current_ink, palette.accent_text);
+        assert_eq!(other_ink, palette.text);
+        let outlined = |at: egui::Rect| {
+            output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.stroke.color == palette.border && r.rect.contains_rect(at))
+            })
+        };
+        assert!(
+            outlined(current_rect),
+            "the current project's heading is outlined"
+        );
+        assert!(!outlined(other_rect), "another project's heading is not");
+    });
+    for theme in AppTheme::all() {
+        let palette = theme.palette();
+        let ratio = contrast_ratio(palette.accent_text, palette.panel);
+        assert!(
+            ratio >= 4.5,
+            "{}: accent_text on panel measures {ratio:.2}:1",
+            theme.label()
+        );
+    }
 }
