@@ -38,6 +38,10 @@ struct RootView: View {
                 .environmentObject(router)
                 .tint(OperonPalette.accent)
             }
+
+            if scenePhase != .active {
+                privacyShieldView
+            }
         }
         .sheet(item: $manager.authChallenge) { challenge in
             OwnerLoginView(challenge: challenge)
@@ -99,14 +103,31 @@ struct RootView: View {
         .padding()
     }
 
+    private var privacyShieldView: some View {
+        ZStack {
+            OperonPalette.bgWindow.ignoresSafeArea()
+            VStack(spacing: 12) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(OperonPalette.accent)
+                Text("Operon Remote")
+                    .font(.headline)
+                    .foregroundStyle(OperonPalette.text)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
     private func authenticateBiometrics() {
         let context = LAContext()
         var authError: NSError?
         let reason = "Operon Remoteへのアクセスを保護します。"
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
-            biometricError = authError?.localizedDescription ?? "デバイス認証を利用できません。"
-            isUnlocked = true
-            manager.startupIfNeeded()
+            // Fail closed: never unlock when biometric/passcode protection is enabled
+            // and device authentication cannot be evaluated.
+            biometricError = authError?.localizedDescription
+                ?? "デバイス認証を利用できません。iOSの「設定」でパスコードまたはFace IDを有効にしてください。"
+            isUnlocked = false
             return
         }
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, err in

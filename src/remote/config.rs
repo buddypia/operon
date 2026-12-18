@@ -77,6 +77,12 @@ pub(crate) struct RemoteSettings {
     pub(crate) permission_mode: RemotePermissionMode,
     #[serde(default)]
     pub(crate) paired_devices: Vec<PairedDevice>,
+    #[serde(default = "default_redact_secrets")]
+    pub(crate) redact_secrets: bool,
+}
+
+fn default_redact_secrets() -> bool {
+    true
 }
 
 fn remote_settings_schema_version() -> u32 {
@@ -92,6 +98,7 @@ impl Default for RemoteSettings {
             relay_deploy_token: String::new(),
             permission_mode: RemotePermissionMode::default(),
             paired_devices: Vec::new(),
+            redact_secrets: true,
         }
     }
 }

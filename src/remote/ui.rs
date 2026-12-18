@@ -341,6 +341,49 @@ impl OperonApp {
                 self.save_workspace_layout_if_changed();
                 Ok(None)
             }
+            RemoteWorkspaceAction::StopSession { session_id } => {
+                let Some(status) = self
+                    .store
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == *session_id)
+                    .map(|session| session.status.clone())
+                else {
+                    return Err(tr("セッションが見つかりません。").to_owned());
+                };
+                if status != SessionStatus::Active {
+                    return Err(tr(
+                        "停止できるのは、実行中またはキャンセル保留中のセッションだけです。",
+                    )
+                    .to_owned());
+                }
+                self.stop_session(*session_id);
+                Ok(None)
+            }
+            RemoteWorkspaceAction::RestartSession { session_id } => {
+                let Some(status) = self
+                    .store
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == *session_id)
+                    .map(|session| session.status.clone())
+                else {
+                    return Err(tr("セッションが見つかりません。").to_owned());
+                };
+                if status == SessionStatus::Active {
+                    return Err(
+                        tr("実行中のセッションは先に停止してから再起動してください。").to_owned(),
+                    );
+                }
+                match self.launch_session_record_attempt(*session_id, LaunchFocus::Keep) {
+                    RelaunchAttempt::Launched => Ok(Some(*session_id)),
+                    RelaunchAttempt::ConversationUnavailable
+                    | RelaunchAttempt::LaunchRefused
+                    | RelaunchAttempt::PersistFailed => {
+                        refused(self, tr("セッションを再起動できませんでした。"))
+                    }
+                }
+            }
         }
     }
 
@@ -581,6 +624,25 @@ impl OperonApp {
                     );
                 });
             }
+            ui.add_space(SPACE_SM);
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut self.remote_settings.redact_secrets,
+                        tr("送信前にシークレットを自動マスク"),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(tr(
+                        "API キー・トークン・秘密鍵パターンを Mac 側で [REDACTED] に置換してから送信します。",
+                    ))
+                    .small()
+                    .color(palette.text_muted),
+                );
+            });
             if changed {
                 let _ = save_remote_settings(&self.data_file, &self.remote_settings);
                 if let Some(bridge) = &self.remote_bridge {
