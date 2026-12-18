@@ -212,8 +212,8 @@ Sent plaintext ONLY between authenticated Host WS (`/ws/host/:ch`) and its `Chan
 
 ### Workspace Tree & Actions (change 358)
 The reference host (`src/remote/protocol.rs`) adds, all optional on the wire:
-- `snapshot.groups`: `[{ id, name, projects: [project_id…] }]` in the session column's order; `snapshot.projects` are listed in column order and carry `unsorted: true` for the 「未分類」 project; `snapshot.launch_choices`: the launch choices the host can start now (`terminal`, `claude`, `codex`, `gemini`, `opencode`, `grok`).
-- `create_session`: `{ type, request_id, project_id, agent }`, `create_group`: `{ type, request_id, name }`, `add_project`: `{ type, request_id, path, group_id? }` (`path` absolute or `~/`). `FullControl` only. The host window carries them out and answers with `command_result`, whose optional `created_id` names what was created.
+- `snapshot.groups`: `[{ id, name, projects: [project_id…] }]` in the session column's order; `snapshot.projects` are listed in column order and carry `unsorted: true` for the 「未分類」 project; `snapshot.sessions` carry `archived: true` when the session's workspace tab is closed on the Mac host; `snapshot.launch_choices`: the launch choices the host can start now (`terminal`, `claude`, `codex`, `gemini`, `opencode`, `grok`).
+- `create_session`: `{ type, request_id, project_id, agent }`, `create_group`: `{ type, request_id, name }`, `add_project`: `{ type, request_id, path, group_id? }` (`path` absolute or `~/`), `set_session_archived`: `{ type, request_id, session_id, archived }` (closes or reopens the Mac workspace tab without stopping tmux). `FullControl` only. The host window carries them out and answers with `command_result`, whose optional `created_id` names what was created.
 - `send_raw_input.data` is read as what a terminal writes to its pane: CSI/SS3 cursor, editing and function keys (with xterm modifiers, e.g. `ESC[1;5C` = Ctrl+Right), control characters (`0x01`–`0x1a` = Ctrl+A–Z), `ESC` + printable (Meta), CR/LF (Enter), DEL/BS (Backspace); printable text is typed literally.
 
 ### Host Permission Modes

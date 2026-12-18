@@ -1196,7 +1196,8 @@ pub(crate) fn execute_remote_command(
         }
         RemoteCommand::CreateSession { request_id, .. }
         | RemoteCommand::CreateGroup { request_id, .. }
-        | RemoteCommand::AddProject { request_id, .. } => (
+        | RemoteCommand::AddProject { request_id, .. }
+        | RemoteCommand::SetSessionArchived { request_id, .. } => (
             vec![RemoteEvent::CommandResult {
                 request_id: request_id.clone(),
                 ok: false,
@@ -1377,6 +1378,13 @@ fn answer_workspace_request(
         }
         RemoteWorkspaceAction::CreateGroup { name } => ("create_group", name.clone()),
         RemoteWorkspaceAction::AddProject { path, .. } => ("add_project", path.clone()),
+        RemoteWorkspaceAction::SetSessionArchived {
+            session_id,
+            archived,
+        } => (
+            "set_session_archived",
+            format!("{session_id} archived={archived}"),
+        ),
     };
     let event = match &result {
         Ok(created_id) => RemoteEvent::CommandResult {
@@ -1445,11 +1453,20 @@ pub(crate) fn snapshot_event(
             .position(|id| *id == project.id)
             .unwrap_or(usize::MAX)
     });
+    let sessions = snapshot
+        .sessions
+        .iter()
+        .map(|entry| {
+            let mut dto = RemoteSessionEntry::from(entry);
+            dto.archived = layout.archived_sessions.contains(&entry.id);
+            dto
+        })
+        .collect();
     RemoteEvent::Snapshot {
         request_id,
         permission_mode,
         projects: projects.into_iter().map(Into::into).collect(),
-        sessions: snapshot.sessions.iter().map(Into::into).collect(),
+        sessions,
         groups: layout.groups.clone(),
         launch_choices: layout.launch_choices.clone(),
     }

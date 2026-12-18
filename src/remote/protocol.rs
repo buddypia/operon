@@ -150,6 +150,13 @@ pub(crate) enum RemoteCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group_id: Option<Uuid>,
     },
+    /// Archives (closes the Mac workspace tab) or unarchives (reopens it) for
+    /// a live session without stopping its tmux process.
+    SetSessionArchived {
+        request_id: String,
+        session_id: Uuid,
+        archived: bool,
+    },
     Ping {
         ts: u64,
     },
@@ -171,6 +178,10 @@ pub(crate) enum RemoteWorkspaceAction {
         path: String,
         group_id: Option<Uuid>,
     },
+    SetSessionArchived {
+        session_id: Uuid,
+        archived: bool,
+    },
 }
 
 impl RemoteWorkspaceAction {
@@ -189,19 +200,29 @@ impl RemoteWorkspaceAction {
                 path: path.clone(),
                 group_id: *group_id,
             }),
+            RemoteCommand::SetSessionArchived {
+                session_id,
+                archived,
+                ..
+            } => Some(Self::SetSessionArchived {
+                session_id: *session_id,
+                archived: *archived,
+            }),
             _ => None,
         }
     }
 }
 
 /// The column's arrangement as the window draws it (change 358): its groups
-/// in order with their members, every project in column order, and which
-/// agent CLIs can be started now.
+/// in order with their members, every project in column order, which agent
+/// CLIs can be started now, and which live sessions have their tab archived
+/// (closed) on the Mac host.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RemoteLayout {
     pub(crate) groups: Vec<RemoteGroupEntry>,
     pub(crate) project_order: Vec<Uuid>,
     pub(crate) launch_choices: Vec<String>,
+    pub(crate) archived_sessions: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +247,7 @@ impl RemoteCommand {
             Self::CreateSession { .. } => "create_session",
             Self::CreateGroup { .. } => "create_group",
             Self::AddProject { .. } => "add_project",
+            Self::SetSessionArchived { .. } => "set_session_archived",
             Self::Ping { .. } => "ping",
         }
     }
@@ -242,7 +264,8 @@ impl RemoteCommand {
             | Self::ResizeTerminal { request_id, .. }
             | Self::CreateSession { request_id, .. }
             | Self::CreateGroup { request_id, .. }
-            | Self::AddProject { request_id, .. } => Some(request_id),
+            | Self::AddProject { request_id, .. }
+            | Self::SetSessionArchived { request_id, .. } => Some(request_id),
             Self::Ping { .. } => None,
         }
     }
@@ -255,7 +278,8 @@ impl RemoteCommand {
             | Self::SendPrompt { session_id, .. }
             | Self::SendApproval { session_id, .. }
             | Self::SendRawInput { session_id, .. }
-            | Self::ResizeTerminal { session_id, .. } => Some(*session_id),
+            | Self::ResizeTerminal { session_id, .. }
+            | Self::SetSessionArchived { session_id, .. } => Some(*session_id),
             Self::GetSnapshot { .. }
             | Self::CreateSession { .. }
             | Self::CreateGroup { .. }
@@ -277,6 +301,8 @@ pub(crate) struct RemoteSessionEntry {
     pub(crate) working_since: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) context_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) archived: bool,
 }
 
 impl From<&AgentEntry> for RemoteSessionEntry {
@@ -290,6 +316,7 @@ impl From<&AgentEntry> for RemoteSessionEntry {
             state: entry.state.clone(),
             working_since: entry.working_since,
             context_percent: entry.context_percent,
+            archived: false,
         }
     }
 }
@@ -400,7 +427,8 @@ pub(crate) fn check_command_permission(
         | RemoteCommand::ResizeTerminal { .. }
         | RemoteCommand::CreateSession { .. }
         | RemoteCommand::CreateGroup { .. }
-        | RemoteCommand::AddProject { .. } => {
+        | RemoteCommand::AddProject { .. }
+        | RemoteCommand::SetSessionArchived { .. } => {
             if mode.allows_full_control() {
                 Ok(())
             } else {

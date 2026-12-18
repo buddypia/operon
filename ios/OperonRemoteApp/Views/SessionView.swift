@@ -476,7 +476,7 @@ struct SessionView: View {
                 } label: {
                     Label("文字を小さく", systemImage: "minus.magnifyingglass")
                 }
-                if session != nil {
+                if session != nil, manager.permissionMode.allowsFullControl {
                     Divider()
                     if manager.isArchived(sessionId) {
                         Button {
@@ -486,8 +486,11 @@ struct SessionView: View {
                         }
                     } else {
                         Button {
-                            manager.setArchived(true, sessionId: sessionId)
-                            if router.path.last == .session(sessionId) { router.path.removeLast() }
+                            manager.setArchived(true, sessionId: sessionId) { result in
+                                if case .success = result, router.path.last == .session(sessionId) {
+                                    router.path.removeLast()
+                                }
+                            }
                         } label: {
                             Label("アーカイブ", systemImage: "archivebox")
                         }
