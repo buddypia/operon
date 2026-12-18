@@ -24024,7 +24024,8 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
         .find(|line| line.contains("bash \"$gate\""))
         .expect("reference-transaction が $gate を bash で走らせていません");
     assert!(
-        invocation.trim() == "if output=$(bash \"$gate\" --commit \"$1\" 2>&1 </dev/null); then",
+        invocation.trim()
+            == "if output=$(bash \"$gate\" --commit \"$1\" ${2:+--main \"$2\"} 2>&1 </dev/null); then",
         "reference-transaction の check-review.sh 呼び出し行が変わっています — \
          --commit に判定する commit を渡し、終了ステータスを見る行でなければなりません:\n{invocation}"
     );
@@ -25901,6 +25902,87 @@ pub(crate) fn the_review_gate_refuses_what_it_says_it_refuses() {
         "判定だけが commit されようとしています",
     );
     f.git(&["reset", "-q", "--hard"]);
+
+    c.finish();
+}
+
+#[test]
+/// Change 360: a record-only commit made before its branch took main in again
+/// lands through a pull. In the hook's `prepared` state refs/heads/main still
+/// names the main before the pull, which carries another change's directory
+/// the record never saw; judged against it, the record's diff undid that
+/// change and the pull was refused for touching two change directories. The
+/// hook tells the gate where main is going, so the record is judged as landed,
+/// as it is after the pull; a branch that has not landed is still judged
+/// against today's main.
+pub(crate) fn the_review_gate_lets_a_record_land_after_its_branch_took_main_in_again() {
+    let all = REVIEW_GATE_ALL_APPROVE;
+    let mut c = GateChecks::default();
+    let f = ReviewGateFixture::landed();
+
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    f.append("src/store.rs", "// the topic's change\n");
+    f.append(
+        "docs/sdlc/changes/900-fixture/state.yaml",
+        "resume: \"topic\"\n",
+    );
+    f.git(&["add", "-A"]);
+    let digest = f.current_digest_with(&["--against", "main"]);
+    f.record(&digest, all);
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "topic change"]);
+    f.record(
+        &digest,
+        "  subprocess-safety-reviewer: \"approve 0 0\"\n  rust-reviewer: \"approve 0 0\"\n",
+    );
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "re-verdict"]);
+    let re_verdict = f.git(&["rev-parse", "HEAD"]);
+    c.check(
+        "record alone before main moves",
+        f.gate_in("--commit", &[re_verdict.trim()]),
+        0,
+        "✅ SHIP",
+    );
+
+    // Another change lands on main, and the branch takes main in again.
+    f.git(&["checkout", "-q", "main"]);
+    fs::create_dir_all(f.root.join("docs/sdlc/changes/901-other")).unwrap();
+    f.write(
+        "docs/sdlc/changes/901-other/state.yaml",
+        "state:\n  route: \"docs\"\n  stage: \"build\"\n  status: \"done\"\n  remaining: \"none\"\n",
+    );
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "another change"]);
+    f.git(&["checkout", "-q", "topic"]);
+    f.git(&["merge", "-q", "--no-edit", "main"]);
+    c.check(
+        "unlanded record after the branch took main in",
+        f.gate_in("--commit", &[re_verdict.trim()]),
+        2,
+        "複数の変更ディレクトリ",
+    );
+
+    // The pull: main moves to the merge through the hook. The branch is
+    // origin's, not a local one that would vouch for its commits, so every
+    // one of them is judged as the pull makes it reachable.
+    let tip = f.git(&["rev-parse", "topic"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["branch", "-q", "-D", "topic"]);
+    f.git(&["config", "core.hooksPath", ".githooks"]);
+    c.check(
+        "the landing is not refused",
+        f.commit(&["merge", "-q", "--no-ff", "--no-edit", tip.trim()], None),
+        0,
+        "✅ SHIP",
+    );
+    f.git(&["config", "--unset", "core.hooksPath"]);
+    c.check(
+        "record re-judged after the landing",
+        f.gate_in("--commit", &[re_verdict.trim()]),
+        0,
+        "✅ SHIP",
+    );
 
     c.finish();
 }
