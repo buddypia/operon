@@ -185,10 +185,18 @@ impl OperonApp {
             .map(|pin| pin.settings.clone())
             .or_else(|| self.recent_agent_settings.agents.get(agent).cloned())
             .unwrap_or_default();
-        let account = pinned
-            .and_then(|pin| pin.account)
-            .filter(|id| self.accounts.get(*id).is_some())
-            .filter(|_| agent_supports_accounts(agent));
+        let binding = self.resolve_project_account_binding(project.id, agent);
+        let account = if let Some(binding) = binding {
+            binding.account
+        } else {
+            pinned
+                .and_then(|pin| pin.account)
+                .filter(|id| self.accounts.get(*id).is_some())
+                .filter(|_| agent_supports_accounts(agent))
+        };
+        let group_id = self.project_group(project.id).map(|g| g.id);
+        self.accounts
+            .validate_launch_account(project.id, group_id, agent, account)?;
         let acknowledged = pinned.is_some_and(|pin| pin.acknowledged);
         if !acknowledged
             && launch_needs_acknowledgement(

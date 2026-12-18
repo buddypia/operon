@@ -218,6 +218,48 @@ pub(crate) fn run_command_with_timeout(command: &mut Command, timeout: Duration)
     Ok(output)
 }
 
+/// Runs `command` feeding `input` on stdin with a hard timeout, killing the
+/// child if it stalls (used for passing secrets to macOS `security -i` via
+/// stdin so they never appear in process arguments).
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn run_command_with_stdin_timeout(
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+) -> Result<std::process::ExitStatus> {
+    use std::io::Write;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for pointer in INHERITED_REPOSITORY_POINTERS {
+        command.env_remove(pointer);
+    }
+    apply_runtime_command_path(command);
+    #[allow(clippy::disallowed_methods)]
+    let mut child = command.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input)?;
+    }
+    let deadline = Instant::now() + timeout;
+    let mut poll_sleep = Duration::from_millis(1);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!(tf!(
+                "コマンドが {timeout} でタイムアウトしました",
+                timeout = format!("{timeout:?}")
+            )));
+        }
+        std::thread::sleep(poll_sleep);
+        poll_sleep = (poll_sleep * 2).min(Duration::from_millis(25));
+    }
+}
+
 /// Runs `command` with stdin, stdout and stderr on `/dev/null`, killing it at
 /// `timeout` (change 327). For a child whose answer travels some other way —
 /// a file it writes — and whose own descriptors may be inherited by programs it

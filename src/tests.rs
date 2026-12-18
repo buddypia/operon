@@ -38999,12 +38999,280 @@ pub(crate) fn an_account_is_one_variable_and_the_launch_carries_it() {
     // every build before this one made.
     assert!(account_variables(&accounts, None).is_empty());
 
-    // An agent with no such variable cannot be pointed anywhere.
-    assert!(!agent_supports_accounts("gemini"));
+    // An agent with no Plan folder variable cannot register a Plan folder,
+    // though all five built-in CLIs support accounts (Plan and/or API).
+    assert!(!agent_supports_plan_accounts("gemini"));
+    assert!(agent_supports_accounts("gemini"));
     assert!(register_account(&mut accounts, "gemini", "仕事", &work).is_err());
     assert_eq!(account_variable("codex"), Some(CODEX_ACCOUNT_ENV));
+    assert_eq!(account_variable("grok"), Some(GROK_ACCOUNT_ENV));
+    assert_eq!(account_variable("opencode"), Some(OPENCODE_CONFIG_ENV));
 
     fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn all_clis_support_plan_and_api_accounts() {
+    let root = temporary_directory("account-all-clis");
+    let claude_dir = root.join("claude-work");
+    let codex_dir = root.join("codex-work");
+    let grok_dir = root.join("grok-work");
+    let opencode_dir = root.join("opencode-work");
+    for d in [&claude_dir, &codex_dir, &grok_dir, &opencode_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+
+    let mut accounts = AgentAccounts::default();
+    let claude_id = register_plan_account(
+        &mut accounts,
+        "claude",
+        "会社",
+        &claude_dir,
+        AccountBadge::Work,
+        AccountColor::Blue,
+    )
+    .unwrap();
+    let codex_id = register_plan_account(
+        &mut accounts,
+        "codex",
+        "会社",
+        &codex_dir,
+        AccountBadge::Work,
+        AccountColor::Green,
+    )
+    .unwrap();
+    let grok_id = register_plan_account(
+        &mut accounts,
+        "grok",
+        "会社",
+        &grok_dir,
+        AccountBadge::Work,
+        AccountColor::Purple,
+    )
+    .unwrap();
+    let opencode_id = register_plan_account(
+        &mut accounts,
+        "opencode",
+        "会社",
+        &opencode_dir,
+        AccountBadge::Work,
+        AccountColor::Teal,
+    )
+    .unwrap();
+
+    // Plan accounts set their CLI's config dir and explicitly unset ambient API keys
+    // so subscription/plan billing is never hijacked.
+    assert_eq!(
+        account_variables(&accounts, Some(claude_id)),
+        vec![(CLAUDE_ACCOUNT_ENV, claude_dir.display().to_string())]
+    );
+    assert_eq!(
+        account_unset_variables(&accounts, Some(claude_id)),
+        vec![CLAUDE_API_KEY_ENV]
+    );
+    assert_eq!(
+        account_variables(&accounts, Some(codex_id)),
+        vec![(CODEX_ACCOUNT_ENV, codex_dir.display().to_string())]
+    );
+    assert_eq!(
+        account_unset_variables(&accounts, Some(codex_id)),
+        vec![CODEX_API_KEY_ENV]
+    );
+    assert_eq!(
+        account_variables(&accounts, Some(grok_id)),
+        vec![(GROK_ACCOUNT_ENV, grok_dir.display().to_string())]
+    );
+    assert_eq!(
+        account_unset_variables(&accounts, Some(grok_id)),
+        vec![GROK_API_KEY_ENV]
+    );
+    assert_eq!(
+        account_variables(&accounts, Some(opencode_id)),
+        vec![
+            (
+                OPENCODE_CONFIG_ENV,
+                opencode_dir.join("config").display().to_string()
+            ),
+            (
+                OPENCODE_DATA_ENV,
+                opencode_dir.join("data").display().to_string()
+            ),
+            (
+                OPENCODE_STATE_ENV,
+                opencode_dir.join("state").display().to_string()
+            ),
+        ]
+    );
+
+    // API accounts work for all 5 built-in CLIs including gemini (Antigravity).
+    for agent in ["claude", "codex", "gemini", "opencode", "grok"] {
+        let api_id = register_api_account(
+            &mut accounts,
+            agent,
+            "API",
+            "",
+            "",
+            false,
+            AccountBadge::Api,
+            AccountColor::Amber,
+        )
+        .unwrap();
+        let acc = accounts.get(api_id).unwrap();
+        assert!(acc.is_api());
+        assert_eq!(acc.effective_api_key_env(), default_api_key_env(agent));
+        assert!(account_unset_variables(&accounts, Some(api_id)).is_empty());
+        assert!(account_ready_to_launch(&accounts, Some(api_id)).is_ok());
+    }
+
+    // Invalid API env var name is rejected.
+    assert!(register_api_account(
+        &mut accounts,
+        "claude",
+        "bad-env",
+        "UNSUPPORTED_KEY",
+        "",
+        false,
+        AccountBadge::Api,
+        AccountColor::None,
+    )
+    .is_err());
+
+    assert!(account_keychain_service(claude_id).starts_with("com.buddypia.operon.account."));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn project_and_group_account_bindings_resolve_and_enforce_lock() {
+    let root = temporary_directory("account-bindings");
+    let work_dir = root.join("claude-work");
+    let personal_dir = root.join("claude-personal");
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::create_dir_all(&personal_dir).unwrap();
+
+    let mut accounts = AgentAccounts::default();
+    let work_id = register_plan_account(
+        &mut accounts,
+        "claude",
+        "会社",
+        &work_dir,
+        AccountBadge::Work,
+        AccountColor::Blue,
+    )
+    .unwrap();
+    let personal_id = register_plan_account(
+        &mut accounts,
+        "claude",
+        "個人",
+        &personal_dir,
+        AccountBadge::Personal,
+        AccountColor::Green,
+    )
+    .unwrap();
+
+    let work_group = Uuid::new_v4();
+    let work_project = Uuid::new_v4();
+    let override_project = Uuid::new_v4();
+
+    // Group binding locks all projects in the work group to `work_id`.
+    accounts.set_binding(
+        AccountBindingScope::Group(work_group),
+        "claude",
+        Some(work_id),
+        true,
+    );
+    let resolved = accounts
+        .resolve_binding(work_project, Some(work_group), "claude")
+        .expect("group binding applies to member project");
+    assert_eq!(resolved.account, Some(work_id));
+    assert!(resolved.locked);
+
+    // Locked binding allows the bound account and refuses any other account or machine default.
+    assert!(accounts
+        .validate_launch_account(work_project, Some(work_group), "claude", Some(work_id))
+        .is_ok());
+    assert!(accounts
+        .validate_launch_account(work_project, Some(work_group), "claude", Some(personal_id))
+        .is_err());
+    assert!(accounts
+        .validate_launch_account(work_project, Some(work_group), "claude", None)
+        .is_err());
+
+    // Project-level binding overrides the group binding.
+    accounts.set_binding(
+        AccountBindingScope::Project(override_project),
+        "claude",
+        Some(personal_id),
+        false,
+    );
+    let overridden = accounts
+        .resolve_binding(override_project, Some(work_group), "claude")
+        .expect("project binding overrides group binding");
+    assert_eq!(overridden.account, Some(personal_id));
+    assert!(!overridden.locked);
+    assert!(accounts
+        .validate_launch_account(override_project, Some(work_group), "claude", Some(work_id))
+        .is_ok());
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn managed_plan_profile_dir_and_login_command() {
+    let root = temporary_directory("account-managed-dir");
+    let data_file = root.join("store.json");
+    let id = Uuid::new_v4();
+
+    let opencode_dir = prepare_managed_plan_dir(&data_file, "opencode", id).unwrap();
+    assert!(opencode_dir.join("config").is_dir());
+    assert!(opencode_dir.join("data").is_dir());
+    assert!(opencode_dir.join("state").is_dir());
+
+    let claude_dir = prepare_managed_plan_dir(&data_file, "claude", id).unwrap();
+    assert!(claude_dir.is_dir());
+
+    let mut accounts = AgentAccounts::default();
+    let claude_acc_id = register_plan_account(
+        &mut accounts,
+        "claude",
+        "会社",
+        &claude_dir,
+        AccountBadge::Work,
+        AccountColor::Blue,
+    )
+    .unwrap();
+    let cmd = account_login_shell_command(accounts.get(claude_acc_id).unwrap())
+        .expect("claude plan account has login command");
+    assert!(cmd.contains("CLAUDE_CONFIG_DIR="));
+    assert!(cmd.contains("ANTHROPIC_API_KEY="));
+    assert!(cmd.ends_with("claude"));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn legacy_agent_accounts_json_deserializes_with_defaults() {
+    let id = Uuid::new_v4();
+    let legacy = format!(
+        r#"{{
+  "accounts": [
+    {{
+      "id": "{id}",
+      "agent": "claude",
+      "name": "仕事",
+      "path": "/tmp/claude-work"
+    }}
+  ],
+  "sessions": []
+}}"#
+    );
+    let parsed: AgentAccounts = serde_json::from_str(&legacy).expect("legacy json parses");
+    assert_eq!(parsed.accounts.len(), 1);
+    let acc = &parsed.accounts[0];
+    assert_eq!(acc.auth_mode, AccountAuthMode::Plan);
+    assert_eq!(acc.badge, AccountBadge::User);
+    assert_eq!(acc.color, AccountColor::None);
+    assert!(parsed.bindings.is_empty());
 }
 
 /// The failure this change exists to avoid: a session under a second login
@@ -40235,13 +40503,19 @@ pub(crate) fn the_account_row_is_on_the_screen_without_unfolding_anything() {
         "the row is drawn but says nothing about which login is chosen"
     );
 
-    // Not for an agent that has no variable to point anywhere: a choice with no
-    // effect is worse than no choice.
+    // All five built-in CLIs (including Antigravity / "gemini") offer the
+    // account row (Plan and/or API). Custom commands do not.
     app.selected_agent = "gemini".into();
     let labels = sheet_labels(&mut app, &project);
     assert!(
+        labels.iter().any(|label| label == tr("アカウント")),
+        "Antigravity should offer the account row for API accounts"
+    );
+    app.selected_agent = "custom".into();
+    let labels = sheet_labels(&mut app, &project);
+    assert!(
         !labels.iter().any(|label| label == tr("アカウント")),
-        "Antigravity has no account variable and was offered an account anyway"
+        "custom command has no account support and should not offer an account row"
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -44307,6 +44581,12 @@ pub(crate) fn pinned_launch_fills_the_sheet_each_time_it_opens() {
         agent: "claude".to_owned(),
         name: "仕事用".to_owned(),
         path: root.join("account"),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::Blue,
     });
     app.select_agent("claude");
     app.agent_model_input = "opus".to_owned();
@@ -63362,7 +63642,7 @@ pub(crate) fn launch_stored_session_does_not_block_on_workspace_trust_polling() 
     session.goal = String::new();
 
     let launch_started = Instant::now();
-    let result = launch_stored_session(&session, &temp, false, true, None, &[]);
+    let result = launch_stored_session(&session, &temp, false, true, None, &[], &[]);
     let launch_elapsed = launch_started.elapsed();
     let _ = tmux_command()
         .args(["kill-session", "-t", &tmux_name])
@@ -82408,6 +82688,7 @@ pub(crate) fn pane_288_configure_tmux_suppresses_dead_pane_banner_and_keeps_scro
         false,
         None,
         &[("OPERON_PANE_288_ENV", "kept".into())],
+        &[],
     )
     .unwrap();
     assert_eq!(tmux_observation(&name).state, TmuxState::Alive);
@@ -82451,7 +82732,7 @@ pub(crate) fn pane_288_configure_tmux_suppresses_dead_pane_banner_and_keeps_scro
         }
         thread::sleep(Duration::from_millis(20));
     }
-    launch_stored_session(&session, &project.path, true, false, None, &[]).unwrap();
+    launch_stored_session(&session, &project.path, true, false, None, &[], &[]).unwrap();
     assert_eq!(tmux_observation(&name).state, TmuxState::Alive);
     let retried_screen = tmux_capture(&name).unwrap();
     assert!(

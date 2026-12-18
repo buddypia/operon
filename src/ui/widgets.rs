@@ -1750,6 +1750,88 @@ fn paint_status_dot(
         .paint_badge(painter, center, radius, surface);
 }
 
+/// Same as `session_badge`, plus an account accent marker on the top-left
+/// corner of the CLI icon when the session runs under a named account.
+pub(crate) fn session_badge_with_account(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    agent: &str,
+    kind: SessionStatusKind,
+    size: f32,
+    surface: Color32,
+    account: Option<&AgentAccount>,
+) -> egui::Response {
+    let response = session_badge(ui, palette, agent, kind, size, surface);
+    if let Some(account) = account {
+        let mark = response.rect;
+        if ui.is_rect_visible(mark) {
+            let accent = if account.color == AccountColor::None {
+                if account.is_api() {
+                    AccountColor::Amber.resolve(palette)
+                } else {
+                    palette.accent
+                }
+            } else {
+                account.color.resolve(palette)
+            };
+            let radius = (mark.width() * 0.24).clamp(2.5, 4.5);
+            let center = mark.left_top() + egui::Vec2::splat(radius * 0.55);
+            ui.painter().circle_filled(center, radius + 1.0, surface);
+            ui.painter().circle_filled(center, radius, accent);
+        }
+    }
+    response
+}
+
+/// Compact pill displaying the active account's badge icon, name, and Plan/API
+/// mode, tinted with the account's accent colour.
+pub(crate) fn account_chip(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    account: &AgentAccount,
+    compact: bool,
+) -> egui::Response {
+    let accent = if account.color == AccountColor::None {
+        if account.is_api() {
+            AccountColor::Amber.resolve(palette)
+        } else {
+            palette.text_muted
+        }
+    } else {
+        account.color.resolve(palette)
+    };
+    let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26);
+    let stroke = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110);
+    let text = if compact {
+        format!("{} {}", account.badge_icon(), account.name)
+    } else {
+        format!(
+            "{} {} · {}",
+            account.badge_icon(),
+            account.name,
+            account.mode_tag()
+        )
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .size(if compact { 10.5 } else { 11.5 })
+                    .color(accent),
+            )
+        })
+        .response
+        .on_hover_text(tf!(
+            "アカウント: {name} ({mode})",
+            name = account.name,
+            mode = account.mode_tag()
+        ))
+}
+
 /// A state group's count in the left column's project row (change 284): the
 /// group's circled mark in its tone, then the count, one click target. The
 /// mark is the generated vocabulary the tabs draw, not a font glyph.

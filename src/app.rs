@@ -546,9 +546,16 @@ pub(crate) struct OperonApp {
     /// Which registered login the next session runs under, or `None` for the
     /// machine's own — which is what every launch before change 031 did.
     pub(crate) agent_account_input: Option<Uuid>,
-    /// The two fields of the "add an account" row in settings.
+    /// The fields of the "add an account" form in settings.
     pub(crate) account_agent_input: String,
     pub(crate) account_name_input: String,
+    pub(crate) account_auth_mode_input: AccountAuthMode,
+    pub(crate) account_badge_input: AccountBadge,
+    pub(crate) account_color_input: AccountColor,
+    pub(crate) account_api_env_input: String,
+    pub(crate) account_source_env_input: String,
+    pub(crate) account_use_keychain_input: bool,
+    pub(crate) account_api_secret_input: String,
     pub(crate) agent_model_input: String,
     pub(crate) agent_mode_input: String,
     pub(crate) agent_effort_input: String,
@@ -1304,6 +1311,13 @@ impl OperonApp {
             agent_account_input: None,
             account_agent_input: "claude".to_owned(),
             account_name_input: String::new(),
+            account_auth_mode_input: AccountAuthMode::Plan,
+            account_badge_input: AccountBadge::Work,
+            account_color_input: AccountColor::Blue,
+            account_api_env_input: String::new(),
+            account_source_env_input: String::new(),
+            account_use_keychain_input: false,
+            account_api_secret_input: String::new(),
             agent_model_input,
             agent_mode_input,
             agent_effort_input,
@@ -1716,6 +1730,7 @@ impl OperonApp {
             self.managed_handoff_targets.clear();
         }
         self.selected_project = project_id;
+        self.apply_project_account_binding_to_launch();
     }
 
     pub(crate) fn request_system_action(
@@ -5026,6 +5041,16 @@ impl OperonApp {
         let account = self
             .agent_account_input
             .filter(|_| agent_supports_accounts(&self.selected_agent));
+        let group_id = self.project_group(project.id).map(|g| g.id);
+        if let Err(reason) = self.accounts.validate_launch_account(
+            project.id,
+            group_id,
+            &self.selected_agent,
+            account,
+        ) {
+            self.notice = Some(reason);
+            return;
+        }
         if let Err(reason) = account_ready_to_launch(&self.accounts, account) {
             self.notice = Some(reason);
             return;
@@ -6832,6 +6857,7 @@ impl OperonApp {
         // the process that held the previous one, and the events still in
         // flight from that process must not land on the new turn.
         let hooks = self.mint_hook_environment(session_id);
+        let account_unset = account_unset_variables(&self.accounts, account);
         let account = account_variables(&self.accounts, account);
         if focus == LaunchFocus::Keep {
             self.quiet_launches.insert(session_id);
@@ -6889,6 +6915,7 @@ impl OperonApp {
                 auto_approve,
                 hooks.as_ref(),
                 &account,
+                &account_unset,
             );
             BackgroundResult::SessionStarted { session_id, result }
         });
@@ -8171,7 +8198,9 @@ impl OperonApp {
         };
         let agent = self.account_agent_input.clone();
         let name = self.account_name_input.clone();
-        match register_account(&mut self.accounts, &agent, &name, &path) {
+        let badge = self.account_badge_input;
+        let color = self.account_color_input;
+        match register_plan_account(&mut self.accounts, &agent, &name, &path, badge, color) {
             Ok(_) => {
                 if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
                     self.notice = Some(tf!(
@@ -8190,13 +8219,224 @@ impl OperonApp {
         }
     }
 
+    /// Creates a managed Plan profile directory under Operon's data folder,
+    /// registers the account, installs hooks, and opens Terminal.app to run the
+    /// CLI's interactive login command.
+    pub(crate) fn create_and_login_plan_account(&mut self) {
+        let agent = self.account_agent_input.clone();
+        let name = self.account_name_input.trim().to_owned();
+        if !agent_supports_plan_accounts(&agent) {
+            self.notice = Some(tf!(
+                "{agent} はフォルダ分離ログインに対応していません。API アカウントを使用してください。",
+                agent = agent_short_label(&agent)
+            ));
+            return;
+        }
+        if name.is_empty() {
+            self.notice = Some(tr("アカウントの名前を入力してください。").into());
+            return;
+        }
+        let provisional_id = Uuid::new_v4();
+        let dir = match prepare_managed_plan_dir(&self.data_file, &agent, provisional_id) {
+            Ok(dir) => dir,
+            Err(error) => {
+                self.notice = Some(tf!(
+                    "アカウント用フォルダを作成できませんでした: {error}",
+                    error = error
+                ));
+                return;
+            }
+        };
+        let badge = self.account_badge_input;
+        let color = self.account_color_input;
+        match register_plan_account(&mut self.accounts, &agent, &name, &dir, badge, color) {
+            Ok(id) => {
+                if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+                    self.notice = Some(tf!(
+                        "アカウントの記録を保存できませんでした: {error}",
+                        error = error
+                    ));
+                    return;
+                }
+                self.account_name_input.clear();
+                self.request_hook_apply(self.hooks_enabled);
+                if let Some(account) = self.accounts.get(id).cloned() {
+                    match open_account_login_in_terminal(&account) {
+                        Ok(()) => {
+                            self.notice = Some(tf!(
+                                "アカウント「{name}」を作成し、Terminal.app でログイン画面を開きました。",
+                                name = name
+                            ));
+                        }
+                        Err(error) => {
+                            self.notice = Some(tf!(
+                                "アカウント「{name}」を作成しましたが、ログイン画面を開けませんでした: {error}",
+                                name = name,
+                                error = error
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(reason) => {
+                let _ = fs::remove_dir_all(&dir);
+                self.notice = Some(reason);
+            }
+        }
+    }
+
+    /// Re-opens the interactive Plan login terminal for an already registered account.
+    pub(crate) fn open_plan_account_login(&mut self, id: Uuid) {
+        let Some(account) = self.accounts.get(id).cloned() else {
+            return;
+        };
+        match open_account_login_in_terminal(&account) {
+            Ok(()) => {
+                self.notice = Some(tf!(
+                    "アカウント「{name}」のログイン画面を Terminal.app で開きました。",
+                    name = account.name
+                ));
+            }
+            Err(error) => {
+                self.notice = Some(tf!(
+                    "ログイン画面を開けませんでした: {error}",
+                    error = error
+                ));
+            }
+        }
+    }
+
+    /// Registers an API account (backed by macOS Keychain or an environment variable).
+    pub(crate) fn add_api_agent_account(&mut self) {
+        let agent = self.account_agent_input.clone();
+        let name = self.account_name_input.trim().to_owned();
+        let target_env = self.account_api_env_input.trim().to_owned();
+        let source_env = self.account_source_env_input.trim().to_owned();
+        let use_keychain = self.account_use_keychain_input;
+        let badge = if self.account_badge_input == AccountBadge::User {
+            AccountBadge::Api
+        } else {
+            self.account_badge_input
+        };
+        let color = self.account_color_input;
+        if use_keychain && self.account_api_secret_input.trim().is_empty() {
+            self.notice = Some(tr("API キーを入力してください。").into());
+            return;
+        }
+        match register_api_account(
+            &mut self.accounts,
+            &agent,
+            &name,
+            &target_env,
+            &source_env,
+            use_keychain,
+            badge,
+            color,
+        ) {
+            Ok(id) => {
+                if use_keychain {
+                    let secret = std::mem::take(&mut self.account_api_secret_input);
+                    if let Err(error) = store_account_api_key(id, &agent, &secret) {
+                        self.accounts.accounts.retain(|a| a.id != id);
+                        self.notice = Some(tf!(
+                            "Keychain に API キーを保存できませんでした: {error}",
+                            error = error
+                        ));
+                        return;
+                    }
+                } else {
+                    self.account_api_secret_input.clear();
+                }
+                if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+                    self.notice = Some(tf!(
+                        "アカウントの記録を保存できませんでした: {error}",
+                        error = error
+                    ));
+                    return;
+                }
+                self.account_name_input.clear();
+                self.account_source_env_input.clear();
+                self.notice = Some(tf!("API アカウント「{name}」を追加しました。", name = name));
+            }
+            Err(reason) => self.notice = Some(reason),
+        }
+    }
+
+    /// Resolve the effective project or group account binding for `(project_id, agent)`.
+    pub(crate) fn resolve_project_account_binding(
+        &self,
+        project_id: Uuid,
+        agent: &str,
+    ) -> Option<&AccountBinding> {
+        let group_id = self.project_group(project_id).map(|g| g.id);
+        self.accounts.resolve_binding(project_id, group_id, agent)
+    }
+
+    /// Apply any project/group account binding to the Launch Sheet's current selection.
+    pub(crate) fn apply_project_account_binding_to_launch(&mut self) {
+        let Some(project_id) = self.selected_project else {
+            return;
+        };
+        if let Some(binding) =
+            self.resolve_project_account_binding(project_id, &self.selected_agent)
+        {
+            self.agent_account_input = binding.account;
+        } else if let Some(current) = self.agent_account_input {
+            if self
+                .accounts
+                .get(current)
+                .is_none_or(|acc| acc.agent != self.selected_agent)
+            {
+                self.agent_account_input = None;
+            }
+        }
+    }
+
+    /// Save a project or project-group account binding.
+    pub(crate) fn set_account_binding(
+        &mut self,
+        scope: AccountBindingScope,
+        agent: &str,
+        account: Option<Uuid>,
+        locked: bool,
+    ) {
+        self.accounts.set_binding(scope, agent, account, locked);
+        if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+            self.notice = Some(tf!(
+                "アカウントの記録を保存できませんでした: {error}",
+                error = error
+            ));
+            return;
+        }
+        self.apply_project_account_binding_to_launch();
+    }
+
+    /// Remove a project or project-group account binding.
+    pub(crate) fn clear_account_binding(&mut self, scope: AccountBindingScope, agent: &str) {
+        self.accounts.clear_binding(scope, agent);
+        if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+            self.notice = Some(tf!(
+                "アカウントの記録を保存できませんでした: {error}",
+                error = error
+            ));
+        }
+    }
+
     /// Remove a login. The folder is left exactly as it is — including the
     /// managed hook entries, which the hook setting removes when it is turned
     /// off and which are not this button's to take out of a directory the
     /// person may still be using.
     pub(crate) fn forget_agent_account(&mut self, id: Uuid) {
+        if let Some(removed) = self.accounts.get(id).cloned() {
+            if removed.is_api() && removed.use_keychain {
+                delete_account_api_key(removed.id, &removed.agent);
+            }
+        }
         self.accounts.accounts.retain(|account| account.id != id);
         self.accounts.sessions.retain(|record| record.account != id);
+        self.accounts
+            .bindings
+            .retain(|binding| binding.account != Some(id));
         if self.agent_account_input == Some(id) {
             self.agent_account_input = None;
         }

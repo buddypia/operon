@@ -1,0 +1,13 @@
+# The evidence for change 366. Format: docs/sdlc/templates/verification.yaml.
+digest: "5ae37a975b83d1f8"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked all_clis_support_plan_and_api_accounts
+  - F2 empirical-test :: cargo test --locked project_and_group_account_bindings_resolve_and_enforce_lock
+  - F3 empirical-test :: cargo test --locked managed_plan_profile_dir_and_login_command
+  - F4 empirical-test :: cargo test --locked legacy_agent_accounts_json_deserializes_with_defaults
+  - F5 empirical-test :: cargo test --locked the_account_row_is_on_the_screen_without_unfolding_anything
+  - I1 empirical-test :: cargo test --locked every_icon_resolves_from_the_bundled_icon_font
+  - I2 empirical-test :: cargo test --locked every_message_the_code_shows_has_a_row_in_every_table
+  - I3 empirical-test :: cargo test --locked every_translation_table_is_sorted_by_message_id
+  - I4 empirical-mutation :: python3 docs/sdlc/changes/366-multi-account-profiles/mutations.py

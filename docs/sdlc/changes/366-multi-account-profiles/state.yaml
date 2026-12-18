@@ -1,0 +1,31 @@
+# The state of change 366. Format: docs/sdlc/templates/state.yaml.
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "1 1"
+  questions: "0 1"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "approved"
+  features: "agent-accounts launch-sheet settings-screen"
+  remaining: "none"
+
+resume: "Commit, open PR, wait for CI, merge into main, and clean up worktree."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; cargo test --locked (16/16 i18n, icon, and account tests passed)"
+  bands: "machine passed bash scripts/check-bands.sh"
+  release-binary: "machine passed touches src/agents/accounts.rs, src/app.rs, src/app/launch_menu.rs, src/app/screens.rs, src/config.rs, src/exec.rs, src/glyphs.rs, src/i18n_tables.rs, src/tests.rs, src/tmux.rs, src/tmux/hooks.rs, src/ui/widgets.rs"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

@@ -659,6 +659,20 @@ pub(crate) const CLOSED_TAB_LIMIT: usize = 20;
 /// choice a person made.
 pub(crate) const CLAUDE_ACCOUNT_ENV: &str = "CLAUDE_CONFIG_DIR";
 pub(crate) const CODEX_ACCOUNT_ENV: &str = "CODEX_HOME";
+pub(crate) const GROK_ACCOUNT_ENV: &str = "GROK_HOME";
+pub(crate) const OPENCODE_CONFIG_ENV: &str = "XDG_CONFIG_HOME";
+pub(crate) const OPENCODE_DATA_ENV: &str = "XDG_DATA_HOME";
+pub(crate) const OPENCODE_STATE_ENV: &str = "XDG_STATE_HOME";
+pub(crate) const CLAUDE_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+pub(crate) const CODEX_API_KEY_ENV: &str = "OPENAI_API_KEY";
+pub(crate) const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
+pub(crate) const GROK_API_KEY_ENV: &str = "XAI_API_KEY";
+pub(crate) const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
+pub(crate) const GOOGLE_API_KEY_ENV: &str = "GOOGLE_API_KEY";
+pub(crate) const AZURE_OPENAI_API_KEY_ENV: &str = "AZURE_OPENAI_API_KEY";
+/// Subdirectory under Operon's data folder where managed Plan account profiles
+/// created from Settings live (`<data_dir>/accounts/<agent>/<id>`).
+pub(crate) const MANAGED_ACCOUNTS_DIRECTORY: &str = "accounts";
 /// Which directories hold a login, and which session used which. Beside the
 /// store rather than in it, because the store is a paused surface.
 pub(crate) const AGENT_ACCOUNTS_FILE_NAME: &str = "agent-accounts.json";
