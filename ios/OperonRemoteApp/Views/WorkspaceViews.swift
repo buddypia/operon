@@ -1,0 +1,496 @@
+import OperonRemoteKit
+import SwiftUI
+
+/// Where the phone can be, as Operon's own column arranges it (change 358):
+/// group → project → session.
+enum Route: Hashable {
+    case group(String)
+    case project(String)
+    case session(String)
+    case settings
+}
+
+@MainActor
+final class AppRouter: ObservableObject {
+    @Published var path: [Route] = []
+
+    func open(_ route: Route) {
+        path.append(route)
+    }
+}
+
+// MARK: - Home: groups and projects
+
+struct HomeView: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    @EnvironmentObject private var router: AppRouter
+    @State private var creating: CreateSheet?
+
+    var body: some View {
+        List {
+            Section {
+                ConnectionBadge()
+            }
+
+            let waiting = manager.sessions.filter { $0.state.lowercased() == "waiting" }
+            if !waiting.isEmpty {
+                Section {
+                    ForEach(waiting) { session in
+                        NavigationLink(value: Route.session(session.id)) {
+                            SessionRow(session: session, showProject: true)
+                        }
+                    }
+                } header: {
+                    Label("承認・入力待ち", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(OperonPalette.warning)
+                }
+            }
+
+            if let unsorted = manager.unsortedProject {
+                Section {
+                    NavigationLink(value: Route.project(unsorted.id)) {
+                        ProjectRow(project: unsorted)
+                    }
+                }
+            }
+
+            if !manager.groups.isEmpty {
+                Section("グループ") {
+                    ForEach(manager.groups) { group in
+                        NavigationLink(value: Route.group(group.id)) {
+                            GroupRow(group: group)
+                        }
+                    }
+                }
+            }
+
+            let ungrouped = manager.ungroupedProjects
+            if !ungrouped.isEmpty {
+                Section(manager.groups.isEmpty ? "プロジェクト" : "グループ外のプロジェクト") {
+                    ForEach(ungrouped) { project in
+                        NavigationLink(value: Route.project(project.id)) {
+                            ProjectRow(project: project)
+                        }
+                    }
+                }
+            }
+
+            if manager.projects.isEmpty && manager.phase.isOnline {
+                Text("プロジェクトはまだありません。")
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+
+            CommandErrorRow()
+        }
+        .scrollContentBackground(.hidden)
+        .background(OperonPalette.bgWindow)
+        .refreshable { manager.refreshSnapshot() }
+        .navigationTitle(manager.pairedHost?.hostName ?? "Operon")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                NavigationLink(value: Route.settings) {
+                    Image(systemName: "gearshape")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if manager.permissionMode.allowsFullControl {
+                    Menu {
+                        Button {
+                            creating = .group
+                        } label: {
+                            Label("グループを作成", systemImage: "folder.badge.plus")
+                        }
+                        Button {
+                            creating = .project(groupId: nil)
+                        } label: {
+                            Label("プロジェクトを追加", systemImage: "plus.rectangle.on.folder")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(!manager.phase.isOnline)
+                }
+            }
+        }
+        .sheet(item: $creating) { sheet in
+            CreateItemSheet(kind: sheet) { createdRoute in
+                if let createdRoute { router.open(createdRoute) }
+            }
+        }
+    }
+}
+
+// MARK: - Group: its projects
+
+struct GroupView: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    @EnvironmentObject private var router: AppRouter
+    let groupId: String
+    @State private var creating: CreateSheet?
+
+    var body: some View {
+        List {
+            let projects = manager.projects(inGroup: groupId)
+            if projects.isEmpty {
+                Text("このグループにプロジェクトはありません。")
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+            ForEach(projects) { project in
+                NavigationLink(value: Route.project(project.id)) {
+                    ProjectRow(project: project)
+                }
+            }
+            CommandErrorRow()
+        }
+        .scrollContentBackground(.hidden)
+        .background(OperonPalette.bgWindow)
+        .refreshable { manager.refreshSnapshot() }
+        .navigationTitle(manager.group(groupId)?.name ?? "グループ")
+        .toolbar {
+            if manager.permissionMode.allowsFullControl {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        creating = .project(groupId: groupId)
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(!manager.phase.isOnline)
+                }
+            }
+        }
+        .sheet(item: $creating) { sheet in
+            CreateItemSheet(kind: sheet) { createdRoute in
+                if let createdRoute { router.open(createdRoute) }
+            }
+        }
+    }
+}
+
+// MARK: - Project: its sessions, and starting a new one
+
+struct ProjectView: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    @EnvironmentObject private var router: AppRouter
+    let projectId: String
+    @State private var launching: String?
+    @State private var launchError: String?
+
+    var body: some View {
+        List {
+            let sessions = manager.sessions(inProject: projectId)
+            if sessions.isEmpty {
+                Text("実行中のセッションはありません。")
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+            ForEach(sessions) { session in
+                NavigationLink(value: Route.session(session.id)) {
+                    SessionRow(session: session, showProject: false)
+                }
+            }
+
+            if manager.permissionMode.allowsFullControl {
+                Section("新しいセッション") {
+                    if manager.launchChoices.isEmpty {
+                        Text("Mac 側で起動できるエージェントがありません（tmux を確認してください）。")
+                            .font(.footnote)
+                            .foregroundStyle(OperonPalette.textMuted)
+                    }
+                    ForEach(manager.launchChoices, id: \.self) { choice in
+                        Button {
+                            launch(choice)
+                        } label: {
+                            HStack {
+                                Label(agentLabel(choice), systemImage: choice == "terminal" ? "terminal" : "sparkles")
+                                Spacer()
+                                if launching == choice {
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(launching != nil || !manager.phase.isOnline)
+                    }
+                    if let launchError {
+                        Text(launchError)
+                            .font(.footnote)
+                            .foregroundStyle(OperonPalette.danger)
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(OperonPalette.bgWindow)
+        .refreshable { manager.refreshSnapshot() }
+        .navigationTitle(manager.project(projectId)?.name ?? "プロジェクト")
+    }
+
+    private func launch(_ choice: String) {
+        launching = choice
+        launchError = nil
+        manager.createSession(projectId: projectId, agent: choice) { result in
+            launching = nil
+            switch result {
+            case .success(let id):
+                if let id { router.open(.session(id)) }
+            case .failure(let error):
+                launchError = error.message
+            }
+        }
+    }
+}
+
+func agentLabel(_ agent: String) -> String {
+    switch agent {
+    case "terminal": return "ターミナル"
+    case "claude": return "Claude Code"
+    case "codex": return "Codex"
+    case "gemini": return "Gemini CLI"
+    case "opencode": return "OpenCode"
+    case "grok": return "Grok"
+    default: return agent
+    }
+}
+
+// MARK: - Creating a group or a project
+
+enum CreateSheet: Identifiable, Hashable {
+    case group
+    case project(groupId: String?)
+
+    var id: String {
+        switch self {
+        case .group: return "group"
+        case .project(let groupId): return "project-\(groupId ?? "")"
+        }
+    }
+}
+
+struct CreateItemSheet: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(\.dismiss) private var dismiss
+    let kind: CreateSheet
+    let onCreated: (Route?) -> Void
+    @State private var text = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                switch kind {
+                case .group:
+                    TextField("グループ名", text: $text)
+                case .project:
+                    Section {
+                        TextField("~/dev/my-app", text: $text)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.body.monospaced())
+                    } footer: {
+                        Text("Mac 上の既存フォルダを絶対パスか ~/ から始まるパスで入力します。")
+                    }
+                }
+                if let error {
+                    Text(error)
+                        .foregroundStyle(OperonPalette.danger)
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy {
+                        ProgressView()
+                    } else {
+                        Button("作成", action: submit)
+                            .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private var title: String {
+        switch kind {
+        case .group: return "グループを作成"
+        case .project: return "プロジェクトを追加"
+        }
+    }
+
+    private func submit() {
+        busy = true
+        error = nil
+        let value = text.trimmingCharacters(in: .whitespaces)
+        let done: (Result<String?, RemoteActionError>) -> Void = { result in
+            busy = false
+            switch result {
+            case .success(let id):
+                dismiss()
+                switch kind {
+                case .group: onCreated(id.map(Route.group))
+                case .project: onCreated(id.map(Route.project))
+                }
+            case .failure(let failure):
+                error = failure.message
+            }
+        }
+        switch kind {
+        case .group:
+            manager.createGroup(name: value, completion: done)
+        case .project(let groupId):
+            manager.addProject(path: value, groupId: groupId, completion: done)
+        }
+    }
+}
+
+// MARK: - Rows
+
+struct ConnectionBadge: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+
+    var body: some View {
+        HStack {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(manager.phase.label)
+                    .font(.subheadline.weight(.medium))
+                Text("権限モード: \(manager.permissionMode.displayLabel)")
+                    .font(.caption)
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+            Spacer()
+            Text("E2EE")
+                .font(.caption2.weight(.bold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(OperonPalette.success.opacity(0.16))
+                .foregroundStyle(OperonPalette.success)
+                .clipShape(Capsule())
+        }
+    }
+
+    private var dotColor: Color {
+        switch manager.phase {
+        case .online: return OperonPalette.success
+        case .checkingAuth, .connecting, .reconnecting: return OperonPalette.warning
+        case .error, .revoked: return OperonPalette.danger
+        case .offline: return OperonPalette.textMuted
+        }
+    }
+}
+
+struct GroupRow: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    let group: RemoteGroupEntry
+
+    var body: some View {
+        let waiting = group.projects.reduce(0) { $0 + manager.waitingCount(inProject: $1) }
+        HStack {
+            Label(group.name, systemImage: "folder")
+            Spacer()
+            CountBadges(total: group.projects.count, waiting: waiting, unit: "件")
+        }
+    }
+}
+
+struct ProjectRow: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    let project: RemoteProjectEntry
+
+    var body: some View {
+        HStack {
+            Label(project.name, systemImage: project.unsorted ? "tray" : "shippingbox")
+            Spacer()
+            CountBadges(
+                total: manager.sessions(inProject: project.id).count,
+                waiting: manager.waitingCount(inProject: project.id),
+                unit: "セッション"
+            )
+        }
+    }
+}
+
+struct CountBadges: View {
+    let total: Int
+    let waiting: Int
+    let unit: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if waiting > 0 {
+                Text("\(waiting) 待ち")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(OperonPalette.warning.opacity(0.18))
+                    .foregroundStyle(OperonPalette.warning)
+                    .clipShape(Capsule())
+            }
+            Text("\(total) \(unit)")
+                .font(.caption)
+                .foregroundStyle(OperonPalette.textMuted)
+        }
+    }
+}
+
+struct SessionRow: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    let session: RemoteSessionEntry
+    let showProject: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(session.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(OperonPalette.textMuted)
+                    .lineLimit(1)
+            }
+            Spacer()
+            StateBadge(state: session.state)
+        }
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if showProject { parts.append(manager.projectName(for: session.project_id)) }
+        parts.append(agentLabel(session.agent))
+        if let branch = session.branch { parts.append(branch) }
+        if let pct = session.context_percent { parts.append("ctx \(pct)%") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct StateBadge: View {
+    let state: String
+
+    var body: some View {
+        Text(state)
+            .font(.caption2.weight(.bold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(OperonPalette.stateColor(for: state).opacity(0.18))
+            .foregroundStyle(OperonPalette.stateColor(for: state))
+            .clipShape(Capsule())
+    }
+}
+
+struct CommandErrorRow: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+
+    var body: some View {
+        if let error = manager.lastCommandError {
+            Text(error)
+                .font(.footnote)
+                .foregroundStyle(OperonPalette.danger)
+        }
+    }
+}

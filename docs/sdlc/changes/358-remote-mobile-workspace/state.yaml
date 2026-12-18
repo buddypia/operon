@@ -1,0 +1,33 @@
+# The state of change 358. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "1 3"
+  questions: "1 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "approved"
+  features: "settings new-session session-column"
+  remaining: "none"
+
+resume: "Readiness is go and the landing gate takes this head; the person asked to merge (「マージクリーンアップして」, 2026-12-18). Merge into main, then repackage /Applications/Operon.app."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; cargo test --locked 1790 passed, 7 tmux/ports tests failed only under full parallel load and pass serially (they do not touch this diff); swift test --package-path ios/OperonRemoteKit 8 passed; xcodebuild iOS Simulator build succeeded"
+  release-binary: "machine passed src/app.rs, src/app/, src/remote/ change, so /Applications/Operon.app goes stale and is packaged from main after landing with bash scripts/package-macos.sh"
+  guards-verified-by-mutation: "machine passed 10 of 10 caught: python3 docs/sdlc/changes/358-remote-mobile-workspace/mutations.py"
+  approval: "human passed the person replied 承認 to intent, spec, screen, plan and committing (approvals.log)"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

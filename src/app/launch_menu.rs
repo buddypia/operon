@@ -23,6 +23,8 @@ pub(crate) const WORKSPACE_LAUNCH_CHOICES: [&str; 6] =
 pub(crate) enum LaunchPlace {
     Pane(Option<Uuid>),
     Unsorted,
+    /// A project's own folder, as a remote client names it (change 358).
+    Project(Uuid),
 }
 
 impl LaunchPlace {
@@ -30,7 +32,7 @@ impl LaunchPlace {
     fn group(self) -> Option<Uuid> {
         match self {
             Self::Pane(group) => group,
-            Self::Unsorted => None,
+            Self::Unsorted | Self::Project(_) => None,
         }
     }
 }
@@ -88,6 +90,12 @@ impl OperonApp {
                 .projects
                 .iter()
                 .find(|project| project.is_unsorted())
+                .map(|project| (project.clone(), String::new())),
+            LaunchPlace::Project(id) => self
+                .store
+                .projects
+                .iter()
+                .find(|project| project.id == id)
                 .map(|project| (project.clone(), String::new())),
         }
     }
