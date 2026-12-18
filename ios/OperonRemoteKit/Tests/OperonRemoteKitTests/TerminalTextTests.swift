@@ -39,6 +39,13 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(TerminalKeys.modified("x", ctrl: false, alt: false), "x")
     }
 
+    func testPasteAndCopyCarryPlainText() {
+        XCTAssertEqual(TerminalKeys.pasted("ls -la\r\ncd ..\npwd"), "ls -la\rcd ..\rpwd")
+        XCTAssertEqual(TerminalKeys.pasted("日本語"), "日本語")
+        let lines = TerminalText.lines("\u{1B}[31mred\u{1B}[0m plain\nnext")
+        XCTAssertEqual(TerminalText.plain(lines), "red plain\nnext")
+    }
+
     func testWorkspaceMessagesMatchTheHost() throws {
         let command = RemoteCommand.createSession(requestId: "r1", projectId: "abc", agent: "claude")
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: Any]
