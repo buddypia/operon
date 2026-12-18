@@ -116788,7 +116788,10 @@ pub(crate) fn closed_365_closing_a_tab_ends_only_an_idle_plain_terminal() {
         );
     }
 
-    // Idle with the tab still closed ends it.
+    // Idle with the tab still closed ends it, the way 「停止」 does: the intent
+    // is written first, then tmux is asked. What tmux answers about a session
+    // that never existed depends on whether a server is running, so the
+    // outcome of the kill is not this test's to read.
     fixture
         .app
         .finish_closed_terminal_probe(fixture.terminal, true);
@@ -116796,14 +116799,23 @@ pub(crate) fn closed_365_closing_a_tab_ends_only_an_idle_plain_terminal() {
         .app
         .background_tasks
         .contains(&BackgroundKey::SessionStop(fixture.terminal)));
+    assert!(
+        fixture
+            .app
+            .store
+            .pending_cancellations
+            .contains(&fixture.terminal),
+        "停止の意図が記録されませんでした"
+    );
+    assert!(!fixture
+        .app
+        .store
+        .pending_cancellations
+        .contains(&fixture.alive));
     wait_for_background_task(
         &mut fixture.app,
         &BackgroundKey::SessionStop(fixture.terminal),
         Duration::from_secs(30),
-    );
-    assert_eq!(
-        relaunch_270_find(&fixture.app, fixture.terminal).status,
-        SessionStatus::Cancelled
     );
     assert_eq!(
         relaunch_270_find(&fixture.app, fixture.alive).status,
