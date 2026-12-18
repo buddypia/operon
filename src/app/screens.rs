@@ -1093,6 +1093,13 @@ impl OperonApp {
                             RichText::new(&title).strong().color(palette.text_strong),
                         );
                         agent_chip(ui, &session.agent, 12.0, palette);
+                        if let Some(account) = self
+                            .accounts
+                            .account_of_session(session.id)
+                            .and_then(|id| self.accounts.get(id))
+                        {
+                            account_chip(ui, palette, account, true);
+                        }
                         capped_label(
                             ui,
                             shared * 0.25,
@@ -1676,6 +1683,7 @@ impl OperonApp {
         // A conversation ID names one CLI's conversation, and the custom agent
         // draws no field to see one in (change 156).
         self.resume_conversation_input.clear();
+        self.apply_project_account_binding_to_launch();
     }
 
     /// What the launch form is asking to run, in the terms consent is given in.
@@ -2152,34 +2160,7 @@ impl OperonApp {
         // Drawn only for the two CLIs that have a variable for it: an
         // account row for an agent that cannot be pointed anywhere
         // would be a choice with no effect.
-        if agent_supports_accounts(&self.selected_agent) {
-            let registered = self
-                .accounts
-                .for_agent(&self.selected_agent)
-                .into_iter()
-                .map(|account| (account.id, account.name.clone()))
-                .collect::<Vec<_>>();
-            ui.horizontal(|ui| {
-                ui.label(tr("アカウント"));
-                let chosen = self
-                    .agent_account_input
-                    .and_then(|id| self.accounts.get(id))
-                    .map(|account| account.name.clone())
-                    .unwrap_or_else(|| tr("このマシン").to_owned());
-                egui::ComboBox::from_id_salt("launch-account")
-                    .selected_text(chosen)
-                    .width(170.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.agent_account_input, None, tr("このマシン"));
-                        for (id, name) in &registered {
-                            ui.selectable_value(&mut self.agent_account_input, Some(*id), name);
-                        }
-                    });
-                if registered.is_empty() {
-                    ui.label(RichText::new(tr("「設定」で追加できます")).small().weak());
-                }
-            });
-        }
+        self.ui_launch_account_row(ui, palette, project.id);
         ui.add_space(SPACE_MD);
         ui.horizontal(|ui| {
             ui.label(
@@ -4686,6 +4667,13 @@ impl OperonApp {
                         removal_requested = true;
                     }
                     agent_chip(ui, &session.agent, 12.0, palette);
+                    if let Some(account) = self
+                        .accounts
+                        .account_of_session(session.id)
+                        .and_then(|id| self.accounts.get(id))
+                    {
+                        account_chip(ui, palette, account, true);
+                    }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(
                             egui::Label::new(RichText::new(session_title(session)).strong())
@@ -5240,74 +5228,6 @@ impl OperonApp {
         {
             self.open_keymap_file();
         }
-    }
-
-    /// Registering a login. It sits under the hook setting because that is what
-    /// it changes the reach of: every account added here gets the managed hooks
-    /// too, which is what keeps the state chip moving for a session that is not
-    /// running as the machine's own login.
-    pub(crate) fn ui_agent_accounts(&mut self, ui: &mut egui::Ui, palette: &Palette) {
-        ui.label(RichText::new(tr("エージェントのアカウント")).strong());
-        ui.label(
-            RichText::new(tr(
-                "アカウントは、CLI がログイン情報を置くフォルダです。Operon はその場所を指すだけで、中身を読むことはありません。追加したフォルダには、上のフック設定と同じ項目が入ります。",
-            ))
-            .small()
-            .weak(),
-        );
-        ui.add_space(6.0);
-        let registered = self.accounts.accounts.clone();
-        for account in &registered {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(agent_short_label(&account.agent))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
-                ui.label(RichText::new(&account.name).strong());
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(account.path.display().to_string())
-                            .small()
-                            .color(palette.text_muted),
-                    )
-                    .truncate(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if small_icon_button(ui, palette, ICON_CLOSE, tr("このアカウントを削除"))
-                        .clicked()
-                    {
-                        self.forget_agent_account(account.id);
-                    }
-                });
-            });
-        }
-        if registered.is_empty() {
-            ui.label(RichText::new(tr("まだ登録されていません")).small().weak());
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("account-agent")
-                .selected_text(agent_short_label(&self.account_agent_input))
-                .width(120.0)
-                .show_ui(ui, |ui| {
-                    for agent in AGENTS.iter().filter(|agent| agent_supports_accounts(agent)) {
-                        ui.selectable_value(
-                            &mut self.account_agent_input,
-                            (*agent).to_owned(),
-                            agent_short_label(agent),
-                        );
-                    }
-                });
-            ui.add(
-                egui::TextEdit::singleline(&mut self.account_name_input)
-                    .hint_text(tr("例: 仕事"))
-                    .desired_width(140.0),
-            );
-            if icon_text_button(ui, ICON_ADD, tr("フォルダを選んで追加")).clicked() {
-                self.choose_agent_account_folder();
-            }
-        });
     }
 
     pub(crate) fn ui_terminal_session_tabs(&mut self, ui: &mut egui::Ui) {
@@ -6346,6 +6266,13 @@ impl OperonApp {
                         }
                     }
                     agent_chip(ui, &session.agent, 12.0, palette);
+                    if let Some(account) = self
+                        .accounts
+                        .account_of_session(session_id)
+                        .and_then(|id| self.accounts.get(id))
+                    {
+                        account_chip(ui, palette, account, split);
+                    }
                     if split {
                         // The tab already names the session. Keep a narrow
                         // group's action row bounded instead of repeating it.
@@ -7163,9 +7090,16 @@ impl OperonApp {
                                                         let kind = self.session_status_kind_for(session);
                                                         // One mark: the CLI's, its state a dot on it (change 283).
                                                         let surface = if active { palette.row_selected } else { palette.card };
-                                                        session_badge(ui, palette, &session.agent, kind, SESSION_MARK_SIZE, surface).on_hover_ui(
+                                                        let session_account = self
+                                                            .accounts
+                                                            .account_of_session(*id)
+                                                            .and_then(|acc_id| self.accounts.get(acc_id));
+                                                        session_badge_with_account(ui, palette, &session.agent, kind, SESSION_MARK_SIZE, surface, session_account).on_hover_ui(
                                                             |ui| {
                                                                 ui.label(agent_short_label(&session.agent));
+                                                                if let Some(acc) = session_account {
+                                                                    ui.label(acc.menu_label());
+                                                                }
                                                                 let view = session_status_view(
                                                                     &self.store.sessions,
                                                                     session,
@@ -7181,6 +7115,26 @@ impl OperonApp {
                                                                 ));
                                                             },
                                                         );
+                                                        if let Some(acc) = session_account {
+                                                            let accent = if acc.color == AccountColor::None {
+                                                                if acc.is_api() {
+                                                                    AccountColor::Amber.resolve(palette)
+                                                                } else {
+                                                                    palette.text_muted
+                                                                }
+                                                            } else {
+                                                                acc.color.resolve(palette)
+                                                            };
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(acc.badge_icon())
+                                                                        .size(11.5)
+                                                                        .color(accent),
+                                                                )
+                                                                .selectable(false),
+                                                            )
+                                                            .on_hover_text(acc.menu_label());
+                                                        }
                                                     }
                                                 }
                                                 let editing = matches!(tab, WorkspaceTab::Session(id)
@@ -7891,18 +7845,46 @@ impl OperonApp {
                                                 } else {
                                                     palette.panel
                                                 };
-                                                session_badge(
+                                                let session_account = self
+                                                    .accounts
+                                                    .account_of_session(id)
+                                                    .and_then(|acc_id| self.accounts.get(acc_id));
+                                                session_badge_with_account(
                                                     ui,
                                                     palette,
                                                     &row_data.agent,
                                                     kind,
                                                     COLUMN_SESSION_MARK_SIZE,
                                                     surface,
+                                                    session_account,
                                                 )
                                                 .on_hover_ui(|ui| {
                                                     ui.label(agent_short_label(&row_data.agent));
+                                                    if let Some(acc) = session_account {
+                                                        ui.label(acc.menu_label());
+                                                    }
                                                     ui.label(tr(kind.label()));
                                                 });
+                                                if let Some(acc) = session_account {
+                                                    let accent = if acc.color == AccountColor::None {
+                                                        if acc.is_api() {
+                                                            AccountColor::Amber.resolve(palette)
+                                                        } else {
+                                                            palette.text_muted
+                                                        }
+                                                    } else {
+                                                        acc.color.resolve(palette)
+                                                    };
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(acc.badge_icon())
+                                                                .size(11.5)
+                                                                .color(accent),
+                                                        )
+                                                        .selectable(false),
+                                                    )
+                                                    .on_hover_text(acc.menu_label());
+                                                }
                                             } else {
                                                 session_status_icon_sized(
                                                     ui,

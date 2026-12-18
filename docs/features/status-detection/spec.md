@@ -100,3 +100,4 @@
 - Change 292: the output watcher coalesces bursts and does not poll blindly.
 - Change 356: Grok Build reports through Claude-shaped hooks in a file of Operon's own (`~/.grok/hooks/operon-status.json`, `install_grok_hooks`), and Claude's script stands aside when `GROK_HOOK_EVENT` says Grok Build borrowed it. OpenCode has no command hooks; its state comes from the screen (`esc interrupt`), as Grok Build's also can (`ctrl+c:cancel`).
 - Change 344: the poll's liveness is one `tmux list-panes -a`, not a `list-panes` per session and another per terminal; the capture stays per session, since it also feeds the conversation preview.
+- Change 366: hook installation and missing-account notices skip API-only accounts (which have no Plan login directory) while still following every Plan account folder.

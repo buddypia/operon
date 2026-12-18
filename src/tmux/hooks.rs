@@ -727,7 +727,7 @@ pub(crate) fn missing_account_notices(
     accounts
         .for_agent(provider.agent())
         .into_iter()
-        .filter(|account| !account.path.is_dir())
+        .filter(|account| account.is_plan() && !account.path.is_dir())
         .map(|account| {
             tf!(
                 "アカウント「{name}」のフォルダが見つかりません。",
@@ -757,7 +757,7 @@ pub(crate) fn account_roots(
             // A folder that has been moved or deleted since it was registered
             // is skipped rather than created: this application does not own it,
             // and making one would be inventing a login.
-            .filter(|account| account.path.is_dir())
+            .filter(|account| account.is_plan() && account.path.is_dir())
             .map(|account| account.path.clone()),
     );
     roots

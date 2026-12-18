@@ -104,3 +104,4 @@
 - Change 356: `WORKSPACE_LAUNCH_CHOICES` offers `opencode` and `grok` in place of `freehand`.
 - Change 333: adds `freehand` to `WORKSPACE_LAUNCH_CHOICES` and paints the live local runtime meter (`src/app/meter_view.rs::ui_session_meter`) in the session header beside listening ports.
 - Change 359: live Active panes keep `tmux` as the session persistence daemon while attaching via a real PTY (`tmux attach-session`) into `alacritty_terminal` for native terminal emulation, scrollback, text selection, copy/paste, and direct key/resize streaming; non-live/static snapshots preserve `LayoutJob` rendering.
+- Change 366: pane `+` launches honour project/group account bindings (and lock enforcement), and tabs/pane headers paint account colour indicators and badge chips.

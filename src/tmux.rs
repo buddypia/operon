@@ -28,7 +28,7 @@ pub(crate) fn tmux_command() -> Command {
         // inside an Operon session, the suite would hand every pane that
         // session's account variables too (change 363); what the session says
         // of its own panes is already gone, in every build (change 362).
-        for key in [CLAUDE_ACCOUNT_ENV, CODEX_ACCOUNT_ENV] {
+        for key in MANAGED_TMUX_ENV_KEYS {
             command.env_remove(key);
         }
     }
@@ -773,6 +773,7 @@ pub(crate) fn launch_stored_session(
     // module so the tmux layer stays a layer that starts sessions rather than
     // one that knows what an account is.
     account: &[(&'static str, String)],
+    unset_environment: &[&'static str],
 ) -> UiResult<Option<String>> {
     let worktree_path = session
         .worktree_path
@@ -810,11 +811,12 @@ pub(crate) fn launch_stored_session(
                 executable = executable
             ));
         }
-        start_tmux_agent_session(
+        start_tmux_agent_session_with_unset(
             &session.tmux_name,
             &worktree_path,
             &agent_shell_command(&command, &session.goal),
             &session_variables(hooks, account),
+            unset_environment,
         )
         .map_err(|error| error.to_string())?;
         if auto_approve_workspace_prompts {
@@ -899,6 +901,16 @@ pub(crate) fn start_tmux_agent_session(
     command: &str,
     environment: &[(&'static str, String)],
 ) -> Result<()> {
+    start_tmux_agent_session_with_unset(name, cwd, command, environment, &[])
+}
+
+pub(crate) fn start_tmux_agent_session_with_unset(
+    name: &str,
+    cwd: &Path,
+    command: &str,
+    environment: &[(&'static str, String)],
+    unset_environment: &[&'static str],
+) -> Result<()> {
     // tmux destroys a window whose command exits while retain-on-exit is still
     // off, taking the agent's exit status and its error output with it. An
     // agent that fails on its first line is exactly the case worth reporting,
@@ -919,7 +931,18 @@ pub(crate) fn start_tmux_agent_session(
     if !created.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&created.stderr).to_string()));
     }
+    let unset_steps = unset_environment
+        .iter()
+        .map(|key| TmuxStep::required(["set-environment", "-u", "-t", name, key]))
+        .collect::<Vec<_>>();
     if let Err(error) = configure_tmux_session(name)
+        .and_then(|()| {
+            if unset_steps.is_empty() {
+                Ok(())
+            } else {
+                run_tmux_steps(&unset_steps)
+            }
+        })
         .and_then(|()| retire_tmux_placeholder(name))
         .and_then(|()| respawn_tmux_pane(name, cwd, command))
     {
@@ -1173,7 +1196,7 @@ pub(crate) const PANE_IDENTITY_ENV_KEYS: [&str; 5] = [
     HOOK_EXECUTABLE_ENV,
 ];
 
-pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
+pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 11] = [
     HOOK_SESSION_ENV,
     HOOK_LAUNCH_ENV,
     HOOK_ENDPOINT_ENV,
@@ -1181,6 +1204,10 @@ pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
     HOOK_EXECUTABLE_ENV,
     CLAUDE_ACCOUNT_ENV,
     CODEX_ACCOUNT_ENV,
+    GROK_ACCOUNT_ENV,
+    OPENCODE_CONFIG_ENV,
+    OPENCODE_DATA_ENV,
+    OPENCODE_STATE_ENV,
 ];
 
 pub(crate) fn tmux_session_environment_steps(
@@ -2353,6 +2380,22 @@ pub(crate) fn terminal_attach_script(name: &str, socket: Option<&str>) -> String
         "tell application \"Terminal\" to do script \"tmux {server}attach -t {}\"",
         name.replace('"', "\\\"")
     )
+}
+
+/// Opens Terminal.app with the Plan account's isolated environment variables
+/// exported and launches the CLI's interactive login command.
+pub(crate) fn open_account_login_in_terminal(account: &AgentAccount) -> Result<()> {
+    let Some(shell_cmd) = account_login_shell_command(account) else {
+        return Err(anyhow!(tr(
+            "このアカウントはログインコマンドに対応していません。"
+        )));
+    };
+    let escaped = shell_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+    let script =
+        format!("tell application \"Terminal\"\nactivate\ndo script \"{escaped}\"\nend tell");
+    let mut command = Command::new("osascript");
+    command.args(["-e", &script]);
+    run_system_command(&mut command).context(tr("ターミナルでログイン画面を開く"))
 }
 /// The only place a managed tmux session gets its name. It sat inline at five
 /// call sites, which is how the name the app wrote and the prefix
