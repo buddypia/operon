@@ -75,6 +75,12 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var terminalSessionId: String?
     @Published private(set) var subscribedSessionId: String?
     @Published private(set) var lastCommandError: String?
+    /// Sessions put away on this phone. They keep running on the Mac: the
+    /// archive only keeps them out of this phone's lists.
+    @Published private(set) var archivedSessionIds = Set(
+        UserDefaults.standard.stringArray(forKey: RemoteConnectionManager.archivedSessionsKey) ?? []
+    )
+    private static let archivedSessionsKey = "operon.archived_sessions"
     @Published private(set) var authRequired: Bool = false
     @Published var authChallenge: AuthChallenge?
     @Published var showingScanner: Bool = false
@@ -132,8 +138,35 @@ final class RemoteConnectionManager: ObservableObject {
         sessions.first(where: { $0.id == id })
     }
 
+    /// The project's sessions this phone lists: every one not archived here.
     func sessions(inProject projectId: String) -> [RemoteSessionEntry] {
-        sessions.filter { $0.project_id == projectId }
+        sessions.filter { $0.project_id == projectId && !archivedSessionIds.contains($0.id) }
+    }
+
+    func archivedSessions(inProject projectId: String) -> [RemoteSessionEntry] {
+        sessions.filter { $0.project_id == projectId && archivedSessionIds.contains($0.id) }
+    }
+
+    /// Sessions asking for an approval or an answer, archived ones left out.
+    var waitingSessions: [RemoteSessionEntry] {
+        sessions.filter { $0.state.lowercased() == "waiting" && !archivedSessionIds.contains($0.id) }
+    }
+
+    func isArchived(_ sessionId: String) -> Bool {
+        archivedSessionIds.contains(sessionId)
+    }
+
+    func setArchived(_ archived: Bool, sessionId: String) {
+        if archived {
+            archivedSessionIds.insert(sessionId)
+        } else {
+            archivedSessionIds.remove(sessionId)
+        }
+        saveArchivedSessions()
+    }
+
+    private func saveArchivedSessions() {
+        UserDefaults.standard.set(archivedSessionIds.sorted(), forKey: Self.archivedSessionsKey)
     }
 
     func projects(inGroup groupId: String) -> [RemoteProjectEntry] {
@@ -308,6 +341,8 @@ final class RemoteConnectionManager: ObservableObject {
         terminalLines = []
         terminalSessionId = nil
         subscribedSessionId = nil
+        archivedSessionIds = []
+        saveArchivedSessions()
         phase = .offline
     }
 
@@ -611,6 +646,12 @@ final class RemoteConnectionManager: ObservableObject {
             self.groups = groups
             self.launchChoices = launchChoices
             self.launchModels = launchModels
+            // A session the Mac no longer lists has nothing left to hide.
+            let live = Set(sessions.map(\.id))
+            if !archivedSessionIds.isSubset(of: live) {
+                archivedSessionIds.formIntersection(live)
+                saveArchivedSessions()
+            }
 
         case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
             guard sessionId == selectedSessionId else { return }

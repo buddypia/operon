@@ -1,5 +1,6 @@
 import OperonRemoteKit
 import SwiftUI
+import UIKit
 
 /// One session's live terminal (change 358): the pane as the Mac shows it, in
 /// colour and following the newest line, with a keyboard that types into it.
@@ -17,6 +18,8 @@ struct SessionView: View {
     @State private var composer = ""
     @State private var showingDetail = false
     @State private var pinchBase: Double?
+    @State private var keyTaps = 0
+    @State private var copied = false
 
     private var session: RemoteSessionEntry? { manager.session(sessionId) }
     private var lines: [[TerminalSpan]] {
@@ -25,6 +28,7 @@ struct SessionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            statusBanner
             terminal
             controls
         }
@@ -48,6 +52,43 @@ struct SessionView: View {
     private func subscribeIfKnown() {
         guard manager.session(sessionId) != nil, manager.phase.isOnline else { return }
         manager.subscribeTerminal(sessionId: sessionId)
+    }
+
+    // MARK: Connection and command status
+
+    /// A terminal that has stopped updating says why: the connection is not
+    /// up, or the Mac refused the last command.
+    @ViewBuilder
+    private var statusBanner: some View {
+        if !manager.phase.isOnline {
+            HStack(spacing: 8) {
+                switch manager.phase {
+                case .checkingAuth, .connecting, .reconnecting:
+                    ProgressView().controlSize(.small)
+                default:
+                    Image(systemName: "wifi.slash")
+                }
+                Text(manager.phase.label)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+            .foregroundStyle(OperonPalette.warning)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(OperonPalette.warning.opacity(0.14), ignoresSafeAreaEdges: [])
+            .background(OperonPalette.bgTerminal)
+        } else if let error = manager.lastCommandError {
+            Text(error)
+                .font(.caption)
+                .lineLimit(2)
+                .foregroundStyle(OperonPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(OperonPalette.danger.opacity(0.14), ignoresSafeAreaEdges: [])
+                .background(OperonPalette.bgTerminal)
+        }
     }
 
     // MARK: Terminal output
@@ -94,6 +135,24 @@ struct SessionView: View {
                 .padding(10)
             }
         }
+        .overlay(alignment: .top) {
+            Label("出力をコピーしました", systemImage: "checkmark")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(OperonPalette.bgElevated, in: Capsule())
+                .foregroundStyle(OperonPalette.text)
+                .padding(.top, 10)
+                .opacity(copied ? 1 : 0)
+                .animation(.easeInOut(duration: 0.2), value: copied)
+                .allowsHitTesting(false)
+                .accessibilityHidden(!copied)
+                .task(id: copied) {
+                    guard copied else { return }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    if !Task.isCancelled { copied = false }
+                }
+        }
     }
 
     /// Unwrapped lines pan sideways in a scroll view of their own, so that
@@ -117,6 +176,9 @@ struct SessionView: View {
         }
     }
 
+    /// Following scrolls just far enough to show the marker under the last
+    /// line. Asking for its bottom edge instead moved output shorter than the
+    /// pane down by the top inset at the next redraw.
     private var followingLines: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
@@ -138,12 +200,12 @@ struct SessionView: View {
                 .padding(8)
             }
             .onChange(of: manager.terminalLines) { _, _ in
-                if follow { proxy.scrollTo("bottom", anchor: .bottom) }
+                if follow { proxy.scrollTo("bottom") }
             }
             .onChange(of: follow) { _, following in
-                if following { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                if following { withAnimation { proxy.scrollTo("bottom") } }
             }
-            .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onAppear { proxy.scrollTo("bottom") }
         }
     }
 
@@ -273,24 +335,43 @@ struct SessionView: View {
                 key("Esc", TerminalKeys.escape)
                 key("Tab", TerminalKeys.tab)
                 key("⇧Tab", TerminalKeys.backTab)
-                key("←", TerminalKeys.left)
-                key("↑", TerminalKeys.up)
-                key("↓", TerminalKeys.down)
-                key("→", TerminalKeys.right)
+                key("←", TerminalKeys.left, repeats: true)
+                key("↑", TerminalKeys.up, repeats: true)
+                key("↓", TerminalKeys.down, repeats: true)
+                key("→", TerminalKeys.right, repeats: true)
                 key("⏎", TerminalKeys.enter)
-                key("⌫", TerminalKeys.backspace)
+                key("⌫", TerminalKeys.backspace, repeats: true)
+                // The system's own paste button: it reads the clipboard
+                // without the "allow paste" prompt a plain button would raise.
+                PasteButton(payloadType: String.self) { strings in
+                    let text = strings.joined(separator: "\n")
+                    DispatchQueue.main.async { paste(text) }
+                }
+                .labelStyle(.iconOnly)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .tint(OperonPalette.bgElevated)
+                .accessibilityLabel("クリップボードから貼り付け")
                 key("^C", "\u{03}", tint: OperonPalette.danger)
                 key("^D", "\u{04}")
                 key("^R", "\u{12}")
                 key("Home", TerminalKeys.home)
                 key("End", TerminalKeys.end)
-                key("PgUp", TerminalKeys.pageUp)
-                key("PgDn", TerminalKeys.pageDown)
+                key("PgUp", TerminalKeys.pageUp, repeats: true)
+                key("PgDn", TerminalKeys.pageDown, repeats: true)
                 key("/", "/")
                 key("|", "|")
                 key("~", "~")
             }
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
+    }
+
+    /// Types the clipboard into the pane, line breaks as Enter. No held
+    /// modifier applies: Ctrl stays for the key it was held for.
+    private func paste(_ text: String) {
+        follow = true
+        manager.sendRawInput(TerminalKeys.pasted(text), sessionId: sessionId)
     }
 
     /// Sends what was typed, with any held modifier applied once.
@@ -302,15 +383,29 @@ struct SessionView: View {
         manager.sendRawInput(data, sessionId: sessionId)
     }
 
-    private func key(_ title: String, _ data: String, tint: Color = OperonPalette.textMuted) -> some View {
-        Button(title) { type(data) }
-            .font(.caption.monospaced().weight(.semibold))
-            .buttonStyle(.bordered)
-            .tint(tint)
+    /// A key of the bar. One that `repeats` keeps typing while it is held,
+    /// as a keyboard's arrows and Backspace do.
+    private func key(
+        _ title: String,
+        _ data: String,
+        tint: Color = OperonPalette.textMuted,
+        repeats: Bool = false
+    ) -> some View {
+        Button(title) {
+            keyTaps += 1
+            type(data)
+        }
+        .buttonRepeatBehavior(repeats ? .enabled : .disabled)
+        .font(.caption.monospaced().weight(.semibold))
+        .buttonStyle(.bordered)
+        .tint(tint)
     }
 
     private func toggleKey(_ title: String, isOn: Binding<Bool>) -> some View {
-        Button(title) { isOn.wrappedValue.toggle() }
+        Button(title) {
+            keyTaps += 1
+            isOn.wrappedValue.toggle()
+        }
             .font(.caption.monospaced().weight(.semibold))
             .buttonStyle(.borderedProminent)
             .tint(isOn.wrappedValue ? OperonPalette.accent : OperonPalette.bgElevated)
@@ -361,6 +456,13 @@ struct SessionView: View {
                 } label: {
                     Label("会話と差分", systemImage: "doc.text.magnifyingglass")
                 }
+                Button {
+                    UIPasteboard.general.string = TerminalText.plain(lines)
+                    copied = true
+                } label: {
+                    Label("出力をコピー", systemImage: "doc.on.doc")
+                }
+                .disabled(lines.isEmpty)
                 Toggle(isOn: $wrapLines) {
                     Label("行を折り返す", systemImage: "text.word.spacing")
                 }
@@ -373,6 +475,23 @@ struct SessionView: View {
                     fontSize = max(6, fontSize - 1)
                 } label: {
                     Label("文字を小さく", systemImage: "minus.magnifyingglass")
+                }
+                if session != nil {
+                    Divider()
+                    if manager.isArchived(sessionId) {
+                        Button {
+                            manager.setArchived(false, sessionId: sessionId)
+                        } label: {
+                            Label("一覧に戻す", systemImage: "tray.and.arrow.up")
+                        }
+                    } else {
+                        Button {
+                            manager.setArchived(true, sessionId: sessionId)
+                            if router.path.last == .session(sessionId) { router.path.removeLast() }
+                        } label: {
+                            Label("アーカイブ", systemImage: "archivebox")
+                        }
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
