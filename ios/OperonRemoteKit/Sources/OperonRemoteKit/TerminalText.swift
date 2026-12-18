@@ -110,6 +110,28 @@ public enum TerminalText {
         return lines
     }
 
+    /// The line that draws widest in a monospaced font, judged by its
+    /// characters alone: an East Asian or emoji glyph is one em wide, any
+    /// other 0.6 em. The phone lays this one line out to learn how wide the
+    /// whole capture is, instead of laying out every line.
+    public static func widestLine(_ lines: [[TerminalSpan]]) -> [TerminalSpan] {
+        var widest: [TerminalSpan] = []
+        var widestWidth = 0
+        for line in lines {
+            var width = 0
+            for span in line {
+                for scalar in span.text.unicodeScalars {
+                    width += scalar.value >= 0x1100 ? 5 : 3
+                }
+            }
+            if width > widestWidth {
+                widestWidth = width
+                widest = line
+            }
+        }
+        return widest
+    }
+
     /// The capture's text with every escape sequence removed.
     public static func plain(_ capture: String) -> String {
         lines(capture)

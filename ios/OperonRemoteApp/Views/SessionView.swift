@@ -53,8 +53,73 @@ struct SessionView: View {
     // MARK: Terminal output
 
     private var terminal: some View {
+        Group {
+            if wrapLines {
+                followingLines
+            } else {
+                pannedLines
+            }
+        }
+        .font(.system(size: fontSize, design: .monospaced))
+        .background(OperonPalette.bgTerminal)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12).onChanged { value in
+                // Scrolling back through history stops following new output;
+                // panning sideways to read a long line does not.
+                if value.translation.height > abs(value.translation.width) { follow = false }
+            }
+        )
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onChanged { scale in
+                    let base = pinchBase ?? fontSize
+                    pinchBase = base
+                    fontSize = min(20, max(6, base * scale))
+                }
+                .onEnded { _ in pinchBase = nil }
+        )
+        .onTapGesture {
+            if manager.permissionMode.allowsFullControl { keyboardActive = true }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !follow {
+                Button {
+                    follow = true
+                } label: {
+                    Label("最新へ", systemImage: "arrow.down.to.line")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(OperonPalette.accent)
+                .padding(10)
+            }
+        }
+    }
+
+    /// Unwrapped lines pan sideways in a scroll view of their own, so that
+    /// following the newest line moves the pane only up and down. One scroll
+    /// view for both axes took its width from the capture's first line, which
+    /// the host cuts at a different byte every frame, and following centred
+    /// the pane on that width each time: it shook and could not be panned.
+    private var pannedLines: some View {
+        GeometryReader { viewport in
+            ScrollView(.horizontal) {
+                // Laid out but never drawn: the widest line gives the pane a
+                // width that holds still while its lines come and go.
+                Text(attributed(TerminalText.widestLine(lines)))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .hidden()
+                    .frame(minWidth: viewport.size.width, maxHeight: .infinity, alignment: .topLeading)
+                    .overlay { followingLines }
+            }
+        }
+    }
+
+    private var followingLines: some View {
         ScrollViewReader { proxy in
-            ScrollView(wrapLines ? .vertical : [.vertical, .horizontal]) {
+            ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if lines.isEmpty {
                         Text(session == nil ? "セッションを準備しています…" : "(出力待機中…)")
@@ -68,48 +133,17 @@ struct SessionView: View {
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
-                .font(.system(size: fontSize, design: .monospaced))
                 .foregroundStyle(OperonPalette.fgTerminal)
                 .textSelection(.enabled)
                 .padding(8)
             }
-            .background(OperonPalette.bgTerminal)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12).onChanged { value in
-                    // Scrolling back through history stops following new output.
-                    if value.translation.height > 0 { follow = false }
-                }
-            )
-            .simultaneousGesture(
-                MagnificationGesture()
-                    .onChanged { scale in
-                        let base = pinchBase ?? fontSize
-                        pinchBase = base
-                        fontSize = min(20, max(6, base * scale))
-                    }
-                    .onEnded { _ in pinchBase = nil }
-            )
-            .onTapGesture {
-                if manager.permissionMode.allowsFullControl { keyboardActive = true }
-            }
             .onChange(of: manager.terminalLines) { _, _ in
                 if follow { proxy.scrollTo("bottom", anchor: .bottom) }
             }
-            .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
-            .overlay(alignment: .bottomTrailing) {
-                if !follow {
-                    Button {
-                        follow = true
-                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                    } label: {
-                        Label("最新へ", systemImage: "arrow.down.to.line")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(OperonPalette.accent)
-                    .padding(10)
-                }
+            .onChange(of: follow) { _, following in
+                if following { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             }
+            .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
         }
     }
 
