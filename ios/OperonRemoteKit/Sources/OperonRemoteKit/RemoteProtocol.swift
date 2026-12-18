@@ -52,6 +52,8 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case createGroup(requestId: String, name: String)
     /// Change 358: register a Mac folder as a project, inside a group when one is named.
     case addProject(requestId: String, path: String, groupId: String?)
+    /// Archive (close the Mac tab) or unarchive (reopen it) for a live session.
+    case setSessionArchived(requestId: String, sessionId: String, archived: Bool)
     case ping(ts: UInt64)
 
     private enum CodingKeys: String, CodingKey {
@@ -71,6 +73,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case name
         case path
         case group_id
+        case archived
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -128,6 +131,11 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             try c.encode(requestId, forKey: .request_id)
             try c.encode(path, forKey: .path)
             try c.encodeIfPresent(groupId?.lowercased(), forKey: .group_id)
+        case .setSessionArchived(let requestId, let sessionId, let archived):
+            try c.encode("set_session_archived", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(archived, forKey: .archived)
         case .ping(let ts):
             try c.encode("ping", forKey: .type)
             try c.encode(ts, forKey: .ts)
@@ -199,6 +207,12 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
                 path: try c.decode(String.self, forKey: .path),
                 groupId: try c.decodeIfPresent(String.self, forKey: .group_id)
             )
+        case "set_session_archived":
+            self = .setSessionArchived(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                archived: try c.decode(Bool.self, forKey: .archived)
+            )
         case "ping":
             self = .ping(ts: try c.decode(UInt64.self, forKey: .ts))
         default:
@@ -268,6 +282,7 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
     public let state: String
     public let working_since: UInt64?
     public let context_percent: UInt8?
+    public let archived: Bool
 
     public init(
         id: String,
@@ -277,7 +292,8 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
         branch: String?,
         state: String,
         working_since: UInt64? = nil,
-        context_percent: UInt8? = nil
+        context_percent: UInt8? = nil,
+        archived: Bool = false
     ) {
         self.id = id
         self.project_id = project_id
@@ -287,6 +303,24 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
         self.state = state
         self.working_since = working_since
         self.context_percent = context_percent
+        self.archived = archived
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, project_id, name, agent, branch, state, working_since, context_percent, archived
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        project_id = try c.decode(String.self, forKey: .project_id)
+        name = try c.decode(String.self, forKey: .name)
+        agent = try c.decode(String.self, forKey: .agent)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        state = try c.decode(String.self, forKey: .state)
+        working_since = try c.decodeIfPresent(UInt64.self, forKey: .working_since)
+        context_percent = try c.decodeIfPresent(UInt8.self, forKey: .context_percent)
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     }
 }
 

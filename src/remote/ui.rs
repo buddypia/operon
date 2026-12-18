@@ -150,6 +150,22 @@ impl OperonApp {
                 }
             }
         }
+        let mut open_tabs: HashSet<Uuid> = self.workspace.session_ids().collect();
+        for (tabs, _) in self.project_workspaces.values() {
+            open_tabs.extend(tabs.session_ids());
+        }
+        layout.archived_sessions = self
+            .store
+            .sessions
+            .iter()
+            .filter(|session| {
+                agent_state_token(self.session_status_kind_for(session)).is_some()
+                    && self.workspace_seen_sessions.contains(&session.id)
+                    && !open_tabs.contains(&session.id)
+            })
+            .map(|session| session.id)
+            .collect();
+        layout.archived_sessions.sort_unstable();
         layout
     }
 
@@ -272,6 +288,58 @@ impl OperonApp {
                     }
                 }
                 Ok(Some(project_id))
+            }
+            RemoteWorkspaceAction::SetSessionArchived {
+                session_id,
+                archived,
+            } => {
+                let Some(project_id) = self
+                    .store
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == *session_id)
+                    .map(|session| session.project_id)
+                else {
+                    return Err(tr("セッションが見つかりません。").to_owned());
+                };
+                self.sync_workspace_live_sessions();
+                if *archived {
+                    if self.is_session_pinned(*session_id) {
+                        return Err(tr(
+                            "ピン留め中のセッションは閉じられません。ピン留めを外してから閉じてください。",
+                        )
+                        .to_owned());
+                    }
+                    self.close_session_tab(*session_id);
+                    self.workspace_seen_sessions.insert(*session_id);
+                } else {
+                    let tab = WorkspaceTab::Session(*session_id);
+                    self.closed_tabs.retain(|closed| closed != &tab);
+                    self.workspace_seen_sessions.insert(*session_id);
+                    if self.workspace_project == Some(project_id) {
+                        if !self.workspace.groups.iter().any(|g| g.tabs.contains(&tab)) {
+                            let front =
+                                self.workspace.focused.zip(self.workspace.active().cloned());
+                            self.workspace.open(tab);
+                            if let Some((group, active_tab)) = front {
+                                self.workspace.select(group, &active_tab);
+                            }
+                        }
+                    } else {
+                        let (tabs, _) = self.project_workspaces.entry(project_id).or_default();
+                        if !tabs.groups.iter().any(|g| g.tabs.contains(&tab)) {
+                            let front = tabs.focused.zip(tabs.active().cloned());
+                            tabs.open(tab);
+                            if let Some((group, active_tab)) = front {
+                                tabs.select(group, &active_tab);
+                            }
+                        }
+                    }
+                    self.workspace_sync_fingerprint = None;
+                    self.sync_workspace_live_sessions();
+                }
+                self.save_workspace_layout_if_changed();
+                Ok(None)
             }
         }
     }

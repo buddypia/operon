@@ -75,12 +75,11 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var terminalSessionId: String?
     @Published private(set) var subscribedSessionId: String?
     @Published private(set) var lastCommandError: String?
-    /// Sessions put away on this phone. They keep running on the Mac: the
-    /// archive only keeps them out of this phone's lists.
-    @Published private(set) var archivedSessionIds = Set(
-        UserDefaults.standard.stringArray(forKey: RemoteConnectionManager.archivedSessionsKey) ?? []
-    )
-    private static let archivedSessionsKey = "operon.archived_sessions"
+    /// Sessions whose workspace tab is archived (closed) on the Mac host.
+    /// Driven by the host's snapshot, with optimistic overrides while a
+    /// `set_session_archived` request is in flight.
+    @Published private(set) var archivedSessionIds: Set<String> = []
+    private var pendingArchiveOverrides: [String: Bool] = [:]
     @Published private(set) var authRequired: Bool = false
     @Published var authChallenge: AuthChallenge?
     @Published var showingScanner: Bool = false
@@ -156,17 +155,41 @@ final class RemoteConnectionManager: ObservableObject {
         archivedSessionIds.contains(sessionId)
     }
 
-    func setArchived(_ archived: Bool, sessionId: String) {
-        if archived {
-            archivedSessionIds.insert(sessionId)
-        } else {
-            archivedSessionIds.remove(sessionId)
+    func setArchived(
+        _ archived: Bool,
+        sessionId: String,
+        completion: ((Result<Void, RemoteActionError>) -> Void)? = nil
+    ) {
+        pendingArchiveOverrides[sessionId] = archived
+        recomputeArchivedSessionIds()
+        sendWorkspaceCommand(completion: { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success:
+                completion?(.success(()))
+            case .failure(let error):
+                self.pendingArchiveOverrides.removeValue(forKey: sessionId)
+                self.recomputeArchivedSessionIds()
+                self.lastCommandError = error.message
+                completion?(.failure(error))
+            }
+        }) {
+            .setSessionArchived(requestId: $0, sessionId: sessionId, archived: archived)
         }
-        saveArchivedSessions()
     }
 
-    private func saveArchivedSessions() {
-        UserDefaults.standard.set(archivedSessionIds.sorted(), forKey: Self.archivedSessionsKey)
+    private func recomputeArchivedSessionIds() {
+        var next = Set(sessions.filter(\.archived).map(\.id))
+        let live = Set(sessions.map(\.id))
+        for (sessionId, wanted) in pendingArchiveOverrides {
+            guard live.contains(sessionId) else { continue }
+            if wanted {
+                next.insert(sessionId)
+            } else {
+                next.remove(sessionId)
+            }
+        }
+        archivedSessionIds = next
     }
 
     func projects(inGroup groupId: String) -> [RemoteProjectEntry] {
@@ -341,8 +364,8 @@ final class RemoteConnectionManager: ObservableObject {
         terminalLines = []
         terminalSessionId = nil
         subscribedSessionId = nil
+        pendingArchiveOverrides = [:]
         archivedSessionIds = []
-        saveArchivedSessions()
         phase = .offline
     }
 
@@ -646,12 +669,12 @@ final class RemoteConnectionManager: ObservableObject {
             self.groups = groups
             self.launchChoices = launchChoices
             self.launchModels = launchModels
-            // A session the Mac no longer lists has nothing left to hide.
-            let live = Set(sessions.map(\.id))
-            if !archivedSessionIds.isSubset(of: live) {
-                archivedSessionIds.formIntersection(live)
-                saveArchivedSessions()
+            let liveById = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.archived) })
+            pendingArchiveOverrides = pendingArchiveOverrides.filter { sessionId, wanted in
+                guard let hostArchived = liveById[sessionId] else { return false }
+                return hostArchived != wanted
             }
+            recomputeArchivedSessionIds()
 
         case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
             guard sessionId == selectedSessionId else { return }
@@ -687,6 +710,8 @@ final class RemoteConnectionManager: ObservableObject {
             sessions = []
             projects = []
             groups = []
+            pendingArchiveOverrides = [:]
+            archivedSessionIds = []
             phase = .revoked(reason)
         }
     }

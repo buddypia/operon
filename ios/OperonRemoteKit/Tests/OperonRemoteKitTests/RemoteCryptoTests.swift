@@ -238,4 +238,38 @@ final class RemoteCryptoTests: XCTestCase {
         let decodedEv = try JSONDecoder().decode(RemoteEvent.self, from: evData)
         XCTAssertEqual(decodedEv, ev)
     }
+
+    func testSetSessionArchivedCommandAndSnapshotArchivedFlag() throws {
+        let cmd = RemoteCommand.setSessionArchived(
+            requestId: "req-arch-1",
+            sessionId: "00112233-4455-6677-8899-AABBCCDDEEFF",
+            archived: true
+        )
+        let cmdData = try JSONEncoder().encode(cmd)
+        let cmdJson = try XCTUnwrap(JSONSerialization.jsonObject(with: cmdData) as? [String: Any])
+        XCTAssertEqual(cmdJson["type"] as? String, "set_session_archived")
+        XCTAssertEqual(cmdJson["session_id"] as? String, "00112233-4455-6677-8899-aabbccddeeff")
+        XCTAssertEqual(cmdJson["archived"] as? Bool, true)
+        let decodedCmd = try JSONDecoder().decode(RemoteCommand.self, from: cmdData)
+        XCTAssertEqual(
+            decodedCmd,
+            .setSessionArchived(
+                requestId: "req-arch-1",
+                sessionId: "00112233-4455-6677-8899-aabbccddeeff",
+                archived: true
+            )
+        )
+
+        let legacyJson = Data("""
+        {"id":"1","project_id":"p1","name":"s1","agent":"terminal","branch":null,"state":"idle"}
+        """.utf8)
+        let legacyEntry = try JSONDecoder().decode(RemoteSessionEntry.self, from: legacyJson)
+        XCTAssertFalse(legacyEntry.archived)
+
+        let archivedJson = Data("""
+        {"id":"2","project_id":"p1","name":"s2","agent":"claude","branch":null,"state":"idle","archived":true}
+        """.utf8)
+        let archivedEntry = try JSONDecoder().decode(RemoteSessionEntry.self, from: archivedJson)
+        XCTAssertTrue(archivedEntry.archived)
+    }
 }
