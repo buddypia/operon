@@ -17,7 +17,16 @@ pub(crate) fn tmux_command() -> Command {
     command.current_dir("/");
     command.env_remove("TMUX").env_remove("TMUX_PANE");
     #[cfg(test)]
-    command.args(["-L", "operon_suite"]);
+    {
+        command.args(["-L", &suite_tmux_socket()]);
+        // A server's global environment is that of the tmux that started it,
+        // and a run's first tmux now starts the run's server. Run from a shell
+        // inside an Operon session, the suite would hand every pane that
+        // session's hook and account variables (change 363).
+        for key in MANAGED_TMUX_ENV_KEYS {
+            command.env_remove(key);
+        }
+    }
     command.arg("-u");
     if std::env::var_os("LANG").is_none() {
         command.env("LANG", "ja_JP.UTF-8");
@@ -26,6 +35,25 @@ pub(crate) fn tmux_command() -> Command {
         command.env("LC_ALL", "ja_JP.UTF-8");
     }
     command
+}
+
+/// The suite's tmux server: one per run, named for the process whose end releases
+/// it (change 363). `scripts/suite-tmux.sh`, cargo's runner, passes the name
+/// and has the server killed once the run is gone. A test binary started
+/// without it names a server after itself, which the script's next start
+/// releases once this process is gone. Never a name two runs share: nobody
+/// can kill that one.
+#[cfg(test)]
+pub(crate) fn suite_tmux_socket() -> String {
+    suite_tmux_socket_from(
+        std::env::var("OPERON_SUITE_TMUX_SOCKET").ok(),
+        std::process::id(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn suite_tmux_socket_from(given: Option<String>, pid: u32) -> String {
+    given.unwrap_or_else(|| format!("operon_suite_{pid}"))
 }
 
 #[cfg(test)]
@@ -1002,7 +1030,7 @@ pub(crate) fn dead_pane_reopen_steps(
     steps
 }
 
-const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
+pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
     HOOK_SESSION_ENV,
     HOOK_LAUNCH_ENV,
     HOOK_ENDPOINT_ENV,

@@ -1,5 +1,5 @@
 # The evidence for change 364.
-digest: "5282f8d20a08d989"
+digest: "b3152e9724cdd648"
 
 obligations:
   - R1 empirical-test :: cargo test --locked parse_codex_models_cache_filters_hidden_and_sorts_by_priority
