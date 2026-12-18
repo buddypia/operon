@@ -115629,6 +115629,110 @@ pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_wit
 }
 
 #[test]
+pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer_gaps() {
+    fn collect_shapes(
+        shape: &egui::epaint::Shape,
+        bg_fill: Color32,
+        texts: &mut Vec<(String, f32)>,
+        bg_rects: &mut Vec<egui::Rect>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                texts.push((text.galley.text().to_owned(), text.pos.y));
+            }
+            egui::epaint::Shape::Rect(rect) if rect.fill == bg_fill => {
+                bg_rects.push(rect.rect);
+            }
+            egui::epaint::Shape::Vec(children) => {
+                for child in children {
+                    collect_shapes(child, bg_fill, texts, bg_rects);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut engine = TerminalEngine::new(60, 4, 100, false);
+    engine.feed("\x1b[48;2;30;30;30m> 1000개의 컨텐츠를 만들어\x1b[0m\r\n".as_bytes());
+    engine.feed("\x1b[48;5;236mfoo(한글)+bar! ✅끝\x1b[0m".as_bytes());
+
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let palette = AppTheme::default().palette();
+    let mut cache = TerminalGridRenderCache::default();
+    let resolved = HashMap::new();
+    let mut unresolved = Vec::new();
+    let mut caret_anchor = None;
+    let mut grid_rect = egui::Rect::NOTHING;
+    let mut cell_size = egui::Vec2::ZERO;
+
+    let full_output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let cell = terminal_cell_size(ui);
+            cell_size = cell;
+            let paint = paint_terminal_grid(
+                ui,
+                &engine,
+                egui::vec2(600.0, 140.0),
+                cell,
+                true,
+                true,
+                "",
+                TerminalSearchOverlay {
+                    matches: &[],
+                    current: None,
+                    scroll_to: None,
+                    palette,
+                },
+                &mut TerminalLinkOverlay {
+                    resolved: &resolved,
+                    unresolved: &mut unresolved,
+                    palette,
+                    raw_output: None,
+                },
+                AppTheme::default(),
+                &mut cache,
+                palette,
+            );
+            caret_anchor = paint.caret_anchor;
+            grid_rect = paint.grid_rect;
+        });
+    });
+
+    let mut texts = Vec::new();
+    let mut bg_rects = Vec::new();
+    let row0_bg = Color32::from_rgb(30, 30, 30);
+    for clipped in &full_output.shapes {
+        collect_shapes(&clipped.shape, row0_bg, &mut texts, &mut bg_rects);
+    }
+
+    assert!(
+        texts.iter().any(|(t, _)| t == "> 1000개의 컨텐츠를 만들어"),
+        "wide chars on colored background must not emit spacer spaces; painted texts: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|(t, _)| t == "foo(한글)+bar! ✅끝"),
+        "mixed ASCII/Hangul/symbol/emoji row must paint without spacer gaps; painted texts: {texts:?}"
+    );
+    assert!(
+        bg_rects
+            .iter()
+            .any(|r| r.width() >= 25.5 * cell_size.x && (r.top() - grid_rect.top()).abs() <= 1.0),
+        "row 0 background quad must span all 26 columns including trailing wide spacer (cell.x={}); rects: {bg_rects:?}",
+        cell_size.x
+    );
+
+    let anchor = caret_anchor.expect("active VT pane must report caret anchor");
+    let expected_x = grid_rect.left() + 19.0 * cell_size.x;
+    let expected_y = grid_rect.top() + cell_size.y;
+    assert!(
+        (anchor.left() - expected_x).abs() <= 1.0 && (anchor.top() - expected_y).abs() <= 1.0,
+        "caret_anchor ({:?}) must stay at row 1 col 19 ({expected_x}, {expected_y})",
+        anchor.min
+    );
+}
+
+#[test]
 pub(crate) fn remote_358_cursor_and_control_keys_reach_tmux_as_keys() {
     use crate::remote::bridge::raw_input_to_terminal_inputs;
     let key = |name: &str| TerminalInput::Key(name.to_owned());
