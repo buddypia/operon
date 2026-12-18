@@ -34,6 +34,11 @@ public enum ApprovalAction: String, Codable, Sendable {
     case up
     case down
     case tab
+    case backTab = "back_tab"
+    case digit1 = "digit_1"
+    case digit2 = "digit_2"
+    case digit3 = "digit_3"
+    case digit4 = "digit_4"
 }
 
 public enum RemoteCommand: Codable, Equatable, Sendable {
@@ -54,6 +59,12 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case addProject(requestId: String, path: String, groupId: String?)
     /// Archive (close the Mac tab) or unarchive (reopen it) for a live session.
     case setSessionArchived(requestId: String, sessionId: String, archived: Bool)
+    /// Stop a running session's tmux process.
+    case stopSession(requestId: String, sessionId: String)
+    /// Restart (relaunch) a stopped/failed/lost session on the Mac host.
+    case restartSession(requestId: String, sessionId: String)
+    /// Request the structured waiting/approval inbox across all open projects.
+    case getWaitingInbox(requestId: String)
     case ping(ts: UInt64)
 
     private enum CodingKeys: String, CodingKey {
@@ -136,6 +147,17 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             try c.encode(requestId, forKey: .request_id)
             try c.encode(sessionId.lowercased(), forKey: .session_id)
             try c.encode(archived, forKey: .archived)
+        case .stopSession(let requestId, let sessionId):
+            try c.encode("stop_session", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+        case .restartSession(let requestId, let sessionId):
+            try c.encode("restart_session", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+        case .getWaitingInbox(let requestId):
+            try c.encode("get_waiting_inbox", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
         case .ping(let ts):
             try c.encode("ping", forKey: .type)
             try c.encode(ts, forKey: .ts)
@@ -212,6 +234,20 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
                 requestId: try c.decode(String.self, forKey: .request_id),
                 sessionId: try c.decode(String.self, forKey: .session_id),
                 archived: try c.decode(Bool.self, forKey: .archived)
+            )
+        case "stop_session":
+            self = .stopSession(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id)
+            )
+        case "restart_session":
+            self = .restartSession(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id)
+            )
+        case "get_waiting_inbox":
+            self = .getWaitingInbox(
+                requestId: try c.decode(String.self, forKey: .request_id)
             )
         case "ping":
             self = .ping(ts: try c.decode(UInt64.self, forKey: .ts))
@@ -344,6 +380,146 @@ public struct ConversationPreview: Codable, Equatable, Sendable {
     }
 }
 
+public struct AgentMessage: Codable, Equatable, Sendable {
+    public let role: String
+    public let text: String
+
+    public init(role: String, text: String) {
+        self.role = role
+        self.text = text
+    }
+}
+
+public struct PromptOption: Codable, Equatable, Identifiable, Sendable {
+    public let index: UInt8
+    public let label: String
+    public let selected: Bool
+    public let action: String
+
+    public var id: UInt8 { index }
+    public var approvalAction: ApprovalAction? { ApprovalAction(rawValue: action) }
+
+    public init(index: UInt8, label: String, selected: Bool = false, action: String) {
+        self.index = index
+        self.label = label
+        self.selected = selected
+        self.action = action
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case index, label, selected, action
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decode(UInt8.self, forKey: .index)
+        label = try c.decode(String.self, forKey: .label)
+        selected = try c.decodeIfPresent(Bool.self, forKey: .selected) ?? false
+        action = try c.decode(String.self, forKey: .action)
+    }
+}
+
+public struct PendingPrompt: Codable, Equatable, Sendable {
+    public let title: String
+    public let detail: String?
+    public let options: [PromptOption]
+
+    public init(title: String, detail: String? = nil, options: [PromptOption] = []) {
+        self.title = title
+        self.detail = detail
+        self.options = options
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, detail, options
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decode(String.self, forKey: .title)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        options = try c.decodeIfPresent([PromptOption].self, forKey: .options) ?? []
+    }
+}
+
+public struct AgentDigest: Codable, Equatable, Sendable {
+    public let messages: [AgentMessage]
+    public let pendingPrompt: PendingPrompt?
+    public let activityLine: String?
+    public let waitingSummary: String?
+
+    public init(
+        messages: [AgentMessage] = [],
+        pendingPrompt: PendingPrompt? = nil,
+        activityLine: String? = nil,
+        waitingSummary: String? = nil
+    ) {
+        self.messages = messages
+        self.pendingPrompt = pendingPrompt
+        self.activityLine = activityLine
+        self.waitingSummary = waitingSummary
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case messages
+        case pendingPrompt = "pending_prompt"
+        case activityLine = "activity_line"
+        case waitingSummary = "waiting_summary"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        messages = try c.decodeIfPresent([AgentMessage].self, forKey: .messages) ?? []
+        pendingPrompt = try c.decodeIfPresent(PendingPrompt.self, forKey: .pendingPrompt)
+        activityLine = try c.decodeIfPresent(String.self, forKey: .activityLine)
+        waitingSummary = try c.decodeIfPresent(String.self, forKey: .waitingSummary)
+    }
+}
+
+public struct WaitingInboxItem: Codable, Equatable, Identifiable, Sendable {
+    public let sessionId: String
+    public let projectId: String
+    public let projectName: String
+    public let sessionName: String
+    public let agent: String
+    public let state: String
+    public let summary: String?
+    public let pendingPrompt: PendingPrompt?
+
+    public var id: String { sessionId }
+
+    public init(
+        sessionId: String,
+        projectId: String,
+        projectName: String,
+        sessionName: String,
+        agent: String,
+        state: String,
+        summary: String? = nil,
+        pendingPrompt: PendingPrompt? = nil
+    ) {
+        self.sessionId = sessionId
+        self.projectId = projectId
+        self.projectName = projectName
+        self.sessionName = sessionName
+        self.agent = agent
+        self.state = state
+        self.summary = summary
+        self.pendingPrompt = pendingPrompt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case projectId = "project_id"
+        case projectName = "project_name"
+        case sessionName = "session_name"
+        case agent
+        case state
+        case summary
+        case pendingPrompt = "pending_prompt"
+    }
+}
+
 public enum RemoteEvent: Codable, Equatable, Sendable {
     case welcome(hostId: String, hostName: String, permissionMode: RemotePermissionMode, protocolVersion: UInt32)
     case snapshot(
@@ -362,7 +538,14 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         tail: String,
         diffSummary: String?
     )
-    case terminalFrame(sessionId: String, fingerprint: UInt64, output: String, cursor: [UInt16]?)
+    case terminalFrame(
+        sessionId: String,
+        fingerprint: UInt64,
+        output: String,
+        cursor: [UInt16]?,
+        digest: AgentDigest? = nil
+    )
+    case waitingInbox(requestId: String?, items: [WaitingInboxItem])
     case commandResult(requestId: String, ok: Bool, code: String?, message: String?, createdId: String? = nil)
     case pong(ts: UInt64)
     case revoked(reason: String)
@@ -392,6 +575,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         case launch_choices
         case launch_models
         case created_id
+        case digest
+        case items
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -421,12 +606,17 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encodeIfPresent(preview, forKey: .preview)
             try c.encode(tail, forKey: .tail)
             try c.encodeIfPresent(diffSummary, forKey: .diff_summary)
-        case .terminalFrame(let sessionId, let fingerprint, let output, let cursor):
+        case .terminalFrame(let sessionId, let fingerprint, let output, let cursor, let digest):
             try c.encode("terminal_frame", forKey: .type)
             try c.encode(sessionId, forKey: .session_id)
             try c.encode(fingerprint, forKey: .fingerprint)
             try c.encode(output, forKey: .output)
             try c.encodeIfPresent(cursor, forKey: .cursor)
+            try c.encodeIfPresent(digest, forKey: .digest)
+        case .waitingInbox(let requestId, let items):
+            try c.encode("waiting_inbox", forKey: .type)
+            try c.encodeIfPresent(requestId, forKey: .request_id)
+            try c.encode(items, forKey: .items)
         case .commandResult(let requestId, let ok, let code, let message, let createdId):
             try c.encode("command_result", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -477,7 +667,13 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
                 sessionId: try c.decode(String.self, forKey: .session_id),
                 fingerprint: try c.decode(UInt64.self, forKey: .fingerprint),
                 output: try c.decode(String.self, forKey: .output),
-                cursor: try c.decodeIfPresent([UInt16].self, forKey: .cursor)
+                cursor: try c.decodeIfPresent([UInt16].self, forKey: .cursor),
+                digest: try c.decodeIfPresent(AgentDigest.self, forKey: .digest)
+            )
+        case "waiting_inbox":
+            self = .waitingInbox(
+                requestId: try c.decodeIfPresent(String.self, forKey: .request_id),
+                items: try c.decodeIfPresent([WaitingInboxItem].self, forKey: .items) ?? []
             )
         case "command_result":
             self = .commandResult(

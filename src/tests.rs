@@ -116533,6 +116533,200 @@ pub(crate) fn tmux_command_unsets_nested_tmux_env_vars() {
     );
 }
 
+#[test]
+pub(crate) fn remote_secret_redaction_masks_tokens_while_keeping_ansi() {
+    use crate::remote::agent_view::redact_remote_secrets;
+
+    let sample = concat!(
+        "\x1b[32mOPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop\x1b[0m\n",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456\n",
+        "ghp_abcdefghijklmnopqrstuvwxyz1234567890\n",
+        "AKIAIOSFODNN7EXAMPLE\n",
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----\n",
+        "Normal path: /Users/dev/project/src/main.rs\n",
+    );
+    let redacted = redact_remote_secrets(sample);
+    assert!(
+        redacted.contains("\x1b[32m"),
+        "ANSI color codes must survive"
+    );
+    assert!(redacted.contains("\x1b[0m"), "ANSI reset must survive");
+    assert!(!redacted.contains("sk-proj-1234567890"));
+    assert!(!redacted.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
+    assert!(!redacted.contains("ghp_abcdefghijklmnopqrstuvwxyz"));
+    assert!(!redacted.contains("AKIAIOSFODNN7EXAMPLE"));
+    assert!(!redacted.contains("MIIEowIBAAKCAQEAtest"));
+    assert!(redacted.contains("[REDACTED]"));
+    assert!(redacted.contains("[REDACTED_PRIVATE_KEY]"));
+    assert!(redacted.contains("/Users/dev/project/src/main.rs"));
+}
+
+#[test]
+pub(crate) fn remote_agent_digest_extracts_claude_prompt_and_messages() {
+    use crate::remote::agent_view::extract_agent_digest;
+
+    let screen = concat!(
+        "❯ Run the test suite\n",
+        "⏺ I will run cargo test now.\n",
+        "──────────────────────────────\n",
+        "Bash command\n",
+        "  cargo test --locked remote\n",
+        "Do you want to proceed?\n",
+        "❯ 1. Yes\n",
+        "  2. Yes, and don't ask again for cargo test\n",
+        "  3. No\n",
+    );
+    let digest = extract_agent_digest("claude", "waiting", screen).expect("digest");
+    assert_eq!(digest.messages.len(), 2);
+    assert_eq!(digest.messages[0].role, "user");
+    assert!(digest.messages[0].text.contains("Run the test suite"));
+    assert_eq!(digest.messages[1].role, "assistant");
+    assert!(digest.messages[1].text.contains("cargo test now"));
+
+    let prompt = digest.pending_prompt.expect("pending prompt");
+    assert_eq!(prompt.title, "Do you want to proceed?");
+    assert!(prompt
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("cargo test --locked remote"));
+    assert_eq!(prompt.options.len(), 3);
+    assert_eq!(prompt.options[0].index, 1);
+    assert!(prompt.options[0].selected);
+    assert_eq!(prompt.options[0].action, "digit_1");
+    assert_eq!(prompt.options[1].action, "digit_2");
+    assert_eq!(prompt.options[2].action, "digit_3");
+    assert!(digest.waiting_summary.is_some());
+}
+
+#[test]
+pub(crate) fn remote_waiting_inbox_and_new_actions_respect_permissions() {
+    use crate::remote::bridge::{build_waiting_inbox, execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{
+        check_command_permission, ApprovalAction, RemoteCommand, RemoteEvent, RemoteLayout,
+    };
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+
+    struct StubHost {
+        screen: String,
+    }
+    impl RemoteTargetHost for StubHost {
+        fn send_input(&mut self, _tmux: &str, _input: &[TerminalInput]) -> Result<()> {
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.screen.clone(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let project_id = Uuid::new_v4();
+    let waiting_id = Uuid::new_v4();
+    let archived_id = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: vec![AgentProject {
+            id: project_id,
+            name: "Operon".to_owned(),
+            path: PathBuf::from("/tmp/operon"),
+        }],
+        sessions: vec![
+            AgentEntry {
+                id: waiting_id,
+                project_id,
+                name: "claude-1".to_owned(),
+                agent: "claude".to_owned(),
+                branch: Some("main".to_owned()),
+                folder: PathBuf::from("/tmp/operon"),
+                tmux_name: "op-1".to_owned(),
+                state: "waiting".to_owned(),
+                working_since: None,
+                context_percent: Some(42),
+            },
+            AgentEntry {
+                id: archived_id,
+                project_id,
+                name: "claude-archived".to_owned(),
+                agent: "claude".to_owned(),
+                branch: None,
+                folder: PathBuf::from("/tmp/operon"),
+                tmux_name: "op-2".to_owned(),
+                state: "waiting".to_owned(),
+                working_since: None,
+                context_percent: None,
+            },
+        ],
+    };
+    let layout = RemoteLayout {
+        archived_sessions: vec![archived_id],
+        ..RemoteLayout::default()
+    };
+    let mut host = StubHost {
+        screen: "API_KEY=sk-ant-1234567890abcdefghijklmnop\nProceed? (y/n)\n".to_owned(),
+    };
+
+    let inbox = build_waiting_inbox(&snapshot, &layout, true, &mut host);
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].session_id, waiting_id);
+    assert_eq!(inbox[0].project_name, "Operon");
+    let prompt = inbox[0].pending_prompt.as_ref().expect("yn prompt");
+    assert_eq!(prompt.options.len(), 2);
+    assert!(!prompt
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("sk-ant-1234567890"));
+
+    // Permissions: Digit1/BackTab allowed in ChatAndApprove; Stop/Restart require FullControl.
+    let digit_cmd = RemoteCommand::SendApproval {
+        request_id: "r1".to_owned(),
+        session_id: waiting_id,
+        action: ApprovalAction::Digit1,
+    };
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &digit_cmd).is_ok());
+    let stop_cmd = RemoteCommand::StopSession {
+        request_id: "r2".to_owned(),
+        session_id: waiting_id,
+    };
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &stop_cmd).is_err());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &stop_cmd).is_ok());
+    let restart_cmd = RemoteCommand::RestartSession {
+        request_id: "r3".to_owned(),
+        session_id: waiting_id,
+    };
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &restart_cmd).is_err());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &restart_cmd).is_ok());
+
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let (events, _) = execute_remote_command(
+        &RemoteCommand::GetWaitingInbox {
+            request_id: "r4".to_owned(),
+        },
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &layout,
+        "client-1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    assert!(matches!(
+        events.first(),
+        Some(RemoteEvent::WaitingInbox { items, .. }) if items.len() == 1
+    ));
+}
+
 // ── change 362: the development install ─────────────────────────────────────
 
 /// Change 362: the bundle's executable name or `OPERON_CHANNEL=dev` makes a
