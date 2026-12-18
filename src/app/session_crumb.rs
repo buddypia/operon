@@ -90,6 +90,35 @@ pub(crate) fn session_crumb_row(
 }
 
 impl OperonApp {
+    /// A project heading in the column: the current project's is outlined as
+    /// a chosen card — not the selection fill and rule, which stay the
+    /// session row's — so where you are reads even with it folded; and the
+    /// heading a crumb step asked for is scrolled to.
+    pub(crate) fn mark_column_heading(
+        &self,
+        ui: &egui::Ui,
+        heading: egui::Rect,
+        selected: bool,
+        project: Uuid,
+    ) {
+        if selected {
+            ui.painter().rect_stroke(
+                heading,
+                egui::CornerRadius::same(RADIUS_CARD),
+                egui::Stroke::new(1.0_f32, self.store.theme.palette().border),
+                egui::StrokeKind::Inside,
+            );
+        }
+        self.reveal_here(ui, heading, project);
+    }
+
+    /// Scrolls the column to `rect` when it is what a crumb step asked for.
+    pub(crate) fn reveal_here(&self, ui: &egui::Ui, rect: egui::Rect, id: Uuid) {
+        if self.column_reveal == Some(id) {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+    }
+
     /// The pane's crumb for `session`; a pressed step opens the column to it.
     pub(crate) fn ui_session_crumb(
         &mut self,

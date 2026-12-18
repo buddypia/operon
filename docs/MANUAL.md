@@ -247,8 +247,13 @@ groups, each at least 320 × 200 points — and a divider resizes them. Each
 project keeps its own tabs and layout when you switch.
 
 Click the pane to type into the agent; input methods such as the Japanese IME
-work. Scrollback is up to 5,000 lines in the app (`tmux` itself keeps 50,000).
-**Latest** jumps to the newest line. The side panel opens to the right of the
+work. Drag across terminal output to select text (double-click selects a word,
+triple-click selects a line, and ⌥-drag selects a rectangular block), then copy
+with ⌘C or use the right-click menu to Copy, Copy All, or Paste (live panes);
+finished sessions with retained output support selection and copying the same
+way. Scrollback is up to 5,000 lines in the app (`tmux` itself keeps 50,000),
+navigable with the wheel or the right-edge scrollbar, and **Latest** jumps to the
+newest line. The side panel opens to the right of the
 terminal (fold it with its arrow or ⌥⌘B, reopen with **Show side panel** or
 ⌥⌘B) and has three tabs: **Files**, **Conversation**
 (the requests you have sent), and **Changes**. Each tab, and the session

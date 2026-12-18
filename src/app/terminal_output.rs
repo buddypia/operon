@@ -607,6 +607,35 @@ fn wake_visible_session(
 }
 
 impl OperonApp {
+    pub(crate) fn sync_pty_terminals(&mut self) {
+        if self.is_layout_dragging() {
+            return;
+        }
+        let visible: Vec<(Uuid, String, (u16, u16))> = if self.tools.tmux {
+            self.terminals_on_screen()
+                .into_iter()
+                .take(PANE_MAX)
+                .filter_map(|id| {
+                    let session = self.store.sessions.iter().find(|s| s.id == id)?;
+                    (session.status == SessionStatus::Active
+                        && is_safe_tmux_name(&session.tmux_name))
+                    .then(|| {
+                        let size = self
+                            .terminal_resize_requested
+                            .get(&id)
+                            .copied()
+                            .unwrap_or((80, 24));
+                        (session.id, session.tmux_name.clone(), size)
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ctx = self.repaint.clone();
+        self.pty_terminals.sync_visible(&visible, ctx);
+    }
+
     pub(crate) fn sync_terminal_streams(&mut self, focused: bool) {
         self.terminal_streams
             .focused
@@ -637,6 +666,9 @@ impl OperonApp {
                 .into_iter()
                 .take(PANE_MAX)
                 .filter_map(|id| {
+                    if self.pty_terminals.is_managing(id) {
+                        return None;
+                    }
                     let session = self.store.sessions.iter().find(|s| s.id == id)?;
                     (session.status == SessionStatus::Active
                         && is_safe_tmux_name(&session.tmux_name))
@@ -679,6 +711,9 @@ impl OperonApp {
             .retain(|_, started| now.saturating_duration_since(*started) < SESSION_POLL_INTERVAL);
 
         for (session_id, tmux_name) in desired {
+            if self.pty_terminals.is_managing(session_id) {
+                continue;
+            }
             if self.terminal_streams.entries.contains_key(&session_id) {
                 continue;
             }
@@ -898,6 +933,7 @@ impl OperonApp {
         if !has_layouts
             && !has_fallback
             && !has_raw
+            && !self.pty_terminals.is_managing(session.id)
             && self.session_eligible_for_initial_output(session)
         {
             self.request_session_output(session.id);
@@ -1157,7 +1193,10 @@ impl OperonApp {
                 )
                 && self.session_eligible_for_initial_output(session)
         });
-        if !eligible || self.terminal_streams.is_watching(session_id) {
+        if !eligible
+            || self.terminal_streams.is_watching(session_id)
+            || self.pty_terminals.has_live(session_id)
+        {
             return None;
         }
         let last_poll = self
@@ -1228,7 +1267,9 @@ impl OperonApp {
                 if self.terminal_resize_applied.get(&session_id) != Some(&requested) {
                     self.terminal_resize_changed_at.remove(&session_id);
                     self.flush_terminal_resize(session_id);
-                } else if !self.terminal_streams.is_watching(session_id) {
+                } else if !self.terminal_streams.is_watching(session_id)
+                    && !self.pty_terminals.has_live(session_id)
+                {
                     self.refresh_session_output(session_id);
                 }
             }
@@ -1271,6 +1312,12 @@ impl OperonApp {
                     return Some(TERMINAL_RESIZE_SETTLE - held);
                 }
             }
+        }
+        if self.pty_terminals.has_live(session_id) {
+            if self.pty_terminals.resize(session_id, size) {
+                self.terminal_resize_applied.insert(session_id, size);
+            }
+            return None;
         }
         let tmux_name = self
             .store
@@ -1449,11 +1496,14 @@ impl OperonApp {
             return;
         }
         let query = search.query.clone();
-        let matches = self
-            .terminal_layouts
-            .get(&session_id)
-            .map(|lines| terminal_search_matches(lines, &query))
-            .unwrap_or_default();
+        let matches = if let Some(lines) = self.pty_terminals.plain_lines(session_id) {
+            terminal_search_matches_plain(&lines, &query)
+        } else {
+            self.terminal_layouts
+                .get(&session_id)
+                .map(|lines| terminal_search_matches(lines, &query))
+                .unwrap_or_default()
+        };
         let Some(search) = self.terminal_search.get_mut(&session_id) else {
             return;
         };
@@ -1633,11 +1683,16 @@ impl OperonApp {
     }
 
     pub(crate) fn send_recent_terminal_error_to_agent(&mut self, session_id: Uuid) {
-        let Some(err_block) = self
-            .session_output
-            .get(&session_id)
-            .and_then(|out| extract_recent_terminal_error(out))
-        else {
+        let pty_text = self.pty_terminals.plain_text(session_id);
+        let err_block = pty_text
+            .as_deref()
+            .and_then(extract_recent_terminal_error)
+            .or_else(|| {
+                self.session_output
+                    .get(&session_id)
+                    .and_then(|out| extract_recent_terminal_error(out))
+            });
+        let Some(err_block) = err_block else {
             self.notice = Some(tr("直近のターミナル出力にエラーは見つかりませんでした。").into());
             return;
         };
@@ -1661,5 +1716,423 @@ impl OperonApp {
         }
         let text = format!("```\n{err_block}\n```");
         self.send_to_agent(tid, tmux, AgentSend::TerminalError, move || text);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_ui_vt_terminal_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &Session,
+        split: bool,
+        focused: bool,
+        terminal_id: egui::Id,
+        terminal_w: f32,
+        terminal_height: f32,
+        cell: egui::Vec2,
+        palette: &Palette,
+    ) -> bool {
+        let session_id = session.id;
+        let is_live = self.pty_terminals.has_live(session_id);
+        let use_static_vt = !is_live && session.status != SessionStatus::Active;
+        if use_static_vt {
+            if let Some(output) = self.session_output.get(&session_id).cloned() {
+                let viewport = egui::vec2(
+                    (terminal_w - 16.0).max(1.0),
+                    (terminal_height - 18.0).max(1.0),
+                );
+                let grid_size = terminal_grid_size(viewport, cell);
+                self.pty_terminals
+                    .ensure_static(session_id, &output, grid_size);
+            }
+        }
+        if !is_live && !(use_static_vt && self.session_output.contains_key(&session_id)) {
+            return false;
+        }
+        self.ui_live_pty_terminal_pane(
+            ui,
+            session,
+            split,
+            focused,
+            terminal_id,
+            terminal_w,
+            terminal_height,
+            cell,
+            palette,
+        );
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ui_live_pty_terminal_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &Session,
+        split: bool,
+        focused: bool,
+        terminal_id: egui::Id,
+        terminal_w: f32,
+        terminal_height: f32,
+        cell: egui::Vec2,
+        palette: &Palette,
+    ) {
+        let session_id = session.id;
+        let is_active = session.status == SessionStatus::Active;
+        let is_live = self.pty_terminals.has_live(session_id);
+        let pane = egui::vec2(terminal_w, terminal_height);
+        let mut pty_normal_scroll_notches: i32 = 0;
+        let pane_rect = egui::Rect::from_min_size(ui.cursor().min, pane);
+        if ui.rect_contains_pointer(pane_rect) {
+            let delta =
+                ui.input_mut(|input| std::mem::replace(&mut input.smooth_scroll_delta.y, 0.0));
+            if delta.abs() > 0.0 {
+                let carry_id = egui::Id::unique(("terminal-wheel-carry", session_id));
+                let step_y = cell.y.max(1.0);
+                let carried = ui
+                    .data(|data| data.get_temp::<f32>(carry_id))
+                    .unwrap_or(0.0)
+                    + delta;
+                let notches = (carried / step_y).trunc();
+                ui.data_mut(|data| data.insert_temp(carry_id, carried - notches * step_y));
+                let notch_i = notches as i32;
+                if notch_i != 0 {
+                    if is_live && is_active {
+                        let mouse = self
+                            .pty_terminals
+                            .probe_inner_mouse(session_id, &session.tmux_name);
+                        if mouse.alternate {
+                            let pointer = ui
+                                .input(|input| input.pointer.hover_pos())
+                                .unwrap_or(pane_rect.min);
+                            let column =
+                                ((pointer.x - pane_rect.min.x - 8.0) / cell.x).max(0.0) as u16;
+                            let max_rows =
+                                (pane_rect.height() / cell.y.max(1.0)).floor().max(1.0) as u16;
+                            let row = (((pointer.y - pane_rect.min.y - 8.0) / cell.y).max(0.0)
+                                as u16)
+                                .min(max_rows.saturating_sub(1));
+                            let bytes = terminal_vt_wheel_bytes(mouse, notch_i, column, row);
+                            self.pty_terminals.write_bytes(session_id, &bytes);
+                        } else {
+                            pty_normal_scroll_notches = notch_i;
+                        }
+                    } else {
+                        pty_normal_scroll_notches = notch_i;
+                    }
+                }
+            }
+        }
+
+        let search_overlay =
+            terminal_search_overlay_from(self.terminal_search.get(&session_id), palette);
+        let search_scroll_to = search_overlay.scroll_to;
+        let no_paths = HashMap::new();
+        let resolved_paths_ref: &HashMap<String, Option<PathBuf>> = if focused {
+            &self.resolved_paths
+        } else if let Some(cache) = self.terminal_path_caches.get(&session_id) {
+            cache
+        } else {
+            &no_paths
+        };
+        let theme = self.store.theme;
+        let preedit_for_paint = if ui.ctx().memory(|m| m.has_focus(terminal_id)) {
+            self.terminal_preedits
+                .get(&session_id)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let border = if split {
+            egui::Stroke::new(
+                2.0_f32,
+                if focused {
+                    palette.accent
+                } else {
+                    palette.terminal_border
+                },
+            )
+        } else {
+            egui::Stroke::new(1.0_f32, palette.terminal_border)
+        };
+        let grid_cache = &mut self.terminal_grid_cache;
+        let pane_focused_for_cursor =
+            focused && is_active && ui.ctx().memory(|m| m.has_focus(terminal_id));
+        let draw_cursor = is_active && is_live;
+        let terminal = egui::Frame::default()
+            .fill(palette.terminal_bg)
+            .stroke(border)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                let viewport = egui::vec2(ui.available_width(), (terminal_height - 18.0).max(1.0));
+                ui.set_min_size(viewport);
+                let mut unresolved = Vec::new();
+                let paint = self.pty_terminals.with_engine(session_id, |engine| {
+                    if let Some(target_line) = search_scroll_to {
+                        engine.scroll_to_absolute_line(target_line);
+                    }
+                    if pty_normal_scroll_notches != 0 {
+                        engine.scroll_lines(pty_normal_scroll_notches);
+                    }
+                    paint_terminal_grid(
+                        ui,
+                        engine,
+                        viewport,
+                        cell,
+                        pane_focused_for_cursor,
+                        draw_cursor,
+                        &preedit_for_paint,
+                        search_overlay,
+                        &mut TerminalLinkOverlay {
+                            resolved: resolved_paths_ref,
+                            unresolved: &mut unresolved,
+                            palette,
+                            raw_output: None,
+                        },
+                        theme,
+                        grid_cache,
+                        palette,
+                    )
+                });
+                (paint, unresolved)
+            });
+        let terminal_rect = terminal.response.rect;
+        let (live_paint, unresolved) = terminal.inner;
+
+        if let Some(search) = self.terminal_search.get_mut(&session_id) {
+            search.scroll_to = None;
+        }
+        self.ui_terminal_search(ui, palette, session_id);
+        if is_live {
+            if let Some(wait) = self
+                .request_terminal_resize(session_id, terminal_grid_size(terminal_rect.size(), cell))
+            {
+                ui.ctx().request_repaint_after(wait);
+            }
+        }
+        if focused {
+            self.unresolved_paths.extend(unresolved);
+        }
+
+        let terminal_response =
+            ui.interact(terminal_rect, terminal_id, egui::Sense::click_and_drag());
+        let modifiers = ui.input(|input| input.modifiers);
+        let has_open_modifier = super::screens::is_terminal_open_modifier(&modifiers);
+        if !focused && terminal_response.has_focus() {
+            terminal_response.surrender_focus();
+        }
+        let has_focus = terminal_response.has_focus();
+
+        if let Some(paint) = live_paint.as_ref() {
+            let tracker = self.terminal_click_trackers.entry(session_id).or_default();
+            let outcome = self.pty_terminals.with_engine(session_id, |engine| {
+                handle_terminal_grid_interaction(
+                    ui,
+                    &terminal_response,
+                    terminal_id.with("scrollbar"),
+                    paint,
+                    cell,
+                    engine,
+                    tracker,
+                    modifiers,
+                    has_open_modifier,
+                    has_focus,
+                )
+            });
+            if let Some(outcome) = outcome {
+                if let Some(kind) = outcome.open_target {
+                    self.open_clicked_terminal_target(&modifiers, kind);
+                }
+                if let Some((kind, pos)) = outcome.open_path_menu {
+                    self.terminal_context_menu = None;
+                    self.open_terminal_path_menu(session_id, &kind, Some(pos));
+                }
+                if let Some(pos) = outcome.open_context_menu {
+                    self.terminal_path_menu = None;
+                    self.terminal_context_menu = Some((session_id, pos));
+                }
+                if outcome.should_focus && !has_focus {
+                    terminal_response.request_focus();
+                }
+            }
+        }
+
+        if self.terminal_focus_request == Some(session_id) {
+            self.terminal_focus_request = None;
+            if session.status == SessionStatus::Active && !has_focus {
+                terminal_response.request_focus();
+            }
+        }
+        self.ui_terminal_path_menu(ui, session_id);
+        self.ui_terminal_context_menu(ui, session_id, session.status == SessionStatus::Active);
+
+        let padded = egui::Rect::from_min_max(
+            egui::pos2(terminal_rect.min.x + 8.0, terminal_rect.min.y + 8.0),
+            egui::pos2(terminal_rect.max.x - 8.0, terminal_rect.max.y - 8.0),
+        );
+        let fallback = egui::Rect::from_min_size(padded.min, cell).intersect(padded);
+        let anchor = live_paint
+            .as_ref()
+            .and_then(|paint| paint.caret_anchor)
+            .unwrap_or(fallback);
+
+        if !terminal_response.has_focus() || terminal_response.gained_focus() {
+            self.terminal_preedits.remove(&session_id);
+        }
+        let preedit = self
+            .terminal_preedits
+            .get(&session_id)
+            .cloned()
+            .unwrap_or_default();
+
+        if terminal_response.has_focus() {
+            if is_active {
+                ui.ctx().output_mut(|output| {
+                    output.ime = Some(egui::output::IMEOutput {
+                        purpose: egui::IMEPurpose::Normal,
+                        rect: anchor,
+                        cursor_rect: anchor,
+                        should_interrupt_composition: false,
+                    });
+                });
+                ui.memory_mut(|memory| {
+                    memory.set_focus_lock_filter(
+                        terminal_id,
+                        egui::EventFilter {
+                            tab: true,
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                        },
+                    );
+                });
+                let is_preediting = !preedit.is_empty();
+                let mode = self.pty_terminals.live_mode(session_id).unwrap_or_default();
+                let vt_input = terminal_vt_events(ui.ctx(), is_preediting, mode);
+                match vt_input.preedit_update {
+                    TerminalPreeditUpdate::Set(text) => {
+                        self.terminal_preedits.insert(session_id, text);
+                    }
+                    TerminalPreeditUpdate::Clear => {
+                        self.terminal_preedits.remove(&session_id);
+                    }
+                    TerminalPreeditUpdate::Unchanged => {}
+                }
+                if vt_input.copy_requested {
+                    if let Some(selected) = self.pty_terminals.selected_text(session_id) {
+                        if !selected.is_empty() {
+                            ui.ctx().copy_text(selected);
+                            self.notice_briefly(tr("選択範囲をコピーしました。"));
+                        }
+                    }
+                }
+                if !vt_input.bytes.is_empty() {
+                    self.pty_terminals.write_bytes(session_id, &vt_input.bytes);
+                }
+            } else if ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Copy))
+            }) {
+                if let Some(selected) = self.pty_terminals.selected_text(session_id) {
+                    if !selected.is_empty() {
+                        ui.ctx().copy_text(selected);
+                        self.notice_briefly(tr("選択範囲をコピーしました。"));
+                    }
+                }
+            }
+        }
+
+        let jump = egui::Rect::from_min_size(
+            terminal_rect.right_bottom() - egui::vec2(96.0, 36.0),
+            egui::vec2(84.0, CONTROL_HEIGHT_SMALL),
+        );
+        if ui
+            .put(
+                jump,
+                egui::Button::new(
+                    RichText::new(format!("{ICON_NEXT} {}", tr("最新へ")))
+                        .size(11.5)
+                        .color(palette.text_muted),
+                )
+                .fill(palette.raised),
+            )
+            .on_hover_text(tr("ターミナルの最新行へ移動"))
+            .clicked()
+        {
+            let _ = self
+                .pty_terminals
+                .with_engine(session_id, |engine| engine.scroll_to_bottom());
+        }
+    }
+
+    pub(crate) fn ui_terminal_context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        session_id: Uuid,
+        is_active: bool,
+    ) {
+        let Some((owner, pos)) = self.terminal_context_menu else {
+            return;
+        };
+        if owner != session_id {
+            return;
+        }
+        let selected = self
+            .pty_terminals
+            .selected_text(session_id)
+            .filter(|text| !text.is_empty());
+        let mut action_taken = false;
+        let shown = egui::Window::new("terminal_context_menu")
+            .id(egui::Id::unique(("terminal-context-menu", session_id)))
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                if let Some(selected) = selected {
+                    if ui.button(tr("コピー")).clicked() {
+                        ui.ctx().copy_text(selected);
+                        self.notice_briefly(tr("選択範囲をコピーしました。"));
+                        action_taken = true;
+                    }
+                }
+                if ui.button(tr("すべてコピー")).clicked() {
+                    let text = self.pty_terminals.plain_text(session_id).or_else(|| {
+                        self.terminal_layouts
+                            .get(&session_id)
+                            .map(|lines| terminal_plain_text(lines))
+                    });
+                    if let Some(text) = text {
+                        ui.ctx().copy_text(text);
+                        self.notice_briefly(tr("ターミナルのログをコピーしました。"));
+                    }
+                    action_taken = true;
+                }
+                if is_active
+                    && self.pty_terminals.has_live(session_id)
+                    && ui.button(tr("貼り付け")).clicked()
+                {
+                    self.pty_terminals.paste_clipboard(session_id);
+                    action_taken = true;
+                }
+            });
+        let menu_rect = shown.map(|shown| shown.response.rect);
+        let (escape_pressed, pressed_outside) = ui.input(|input| {
+            let pressed_outside = input.pointer.primary_pressed()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|at| menu_rect.is_some_and(|rect| !rect.contains(at)));
+            (input.key_pressed(egui::Key::Escape), pressed_outside)
+        });
+        if super::terminal_paths::terminal_path_menu_closes(
+            action_taken,
+            escape_pressed,
+            pressed_outside,
+        ) {
+            self.terminal_context_menu = None;
+        }
     }
 }

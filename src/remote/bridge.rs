@@ -31,6 +31,14 @@ pub(crate) struct RemoteBridgeStatus {
 pub(crate) enum BridgeControl {
     UpdateConfig(RemoteSettings),
     UpdateSnapshot(AgentSnapshot),
+    /// The column's groups and order, and what can be started (change 358).
+    UpdateLayout(RemoteLayout),
+    /// The window's answer to a `BridgeEvent::WorkspaceRequest`: what it
+    /// created, or why it did not.
+    WorkspaceReply {
+        request: RemoteWorkspaceRequest,
+        result: std::result::Result<Option<Uuid>, String>,
+    },
     NotifyWaiting(usize),
     StartPairing,
     CancelPairing,
@@ -43,9 +51,24 @@ pub(crate) enum BridgeControl {
 pub(crate) enum BridgeEvent {
     Status(RemoteBridgeStatus),
     DevicePaired(PairedDevice),
-    DeviceSeen { client_id: Uuid, seen_at: u64 },
+    DeviceSeen {
+        client_id: Uuid,
+        seen_at: u64,
+    },
     AuditLogged(AuditEntry),
     Error(String),
+    /// A permitted workspace action for the window to carry out (change 358).
+    WorkspaceRequest(RemoteWorkspaceRequest),
+}
+
+/// One client's workspace action on its way to the window and back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteWorkspaceRequest {
+    pub(crate) peer_id: String,
+    pub(crate) client_id: Uuid,
+    pub(crate) device_name: String,
+    pub(crate) request_id: String,
+    pub(crate) action: RemoteWorkspaceAction,
 }
 
 pub(crate) trait RemoteTargetHost {
@@ -158,6 +181,7 @@ struct BridgeRuntime {
     identity: HostIdentity,
     settings: RemoteSettings,
     snapshot: AgentSnapshot,
+    layout: RemoteLayout,
     active_offer: Option<PairingOffer>,
     peers: HashMap<String, PeerState>,
     last_status: RemoteBridgeStatus,
@@ -238,6 +262,7 @@ fn run_bridge_loop(
         identity,
         settings: initial_settings,
         snapshot: initial_snapshot,
+        layout: RemoteLayout::default(),
         active_offer: None,
         peers: HashMap::new(),
         last_status: RemoteBridgeStatus::default(),
@@ -401,7 +426,11 @@ fn apply_disconnected_control(
         BridgeControl::UpdateSnapshot(snapshot) => {
             rt.snapshot = snapshot;
         }
-        BridgeControl::NotifyWaiting(_) => {}
+        BridgeControl::UpdateLayout(layout) => {
+            rt.layout = layout;
+        }
+        // The client that asked is gone with the connection.
+        BridgeControl::NotifyWaiting(_) | BridgeControl::WorkspaceReply { .. } => {}
         BridgeControl::StartPairing => {
             if rt.settings.enabled && validate_relay_url(&rt.settings.relay_url).is_ok() {
                 rt.active_offer = Some(PairingOffer::new(crate::now()));
@@ -510,6 +539,15 @@ fn run_connected_session(
                 BridgeControl::UpdateSnapshot(snapshot) => {
                     rt.snapshot = snapshot;
                     broadcast_snapshot(rt, ws);
+                }
+                BridgeControl::UpdateLayout(layout) => {
+                    if rt.layout != layout {
+                        rt.layout = layout;
+                        broadcast_snapshot(rt, ws);
+                    }
+                }
+                BridgeControl::WorkspaceReply { request, result } => {
+                    answer_workspace_request(rt, ws, event_tx, &request, result);
                 }
                 BridgeControl::NotifyWaiting(waiting_count) => {
                     if waiting_count > 0 {
@@ -761,7 +799,8 @@ fn handle_peer_frame(
                         protocol_version: PROTOCOL_VERSION,
                     };
                     send_encrypted_event(ws, peer_id, &mut session, &welcome);
-                    let snap = snapshot_event(None, rt.settings.permission_mode, &rt.snapshot);
+                    let snap =
+                        snapshot_event(None, rt.settings.permission_mode, &rt.snapshot, &rt.layout);
                     send_encrypted_event(ws, peer_id, &mut session, &snap);
 
                     rt.peers.insert(
@@ -805,6 +844,7 @@ fn handle_peer_frame(
                     ok: false,
                     code: Some("RATE_LIMITED".to_owned()),
                     message: Some("Too many remote commands".to_owned()),
+                    created_id: None,
                 };
                 send_encrypted_event(ws, peer_id, &mut peer.session, &err_ev);
                 rt.peers
@@ -834,10 +874,27 @@ fn handle_peer_frame(
                 return;
             };
             if let Ok(cmd) = serde_json::from_slice::<RemoteCommand>(&plaintext) {
+                // A workspace action is the window's to carry out; it answers
+                // through `BridgeControl::WorkspaceReply`.
+                if let Some(action) = RemoteWorkspaceAction::from_command(&cmd)
+                    .filter(|_| check_command_permission(rt.settings.permission_mode, &cmd).is_ok())
+                {
+                    let _ = event_tx.send(BridgeEvent::WorkspaceRequest(RemoteWorkspaceRequest {
+                        peer_id: peer_id.to_owned(),
+                        client_id: peer.client_id,
+                        device_name: peer.device_name.clone(),
+                        request_id: cmd.request_id().unwrap_or_default().to_owned(),
+                        action,
+                    }));
+                    rt.peers
+                        .insert(peer_id.to_owned(), PeerState::Established(peer));
+                    return;
+                }
                 let (events, audit) = execute_remote_command(
                     &cmd,
                     rt.settings.permission_mode,
                     &rt.snapshot,
+                    &rt.layout,
                     &peer.client_id.to_string(),
                     &peer.device_name,
                     &mut peer.subscribed_sessions,
@@ -864,6 +921,7 @@ pub(crate) fn execute_remote_command(
     command: &RemoteCommand,
     mode: RemotePermissionMode,
     snapshot: &AgentSnapshot,
+    layout: &RemoteLayout,
     client_id: &str,
     device_name: &str,
     subscribed_sessions: &mut HashSet<Uuid>,
@@ -887,6 +945,7 @@ pub(crate) fn execute_remote_command(
                 ok: false,
                 code: Some(code.to_owned()),
                 message: Some(msg.to_owned()),
+                created_id: None,
             }],
             Some(audit),
         );
@@ -895,7 +954,12 @@ pub(crate) fn execute_remote_command(
     match command {
         RemoteCommand::Ping { ts } => (vec![RemoteEvent::Pong { ts: *ts }], None),
         RemoteCommand::GetSnapshot { request_id } => (
-            vec![snapshot_event(Some(request_id.clone()), mode, snapshot)],
+            vec![snapshot_event(
+                Some(request_id.clone()),
+                mode,
+                snapshot,
+                layout,
+            )],
             None,
         ),
         RemoteCommand::GetSessionDetail {
@@ -919,6 +983,7 @@ pub(crate) fn execute_remote_command(
                         ok: false,
                         code: Some("SESSION_NOT_FOUND".to_owned()),
                         message: Some("Session not found in managed workspace".to_owned()),
+                        created_id: None,
                     }],
                     Some(audit),
                 );
@@ -963,6 +1028,7 @@ pub(crate) fn execute_remote_command(
                         ok: false,
                         code: Some("SESSION_NOT_FOUND".to_owned()),
                         message: Some("Session not found in managed workspace".to_owned()),
+                        created_id: None,
                     }],
                     None,
                 );
@@ -973,6 +1039,7 @@ pub(crate) fn execute_remote_command(
                 ok: true,
                 code: None,
                 message: None,
+                created_id: None,
             }];
             if let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) {
                 let output = truncate_tail_utf8(&cap.output, MAX_TERMINAL_OUTPUT_BYTES);
@@ -999,6 +1066,7 @@ pub(crate) fn execute_remote_command(
                     ok: true,
                     code: None,
                     message: None,
+                    created_id: None,
                 }],
                 None,
             )
@@ -1016,6 +1084,7 @@ pub(crate) fn execute_remote_command(
                         ok: false,
                         code: Some("INVALID_INPUT".to_owned()),
                         message: Some("Prompt must be 1..=16384 bytes".to_owned()),
+                        created_id: None,
                     }],
                     Some(AuditEntry {
                         timestamp: crate::now(),
@@ -1091,6 +1160,7 @@ pub(crate) fn execute_remote_command(
                         ok: false,
                         code: Some("INVALID_INPUT".to_owned()),
                         message: Some("Raw input must be 1..=4096 bytes".to_owned()),
+                        created_id: None,
                     }],
                     Some(AuditEntry {
                         timestamp: crate::now(),
@@ -1124,6 +1194,18 @@ pub(crate) fn execute_remote_command(
                 result,
             )
         }
+        RemoteCommand::CreateSession { request_id, .. }
+        | RemoteCommand::CreateGroup { request_id, .. }
+        | RemoteCommand::AddProject { request_id, .. } => (
+            vec![RemoteEvent::CommandResult {
+                request_id: request_id.clone(),
+                ok: false,
+                code: Some("UNSUPPORTED".to_owned()),
+                message: Some("Workspace actions are carried out by the window".to_owned()),
+                created_id: None,
+            }],
+            None,
+        ),
         RemoteCommand::ResizeTerminal {
             request_id,
             session_id,
@@ -1167,6 +1249,7 @@ fn session_not_found_with_audit(
             ok: false,
             code: Some("SESSION_NOT_FOUND".to_owned()),
             message: Some("Session not found in managed workspace".to_owned()),
+            created_id: None,
         }],
         Some(AuditEntry {
             timestamp: crate::now(),
@@ -1196,6 +1279,7 @@ fn command_outcome_with_audit(
                 ok: true,
                 code: None,
                 message: None,
+                created_id: None,
             }],
             Some(AuditEntry {
                 timestamp: crate::now(),
@@ -1213,6 +1297,7 @@ fn command_outcome_with_audit(
                 ok: false,
                 code: Some("EXECUTION_FAILED".to_owned()),
                 message: Some(err.to_string()),
+                created_id: None,
             }],
             Some(AuditEntry {
                 timestamp: crate::now(),
@@ -1277,11 +1362,65 @@ fn poll_subscribed_terminals(
     }
 }
 
+/// Answers the client that asked for a workspace action with the window's
+/// reply, and records it in the audit log.
+fn answer_workspace_request(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    event_tx: &Sender<BridgeEvent>,
+    request: &RemoteWorkspaceRequest,
+    result: std::result::Result<Option<Uuid>, String>,
+) {
+    let (action, target) = match &request.action {
+        RemoteWorkspaceAction::CreateSession { project_id, agent } => {
+            ("create_session", format!("{agent} in {project_id}"))
+        }
+        RemoteWorkspaceAction::CreateGroup { name } => ("create_group", name.clone()),
+        RemoteWorkspaceAction::AddProject { path, .. } => ("add_project", path.clone()),
+    };
+    let event = match &result {
+        Ok(created_id) => RemoteEvent::CommandResult {
+            request_id: request.request_id.clone(),
+            ok: true,
+            code: None,
+            message: None,
+            created_id: *created_id,
+        },
+        Err(message) => RemoteEvent::CommandResult {
+            request_id: request.request_id.clone(),
+            ok: false,
+            code: Some("EXECUTION_FAILED".to_owned()),
+            message: Some(message.clone()),
+            created_id: None,
+        },
+    };
+    if let Some(PeerState::Established(peer)) = rt.peers.get_mut(&request.peer_id) {
+        if peer.client_id == request.client_id {
+            send_encrypted_event(ws, &request.peer_id, &mut peer.session, &event);
+        }
+    }
+    rt.record_audit(
+        event_tx,
+        AuditEntry {
+            timestamp: crate::now(),
+            client_id: request.client_id.to_string(),
+            device_name: request.device_name.clone(),
+            action: action.to_owned(),
+            target_session: None,
+            allowed: result.is_ok(),
+            detail: match &result {
+                Ok(_) => target,
+                Err(message) => format!("{target} (failed: {message})"),
+            },
+        },
+    );
+}
+
 fn broadcast_snapshot(
     rt: &mut BridgeRuntime,
     ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
 ) {
-    let ev = snapshot_event(None, rt.settings.permission_mode, &rt.snapshot);
+    let ev = snapshot_event(None, rt.settings.permission_mode, &rt.snapshot, &rt.layout);
     for (peer_id, peer) in &mut rt.peers {
         if let PeerState::Established(est) = peer {
             send_encrypted_event(ws, peer_id, &mut est.session, &ev);
@@ -1289,16 +1428,30 @@ fn broadcast_snapshot(
     }
 }
 
-fn snapshot_event(
+/// The snapshot a client draws (change 358): projects in the column's order —
+/// any the layout does not list yet keep the store's order after it — with
+/// the column's groups and what can be started.
+pub(crate) fn snapshot_event(
     request_id: Option<String>,
     permission_mode: RemotePermissionMode,
     snapshot: &AgentSnapshot,
+    layout: &RemoteLayout,
 ) -> RemoteEvent {
+    let mut projects: Vec<&AgentProject> = snapshot.projects.iter().collect();
+    projects.sort_by_key(|project| {
+        layout
+            .project_order
+            .iter()
+            .position(|id| *id == project.id)
+            .unwrap_or(usize::MAX)
+    });
     RemoteEvent::Snapshot {
         request_id,
         permission_mode,
-        projects: snapshot.projects.iter().map(Into::into).collect(),
+        projects: projects.into_iter().map(Into::into).collect(),
         sessions: snapshot.sessions.iter().map(Into::into).collect(),
+        groups: layout.groups.clone(),
+        launch_choices: layout.launch_choices.clone(),
     }
 }
 
@@ -1388,6 +1541,12 @@ fn upsert_paired_device(devices: &mut Vec<PairedDevice>, device: PairedDevice) {
     }
 }
 
+/// What a remote client's keystrokes mean to tmux (change 358). A phone
+/// sends what a terminal would write to the pane — text, control characters
+/// and escape sequences — and each becomes a tmux key name, so a cursor key is
+/// one key rather than Escape followed by the text `[A`. Printable text stays
+/// literal, which keeps Japanese and punctuation intact; a sequence no key
+/// name spells goes on as its bytes.
 pub(crate) fn raw_input_to_terminal_inputs(data: &str) -> Vec<TerminalInput> {
     let mut out = Vec::new();
     let mut text_buf = String::new();
@@ -1396,34 +1555,146 @@ pub(crate) fn raw_input_to_terminal_inputs(data: &str) -> Vec<TerminalInput> {
             out.push(TerminalInput::Text(std::mem::take(buf)));
         }
     };
-    for ch in data.chars() {
+    let key = |name: String, buf: &mut String, out: &mut Vec<TerminalInput>| {
+        flush(buf, out);
+        out.push(TerminalInput::Key(name));
+    };
+    let chars: Vec<char> = data.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        i += 1;
         match ch {
-            '\r' | '\n' => {
-                flush(&mut text_buf, &mut out);
-                out.push(TerminalInput::Key("Enter".to_owned()));
+            '\r' => {
+                if chars.get(i) == Some(&'\n') {
+                    i += 1;
+                }
+                key("Enter".to_owned(), &mut text_buf, &mut out);
             }
-            '\t' => {
-                flush(&mut text_buf, &mut out);
-                out.push(TerminalInput::Key("Tab".to_owned()));
-            }
+            '\n' => key("Enter".to_owned(), &mut text_buf, &mut out),
+            '\t' => key("Tab".to_owned(), &mut text_buf, &mut out),
+            '\x7f' | '\x08' => key("BSpace".to_owned(), &mut text_buf, &mut out),
+            '\0' => key("C-Space".to_owned(), &mut text_buf, &mut out),
             '\x1b' => {
+                let (consumed, input) = escape_sequence_input(&chars[i..]);
+                i += consumed;
                 flush(&mut text_buf, &mut out);
-                out.push(TerminalInput::Key("Escape".to_owned()));
+                out.push(input);
             }
-            '\x03' => {
+            c if ('\x01'..='\x1a').contains(&c) => {
+                let letter = char::from(b'a' + (c as u8) - 1);
+                key(format!("C-{letter}"), &mut text_buf, &mut out);
+            }
+            c if c.is_control() => {
+                let mut bytes = [0u8; 4];
                 flush(&mut text_buf, &mut out);
-                out.push(TerminalInput::Key("C-c".to_owned()));
+                out.push(TerminalInput::Bytes(
+                    c.encode_utf8(&mut bytes).as_bytes().to_vec(),
+                ));
             }
-            '\x7f' | '\x08' => {
-                flush(&mut text_buf, &mut out);
-                out.push(TerminalInput::Key("BSpace".to_owned()));
-            }
-            c if c.is_control() => {}
             c => text_buf.push(c),
         }
     }
     flush(&mut text_buf, &mut out);
     out
+}
+
+/// The key an escape sequence spells, and how many characters after the ESC
+/// it took. A lone ESC is Escape; ESC and a printable character is that
+/// character with Meta; a CSI or SS3 sequence is its cursor, editing or
+/// function key, with its modifiers; anything else goes on as raw bytes.
+fn escape_sequence_input(rest: &[char]) -> (usize, TerminalInput) {
+    let named = |name: &str| TerminalInput::Key(name.to_owned());
+    match rest.first() {
+        Some('[') => {
+            let end = rest
+                .iter()
+                .skip(1)
+                .position(|c| ('\x40'..='\x7e').contains(c))
+                .map(|offset| offset + 1);
+            let Some(end) = end else {
+                return (0, named("Escape"));
+            };
+            let params: String = rest[1..end].iter().collect();
+            let last = rest[end];
+            let mut parts = params.split(';');
+            let first = parts.next().unwrap_or("");
+            let modifier = parts.next().and_then(|m| m.parse::<u8>().ok());
+            let base = match (last, first) {
+                ('A', _) => Some("Up"),
+                ('B', _) => Some("Down"),
+                ('C', _) => Some("Right"),
+                ('D', _) => Some("Left"),
+                ('H', _) => Some("Home"),
+                ('F', _) => Some("End"),
+                ('Z', _) => Some("BTab"),
+                ('~', "1" | "7") => Some("Home"),
+                ('~', "2") => Some("IC"),
+                ('~', "3") => Some("DC"),
+                ('~', "4" | "8") => Some("End"),
+                ('~', "5") => Some("PPage"),
+                ('~', "6") => Some("NPage"),
+                ('~', "15") => Some("F5"),
+                ('~', "17") => Some("F6"),
+                ('~', "18") => Some("F7"),
+                ('~', "19") => Some("F8"),
+                ('~', "20") => Some("F9"),
+                ('~', "21") => Some("F10"),
+                ('~', "23") => Some("F11"),
+                ('~', "24") => Some("F12"),
+                _ => None,
+            };
+            let consumed = end + 1;
+            match base {
+                Some(base) => (consumed, TerminalInput::Key(with_modifier(base, modifier))),
+                None => {
+                    let mut bytes = vec![0x1b];
+                    bytes.extend(rest[..consumed].iter().collect::<String>().bytes());
+                    (consumed, TerminalInput::Bytes(bytes))
+                }
+            }
+        }
+        Some('O') => match rest.get(1) {
+            Some(c @ ('A' | 'B' | 'C' | 'D' | 'H' | 'F' | 'P' | 'Q' | 'R' | 'S')) => {
+                let name = match c {
+                    'A' => "Up",
+                    'B' => "Down",
+                    'C' => "Right",
+                    'D' => "Left",
+                    'H' => "Home",
+                    'F' => "End",
+                    'P' => "F1",
+                    'Q' => "F2",
+                    'R' => "F3",
+                    _ => "F4",
+                };
+                (2, named(name))
+            }
+            _ => (1, TerminalInput::Key("M-O".to_owned())),
+        },
+        Some(c) if !c.is_control() => (1, TerminalInput::Key(format!("M-{c}"))),
+        _ => (0, named("Escape")),
+    }
+}
+
+/// `base` with the xterm modifier parameter's keys: 2 Shift, 3 Meta, 5 Ctrl
+/// and their sums, less one.
+fn with_modifier(base: &str, modifier: Option<u8>) -> String {
+    let Some(bits) = modifier.and_then(|m| m.checked_sub(1)) else {
+        return base.to_owned();
+    };
+    let mut name = String::new();
+    if bits & 4 != 0 {
+        name.push_str("C-");
+    }
+    if bits & 2 != 0 {
+        name.push_str("M-");
+    }
+    if bits & 1 != 0 {
+        name.push_str("S-");
+    }
+    name.push_str(base);
+    name
 }
 
 fn truncate_head_utf8(s: &str, max_bytes: usize) -> String {

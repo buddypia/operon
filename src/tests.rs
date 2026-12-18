@@ -113119,6 +113119,7 @@ pub(crate) fn remote_350_permission_matrix_read_only_chat_and_full_control() {
         &raw,
         RemotePermissionMode::ChatAndApprove,
         &snapshot,
+        &crate::remote::protocol::RemoteLayout::default(),
         "c1",
         "Phone",
         &mut subs,
@@ -113136,6 +113137,7 @@ pub(crate) fn remote_350_permission_matrix_read_only_chat_and_full_control() {
         &send_prompt,
         RemotePermissionMode::ChatAndApprove,
         &snapshot,
+        &crate::remote::protocol::RemoteLayout::default(),
         "c1",
         "Phone",
         &mut subs,
@@ -113483,6 +113485,107 @@ pub(crate) fn remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command() {
         saw_req_snapshot,
         "client received encrypted Snapshot response"
     );
+
+    // Change 358: a workspace action is refused below Full Control, and in
+    // Full Control goes to the window, whose reply reaches the client.
+    let next_result = |client_session: &mut crate::remote::crypto::E2eeSession,
+                       handle: &RemoteBridgeHandle,
+                       request_id: &str|
+     -> (Option<RemoteEvent>, Vec<BridgeEvent>) {
+        let mut events = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            events.extend(handle.drain_events());
+            if let Ok(val) = relay_to_client_rx.recv_timeout(Duration::from_millis(50)) {
+                if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                    let ev: RemoteEvent = client_session.decrypt_json(&env).unwrap();
+                    if matches!(&ev, RemoteEvent::CommandResult { request_id: id, .. } if id == request_id)
+                    {
+                        return (Some(ev), events);
+                    }
+                }
+            }
+            if events
+                .iter()
+                .any(|e| matches!(e, BridgeEvent::WorkspaceRequest(_)))
+            {
+                return (None, events);
+            }
+        }
+        (None, events)
+    };
+    let create_group = |request_id: &str| RemoteCommand::CreateGroup {
+        request_id: request_id.to_owned(),
+        name: "Work".to_owned(),
+    };
+    let env = client_session
+        .encrypt_json(&create_group("g-denied"))
+        .unwrap();
+    client_to_relay_tx
+        .send(serde_json::to_value(env).unwrap())
+        .unwrap();
+    let (denied, events) = next_result(&mut client_session, &handle, "g-denied");
+    assert!(matches!(
+        denied,
+        Some(RemoteEvent::CommandResult { ok: false, ref code, .. })
+            if code.as_deref() == Some("PERMISSION_DENIED")
+    ));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, BridgeEvent::WorkspaceRequest(_))));
+
+    handle.send(BridgeControl::UpdateConfig(RemoteSettings {
+        enabled: true,
+        relay_url: relay_url.clone(),
+        permission_mode: RemotePermissionMode::FullControl,
+        ..RemoteSettings::default()
+    }));
+    // The mode change is broadcast as a snapshot once the bridge applied it.
+    let mode_deadline = Instant::now() + Duration::from_secs(5);
+    let mut saw_full_control = false;
+    while Instant::now() < mode_deadline && !saw_full_control {
+        if let Ok(val) = relay_to_client_rx.recv_timeout(Duration::from_millis(50)) {
+            if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                saw_full_control = matches!(
+                    client_session.decrypt_json(&env).unwrap(),
+                    RemoteEvent::Snapshot {
+                        permission_mode: RemotePermissionMode::FullControl,
+                        ..
+                    }
+                );
+            }
+        }
+    }
+    assert!(saw_full_control);
+    let env = client_session.encrypt_json(&create_group("g-ok")).unwrap();
+    client_to_relay_tx
+        .send(serde_json::to_value(env).unwrap())
+        .unwrap();
+    let (ok_result, events) = next_result(&mut client_session, &handle, "g-ok");
+    assert!(ok_result.is_none(), "{ok_result:?}");
+    let request = events
+        .into_iter()
+        .find_map(|e| match e {
+            BridgeEvent::WorkspaceRequest(request) => Some(request),
+            _ => None,
+        })
+        .expect("the window is asked to create the group");
+    assert_eq!(
+        request.action,
+        crate::remote::protocol::RemoteWorkspaceAction::CreateGroup {
+            name: "Work".to_owned()
+        }
+    );
+    let created = Uuid::new_v4();
+    handle.send(BridgeControl::WorkspaceReply {
+        request,
+        result: Ok(Some(created)),
+    });
+    let (answered, _) = next_result(&mut client_session, &handle, "g-ok");
+    assert!(matches!(
+        answered,
+        Some(RemoteEvent::CommandResult { ok: true, created_id: Some(id), .. }) if id == created
+    ));
 
     // Kill Switch immediately revokes connected peers
     handle.send(BridgeControl::KillSwitch);
@@ -114999,4 +115102,592 @@ pub(crate) fn current_project_heading_is_marked_in_the_column() {
             theme.label()
         );
     }
+}
+
+#[test]
+pub(crate) fn terminal_359_vt_engine_parses_truecolor_wide_chars_and_scrollback() {
+    use alacritty_terminal::vte::ansi::Color;
+
+    let mut engine = TerminalEngine::new(24, 4, 200, false);
+    engine.feed(b"\x1b[38;2;255;128;64mRGB\x1b[0m \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\r\n");
+    for idx in 1..=8 {
+        engine.feed(format!("scroll-{idx}\r\n").as_bytes());
+    }
+    assert!(
+        engine.history_size() >= 5,
+        "expected scrollback lines, got {}",
+        engine.history_size()
+    );
+    let lines = engine.plain_lines();
+    assert!(
+        lines.iter().any(|line| line == "RGB 日本語"),
+        "expected wide CJK + truecolor text in scrollback, got {lines:?}"
+    );
+
+    let mut fresh = TerminalEngine::new(24, 4, 200, false);
+    fresh.feed(b"\x1b[38;2;255;128;64mX");
+    let mut found_rgb = false;
+    let palette = AppTheme::Dark.palette();
+    for cell in fresh.renderable_content().display_iter {
+        if cell.cell.c == 'X' {
+            if let Color::Spec(rgb) = cell.cell.fg {
+                assert_eq!((rgb.r, rgb.g, rgb.b), (255, 128, 64));
+                assert_eq!(
+                    resolve_alacritty_color(cell.cell.fg, palette, false, true),
+                    Color32::from_rgb(255, 128, 64)
+                );
+                found_rgb = true;
+            }
+        }
+    }
+    assert!(found_rgb, "truecolor cell color must be preserved");
+}
+
+#[test]
+pub(crate) fn terminal_359_seed_scrollback_stitches_without_gap_for_short_and_long_history() {
+    // Short history (< screen rows): 3 lines in a 10-row viewport.
+    let mut short_engine = TerminalEngine::new(40, 10, 200, true);
+    short_engine.seed_scrollback("H0\nH1\nH2\n");
+    short_engine.feed(b"LIVE_ROW_0");
+    assert_eq!(
+        short_engine.plain_lines(),
+        vec!["H0", "H1", "H2", "LIVE_ROW_0"],
+        "short seeded history must stitch cleanly above live row 0"
+    );
+
+    // Long history (> screen rows): 25 lines in a 10-row viewport.
+    let mut long_engine = TerminalEngine::new(40, 10, 200, true);
+    let history: String = (0..25).map(|i| format!("H{i}\n")).collect();
+    long_engine.seed_scrollback(&history);
+    long_engine.feed(b"LIVE_ROW_0");
+    let mut expected: Vec<String> = (0..25).map(|i| format!("H{i}")).collect();
+    expected.push("LIVE_ROW_0".to_owned());
+    assert_eq!(
+        long_engine.plain_lines(),
+        expected,
+        "long seeded history must stitch cleanly without dropping or inserting blank rows"
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_outer_alt_screen_suppressed_keeps_scrollback() {
+    use alacritty_terminal::term::TermMode;
+
+    let mut engine = TerminalEngine::new(80, 10, 500, true);
+    engine.seed_scrollback("HIST_0\nHIST_1\n");
+    // Simulate tmux attach-session emitting outer alt-screen modes.
+    engine.feed(b"\x1b[?1049h\x1b[?47h\x1b[?1047hATTACHED_LINE");
+    assert!(
+        !engine.mode().contains(TermMode::ALT_SCREEN),
+        "outer tmux alternate-screen sequences must be suppressed"
+    );
+    let lines = engine.plain_lines();
+    assert_eq!(lines[0], "HIST_0");
+    assert_eq!(lines[1], "HIST_1");
+    assert!(lines.iter().any(|l| l.contains("ATTACHED_LINE")));
+}
+
+#[test]
+pub(crate) fn terminal_359_simple_drag_selection_extracts_multiline_and_wide_chars() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new(40, 6, 100, false);
+    engine.feed("alpha 日本語 omega\r\nsecond line end".as_bytes());
+    engine.start_selection(
+        Point::new(Line(0), Column(6)),
+        Side::Left,
+        SelectionType::Simple,
+    );
+    engine.update_selection(Point::new(Line(1), Column(10)), Side::Right);
+    assert!(engine.has_selection());
+    assert_eq!(
+        engine.selected_text().as_deref(),
+        Some("日本語 omega\nsecond line")
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_semantic_double_click_and_triple_click_line_selection() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new(40, 6, 100, false);
+    engine.feed(b"hello world_token foo\r\nsecond line");
+
+    // Double-click (semantic word) inside "world_token".
+    engine.start_selection(
+        Point::new(Line(0), Column(8)),
+        Side::Left,
+        SelectionType::Semantic,
+    );
+    assert_eq!(engine.selected_text().as_deref(), Some("world_token"));
+
+    // Triple-click (full line) on row 0.
+    engine.start_selection(
+        Point::new(Line(0), Column(8)),
+        Side::Left,
+        SelectionType::Lines,
+    );
+    assert_eq!(
+        engine.selected_text().as_deref().map(str::trim_end),
+        Some("hello world_token foo")
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_block_selection_extracts_column_rectangle() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new(20, 6, 100, false);
+    engine.feed(b"aa11xx\r\nbb22yy\r\ncc33zz");
+
+    engine.start_selection(
+        Point::new(Line(0), Column(2)),
+        Side::Left,
+        SelectionType::Block,
+    );
+    engine.update_selection(Point::new(Line(2), Column(3)), Side::Right);
+    assert_eq!(engine.selected_text().as_deref(), Some("11\n22\n33"));
+}
+
+#[test]
+pub(crate) fn terminal_359_key_and_paste_encoding_handles_shift_enter_app_cursor_ctrl_and_bracketed_paste(
+) {
+    use alacritty_terminal::term::TermMode;
+
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::Enter, egui::Modifiers::SHIFT, TermMode::empty()),
+        Some(vec![b'\n'])
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::Enter, egui::Modifiers::NONE, TermMode::empty()),
+        Some(vec![b'\r'])
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::ArrowUp, egui::Modifiers::NONE, TermMode::empty()),
+        Some(b"\x1b[A".to_vec())
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(
+            egui::Key::ArrowUp,
+            egui::Modifiers::NONE,
+            TermMode::APP_CURSOR
+        ),
+        Some(b"\x1bOA".to_vec())
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::C, egui::Modifiers::CTRL, TermMode::empty()),
+        Some(vec![0x03])
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::C, egui::Modifiers::COMMAND, TermMode::empty()),
+        None
+    );
+
+    assert_eq!(
+        encode_terminal_paste_bytes("a\r\nb\nc", TermMode::empty()),
+        b"a\rb\rc".to_vec()
+    );
+    assert_eq!(
+        encode_terminal_paste_bytes("a\nb\x1b[201~c", TermMode::BRACKETED_PASTE),
+        b"\x1b[200~a\rbc\x1b[201~".to_vec()
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppression() {
+    use alacritty_terminal::term::TermMode;
+
+    let ctx = egui::Context::default();
+
+    // 1. Copy shortcut event should set copy_requested without sending bytes.
+    ctx.input_mut(|i| {
+        i.events.clear();
+        i.events.push(egui::Event::Copy);
+    });
+    let copy_frame = terminal_vt_events(&ctx, false, TermMode::empty());
+    assert!(copy_frame.copy_requested);
+    assert!(copy_frame.bytes.is_empty());
+
+    // 2. IME commit + same-frame Enter must send committed UTF-8 and swallow Enter.
+    ctx.input_mut(|i| {
+        i.events.clear();
+        i.events
+            .push(egui::Event::Ime(egui::ImeEvent::Commit("日本語".into())));
+        i.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    });
+    let commit_frame = terminal_vt_events(&ctx, true, TermMode::empty());
+    assert_eq!(commit_frame.bytes, "日本語".as_bytes());
+    assert_eq!(commit_frame.preedit_update, TerminalPreeditUpdate::Clear);
+
+    // 3. Active preedit must suppress Backspace from reaching the PTY.
+    ctx.input_mut(|i| {
+        i.events.clear();
+        i.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "にほ".into(),
+            active_range_chars: None,
+        }));
+        i.events.push(egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    });
+    let preedit_frame = terminal_vt_events(&ctx, false, TermMode::empty());
+    assert!(preedit_frame.bytes.is_empty());
+    assert_eq!(
+        preedit_frame.preedit_update,
+        TerminalPreeditUpdate::Set("にほ".into())
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_pty_attaches_to_real_tmux_streams_output_accepts_input_and_detaches_cleanly(
+) {
+    if !tool_available("tmux") {
+        return;
+    }
+
+    struct TmuxGuard(String);
+    impl Drop for TmuxGuard {
+        fn drop(&mut self) {
+            kill_tmux_session(&self.0);
+        }
+    }
+
+    let tmux_name = format!("operon-test-pty-{}", Uuid::new_v4().simple());
+    start_empty_tmux_session(&tmux_name, Path::new("/tmp"), &[]).unwrap();
+    let _guard = TmuxGuard(tmux_name.clone());
+
+    let session_id = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    manager
+        .attach_live_sync_for_test(session_id, &tmux_name, (80, 24))
+        .expect("attach_live_sync_for_test should succeed");
+    assert!(manager.has_live(session_id));
+
+    assert!(manager.write_bytes(session_id, b"printf 'OPERON_PTY_359_OK\\n'\r"));
+
+    let mut saw_marker = false;
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(50));
+        if manager
+            .plain_text(session_id)
+            .is_some_and(|text| text.contains("OPERON_PTY_359_OK"))
+        {
+            saw_marker = true;
+            break;
+        }
+    }
+    assert!(
+        saw_marker,
+        "PTY attached to tmux did not observe echoed marker; screen was: {:?}",
+        manager.plain_text(session_id)
+    );
+
+    manager.shutdown_all();
+    assert!(!manager.has_live(session_id));
+
+    let mut clients_cmd = tmux_command();
+    clients_cmd.args(["list-clients", "-t", &tmux_name]);
+    let clients_out = run_command_with_timeout(&mut clients_cmd, Duration::from_secs(2))
+        .expect("tmux list-clients should run");
+    let clients_stdout = String::from_utf8_lossy(&clients_out.stdout);
+    assert!(
+        clients_stdout.trim().is_empty(),
+        "detached tmux session still had clients: {clients_stdout:?}"
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_without_cursor() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let session_id = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    let snapshot = "\x1b[32mbuild ok\x1b[0m\nfinished token: deadbeef\n日本語ログ\n";
+
+    manager.ensure_static(session_id, snapshot, (40, 8));
+    assert!(!manager.has_live(session_id));
+
+    // Simple drag selection across columns in a finished snapshot.
+    manager.with_engine(session_id, |engine| {
+        engine.start_selection(
+            Point::new(Line(1), Column(16)),
+            Side::Left,
+            SelectionType::Simple,
+        );
+        engine.update_selection(Point::new(Line(1), Column(23)), Side::Right);
+    });
+    assert_eq!(
+        manager.selected_text(session_id).as_deref(),
+        Some("deadbeef")
+    );
+
+    // Calling ensure_static with identical fingerprint + dimensions preserves selection.
+    manager.ensure_static(session_id, snapshot, (40, 8));
+    assert_eq!(
+        manager.selected_text(session_id).as_deref(),
+        Some("deadbeef")
+    );
+
+    // Semantic double-click word selection and block selection also work on static panes.
+    manager.with_engine(session_id, |engine| {
+        engine.start_selection(
+            Point::new(Line(1), Column(18)),
+            Side::Left,
+            SelectionType::Semantic,
+        );
+    });
+    assert_eq!(
+        manager.selected_text(session_id).as_deref(),
+        Some("deadbeef")
+    );
+
+    // Painting with `draw_cursor = false` leaves `caret_anchor` empty and emits no cursor.
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let palette = AppTheme::default().palette();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut resolved = HashMap::new();
+    let mut unresolved = Vec::new();
+    let mut caret_anchor = Some(egui::Rect::NOTHING);
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let cell = terminal_cell_size(ui);
+            let paint = manager
+                .with_engine(session_id, |engine| {
+                    paint_terminal_grid(
+                        ui,
+                        engine,
+                        egui::vec2(320.0, 140.0),
+                        cell,
+                        true,
+                        false,
+                        "",
+                        TerminalSearchOverlay {
+                            matches: &[],
+                            current: None,
+                            scroll_to: None,
+                            palette,
+                        },
+                        &mut TerminalLinkOverlay {
+                            resolved: &resolved,
+                            unresolved: &mut unresolved,
+                            palette,
+                            raw_output: None,
+                        },
+                        AppTheme::default(),
+                        &mut cache,
+                        palette,
+                    )
+                })
+                .expect("static engine should exist");
+            caret_anchor = paint.caret_anchor;
+            resolved.clear();
+        });
+    });
+    assert!(
+        caret_anchor.is_none(),
+        "finished/inactive VT pane must not draw a cursor or claim an IME caret anchor"
+    );
+}
+
+#[test]
+pub(crate) fn remote_358_cursor_and_control_keys_reach_tmux_as_keys() {
+    use crate::remote::bridge::raw_input_to_terminal_inputs;
+    let key = |name: &str| TerminalInput::Key(name.to_owned());
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1b[A\x1b[B\x1b[C\x1b[D"),
+        vec![key("Up"), key("Down"), key("Right"), key("Left")]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1bOA\x1b[1;5C\x1b[1;2D\x1b[Z\x1b[3~\x1b[5~\x1b[6~"),
+        vec![
+            key("Up"),
+            key("C-Right"),
+            key("S-Left"),
+            key("BTab"),
+            key("DC"),
+            key("PPage"),
+            key("NPage"),
+        ]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x01\x04\x1a\x1bb"),
+        vec![key("C-a"), key("C-d"), key("C-z"), key("M-b")]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("日本語 ok\r\n"),
+        vec![TerminalInput::Text("日本語 ok".to_owned()), key("Enter")]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1b[200~"),
+        vec![TerminalInput::Bytes(b"\x1b[200~".to_vec())]
+    );
+    assert_eq!(raw_input_to_terminal_inputs("\x1b"), vec![key("Escape")]);
+}
+
+#[test]
+pub(crate) fn remote_358_workspace_actions_need_full_control() {
+    use crate::remote::protocol::*;
+    let commands = [
+        RemoteCommand::CreateSession {
+            request_id: "a".to_owned(),
+            project_id: Uuid::new_v4(),
+            agent: "claude".to_owned(),
+        },
+        RemoteCommand::CreateGroup {
+            request_id: "b".to_owned(),
+            name: "Work".to_owned(),
+        },
+        RemoteCommand::AddProject {
+            request_id: "c".to_owned(),
+            path: "~/dev".to_owned(),
+            group_id: None,
+        },
+    ];
+    for command in &commands {
+        assert!(RemoteWorkspaceAction::from_command(command).is_some());
+        assert!(check_command_permission(RemotePermissionMode::ReadOnly, command).is_err());
+        assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, command).is_err());
+        assert!(check_command_permission(RemotePermissionMode::FullControl, command).is_ok());
+    }
+    let wire: RemoteCommand = serde_json::from_str(
+        r#"{"type":"create_session","request_id":"x","project_id":"00000000-0000-0000-0000-000000000001","agent":"terminal"}"#,
+    )
+    .unwrap();
+    assert!(matches!(wire, RemoteCommand::CreateSession { ref agent, .. } if agent == "terminal"));
+}
+
+#[test]
+pub(crate) fn remote_358_snapshot_carries_groups_and_column_order() {
+    use crate::remote::protocol::*;
+    use crate::tmux::control::{AgentProject, AgentSnapshot};
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let group = Uuid::new_v4();
+    let project = |id: Uuid, name: &str| AgentProject {
+        id,
+        name: name.to_owned(),
+        path: PathBuf::from("/tmp"),
+    };
+    let snapshot = AgentSnapshot {
+        written_at: 0,
+        projects: vec![project(a, "a"), project(b, "b"), project(c, "c")],
+        sessions: Vec::new(),
+    };
+    let layout = RemoteLayout {
+        groups: vec![RemoteGroupEntry {
+            id: group,
+            name: "Work".to_owned(),
+            projects: vec![c],
+        }],
+        project_order: vec![c, a],
+        launch_choices: vec!["terminal".to_owned(), "claude".to_owned()],
+    };
+    let event = crate::remote::bridge::snapshot_event(
+        None,
+        RemotePermissionMode::FullControl,
+        &snapshot,
+        &layout,
+    );
+    let RemoteEvent::Snapshot {
+        projects,
+        groups,
+        launch_choices,
+        ..
+    } = event.clone()
+    else {
+        panic!("not a snapshot");
+    };
+    assert_eq!(
+        projects.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![c, a, b],
+        "column order first, unlisted projects after"
+    );
+    assert_eq!(groups, layout.groups);
+    assert_eq!(launch_choices, layout.launch_choices);
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["groups"][0]["name"], "Work");
+    // A snapshot from a host before change 358 still reads.
+    let old: RemoteEvent = serde_json::from_str(
+        r#"{"type":"snapshot","permission_mode":"read_only","projects":[],"sessions":[]}"#,
+    )
+    .unwrap();
+    assert!(matches!(old, RemoteEvent::Snapshot { ref groups, .. } if groups.is_empty()));
+}
+
+#[test]
+pub(crate) fn remote_358_window_carries_out_remote_workspace_actions() {
+    use crate::remote::protocol::RemoteWorkspaceAction;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-358-workspace");
+        let folder = root.join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app(root.join("store.json"));
+
+        let blank = app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateGroup {
+            name: "  ".to_owned(),
+        });
+        assert!(blank.is_err());
+        let group = app
+            .apply_remote_workspace_action(&RemoteWorkspaceAction::CreateGroup {
+                name: "Work".to_owned(),
+            })
+            .unwrap()
+            .unwrap();
+        assert!(
+            app.renaming_group.is_none(),
+            "a remote group is named already"
+        );
+
+        let relative = app.apply_remote_workspace_action(&RemoteWorkspaceAction::AddProject {
+            path: "relative/dir".to_owned(),
+            group_id: None,
+        });
+        assert!(relative.is_err());
+        let project = app
+            .apply_remote_workspace_action(&RemoteWorkspaceAction::AddProject {
+                path: folder.display().to_string(),
+                group_id: Some(group),
+            })
+            .unwrap()
+            .unwrap();
+        assert!(app.store.projects.iter().any(|p| p.id == project));
+
+        let layout = app.remote_layout();
+        assert_eq!(layout.groups.len(), 1);
+        assert_eq!(layout.groups[0].name, "Work");
+        assert_eq!(layout.groups[0].projects, vec![project]);
+        assert!(layout.project_order.contains(&project));
+
+        let missing = app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateSession {
+            project_id: Uuid::new_v4(),
+            agent: "terminal".to_owned(),
+        });
+        assert!(missing.is_err());
+        app.tools.tmux = false;
+        let before = app.store.sessions.len();
+        let refused = app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateSession {
+            project_id: project,
+            agent: "terminal".to_owned(),
+        });
+        assert_eq!(
+            refused,
+            Err("tmux が必要です。「設定」を開いてください。".to_owned())
+        );
+        assert_eq!(app.store.sessions.len(), before);
+        fs::remove_dir_all(&root).ok();
+    });
 }

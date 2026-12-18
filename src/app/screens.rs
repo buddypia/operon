@@ -6205,8 +6205,12 @@ impl OperonApp {
                         // tmux still holds is more than a drag can reach, so it
                         // gets its own item.
                         if ui.button(tr("表示中のログをすべてコピー")).clicked() {
-                            if let Some(lines) = self.terminal_layouts.get(&session_id) {
-                                let text = terminal_plain_text(lines);
+                            let text = self.pty_terminals.plain_text(session_id).or_else(|| {
+                                self.terminal_layouts
+                                    .get(&session_id)
+                                    .map(|lines| terminal_plain_text(lines))
+                            });
+                            if let Some(text) = text {
                                 ui.ctx().copy_text(text);
                                 self.notice_briefly(tr("ターミナルのログをコピーしました。"));
                             }
@@ -6437,6 +6441,19 @@ impl OperonApp {
                     // Read before the frame: the caret the rows draw is a row of
                     // the buffer, so the rows themselves have to know it.
                     let cursor = self.terminal_cursors.get(&session_id).copied();
+                    if self.try_ui_vt_terminal_pane(
+                        ui,
+                        session,
+                        split,
+                        focused,
+                        terminal_id,
+                        terminal_w,
+                        terminal_height,
+                        cell,
+                        palette,
+                    ) {
+                        return;
+                    }
 
                     self.request_initial_pane_output_if_needed(session);
                     let pane = egui::vec2(terminal_w, terminal_height);
@@ -7627,12 +7644,6 @@ impl OperonApp {
                             ui.set_min_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = SIDEBAR_ROW_GAP;
                             ui.spacing_mut().interact_size.y = CONTROL_HEIGHT_SMALL;
-                            // The current project's heading is outlined as a
-                            // chosen card, its name in the brand ink — not the
-                            // selection fill and rule, which stay the
-                            // session row's — so where you are reads even
-                            // with the project folded.
-                            let heading_mark = ui.painter().add(egui::Shape::Noop);
                             let heading = ui.horizontal(|ui| {
                                 // The app's button padding makes a 14px
                                 // icon 25px tall; the heading is 24.
@@ -7830,20 +7841,7 @@ impl OperonApp {
                                 );
                             });
                             let heading = heading.response.rect.expand2(egui::vec2(SPACE_XS, 1.0));
-                            if selected {
-                                ui.painter().set(
-                                    heading_mark,
-                                    egui::Shape::rect_stroke(
-                                        heading,
-                                        egui::CornerRadius::same(RADIUS_CARD),
-                                        egui::Stroke::new(1.0_f32, palette.border),
-                                        egui::StrokeKind::Inside,
-                                    ),
-                                );
-                            }
-                            if self.column_reveal == Some(project_id) {
-                                ui.scroll_to_rect(heading, Some(egui::Align::Center));
-                            }
+                            self.mark_column_heading(ui, heading, selected, project_id);
                             // A folded project is its heading alone: the
                             // rule parts a heading from its rows.
                             if !unfolded {
@@ -8043,9 +8041,7 @@ impl OperonApp {
                                 if dragged_session == Some((project_id, pinned)) {
                                     session_targets.push(id, row.rect);
                                 }
-                                if self.column_reveal == Some(id) {
-                                    ui.scroll_to_rect(row.rect, Some(egui::Align::Center));
-                                }
+                                self.reveal_here(ui, row.rect, id);
                                 let mut rename = row.double_clicked();
                                 let mut toggle_pin = false;
                                 let mut close_row = false;
