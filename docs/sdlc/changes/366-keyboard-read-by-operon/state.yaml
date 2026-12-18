@@ -1,0 +1,40 @@
+# The state of change 366. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "modify"
+  stage: "test"
+  status: "awaiting-user"
+  attempts: "0 3"
+  questions: "2 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "app-shell terminal-pane needs-you"
+  remaining: "pending"
+
+# One sentence, for a session that has just arrived and read nothing else. What
+# to do next — not what happened. If it needs a semicolon it is too long.
+resume: "Ask the person to type Korean and Japanese in the built app and to say whether to merge, then record real-input-methods, close the change as done and land."
+
+# The person approved the plan with 「承認」 (approvals.log). What is still theirs
+# is the check with real input methods and the word to merge, so the status
+# stays awaiting-user and the change is not yet done.
+contract:
+  three-gates: "machine passed cargo fmt --check clean and cargo clippy --locked -- -D warnings clean and cargo test --locked 1842 passed, 6 ignored on main bb53f48 with this change (a first run under load failed ports_262_stop_does_not_take_a_renamed_holder_for_gone, ports_262_stop_never_reports_stopped_without_seeing_it_gone and terminal_359_pty_attaches_to_real_tmux_streams_output_accepts_input_and_detaches_cleanly, each of which passes alone and in the second full run)"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 after the re-base the person approved: unsafe_blocks 6 is the baseline, and largest_module_lines 9472 (diagnose), modules 26 (warn) and approval_escapes 1 (warn) block nothing"
+  release-binary: "machine passed yes: src/text_input.rs, src/sys.rs, src/main.rs, src/app.rs, src/terminal/engine.rs, src/ui/terminal.rs and src/app/waiting_reply.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing"
+  guards-verified-by-mutation: "machine passed 13 of 13 caught: python3 docs/sdlc/changes/366-keyboard-read-by-operon/mutations.py"
+  plan-approved: "human passed the person answered 「承認」 on 2026-12-18 to plan.md, which edits the paused surface unsafe-and-path and re-bases unsafe_blocks (approvals.log)"
+  real-input-methods: "human pending in the built app the Korean input source keeps the punctuation of 한. and 한?, types one space and sends on Enter after 한, and the Japanese one does not send on the Enter that confirms a conversion"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"
