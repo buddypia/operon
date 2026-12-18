@@ -1353,6 +1353,7 @@ impl OperonApp {
             self.terminal_focus_request = Some(session_id);
         }
         self.workspace.open(WorkspaceTab::Session(session_id));
+        self.workspace_seen_sessions.insert(session_id);
         self.workspace_initialized = true;
         if self.unread_hold != Some(session_id) {
             self.unread_sessions.remove(&session_id);
@@ -1442,6 +1443,9 @@ impl OperonApp {
 
     /// Keeps a closed tab for ⇧⌘T, newest last, within `CLOSED_TAB_LIMIT`.
     pub(crate) fn remember_closed_tab(&mut self, tab: &WorkspaceTab) {
+        if let WorkspaceTab::Session(id) = tab {
+            self.workspace_seen_sessions.insert(*id);
+        }
         self.closed_tabs.retain(|closed| closed != tab);
         self.closed_tabs.push(tab.clone());
         let excess = self.closed_tabs.len().saturating_sub(CLOSED_TAB_LIMIT);
