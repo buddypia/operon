@@ -2062,14 +2062,19 @@ impl OperonApp {
     /// The launch sheet's body: agent, request, where to work, and the folded
     /// detail. The footer — notices, the acknowledgement, the launch button —
     /// is `ui_launch_footer`, outside the sheet's scroll area.
-    pub(crate) fn ui_launch_form(&mut self, ui: &mut egui::Ui, project: &Project) {
+    ///
+    /// Returns whether the terminal choice was pressed: it starts a plain
+    /// terminal at once, as the footer's 「ターミナルだけ開く」 does.
+    pub(crate) fn ui_launch_form(&mut self, ui: &mut egui::Ui, project: &Project) -> bool {
         let palette = self.store.theme.palette();
         ui.label(
             RichText::new(tr("エージェント"))
                 .strong()
                 .color(palette.text_strong),
         );
+        let mut terminal_only = false;
         ui.horizontal_wrapped(|ui| {
+            terminal_only = self.ui_terminal_choice(ui, project);
             for agent in ["codex", "claude", "gemini"] {
                 self.ui_agent_choice(ui, agent);
             }
@@ -2442,6 +2447,7 @@ impl OperonApp {
                         });
                 });
             });
+        terminal_only
     }
 
     /// Under the sheet's scroll area: what the launch will do, what stops it,
@@ -2669,15 +2675,16 @@ impl OperonApp {
                             choose_folder = self.ui_launch_sheet_without_project(ui, palette);
                             return;
                         };
-                        egui::ScrollArea::vertical()
+                        terminal_only = egui::ScrollArea::vertical()
                             .id_salt("launch-sheet-body")
                             .max_height((screen.height() * 0.8 - 200.0).max(160.0))
                             .auto_shrink([false, true])
-                            .show(ui, |ui| self.ui_launch_form(ui, project));
+                            .show(ui, |ui| self.ui_launch_form(ui, project))
+                            .inner;
                         ui.separator();
                         let (pressed, empty) = self.ui_launch_footer(ui, project);
                         launch |= pressed;
-                        terminal_only = empty;
+                        terminal_only = empty || terminal_only;
                     });
             });
         if close {
