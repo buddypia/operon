@@ -115830,6 +115830,7 @@ pub(crate) fn remote_358_workspace_actions_need_full_control() {
             request_id: "a".to_owned(),
             project_id: Uuid::new_v4(),
             agent: "claude".to_owned(),
+            model: None,
         },
         RemoteCommand::CreateGroup {
             request_id: "b".to_owned(),
@@ -115883,6 +115884,7 @@ pub(crate) fn remote_358_snapshot_carries_groups_and_column_order() {
         }],
         project_order: vec![c, a],
         launch_choices: vec!["terminal".to_owned(), "claude".to_owned()],
+        launch_models: std::collections::BTreeMap::new(),
         archived_sessions: Vec::new(),
     };
     let event = crate::remote::bridge::snapshot_event(
@@ -115964,6 +115966,7 @@ pub(crate) fn remote_358_window_carries_out_remote_workspace_actions() {
         let missing = app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateSession {
             project_id: Uuid::new_v4(),
             agent: "terminal".to_owned(),
+            model: None,
         });
         assert!(missing.is_err());
         app.tools.tmux = false;
@@ -115971,6 +115974,7 @@ pub(crate) fn remote_358_window_carries_out_remote_workspace_actions() {
         let refused = app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateSession {
             project_id: project,
             agent: "terminal".to_owned(),
+            model: None,
         });
         assert_eq!(
             refused,
@@ -117850,4 +117854,207 @@ pub(crate) fn suite_tmux_363_agents_are_told_to_try_tmux_through_the_script() {
             "AGENTS.md の規則に「{part}」がありません: {rule}"
         );
     }
+}
+
+#[test]
+fn parse_codex_models_cache_filters_hidden_and_sorts_by_priority() {
+    let raw = r#"{
+        "models": [
+            {"slug": "auto", "display_name": "Auto", "visibility": "list", "priority": 3},
+            {"slug": "gpt-reserve", "display_name": "Reserve", "visibility": "hide", "priority": 1},
+            {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list", "priority": 1},
+            {"slug": "gpt-6.3-astra", "display_name": "", "visibility": "list", "priority": 2},
+            {"slug": "gpt-6.2-sol", "display_name": "Duplicate", "visibility": "list", "priority": 9},
+            {"slug": "bad;rm -rf /", "display_name": "Unsafe", "visibility": "list", "priority": 0}
+        ]
+    }"#;
+    let parsed = parse_codex_models_cache(raw);
+    assert_eq!(
+        parsed,
+        vec![
+            AgentModelOption::new("gpt-6.2-sol", "GPT-6.2-Sol"),
+            AgentModelOption::new("gpt-6.3-astra", "gpt-6.3-astra"),
+            AgentModelOption::new("auto", "Auto"),
+        ]
+    );
+}
+
+#[test]
+fn parse_antigravity_models_output_handles_tabs_spaces_and_spinner_cr() {
+    let stdout = "\r⠋ Fetching...\rgemini-4-neon-medium\tGemini 4 Neon (Medium)\n\
+                  gemini-4-carbon-high    Gemini 4 Carbon (High)\n\
+                  gemini-4-neon-medium\tDuplicate\n\
+                  bad model\tIgnored\n";
+    let parsed = parse_antigravity_models_output(stdout);
+    assert_eq!(
+        parsed,
+        vec![
+            AgentModelOption::new("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+            AgentModelOption::new("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+        ]
+    );
+}
+
+#[test]
+fn parse_grok_models_output_extracts_list_and_default_marker() {
+    let stdout = "You are logged in.\n\nDefault model: grok-4.7\n\nAvailable models:\n  - auto-smart\n  * grok-4.7 (default)\n  - grok-4.6\n  - grok-4.7\n";
+    let parsed = parse_grok_models_output(stdout);
+    assert_eq!(
+        parsed,
+        vec![
+            AgentModelOption::new("auto-smart", "auto-smart"),
+            AgentModelOption::new("grok-4.7", "grok-4.7"),
+            AgentModelOption::new("grok-4.6", "grok-4.6"),
+        ]
+    );
+}
+
+#[test]
+fn merge_model_options_and_recent_models_mru_roundtrip() {
+    let mut settings = RecentAgentSettings::default();
+    record_recent_model(&mut settings, "claude", "claude-custom-1");
+    record_recent_model(&mut settings, "claude", "opus");
+    record_recent_model(&mut settings, "claude", "claude-custom-1");
+    record_recent_model(&mut settings, "opencode", "ignored-model");
+    record_recent_model(&mut settings, "claude", "bad;cmd");
+    assert_eq!(
+        settings.recent_models.get("claude").cloned(),
+        Some(vec!["claude-custom-1".to_owned(), "opus".to_owned()])
+    );
+    assert!(!settings.recent_models.contains_key("opencode"));
+
+    let merged = merge_model_options(
+        &claude_model_aliases(),
+        settings.recent_models.get("claude").unwrap(),
+        "claude-typed-now",
+    );
+    let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "opus",
+            "sonnet",
+            "haiku",
+            "fable",
+            "claude-custom-1",
+            "claude-typed-now",
+        ]
+    );
+}
+
+#[test]
+fn workspace_agent_launch_with_model_overrides_and_validates() {
+    use crate::launch_menu::PaneAgentLaunch;
+    let temp = temporary_directory("model-launch-override");
+    let project_path = temp.join("proj");
+    fs::create_dir_all(&project_path).unwrap();
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "Proj".into(),
+        path: project_path,
+        added_at: 0,
+    };
+    let project_id = project.id;
+    let mut store = Store::default();
+    store.projects.push(project);
+    let mut tools = ToolStatus::default();
+    tools.tmux = true;
+    tools.claude = true;
+    tools.opencode = true;
+    let mut app = OperonApp::from_state(temp.join("store.json"), store, tools, None);
+    app.selected_project = Some(project_id);
+    app.workspace_project = Some(project_id);
+
+    let PaneAgentLaunch::Start(start) = app
+        .workspace_agent_launch_with_model(LaunchPlace::Project(project_id), "claude", Some("opus"))
+        .unwrap()
+    else {
+        panic!("expected Start");
+    };
+    assert!(
+        start.command.contains("--model opus"),
+        "expected --model opus in {:?}",
+        start.command
+    );
+
+    let PaneAgentLaunch::Start(default_start) = app
+        .workspace_agent_launch_with_model(LaunchPlace::Project(project_id), "claude", Some(""))
+        .unwrap()
+    else {
+        panic!("expected Start");
+    };
+    assert!(
+        !default_start.command.contains("--model"),
+        "empty override should use CLI default: {:?}",
+        default_start.command
+    );
+
+    assert!(app
+        .workspace_agent_launch_with_model(
+            LaunchPlace::Project(project_id),
+            "claude",
+            Some("bad;rm"),
+        )
+        .is_err());
+    assert!(app
+        .workspace_agent_launch_with_model(
+            LaunchPlace::Project(project_id),
+            "opencode",
+            Some("opus"),
+        )
+        .is_err());
+    fs::remove_dir_all(&temp).ok();
+}
+
+#[test]
+fn remote_layout_and_create_session_carry_models() {
+    let temp = temporary_directory("remote-launch-models");
+    let project_path = temp.join("proj");
+    fs::create_dir_all(&project_path).unwrap();
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "Proj".into(),
+        path: project_path,
+        added_at: 0,
+    };
+    let project_id = project.id;
+    let mut store = Store::default();
+    store.projects.push(project);
+    let mut tools = ToolStatus::default();
+    tools.tmux = true;
+    tools.codex = true;
+    tools.claude = true;
+    let mut app = OperonApp::from_state(temp.join("store.json"), store, tools, None);
+    app.agent_models.set_for_test(
+        "codex",
+        vec![AgentModelOption::new("gpt-6.2-sol", "GPT-6.2-Sol")],
+    );
+
+    let layout = app.remote_layout();
+    assert_eq!(
+        layout.launch_models.get("codex"),
+        Some(&vec![AgentModelOption::new("gpt-6.2-sol", "GPT-6.2-Sol")])
+    );
+    assert!(layout.launch_models.contains_key("claude"));
+
+    let cmd = crate::remote::protocol::RemoteCommand::CreateSession {
+        request_id: "req-1".into(),
+        project_id,
+        agent: "codex".into(),
+        model: Some("gpt-6.2-sol".into()),
+    };
+    let json = serde_json::to_string(&cmd).unwrap();
+    assert!(json.contains("\"model\":\"gpt-6.2-sol\""));
+    let action = crate::remote::protocol::RemoteWorkspaceAction::from_command(&cmd);
+    assert_eq!(
+        action,
+        Some(
+            crate::remote::protocol::RemoteWorkspaceAction::CreateSession {
+                project_id,
+                agent: "codex".into(),
+                model: Some("gpt-6.2-sol".into()),
+            }
+        )
+    );
+    fs::remove_dir_all(&temp).ok();
 }

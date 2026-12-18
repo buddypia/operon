@@ -142,6 +142,14 @@ impl OperonApp {
             })
             .map(str::to_owned)
             .collect();
+        for choice in &layout.launch_choices {
+            if choice != "terminal" && agent_accepts_model(choice) {
+                let options = self.model_options_for_agent(choice, "");
+                if !options.is_empty() {
+                    layout.launch_models.insert(choice.clone(), options);
+                }
+            }
+        }
         let mut open_tabs: HashSet<Uuid> = self.workspace.session_ids().collect();
         for (tabs, _) in self.project_workspaces.values() {
             open_tabs.extend(tabs.session_ids());
@@ -172,7 +180,11 @@ impl OperonApp {
             Err(app.notice.take().unwrap_or_else(|| fallback.to_owned()))
         };
         match action {
-            RemoteWorkspaceAction::CreateSession { project_id, agent } => {
+            RemoteWorkspaceAction::CreateSession {
+                project_id,
+                agent,
+                model,
+            } => {
                 let project_id = if *project_id == UNSORTED_PROJECT_ID {
                     match self.ensure_unsorted_project() {
                         Some(id) => id,
@@ -194,8 +206,22 @@ impl OperonApp {
                 if agent == "terminal" {
                     self.launch_empty_session_at(project, Some(project_id), "");
                 } else {
-                    match self.workspace_agent_launch(LaunchPlace::Project(project_id), agent)? {
+                    match self.workspace_agent_launch_with_model(
+                        LaunchPlace::Project(project_id),
+                        agent,
+                        model.as_deref(),
+                    )? {
                         PaneAgentLaunch::Start(start) => {
+                            if let Some(model) = model.as_deref() {
+                                let prev = self.recent_agent_settings.clone();
+                                record_recent_model(&mut self.recent_agent_settings, agent, model);
+                                if prev != self.recent_agent_settings {
+                                    let _ = save_recent_agent_settings(
+                                        &self.data_file,
+                                        &self.recent_agent_settings,
+                                    );
+                                }
+                            }
                             if let Some(id) = self.open_workspace_agent_session(None, &start) {
                                 self.start_session(id);
                             }
