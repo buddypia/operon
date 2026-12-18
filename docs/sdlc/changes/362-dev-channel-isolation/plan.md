@@ -63,3 +63,13 @@
 - **Filed, not done here:** #67 (tests start sessions whose command is a real
   agent CLI), #68 (`backlog_346_concurrent_move_here_has_exactly_one_winner`
   saw two winners once), #69 (deadline tests on a loaded machine).
+- **The mutation sweep was cut to what CI can re-run.** CI's first run on this
+  branch passed the suite (1836 passed, 0 failed) and failed one obligation:
+  the sweep, which did not finish in the 900 seconds one obligation gets. A
+  mutation in a Rust source rebuilds the whole test binary, about 69 seconds on
+  the runner (change 361's run: 6 mutations, 412 seconds), and the 23 mutations
+  needed 18 rebuilds. `mutations.py` now runs 14: the five that rebuild nothing
+  first, then one for each of R1, R3, R4, R5, R7, R8, R9, R12 and R13. The
+  other nine — second ways to break those, and R6 — still run with
+  `OPERON_362_EVERY_MUTATION=1`; here that is 23 of 23 in 425 seconds, and the
+  14 take 231.
