@@ -35784,6 +35784,12 @@ fn fake_lsof_262(dir: &Path, name: &str, stdout: &str, stderr: &str, code: i32) 
     let mut permissions = fs::metadata(&script).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
     fs::set_permissions(&script, permissions).unwrap();
+    // macOS inspects a file the first time it is run, one file at a time: a
+    // script written a moment ago takes about a second to start, and several
+    // seconds when other tests are starting theirs. Run here, that wait is not
+    // spent inside the two seconds `read_listener` gives `lsof`, where it read
+    // as "not known" and failed whichever test asked.
+    let _ = Command::new(&script).output();
     script
 }
 
@@ -62085,7 +62091,7 @@ pub(crate) fn the_channel_cli_refuses_missing_bundles_and_unknown_subcommands() 
 
     for bad_args in [
         &["not-a-subcommand"][..],
-        &["dev"][..],
+        &["nightly"][..],
         &["stable", "--promote", "--rollback"][..],
     ] {
         let unknown = Command::new("bash")
@@ -62247,6 +62253,8 @@ pub(crate) fn the_readmes_document_the_channel_cli() {
             "operon-channel.sh stable --promote",
             "operon-channel.sh stable --rollback",
             "operon-channel.sh status",
+            "operon-channel.sh dev --build",
+            "package-macos.sh --dev",
         ] {
             assert!(
                 text.contains(required),
@@ -116348,4 +116356,1038 @@ pub(crate) fn tmux_command_unsets_nested_tmux_env_vars() {
         removed.contains(&std::ffi::OsStr::new("TMUX_PANE")),
         "tmux_command should remove TMUX_PANE: {removed:?}"
     );
+}
+
+// ── change 362: the development install ─────────────────────────────────────
+
+/// Change 362: the bundle's executable name or `OPERON_CHANNEL=dev` makes a
+/// process the development install, either one alone, and nothing makes one
+/// stable — a development bundle cannot be talked into the stable data.
+#[test]
+pub(crate) fn dev_362_the_install_is_read_from_the_executable_name_or_the_environment() {
+    let stable = Path::new("/Applications/Operon.app/Contents/MacOS/Operon");
+    let dev = Path::new("/repo/dist/Operon Dev.app/Contents/MacOS").join(DEV_EXECUTABLE_NAME);
+    assert_eq!(Channel::detect(Some(stable), None), Channel::Stable);
+    assert_eq!(
+        Channel::detect(Some(Path::new("target/release/operon")), None),
+        Channel::Stable
+    );
+    assert_eq!(Channel::detect(None, None), Channel::Stable);
+    assert_eq!(Channel::detect(Some(&dev), None), Channel::Dev);
+    assert_eq!(
+        Channel::detect(Some(stable), Some(DEV_CHANNEL_VALUE)),
+        Channel::Dev
+    );
+    assert_eq!(Channel::detect(None, Some(DEV_CHANNEL_VALUE)), Channel::Dev);
+    assert_eq!(Channel::detect(Some(&dev), Some("stable")), Channel::Dev);
+    // Only the value as written: a near miss leaves the process what it was.
+    for other in ["", "Dev", "development", "1", "dev "] {
+        assert_eq!(
+            Channel::detect(Some(stable), Some(other)),
+            Channel::Stable,
+            "{other:?}"
+        );
+    }
+    // The name of the file, not of a folder on the way to it.
+    assert_eq!(
+        Channel::detect(Some(Path::new("/repo/OperonDev/operon")), None),
+        Channel::Stable
+    );
+}
+
+/// Change 362: the suite is the stable install whatever pane it runs in, and a
+/// test that asks to be the development one is that for its own closure, on its
+/// own thread, and no longer.
+#[test]
+pub(crate) fn dev_362_a_test_is_the_stable_install_unless_it_says_otherwise() {
+    assert_eq!(channel(), Channel::Stable);
+    let seen = with_test_channel(Channel::Dev, || {
+        let nested = with_test_channel(Channel::Stable, channel);
+        let elsewhere = thread::spawn(channel).join().unwrap();
+        (channel(), nested, channel(), elsewhere)
+    });
+    assert_eq!(
+        seen,
+        (Channel::Dev, Channel::Stable, Channel::Dev, Channel::Stable)
+    );
+    assert_eq!(channel(), Channel::Stable);
+}
+
+/// Change 362: the two installs keep their data in sibling directories, and the
+/// stable one stays where it has always been.
+#[test]
+pub(crate) fn dev_362_each_install_keeps_its_own_data_directory() {
+    let stable = channel_data_directory(Channel::Stable);
+    let dev = channel_data_directory(Channel::Dev);
+    assert_eq!(stable.file_name().unwrap(), "com.local.operon");
+    assert_eq!(dev.file_name().unwrap(), "com.local.operon-dev");
+    assert_eq!(stable.parent(), dev.parent());
+
+    assert_eq!(app_data_directory(), stable);
+    assert_eq!(app_data_file(), stable.join("store-v2.json"));
+    with_test_channel(Channel::Dev, || {
+        assert_eq!(app_data_directory(), dev);
+        assert_eq!(app_data_file(), dev.join("store-v2.json"));
+    });
+
+    // The stable copy of a file is found from the file's own path, so it
+    // follows a data directory that is somewhere else.
+    assert_eq!(
+        stable_data_file(&dev.join("store-v2.json")),
+        Some(stable.join("store-v2.json"))
+    );
+    assert_eq!(
+        stable_data_file(Path::new("/elsewhere/anything/store-v2.json")),
+        Some(PathBuf::from("/elsewhere/com.local.operon/store-v2.json"))
+    );
+    assert_eq!(stable_data_file(Path::new("store-v2.json")), None);
+}
+
+/// Change 362: what a build under the previous name left behind is the stable
+/// install's. The development one imports none of it and does not hold that
+/// build's lock, which the stable install holds while it runs.
+#[test]
+pub(crate) fn dev_362_what_an_earlier_build_left_is_the_stable_installs() {
+    assert_eq!(legacy_app_data_files().len(), 3);
+    let root = temporary_directory("dev-legacy");
+    let current = root.join("data").join("store-v2.json");
+    fs::create_dir_all(current.parent().unwrap()).unwrap();
+    with_test_channel(Channel::Dev, || {
+        assert!(legacy_app_data_files().is_empty());
+        assert_eq!(legacy_brand_instance_lock_file(), None);
+        let outcome = import_legacy_store_if_available(&current).unwrap();
+        assert!(outcome.notice.is_none());
+        assert!(!current.exists());
+        let locks = acquire_instance_locks(&current).unwrap();
+        assert_eq!(locks.len(), 1);
+    });
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 362: the development install's sessions live on a tmux server of its
+/// own, and the Terminal window opened on one attaches to that server.
+#[test]
+pub(crate) fn dev_362_the_development_install_drives_a_tmux_server_of_its_own() {
+    assert_eq!(Channel::Stable.tmux_socket(), None);
+    assert_eq!(Channel::Dev.tmux_socket(), Some(DEV_TMUX_SOCKET));
+    assert_eq!(
+        terminal_attach_script("operon_ab12", Channel::Stable.tmux_socket()),
+        "tell application \"Terminal\" to do script \"tmux attach -t operon_ab12\""
+    );
+    assert_eq!(
+        terminal_attach_script("operon_ab12", Channel::Dev.tmux_socket()),
+        "tell application \"Terminal\" to do script \"tmux -L operon-dev attach -t operon_ab12\""
+    );
+    // What a running app hands every tmux it starts.
+    assert_eq!(tmux_socket_for(false, Channel::Stable), None);
+    assert_eq!(tmux_socket_for(false, Channel::Dev), Some(DEV_TMUX_SOCKET));
+    // The suite stays on its own server as either install.
+    for install in [Channel::Stable, Channel::Dev] {
+        assert_eq!(tmux_socket_for(true, install), Some("operon_suite"));
+        with_test_channel(install, || {
+            assert_eq!(tmux_socket(), Some("operon_suite"));
+            let command = tmux_command();
+            let arguments: Vec<_> = command.get_args().collect();
+            assert_eq!(arguments, ["-L", "operon_suite", "-u"], "{install:?}");
+        });
+    }
+}
+
+/// Change 362: a development session carries the install that started it, so
+/// an Operon run inside the pane under another name reads the same data. A
+/// stable session carries nothing new.
+#[test]
+pub(crate) fn dev_362_a_development_session_says_which_install_started_it() {
+    let stable = session_variables_with_path(None, &[], None);
+    assert!(stable.is_empty(), "{stable:?}");
+    let dev = with_test_channel(Channel::Dev, || {
+        session_variables_with_path(None, &[], None)
+    });
+    assert_eq!(dev, vec![(CHANNEL_ENV, DEV_CHANNEL_VALUE.to_owned())]);
+}
+
+/// Change 362: a CLI's settings file names one install's script, and it runs in
+/// every pane. The script hands the event to the copy beside the pane's own
+/// endpoint file, with stdin and the environment as they came, and goes on
+/// itself when that is where it already is, when the pane is nobody's, or when
+/// the other install has no copy.
+#[test]
+pub(crate) fn dev_362_a_hook_script_hands_the_event_to_the_install_that_started_the_pane() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temporary_directory("dev-handoff");
+    let registered = root.join("stable").join(HOOK_DIRECTORY);
+    let launcher = root.join("dev").join(HOOK_DIRECTORY);
+    for directory in [&registered, &launcher] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    let place = |path: &Path, body: &str| {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // Stands in for the other install's copy: says that it ran, as what, for
+    // which event, and with what on stdin.
+    let stand_in = "#!/bin/sh\nprintf 'dev:%s:%s:' \"$0\" \"$OPERON_HOOK_EVENT\"\ncat\n";
+    let payload = br#"{"session_id":"x"}"#;
+
+    for (name, script) in [
+        (
+            hook_script_name(CliProvider::Claude),
+            hook_script(CliProvider::Claude),
+        ),
+        (
+            hook_script_name(CliProvider::Codex),
+            hook_script(CliProvider::Codex),
+        ),
+        (STATUSLINE_SCRIPT_FILE_NAME.to_owned(), statusline_script()),
+    ] {
+        let ours = registered.join(&name);
+        let theirs = launcher.join(&name);
+        place(&ours, &script);
+        place(&theirs, stand_in);
+        let run = |endpoint: Option<PathBuf>| {
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg(&ours)
+                .env(HOOK_EVENT_ENV, "Stop")
+                .env_remove(HOOK_SOCKET_ENV)
+                .env_remove(HOOK_SESSION_ENV)
+                .env_remove(HOOK_EXECUTABLE_ENV)
+                .env_remove(GROK_HOOK_EVENT_ENV)
+                .env_remove(HOOK_ENDPOINT_ENV);
+            if let Some(endpoint) = endpoint {
+                command.env(HOOK_ENDPOINT_ENV, endpoint);
+            }
+            let output = run_with_stdin(&mut command, payload);
+            assert!(output.status.success(), "{name}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+
+        let alone = run(None);
+        assert!(!alone.starts_with("dev:"), "{name}: {alone}");
+        assert_eq!(
+            run(Some(launcher.join(HOOK_ENDPOINT_FILE))),
+            format!(
+                "dev:{}:Stop:{}",
+                theirs.display(),
+                String::from_utf8_lossy(payload)
+            ),
+            "{name}"
+        );
+        // Its own pane: nothing to hand over, and no loop.
+        assert_eq!(
+            run(Some(registered.join(HOOK_ENDPOINT_FILE))),
+            alone,
+            "{name}"
+        );
+        // Two real copies hand over once and stop there.
+        place(&theirs, &script);
+        assert_eq!(
+            run(Some(launcher.join(HOOK_ENDPOINT_FILE))),
+            alone,
+            "{name}"
+        );
+        // A file there that cannot be run is not handed anything.
+        fs::write(&theirs, stand_in).unwrap();
+        fs::set_permissions(&theirs, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            run(Some(launcher.join(HOOK_ENDPOINT_FILE))),
+            alone,
+            "{name}"
+        );
+        // An install with no copy of this script leaves the event with the one
+        // that was run.
+        fs::remove_file(&theirs).unwrap();
+        assert_eq!(
+            run(Some(launcher.join(HOOK_ENDPOINT_FILE))),
+            alone,
+            "{name}"
+        );
+        // A value that is no path at all is not followed anywhere.
+        assert_eq!(run(Some(PathBuf::from("endpoint"))), alone, "{name}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The two installs' index files side by side, as their data directories are on
+/// a Mac.
+fn dev_362_data_files(root: &Path) -> (PathBuf, PathBuf) {
+    let file = |install: Channel| {
+        let directory = root.join(channel_data_directory(install).file_name().unwrap());
+        fs::create_dir_all(&directory).unwrap();
+        directory.join("store-v2.json")
+    };
+    (file(Channel::Stable), file(Channel::Dev))
+}
+
+/// Change 362: the CLIs' settings files are shared by both installs and name
+/// one script each. They are the stable install's to write whenever it is on
+/// the Mac with its hooks switched on: the development install then neither
+/// installs into a file nor removes from it, whatever the file holds. With the
+/// stable install's hooks off, or its scripts gone, the development install
+/// writes the file as any install would, and the stable one takes it back the
+/// next time it installs.
+#[test]
+pub(crate) fn dev_362_leaves_a_settings_file_the_stable_install_holds() {
+    let root = temporary_directory("dev-hooks");
+    let home = root.join("home");
+    let (stable, dev) = dev_362_data_files(&root);
+    home_with_foreign_hooks(&home);
+    let claude_root = claude_config_root(&home);
+    let codex_root = codex_config_root(&home);
+    let grok_root = home.join(".grok");
+    fs::create_dir_all(&grok_root).unwrap();
+    let providers = [
+        CliProvider::Claude,
+        CliProvider::Codex,
+        CliProvider::Gemini,
+        CliProvider::Grok,
+    ];
+    let files = [
+        (CliProvider::Claude, claude_settings_in(&claude_root)),
+        (CliProvider::Codex, codex_hooks_in(&codex_root)),
+        (CliProvider::Gemini, antigravity_hooks_path(&home)),
+        (CliProvider::Grok, grok_hooks_path(&grok_root)),
+    ];
+    let config = codex_config_in(&codex_root);
+    let paths: Vec<PathBuf> = files
+        .iter()
+        .map(|(_, path)| path.clone())
+        .chain([config.clone()])
+        .collect();
+    // `None` for a file that is not there: Grok's is Operon's alone.
+    let snapshot = || {
+        paths
+            .iter()
+            .map(|path| fs::read_to_string(path).ok())
+            .collect::<Vec<_>>()
+    };
+    let install = |data_file: &Path, keys: &[String], remove_only: bool| {
+        install_claude_hooks(data_file, &claude_root, remove_only).unwrap();
+        let keys = install_codex_hooks(data_file, &codex_root, keys, remove_only).unwrap();
+        install_antigravity_hooks(data_file, &home, remove_only).unwrap();
+        install_grok_hooks(data_file, &grok_root, remove_only).unwrap();
+        keys
+    };
+    // Which install's script each file names: (stable, development).
+    let named = || {
+        files
+            .iter()
+            .map(|(provider, path)| {
+                let text = fs::read_to_string(path).unwrap_or_default();
+                let names = |data_file: &Path| {
+                    text.contains(&hook_script_path(data_file, *provider).display().to_string())
+                };
+                (names(&stable), names(&dev))
+            })
+            .collect::<Vec<_>>()
+    };
+    let as_dev = |keys: &[String], remove_only: bool| {
+        with_test_channel(Channel::Dev, || install(&dev, keys, remove_only))
+    };
+    let untouched = snapshot();
+
+    write_hook_runtime(&stable, &root.join("stable.sock"), &providers).unwrap();
+    with_test_channel(Channel::Dev, || {
+        write_hook_runtime(&dev, &root.join("dev.sock"), &providers).unwrap();
+    });
+    // Its own scripts are written whoever holds the files: the handoff lands
+    // on them.
+    for provider in providers {
+        assert!(hook_script_path(&dev, provider).is_file(), "{provider:?}");
+    }
+
+    // The stable install is here and has not written yet, or another tool
+    // rewrote the files without its entries: they are still not the
+    // development install's to write. The keys it wrote on an earlier launch
+    // are kept for the launch that next writes.
+    let earlier = vec!["earlier".to_owned()];
+    for remove_only in [false, true] {
+        assert_eq!(as_dev(&earlier, remove_only), earlier);
+        assert_eq!(snapshot(), untouched, "remove_only={remove_only}");
+    }
+
+    let stable_keys = install(&stable, &[], false);
+    assert_eq!(named(), [(true, false); 4]);
+    let held = snapshot();
+    for remove_only in [false, true] {
+        assert_eq!(as_dev(&earlier, remove_only), earlier);
+        assert_eq!(snapshot(), held, "remove_only={remove_only}");
+    }
+
+    // A note of the stable install's that cannot be read is its default — on
+    // — and is left as it was found, not moved aside.
+    let note = hook_settings_path(&stable);
+    fs::write(&note, b"{ not json").unwrap();
+    as_dev(&earlier, false);
+    assert_eq!(snapshot(), held);
+    assert_eq!(fs::read(&note).unwrap(), b"{ not json");
+    assert_eq!(
+        fs::read_dir(note.parent().unwrap())
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(HOOK_SETTINGS_FILE)
+            })
+            .count(),
+        1
+    );
+
+    // The stable install's hooks are switched off: it has left the files, and
+    // the development install writes them as any install would.
+    install(&stable, &stable_keys, true);
+    save_hook_settings(
+        &stable,
+        &HookSettings {
+            enabled: false,
+            codex_trust_keys: Vec::new(),
+        },
+    )
+    .unwrap();
+    let dev_keys = as_dev(&[], false);
+    assert_eq!(named(), [(false, true); 4]);
+    assert_eq!(dev_keys.len(), stable_keys.len());
+
+    // Switched back on, the stable install takes the files over as it always
+    // has, one entry each, and the development install stands aside again.
+    save_hook_settings(
+        &stable,
+        &HookSettings {
+            enabled: true,
+            codex_trust_keys: Vec::new(),
+        },
+    )
+    .unwrap();
+    install(&stable, &dev_keys, false);
+    assert_eq!(named(), [(true, false); 4]);
+    assert_eq!(snapshot(), held);
+    as_dev(&dev_keys, true);
+    assert_eq!(snapshot(), held);
+
+    // The stable install is gone from the Mac: its entries name nothing, and
+    // the files are the development install's.
+    fs::remove_dir_all(hook_directory(&stable)).unwrap();
+    as_dev(&stable_keys, false);
+    assert_eq!(named(), [(false, true); 4]);
+    // The stable install never stands aside for anybody.
+    write_hook_runtime(&stable, &root.join("stable.sock"), &providers).unwrap();
+    install(&stable, &dev_keys, false);
+    assert_eq!(named(), [(true, false); 4]);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 362: the packager names the development bundle's executable and the
+/// app reads which install it is off that name, so the two spellings are one;
+/// the channel script quits the development install by the same name.
+#[test]
+pub(crate) fn the_development_bundle_is_named_as_the_app_reads_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let packager = fs::read_to_string(root.join("scripts/package-macos.sh")).unwrap();
+    assert!(
+        packager.contains(&format!("dev_executable_name=\"{DEV_EXECUTABLE_NAME}\"\n")),
+        "scripts/package-macos.sh の dev_executable_name が {DEV_EXECUTABLE_NAME} ではありません"
+    );
+    assert!(packager.contains("  executable_name=\"$dev_executable_name\"\n"));
+    assert!(
+        packager.contains("cp \"$binary\" \"$staged_bundle/Contents/MacOS/$executable_name\"\n")
+    );
+    assert!(packager
+        .contains("plutil -insert CFBundleExecutable -string \"$executable_name\" \"$plist\"\n"));
+    // A bundle of its own: another identifier, another name, another file.
+    assert!(packager.contains("  bundle_identifier=\"local.operon.dev\"\n"));
+    assert!(packager.contains("  app_name=\"Operon Dev\"\n"));
+    assert!(packager.contains("bundle=\"$dist_dir/$app_name.app\"\n"));
+    assert!(root.join("assets/operon-dev-icon-1024.png").is_file());
+    // The stable bundle is what it was.
+    for line in [
+        "app_name=\"Operon\"\n",
+        "executable_name=\"Operon\"\n",
+        "bundle_identifier=\"local.operon\"\n",
+    ] {
+        assert!(packager.contains(&format!("\n{line}")), "{line}");
+    }
+    // The stable install's process names are not the development one's, so
+    // neither script quits the other.
+    assert_ne!(DEV_EXECUTABLE_NAME, APP_NAME);
+    assert!(!DEV_EXECUTABLE_NAME.eq_ignore_ascii_case(APP_NAME));
+    let channels = fs::read_to_string(root.join("scripts/operon-channel.sh")).unwrap();
+    assert!(channels.contains(&format!(
+        "for name in ${{OPERON_DEV_PROCESS_NAMES:-{DEV_EXECUTABLE_NAME}}}; do\n"
+    )));
+    assert!(channels.contains("for name in ${OPERON_PROCESS_NAMES:-Operon operon}; do\n"));
+}
+
+/// Change 362: `operon-channel.sh dev` builds the development bundle with
+/// `--dev`, quits only the development install, and opens it; canary and
+/// stable are neither built nor quit.
+#[test]
+pub(crate) fn dev_362_the_channel_cli_builds_and_opens_the_development_install() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory("channel-cli-dev");
+    let dist_dir = root.join("dist");
+    let dev_app = dist_dir.join("Operon Dev.app");
+    let events = root.join("events.log");
+    let executable = |name: &str, body: &str| {
+        let path = root.join(name);
+        fs::write(
+            &path,
+            format!("#!/usr/bin/env bash\nset -euo pipefail\n{body}"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let fake_packager = executable(
+        "fake-packager.sh",
+        "printf 'package:%s\\n' \"$*\" >> \"$OPERON_TEST_EVENTS\"\ncase \" $* \" in\n  *' --dev '*) app='Operon Dev.app' ;;\n  *) app='Operon.app' ;;\nesac\nmkdir -p \"$OPERON_DIST_DIR/$app\"\n",
+    );
+    let fake_open = executable(
+        "fake-open.sh",
+        "printf 'open:%s\\n' \"$1\" >> \"$OPERON_TEST_EVENTS\"\n",
+    );
+    let fake_quit = executable(
+        "fake-quit.sh",
+        "printf 'quit:%s\\n' \"$*\" >> \"$OPERON_TEST_EVENTS\"\n",
+    );
+    let run = |arguments: &[&str]| {
+        fs::write(&events, "").unwrap();
+        let output = Command::new("bash")
+            .arg(repo_root.join("scripts/operon-channel.sh"))
+            .args(arguments)
+            .env("OPERON_DIST_DIR", &dist_dir)
+            .env("OPERON_STABLE_APP", root.join("Apps/Operon Stable.app"))
+            .env("OPERON_PACKAGER", &fake_packager)
+            .env("OPERON_CHANNEL_OPEN_CMD", &fake_open)
+            .env("OPERON_CHANNEL_QUIT_HOOK", &fake_quit)
+            .env("OPERON_TEST_EVENTS", &events)
+            .env_remove("OPERON_DEV_APP")
+            .env_remove("OPERON_CANARY_APP")
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            fs::read_to_string(&events).unwrap(),
+        )
+    };
+
+    // A bundle that is not there yet is built without being asked.
+    let (code, stdout, logged) = run(&["dev"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(
+        logged,
+        format!("package:--dev\nquit:dev\nopen:{}\n", dev_app.display())
+    );
+    assert!(stdout.contains(&format!("Opened dev: {}", dev_app.display())));
+    assert!(!dist_dir.join("Operon.app").exists());
+
+    // One that is there is opened as it is.
+    let (code, _, logged) = run(&["dev"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(logged, format!("quit:dev\nopen:{}\n", dev_app.display()));
+
+    let (code, stdout, logged) = run(&["dev", "--full", "--no-open"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(logged, "package:--dev --full\n");
+    assert!(stdout.contains(&format!("Dev ready: {}", dev_app.display())));
+
+    let (code, stdout, _) = run(&["status"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.contains(&format!("dev: {} (unstamped)", dev_app.display())),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&format!(
+        "canary: {} (missing)",
+        dist_dir.join("Operon.app").display()
+    )));
+
+    // The stable install's quit is still the stable install's.
+    let (code, _, logged) = run(&["canary", "--no-open"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(logged, "package:\n");
+    let (code, _, logged) = run(&["quit"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(logged, "quit:\n");
+
+    let (code, _, logged) = run(&["dev", "--promote"]);
+    assert_eq!(code, Some(64));
+    assert_eq!(logged, "");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 362: with nothing standing in for it, quitting the development
+/// install looks for `OperonDev` and asks `local.operon.dev` to quit; a running
+/// `Operon` is left alone, and the stable `quit` does not find `OperonDev`. A
+/// cargo build is `operon` for either install, and belongs to the one it was
+/// started as: `OPERON_CHANNEL=dev` in its environment, the app's own rule.
+#[test]
+pub(crate) fn dev_362_the_channel_cli_quits_only_the_install_it_is_opening() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory("channel-cli-dev-quit");
+    let dist_dir = root.join("dist");
+    let dev_app = dist_dir.join("Operon Dev.app");
+    fs::create_dir_all(&dev_app).unwrap();
+    let events = root.join("events.log");
+    let fake_bin = root.join("bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let executable = |path: PathBuf, body: &str| {
+        fs::write(
+            &path,
+            format!("#!/usr/bin/env bash\nset -euo pipefail\n{body}"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    // Reports the stand-in process for the one name it is told is running, and
+    // only while that process is alive.
+    executable(
+        fake_bin.join("pgrep"),
+        "printf 'pgrep:%s\\n' \"$*\" >> \"$OPERON_TEST_EVENTS\"\nif [ \"${1:-}\" = \"-x\" ] && [ \"${2:-}\" = \"$OPERON_TEST_RUNNING_NAME\" ]; then\n  pid=\"$(cat \"$OPERON_TEST_PID_FILE\")\"\n  state=\"$(ps -o state= -p \"$pid\" 2>/dev/null | tr -d '[:space:]' || true)\"\n  case \"$state\" in\n    ''|Z*) exit 1 ;;\n    *) printf '%s\\n' \"$pid\"; exit 0 ;;\n  esac\nfi\nexit 1\n",
+    );
+    executable(
+        fake_bin.join("osascript"),
+        "printf 'osascript:%s\\n' \"$*\" >> \"$OPERON_TEST_EVENTS\"\n",
+    );
+    // Asked for a process's environment, answers for the stand-in — `ps` shows
+    // none for a system binary such as `sleep`. Anything else is the real `ps`.
+    executable(
+        fake_bin.join("ps"),
+        "case \" $* \" in\n  *\" -E \"*) printf 'operon HOME=/nowhere%s LANG=C\\n' \"${OPERON_TEST_STARTED_WITH:+ OPERON_CHANNEL=$OPERON_TEST_STARTED_WITH}\" ;;\n  *) exec /bin/ps \"$@\" ;;\nesac\n",
+    );
+    let fake_open = executable(
+        root.join("fake-open.sh"),
+        "printf 'open:%s\\n' \"$1\" >> \"$OPERON_TEST_EVENTS\"\n",
+    );
+    let path_with_fake = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let pid_file = root.join("pid");
+    let started_with = std::cell::Cell::new("");
+    let run = |subcommand: &str, running: &str, stand_in: &mut std::process::Child| {
+        fs::write(&pid_file, format!("{}\n", stand_in.id())).unwrap();
+        fs::write(&events, "").unwrap();
+        let output = Command::new("bash")
+            .arg(repo_root.join("scripts/operon-channel.sh"))
+            .arg(subcommand)
+            .env("OPERON_TEST_STARTED_WITH", started_with.get())
+            .env("OPERON_DIST_DIR", &dist_dir)
+            .env("OPERON_STABLE_APP", root.join("Apps/Operon Stable.app"))
+            .env("OPERON_CHANNEL_OPEN_CMD", &fake_open)
+            .env("OPERON_TEST_EVENTS", &events)
+            .env("OPERON_TEST_PID_FILE", &pid_file)
+            .env("OPERON_TEST_RUNNING_NAME", running)
+            .env("OPERON_QUIT_WAIT_SECONDS", "5")
+            .env("PATH", &path_with_fake)
+            .env_remove("OPERON_DEV_APP")
+            .env_remove("OPERON_CHANNEL_QUIT_HOOK")
+            .env_remove("OPERON_PROCESS_NAMES")
+            .env_remove("OPERON_DEV_PROCESS_NAMES")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{subcommand}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read_to_string(&events).unwrap()
+    };
+    let stand_in = || Command::new("sleep").arg("60").spawn().unwrap();
+    let alive = |child: &mut std::process::Child| child.try_wait().unwrap().is_none();
+
+    // The development install is running: `dev` quits it and opens the bundle.
+    let mut running_dev = stand_in();
+    let logged = run("dev", DEV_EXECUTABLE_NAME, &mut running_dev);
+    let _ = running_dev.wait();
+    assert!(
+        logged.contains("osascript:-e tell application id \"local.operon.dev\" to quit\n"),
+        "{logged}"
+    );
+    assert!(!logged.contains("\"local.operon\""), "{logged}");
+    assert!(
+        logged.ends_with(&format!("open:{}\n", dev_app.display())),
+        "{logged}"
+    );
+
+    // Only the stable install is running: `dev` opens beside it.
+    let mut running_stable = stand_in();
+    let logged = run("dev", "Operon", &mut running_stable);
+    assert!(alive(&mut running_stable), "{logged}");
+    assert!(!logged.contains("osascript:"), "{logged}");
+    assert!(
+        logged.ends_with(&format!("open:{}\n", dev_app.display())),
+        "{logged}"
+    );
+    let _ = running_stable.kill();
+    let _ = running_stable.wait();
+
+    // Only the development install is running: `quit` is not about it.
+    let mut running_dev = stand_in();
+    let logged = run("quit", DEV_EXECUTABLE_NAME, &mut running_dev);
+    assert!(alive(&mut running_dev), "{logged}");
+    assert!(!logged.contains("osascript:"), "{logged}");
+    assert!(!logged.contains(DEV_EXECUTABLE_NAME), "{logged}");
+    let _ = running_dev.kill();
+    let _ = running_dev.wait();
+
+    // A cargo build started as the development install: `quit` leaves it, and
+    // `dev` quits it before opening the bundle that would find its data held.
+    for started in ["dev", "", "devel"] {
+        started_with.set(started);
+        let development = started == "dev";
+        let mut cargo_build = stand_in();
+        let logged = run("quit", "operon", &mut cargo_build);
+        assert_eq!(
+            alive(&mut cargo_build),
+            development,
+            "{started:?}: {logged}"
+        );
+        let _ = cargo_build.kill();
+        let _ = cargo_build.wait();
+
+        let mut cargo_build = stand_in();
+        let logged = run("dev", "operon", &mut cargo_build);
+        assert_eq!(
+            alive(&mut cargo_build),
+            !development,
+            "{started:?}: {logged}"
+        );
+        let _ = cargo_build.kill();
+        let _ = cargo_build.wait();
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 362. A frame is what starts the hook install, and a test app has the
+/// real home folder and no CLI it can find — so every test that drew a frame
+/// removed Operon's entries from the settings files of whoever ran the suite.
+/// That is how a run left a Mac with no hook registered, and how a development
+/// build started just afterwards found the files free to take.
+///
+/// Run in a child whose home is a fixture: with the guard in `apply_hooks`
+/// undone it is the fixture that loses its entries, not the real folder.
+#[test]
+pub(crate) fn dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone() {
+    const PROBE: &str = "OPERON_SUITE_FRAME_PROBE";
+    if std::env::var_os(PROBE).is_some() {
+        let root = temporary_directory("dev-362-suite-frame");
+        let mut app = test_app(root.join("store-v2.json"));
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app_frame(&mut app, ui, &mut frame));
+        assert!(app.hooks_started, "the frame is what starts the hooks");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.background_tasks.contains(&BackgroundKey::HookApply) {
+            assert!(Instant::now() < deadline, "the hook install never ended");
+            app.process_background_results();
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::remove_dir_all(root).ok();
+        return;
+    }
+
+    let root = temporary_directory("dev-362-suite-home");
+    let home = root.join("home");
+    home_with_foreign_hooks(&home);
+    let data_file = root.join("data").join("store-v2.json");
+    let claude_root = claude_config_root(&home);
+    let grok_root = home.join(".grok");
+    fs::create_dir_all(&grok_root).unwrap();
+    install_claude_hooks(&data_file, &claude_root, false).unwrap();
+    install_grok_hooks(&data_file, &grok_root, false).unwrap();
+    let files = [
+        claude_settings_in(&claude_root),
+        grok_hooks_path(&grok_root),
+    ];
+    let before: Vec<String> = files
+        .iter()
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect();
+    assert!(before[0].contains(&hook_command_marker(CliProvider::Claude)));
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone",
+        ])
+        .env("HOME", &home)
+        .env(PROBE, "1")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("GROK_HOME")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+
+    let after: Vec<Option<String>> = files
+        .iter()
+        .map(|path| fs::read_to_string(path).ok())
+        .collect();
+    assert_eq!(
+        after,
+        before.into_iter().map(Some).collect::<Vec<_>>(),
+        "a frame drawn in a test rewrote its home's hook registrations"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// One Mac with both installs on it, as the model of change 362 sees it: which
+/// are running, the locks they hold, and what each has written, read for
+/// import and driven. A `true` beside an entry is the development install.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+struct InstallsModel {
+    /// `[stable, development]`.
+    running: [bool; 2],
+    locks: std::collections::BTreeSet<(PathBuf, bool)>,
+    written: std::collections::BTreeSet<(PathBuf, bool)>,
+    imported: std::collections::BTreeSet<(PathBuf, bool)>,
+    servers: std::collections::BTreeSet<(Option<&'static str>, bool)>,
+    fault: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+enum InstallEvent {
+    /// A start, by executable and `OPERON_CHANNEL`, with the install a person
+    /// starting it that way means.
+    Launch {
+        executable: &'static str,
+        requested: Option<&'static str>,
+        development: bool,
+    },
+    Quit {
+        development: bool,
+    },
+}
+
+fn installs_model_step(state: &InstallsModel, event: &InstallEvent) -> Option<InstallsModel> {
+    let mut next = state.clone();
+    match *event {
+        InstallEvent::Quit { development } => {
+            if !state.running[usize::from(development)] {
+                return None;
+            }
+            next.running[usize::from(development)] = false;
+            next.locks.retain(|(_, holder)| *holder != development);
+        }
+        InstallEvent::Launch {
+            executable,
+            requested,
+            development,
+        } => {
+            let install = Channel::detect(Some(Path::new(executable)), requested);
+            if (install == Channel::Dev) != development {
+                next.fault = Some(format!(
+                    "{executable} with {requested:?} started as {install:?}"
+                ));
+                return Some(next);
+            }
+            let (locks, written, imported) = with_test_channel(install, || {
+                let data_file = app_data_file();
+                // The locks `acquire_instance_locks` takes, in its order.
+                let mut locks = vec![instance_lock_file(&data_file).unwrap()];
+                locks.extend(legacy_brand_instance_lock_file());
+                let mut written = vec![
+                    data_file.clone(),
+                    hook_socket_path(&data_file),
+                    hook_endpoint_path(&data_file),
+                    hook_settings_path(&data_file),
+                ];
+                written.extend(
+                    [
+                        CliProvider::Claude,
+                        CliProvider::Codex,
+                        CliProvider::Gemini,
+                        CliProvider::Grok,
+                    ]
+                    .map(|provider| hook_script_path(&data_file, provider)),
+                );
+                (locks, written, legacy_app_data_files())
+            });
+            // A lock another process holds refuses the launch.
+            if locks
+                .iter()
+                .any(|lock| state.locks.iter().any(|(held, _)| held == lock))
+            {
+                return None;
+            }
+            if state.running[usize::from(development)] {
+                next.fault = Some(format!("{install:?} started twice"));
+            }
+            next.running[usize::from(development)] = true;
+            next.locks
+                .extend(locks.into_iter().map(|path| (path, development)));
+            next.written
+                .extend(written.into_iter().map(|path| (path, development)));
+            next.imported
+                .extend(imported.into_iter().map(|path| (path, development)));
+            next.servers
+                .insert((tmux_socket_for(false, install), development));
+        }
+    }
+    Some(next)
+}
+
+/// Change 362, the formal half: every order in which the two installs can be
+/// started and quit on one Mac, by every name a start can carry. Nothing the
+/// development install holds, writes or reads lies outside its own directory,
+/// neither touches the other's, no tmux server is driven by both, and the two
+/// run side by side while a second copy of either is refused.
+#[test]
+pub(crate) fn model_check_362_two_installs_never_share_what_either_owns() {
+    let mut events = vec![
+        InstallEvent::Quit { development: false },
+        InstallEvent::Quit { development: true },
+    ];
+    for (executable, named) in [
+        ("/Applications/Operon.app/Contents/MacOS/Operon", false),
+        (
+            "/Applications/Operon Dev.app/Contents/MacOS/OperonDev",
+            true,
+        ),
+        // A folder with the name is not an executable with the name.
+        ("/work/OperonDev/target/debug/operon", false),
+    ] {
+        for (requested, asked) in [
+            (None, false),
+            (Some("dev"), true),
+            (Some("stable"), false),
+            (Some("DEV"), false),
+            (Some("dev "), false),
+            (Some(""), false),
+        ] {
+            events.push(InstallEvent::Launch {
+                executable,
+                requested,
+                development: named || asked,
+            });
+        }
+    }
+    let stable = channel_data_directory(Channel::Stable);
+    let development = channel_data_directory(Channel::Dev);
+    let earlier = legacy_brand_data_directory();
+    assert!(!stable.starts_with(&development) && !development.starts_with(&stable));
+    let coverage = exhaustive_check(
+        InstallsModel::default(),
+        &events,
+        installs_model_step,
+        |state| {
+            if let Some(fault) = &state.fault {
+                return Err(fault.clone());
+            }
+            for (path, by_development) in state.locks.iter().chain(&state.written) {
+                if *by_development && !path.starts_with(&development) {
+                    return Err(format!(
+                        "the development install took {} outside its own directory",
+                        path.display()
+                    ));
+                }
+                if !*by_development && path.starts_with(&development) {
+                    return Err(format!(
+                        "the stable install took {} in the development directory",
+                        path.display()
+                    ));
+                }
+            }
+            for (path, by_development) in &state.imported {
+                if *by_development || path.starts_with(&development) {
+                    return Err(format!(
+                        "{} was read for import across installs",
+                        path.display()
+                    ));
+                }
+                if !path.starts_with(&stable) && !path.starts_with(&earlier) {
+                    return Err(format!("{} is no earlier build's store", path.display()));
+                }
+            }
+            match state
+                .servers
+                .iter()
+                .find(|(server, by)| state.servers.contains(&(*server, !*by)))
+            {
+                Some((server, _)) => Err(format!("both installs drive tmux server {server:?}")),
+                None => Ok(()),
+            }
+        },
+        1_000,
+    );
+    // Each install is never started, running, or quit with its files left
+    // behind: nine states only if each runs whatever the other is doing.
+    assert_eq!(coverage.states, 9, "{coverage:?}");
+}
+
+/// Change 362: what an install tells its panes about themselves is not handed
+/// to the tmux this process runs. A tmux server keeps the environment of the
+/// client that started it for every pane it opens later, so a development
+/// build run from a stable pane would otherwise open panes that name the
+/// stable install's session and socket wherever it sets none of its own.
+#[test]
+pub(crate) fn dev_362_a_tmux_started_from_a_pane_does_not_inherit_the_panes_identity() {
+    let identity = [
+        HOOK_SESSION_ENV,
+        HOOK_LAUNCH_ENV,
+        HOOK_ENDPOINT_ENV,
+        HOOK_SOCKET_ENV,
+        HOOK_EXECUTABLE_ENV,
+    ];
+    assert_eq!(PANE_IDENTITY_ENV_KEYS, identity);
+    let removed = |command: &Command| -> Vec<String> {
+        let mut keys: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        keys.sort();
+        keys
+    };
+    // Nothing else goes: a person's account directories are theirs to set for
+    // every pane.
+    let mut plain = Command::new("true");
+    forget_pane_identity(&mut plain);
+    let mut sorted = identity.map(str::to_owned);
+    sorted.sort();
+    assert_eq!(removed(&plain), sorted);
+    // And every tmux the app runs starts without them.
+    let taken = removed(&tmux_command());
+    for key in identity {
+        assert!(taken.iter().any(|gone| gone == key), "{key} is handed on");
+    }
+}
+
+/// Change 362: the home the suite must not rewrite is the real one however it
+/// is spelled — through a link as much as by its own path.
+#[test]
+pub(crate) fn dev_362_the_real_home_is_recognised_through_a_link() {
+    let Some(real) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    assert!(suite_would_touch_the_real_home(&real));
+    let root = temporary_directory("dev-362-home-link");
+    let link = root.join("home");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(suite_would_touch_the_real_home(&link));
+    assert!(!suite_would_touch_the_real_home(&root));
+    assert!(!suite_would_touch_the_real_home(&root.join("missing")));
+    fs::remove_dir_all(root).unwrap();
 }

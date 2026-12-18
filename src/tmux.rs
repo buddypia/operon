@@ -12,12 +12,18 @@ pub(crate) use hooks::*;
 /// tmux runs first starts the server, which keeps that process's directory for
 /// as long as it lives; from `/` it can never be left in a deleted worktree
 /// (change 164).
+///
+/// The development install has a server of its own for the same reason
+/// (change 362): on the default one it would list the stable install's
+/// sessions as unregistered, and stop or resize them by name.
 pub(crate) fn tmux_command() -> Command {
     let mut command = Command::new("tmux");
     command.current_dir("/");
     command.env_remove("TMUX").env_remove("TMUX_PANE");
-    #[cfg(test)]
-    command.args(["-L", "operon_suite"]);
+    forget_pane_identity(&mut command);
+    if let Some(socket) = tmux_socket() {
+        command.args(["-L", socket]);
+    }
     command.arg("-u");
     if std::env::var_os("LANG").is_none() {
         command.env("LANG", "ja_JP.UTF-8");
@@ -26,6 +32,33 @@ pub(crate) fn tmux_command() -> Command {
         command.env("LC_ALL", "ja_JP.UTF-8");
     }
     command
+}
+
+/// Takes what an install tells its panes about themselves out of the
+/// environment `command` starts with (change 362). A process started in one of
+/// those panes carries it — a development build run from a stable pane, the
+/// suite — and a tmux server keeps the environment of the client that started
+/// it as the default for every pane it opens later: handed on, a pane opened
+/// without those variables would name the other install's session and socket.
+pub(crate) fn forget_pane_identity(command: &mut Command) {
+    for key in PANE_IDENTITY_ENV_KEYS {
+        command.env_remove(key);
+    }
+}
+
+/// The `-L` socket every tmux this process runs is given. A test gets the
+/// suite's own, whatever install it is being run as, so no test reaches a
+/// server a person's sessions are on.
+pub(crate) fn tmux_socket() -> Option<&'static str> {
+    tmux_socket_for(cfg!(test), channel())
+}
+
+pub(crate) fn tmux_socket_for(suite: bool, install: Channel) -> Option<&'static str> {
+    if suite {
+        Some("operon_suite")
+    } else {
+        install.tmux_socket()
+    }
 }
 
 #[cfg(test)]
@@ -723,6 +756,12 @@ pub(crate) fn session_variables_with_path(
 ) -> Vec<(&'static str, String)> {
     let mut variables = hook_variables(hooks);
     variables.extend(account.iter().cloned());
+    // A command in the pane that runs an Operon by another name — `cargo run`,
+    // or the stable bundle's `knowledge search` — is the development install
+    // there too, and reads the data this session belongs to (change 362).
+    if channel() == Channel::Dev {
+        variables.push((CHANNEL_ENV, DEV_CHANNEL_VALUE.to_owned()));
+    }
     // The PATH `tool_available` checked the command against (changes 327, 346).
     // A tmux server started earlier by another program keeps that program's
     // PATH, which could run a different `codex` than the one Operon found.
@@ -1001,6 +1040,16 @@ pub(crate) fn dead_pane_reopen_steps(
     });
     steps
 }
+
+/// What an install sets in a session to tell its panes which session they are
+/// and where its hooks listen.
+pub(crate) const PANE_IDENTITY_ENV_KEYS: [&str; 5] = [
+    HOOK_SESSION_ENV,
+    HOOK_LAUNCH_ENV,
+    HOOK_ENDPOINT_ENV,
+    HOOK_SOCKET_ENV,
+    HOOK_EXECUTABLE_ENV,
+];
 
 const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
     HOOK_SESSION_ENV,
@@ -2168,13 +2217,20 @@ pub(crate) fn open_tmux(name: &str) -> Result<()> {
     if !is_safe_tmux_name(name) {
         return Err(anyhow!(tf!("管理ターミナル名が不正です")));
     }
-    let script = format!(
-        "tell application \"Terminal\" to do script \"tmux attach -t {}\"",
-        name.replace('"', "\\\"")
-    );
+    let script = terminal_attach_script(name, tmux_socket());
     let mut command = Command::new("osascript");
     command.args(["-e", &script]);
     run_system_command(&mut command).context(tr("ターミナルに tmux への接続を依頼"))
+}
+
+/// What Terminal.app is asked to run. It starts a tmux of its own, which has
+/// to be pointed at the server the session is on (change 362).
+pub(crate) fn terminal_attach_script(name: &str, socket: Option<&str>) -> String {
+    let server = socket.map_or_else(String::new, |socket| format!("-L {socket} "));
+    format!(
+        "tell application \"Terminal\" to do script \"tmux {server}attach -t {}\"",
+        name.replace('"', "\\\"")
+    )
 }
 /// The only place a managed tmux session gets its name. It sat inline at five
 /// call sites, which is how the name the app wrote and the prefix

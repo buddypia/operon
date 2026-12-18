@@ -514,6 +514,30 @@ bash scripts/operon-channel.sh stable --rollback # 直前の stable バンドル
 エージェントのセッションは `tmux` 側で生き続けるため、`canary` と `stable` を
 切り替えても実行中のセッションはそのまま再接続されます。
 
+### 安定版の隣で開発版を動かす
+
+`canary` と `stable` は置き場所が違うだけの同じアプリです（bundle ID・データ・
+`tmux` サーバーが共通）。そのため同時に起動できるのは片方だけです。開発版は別の
+アプリなので、安定版を開いたまま並べて使えます。
+
+| | 安定版 | 開発版 |
+| --- | --- | --- |
+| バンドル | `Operon.app`（`local.operon`） | `Operon Dev.app`（`local.operon.dev`） |
+| データ | `~/Library/Application Support/com.local.operon/` | `~/Library/Application Support/com.local.operon-dev/` |
+| `tmux` サーバー | 既定のサーバー | `tmux -L operon-dev` |
+
+```sh
+bash scripts/operon-channel.sh dev --build   # dist/Operon Dev.app をビルドして安定版の隣で開く
+bash scripts/package-macos.sh --dev          # 開発版バンドルだけをビルド
+OPERON_CHANNEL=dev cargo run                 # バンドルにせず、開発版のデータで起動
+```
+
+開発版は空の状態から始まります（プロジェクト・セッション・設定・リモートの
+ペアリング・検索モデルはすべて別）。各 CLI の設定（`~/.claude`、`~/.codex` など）に
+あるフックの登録は共有ファイルなので、フックがオンの安定版がこの Mac にある間、
+開発版はそこに手を付けません。フックのスクリプトはペインを起動した側へ報告する
+ため、開発版のセッションのイベントは開発版に届きます。
+
 ## プライバシー
 
 Operon 自身はテレメトリ・アカウント・クラウドサービスを一切使いません。
