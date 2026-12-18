@@ -49220,6 +49220,53 @@ pub(crate) fn the_sheet_closes_on_escape_and_on_its_close_button() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// The sheet's agent row offers what a tab strip's + offers, in the same
+/// order: both draw `WORKSPACE_LAUNCH_CHOICES`. The sheet once kept a list of
+/// its own, which left OpenCode and Grok Build out of it.
+#[test]
+pub(crate) fn the_sheet_offers_the_same_agents_as_the_plus_menu() {
+    let (mut app, project, root) = launch_screen_fixture("sheet-agents");
+    let context = egui::Context::default();
+    app.open_project_session_setup(project.id);
+    let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+    let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+    let row: Vec<(&str, egui::Rect)> = crate::launch_menu::WORKSPACE_LAUNCH_CHOICES
+        .into_iter()
+        .map(|choice| {
+            let label = if choice == "terminal" {
+                agent_short_label(choice)
+            } else {
+                agent_choice_copy(choice).0
+            };
+            let rects = drawn_text_rects(&drawn, |text| text == label);
+            assert_eq!(rects.len(), 1, "{choice}: {label} once on the sheet");
+            (choice, rects[0])
+        })
+        .collect();
+    for pair in row.windows(2) {
+        assert!(
+            pair[1].1.left() >= pair[0].1.right() || pair[1].1.top() >= pair[0].1.bottom(),
+            "the + menu's order, read left to right: {pair:?}"
+        );
+    }
+    // The row wraps rather than widening the sheet past its ✕.
+    let close = drawn_text_rect(&drawn, |text| text == ICON_CLOSE).expect("✕ is drawn");
+    for (choice, rect) in &row {
+        assert!(
+            rect.right() <= close.right(),
+            "{choice} stays inside the sheet: {rect:?}, ✕ {close:?}"
+        );
+    }
+    for (choice, rect) in &row[1..] {
+        click_at(&context, rect.center(), |ctx: &egui::Context| {
+            app.ui_launch_sheet(ctx)
+        });
+        assert_eq!(app.selected_agent, *choice, "pressing it chooses it");
+    }
+    assert!(app.store.sessions.is_empty(), "choosing launches nothing");
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 092, from review: picking another project in the sheet keeps what
 /// was typed and the session showing behind it, and drops only what belonged
 /// to the old project's folder.
@@ -115793,6 +115840,11 @@ pub(crate) fn remote_358_workspace_actions_need_full_control() {
             path: "~/dev".to_owned(),
             group_id: None,
         },
+        RemoteCommand::SetSessionArchived {
+            request_id: "d".to_owned(),
+            session_id: Uuid::new_v4(),
+            archived: true,
+        },
     ];
     for command in &commands {
         assert!(RemoteWorkspaceAction::from_command(command).is_some());
@@ -115831,6 +115883,7 @@ pub(crate) fn remote_358_snapshot_carries_groups_and_column_order() {
         }],
         project_order: vec![c, a],
         launch_choices: vec!["terminal".to_owned(), "claude".to_owned()],
+        archived_sessions: Vec::new(),
     };
     let event = crate::remote::bridge::snapshot_event(
         None,
@@ -115924,6 +115977,124 @@ pub(crate) fn remote_358_window_carries_out_remote_workspace_actions() {
             Err("tmux が必要です。「設定」を開いてください。".to_owned())
         );
         assert_eq!(app.store.sessions.len(), before);
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn remote_session_archive_syncs_mac_workspace_tabs_and_snapshot() {
+    use crate::remote::protocol::*;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-session-archive-sync");
+        let (mut app, first, second) = app_with_two_sessions(&root);
+        let project_id = app.store.projects[0].id;
+        app.workspace_project = Some(project_id);
+        app.sync_workspace_live_sessions();
+
+        assert!(
+            app.project_tab_sessions(project_id)
+                .iter()
+                .any(|s| s.id == first),
+            "live session starts open in Mac workspace"
+        );
+        assert!(app.remote_layout().archived_sessions.is_empty());
+
+        // Missing session is refused.
+        let missing =
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::SetSessionArchived {
+                session_id: Uuid::new_v4(),
+                archived: true,
+            });
+        assert_eq!(missing, Err("セッションが見つかりません。".to_owned()));
+
+        // Archiving from iOS closes the Mac workspace tab without stopping the session.
+        assert_eq!(
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::SetSessionArchived {
+                session_id: first,
+                archived: true,
+            }),
+            Ok(None)
+        );
+        assert!(
+            !app.project_tab_sessions(project_id)
+                .iter()
+                .any(|s| s.id == first),
+            "archived session tab is closed on Mac"
+        );
+        assert_eq!(
+            app.store
+                .sessions
+                .iter()
+                .find(|s| s.id == first)
+                .map(|s| &s.status),
+            Some(&SessionStatus::Active),
+            "archiving keeps the Mac session running"
+        );
+        let layout = app.remote_layout();
+        assert_eq!(layout.archived_sessions, vec![first]);
+        let snapshot = app.agent_snapshot(0);
+        let event = crate::remote::bridge::snapshot_event(
+            None,
+            RemotePermissionMode::FullControl,
+            &snapshot,
+            &layout,
+        );
+        let RemoteEvent::Snapshot { sessions, .. } = event else {
+            panic!("not a snapshot");
+        };
+        assert!(sessions.iter().find(|s| s.id == first).unwrap().archived);
+        assert!(!sessions.iter().find(|s| s.id == second).unwrap().archived);
+
+        // Unarchiving from iOS reopens the Mac workspace tab.
+        assert_eq!(
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::SetSessionArchived {
+                session_id: first,
+                archived: false,
+            }),
+            Ok(None)
+        );
+        assert!(
+            app.project_tab_sessions(project_id)
+                .iter()
+                .any(|s| s.id == first),
+            "unarchived session tab reopens on Mac"
+        );
+        assert!(app.remote_layout().archived_sessions.is_empty());
+
+        // A pinned session cannot be archived remotely.
+        app.toggle_session_pin(first);
+        let pinned_refused =
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::SetSessionArchived {
+                session_id: first,
+                archived: true,
+            });
+        assert!(pinned_refused.is_err());
+        assert!(
+            app.project_tab_sessions(project_id)
+                .iter()
+                .any(|s| s.id == first),
+            "pinned session stays open"
+        );
+
+        // Closing a tab directly on Mac is reflected as archived in remote_layout.
+        app.close_session_tab(second);
+        assert_eq!(app.remote_layout().archived_sessions, vec![second]);
+
+        // Older wire payloads without `archived` default to false.
+        let legacy: RemoteSessionEntry = serde_json::from_str(
+            r#"{"id":"00000000-0000-0000-0000-000000000001","project_id":"00000000-0000-0000-0000-000000000002","name":"s","agent":"terminal","branch":null,"state":"idle"}"#,
+        )
+        .unwrap();
+        assert!(!legacy.archived);
+        let wire: RemoteCommand = serde_json::from_str(
+            r#"{"type":"set_session_archived","request_id":"r1","session_id":"00000000-0000-0000-0000-000000000001","archived":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            wire,
+            RemoteCommand::SetSessionArchived { archived: true, .. }
+        ));
+
         fs::remove_dir_all(&root).ok();
     });
 }

@@ -74,6 +74,11 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var terminalSessionId: String?
     @Published private(set) var subscribedSessionId: String?
     @Published private(set) var lastCommandError: String?
+    /// Sessions whose workspace tab is archived (closed) on the Mac host.
+    /// Driven by the host's snapshot, with optimistic overrides while a
+    /// `set_session_archived` request is in flight.
+    @Published private(set) var archivedSessionIds: Set<String> = []
+    private var pendingArchiveOverrides: [String: Bool] = [:]
     @Published private(set) var authRequired: Bool = false
     @Published var authChallenge: AuthChallenge?
     @Published var showingScanner: Bool = false
@@ -131,8 +136,59 @@ final class RemoteConnectionManager: ObservableObject {
         sessions.first(where: { $0.id == id })
     }
 
+    /// The project's sessions this phone lists: every one not archived here.
     func sessions(inProject projectId: String) -> [RemoteSessionEntry] {
-        sessions.filter { $0.project_id == projectId }
+        sessions.filter { $0.project_id == projectId && !archivedSessionIds.contains($0.id) }
+    }
+
+    func archivedSessions(inProject projectId: String) -> [RemoteSessionEntry] {
+        sessions.filter { $0.project_id == projectId && archivedSessionIds.contains($0.id) }
+    }
+
+    /// Sessions asking for an approval or an answer, archived ones left out.
+    var waitingSessions: [RemoteSessionEntry] {
+        sessions.filter { $0.state.lowercased() == "waiting" && !archivedSessionIds.contains($0.id) }
+    }
+
+    func isArchived(_ sessionId: String) -> Bool {
+        archivedSessionIds.contains(sessionId)
+    }
+
+    func setArchived(
+        _ archived: Bool,
+        sessionId: String,
+        completion: ((Result<Void, RemoteActionError>) -> Void)? = nil
+    ) {
+        pendingArchiveOverrides[sessionId] = archived
+        recomputeArchivedSessionIds()
+        sendWorkspaceCommand(completion: { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success:
+                completion?(.success(()))
+            case .failure(let error):
+                self.pendingArchiveOverrides.removeValue(forKey: sessionId)
+                self.recomputeArchivedSessionIds()
+                self.lastCommandError = error.message
+                completion?(.failure(error))
+            }
+        }) {
+            .setSessionArchived(requestId: $0, sessionId: sessionId, archived: archived)
+        }
+    }
+
+    private func recomputeArchivedSessionIds() {
+        var next = Set(sessions.filter(\.archived).map(\.id))
+        let live = Set(sessions.map(\.id))
+        for (sessionId, wanted) in pendingArchiveOverrides {
+            guard live.contains(sessionId) else { continue }
+            if wanted {
+                next.insert(sessionId)
+            } else {
+                next.remove(sessionId)
+            }
+        }
+        archivedSessionIds = next
     }
 
     func projects(inGroup groupId: String) -> [RemoteProjectEntry] {
@@ -302,6 +358,8 @@ final class RemoteConnectionManager: ObservableObject {
         terminalLines = []
         terminalSessionId = nil
         subscribedSessionId = nil
+        pendingArchiveOverrides = [:]
+        archivedSessionIds = []
         phase = .offline
     }
 
@@ -604,6 +662,12 @@ final class RemoteConnectionManager: ObservableObject {
             self.sessions = sessions
             self.groups = groups
             self.launchChoices = launchChoices
+            let liveById = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.archived) })
+            pendingArchiveOverrides = pendingArchiveOverrides.filter { sessionId, wanted in
+                guard let hostArchived = liveById[sessionId] else { return false }
+                return hostArchived != wanted
+            }
+            recomputeArchivedSessionIds()
 
         case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
             guard sessionId == selectedSessionId else { return }
@@ -639,6 +703,8 @@ final class RemoteConnectionManager: ObservableObject {
             sessions = []
             projects = []
             groups = []
+            pendingArchiveOverrides = [:]
+            archivedSessionIds = []
             phase = .revoked(reason)
         }
     }

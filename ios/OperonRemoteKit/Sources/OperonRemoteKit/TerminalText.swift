@@ -134,7 +134,12 @@ public enum TerminalText {
 
     /// The capture's text with every escape sequence removed.
     public static func plain(_ capture: String) -> String {
-        lines(capture)
+        plain(lines(capture))
+    }
+
+    /// Styled lines as the text a copy puts on the clipboard.
+    public static func plain(_ lines: [[TerminalSpan]]) -> String {
+        lines
             .map { $0.map(\.text).joined() }
             .joined(separator: "\n")
     }
@@ -227,6 +232,13 @@ public enum TerminalKeys {
             out = escape + out
         }
         return out
+    }
+
+    /// Pasted text as a terminal sends it: every line break is the Enter key.
+    public static func pasted(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\r\n", with: enter)
+            .replacingOccurrences(of: "\n", with: enter)
     }
 
     static func cursorFinal(_ text: String) -> Character? {

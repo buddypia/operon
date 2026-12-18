@@ -1793,6 +1793,7 @@ impl OperonApp {
                 tr("未準備（設定で確認）"),
             )
         };
+        launch_menu::wrap_before_choice_chip(ui, title, Some(dot));
         let response = ui
             .scope_builder(
                 egui::UiBuilder::new()
@@ -2074,9 +2075,13 @@ impl OperonApp {
         );
         let mut terminal_only = false;
         ui.horizontal_wrapped(|ui| {
-            terminal_only = self.ui_terminal_choice(ui, project);
-            for agent in ["codex", "claude", "gemini"] {
-                self.ui_agent_choice(ui, agent);
+            // The same list a tab strip's + draws, so the two cannot differ.
+            for choice in launch_menu::WORKSPACE_LAUNCH_CHOICES {
+                if choice == "terminal" {
+                    terminal_only = self.ui_terminal_choice(ui, project);
+                } else {
+                    self.ui_agent_choice(ui, choice);
+                }
             }
             if secondary_button(ui, tr("別のコマンドを使う")).clicked() {
                 self.select_agent("custom");

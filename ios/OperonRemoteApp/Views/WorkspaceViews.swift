@@ -32,13 +32,11 @@ struct HomeView: View {
                 ConnectionBadge()
             }
 
-            let waiting = manager.sessions.filter { $0.state.lowercased() == "waiting" }
+            let waiting = manager.waitingSessions
             if !waiting.isEmpty {
                 Section {
                     ForEach(waiting) { session in
-                        NavigationLink(value: Route.session(session.id)) {
-                            SessionRow(session: session, showProject: true)
-                        }
+                        SessionLink(session: session, showProject: true)
                     }
                 } header: {
                     Label("承認・入力待ち", systemImage: "exclamationmark.triangle.fill")
@@ -174,18 +172,18 @@ struct ProjectView: View {
     let projectId: String
     @State private var launching: String?
     @State private var launchError: String?
+    @State private var showingArchived = false
 
     var body: some View {
         List {
             let sessions = manager.sessions(inProject: projectId)
+            let archived = manager.archivedSessions(inProject: projectId)
             if sessions.isEmpty {
-                Text("実行中のセッションはありません。")
+                Text(archived.isEmpty ? "実行中のセッションはありません。" : "セッションはすべてアーカイブ済みです。")
                     .foregroundStyle(OperonPalette.textMuted)
             }
             ForEach(sessions) { session in
-                NavigationLink(value: Route.session(session.id)) {
-                    SessionRow(session: session, showProject: false)
-                }
+                SessionLink(session: session, showProject: false)
             }
 
             if manager.permissionMode.allowsFullControl {
@@ -214,6 +212,33 @@ struct ProjectView: View {
                             .font(.footnote)
                             .foregroundStyle(OperonPalette.danger)
                     }
+                }
+            }
+
+            if !archived.isEmpty {
+                Section {
+                    Button {
+                        withAnimation { showingArchived.toggle() }
+                    } label: {
+                        HStack {
+                            Label("アーカイブ済み", systemImage: "archivebox")
+                            Spacer()
+                            Text("\(archived.count)")
+                                .foregroundStyle(OperonPalette.textMuted)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(OperonPalette.textMuted)
+                                .rotationEffect(.degrees(showingArchived ? 90 : 0))
+                        }
+                    }
+                    .foregroundStyle(OperonPalette.text)
+                    if showingArchived {
+                        ForEach(archived) { session in
+                            SessionLink(session: session, showProject: false)
+                        }
+                    }
+                } footer: {
+                    Text("アーカイブすると Mac 側のタブも閉じます。セッション自体は動き続け、左スワイプで一覧と Mac 側のタブに戻せます。")
                 }
             }
         }
@@ -434,6 +459,35 @@ struct CountBadges: View {
             Text("\(total) \(unit)")
                 .font(.caption)
                 .foregroundStyle(OperonPalette.textMuted)
+        }
+    }
+}
+
+/// A session's row, opening its terminal. In Full Control, swiping it left
+/// archives the session (closing its Mac tab too) or restores it to the list.
+struct SessionLink: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    let session: RemoteSessionEntry
+    let showProject: Bool
+
+    var body: some View {
+        let archived = manager.isArchived(session.id)
+        NavigationLink(value: Route.session(session.id)) {
+            SessionRow(session: session, showProject: showProject)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if manager.permissionMode.allowsFullControl {
+                Button {
+                    withAnimation { manager.setArchived(!archived, sessionId: session.id) }
+                } label: {
+                    if archived {
+                        Label("一覧に戻す", systemImage: "tray.and.arrow.up")
+                    } else {
+                        Label("アーカイブ", systemImage: "archivebox")
+                    }
+                }
+                .tint(archived ? .blue : .indigo)
+            }
         }
     }
 }
