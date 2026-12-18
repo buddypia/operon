@@ -110,6 +110,9 @@ pub(crate) enum BackgroundKey {
     TerminalInput(Uuid),
     TerminalResize(Uuid),
     TerminalClose(Uuid),
+    /// Asking whether a terminal whose tab was just closed is an idle shell
+    /// (change 365).
+    ClosedTerminalProbe(Uuid),
     FullHistoryImport(Uuid),
     NativeSessionResolution(Uuid),
     WorktreeMutation(Uuid),
@@ -173,6 +176,7 @@ impl BackgroundKey {
             | BackgroundKey::TerminalInput(id)
             | BackgroundKey::TerminalResize(id)
             | BackgroundKey::TerminalClose(id)
+            | BackgroundKey::ClosedTerminalProbe(id)
             | BackgroundKey::NativeSessionResolution(id)
             | BackgroundKey::CheckpointCapture(id, _)
             | BackgroundKey::Checkpoints(id)
@@ -312,6 +316,10 @@ pub(crate) enum BackgroundResult {
     SessionStopped {
         session_id: Uuid,
         result: UiResult<()>,
+    },
+    ClosedTerminalProbed {
+        session_id: Uuid,
+        idle: bool,
     },
     SessionOutput {
         session_id: Uuid,
@@ -2562,6 +2570,9 @@ impl OperonApp {
                         self.flush_terminal_resize(session_id);
                     }
                 }
+                BackgroundResult::ClosedTerminalProbed { session_id, idle } => {
+                    self.finish_closed_terminal_probe(session_id, idle);
+                }
                 BackgroundResult::TerminalClosed { session_id, result } => {
                     self.background_tasks
                         .remove(&BackgroundKey::TerminalClose(session_id));
@@ -4120,12 +4131,16 @@ impl OperonApp {
             if first_look {
                 looked.push(id);
             }
+            // A session whose tab was closed gets no shell in its place
+            // (change 365): nobody would see it, and it would hold a terminal
+            // device until it was stopped by hand.
             let reopen_shell = !cancellation_pending
                 && self.tools.tmux
                 && !self.setup_sessions.contains(&id)
                 && next == Some(SessionStatus::Exited)
                 && is_interactive_terminal_session(&self.store.sessions[idx])
-                && queued_dependency_count(&self.store.sessions, id) == 0;
+                && queued_dependency_count(&self.store.sessions, id) == 0
+                && self.session_is_open(id);
             if reopen_shell {
                 reopen_shells.push(id);
             }

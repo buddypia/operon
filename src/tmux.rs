@@ -410,6 +410,98 @@ pub(crate) fn parse_pane_process_health(listing: &str) -> Option<PaneProcessHeal
     })
 }
 
+/// The shells a plain terminal can be waiting in. `exec "$SHELL" -l` leaves the
+/// pane's one process under one of these names, with or without the leading
+/// `-` a login shell may carry.
+const IDLE_SHELLS: [&str; 9] = [
+    "zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu",
+];
+
+/// Whether a pane's terminal device holds nothing but a shell waiting at its
+/// prompt (change 365): one process on the device, a shell, leading the
+/// foreground group and not stopped. A command in the foreground, a job in the
+/// background, or a line that cannot be read all say no. The answer ends the
+/// terminal, so doubt keeps it running.
+pub(crate) fn pane_holds_only_an_idle_shell(listing: &str) -> bool {
+    let mut lines = listing.lines().filter(|line| !line.trim().is_empty());
+    let (Some(only), None) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let Some((pid, _, pgid, tpgid, stat, _, comm)) = parse_extended_ps_rows(only).next() else {
+        return false;
+    };
+    let executable = comm.rsplit('/').next().unwrap_or(comm);
+    let shell = executable.strip_prefix('-').unwrap_or(executable);
+    pid == pgid && pgid == tpgid && !stat.starts_with(['T', 'Z']) && IDLE_SHELLS.contains(&shell)
+}
+
+/// The process that started the tmux client `client`, read from the processes
+/// on the client's own device. `None` when the client is no longer there.
+pub(crate) fn client_parent(listing: &str, client: u32) -> Option<u32> {
+    parse_extended_ps_rows(listing)
+        .find(|row| row.0 == client)
+        .map(|row| row.1)
+}
+
+/// Whether somebody else is looking at the terminal `name`: a client on a
+/// terminal device that this process did not start — Terminal.app opened from
+/// the header menu, a second Operon showing the same session. A control client
+/// has no device and is nobody's screen. Doubt says yes.
+fn tmux_terminal_has_a_foreign_client(name: &str) -> bool {
+    let mut clients = tmux_command();
+    clients.args([
+        "list-clients",
+        "-t",
+        name,
+        "-F",
+        "#{client_pid} #{client_tty}",
+    ]);
+    let Ok(output) = run_command_with_timeout(&mut clients, Duration::from_secs(5)) else {
+        return true;
+    };
+    if !output.status.success() {
+        return true;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().split_once(' '))
+        .any(|(pid, tty)| {
+            let (Ok(pid), Some(device)) = (pid.parse::<u32>(), pane_device(tty)) else {
+                return true;
+            };
+            pane_device_processes(device)
+                .and_then(|processes| client_parent(&processes, pid))
+                .is_some_and(|parent| parent != std::process::id())
+        })
+}
+
+/// Whether the terminal `name` is one pane holding an idle shell that nobody
+/// else is looking at, read from the processes on that pane's device. A
+/// session split into several panes, or one tmux cannot list, is not idle.
+pub(crate) fn tmux_terminal_is_idle(name: &str) -> bool {
+    let mut panes = tmux_command();
+    panes.args(["list-panes", "-s", "-t", name, "-F", "#{pane_tty}"]);
+    let Ok(output) = run_command_with_timeout(&mut panes, Duration::from_secs(5)) else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    if listing
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+        != 1
+    {
+        return false;
+    }
+    pane_device(&listing)
+        .and_then(pane_device_processes)
+        .is_some_and(|processes| pane_holds_only_an_idle_shell(&processes))
+        && !tmux_terminal_has_a_foreign_client(name)
+}
+
 /// The terminal device of the first pane `list-panes -F '#{pane_tty}'`
 /// printed, as `ps -t` takes it: `ttys012` for `/dev/ttys012`. Anything but a
 /// plain device name is refused, since `ps` would read it as an option or a

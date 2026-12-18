@@ -1,0 +1,20 @@
+# The evidence for change 365. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1 and F2 are the report reproduced: a session whose tab was closed was
+# started again at launch (F1) and after its terminal disappeared mid-run (F2),
+# each holding a terminal device nothing on screen led to. Both fail with the
+# `session_is_open` condition removed, which is the tree before the fix.
+# I1 is the rule the person chose for the close itself, I2 the reading it rests
+# on as a pure function and I3 the same reading from a real pane (skipped
+# where tmux is absent). I4 undoes every "keep it running" condition in turn
+# and requires a test to fail.
+digest: "14741232c6c15417"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked closed_365_a_relaunch_restores_only_the_sessions_still_on_screen
+  - F2 empirical-test :: cargo test --locked closed_365_a_session_whose_tab_was_closed_is_not_restored_midrun
+  - I1 empirical-test :: cargo test --locked closed_365_closing_a_tab_ends_only_an_idle_plain_terminal
+  - I2 empirical-test :: cargo test --locked closed_365_only_a_lone_shell_at_its_prompt_reads_as_idle
+  - I3 empirical-test :: cargo test --locked closed_365_a_live_pane_is_idle_only_while_its_shell_waits
+  - I4 empirical-mutation :: python3 docs/sdlc/changes/365-pty-release-after-quit/mutations.py
