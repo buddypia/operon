@@ -1,5 +1,6 @@
 use crate::models::TerminalInput;
 use crate::prelude::*;
+use crate::remote::agent_view::{AgentDigestDto, PendingPromptDto};
 use crate::remote::config::*;
 use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
 
@@ -49,6 +50,11 @@ pub(crate) enum ApprovalAction {
     Up,
     Down,
     Tab,
+    BackTab,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
 }
 
 impl ApprovalAction {
@@ -62,6 +68,11 @@ impl ApprovalAction {
             Self::Up => "up",
             Self::Down => "down",
             Self::Tab => "tab",
+            Self::BackTab => "back_tab",
+            Self::Digit1 => "digit_1",
+            Self::Digit2 => "digit_2",
+            Self::Digit3 => "digit_3",
+            Self::Digit4 => "digit_4",
         }
     }
 
@@ -81,6 +92,11 @@ impl ApprovalAction {
             Self::Up => vec![TerminalInput::Key("Up".to_owned())],
             Self::Down => vec![TerminalInput::Key("Down".to_owned())],
             Self::Tab => vec![TerminalInput::Key("Tab".to_owned())],
+            Self::BackTab => vec![TerminalInput::Key("BTab".to_owned())],
+            Self::Digit1 => vec![TerminalInput::Text("1".to_owned())],
+            Self::Digit2 => vec![TerminalInput::Text("2".to_owned())],
+            Self::Digit3 => vec![TerminalInput::Text("3".to_owned())],
+            Self::Digit4 => vec![TerminalInput::Text("4".to_owned())],
         }
     }
 }
@@ -157,6 +173,20 @@ pub(crate) enum RemoteCommand {
         session_id: Uuid,
         archived: bool,
     },
+    /// Stops a running session's tmux process.
+    StopSession {
+        request_id: String,
+        session_id: Uuid,
+    },
+    /// Restarts (relaunches) a session on the Mac host.
+    RestartSession {
+        request_id: String,
+        session_id: Uuid,
+    },
+    /// Requests the structured waiting/approval inbox across all open projects.
+    GetWaitingInbox {
+        request_id: String,
+    },
     Ping {
         ts: u64,
     },
@@ -181,6 +211,12 @@ pub(crate) enum RemoteWorkspaceAction {
     SetSessionArchived {
         session_id: Uuid,
         archived: bool,
+    },
+    StopSession {
+        session_id: Uuid,
+    },
+    RestartSession {
+        session_id: Uuid,
     },
 }
 
@@ -207,6 +243,12 @@ impl RemoteWorkspaceAction {
             } => Some(Self::SetSessionArchived {
                 session_id: *session_id,
                 archived: *archived,
+            }),
+            RemoteCommand::StopSession { session_id, .. } => Some(Self::StopSession {
+                session_id: *session_id,
+            }),
+            RemoteCommand::RestartSession { session_id, .. } => Some(Self::RestartSession {
+                session_id: *session_id,
             }),
             _ => None,
         }
@@ -248,6 +290,9 @@ impl RemoteCommand {
             Self::CreateGroup { .. } => "create_group",
             Self::AddProject { .. } => "add_project",
             Self::SetSessionArchived { .. } => "set_session_archived",
+            Self::StopSession { .. } => "stop_session",
+            Self::RestartSession { .. } => "restart_session",
+            Self::GetWaitingInbox { .. } => "get_waiting_inbox",
             Self::Ping { .. } => "ping",
         }
     }
@@ -265,7 +310,10 @@ impl RemoteCommand {
             | Self::CreateSession { request_id, .. }
             | Self::CreateGroup { request_id, .. }
             | Self::AddProject { request_id, .. }
-            | Self::SetSessionArchived { request_id, .. } => Some(request_id),
+            | Self::SetSessionArchived { request_id, .. }
+            | Self::StopSession { request_id, .. }
+            | Self::RestartSession { request_id, .. }
+            | Self::GetWaitingInbox { request_id } => Some(request_id),
             Self::Ping { .. } => None,
         }
     }
@@ -279,11 +327,14 @@ impl RemoteCommand {
             | Self::SendApproval { session_id, .. }
             | Self::SendRawInput { session_id, .. }
             | Self::ResizeTerminal { session_id, .. }
-            | Self::SetSessionArchived { session_id, .. } => Some(*session_id),
+            | Self::SetSessionArchived { session_id, .. }
+            | Self::StopSession { session_id, .. }
+            | Self::RestartSession { session_id, .. } => Some(*session_id),
             Self::GetSnapshot { .. }
             | Self::CreateSession { .. }
             | Self::CreateGroup { .. }
             | Self::AddProject { .. }
+            | Self::GetWaitingInbox { .. }
             | Self::Ping { .. } => None,
         }
     }
@@ -346,6 +397,20 @@ pub(crate) struct ConversationPreviewDto {
     pub(crate) assistant: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WaitingInboxItemDto {
+    pub(crate) session_id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) project_name: String,
+    pub(crate) session_name: String,
+    pub(crate) agent: String,
+    pub(crate) state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_prompt: Option<PendingPromptDto>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum RemoteEvent {
@@ -382,6 +447,13 @@ pub(crate) enum RemoteEvent {
         output: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<(u16, u16)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<AgentDigestDto>,
+    },
+    WaitingInbox {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        items: Vec<WaitingInboxItemDto>,
     },
     CommandResult {
         request_id: String,
@@ -412,6 +484,7 @@ pub(crate) fn check_command_permission(
         | RemoteCommand::GetSessionDetail { .. }
         | RemoteCommand::SubscribeTerminal { .. }
         | RemoteCommand::UnsubscribeTerminal { .. }
+        | RemoteCommand::GetWaitingInbox { .. }
         | RemoteCommand::Ping { .. } => Ok(()),
         RemoteCommand::SendPrompt { .. } | RemoteCommand::SendApproval { .. } => {
             if mode.allows_chat_and_approve() {
@@ -428,7 +501,9 @@ pub(crate) fn check_command_permission(
         | RemoteCommand::CreateSession { .. }
         | RemoteCommand::CreateGroup { .. }
         | RemoteCommand::AddProject { .. }
-        | RemoteCommand::SetSessionArchived { .. } => {
+        | RemoteCommand::SetSessionArchived { .. }
+        | RemoteCommand::StopSession { .. }
+        | RemoteCommand::RestartSession { .. } => {
             if mode.allows_full_control() {
                 Ok(())
             } else {

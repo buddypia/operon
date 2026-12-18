@@ -82,4 +82,68 @@ final class TerminalTextTests: XCTestCase {
             .commandResult(requestId: "r1", ok: true, code: nil, message: nil, createdId: "s9")
         )
     }
+
+    func testAgentDigestWaitingInboxAndLifecycleCommandsRoundTrip() throws {
+        let stop = RemoteCommand.stopSession(requestId: "r10", sessionId: "s1")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(stop)), stop)
+
+        let restart = RemoteCommand.restartSession(requestId: "r11", sessionId: "s1")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(restart)), restart)
+
+        let inboxCmd = RemoteCommand.getWaitingInbox(requestId: "r12")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(inboxCmd)), inboxCmd)
+
+        let approveDigit = RemoteCommand.sendApproval(requestId: "r13", sessionId: "s1", action: .digit2)
+        let approveJson = try JSONSerialization.jsonObject(with: JSONEncoder().encode(approveDigit)) as? [String: Any]
+        XCTAssertEqual(approveJson?["action"] as? String, "digit_2")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(approveDigit)), approveDigit)
+
+        let frameJson = """
+        {
+          "type": "terminal_frame",
+          "session_id": "s1",
+          "fingerprint": 42,
+          "output": "hello",
+          "digest": {
+            "messages": [{"role": "user", "text": "run tests"}],
+            "pending_prompt": {
+              "title": "Do you want to proceed?",
+              "detail": "cargo test",
+              "options": [{"index": 1, "label": "Yes", "selected": true, "action": "digit_1"}]
+            },
+            "waiting_summary": "Do you want to proceed? — cargo test"
+          }
+        }
+        """
+        guard case .terminalFrame(let sid, let fp, let output, _, let digest) = try JSONDecoder().decode(RemoteEvent.self, from: Data(frameJson.utf8)) else {
+            return XCTFail("not a terminal frame")
+        }
+        XCTAssertEqual(sid, "s1")
+        XCTAssertEqual(fp, 42)
+        XCTAssertEqual(output, "hello")
+        XCTAssertEqual(digest?.messages.count, 1)
+        XCTAssertEqual(digest?.pendingPrompt?.options.first?.approvalAction, .digit1)
+
+        let inboxJson = """
+        {
+          "type": "waiting_inbox",
+          "request_id": "r12",
+          "items": [{
+            "session_id": "s1",
+            "project_id": "p1",
+            "project_name": "Operon",
+            "session_name": "claude-1",
+            "agent": "claude",
+            "state": "waiting",
+            "summary": "Allow Bash?"
+          }]
+        }
+        """
+        guard case .waitingInbox(let reqId, let items) = try JSONDecoder().decode(RemoteEvent.self, from: Data(inboxJson.utf8)) else {
+            return XCTFail("not a waiting inbox")
+        }
+        XCTAssertEqual(reqId, "r12")
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].projectName, "Operon")
+    }
 }

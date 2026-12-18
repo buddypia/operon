@@ -71,8 +71,10 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var launchChoices: [String] = []
     /// The subscribed session's screen, styled (change 358).
     @Published private(set) var terminalLines: [[TerminalSpan]] = []
+    @Published private(set) var terminalDigest: AgentDigest?
     @Published private(set) var terminalSessionId: String?
     @Published private(set) var subscribedSessionId: String?
+    @Published private(set) var waitingInbox: [WaitingInboxItem] = []
     @Published private(set) var lastCommandError: String?
     /// Sessions whose workspace tab is archived (closed) on the Mac host.
     /// Driven by the host's snapshot, with optimistic overrides while a
@@ -150,6 +152,28 @@ final class RemoteConnectionManager: ObservableObject {
         sessions.filter { $0.state.lowercased() == "waiting" && !archivedSessionIds.contains($0.id) }
     }
 
+    /// All non-archived live sessions across every open project, ordered with
+    /// waiting sessions first, then working, then idle.
+    var openSessions: [RemoteSessionEntry] {
+        sessions
+            .filter { !archivedSessionIds.contains($0.id) }
+            .sorted { lhs, rhs in
+                sessionSortRank(lhs.state) < sessionSortRank(rhs.state)
+            }
+    }
+
+    private func sessionSortRank(_ state: String) -> Int {
+        switch state.lowercased() {
+        case "waiting", "blocked": return 0
+        case "working", "running", "starting": return 1
+        default: return 2
+        }
+    }
+
+    func waitingInboxItem(for sessionId: String) -> WaitingInboxItem? {
+        waitingInbox.first(where: { $0.sessionId.lowercased() == sessionId.lowercased() })
+    }
+
     func isArchived(_ sessionId: String) -> Bool {
         archivedSessionIds.contains(sessionId)
     }
@@ -225,6 +249,40 @@ final class RemoteConnectionManager: ObservableObject {
     func addProject(path: String, groupId: String?, completion: @escaping (Result<String?, RemoteActionError>) -> Void) {
         sendWorkspaceCommand(completion: completion) {
             .addProject(requestId: $0, path: path, groupId: groupId)
+        }
+    }
+
+    func stopSession(
+        _ sessionId: String,
+        completion: ((Result<Void, RemoteActionError>) -> Void)? = nil
+    ) {
+        sendWorkspaceCommand(completion: { [weak self] result in
+            switch result {
+            case .success:
+                completion?(.success(()))
+            case .failure(let error):
+                self?.lastCommandError = error.message
+                completion?(.failure(error))
+            }
+        }) {
+            .stopSession(requestId: $0, sessionId: sessionId)
+        }
+    }
+
+    func restartSession(
+        _ sessionId: String,
+        completion: ((Result<Void, RemoteActionError>) -> Void)? = nil
+    ) {
+        sendWorkspaceCommand(completion: { [weak self] result in
+            switch result {
+            case .success:
+                completion?(.success(()))
+            case .failure(let error):
+                self?.lastCommandError = error.message
+                completion?(.failure(error))
+            }
+        }) {
+            .restartSession(requestId: $0, sessionId: sessionId)
         }
     }
 
@@ -356,8 +414,10 @@ final class RemoteConnectionManager: ObservableObject {
         selectedSessionId = nil
         sessionDetail = nil
         terminalLines = []
+        terminalDigest = nil
         terminalSessionId = nil
         subscribedSessionId = nil
+        waitingInbox = []
         pendingArchiveOverrides = [:]
         archivedSessionIds = []
         phase = .offline
@@ -367,6 +427,11 @@ final class RemoteConnectionManager: ObservableObject {
 
     func refreshSnapshot() {
         sendCommand(.getSnapshot(requestId: nextReqId()))
+        sendCommand(.getWaitingInbox(requestId: nextReqId()))
+    }
+
+    func refreshWaitingInbox() {
+        sendCommand(.getWaitingInbox(requestId: nextReqId()))
     }
 
     func selectSession(_ sessionId: String) {
@@ -386,6 +451,7 @@ final class RemoteConnectionManager: ObservableObject {
         }
         if terminalSessionId != sessionId {
             terminalLines = []
+            terminalDigest = nil
             terminalSessionId = sessionId
         }
         subscribedSessionId = sessionId
@@ -400,6 +466,11 @@ final class RemoteConnectionManager: ObservableObject {
 
     func sendApproval(_ action: ApprovalAction, sessionId: String) {
         sendCommand(.sendApproval(requestId: nextReqId(), sessionId: sessionId, action: action))
+    }
+
+    func sendPromptOption(_ option: PromptOption, sessionId: String) {
+        guard let action = option.approvalAction else { return }
+        sendApproval(action, sessionId: sessionId)
     }
 
     func sendPrompt(_ text: String, sessionId: String) {
@@ -678,11 +749,15 @@ final class RemoteConnectionManager: ObservableObject {
                 diffSummary: diffSummary
             )
 
-        case .terminalFrame(let sessionId, _, let output, _):
+        case .terminalFrame(let sessionId, _, let output, _, let digest):
             if sessionId.lowercased() == subscribedSessionId?.lowercased() {
                 self.terminalSessionId = subscribedSessionId
                 self.terminalLines = TerminalText.lines(output)
+                self.terminalDigest = digest
             }
+
+        case .waitingInbox(_, let items):
+            self.waitingInbox = items
 
         case .commandResult(let requestId, let ok, let code, let message, let createdId):
             let failure = message ?? code ?? "コマンドが拒否されました"
@@ -703,6 +778,8 @@ final class RemoteConnectionManager: ObservableObject {
             sessions = []
             projects = []
             groups = []
+            waitingInbox = []
+            terminalDigest = nil
             pendingArchiveOverrides = [:]
             archivedSessionIds = []
             phase = .revoked(reason)
