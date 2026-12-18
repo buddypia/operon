@@ -6208,8 +6208,12 @@ impl OperonApp {
                         // tmux still holds is more than a drag can reach, so it
                         // gets its own item.
                         if ui.button(tr("表示中のログをすべてコピー")).clicked() {
-                            if let Some(lines) = self.terminal_layouts.get(&session_id) {
-                                let text = terminal_plain_text(lines);
+                            let text = self.pty_terminals.plain_text(session_id).or_else(|| {
+                                self.terminal_layouts
+                                    .get(&session_id)
+                                    .map(|lines| terminal_plain_text(lines))
+                            });
+                            if let Some(text) = text {
                                 ui.ctx().copy_text(text);
                                 self.notice_briefly(tr("ターミナルのログをコピーしました。"));
                             }
@@ -6440,6 +6444,19 @@ impl OperonApp {
                     // Read before the frame: the caret the rows draw is a row of
                     // the buffer, so the rows themselves have to know it.
                     let cursor = self.terminal_cursors.get(&session_id).copied();
+                    if self.try_ui_vt_terminal_pane(
+                        ui,
+                        session,
+                        split,
+                        focused,
+                        terminal_id,
+                        terminal_w,
+                        terminal_height,
+                        cell,
+                        palette,
+                    ) {
+                        return;
+                    }
 
                     self.request_initial_pane_output_if_needed(session);
                     let pane = egui::vec2(terminal_w, terminal_height);

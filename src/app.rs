@@ -614,6 +614,10 @@ pub(crate) struct OperonApp {
     pub(crate) terminal_output_fingerprints: HashMap<Uuid, u64>,
     pub(crate) terminal_pane_render_cache: TerminalPaneRenderCache,
     pub(crate) terminal_output_generations: HashMap<Uuid, u64>,
+    pub(crate) pty_terminals: PtyTerminalManager,
+    pub(crate) terminal_grid_cache: TerminalGridRenderCache,
+    pub(crate) terminal_click_trackers: HashMap<Uuid, TerminalClickTracker>,
+    pub(crate) terminal_context_menu: Option<(Uuid, egui::Pos2)>,
     pub(crate) workspace_divider_drag: bool,
     pub(crate) terminal_resize_changed_at: HashMap<Uuid, Instant>,
     pub(crate) visible_sessions: Arc<std::sync::RwLock<HashSet<Uuid>>>,
@@ -1340,6 +1344,10 @@ impl OperonApp {
             terminal_output_fingerprints: HashMap::new(),
             terminal_pane_render_cache: TerminalPaneRenderCache::default(),
             terminal_output_generations: HashMap::new(),
+            pty_terminals: PtyTerminalManager::default(),
+            terminal_grid_cache: TerminalGridRenderCache::default(),
+            terminal_click_trackers: HashMap::new(),
+            terminal_context_menu: None,
             workspace_divider_drag: false,
             terminal_resize_changed_at: HashMap::new(),
             visible_sessions: Arc::new(std::sync::RwLock::new(HashSet::new())),
@@ -7117,6 +7125,11 @@ impl OperonApp {
         self.terminal_resize_changed_at.remove(&session_id);
         self.terminal_cursors.remove(&session_id);
         self.terminal_preedits.remove(&session_id);
+        self.pty_terminals.detach(session_id);
+        self.terminal_click_trackers.remove(&session_id);
+        if self.terminal_context_menu.as_ref().map(|(id, _)| *id) == Some(session_id) {
+            self.terminal_context_menu = None;
+        }
         self.session_prompt_turns.remove(&session_id);
         self.remove_after_close.remove(&session_id);
         self.unread_sessions.remove(&session_id);
@@ -7164,6 +7177,7 @@ impl eframe::App for OperonApp {
         self.stop_model_download_for_exit();
         self.finish_agent_snapshot();
         release_shared_embedder();
+        self.pty_terminals.shutdown_all();
         self.shutdown_remote_bridge();
     }
 
@@ -7179,6 +7193,10 @@ impl eframe::App for OperonApp {
         let focused = ctx.input(|input| input.focused);
         self.apply_appearance(ctx);
         self.sync_visible_sessions_and_streams(focused);
+        self.pty_terminals.drain_ready();
+        if let Some(clip) = self.pty_terminals.take_pending_clipboard() {
+            ctx.copy_text(clip);
+        }
         self.drain_terminal_streams();
         self.ensure_hooks_started(ctx);
         self.ensure_handoff_archive_sweep_started();
@@ -7295,6 +7313,7 @@ impl OperonApp {
             }
             self.last_visible_sessions = on_screen;
         }
+        self.sync_pty_terminals();
         self.sync_terminal_streams(focused);
     }
     pub(crate) fn ui_central_panel(&mut self, root: &mut egui::Ui, palette: &Palette) {

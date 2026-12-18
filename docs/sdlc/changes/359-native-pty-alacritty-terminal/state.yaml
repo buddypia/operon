@@ -1,0 +1,33 @@
+# The state of change 359. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "1 1"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "approved"
+  features: "terminal-pane app-shell"
+  remaining: "none"
+
+resume: "Push feature/359-native-pty-alacritty-terminal, merge PR after CI, repackage and swap /Applications/Operon.app, and clean up worktree."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; ulimit -n 4096 && RUSTFLAGS='-D warnings' cargo test --locked (1802/1803 at --test-threads=4 + solo rerun of ports_262_stop_does_not_take_a_renamed_holder_for_gone passed; 6 ignored; all 10 terminal_359_* passed)"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 (unsafe_blocks 5 < propose 6; 0 propose)"
+  release-binary: "machine passed touches Cargo.toml, Cargo.lock, src/exec.rs, src/main.rs, src/terminal/*, src/ui/terminal.rs, src/app.rs, src/app/screens.rs, src/app/terminal_output.rs, src/i18n_tables.rs; repackage /Applications/Operon.app after merge"
+  guards-verified-by-mutation: "machine passed 6 of 6 caught: python3 docs/sdlc/changes/359-native-pty-alacritty-terminal/mutations.py"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

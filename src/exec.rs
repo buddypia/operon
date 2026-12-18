@@ -504,3 +504,154 @@ pub(crate) fn spawn_piped_streaming(command: &mut Command) -> Result<StreamingCh
     }
     Ok(streaming)
 }
+
+/// Real PTY-backed child process (`rustix-openpty`) used to attach a terminal
+/// pane directly to a `tmux` session with kernel `TIOCSWINSZ` sizing and
+/// zero-latency byte streaming (change 359).
+pub(crate) struct PtyChild {
+    child: Option<std::process::Child>,
+    master: Option<std::fs::File>,
+}
+
+impl PtyChild {
+    /// Clones the PTY master descriptor into a `std::fs::File` for the
+    /// background reader loop.
+    pub(crate) fn clone_reader(&self) -> Result<std::fs::File> {
+        let master = self
+            .master
+            .as_ref()
+            .ok_or_else(|| anyhow!("PTY master already closed"))?;
+        master.try_clone().context("failed to clone PTY master fd")
+    }
+
+    /// Writes all `bytes` to the PTY master.
+    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        use std::io::Write;
+
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let master = self
+            .master
+            .as_mut()
+            .ok_or_else(|| anyhow!("PTY master already closed"))?;
+        master.write_all(bytes)?;
+        Ok(())
+    }
+
+    /// Updates the kernel PTY window size (`TIOCSWINSZ`).
+    pub(crate) fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        let master = self
+            .master
+            .as_ref()
+            .ok_or_else(|| anyhow!("PTY master already closed"))?;
+        let ws = rustix_openpty::rustix::termios::Winsize {
+            ws_row: rows.max(1),
+            ws_col: cols.max(1),
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        rustix_openpty::rustix::termios::tcsetwinsize(master, ws).map_err(anyhow::Error::from)
+    }
+
+    /// Closes the PTY master (sending SIGHUP so `tmux attach-session` detaches
+    /// cleanly without killing the session) and reaps the child within 50ms.
+    pub(crate) fn shutdown(&mut self) {
+        let _ = self.master.take();
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(50);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) => {
+                    let now = Instant::now();
+                    if now < deadline {
+                        let pause = thread::sleep;
+                        pause(Duration::from_millis(2).min(deadline - now));
+                    } else {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PtyChild {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Allocates a macOS PTY with `(cols, rows)` and spawns `command` as the
+/// session leader of the slave side.
+pub(crate) fn spawn_pty_streaming(command: &mut Command, cols: u16, rows: u16) -> Result<PtyChild> {
+    use rustix_openpty::rustix::termios::{self, InputModes, OptionalActions, Winsize};
+    use std::os::unix::process::CommandExt;
+
+    let ws = Winsize {
+        ws_row: rows.max(1),
+        ws_col: cols.max(1),
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let pty = rustix_openpty::openpty(None, Some(&ws)).context("openpty failed")?;
+    if let Ok(mut attrs) = termios::tcgetattr(&pty.controller) {
+        attrs.input_modes.set(InputModes::IUTF8, true);
+        let _ = termios::tcsetattr(&pty.controller, OptionalActions::Now, &attrs);
+    }
+
+    for pointer in INHERITED_REPOSITORY_POINTERS {
+        command.env_remove(pointer);
+    }
+    apply_runtime_command_path(command);
+    let has_term = command
+        .get_envs()
+        .any(|(key, _)| key == std::ffi::OsStr::new("TERM"));
+    if !has_term {
+        command.env("TERM", "xterm-256color");
+    }
+    let has_colorterm = command
+        .get_envs()
+        .any(|(key, _)| key == std::ffi::OsStr::new("COLORTERM"));
+    if !has_colorterm {
+        command.env("COLORTERM", "truecolor");
+    }
+
+    let stdin_fd = pty
+        .user
+        .try_clone()
+        .context("failed to clone PTY slave for stdin")?;
+    let stderr_fd = pty
+        .user
+        .try_clone()
+        .context("failed to clone PTY slave for stderr")?;
+    command.stdin(stdin_fd).stderr(stderr_fd).stdout(pty.user);
+
+    // SAFETY: `pre_exec` runs in the forked child after stdin/stdout/stderr are
+    // redirected to the PTY slave and before `exec`, invoking only
+    // async-signal-safe syscalls (`setsid`, `ioctl(0, TIOCSCTTY, 0)`).
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    let child = command.spawn()?;
+
+    Ok(PtyChild {
+        child: Some(child),
+        master: Some(std::fs::File::from(pty.controller)),
+    })
+}

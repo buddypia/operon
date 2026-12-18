@@ -280,7 +280,7 @@ fn is_drawable_terminal_char(character: char) -> bool {
 /// Append `text` into `job.text` verbatim (preserving copy and search byte-for-byte)
 /// while emitting `LayoutSection`s only over codepoints `is_drawable_terminal_char`
 /// accepts so zero-width selectors never drift subsequent columns or overflow a caret.
-fn append_terminal_job_text(job: &mut LayoutJob, text: &str, format: TextFormat) {
+pub(crate) fn append_terminal_job_text(job: &mut LayoutJob, text: &str, format: TextFormat) {
     if text.is_empty() {
         return;
     }
@@ -1546,7 +1546,7 @@ pub(crate) fn terminal_display_columns(text: &str) -> usize {
     columns
 }
 
-fn terminal_character_columns(character: char) -> usize {
+pub(crate) fn terminal_character_columns(character: char) -> usize {
     let code = character as u32;
     if matches!(
         code,
@@ -2166,7 +2166,7 @@ pub(crate) fn terminal_row_links(
     terminal_row_links_at_pointer(ui, hover_pos, text, raw_line, rect, cell, overlay)
 }
 
-fn terminal_row_links_at_pointer(
+pub(crate) fn terminal_row_links_at_pointer(
     ui: &egui::Ui,
     hover_pos: Option<egui::Pos2>,
     text: &str,

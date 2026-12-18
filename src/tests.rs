@@ -114976,6 +114976,406 @@ pub(crate) fn status_chip_clicks_cycle_while_its_session_is_shown() {
 }
 
 #[test]
+pub(crate) fn terminal_359_vt_engine_parses_truecolor_wide_chars_and_scrollback() {
+    use alacritty_terminal::vte::ansi::Color;
+
+    let mut engine = TerminalEngine::new(24, 4, 200, false);
+    engine.feed(b"\x1b[38;2;255;128;64mRGB\x1b[0m \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\r\n");
+    for idx in 1..=8 {
+        engine.feed(format!("scroll-{idx}\r\n").as_bytes());
+    }
+    assert!(
+        engine.history_size() >= 5,
+        "expected scrollback lines, got {}",
+        engine.history_size()
+    );
+    let lines = engine.plain_lines();
+    assert!(
+        lines.iter().any(|line| line == "RGB 日本語"),
+        "expected wide CJK + truecolor text in scrollback, got {lines:?}"
+    );
+
+    let mut fresh = TerminalEngine::new(24, 4, 200, false);
+    fresh.feed(b"\x1b[38;2;255;128;64mX");
+    let mut found_rgb = false;
+    let palette = AppTheme::Dark.palette();
+    for cell in fresh.renderable_content().display_iter {
+        if cell.cell.c == 'X' {
+            if let Color::Spec(rgb) = cell.cell.fg {
+                assert_eq!((rgb.r, rgb.g, rgb.b), (255, 128, 64));
+                assert_eq!(
+                    resolve_alacritty_color(cell.cell.fg, palette, false, true),
+                    Color32::from_rgb(255, 128, 64)
+                );
+                found_rgb = true;
+            }
+        }
+    }
+    assert!(found_rgb, "truecolor cell color must be preserved");
+}
+
+#[test]
+pub(crate) fn terminal_359_seed_scrollback_stitches_without_gap_for_short_and_long_history() {
+    // Short history (< screen rows): 3 lines in a 10-row viewport.
+    let mut short_engine = TerminalEngine::new(40, 10, 200, true);
+    short_engine.seed_scrollback("H0\nH1\nH2\n");
+    short_engine.feed(b"LIVE_ROW_0");
+    assert_eq!(
+        short_engine.plain_lines(),
+        vec!["H0", "H1", "H2", "LIVE_ROW_0"],
+        "short seeded history must stitch cleanly above live row 0"
+    );
+
+    // Long history (> screen rows): 25 lines in a 10-row viewport.
+    let mut long_engine = TerminalEngine::new(40, 10, 200, true);
+    let history: String = (0..25).map(|i| format!("H{i}\n")).collect();
+    long_engine.seed_scrollback(&history);
+    long_engine.feed(b"LIVE_ROW_0");
+    let mut expected: Vec<String> = (0..25).map(|i| format!("H{i}")).collect();
+    expected.push("LIVE_ROW_0".to_owned());
+    assert_eq!(
+        long_engine.plain_lines(),
+        expected,
+        "long seeded history must stitch cleanly without dropping or inserting blank rows"
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_outer_alt_screen_suppressed_keeps_scrollback() {
+    use alacritty_terminal::term::TermMode;
+
+    let mut engine = TerminalEngine::new(80, 10, 500, true);
+    engine.seed_scrollback("HIST_0\nHIST_1\n");
+    // Simulate tmux attach-session emitting outer alt-screen modes.
+    engine.feed(b"\x1b[?1049h\x1b[?47h\x1b[?1047hATTACHED_LINE");
+    assert!(
+        !engine.mode().contains(TermMode::ALT_SCREEN),
+        "outer tmux alternate-screen sequences must be suppressed"
+    );
+    let lines = engine.plain_lines();
+    assert_eq!(lines[0], "HIST_0");
+    assert_eq!(lines[1], "HIST_1");
+    assert!(lines.iter().any(|l| l.contains("ATTACHED_LINE")));
+}
+
+#[test]
+pub(crate) fn terminal_359_simple_drag_selection_extracts_multiline_and_wide_chars() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new(40, 6, 100, false);
+    engine.feed("alpha 日本語 omega\r\nsecond line end".as_bytes());
+    engine.start_selection(
+        Point::new(Line(0), Column(6)),
+        Side::Left,
+        SelectionType::Simple,
+    );
+    engine.update_selection(Point::new(Line(1), Column(10)), Side::Right);
+    assert!(engine.has_selection());
+    assert_eq!(
+        engine.selected_text().as_deref(),
+        Some("日本語 omega\nsecond line")
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_semantic_double_click_and_triple_click_line_selection() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new(40, 6, 100, false);
+    engine.feed(b"hello world_token foo\r\nsecond line");
+
+    // Double-click (semantic word) inside "world_token".
+    engine.start_selection(
+        Point::new(Line(0), Column(8)),
+        Side::Left,
+        SelectionType::Semantic,
+    );
+    assert_eq!(engine.selected_text().as_deref(), Some("world_token"));
+
+    // Triple-click (full line) on row 0.
+    engine.start_selection(
+        Point::new(Line(0), Column(8)),
+        Side::Left,
+        SelectionType::Lines,
+    );
+    assert_eq!(
+        engine.selected_text().as_deref().map(str::trim_end),
+        Some("hello world_token foo")
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_block_selection_extracts_column_rectangle() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new(20, 6, 100, false);
+    engine.feed(b"aa11xx\r\nbb22yy\r\ncc33zz");
+
+    engine.start_selection(
+        Point::new(Line(0), Column(2)),
+        Side::Left,
+        SelectionType::Block,
+    );
+    engine.update_selection(Point::new(Line(2), Column(3)), Side::Right);
+    assert_eq!(engine.selected_text().as_deref(), Some("11\n22\n33"));
+}
+
+#[test]
+pub(crate) fn terminal_359_key_and_paste_encoding_handles_shift_enter_app_cursor_ctrl_and_bracketed_paste(
+) {
+    use alacritty_terminal::term::TermMode;
+
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::Enter, egui::Modifiers::SHIFT, TermMode::empty()),
+        Some(vec![b'\n'])
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::Enter, egui::Modifiers::NONE, TermMode::empty()),
+        Some(vec![b'\r'])
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::ArrowUp, egui::Modifiers::NONE, TermMode::empty()),
+        Some(b"\x1b[A".to_vec())
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(
+            egui::Key::ArrowUp,
+            egui::Modifiers::NONE,
+            TermMode::APP_CURSOR
+        ),
+        Some(b"\x1bOA".to_vec())
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::C, egui::Modifiers::CTRL, TermMode::empty()),
+        Some(vec![0x03])
+    );
+    assert_eq!(
+        encode_terminal_key_bytes(egui::Key::C, egui::Modifiers::COMMAND, TermMode::empty()),
+        None
+    );
+
+    assert_eq!(
+        encode_terminal_paste_bytes("a\r\nb\nc", TermMode::empty()),
+        b"a\rb\rc".to_vec()
+    );
+    assert_eq!(
+        encode_terminal_paste_bytes("a\nb\x1b[201~c", TermMode::BRACKETED_PASTE),
+        b"\x1b[200~a\rbc\x1b[201~".to_vec()
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppression() {
+    use alacritty_terminal::term::TermMode;
+
+    let ctx = egui::Context::default();
+
+    // 1. Copy shortcut event should set copy_requested without sending bytes.
+    ctx.input_mut(|i| {
+        i.events.clear();
+        i.events.push(egui::Event::Copy);
+    });
+    let copy_frame = terminal_vt_events(&ctx, false, TermMode::empty());
+    assert!(copy_frame.copy_requested);
+    assert!(copy_frame.bytes.is_empty());
+
+    // 2. IME commit + same-frame Enter must send committed UTF-8 and swallow Enter.
+    ctx.input_mut(|i| {
+        i.events.clear();
+        i.events
+            .push(egui::Event::Ime(egui::ImeEvent::Commit("日本語".into())));
+        i.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    });
+    let commit_frame = terminal_vt_events(&ctx, true, TermMode::empty());
+    assert_eq!(commit_frame.bytes, "日本語".as_bytes());
+    assert_eq!(commit_frame.preedit_update, TerminalPreeditUpdate::Clear);
+
+    // 3. Active preedit must suppress Backspace from reaching the PTY.
+    ctx.input_mut(|i| {
+        i.events.clear();
+        i.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "にほ".into(),
+            active_range_chars: None,
+        }));
+        i.events.push(egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    });
+    let preedit_frame = terminal_vt_events(&ctx, false, TermMode::empty());
+    assert!(preedit_frame.bytes.is_empty());
+    assert_eq!(
+        preedit_frame.preedit_update,
+        TerminalPreeditUpdate::Set("にほ".into())
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_pty_attaches_to_real_tmux_streams_output_accepts_input_and_detaches_cleanly(
+) {
+    if !tool_available("tmux") {
+        return;
+    }
+
+    struct TmuxGuard(String);
+    impl Drop for TmuxGuard {
+        fn drop(&mut self) {
+            kill_tmux_session(&self.0);
+        }
+    }
+
+    let tmux_name = format!("operon-test-pty-{}", Uuid::new_v4().simple());
+    start_empty_tmux_session(&tmux_name, Path::new("/tmp"), &[]).unwrap();
+    let _guard = TmuxGuard(tmux_name.clone());
+
+    let session_id = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    manager
+        .attach_live_sync_for_test(session_id, &tmux_name, (80, 24))
+        .expect("attach_live_sync_for_test should succeed");
+    assert!(manager.has_live(session_id));
+
+    assert!(manager.write_bytes(session_id, b"printf 'OPERON_PTY_359_OK\\n'\r"));
+
+    let mut saw_marker = false;
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(50));
+        if manager
+            .plain_text(session_id)
+            .is_some_and(|text| text.contains("OPERON_PTY_359_OK"))
+        {
+            saw_marker = true;
+            break;
+        }
+    }
+    assert!(
+        saw_marker,
+        "PTY attached to tmux did not observe echoed marker; screen was: {:?}",
+        manager.plain_text(session_id)
+    );
+
+    manager.shutdown_all();
+    assert!(!manager.has_live(session_id));
+
+    let mut clients_cmd = tmux_command();
+    clients_cmd.args(["list-clients", "-t", &tmux_name]);
+    let clients_out = run_command_with_timeout(&mut clients_cmd, Duration::from_secs(2))
+        .expect("tmux list-clients should run");
+    let clients_stdout = String::from_utf8_lossy(&clients_out.stdout);
+    assert!(
+        clients_stdout.trim().is_empty(),
+        "detached tmux session still had clients: {clients_stdout:?}"
+    );
+}
+
+#[test]
+pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_without_cursor() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let session_id = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    let snapshot = "\x1b[32mbuild ok\x1b[0m\nfinished token: deadbeef\n日本語ログ\n";
+
+    manager.ensure_static(session_id, snapshot, (40, 8));
+    assert!(!manager.has_live(session_id));
+
+    // Simple drag selection across columns in a finished snapshot.
+    manager.with_engine(session_id, |engine| {
+        engine.start_selection(
+            Point::new(Line(1), Column(16)),
+            Side::Left,
+            SelectionType::Simple,
+        );
+        engine.update_selection(Point::new(Line(1), Column(23)), Side::Right);
+    });
+    assert_eq!(
+        manager.selected_text(session_id).as_deref(),
+        Some("deadbeef")
+    );
+
+    // Calling ensure_static with identical fingerprint + dimensions preserves selection.
+    manager.ensure_static(session_id, snapshot, (40, 8));
+    assert_eq!(
+        manager.selected_text(session_id).as_deref(),
+        Some("deadbeef")
+    );
+
+    // Semantic double-click word selection and block selection also work on static panes.
+    manager.with_engine(session_id, |engine| {
+        engine.start_selection(
+            Point::new(Line(1), Column(18)),
+            Side::Left,
+            SelectionType::Semantic,
+        );
+    });
+    assert_eq!(
+        manager.selected_text(session_id).as_deref(),
+        Some("deadbeef")
+    );
+
+    // Painting with `draw_cursor = false` leaves `caret_anchor` empty and emits no cursor.
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let palette = AppTheme::default().palette();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut resolved = HashMap::new();
+    let mut unresolved = Vec::new();
+    let mut caret_anchor = Some(egui::Rect::NOTHING);
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let cell = terminal_cell_size(ui);
+            let paint = manager
+                .with_engine(session_id, |engine| {
+                    paint_terminal_grid(
+                        ui,
+                        engine,
+                        egui::vec2(320.0, 140.0),
+                        cell,
+                        true,
+                        false,
+                        "",
+                        TerminalSearchOverlay {
+                            matches: &[],
+                            current: None,
+                            scroll_to: None,
+                            palette,
+                        },
+                        &mut TerminalLinkOverlay {
+                            resolved: &resolved,
+                            unresolved: &mut unresolved,
+                            palette,
+                            raw_output: None,
+                        },
+                        AppTheme::default(),
+                        &mut cache,
+                        palette,
+                    )
+                })
+                .expect("static engine should exist");
+            caret_anchor = paint.caret_anchor;
+            resolved.clear();
+        });
+    });
+    assert!(
+        caret_anchor.is_none(),
+        "finished/inactive VT pane must not draw a cursor or claim an IME caret anchor"
+    );
+}
+
+#[test]
 pub(crate) fn remote_358_cursor_and_control_keys_reach_tmux_as_keys() {
     use crate::remote::bridge::raw_input_to_terminal_inputs;
     let key = |name: &str| TerminalInput::Key(name.to_owned());
