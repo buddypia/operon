@@ -21,8 +21,19 @@ pub(crate) fn tmux_command() -> Command {
     command.current_dir("/");
     command.env_remove("TMUX").env_remove("TMUX_PANE");
     forget_pane_identity(&mut command);
+    #[cfg(test)]
+    {
+        // A server's global environment is that of the tmux that started it,
+        // and a run's first tmux now starts the run's server. Run from a shell
+        // inside an Operon session, the suite would hand every pane that
+        // session's account variables too (change 363); what the session says
+        // of its own panes is already gone, in every build (change 362).
+        for key in [CLAUDE_ACCOUNT_ENV, CODEX_ACCOUNT_ENV] {
+            command.env_remove(key);
+        }
+    }
     if let Some(socket) = tmux_socket() {
-        command.args(["-L", socket]);
+        command.args(["-L", &socket]);
     }
     command.arg("-u");
     if std::env::var_os("LANG").is_none() {
@@ -46,19 +57,38 @@ pub(crate) fn forget_pane_identity(command: &mut Command) {
     }
 }
 
-/// The `-L` socket every tmux this process runs is given. A test gets the
-/// suite's own, whatever install it is being run as, so no test reaches a
-/// server a person's sessions are on.
-pub(crate) fn tmux_socket() -> Option<&'static str> {
-    tmux_socket_for(cfg!(test), channel())
+/// The `-L` socket every tmux this process runs is given. A test gets its
+/// run's own (change 363), whatever install it is being run as, so no test
+/// reaches a server a person's sessions are on.
+pub(crate) fn tmux_socket() -> Option<String> {
+    #[cfg(test)]
+    let suite = Some(suite_tmux_socket());
+    #[cfg(not(test))]
+    let suite = None;
+    tmux_socket_for(suite, channel())
 }
 
-pub(crate) fn tmux_socket_for(suite: bool, install: Channel) -> Option<&'static str> {
-    if suite {
-        Some("operon_suite")
-    } else {
-        install.tmux_socket()
-    }
+pub(crate) fn tmux_socket_for(suite: Option<String>, install: Channel) -> Option<String> {
+    suite.or_else(|| install.tmux_socket().map(str::to_owned))
+}
+
+/// The suite's tmux server: one per run, named for the process whose end releases
+/// it (change 363). `scripts/suite-tmux.sh`, cargo's runner, passes the name
+/// and has the server killed once the run is gone. A test binary started
+/// without it names a server after itself, which the script's next start
+/// releases once this process is gone. Never a name two runs share: nobody
+/// can kill that one.
+#[cfg(test)]
+pub(crate) fn suite_tmux_socket() -> String {
+    suite_tmux_socket_from(
+        std::env::var("OPERON_SUITE_TMUX_SOCKET").ok(),
+        std::process::id(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn suite_tmux_socket_from(given: Option<String>, pid: u32) -> String {
+    given.unwrap_or_else(|| format!("operon_suite_{pid}"))
 }
 
 #[cfg(test)]
@@ -1051,7 +1081,7 @@ pub(crate) const PANE_IDENTITY_ENV_KEYS: [&str; 5] = [
     HOOK_EXECUTABLE_ENV,
 ];
 
-const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
+pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
     HOOK_SESSION_ENV,
     HOOK_LAUNCH_ENV,
     HOOK_ENDPOINT_ENV,
@@ -2217,7 +2247,7 @@ pub(crate) fn open_tmux(name: &str) -> Result<()> {
     if !is_safe_tmux_name(name) {
         return Err(anyhow!(tf!("管理ターミナル名が不正です")));
     }
-    let script = terminal_attach_script(name, tmux_socket());
+    let script = terminal_attach_script(name, tmux_socket().as_deref());
     let mut command = Command::new("osascript");
     command.args(["-e", &script]);
     run_system_command(&mut command).context(tr("ターミナルに tmux への接続を依頼"))

@@ -97,8 +97,8 @@ MUTATIONS = {
     # what the install says.
     "running-app-ignores-the-installs-tmux-server": (
         TMUX,
-        "    } else {\n        install.tmux_socket()\n",
-        "    } else {\n        None\n",
+        "    suite.or_else(|| install.tmux_socket().map(str::to_owned))\n",
+        "    suite\n",
     ),
     # R7: the script hands the event to the pane's own script.
     "hook-script-never-hands-over": (
@@ -189,8 +189,8 @@ MORE = {
     # R13: a tmux the app starts is not told which pane the app was started in.
     "tmux-is-handed-the-identity-of-the-pane-the-app-was-started-in": (
         TMUX,
-        "    forget_pane_identity(&mut command);\n    if let Some(socket) = tmux_socket() {\n",
-        "    if let Some(socket) = tmux_socket() {\n",
+        "    forget_pane_identity(&mut command);\n    #[cfg(test)]\n",
+        "    #[cfg(test)]\n",
     ),
     # R14: the real home through a link is still the real home.
     "home-through-a-link-is-not-the-real-home": (

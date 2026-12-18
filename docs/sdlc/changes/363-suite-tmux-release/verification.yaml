@@ -1,0 +1,29 @@
+# The evidence for change 363. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# The report: the suite's tmux ran on one `-L operon_suite` server every run in
+# every worktree shared, and it held 340 of the machine's 511 ptys after 23
+# days. A whole run of the suite leaves eight sessions on its server while
+# passing (four tests start sessions from a background task and never end
+# them), and nothing ever killed the server they were left on.
+#
+# F1-F3 failed at the change's head before the fix: the server was the shared
+# one, a finished run's server stayed, and so did a dead run's. F4 is the test
+# the first server-per-run exposed — started from a shell inside an Operon
+# session, the fresh server handed that session's hook variables to every pane;
+# the shared server had hidden it by keeping the environment of whoever started
+# it weeks earlier. F2-F4 and I2 start a real tmux; CI has none, so they return
+# early there and run locally. I1 pins what F4 needed, I2 the `kill -9` of a
+# run's whole process group, I3 the instruction for tmux tried by hand, and I4
+# mutates each claim in turn and requires a guard to fail.
+digest: "527ad4e95442c567"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked suite_tmux_363_the_suite_runs_under_the_script_that_releases_its_server
+  - F2 empirical-test :: cargo test --locked suite_tmux_363_a_run_ends_with_its_server_and_every_session_released
+  - F3 empirical-test :: cargo test --locked suite_tmux_363_the_next_run_releases_a_dead_runs_server_and_no_live_ones
+  - F4 empirical-test :: cargo test --locked pane_288_f5_dead_pane_respawn_unsets_removed_hook_and_account_vars
+  - I1 empirical-test :: cargo test --locked suite_tmux_363_the_suites_server_inherits_no_operon_session_from_its_shell
+  - I2 empirical-test :: cargo test --locked suite_tmux_363_a_run_killed_with_its_whole_group_still_releases_its_server
+  - I3 empirical-test :: cargo test --locked suite_tmux_363_agents_are_told_to_try_tmux_through_the_script
+  - I4 empirical-mutation :: python3 docs/sdlc/changes/363-suite-tmux-release/mutations.py

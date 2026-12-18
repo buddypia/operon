@@ -73,3 +73,14 @@
   other nine — second ways to break those, and R6 — still run with
   `OPERON_362_EVERY_MUTATION=1`; here that is 23 of 23 in 425 seconds, and the
   14 take 231.
+- **Change 363 landed while this branch was in CI, and the two met in
+  `tmux_command`.** Merged so that each keeps what it was for: the suite's
+  socket is the run's own (`suite_tmux_socket`, change 363) and comes through
+  `tmux_socket`/`tmux_socket_for`, which now take and return the name itself;
+  `forget_pane_identity` drops the five identity variables in every build, and
+  the suite's own block drops only the two account variables on top. Left
+  dropping all seven, that block would have hidden a `tmux_command` that no
+  longer calls `forget_pane_identity` from every test. Change 363's test still
+  asks for all seven, and its mutation of that block is still caught by the
+  two. With it merged, `pane_288_f5` passes in a whole run and the suite ran
+  clean here: 1842 passed, 0 failed.
