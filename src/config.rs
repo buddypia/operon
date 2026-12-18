@@ -1,4 +1,19 @@
 pub(crate) const APP_NAME: &str = "Operon";
+/// The development install beside the stable one (change 362). A process is
+/// the development install when its executable carries this name, which is
+/// what `scripts/package-macos.sh` gives the bundle's binary under `--dev`, or when
+/// `CHANNEL_ENV` says so, which is how `cargo run` and a command inside a
+/// development session's pane are told. Nothing names the stable install: it
+/// is whatever is not this, so a build from before the split is stable.
+pub(crate) const DEV_EXECUTABLE_NAME: &str = "OperonDev";
+pub(crate) const CHANNEL_ENV: &str = "OPERON_CHANNEL";
+pub(crate) const DEV_CHANNEL_VALUE: &str = "dev";
+/// The `ProjectDirs` application each install keeps its data under.
+pub(crate) const STABLE_DATA_APPLICATION: &str = "operon";
+pub(crate) const DEV_DATA_APPLICATION: &str = "operon-dev";
+/// The tmux server the development install's sessions live on (`tmux -L`).
+/// The stable install stays on the default server, where its sessions are.
+pub(crate) const DEV_TMUX_SOCKET: &str = "operon-dev";
 /// The prefix every managed tmux session is named with, and the only thing
 /// `is_safe_tmux_name` has to recognize one by. It gates opening a terminal,
 /// resizing a pane, and discovering unregistered sessions, so a name built from

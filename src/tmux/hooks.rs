@@ -190,6 +190,27 @@ pub(crate) fn hook_stdout_answer(provider: CliProvider, event: &str) -> Option<&
     }
 }
 
+/// The first thing each generated script does: when the pane was started by
+/// another install, run that install's copy instead (change 362).
+///
+/// A CLI's settings file names one script, the stable install's when there is
+/// one, and it runs in every pane on the machine. The pane says who started it
+/// — the endpoint file it carries sits beside that install's scripts — so a
+/// development session is reported by the development build's script, not by
+/// whichever one happens to be registered. `exec` hands over stdin and the
+/// environment untouched, and the copy it lands on finds itself named and goes
+/// on.
+pub(crate) fn hook_handoff(script_name: &str) -> String {
+    // `${VAR%/…}` drops the file name without starting a process. The slash and
+    // the star are kept apart here: together they open a block comment as far
+    // as `no_git_command_in_the_crate_can_inherit_the_session_repository`
+    // reads this file.
+    let parent = ["%/", "*"].concat();
+    format!(
+        "own=\"${{{HOOK_ENDPOINT_ENV}{parent}}}/{script_name}\"\nif [ -n \"${HOOK_ENDPOINT_ENV}\" ] && [ \"$own\" != \"$0\" ] && [ -x \"$own\" ]; then\n  exec /bin/sh \"$own\"\nfi\n"
+    )
+}
+
 /// The managed script, one per CLI.
 ///
 /// It answers the CLI first, reads all of stdin, refreshes the socket path from
@@ -249,12 +270,13 @@ esac
         ),
         _ => String::new(),
     };
+    let handoff = hook_handoff(&hook_script_name(provider));
     format!(
         r#"#!/bin/sh
 # Operon agent status hook — generated file, rewritten on every launch.
 # Reports this pane's agent state to the Operon that started it. Never fails,
 # never blocks: every path exits 0 and the post is capped at 1.5 seconds.
-{foreign}{answer}payload=$({{ command -p cat 2>/dev/null || cat; }})
+{handoff}{foreign}{answer}payload=$({{ command -p cat 2>/dev/null || cat; }})
 if [ -z "$payload" ]; then
 {empty_payload}fi
 if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
@@ -569,6 +591,44 @@ fn strip_managed_groups(events: &mut serde_json::Map<String, serde_json::Value>,
     }
 }
 
+/// Whether a CLI's settings file is the stable install's to write
+/// (change 362).
+///
+/// A CLI has one settings file and both installs recognise each other's
+/// entries as their own, so with both installing, every launch of one would
+/// replace the other's, and switching the mechanism off in one would switch it
+/// off in both. The file is therefore the stable install's whenever that
+/// install is on this Mac with its hooks switched on: it rewrites its entries
+/// on every launch, and the development install neither adds to the file nor
+/// removes from it — whatever the file holds at the moment, so a development
+/// build can never become what a stable session's hooks run. The script's
+/// first step (`hook_handoff`) is what brings a development pane's events
+/// here.
+///
+/// Decided by the stable install's own files rather than by what the settings
+/// file names: a file some other tool rewrote without the stable entries is
+/// still the stable install's to put right. With no stable script for this
+/// CLI, or with the stable install's hooks switched off, the file is the
+/// development install's to write as any install would.
+fn stable_install_holds(data_file: &Path, provider: CliProvider) -> bool {
+    if channel() != Channel::Dev {
+        return false;
+    }
+    stable_data_file(data_file).is_some_and(|stable| {
+        hook_script_path(&stable, provider).is_file() && stable_hooks_enabled(&stable)
+    })
+}
+
+/// The stable install's switch, read and never written: `load_hook_settings`
+/// moves a file it cannot use aside, and that file is not this install's to
+/// move. One that is missing or unreadable is the default, as it is there.
+fn stable_hooks_enabled(stable_data_file: &Path) -> bool {
+    fs::read(hook_settings_path(stable_data_file))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<HookSettings>(&raw).ok())
+        .map_or_else(hooks_enabled_by_default, |settings| settings.enabled)
+}
+
 /// The Claude Code and Codex shape: `hooks.<Event>` is an array of groups, and a
 /// group holds handlers. Ours goes on the end, so no existing group's index
 /// moves — which matters to Codex, whose trust keys are indexed.
@@ -726,6 +786,9 @@ pub(crate) fn grok_hooks_path(root: &Path) -> PathBuf {
 pub(crate) fn install_claude_hooks(data_file: &Path, root: &Path, remove_only: bool) -> Result<()> {
     let path = claude_settings_in(root);
     if remove_only && !path.exists() {
+        return Ok(());
+    }
+    if stable_install_holds(data_file, CliProvider::Claude) {
         return Ok(());
     }
     let script = hook_script_path(data_file, CliProvider::Claude);
@@ -1961,6 +2024,11 @@ pub(crate) fn install_codex_hooks(
     if remove_only && !hooks_path.exists() && !codex_config_in(root).exists() {
         return Ok(Vec::new());
     }
+    // The trust keys this install wrote earlier are kept, not dropped: they
+    // are what it removes from Codex's config when it next installs here.
+    if stable_install_holds(data_file, CliProvider::Codex) {
+        return Ok(previous_keys.to_vec());
+    }
     let script = hook_script_path(data_file, CliProvider::Codex);
     let mut settings = read_json_object(&hooks_path)?;
     let written = install_event_groups(&mut settings, CliProvider::Codex, &script, remove_only);
@@ -2023,6 +2091,9 @@ pub(crate) fn install_antigravity_hooks(
     if remove_only && !path.exists() {
         return Ok(());
     }
+    if stable_install_holds(data_file, CliProvider::Gemini) {
+        return Ok(());
+    }
     let script = hook_script_path(data_file, CliProvider::Gemini);
     let mut settings = read_json_object(&path)?;
     settings.remove(HOOK_ANTIGRAVITY_BUNDLE);
@@ -2055,6 +2126,9 @@ pub(crate) fn install_antigravity_hooks(
 /// run in is left without one.
 pub(crate) fn install_grok_hooks(data_file: &Path, root: &Path, remove_only: bool) -> Result<()> {
     let path = grok_hooks_path(root);
+    if stable_install_holds(data_file, CliProvider::Grok) {
+        return Ok(());
+    }
     if remove_only {
         match fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -2075,6 +2149,20 @@ pub(crate) fn install_grok_hooks(data_file: &Path, root: &Path, remove_only: boo
     write_json_object(&path, &settings)
 }
 
+/// Whether this is the suite about to rewrite the settings files of whoever is
+/// running it (change 362). A test that draws one frame starts `apply_hooks`
+/// against the real home folder, where a test app finds no CLI installed and
+/// so removes every entry: each run of the suite left the Mac it ran on with
+/// no hook registered, until the app was next started. A test hands
+/// `apply_hooks` a home of its own, as `tmux_command` gives it a server of its
+/// own. The two are compared as the folders they resolve to, so that a home
+/// reached through a link is still the real one.
+pub(crate) fn suite_would_touch_the_real_home(home: &Path) -> bool {
+    let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    cfg!(test)
+        && std::env::var_os("HOME").is_some_and(|real| resolved(Path::new(&real)) == resolved(home))
+}
+
 /// Registers, or removes, the managed hooks for every CLI that is installed.
 ///
 /// Every CLI is attempted independently: one unreadable settings file must not
@@ -2088,6 +2176,9 @@ pub(crate) fn apply_hooks(
     enabled: bool,
     accounts: &AgentAccounts,
 ) -> (Vec<HookInstall>, Vec<String>) {
+    if suite_would_touch_the_real_home(home) {
+        return (Vec::new(), Vec::new());
+    }
     let providers = [
         CliProvider::Codex,
         CliProvider::Claude,
@@ -2850,12 +2941,13 @@ fn parse_usage_window(window: Option<&serde_json::Value>) -> Option<UsageWindow>
 /// than spawning `date`, using POSIX parameter expansion alone, so the throttle
 /// costs no process at all.
 pub(crate) fn statusline_script() -> String {
+    let handoff = hook_handoff(STATUSLINE_SCRIPT_FILE_NAME);
     format!(
         r#"#!/bin/sh
 # Operon usage reader — generated file, rewritten on every launch.
 # Reads the rate limits Claude Code already reports and forwards them to the
 # Operon that started this pane. Prints nothing, never fails, never blocks.
-payload=$({{ command -p cat 2>/dev/null || cat; }})
+{handoff}payload=$({{ command -p cat 2>/dev/null || cat; }})
 if [ -z "$payload" ]; then exit 0; fi
 case "$payload" in
   *'"rate_limits"'*) : ;;

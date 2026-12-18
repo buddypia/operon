@@ -1,0 +1,20 @@
+# The evidence for change 362.
+digest: "255eb73c5a2424e8"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked dev_362_the_install_is_read_from_the_executable_name_or_the_environment
+  - R2 empirical-test :: cargo test --locked dev_362_a_test_is_the_stable_install_unless_it_says_otherwise
+  - R3 empirical-test :: cargo test --locked dev_362_each_install_keeps_its_own_data_directory
+  - R4 empirical-test :: cargo test --locked dev_362_what_an_earlier_build_left_is_the_stable_installs
+  - R5 empirical-test :: cargo test --locked dev_362_the_development_install_drives_a_tmux_server_of_its_own
+  - R6 empirical-test :: cargo test --locked dev_362_a_development_session_says_which_install_started_it
+  - R7 empirical-test :: cargo test --locked dev_362_a_hook_script_hands_the_event_to_the_install_that_started_the_pane
+  - R8 empirical-test :: cargo test --locked dev_362_leaves_a_settings_file_the_stable_install_holds
+  - R9 empirical-test :: cargo test --locked the_development_bundle_is_named_as_the_app_reads_it
+  - R10 empirical-test :: cargo test --locked dev_362_the_channel_cli_builds_and_opens_the_development_install
+  - R11 empirical-test :: cargo test --locked dev_362_the_channel_cli_quits_only_the_install_it_is_opening
+  - R12 empirical-test :: cargo test --locked dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone
+  - R13 empirical-test :: cargo test --locked dev_362_a_tmux_started_from_a_pane_does_not_inherit_the_panes_identity
+  - R14 empirical-test :: cargo test --locked dev_362_the_real_home_is_recognised_through_a_link
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/362-dev-channel-isolation/mutations.py
+  - I2 formal-model :: cargo test --locked model_check_362_two_installs_never_share_what_either_owns
