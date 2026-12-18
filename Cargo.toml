@@ -60,6 +60,10 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 base64 = "0.23"
 qrcode = { version = "0.14", default-features = false }
 tungstenite = { version = "0.26", default-features = false, features = ["handshake", "native-tls"] }
+# Native VT100/xterm state machine, scrollback, and selection engine for
+# real-time PTY terminal panes (change 359). Pure Rust, local-first, zero telemetry.
+alacritty_terminal = "0.26"
+rustix-openpty = "0.2"
 
 [profile.release]
 lto = true

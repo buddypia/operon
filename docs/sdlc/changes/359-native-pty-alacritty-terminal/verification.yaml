@@ -1,0 +1,15 @@
+# The evidence for change 359.
+digest: "cddbde7a2b9ec201"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked terminal_359_vt_engine_parses_truecolor_wide_chars_and_scrollback
+  - R2 empirical-test :: cargo test --locked terminal_359_seed_scrollback_stitches_without_gap_for_short_and_long_history
+  - R3 empirical-test :: cargo test --locked terminal_359_outer_alt_screen_suppressed_keeps_scrollback
+  - R4 empirical-test :: cargo test --locked terminal_359_simple_drag_selection_extracts_multiline_and_wide_chars
+  - R5 empirical-test :: cargo test --locked terminal_359_semantic_double_click_and_triple_click_line_selection
+  - R6 empirical-test :: cargo test --locked terminal_359_block_selection_extracts_column_rectangle
+  - R7 empirical-test :: cargo test --locked terminal_359_key_and_paste_encoding_handles_shift_enter_app_cursor_ctrl_and_bracketed_paste
+  - R8 empirical-test :: cargo test --locked terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppression
+  - R9 empirical-test :: cargo test --locked terminal_359_pty_attaches_to_real_tmux_streams_output_accepts_input_and_detaches_cleanly
+  - R10 empirical-test :: cargo test --locked terminal_359_finished_session_supports_drag_selection_and_copy_without_cursor
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/359-native-pty-alacritty-terminal/mutations.py

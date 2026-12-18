@@ -37,6 +37,7 @@ mod prelude;
 mod remote;
 mod store;
 mod sys;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -62,6 +63,7 @@ pub(crate) use models::*;
 pub(crate) use remote::*;
 pub(crate) use store::*;
 pub(crate) use sys::*;
+pub(crate) use terminal::*;
 pub(crate) use theme::*;
 pub(crate) use tmux::*;
 pub(crate) use transcript::*;
