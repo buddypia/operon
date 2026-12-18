@@ -52,6 +52,30 @@ fn workspace_launch_menu_id(place: LaunchPlace) -> egui::Id {
 /// button padding, so the four rows line up as one column.
 const LAUNCH_MENU_WIDTH: f32 = 168.0;
 
+/// Ends the sheet's agent row before a chip that would not fit on it. A chip
+/// is a child `Ui`, which a wrapping row draws at its cursor and never moves
+/// to the next line, so a row of all the + menu's choices pushed the sheet
+/// wider than itself. `dot` is the availability mark an agent chip ends with.
+pub(crate) fn wrap_before_choice_chip(ui: &mut egui::Ui, title: &str, dot: Option<&str>) {
+    let width = |text: RichText| {
+        egui::WidgetText::from(text)
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+            .size()
+            .x
+    };
+    let dot = dot.map_or(0.0, |dot| 6.0 + width(RichText::new(dot).size(12.0)));
+    // The frame's margin and stroke on both sides, the 16 px mark, its gap.
+    let chip = 2.0 * (10.0 + 1.5) + 16.0 + 6.0 + width(RichText::new(title).strong()) + dot;
+    if ui.available_size_before_wrap().x < chip {
+        ui.end_row();
+    }
+}
+
 /// What choosing an agent under a pane's + does (change 273), decided before
 /// anything is written so that the decision can be checked without starting a
 /// CLI.
@@ -403,6 +427,7 @@ impl OperonApp {
     pub(crate) fn ui_terminal_choice(&self, ui: &mut egui::Ui, project: &Project) -> bool {
         let palette = self.store.theme.palette();
         let enabled = self.tools.tmux && !self.worktree_mutation_running(project.id);
+        wrap_before_choice_chip(ui, agent_short_label("terminal"), None);
         let response = ui
             .add_enabled_ui(enabled, |ui| {
                 ui.scope_builder(

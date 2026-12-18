@@ -49214,6 +49214,53 @@ pub(crate) fn the_sheet_closes_on_escape_and_on_its_close_button() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// The sheet's agent row offers what a tab strip's + offers, in the same
+/// order: both draw `WORKSPACE_LAUNCH_CHOICES`. The sheet once kept a list of
+/// its own, which left OpenCode and Grok Build out of it.
+#[test]
+pub(crate) fn the_sheet_offers_the_same_agents_as_the_plus_menu() {
+    let (mut app, project, root) = launch_screen_fixture("sheet-agents");
+    let context = egui::Context::default();
+    app.open_project_session_setup(project.id);
+    let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+    let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
+    let row: Vec<(&str, egui::Rect)> = crate::launch_menu::WORKSPACE_LAUNCH_CHOICES
+        .into_iter()
+        .map(|choice| {
+            let label = if choice == "terminal" {
+                agent_short_label(choice)
+            } else {
+                agent_choice_copy(choice).0
+            };
+            let rects = drawn_text_rects(&drawn, |text| text == label);
+            assert_eq!(rects.len(), 1, "{choice}: {label} once on the sheet");
+            (choice, rects[0])
+        })
+        .collect();
+    for pair in row.windows(2) {
+        assert!(
+            pair[1].1.left() >= pair[0].1.right() || pair[1].1.top() >= pair[0].1.bottom(),
+            "the + menu's order, read left to right: {pair:?}"
+        );
+    }
+    // The row wraps rather than widening the sheet past its ✕.
+    let close = drawn_text_rect(&drawn, |text| text == ICON_CLOSE).expect("✕ is drawn");
+    for (choice, rect) in &row {
+        assert!(
+            rect.right() <= close.right(),
+            "{choice} stays inside the sheet: {rect:?}, ✕ {close:?}"
+        );
+    }
+    for (choice, rect) in &row[1..] {
+        click_at(&context, rect.center(), |ctx: &egui::Context| {
+            app.ui_launch_sheet(ctx)
+        });
+        assert_eq!(app.selected_agent, *choice, "pressing it chooses it");
+    }
+    assert!(app.store.sessions.is_empty(), "choosing launches nothing");
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 092, from review: picking another project in the sheet keeps what
 /// was typed and the session showing behind it, and drops only what belonged
 /// to the old project's folder.
