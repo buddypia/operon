@@ -216,14 +216,17 @@ pub(crate) fn paint_terminal_grid(
     let display_offset = engine.display_offset();
     let content = engine.renderable_content();
 
-    type GridRowEntry = (
-        usize,
-        char,
-        Option<Vec<char>>,
-        CellRunStyle,
-        Option<Color32>,
-    );
-    let mut row_cells: Vec<Vec<GridRowEntry>> = vec![Vec::new(); screen_lines];
+    struct GridTextCell {
+        col: usize,
+        ch: char,
+        zerowidth: Option<Vec<char>>,
+        style: CellRunStyle,
+        wide: bool,
+    }
+    let mut row_bgs: Vec<Vec<(usize, Color32)>> = vec![Vec::new(); screen_lines];
+    let mut row_cells: Vec<Vec<GridTextCell>> = std::iter::repeat_with(Vec::new)
+        .take(screen_lines)
+        .collect();
 
     for indexed in content.display_iter {
         let viewport_row_signed = indexed.point.line.0 + display_offset as i32;
@@ -260,23 +263,13 @@ pub(crate) fn paint_terminal_grid(
             fg = bg.unwrap_or(palette.terminal_bg);
         }
 
+        if let Some(bg_col) = bg {
+            row_bgs[row_idx].push((col_idx, bg_col));
+        }
+
         if flags.contains(Flags::WIDE_CHAR_SPACER)
             || flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
         {
-            if let Some(bg_col) = bg {
-                row_cells[row_idx].push((
-                    col_idx,
-                    ' ',
-                    None,
-                    CellRunStyle {
-                        fg,
-                        italic: false,
-                        underline: false,
-                        strikeout: false,
-                    },
-                    Some(bg_col),
-                ));
-            }
             continue;
         }
 
@@ -287,41 +280,35 @@ pub(crate) fn paint_terminal_grid(
             strikeout: flags.contains(Flags::STRIKEOUT),
         };
         let zerowidth = cell_data.zerowidth().map(|slice| slice.to_vec());
-        row_cells[row_idx].push((col_idx, cell_data.c, zerowidth, style, bg));
+        row_cells[row_idx].push(GridTextCell {
+            col: col_idx,
+            ch: cell_data.c,
+            zerowidth,
+            style,
+            wide: flags.contains(Flags::WIDE_CHAR),
+        });
     }
 
     // 1. Background quads (merged horizontally per row).
-    for (row_idx, entries) in row_cells.iter().enumerate() {
+    for (row_idx, bgs) in row_bgs.iter().enumerate() {
         let y = grid_rect.top() + row_idx as f32 * cell.y;
         let mut run_start: Option<usize> = None;
         let mut run_end: usize = 0;
         let mut run_color: Color32 = Color32::TRANSPARENT;
-        for &(col_idx, _, _, _, bg) in entries {
-            match (bg, run_start) {
-                (Some(c), Some(_)) if c == run_color && col_idx == run_end + 1 => {
-                    run_end = col_idx;
-                }
-                (Some(c), _) => {
-                    if let Some(start) = run_start {
-                        let rect = egui::Rect::from_min_size(
-                            egui::pos2(grid_rect.left() + start as f32 * cell.x, y),
-                            egui::vec2((run_end - start + 1) as f32 * cell.x, cell.y),
-                        );
-                        painter.rect_filled(rect, 0.0, run_color);
-                    }
-                    run_start = Some(col_idx);
-                    run_end = col_idx;
-                    run_color = c;
-                }
-                (None, Some(start)) => {
+        for &(col_idx, bg_col) in bgs {
+            if run_start.is_some() && bg_col == run_color && col_idx == run_end + 1 {
+                run_end = col_idx;
+            } else {
+                if let Some(start) = run_start {
                     let rect = egui::Rect::from_min_size(
                         egui::pos2(grid_rect.left() + start as f32 * cell.x, y),
                         egui::vec2((run_end - start + 1) as f32 * cell.x, cell.y),
                     );
                     painter.rect_filled(rect, 0.0, run_color);
-                    run_start = None;
                 }
-                (None, None) => {}
+                run_start = Some(col_idx);
+                run_end = col_idx;
+                run_color = bg_col;
             }
         }
         if let Some(start) = run_start {
@@ -402,24 +389,29 @@ pub(crate) fn paint_terminal_grid(
             continue;
         }
         let mut last_non_blank = None;
-        for (pos, &(col_idx, ch, ref zw, _, _)) in entries.iter().enumerate() {
-            if ch != ' ' || zw.as_ref().is_some_and(|v| !v.is_empty()) {
-                last_non_blank = Some((pos, col_idx));
+        for (pos, entry) in entries.iter().enumerate() {
+            if entry.ch != ' '
+                || entry.zerowidth.as_ref().is_some_and(|v| !v.is_empty())
+                || entry.style.underline
+                || entry.style.strikeout
+            {
+                last_non_blank = Some(pos);
             }
         }
-        let Some((last_idx, _)) = last_non_blank else {
+        let Some(last_idx) = last_non_blank else {
             continue;
         };
 
         let mut hasher = DefaultHasher::new();
-        for &(col_idx, ch, ref zw, style, _) in &entries[..=last_idx] {
-            col_idx.hash(&mut hasher);
-            ch.hash(&mut hasher);
-            zw.hash(&mut hasher);
-            style.fg.to_array().hash(&mut hasher);
-            style.italic.hash(&mut hasher);
-            style.underline.hash(&mut hasher);
-            style.strikeout.hash(&mut hasher);
+        for entry in &entries[..=last_idx] {
+            entry.col.hash(&mut hasher);
+            entry.ch.hash(&mut hasher);
+            entry.zerowidth.hash(&mut hasher);
+            entry.style.fg.to_array().hash(&mut hasher);
+            entry.style.italic.hash(&mut hasher);
+            entry.style.underline.hash(&mut hasher);
+            entry.style.strikeout.hash(&mut hasher);
+            entry.wide.hash(&mut hasher);
         }
         let key = GridGalleyKey {
             row_hash: hasher.finish(),
@@ -461,26 +453,26 @@ pub(crate) fn paint_terminal_grid(
                     text.clear();
                 };
 
-            for &(col_idx, ch, ref zw, style, _) in &entries[..=last_idx] {
-                while expected_col < col_idx {
-                    if run_style.is_some_and(|s| s != style) {
+            for entry in &entries[..=last_idx] {
+                while expected_col < entry.col {
+                    if run_style.is_some_and(|s| s != entry.style) {
                         flush_run(&mut job, &mut run_text, run_style);
                     }
-                    run_style.get_or_insert(style);
+                    run_style.get_or_insert(entry.style);
                     run_text.push(' ');
                     expected_col += 1;
                 }
-                if run_style.is_some_and(|s| s != style) {
+                if run_style.is_some_and(|s| s != entry.style) {
                     flush_run(&mut job, &mut run_text, run_style);
                 }
-                run_style = Some(style);
-                run_text.push(ch);
-                if let Some(zw_chars) = zw {
+                run_style = Some(entry.style);
+                run_text.push(entry.ch);
+                if let Some(zw_chars) = &entry.zerowidth {
                     for &extra in zw_chars {
                         run_text.push(extra);
                     }
                 }
-                expected_col = col_idx + terminal_character_columns(ch).max(1);
+                expected_col = entry.col + if entry.wide { 2 } else { 1 };
             }
             flush_run(&mut job, &mut run_text, run_style);
             Some(job)
@@ -500,17 +492,17 @@ pub(crate) fn paint_terminal_grid(
             let col_idx = content.cursor.point.column.0.min(cols.saturating_sub(1));
             let under_cell = row_cells
                 .get(row_idx)
-                .and_then(|entries| entries.iter().find(|entry| entry.0 == col_idx));
+                .and_then(|entries| entries.iter().find(|entry| entry.col == col_idx));
             let mut glyph = String::new();
             let mut span_cols = 1usize;
-            if let Some((_, ch, zw, _, _)) = under_cell {
-                glyph.push(*ch);
-                if let Some(zw_chars) = zw {
+            if let Some(entry) = under_cell {
+                glyph.push(entry.ch);
+                if let Some(zw_chars) = &entry.zerowidth {
                     for &extra in zw_chars {
                         glyph.push(extra);
                     }
                 }
-                span_cols = terminal_character_columns(*ch).max(1);
+                span_cols = if entry.wide { 2 } else { 1 };
             }
             let caret_rect = egui::Rect::from_min_size(
                 egui::pos2(
