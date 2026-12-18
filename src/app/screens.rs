@@ -6151,12 +6151,9 @@ impl OperonApp {
         );
         let activity = self.session_activity_for(session_id);
         // The place, once, small: the header below names the session, so the
-        // project is said here and nowhere else in the pane.
-        ui.label(
-            RichText::new(session_crumb(&project_name, &title))
-                .size(11.5)
-                .color(palette.text_muted),
-        );
+        // project is said here and nowhere else in the pane. Each step opens
+        // the column down to it and scrolls there.
+        self.ui_session_crumb(ui, palette, session, &project_name, &title);
         // The pane's own header, on one line: what you are looking at on the
         // left, what you can do to it pinned to the right. The actions never
         // move as the status changes, because a control that walks along the
@@ -7647,7 +7644,7 @@ impl OperonApp {
                             ui.set_min_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = SIDEBAR_ROW_GAP;
                             ui.spacing_mut().interact_size.y = CONTROL_HEIGHT_SMALL;
-                            ui.horizontal(|ui| {
+                            let heading = ui.horizontal(|ui| {
                                 // The app's button padding makes a 14px
                                 // icon 25px tall; the heading is 24.
                                 ui.spacing_mut().button_padding.y = SPACE_XS;
@@ -7755,7 +7752,7 @@ impl OperonApp {
                                                                 .size(15.0)
                                                                 .strong()
                                                                 .color(if selected {
-                                                                    palette.text_strong
+                                                                    palette.accent_text
                                                                 } else {
                                                                     palette.text
                                                                 }),
@@ -7843,6 +7840,8 @@ impl OperonApp {
                                     },
                                 );
                             });
+                            let heading = heading.response.rect.expand2(egui::vec2(SPACE_XS, 1.0));
+                            self.mark_column_heading(ui, heading, selected, project_id);
                             // A folded project is its heading alone: the
                             // rule parts a heading from its rows.
                             if !unfolded {
@@ -8042,6 +8041,7 @@ impl OperonApp {
                                 if dragged_session == Some((project_id, pinned)) {
                                     session_targets.push(id, row.rect);
                                 }
+                                self.reveal_here(ui, row.rect, id);
                                 let mut rename = row.double_clicked();
                                 let mut toggle_pin = false;
                                 let mut close_row = false;
@@ -8168,6 +8168,8 @@ impl OperonApp {
         if ui.input(|i| i.pointer.primary_released()) {
             self.workspace_column_drag = None;
         }
+        // Asked for once: a step the column could not draw is not chased.
+        self.column_reveal = None;
         match project_rename_finished {
             Some(true) => self.commit_project_rename(),
             Some(false) => self.cancel_project_rename(),
@@ -8865,11 +8867,6 @@ impl OperonApp {
 /// Whether modifiers include Command (⌘) to trigger opening a terminal target externally.
 pub(crate) fn is_terminal_cmd_modifier(modifiers: &egui::Modifiers) -> bool {
     modifiers.command || modifiers.mac_cmd
-}
-
-/// The pane's place, small: the project it belongs to, then the session.
-pub(crate) fn session_crumb(project_name: &str, title: &str) -> String {
-    format!("{project_name} / {title}")
 }
 
 /// Whether modifiers include Command (⌘) or Option (⌥) to trigger opening a terminal target.

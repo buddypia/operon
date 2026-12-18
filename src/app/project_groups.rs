@@ -469,8 +469,19 @@ impl OperonApp {
         let mut rename = false;
         let mut delete = false;
         let mut finished = None;
+        // Folded over the current project, the group stands in for it.
+        let holds_current = folded
+            && self
+                .selected_project
+                .is_some_and(|project| self.project_group(project).is_some_and(|g| g.id == id));
         let frame = egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(SPACE_XS as i8, 0))
+            .stroke(if holds_current {
+                egui::Stroke::new(1.0_f32, palette.border)
+            } else {
+                egui::Stroke::NONE
+            })
+            .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().interact_size.y = CONTROL_HEIGHT_SMALL;
@@ -511,10 +522,13 @@ impl OperonApp {
                             let response = ui
                                 .add(
                                     egui::Label::new(
-                                        RichText::new(name)
-                                            .size(15.0)
-                                            .strong()
-                                            .color(palette.text_strong),
+                                        RichText::new(name).size(15.0).strong().color(
+                                            if holds_current {
+                                                palette.accent_text
+                                            } else {
+                                                palette.text_strong
+                                            },
+                                        ),
                                     )
                                     .truncate()
                                     .selectable(false)
@@ -624,6 +638,7 @@ impl OperonApp {
             } => {
                 let header =
                     self.ui_column_group_heading(ui, *id, name, *folded, *members, filtering);
+                self.reveal_here(ui, header, *id);
                 targets.push_group(*id, header);
                 None
             }

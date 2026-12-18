@@ -22,6 +22,7 @@ pub(crate) use project_groups::*;
 pub(crate) mod project_rename;
 pub(crate) mod relaunch;
 pub(crate) mod screens;
+pub(crate) mod session_crumb;
 pub(crate) mod session_order;
 
 pub(crate) use project_rename::*;
@@ -947,6 +948,9 @@ pub(crate) struct OperonApp {
     /// A project heading or a session row being dragged in the session
     /// page's column (change 285 added the rows).
     pub(crate) workspace_column_drag: Option<ColumnDrag>,
+    /// A group, project or session the column scrolls to on its next draw,
+    /// asked for by the terminal pane's crumb.
+    pub(crate) column_reveal: Option<Uuid>,
     /// The project group whose name is being edited in the column, and the
     /// editor's text (change 353).
     pub(crate) renaming_group: Option<Uuid>,
@@ -1489,6 +1493,7 @@ impl OperonApp {
             workspace_initialized: false,
             workspace_project: None,
             workspace_column_drag: None,
+            column_reveal: None,
             renaming_group: None,
             group_rename_input: String::new(),
             group_rename_needs_focus: false,
