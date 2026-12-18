@@ -54,11 +54,11 @@
 
 ## Code and tests
 - `src/app/screens.rs::ui_settings`: the left list, section header and dispatch to the six section drawers.
-- `src/app/screens.rs::ui_settings_appearance`, `ui_settings_agents`, `ui_settings_notifications`, `ui_settings_data`, `ui_settings_keys`, `ui_agent_accounts`, `src/remote/ui.rs::ui_settings_remote`: the section bodies.
+- `src/app/screens.rs::ui_settings_appearance`, `ui_settings_agents`, `ui_settings_notifications`, `ui_settings_data`, `ui_settings_keys`, `src/agents/accounts.rs::ui_agent_accounts`, `src/remote/ui.rs::ui_settings_remote`: the section bodies.
 - `src/app.rs::SettingsSection`: the six sections with `label()` and `summary()`; `OperonApp::open_settings` selects one.
 - `src/app.rs::apply_appearance`: applies theme, metrics and font when they differ from what is applied.
 - `src/app.rs::persist`, `apply_persist_result`: save and the revert/retry outcome.
-- `src/app.rs::add_agent_account`, `forget_agent_account`, `choose_agent_account_folder`, `scan_orphaned_tmux_sessions`, `adopt_orphaned_tmux_session`: the actions behind the buttons.
+- `src/agents/accounts.rs::add_agent_account`, `forget_agent_account`, `choose_agent_account_folder`, `src/app.rs::scan_orphaned_tmux_sessions`, `adopt_orphaned_tmux_session`: the actions behind the buttons.
 - `src/agents/accounts.rs::register_account`, `account_variables`, `account_ready_to_launch`, `AgentAccounts::prune`, `load_agent_accounts`, `save_agent_accounts`: account rules and file.
 - `src/theme.rs::AppTheme`, `TerminalFont`: theme and font choices, labels and details.
 - `src/i18n.rs::Language`, `detected_language`, `tr`, `tf!`, `set_active_language`: language model and lookup.
