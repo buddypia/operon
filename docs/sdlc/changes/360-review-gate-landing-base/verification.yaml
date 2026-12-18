@@ -1,0 +1,15 @@
+# The evidence for change 360. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1 lands, through the real reference-transaction hook, a record-only commit
+# made before its branch took main in again, and keeps an unlanded branch
+# judged against today's main. R2 pins the hook's call of the gate. R3 is the
+# rest of the review gate's own suite, unchanged. I1 undoes each new line and
+# confirms a test fails on every mutation.
+digest: "68189ec58d205910"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked the_review_gate_lets_a_record_land_after_its_branch_took_main_in_again
+  - R2 empirical-test :: cargo test --locked the_review_gate_is_wired_into_the_commit_gate
+  - R3 empirical-test :: cargo test --locked review_gate
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/360-review-gate-landing-base/mutations.py
