@@ -90,3 +90,4 @@
 - Change 041: body-size text must clear 4.5:1 and focus marks 3:1 in all themes; the contrast suite enforces it.
 - Change 136: one focus look for every button, drawn by the shared helpers in `src/ui/widgets.rs`.
 - Change 295: the UI runs on egui 0.37, where `logic` and `ui` are separate; appearance is applied in `logic`.
+- Change 366: agent accounts extend to Plan (folder-isolated, unsetting ambient API key env vars) and API key (Keychain or env var) profiles across all five built-in CLIs, with one-click managed Plan profile creation/login and project/group locked bindings.

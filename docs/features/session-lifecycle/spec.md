@@ -94,3 +94,4 @@
 - Change 156: a launch may carry the person's own arguments or a chosen conversation id.
 - Change 027: a restart keeps the options the agent was launched with.
 - Change 305: a CLI tab keeps its mark across a relaunch.
+- Change 366: Plan account launches unset ambient API key env vars in tmux and support Grok (`GROK_HOME`) and OpenCode (`XDG_*_HOME`) directory isolation alongside Claude and Codex.

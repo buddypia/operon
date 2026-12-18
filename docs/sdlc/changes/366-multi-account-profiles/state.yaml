@@ -10,7 +10,7 @@ state:
   risk: "medium"
   readiness: "go"
   screen: "approved"
-  features: "agent-accounts launch-sheet settings-screen"
+  features: "settings session-lifecycle status-detection terminal-pane session-column"
   remaining: "none"
 
 resume: "Commit, open PR, wait for CI, merge into main, and clean up worktree."

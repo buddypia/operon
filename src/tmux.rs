@@ -28,7 +28,7 @@ pub(crate) fn tmux_command() -> Command {
         // inside an Operon session, the suite would hand every pane that
         // session's account variables too (change 363); what the session says
         // of its own panes is already gone, in every build (change 362).
-        for key in [CLAUDE_ACCOUNT_ENV, CODEX_ACCOUNT_ENV] {
+        for key in MANAGED_TMUX_ENV_KEYS {
             command.env_remove(key);
         }
     }

@@ -243,20 +243,22 @@ pub(crate) fn run_command_with_stdin_timeout(
     }
     let deadline = Instant::now() + timeout;
     let mut poll_sleep = Duration::from_millis(1);
+    let mut yield_spins = 4_u8;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(anyhow!(tf!(
-                "コマンドが {timeout} でタイムアウトしました",
-                timeout = format!("{timeout:?}")
-            )));
+        match poll_pause(poll_sleep, deadline, &mut yield_spins) {
+            Some(next) => poll_sleep = next,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow!(tf!(
+                    "コマンドが {timeout} でタイムアウトしました",
+                    timeout = format!("{timeout:?}")
+                )));
+            }
         }
-        std::thread::sleep(poll_sleep);
-        poll_sleep = (poll_sleep * 2).min(Duration::from_millis(25));
     }
 }
 

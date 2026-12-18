@@ -70,7 +70,7 @@ impl AccountBadge {
             Self::Personal => tr("個人"),
             Self::Api => tr("API"),
             Self::Team => tr("チーム"),
-            Self::Star => tr("お気に入り"),
+            Self::Star => tr("スター"),
             Self::Shield => tr("保護"),
         }
     }
@@ -840,4 +840,681 @@ pub(crate) fn save_agent_accounts(data_file: &Path, accounts: &AgentAccounts) ->
     )?
     .accept_best_effort_dir_sync();
     Ok(())
+}
+
+impl OperonApp {
+    /// Register a login: a name the person chose and a folder they pick.
+    pub(crate) fn choose_agent_account_folder(&mut self) {
+        let selection = rfd::FileDialog::new()
+            .set_title(tr("アカウントのフォルダを選択"))
+            .pick_folder();
+        self.add_agent_account(selection);
+    }
+
+    /// The choice, separated from the dialog that made it, so that every
+    /// refusal is testable without a window.
+    pub(crate) fn add_agent_account(&mut self, selection: Option<PathBuf>) {
+        let Some(path) = selection else {
+            self.notice = Some(tr("アカウントの選択をキャンセルしました。").into());
+            return;
+        };
+        let agent = self.account_agent_input.clone();
+        let name = self.account_name_input.clone();
+        let badge = self.account_badge_input;
+        let color = self.account_color_input;
+        match register_plan_account(&mut self.accounts, &agent, &name, &path, badge, color) {
+            Ok(_) => {
+                if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+                    self.notice = Some(tf!(
+                        "アカウントの記録を保存できませんでした: {error}",
+                        error = error
+                    ));
+                    return;
+                }
+                self.account_name_input.clear();
+                self.notice = Some(tf!("アカウント「{name}」を追加しました。", name = name));
+                self.request_hook_apply(self.hooks_enabled);
+            }
+            Err(reason) => self.notice = Some(reason),
+        }
+    }
+
+    /// Creates a managed Plan profile directory under Operon's data folder,
+    /// registers the account, installs hooks, and opens Terminal.app to run the
+    /// CLI's interactive login command.
+    pub(crate) fn create_and_login_plan_account(&mut self) {
+        let agent = self.account_agent_input.clone();
+        let name = self.account_name_input.trim().to_owned();
+        if !agent_supports_plan_accounts(&agent) {
+            self.notice = Some(tf!(
+                "{agent} はフォルダ分離ログインに対応していません。API アカウントを使用してください。",
+                agent = agent_short_label(&agent)
+            ));
+            return;
+        }
+        if name.is_empty() {
+            self.notice = Some(tr("アカウントの名前を入力してください。").into());
+            return;
+        }
+        let provisional_id = Uuid::new_v4();
+        let dir = match prepare_managed_plan_dir(&self.data_file, &agent, provisional_id) {
+            Ok(dir) => dir,
+            Err(error) => {
+                self.notice = Some(tf!(
+                    "アカウント用フォルダを作成できませんでした: {error}",
+                    error = error
+                ));
+                return;
+            }
+        };
+        let badge = self.account_badge_input;
+        let color = self.account_color_input;
+        match register_plan_account(&mut self.accounts, &agent, &name, &dir, badge, color) {
+            Ok(id) => {
+                if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+                    self.notice = Some(tf!(
+                        "アカウントの記録を保存できませんでした: {error}",
+                        error = error
+                    ));
+                    return;
+                }
+                self.account_name_input.clear();
+                self.request_hook_apply(self.hooks_enabled);
+                if let Some(account) = self.accounts.get(id).cloned() {
+                    match open_account_login_in_terminal(&account) {
+                        Ok(()) => {
+                            self.notice = Some(tf!(
+                                "アカウント「{name}」を作成し、Terminal.app でログイン画面を開きました。",
+                                name = name
+                            ));
+                        }
+                        Err(error) => {
+                            self.notice = Some(tf!(
+                                "アカウント「{name}」を作成しましたが、ログイン画面を開けませんでした: {error}",
+                                name = name,
+                                error = error
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(reason) => {
+                let _ = fs::remove_dir_all(&dir);
+                self.notice = Some(reason);
+            }
+        }
+    }
+
+    /// Re-opens the interactive Plan login terminal for an already registered account.
+    pub(crate) fn open_plan_account_login(&mut self, id: Uuid) {
+        let Some(account) = self.accounts.get(id).cloned() else {
+            return;
+        };
+        match open_account_login_in_terminal(&account) {
+            Ok(()) => {
+                self.notice = Some(tf!(
+                    "アカウント「{name}」のログイン画面を Terminal.app で開きました。",
+                    name = account.name
+                ));
+            }
+            Err(error) => {
+                self.notice = Some(tf!(
+                    "ログイン画面を開けませんでした: {error}",
+                    error = error
+                ));
+            }
+        }
+    }
+
+    /// Registers an API account (backed by macOS Keychain or an environment variable).
+    pub(crate) fn add_api_agent_account(&mut self) {
+        let agent = self.account_agent_input.clone();
+        let name = self.account_name_input.trim().to_owned();
+        let target_env = self.account_api_env_input.trim().to_owned();
+        let source_env = self.account_source_env_input.trim().to_owned();
+        let use_keychain = self.account_use_keychain_input;
+        let badge = if self.account_badge_input == AccountBadge::User {
+            AccountBadge::Api
+        } else {
+            self.account_badge_input
+        };
+        let color = self.account_color_input;
+        if use_keychain && self.account_api_secret_input.trim().is_empty() {
+            self.notice = Some(tr("API キーを入力してください。").into());
+            return;
+        }
+        match register_api_account(
+            &mut self.accounts,
+            &agent,
+            &name,
+            &target_env,
+            &source_env,
+            use_keychain,
+            badge,
+            color,
+        ) {
+            Ok(id) => {
+                if use_keychain {
+                    let secret = std::mem::take(&mut self.account_api_secret_input);
+                    if let Err(error) = store_account_api_key(id, &agent, &secret) {
+                        self.accounts.accounts.retain(|a| a.id != id);
+                        self.notice = Some(tf!(
+                            "Keychain に API キーを保存できませんでした: {error}",
+                            error = error
+                        ));
+                        return;
+                    }
+                } else {
+                    self.account_api_secret_input.clear();
+                }
+                if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+                    self.notice = Some(tf!(
+                        "アカウントの記録を保存できませんでした: {error}",
+                        error = error
+                    ));
+                    return;
+                }
+                self.account_name_input.clear();
+                self.account_source_env_input.clear();
+                self.notice = Some(tf!("API アカウント「{name}」を追加しました。", name = name));
+            }
+            Err(reason) => self.notice = Some(reason),
+        }
+    }
+
+    /// Resolve the effective project or group account binding for `(project_id, agent)`.
+    pub(crate) fn resolve_project_account_binding(
+        &self,
+        project_id: Uuid,
+        agent: &str,
+    ) -> Option<&AccountBinding> {
+        let group_id = self.project_group(project_id).map(|g| g.id);
+        self.accounts.resolve_binding(project_id, group_id, agent)
+    }
+
+    /// Apply any project/group account binding to the Launch Sheet's current selection.
+    pub(crate) fn apply_project_account_binding_to_launch(&mut self) {
+        let Some(project_id) = self.selected_project else {
+            return;
+        };
+        if let Some(binding) =
+            self.resolve_project_account_binding(project_id, &self.selected_agent)
+        {
+            self.agent_account_input = binding.account;
+        } else if let Some(current) = self.agent_account_input {
+            if self
+                .accounts
+                .get(current)
+                .is_none_or(|acc| acc.agent != self.selected_agent)
+            {
+                self.agent_account_input = None;
+            }
+        }
+    }
+
+    /// Save a project or project-group account binding.
+    pub(crate) fn set_account_binding(
+        &mut self,
+        scope: AccountBindingScope,
+        agent: &str,
+        account: Option<Uuid>,
+        locked: bool,
+    ) {
+        self.accounts.set_binding(scope, agent, account, locked);
+        if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+            self.notice = Some(tf!(
+                "アカウントの記録を保存できませんでした: {error}",
+                error = error
+            ));
+            return;
+        }
+        self.apply_project_account_binding_to_launch();
+    }
+
+    /// Remove a project or project-group account binding.
+    pub(crate) fn clear_account_binding(&mut self, scope: AccountBindingScope, agent: &str) {
+        self.accounts.clear_binding(scope, agent);
+        if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+            self.notice = Some(tf!(
+                "アカウントの記録を保存できませんでした: {error}",
+                error = error
+            ));
+        }
+    }
+
+    /// Remove a login. The folder is left as it is; Keychain API secrets are removed.
+    pub(crate) fn forget_agent_account(&mut self, id: Uuid) {
+        if let Some(removed) = self.accounts.get(id).cloned() {
+            if removed.is_api() && removed.use_keychain {
+                delete_account_api_key(removed.id, &removed.agent);
+            }
+        }
+        self.accounts.accounts.retain(|account| account.id != id);
+        self.accounts.sessions.retain(|record| record.account != id);
+        self.accounts
+            .bindings
+            .retain(|binding| binding.account != Some(id));
+        if self.agent_account_input == Some(id) {
+            self.agent_account_input = None;
+        }
+        if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
+            self.notice = Some(tf!(
+                "アカウントの記録を保存できませんでした: {error}",
+                error = error
+            ));
+        }
+    }
+
+    pub(crate) fn ui_launch_account_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        project_id: Uuid,
+    ) {
+        if agent_supports_accounts(&self.selected_agent) {
+            let binding = self
+                .resolve_project_account_binding(project_id, &self.selected_agent)
+                .cloned();
+            let locked = binding.as_ref().is_some_and(|b| b.locked);
+            if locked {
+                if let Some(bound) = binding.as_ref() {
+                    self.agent_account_input = bound.account;
+                }
+            }
+            let registered = self
+                .accounts
+                .for_agent(&self.selected_agent)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>();
+            let first_plan = registered.iter().find(|a| a.is_plan()).map(|a| a.id);
+            let first_api = registered.iter().find(|a| a.is_api()).map(|a| a.id);
+            let current_account = self
+                .agent_account_input
+                .and_then(|id| self.accounts.get(id))
+                .cloned();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("アカウント"));
+                if locked {
+                    ui.label(
+                        RichText::new(ICON_LOCK)
+                            .size(12.5)
+                            .color(palette.text_muted),
+                    )
+                    .on_hover_text(tr(
+                        "このプロジェクト/グループはアカウントが固定されています",
+                    ));
+                    if let Some(acc) = current_account.as_ref() {
+                        account_chip(ui, palette, acc, false);
+                    } else {
+                        ui.label(RichText::new(tr("このマシン")).strong());
+                    }
+                    ui.label(
+                        RichText::new(tr("プロジェクト設定で固定"))
+                            .small()
+                            .color(palette.text_faint),
+                    );
+                } else {
+                    let chosen = current_account
+                        .as_ref()
+                        .map(AgentAccount::menu_label)
+                        .unwrap_or_else(|| tr("このマシン").to_owned());
+                    egui::ComboBox::from_id_salt("launch-account")
+                        .selected_text(chosen)
+                        .width(210.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.agent_account_input,
+                                None,
+                                tr("このマシン"),
+                            );
+                            for account in &registered {
+                                ui.selectable_value(
+                                    &mut self.agent_account_input,
+                                    Some(account.id),
+                                    account.menu_label(),
+                                );
+                            }
+                        });
+                    if let Some(acc) = current_account.as_ref() {
+                        account_chip(ui, palette, acc, true);
+                    }
+                    // Quick Plan / API mode switcher when the user has registered
+                    // Plan and/or API profiles for this CLI.
+                    if first_plan.is_some() && first_api.is_some() {
+                        let is_api_selected =
+                            current_account.as_ref().is_some_and(AgentAccount::is_api);
+                        if ui
+                            .selectable_label(!is_api_selected, tr("プラン"))
+                            .clicked()
+                            && is_api_selected
+                        {
+                            self.agent_account_input = first_plan;
+                        }
+                        if ui.selectable_label(is_api_selected, "API").clicked() && !is_api_selected
+                        {
+                            self.agent_account_input = first_api;
+                        }
+                    } else if registered.is_empty() {
+                        ui.label(RichText::new(tr("「設定」で追加できます")).small().weak());
+                    }
+                }
+            });
+        }
+    }
+
+    /// Registering a login. It sits under the hook setting because that is what
+    /// it changes the reach of: every account added here gets the managed hooks
+    /// too, which is what keeps the state chip moving for a session that is not
+    /// running as the machine's own login.
+    pub(crate) fn ui_agent_accounts(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        ui.label(RichText::new(tr("エージェントのアカウント")).strong());
+        ui.label(
+            RichText::new(tr(
+                "CLI ごとに会社用・個人用のプランログインや API キーを分けて管理できます。プランアカウントはフォルダ分離で実行し、API キーは macOS Keychain または環境変数から注入します。",
+            ))
+            .small()
+            .weak(),
+        );
+        ui.add_space(6.0);
+        let registered = self.accounts.accounts.clone();
+        let mut login_requested = None;
+        let mut forget_requested = None;
+        for account in &registered {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(agent_short_label(&account.agent))
+                        .size(12.0)
+                        .color(palette.text_muted),
+                );
+                account_chip(ui, palette, account, false);
+                let detail = if account.is_plan() {
+                    account.path.display().to_string()
+                } else {
+                    let target = account.effective_api_key_env().unwrap_or("API_KEY");
+                    if account.use_keychain {
+                        format!("{target} · Keychain")
+                    } else if !account.source_env.trim().is_empty() {
+                        format!("{target} ← ${}", account.source_env.trim())
+                    } else {
+                        format!("{target} (env)")
+                    }
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(detail).small().color(palette.text_muted))
+                        .truncate(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if small_icon_button(ui, palette, ICON_CLOSE, tr("このアカウントを削除"))
+                        .clicked()
+                    {
+                        forget_requested = Some(account.id);
+                    }
+                    if account.is_plan()
+                        && small_icon_button(ui, palette, ICON_LOGIN, tr("Terminal.app でログイン"))
+                            .clicked()
+                    {
+                        login_requested = Some(account.id);
+                    }
+                });
+            });
+        }
+        if let Some(id) = login_requested {
+            self.open_plan_account_login(id);
+        }
+        if let Some(id) = forget_requested {
+            self.forget_agent_account(id);
+        }
+        if registered.is_empty() {
+            ui.label(RichText::new(tr("まだ登録されていません")).small().weak());
+        }
+        ui.add_space(8.0);
+        // Add-account form
+        ui.horizontal_wrapped(|ui| {
+            let previous_agent = self.account_agent_input.clone();
+            egui::ComboBox::from_id_salt("account-agent")
+                .selected_text(agent_short_label(&self.account_agent_input))
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for agent in AGENTS.iter().filter(|agent| agent_supports_accounts(agent)) {
+                        ui.selectable_value(
+                            &mut self.account_agent_input,
+                            (*agent).to_owned(),
+                            agent_short_label(agent),
+                        );
+                    }
+                });
+            if self.account_agent_input != previous_agent {
+                if !agent_supports_plan_accounts(&self.account_agent_input) {
+                    self.account_auth_mode_input = AccountAuthMode::Api;
+                }
+                self.account_api_env_input = default_api_key_env(&self.account_agent_input)
+                    .unwrap_or_default()
+                    .to_owned();
+            }
+            let plan_supported = agent_supports_plan_accounts(&self.account_agent_input);
+            if !plan_supported {
+                self.account_auth_mode_input = AccountAuthMode::Api;
+            }
+            ui.add_enabled(
+                plan_supported,
+                egui::Button::selectable(
+                    self.account_auth_mode_input == AccountAuthMode::Plan,
+                    tr("プラン"),
+                ),
+            )
+            .clicked()
+            .then(|| self.account_auth_mode_input = AccountAuthMode::Plan);
+            if ui
+                .selectable_label(self.account_auth_mode_input == AccountAuthMode::Api, "API")
+                .clicked()
+            {
+                self.account_auth_mode_input = AccountAuthMode::Api;
+                if self.account_api_env_input.is_empty() {
+                    self.account_api_env_input = default_api_key_env(&self.account_agent_input)
+                        .unwrap_or_default()
+                        .to_owned();
+                }
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.account_name_input)
+                    .hint_text(tr("例: 仕事"))
+                    .desired_width(130.0),
+            );
+            egui::ComboBox::from_id_salt("account-badge")
+                .selected_text(format!(
+                    "{} {}",
+                    self.account_badge_input.icon(),
+                    self.account_badge_input.label()
+                ))
+                .width(96.0)
+                .show_ui(ui, |ui| {
+                    for badge in AccountBadge::ALL {
+                        ui.selectable_value(
+                            &mut self.account_badge_input,
+                            badge,
+                            format!("{} {}", badge.icon(), badge.label()),
+                        );
+                    }
+                });
+            egui::ComboBox::from_id_salt("account-color")
+                .selected_text(
+                    RichText::new(self.account_color_input.label())
+                        .color(self.account_color_input.resolve(palette)),
+                )
+                .width(88.0)
+                .show_ui(ui, |ui| {
+                    for color in AccountColor::ALL {
+                        ui.selectable_value(
+                            &mut self.account_color_input,
+                            color,
+                            RichText::new(color.label()).color(color.resolve(palette)),
+                        );
+                    }
+                });
+        });
+        ui.add_space(4.0);
+        match self.account_auth_mode_input {
+            AccountAuthMode::Plan => {
+                ui.horizontal_wrapped(|ui| {
+                    if icon_text_button(ui, ICON_LOGIN, tr("新規作成してログイン")).clicked()
+                    {
+                        self.create_and_login_plan_account();
+                    }
+                    if icon_text_button(ui, ICON_ADD, tr("フォルダを選んで追加")).clicked()
+                    {
+                        self.choose_agent_account_folder();
+                    }
+                });
+            }
+            AccountAuthMode::Api => {
+                ui.horizontal_wrapped(|ui| {
+                    let current_env = if self.account_api_env_input.is_empty() {
+                        default_api_key_env(&self.account_agent_input)
+                            .unwrap_or(CLAUDE_API_KEY_ENV)
+                            .to_owned()
+                    } else {
+                        self.account_api_env_input.clone()
+                    };
+                    egui::ComboBox::from_id_salt("account-api-env")
+                        .selected_text(&current_env)
+                        .width(175.0)
+                        .show_ui(ui, |ui| {
+                            for env_name in SUPPORTED_API_KEY_ENVS {
+                                ui.selectable_value(
+                                    &mut self.account_api_env_input,
+                                    (*env_name).to_owned(),
+                                    *env_name,
+                                );
+                            }
+                        });
+                    ui.checkbox(&mut self.account_use_keychain_input, tr("Keychain に保存"));
+                    if self.account_use_keychain_input {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.account_api_secret_input)
+                                .password(true)
+                                .hint_text(tr("API キーを入力"))
+                                .desired_width(180.0),
+                        );
+                    } else {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.account_source_env_input)
+                                .hint_text(tr("参照する環境変数名（任意）"))
+                                .desired_width(190.0),
+                        );
+                    }
+                    if icon_text_button(ui, ICON_ADD, tr("API アカウントを追加")).clicked()
+                    {
+                        self.add_api_agent_account();
+                    }
+                });
+            }
+        }
+        // Project & Project Group account bindings
+        if !self.accounts.accounts.is_empty()
+            && (!self.session_arrangement.groups.is_empty() || !self.store.projects.is_empty())
+        {
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new(tr("プロジェクト・グループ別のアカウント固定")).strong());
+            ui.label(
+                RichText::new(tr(
+                    "会社用・個人用のグループやプロジェクトごとに使うアカウントを割り当てられます。「固定」をオンにすると他のアカウントでの誤起動を防ぎます。",
+                ))
+                .small()
+                .weak(),
+            );
+            ui.add_space(6.0);
+            let groups = self
+                .session_arrangement
+                .groups
+                .iter()
+                .map(|g| {
+                    (
+                        AccountBindingScope::Group(g.id),
+                        format!("[{}] {}", tr("グループ"), g.name),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let projects = self
+                .store
+                .projects
+                .iter()
+                .map(|p| (AccountBindingScope::Project(p.id), p.name.clone()))
+                .collect::<Vec<_>>();
+            let scopes = groups.into_iter().chain(projects).collect::<Vec<_>>();
+            let agents_with_accounts = AGENTS
+                .iter()
+                .copied()
+                .filter(|agent| !self.accounts.for_agent(agent).is_empty())
+                .collect::<Vec<_>>();
+            for (scope, scope_label) in scopes {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&scope_label).strong());
+                    for agent in &agents_with_accounts {
+                        let current = self.accounts.binding_for(scope, agent).cloned();
+                        let selected_account = current.as_ref().and_then(|b| b.account);
+                        let is_bound = current.is_some();
+                        let mut locked = current.as_ref().is_some_and(|b| b.locked);
+                        let candidates = self
+                            .accounts
+                            .for_agent(agent)
+                            .into_iter()
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let selected_text = if !is_bound {
+                            format!("{}: {}", agent_short_label(agent), tr("未設定"))
+                        } else if let Some(acc) =
+                            selected_account.and_then(|id| self.accounts.get(id))
+                        {
+                            format!("{}: {}", agent_short_label(agent), acc.menu_label())
+                        } else {
+                            format!("{}: {}", agent_short_label(agent), tr("このマシン"))
+                        };
+                        let mut next_choice: Option<Option<Option<Uuid>>> = None;
+                        egui::ComboBox::from_id_salt(("acct-bind", scope, *agent))
+                            .selected_text(selected_text)
+                            .width(175.0)
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(!is_bound, tr("未設定")).clicked() {
+                                    next_choice = Some(None);
+                                }
+                                if ui
+                                    .selectable_label(
+                                        is_bound && selected_account.is_none(),
+                                        tr("このマシン"),
+                                    )
+                                    .clicked()
+                                {
+                                    next_choice = Some(Some(None));
+                                }
+                                for acc in &candidates {
+                                    if ui
+                                        .selectable_label(
+                                            selected_account == Some(acc.id),
+                                            acc.menu_label(),
+                                        )
+                                        .clicked()
+                                    {
+                                        next_choice = Some(Some(Some(acc.id)));
+                                    }
+                                }
+                            });
+                        if let Some(choice) = next_choice {
+                            match choice {
+                                None => self.clear_account_binding(scope, agent),
+                                Some(acc_id) => {
+                                    self.set_account_binding(scope, agent, acc_id, locked);
+                                }
+                            }
+                        }
+                        if is_bound && ui.checkbox(&mut locked, tr("固定")).changed() {
+                            self.set_account_binding(scope, agent, selected_account, locked);
+                        }
+                    }
+                });
+            }
+        }
+    }
 }

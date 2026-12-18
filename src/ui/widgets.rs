@@ -1800,8 +1800,8 @@ pub(crate) fn account_chip(
     } else {
         account.color.resolve(palette)
     };
-    let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26);
-    let stroke = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110);
+    let fill = accent.gamma_multiply(0.12);
+    let stroke = accent.gamma_multiply(0.45);
     let text = if compact {
         format!("{} {}", account.badge_icon(), account.name)
     } else {
@@ -1818,11 +1818,7 @@ pub(crate) fn account_chip(
         .corner_radius(egui::CornerRadius::same(4))
         .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .size(if compact { 10.5 } else { 11.5 })
-                    .color(accent),
-            )
+            ui.label(RichText::new(text).size(11.5).color(accent))
         })
         .response
         .on_hover_text(tf!(
