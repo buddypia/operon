@@ -1768,6 +1768,56 @@ impl OperonApp {
         self.save_pinned_launch();
     }
 
+    /// The plain terminal on the sheet's agent row: its mark and its name,
+    /// framed like an agent. Pressing it starts a terminal with no AI right
+    /// away rather than choosing it, since a terminal has no options to set.
+    fn ui_terminal_choice(&self, ui: &mut egui::Ui, project: &Project) -> bool {
+        let palette = self.store.theme.palette();
+        let enabled = self.tools.tmux && !self.worktree_mutation_running(project.id);
+        let response = ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt("terminal-choice")
+                        .sense(egui::Sense::click()),
+                    |ui| {
+                        ui.style_mut().interaction.selectable_labels = false;
+                        egui::Frame::new()
+                            .fill(palette.card)
+                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
+                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if let Some(texture) =
+                                        session_mark_texture(ui.ctx(), "terminal")
+                                    {
+                                        ui.add(egui::Image::new((
+                                            texture.id(),
+                                            egui::vec2(16.0, 16.0),
+                                        )));
+                                    }
+                                    ui.label(RichText::new(agent_short_label("terminal")).strong());
+                                });
+                            });
+                    },
+                )
+                .response
+            })
+            .inner;
+        let hint = if self.tools.tmux {
+            tr("AI を起動せずにターミナルだけ開きます")
+        } else {
+            tr("tmux が必要です")
+        };
+        response
+            .on_hover_text(hint)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            && enabled
+    }
+
     /// One agent on the sheet's single row: its mark, its name, and whether
     /// this Mac can run it. The whole frame is the button.
     pub(crate) fn ui_agent_choice(&mut self, ui: &mut egui::Ui, agent: &str) {
@@ -2062,14 +2112,19 @@ impl OperonApp {
     /// The launch sheet's body: agent, request, where to work, and the folded
     /// detail. The footer — notices, the acknowledgement, the launch button —
     /// is `ui_launch_footer`, outside the sheet's scroll area.
-    pub(crate) fn ui_launch_form(&mut self, ui: &mut egui::Ui, project: &Project) {
+    ///
+    /// Returns whether the terminal choice was pressed: it starts a plain
+    /// terminal at once, as the footer's 「ターミナルだけ開く」 does.
+    pub(crate) fn ui_launch_form(&mut self, ui: &mut egui::Ui, project: &Project) -> bool {
         let palette = self.store.theme.palette();
         ui.label(
             RichText::new(tr("エージェント"))
                 .strong()
                 .color(palette.text_strong),
         );
+        let mut terminal_only = false;
         ui.horizontal_wrapped(|ui| {
+            terminal_only = self.ui_terminal_choice(ui, project);
             for agent in ["codex", "claude", "gemini"] {
                 self.ui_agent_choice(ui, agent);
             }
@@ -2442,6 +2497,7 @@ impl OperonApp {
                         });
                 });
             });
+        terminal_only
     }
 
     /// Under the sheet's scroll area: what the launch will do, what stops it,
@@ -2669,15 +2725,16 @@ impl OperonApp {
                             choose_folder = self.ui_launch_sheet_without_project(ui, palette);
                             return;
                         };
-                        egui::ScrollArea::vertical()
+                        terminal_only = egui::ScrollArea::vertical()
                             .id_salt("launch-sheet-body")
                             .max_height((screen.height() * 0.8 - 200.0).max(160.0))
                             .auto_shrink([false, true])
-                            .show(ui, |ui| self.ui_launch_form(ui, project));
+                            .show(ui, |ui| self.ui_launch_form(ui, project))
+                            .inner;
                         ui.separator();
                         let (pressed, empty) = self.ui_launch_footer(ui, project);
                         launch |= pressed;
-                        terminal_only = empty;
+                        terminal_only = empty || terminal_only;
                     });
             });
         if close {
