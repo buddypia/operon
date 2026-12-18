@@ -571,6 +571,7 @@ pub(crate) struct OperonApp {
     /// cleared by a launch and by `select_agent`.
     pub(crate) resume_conversation_input: String,
     pub(crate) recent_agent_settings: RecentAgentSettings,
+    pub(crate) agent_models: AgentModelCatalog,
     pub(crate) acknowledged_launch: Option<LaunchAcknowledgement>,
     pub(crate) session_path_input: String,
     pub(crate) session_path_project: Option<Uuid>,
@@ -1111,6 +1112,7 @@ impl OperonApp {
         app._instance_locks = instance_locks;
         // The real app only: a test's store has no model to look for.
         app.check_model_readiness();
+        app.refresh_agent_models();
         app.store_retry_pending = migration.durability_retry_needed;
         if migration.durability_retry_needed {
             app.durability_warning = Some(
@@ -1325,6 +1327,7 @@ impl OperonApp {
             agent_extra_args_input,
             resume_conversation_input: String::new(),
             recent_agent_settings,
+            agent_models: AgentModelCatalog::default(),
             acknowledged_launch: None,
             session_path_input: String::new(),
             session_path_project: None,
@@ -2859,6 +2862,7 @@ impl OperonApp {
                 } => {
                     self.background_tasks.remove(&BackgroundKey::ToolStatus);
                     self.tools = status;
+                    self.refresh_agent_models();
                     if let Some(notice) = path_notice {
                         self.brief_notice = None;
                         self.notice = Some(notice);
@@ -7272,6 +7276,7 @@ impl eframe::App for OperonApp {
         if !dragging {
             self.track_agent_snapshot(Instant::now());
         }
+        self.agent_models.poll();
         self.sync_remote_bridge();
         if self.last_session_refresh.elapsed() >= SESSION_POLL_INTERVAL {
             self.retry_pending_store();

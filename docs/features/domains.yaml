@@ -36,7 +36,7 @@ domains:
     owns: 起動コマンドの組み立てと安全性の検査、起動オプションとアカウントの記憶、新しいセッションの起動先の選択、Operon agents コマンド、待機中のエージェントへの一斉送信、各 CLI の会話記録の読み取り・復元・ハンドオフ、共有セッションアーカイブ。
     excludes: 起動後のセッションの状態や停止はセッション、プロジェクトから学んだ知識の検索はナレッジ、起動の前提になる worktree の作成はプロジェクトとコードが担当する。
     adjacent: sessions code knowledge shell data
-    modules: src/agents.rs src/agents/settings.rs src/agents/accounts.rs src/app/launch_menu.rs src/app/launch_projects.rs src/tmux/control.rs src/app/broadcast.rs src/app/agent_snapshot.rs src/cli.rs src/history.rs src/transcript.rs
+    modules: src/agents.rs src/agents/models.rs src/agents/settings.rs src/agents/accounts.rs src/app/launch_menu.rs src/app/launch_projects.rs src/tmux/control.rs src/app/broadcast.rs src/app/agent_snapshot.rs src/cli.rs src/history.rs src/transcript.rs
 
   - id: code
     title: プロジェクトとコード

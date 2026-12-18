@@ -1460,6 +1460,7 @@ impl OperonApp {
             },
         };
         self.recent_agent_settings.last_selected_agent = Some(agent.clone());
+        record_recent_model(&mut self.recent_agent_settings, &agent, &settings.model);
         self.recent_agent_settings.agents.insert(agent, settings);
     }
 
@@ -1503,32 +1504,21 @@ impl OperonApp {
                 .handoff
                 .insert(target.to_owned(), HandoffLaunchSettings::default());
         }
+        let mut changed = false;
+        let model_options = self.handoff_model_options(target);
         let Some(launch) = self.recent_agent_settings.handoff.get_mut(target) else {
             return;
         };
-        let mut changed = false;
         ui.horizontal(|ui| {
             if agent_accepts_model(target) {
-                ui.label(
-                    RichText::new(tr("モデル（任意）"))
-                        .size(12.0)
-                        .color(palette.text_muted),
+                changed |= launch_menu::ui_handoff_model_picker(
+                    ui,
+                    palette,
+                    card_id,
+                    target,
+                    &mut launch.model,
+                    &model_options,
                 );
-                let response = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut launch.model)
-                            .char_limit(MAX_FIELD_STRING_LEN)
-                            .hint_text(tr("既定のモデルを使う"))
-                            .desired_width(170.0),
-                    )
-                    .on_hover_ui(|ui| {
-                        let name = agent_choice_copy(target).0;
-                        ui.label(tf!(
-                            "{p0} への Handoff で使うモデル。空欄なら {p0} の既定のモデルです。",
-                            p0 = name
-                        ));
-                    });
-                changed |= response.lost_focus();
             }
             if !efforts.is_empty() {
                 ui.label(
@@ -2430,19 +2420,7 @@ impl OperonApp {
                             .desired_width(240.0),
                     );
                 });
-                if agent_accepts_model(&self.selected_agent) {
-                    ui.horizontal(|ui| {
-                        ui.label(tr("モデル（任意）"));
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.agent_model_input)
-                                .hint_text(tr("既定のモデルを使う"))
-                                .desired_width(170.0),
-                        );
-                        if response.lost_focus() {
-                            self.persist_recent_agent_settings();
-                        }
-                    });
-                }
+                self.ui_launch_model_row(ui);
                 self.ui_launch_options(ui, palette);
                 if self.selected_agent != "custom" {
                     ui.horizontal(|ui| {

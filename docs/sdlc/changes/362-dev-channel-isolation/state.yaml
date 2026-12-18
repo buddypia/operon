@@ -1,0 +1,33 @@
+# The state of change 362. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "2 3"
+  questions: "2 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "local-data status-detection"
+  remaining: "filed"
+
+resume: "Open the PR for feature/362-dev-channel-isolation, wait for CI, and merge on the person's approval."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; cargo test --locked through the runner, with main up to changes 363 and 364 merged in: 1848 passed, 0 failed, 6 ignored. CI on e637b18, before those merges: 1836 passed, 0 failed, 6 ignored. Earlier whole runs here, with other sessions holding the load average at 15 to 39, each failed one to four deadline tests that pass alone (filed as #69)"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 (4 breached, none at propose, none moved by this change)"
+  release-binary: "machine pending touches src/config.rs, src/store.rs, src/tmux.rs and src/tmux/hooks.rs; repackage /Applications/Operon.app after merge. bash scripts/package-macos.sh --dev rebuilt the development bundle from this tree: local.operon.dev, Operon Dev, OperonDev, codesign verified. Opened three times beside the running stable app and quit again: the stable process stayed up, the shared Claude and Codex settings and the stable install's agent-hooks were byte-identical before and after, and the development install wrote only its own data directory. Not observed: a tmux call from the running app, which made none that a logging operon-dev server saw in 15 s with no session open"
+  guards-verified-by-mutation: "machine passed 14 of 14 caught on the tree with changes 363 and 364 merged in, the sweep CI re-runs: python3 docs/sdlc/changes/362-dev-channel-isolation/mutations.py. 23 of 23 with OPERON_362_EVERY_MUTATION set, with change 363 merged in, in 389 s here. All 23 ran past the 900 s CI gives one obligation, a rebuild for each mutation in a Rust source at about 69 s there, so the file keeps the five that rebuild nothing and nine that do unless told otherwise. The model check alone catches the 6 store mutations"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

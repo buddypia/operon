@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: bash scripts/package-macos.sh [--full]
+# Usage: bash scripts/package-macos.sh [--full] [--dev]
 # Produces a self-contained .app bundle under dist/.
 # --full or OPERON_FULL_PACKAGE=1 also runs cargo test --locked, which otherwise
 # runs in CI before the merge into main (change 128).
+# --dev produces dist/Operon Dev.app instead: the development install, which
+# keeps its own data and its own tmux server and runs beside the stable one
+# (change 362).
 
 full_mode=0
+dev_mode=0
 for arg in "$@"; do
   if [[ "$arg" == "--full" ]]; then
     full_mode=1
+  fi
+  if [[ "$arg" == "--dev" ]]; then
+    dev_mode=1
   fi
 done
 if [[ "${OPERON_FULL_PACKAGE:-0}" == "1" ]]; then
@@ -18,7 +25,24 @@ fi
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 dist_dir="${OPERON_DIST_DIR:-$repo_root/dist}"
-bundle="$dist_dir/Operon.app"
+# What tells the two installs apart (change 362). The same binary goes into
+# both; it reads which one it is off its own file name, so `dev_executable_name`
+# is `DEV_EXECUTABLE_NAME` in src/config.rs and
+# `the_development_bundle_is_named_as_the_app_reads_it` holds the two together.
+# The name also keeps `pgrep -x Operon` and `tell application "Operon"`, which
+# the release and channel scripts quit the stable install with, off this one.
+dev_executable_name="OperonDev"
+app_name="Operon"
+executable_name="Operon"
+bundle_identifier="local.operon"
+icon_master="$repo_root/assets/operon-icon-1024.png"
+if [[ "$dev_mode" -eq 1 ]]; then
+  app_name="Operon Dev"
+  executable_name="$dev_executable_name"
+  bundle_identifier="local.operon.dev"
+  icon_master="$repo_root/assets/operon-dev-icon-1024.png"
+fi
+bundle="$dist_dir/$app_name.app"
 binary="$repo_root/target/release/operon"
 lock_file="$dist_dir/.operon-package.lockfile"
 
@@ -64,18 +88,25 @@ fi
 cargo clippy --locked -- -D warnings 9>&-
 cargo build --release --locked 9>&-
 staging_root="$(mktemp -d "$dist_dir/.operon-package.XXXXXX")"
-staged_bundle="$staging_root/Operon.app"
+staged_bundle="$staging_root/$app_name.app"
 mkdir -p "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources"
-cp "$binary" "$staged_bundle/Contents/MacOS/Operon"
-cp "$repo_root/assets/Operon.icns" "$staged_bundle/Contents/Resources/Operon.icns"
-cp "$repo_root/assets/operon-icon-1024.png" "$staged_bundle/Contents/Resources/operon-icon-1024.png"
+cp "$binary" "$staged_bundle/Contents/MacOS/$executable_name"
+# The resources keep one name in both bundles: the app asks its bundle for
+# `operon-icon-1024` by that name. The development install's icon is built here
+# from its master rather than kept as a second 1.7 MB .icns.
+if [[ "$dev_mode" -eq 1 ]]; then
+  bash "$repo_root/scripts/make-icns.sh" "$icon_master" "$staged_bundle/Contents/Resources/Operon.icns" 9>&-
+else
+  cp "$repo_root/assets/Operon.icns" "$staged_bundle/Contents/Resources/Operon.icns"
+fi
+cp "$icon_master" "$staged_bundle/Contents/Resources/operon-icon-1024.png"
 plist="$staged_bundle/Contents/Info.plist"
 plutil -create xml1 "$plist"
-plutil -insert CFBundleDisplayName -string "Operon" "$plist"
-plutil -insert CFBundleExecutable -string "Operon" "$plist"
-plutil -insert CFBundleIdentifier -string "local.operon" "$plist"
+plutil -insert CFBundleDisplayName -string "$app_name" "$plist"
+plutil -insert CFBundleExecutable -string "$executable_name" "$plist"
+plutil -insert CFBundleIdentifier -string "$bundle_identifier" "$plist"
 plutil -insert CFBundleIconFile -string "Operon" "$plist"
-plutil -insert CFBundleName -string "Operon" "$plist"
+plutil -insert CFBundleName -string "$app_name" "$plist"
 plutil -insert CFBundlePackageType -string "APPL" "$plist"
 plutil -insert CFBundleShortVersionString -string "0.1.0" "$plist"
 plutil -insert CFBundleVersion -string "1" "$plist"
@@ -124,7 +155,7 @@ codesign --verify --deep --strict "$staged_bundle"
 bash "$repo_root/scripts/replace-macos-bundle.sh" \
   "$staged_bundle" \
   "$bundle" \
-  "$dist_dir/Operon.previous.app"
+  "$dist_dir/$app_name.previous.app"
 
 echo "Created: $bundle"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$bundle" 2>/dev/null || true

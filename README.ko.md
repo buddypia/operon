@@ -492,6 +492,29 @@ bash scripts/operon-channel.sh stable --rollback # 이전 stable 번들로 롤�
 에이전트 세션은 `tmux`에서 계속 실행되므로 `canary`와 `stable` 사이를 전환해도
 실행 중인 세션이 끊기지 않고 그대로 다시 연결됩니다.
 
+### 안정판 옆에서 개발판 실행하기
+
+`canary`와 `stable`은 위치만 다른 같은 앱입니다(bundle ID, 데이터, `tmux` 서버가
+공통). 그래서 동시에 실행할 수 있는 것은 한쪽뿐입니다. 개발판은 별도의 앱이므로
+안정판을 켜 둔 채 나란히 쓸 수 있습니다.
+
+| | 안정판 | 개발판 |
+| --- | --- | --- |
+| 번들 | `Operon.app`(`local.operon`) | `Operon Dev.app`(`local.operon.dev`) |
+| 데이터 | `~/Library/Application Support/com.local.operon/` | `~/Library/Application Support/com.local.operon-dev/` |
+| `tmux` 서버 | 기본 서버 | `tmux -L operon-dev` |
+
+```sh
+bash scripts/operon-channel.sh dev --build   # dist/Operon Dev.app을 빌드해 안정판 옆에서 열기
+bash scripts/package-macos.sh --dev          # 개발판 번들만 빌드
+OPERON_CHANNEL=dev cargo run                 # 번들 없이 개발판 데이터로 실행
+```
+
+개발판은 빈 상태에서 시작합니다(프로젝트, 세션, 설정, 원격 페어링, 검색 모델이
+모두 별도). 각 CLI 설정(`~/.claude`, `~/.codex` 등)에 있는 훅 등록은 공유 파일이므로,
+훅이 켜진 안정판이 이 Mac에 있는 동안 개발판은 그 파일을 건드리지 않습니다. 훅
+스크립트는 페인을 시작한 쪽에 보고하므로 개발판 세션의 이벤트는 개발판에 전달됩니다.
+
 ## 개인정보
 
 Operon 자체는 텔레메트리, 계정, 클라우드 서비스를 전혀 사용하지 않습니다.

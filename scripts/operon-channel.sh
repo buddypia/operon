@@ -5,6 +5,11 @@
 #   canary           dist/Operon.app (built from the current checkout for live verification)
 #   stable           /Applications/Operon Stable.app (promoted from a verified canary bundle)
 #
+# Canary and stable are one install: the same data and the same tmux sessions,
+# so only one of them runs at a time. The development install is the other one
+# (change 362): dist/Operon Dev.app keeps its own data and its own tmux server
+# and runs beside whichever of those two is open.
+#
 # Subcommands:
 #   status                           Show repo HEAD, running process, and canary/stable stamps
 #   canary [--build|-b] [--full] [--no-open]
@@ -13,6 +18,8 @@
 #                                    Launch stable, promote canary to stable, or roll back stable
 #   promote [--no-open] [--open]     Alias for `stable --promote`
 #   rollback [--no-open]             Alias for `stable --rollback`
+#   dev [--build|-b] [--full] [--no-open]
+#                                    Build (if requested or missing) and launch the development install
 #   quit                             Quit any running Operon and wait for single-instance lock release
 #
 # Exit codes:
@@ -67,6 +74,7 @@ dist_dir="${OPERON_DIST_DIR:-$repo_root/dist}"
 canary_app="${OPERON_CANARY_APP:-$dist_dir/Operon.app}"
 stable_app="${OPERON_STABLE_APP:-/Applications/Operon Stable.app}"
 stable_prev_app="${OPERON_STABLE_PREVIOUS_APP:-$dist_dir/Operon.stable-previous.app}"
+dev_app="${OPERON_DEV_APP:-$dist_dir/Operon Dev.app}"
 
 packager="${OPERON_PACKAGER:-${OPERON_PACKAGE_SCRIPT:-$repo_root/scripts/package-macos.sh}}"
 replace_script="${OPERON_REPLACE_SCRIPT:-$script_dir/replace-macos-bundle.sh}"
@@ -110,6 +118,9 @@ Subcommands:
                                    Switch to stable, promote canary to stable, or roll back stable
   promote [--no-open] [--open]     Alias for 'stable --promote'
   rollback [--no-open]             Alias for 'stable --rollback'
+  dev [--build|-b] [--full] [--no-open]
+                                   Build (when --build is passed or bundle is missing) and open the
+                                   development install, beside canary or stable
   quit                             Quit running Operon and wait for lock release
   help, --help, -h                 Show this help
 
@@ -118,6 +129,7 @@ Environment overrides:
   OPERON_CANARY_APP                Canary bundle path (default: $OPERON_DIST_DIR/Operon.app)
   OPERON_STABLE_APP                Stable bundle path (default: /Applications/Operon Stable.app)
   OPERON_STABLE_PREVIOUS_APP       Stable rollback bundle path (default: $OPERON_DIST_DIR/Operon.stable-previous.app)
+  OPERON_DEV_APP                   Development bundle path (default: $OPERON_DIST_DIR/Operon Dev.app)
   OPERON_QUIT_WAIT_SECONDS         Seconds to wait for running Operon to exit (default: 10)
 EOF
 }
@@ -143,13 +155,45 @@ print_channel_line() {
   printf '%s: %s (%s)\n' "$label" "$app" "$commit"
 }
 
-# Match both packaged `.app` bundles (`Contents/MacOS/Operon`) and cargo builds (`operon`).
+# Whether a process is the development install by what it was started with:
+# OPERON_CHANNEL=dev, the second half of the app's own rule (Channel::detect).
+# A cargo build is named `operon` for either install, and only this tells the
+# two apart. Nothing of the environment is printed.
+started_as_dev() {
+  local shown
+  shown="$(ps -E -ww -o command= -p "$1" 2>/dev/null || true)"
+  [[ " $shown " =~ [[:space:]]OPERON_CHANNEL=dev[[:space:]] ]]
+}
+
+# The running processes of one install: `dev` for the development install,
+# otherwise the stable one. A packaged bundle (`Contents/MacOS/Operon`) or a
+# cargo build (`operon`) is the stable install unless it was started as the
+# development one; `OperonDev`, the name scripts/package-macos.sh --dev gives
+# its binary, always is the development install.
 running_operon_pids() {
-  local names="${OPERON_PROCESS_NAMES:-Operon operon}"
-  local name
-  for name in $names; do
-    pgrep -x "$name" 2>/dev/null || true
-  done | awk '!seen[$0]++'
+  local install=stable
+  if [ "${1:-}" = dev ]; then
+    install=dev
+  fi
+  local name pid started
+  {
+    if [ "$install" = dev ]; then
+      for name in ${OPERON_DEV_PROCESS_NAMES:-OperonDev}; do
+        pgrep -x "$name" 2>/dev/null || true
+      done
+    fi
+    for name in ${OPERON_PROCESS_NAMES:-Operon operon}; do
+      for pid in $(pgrep -x "$name" 2>/dev/null || true); do
+        started=stable
+        if started_as_dev "$pid"; then
+          started=dev
+        fi
+        if [ "$started" = "$install" ]; then
+          printf '%s\n' "$pid"
+        fi
+      done
+    done
+  } | awk '!seen[$0]++'
 }
 
 open_bundle() {
@@ -161,20 +205,28 @@ open_bundle() {
   fi
 }
 
+# $1 is `dev` to quit the development install; otherwise the stable one.
 quit_running_operon() {
+  local install="${1:-}"
   if [ -n "${OPERON_CHANNEL_QUIT_HOOK:-}" ]; then
-    "$OPERON_CHANNEL_QUIT_HOOK"
+    "$OPERON_CHANNEL_QUIT_HOOK" ${install:+"$install"}
     return 0
   fi
 
   local pids
-  pids="$(running_operon_pids)"
+  pids="$(running_operon_pids "$install")"
   if [ -z "$pids" ]; then
     return 0
   fi
 
-  if [ -z "${OPERON_PROCESS_NAMES:-}" ] && command -v osascript >/dev/null 2>&1; then
-    osascript -e 'tell application id "local.operon" to quit' >/dev/null 2>&1 || true
+  local bundle_id="local.operon"
+  local names_override="${OPERON_PROCESS_NAMES:-}"
+  if [ "$install" = dev ]; then
+    bundle_id="local.operon.dev"
+    names_override="${OPERON_DEV_PROCESS_NAMES:-}"
+  fi
+  if [ -z "$names_override" ] && command -v osascript >/dev/null 2>&1; then
+    osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1 || true
   fi
   # shellcheck disable=SC2086
   kill -TERM $pids 2>/dev/null || true
@@ -182,14 +234,14 @@ quit_running_operon() {
   local max_ticks=$((quit_wait_seconds * 10))
   local tick=0
   while [ "$tick" -lt "$max_ticks" ]; do
-    if [ -z "$(running_operon_pids)" ]; then
+    if [ -z "$(running_operon_pids "$install")" ]; then
       return 0
     fi
     sleep 0.1
     tick=$((tick + 1))
   done
 
-  if [ -z "$(running_operon_pids)" ]; then
+  if [ -z "$(running_operon_pids "$install")" ]; then
     return 0
   fi
 
@@ -230,6 +282,7 @@ cmd_status() {
 
   print_channel_line "canary" "$canary_app"
   print_channel_line "stable" "$stable_app"
+  print_channel_line "dev" "$dev_app"
 }
 
 cmd_canary() {
@@ -273,6 +326,52 @@ cmd_canary() {
     quit_running_operon
     open_bundle "$canary_app"
     printf 'Opened canary: %s (%s)\n' "$canary_app" "$(bundle_commit "$canary_app")"
+  fi
+}
+
+# The development install. Nothing else is quit: it shares no data, lock or
+# tmux server with canary or stable, so it opens beside whichever is running.
+cmd_dev() {
+  local need_build=0
+  local full_build=0
+  local no_open=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --build|-b) need_build=1 ;;
+      --full) need_build=1; full_build=1 ;;
+      --no-open) no_open=1 ;;
+      *)
+        echo "error: unknown option for dev: $1" >&2
+        usage >&2
+        exit 64
+        ;;
+    esac
+    shift
+  done
+
+  if [ "$need_build" -eq 1 ] || [ ! -d "$dev_app" ]; then
+    if [ ! -f "$packager" ]; then
+      echo "error: packager script not found at $packager" >&2
+      exit 66
+    fi
+    if [ "$full_build" -eq 1 ]; then
+      OPERON_DIST_DIR="$dist_dir" OPERON_LOCKED=1 OPERON_FAST_PACKAGE=0 bash "$packager" --dev --full
+    else
+      OPERON_DIST_DIR="$dist_dir" OPERON_LOCKED=1 OPERON_FAST_PACKAGE=1 bash "$packager" --dev
+    fi
+  fi
+
+  if [ ! -d "$dev_app" ]; then
+    echo "error: development bundle is missing at $dev_app" >&2
+    exit 66
+  fi
+
+  if [ "$no_open" -eq 1 ]; then
+    printf 'Dev ready: %s (%s)\n' "$dev_app" "$(bundle_commit "$dev_app")"
+  else
+    quit_running_operon dev
+    open_bundle "$dev_app"
+    printf 'Opened dev: %s (%s)\n' "$dev_app" "$(bundle_commit "$dev_app")"
   fi
 }
 
@@ -464,6 +563,9 @@ case "$subcmd" in
     ;;
   rollback)
     cmd_rollback "$@"
+    ;;
+  dev)
+    cmd_dev "$@"
     ;;
   quit)
     cmd_quit "$@"

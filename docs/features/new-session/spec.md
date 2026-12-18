@@ -51,6 +51,7 @@
   - `src/agents.rs::typed_launch_arguments`: validation of typed switches.
   - `src/agents.rs::launch_command_resuming`: resume with merged options.
   - `src/agents.rs::commit_message_command`, `ai_diff_review_command`, `knowledge_judge_command`: read-only, ephemeral one-shot CLI helpers with calibrated reasoning effort (`low` / `medium`).
+  - `src/agents/models.rs::AgentModelCatalog`, `AgentModelOption`: dynamic per-CLI model discovery (Codex cache, `agy models`, `grok models`, Claude aliases) merged with MRU.
   - `src/agents/settings.rs::RecentAgentSettings`, `PinnedLaunch`, `sanitize_agent_launch_settings`: remembered and pinned settings.
   - `src/util.rs::parallel_arena_agents`, `arena_worktree_branch_name`: the arena's agents and branches.
   - `src/config.rs::PROMPT_TEMPLATES_RELATIVE_DIR`, `LAUNCH_EXTRA_ARGS_MAX_CHARS`: template directory and argument ceiling.

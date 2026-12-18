@@ -1,11 +1,13 @@
 use crate::*;
 
 mod accounts;
+mod models;
 mod settings;
 
 // Which login a session runs under is part of how it is launched, so it lives
 // beside the launch and is reachable by symbol name like everything else.
 pub(crate) use accounts::*;
+pub(crate) use models::*;
 pub(crate) use settings::*;
 
 pub(crate) fn agent_shell_command(agent: &str, goal: &str) -> String {

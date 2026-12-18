@@ -565,6 +565,31 @@ bash scripts/operon-channel.sh stable --rollback # restore the previous stable b
 Because agent sessions run in `tmux`, quitting and switching between `canary`
 and `stable` leaves live sessions running and reattaches them on launch.
 
+### Run a development build beside the stable app
+
+`canary` and `stable` are one app in two places — same bundle ID, same data,
+same `tmux` server — so only one of them runs at a time. The development
+install is a separate app that stays open beside it:
+
+| | Stable | Development |
+| --- | --- | --- |
+| Bundle | `Operon.app` (`local.operon`) | `Operon Dev.app` (`local.operon.dev`) |
+| Data | `~/Library/Application Support/com.local.operon/` | `~/Library/Application Support/com.local.operon-dev/` |
+| `tmux` server | the default one | `tmux -L operon-dev` |
+
+```sh
+bash scripts/operon-channel.sh dev --build   # package dist/Operon Dev.app and open it beside the stable app
+bash scripts/package-macos.sh --dev          # build the development bundle only
+OPERON_CHANNEL=dev cargo run                 # unbundled, against the development data
+```
+
+The development install starts empty: its own projects, sessions, settings,
+remote pairing and search model. The hook registrations in each CLI's own
+settings (`~/.claude`, `~/.codex`, …) are shared files, so while a stable
+install with hooks turned on exists on the Mac the development install leaves
+them alone; events from a development session still reach the development
+install, because the hook script reports to whichever install started the pane.
+
 ## Privacy
 
 Operon itself uses no telemetry, account, or cloud service. Coding agents
