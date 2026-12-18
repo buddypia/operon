@@ -115832,6 +115832,11 @@ pub(crate) fn remote_358_workspace_actions_need_full_control() {
             path: "~/dev".to_owned(),
             group_id: None,
         },
+        RemoteCommand::SetSessionArchived {
+            request_id: "d".to_owned(),
+            session_id: Uuid::new_v4(),
+            archived: true,
+        },
     ];
     for command in &commands {
         assert!(RemoteWorkspaceAction::from_command(command).is_some());
@@ -115870,6 +115875,7 @@ pub(crate) fn remote_358_snapshot_carries_groups_and_column_order() {
         }],
         project_order: vec![c, a],
         launch_choices: vec!["terminal".to_owned(), "claude".to_owned()],
+        archived_sessions: Vec::new(),
     };
     let event = crate::remote::bridge::snapshot_event(
         None,
@@ -115963,6 +115969,124 @@ pub(crate) fn remote_358_window_carries_out_remote_workspace_actions() {
             Err("tmux が必要です。「設定」を開いてください。".to_owned())
         );
         assert_eq!(app.store.sessions.len(), before);
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn remote_session_archive_syncs_mac_workspace_tabs_and_snapshot() {
+    use crate::remote::protocol::*;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-session-archive-sync");
+        let (mut app, first, second) = app_with_two_sessions(&root);
+        let project_id = app.store.projects[0].id;
+        app.workspace_project = Some(project_id);
+        app.sync_workspace_live_sessions();
+
+        assert!(
+            app.project_tab_sessions(project_id)
+                .iter()
+                .any(|s| s.id == first),
+            "live session starts open in Mac workspace"
+        );
+        assert!(app.remote_layout().archived_sessions.is_empty());
+
+        // Missing session is refused.
+        let missing =
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::SetSessionArchived {
+                session_id: Uuid::new_v4(),
+                archived: true,
+            });
+        assert_eq!(missing, Err("セッションが見つかりません。".to_owned()));
+
+        // Archiving from iOS closes the Mac workspace tab without stopping the session.
+        assert_eq!(
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::SetSessionArchived {
+                session_id: first,
+                archived: true,
+            }),
+            Ok(None)
+        );
+        assert!(
+            !app.project_tab_sessions(project_id)
+                .iter()
+                .any(|s| s.id == first),
+            "archived session tab is closed on Mac"
+        );
+        assert_eq!(
+            app.store
+                .sessions
+                .iter()
+                .find(|s| s.id == first)
+                .map(|s| &s.status),
+            Some(&SessionStatus::Active),
+            "archiving keeps the Mac session running"
+        );
+        let layout = app.remote_layout();
+        assert_eq!(layout.archived_sessions, vec![first]);
+        let snapshot = app.agent_snapshot(0);
+        let event = crate::remote::bridge::snapshot_event(
+            None,
+            RemotePermissionMode::FullControl,
+            &snapshot,
+            &layout,
+        );
+        let RemoteEvent::Snapshot { sessions, .. } = event else {
+            panic!("not a snapshot");
+        };
+        assert!(sessions.iter().find(|s| s.id == first).unwrap().archived);
+        assert!(!sessions.iter().find(|s| s.id == second).unwrap().archived);
+
+        // Unarchiving from iOS reopens the Mac workspace tab.
+        assert_eq!(
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::SetSessionArchived {
+                session_id: first,
+                archived: false,
+            }),
+            Ok(None)
+        );
+        assert!(
+            app.project_tab_sessions(project_id)
+                .iter()
+                .any(|s| s.id == first),
+            "unarchived session tab reopens on Mac"
+        );
+        assert!(app.remote_layout().archived_sessions.is_empty());
+
+        // A pinned session cannot be archived remotely.
+        app.toggle_session_pin(first);
+        let pinned_refused =
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::SetSessionArchived {
+                session_id: first,
+                archived: true,
+            });
+        assert!(pinned_refused.is_err());
+        assert!(
+            app.project_tab_sessions(project_id)
+                .iter()
+                .any(|s| s.id == first),
+            "pinned session stays open"
+        );
+
+        // Closing a tab directly on Mac is reflected as archived in remote_layout.
+        app.close_session_tab(second);
+        assert_eq!(app.remote_layout().archived_sessions, vec![second]);
+
+        // Older wire payloads without `archived` default to false.
+        let legacy: RemoteSessionEntry = serde_json::from_str(
+            r#"{"id":"00000000-0000-0000-0000-000000000001","project_id":"00000000-0000-0000-0000-000000000002","name":"s","agent":"terminal","branch":null,"state":"idle"}"#,
+        )
+        .unwrap();
+        assert!(!legacy.archived);
+        let wire: RemoteCommand = serde_json::from_str(
+            r#"{"type":"set_session_archived","request_id":"r1","session_id":"00000000-0000-0000-0000-000000000001","archived":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            wire,
+            RemoteCommand::SetSessionArchived { archived: true, .. }
+        ));
+
         fs::remove_dir_all(&root).ok();
     });
 }
@@ -116395,6 +116519,288 @@ pub(crate) fn tmux_command_unsets_nested_tmux_env_vars() {
         removed.contains(&std::ffi::OsStr::new("TMUX_PANE")),
         "tmux_command should remove TMUX_PANE: {removed:?}"
     );
+}
+
+/// tmux on a server that is not this run's, which `tmux_command` cannot name:
+/// through `sh`, as in `a_session_a_test_starts_is_not_on_the_persons_tmux_server`.
+/// Whether it succeeded.
+fn suite_tmux_363_tmux(socket: &str, arguments: &str) -> bool {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", &format!("tmux -L \"$1\" {arguments}"), "sh", socket])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE");
+    run_command_with_timeout(&mut command, Duration::from_secs(5))
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
+/// Whether a tmux server answers on `socket`. `list-sessions` starts none.
+fn suite_tmux_363_server_answers(socket: &str) -> bool {
+    suite_tmux_363_tmux(socket, "list-sessions")
+}
+
+/// Whether the server on `socket` is gone within five seconds. The watcher
+/// releases it once the run's process is gone, which is a moment after the
+/// run is seen to end.
+fn suite_tmux_363_server_is_released(socket: &str) -> bool {
+    for _ in 0..100 {
+        if !suite_tmux_363_server_answers(socket) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// `scripts/suite-tmux.sh <command>`, the way cargo's runner starts it.
+fn suite_tmux_363_script(command: &[&str]) -> Command {
+    let mut run = Command::new("bash");
+    run.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/suite-tmux.sh"))
+        .args(command)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE");
+    run
+}
+
+/// A run that starts a session nothing ends, says which server it is on, and
+/// then does `then`.
+fn suite_tmux_363_leaking_run(then: &str) -> Command {
+    suite_tmux_363_script(&[
+        "sh",
+        "-c",
+        &format!(
+            "tmux -L \"$OPERON_SUITE_TMUX_SOCKET\" new-session -d -s left-behind 'sleep 60' \
+             && echo \"$OPERON_SUITE_TMUX_SOCKET\"; {then}"
+        ),
+    ])
+}
+
+/// One at a time, for the tests that run the script against a real server.
+/// Every start of the script releases the servers of runs that are gone, so
+/// run side by side one test's start would release the server another is
+/// waiting to see its own watcher release, and that wait would prove nothing.
+static SUITE_TMUX_363_ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn suite_tmux_363_one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    SUITE_TMUX_363_ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A tmux server holding one session nothing ends, as a run that was killed
+/// leaves it. Dropped, it is gone whatever the test concluded; and were the
+/// drop itself skipped, the session ends within the minute.
+struct SuiteTmux363Server(String);
+
+impl SuiteTmux363Server {
+    fn start(socket: String) -> Self {
+        assert!(
+            suite_tmux_363_tmux(&socket, "new-session -d -s held 'sleep 60'"),
+            "tmux サーバー「{socket}」を起動できません"
+        );
+        Self(socket)
+    }
+}
+
+impl Drop for SuiteTmux363Server {
+    fn drop(&mut self) {
+        // tmux leaves a killed server's socket file behind.
+        suite_tmux_363_tmux(
+            &self.0,
+            "display-message -p '#{socket_path}' | { read -r path; tmux -L \"$1\" kill-server; rm -f \"$path\"; }",
+        );
+    }
+}
+
+#[test]
+/// Change 363: a server's global environment is that of the first tmux that
+/// reached it. The shared server hid this — it kept whichever shell started it
+/// weeks earlier — and a server per run would give every pane the hook and
+/// account variables of the Operon session the suite happens to be run from.
+pub(crate) fn suite_tmux_363_the_suites_server_inherits_no_operon_session_from_its_shell() {
+    let command = tmux_command();
+    for key in MANAGED_TMUX_ENV_KEYS {
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == std::ffi::OsStr::new(key) && value.is_none()),
+            "tmux_command が {key} を引き継いでいます"
+        );
+    }
+}
+
+#[test]
+/// Change 363: the suite's tmux ran on one `-L operon_suite` server that every
+/// run in every worktree shared and none owned, so nothing could kill it: the
+/// one created on 25 November was still up on 17 December, holding the sessions
+/// 23 days of runs had left, and with them 340 of the machine's 511 ptys. A
+/// run's server is now named for the run, and cargo starts the suite through
+/// the script that has a watcher waiting to release it.
+pub(crate) fn suite_tmux_363_the_suite_runs_under_the_script_that_releases_its_server() {
+    let own = format!("operon_suite_{}", std::process::id());
+    let command = tmux_command();
+    let args: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(args[..2], ["-L".to_owned(), own.clone()], "{args:?}");
+    assert_eq!(
+        std::env::var("OPERON_SUITE_TMUX_SOCKET").ok().as_deref(),
+        Some(own.as_str()),
+        "この実行は scripts/suite-tmux.sh を通っていません（cargo から実行してください）"
+    );
+    let watched = Command::new("pgrep")
+        .args([
+            "-f",
+            &format!("suite-tmux\\.sh --watch {}$", std::process::id()),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        watched.status.success(),
+        "この実行の tmux サーバーを解放する見張りが動いていません"
+    );
+    // A second copy of this binary, which some tests start, is on its parent's
+    // server; a binary started without cargo is on one no other run shares,
+    // which the script's next start releases once that process is gone.
+    assert_eq!(suite_tmux_socket_from(Some("given".into()), 42), "given");
+    assert_eq!(suite_tmux_socket_from(None, 42), "operon_suite_42");
+}
+
+#[test]
+/// Change 363: whatever a run leaves on its server — sessions a background
+/// task started, a test that panicked before its `kill_tmux_session` — is
+/// released when the run is gone, and the run's own verdict reaches whoever
+/// asked unchanged.
+pub(crate) fn suite_tmux_363_a_run_ends_with_its_server_and_every_session_released() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let _one_at_a_time = suite_tmux_363_one_at_a_time();
+    let mut run = suite_tmux_363_leaking_run("exit 7");
+    let output = run_command_with_timeout(&mut run, Duration::from_secs(60)).unwrap();
+    let socket = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let _server = SuiteTmux363Server(socket.clone());
+    assert!(socket.starts_with("operon_suite_"), "{output:?}");
+    assert_ne!(
+        socket,
+        suite_tmux_socket(),
+        "入れ子の実行が外側の実行と同じサーバーを使っています"
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "実行の終了コードが変わりました: {output:?}"
+    );
+    assert!(
+        suite_tmux_363_server_is_released(&socket),
+        "実行が終わっても tmux サーバー「{socket}」が残っています"
+    );
+}
+
+#[test]
+/// Change 363: a run whose watcher died with it releases nothing, so the next
+/// run releases the server it left — and only that one: a server whose run is
+/// still going belongs to tests that are still using it.
+pub(crate) fn suite_tmux_363_the_next_run_releases_a_dead_runs_server_and_no_live_ones() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let _one_at_a_time = suite_tmux_363_one_at_a_time();
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut ended = Command::new("true").spawn().unwrap();
+    let ended_pid = ended.id();
+    ended.wait().unwrap();
+    let running = Running(Command::new("sleep").arg("60").spawn().unwrap());
+
+    let dead = SuiteTmux363Server::start(format!("operon_suite_{ended_pid}"));
+    let live = SuiteTmux363Server::start(format!("operon_suite_{}", running.0.id()));
+
+    let mut next = suite_tmux_363_script(&["true"]);
+    let output = run_command_with_timeout(&mut next, Duration::from_secs(60)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !suite_tmux_363_server_answers(&dead.0),
+        "終了した実行の tmux サーバー「{}」が解放されていません",
+        dead.0
+    );
+    assert!(
+        suite_tmux_363_server_answers(&live.0),
+        "実行中の tmux サーバー「{}」が落とされました",
+        live.0
+    );
+}
+
+#[test]
+/// Change 363: a hung run is ended by `kill -9` of its whole process group —
+/// scripts/run-bounded.sh at the merge gate's time limit, a mutation sweep at
+/// its own — which runs no cleanup in anything it reaches. The server, a
+/// daemon outside the group, used to be what was left; the watcher is outside
+/// the group too, and releases it.
+pub(crate) fn suite_tmux_363_a_run_killed_with_its_whole_group_still_releases_its_server() {
+    use std::os::unix::process::CommandExt;
+    if !tool_available("tmux") {
+        return;
+    }
+    let _one_at_a_time = suite_tmux_363_one_at_a_time();
+    let mut run = suite_tmux_363_leaking_run("sleep 30");
+    run.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = run.spawn().unwrap();
+    let mut socket = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut socket)
+        .unwrap();
+    let socket = socket.trim().to_owned();
+    let _server = SuiteTmux363Server(socket.clone());
+    assert!(
+        suite_tmux_363_server_answers(&socket),
+        "止める前の tmux サーバー「{socket}」がありません"
+    );
+
+    let killed = Command::new("/bin/kill")
+        .args(["-KILL", &format!("-{}", child.id())])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    child.wait().unwrap();
+    assert!(
+        suite_tmux_363_server_is_released(&socket),
+        "グループごと kill された実行の tmux サーバー「{socket}」が残っています"
+    );
+}
+
+#[test]
+/// Change 363: the servers the suite never starts are the ones a session
+/// starts by hand to try something — `ocprobe`, `opprobe2`, `wheel355probe`
+/// were found beside the suite's. The instruction every agent loads sends
+/// those through the same script.
+pub(crate) fn suite_tmux_363_agents_are_told_to_try_tmux_through_the_script() {
+    let agents =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("AGENTS.md")).unwrap();
+    let rule = agents
+        .lines()
+        .find(|line| line.contains("bash scripts/suite-tmux.sh"))
+        .expect("AGENTS.md が scripts/suite-tmux.sh を挙げていません");
+    for part in [
+        "only as `bash scripts/suite-tmux.sh <command>`",
+        "tmux -L \"$OPERON_SUITE_TMUX_SOCKET\"",
+        "Never start a server with a bare `tmux -L <name>`",
+    ] {
+        assert!(
+            rule.contains(part),
+            "AGENTS.md の規則に「{part}」がありません: {rule}"
+        );
+    }
 }
 
 // ── Change 365: a closed tab stops holding a terminal device ────────────────
