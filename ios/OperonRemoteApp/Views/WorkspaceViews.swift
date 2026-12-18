@@ -172,6 +172,7 @@ struct ProjectView: View {
     let projectId: String
     @State private var launching: String?
     @State private var launchError: String?
+    @State private var pickingModelForAgent: LaunchAgentTarget?
     @State private var showingArchived = false
 
     var body: some View {
@@ -195,13 +196,21 @@ struct ProjectView: View {
                     }
                     ForEach(manager.launchChoices, id: \.self) { choice in
                         Button {
-                            launch(choice)
+                            if agentAcceptsModel(choice) {
+                                pickingModelForAgent = LaunchAgentTarget(agent: choice)
+                            } else {
+                                launch(choice, model: nil)
+                            }
                         } label: {
                             HStack {
                                 Label(agentLabel(choice), systemImage: choice == "terminal" ? "terminal" : "sparkles")
                                 Spacer()
                                 if launching == choice {
                                     ProgressView()
+                                } else if agentAcceptsModel(choice) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(OperonPalette.textMuted)
                                 }
                             }
                         }
@@ -246,18 +255,114 @@ struct ProjectView: View {
         .background(OperonPalette.bgWindow)
         .refreshable { manager.refreshSnapshot() }
         .navigationTitle(manager.project(projectId)?.name ?? "プロジェクト")
+        .sheet(item: $pickingModelForAgent) { target in
+            LaunchModelSheet(
+                agent: target.agent,
+                options: manager.launchModels[target.agent] ?? []
+            ) { selectedModel in
+                launch(target.agent, model: selectedModel)
+            }
+        }
     }
 
-    private func launch(_ choice: String) {
+    private func launch(_ choice: String, model: String?) {
         launching = choice
         launchError = nil
-        manager.createSession(projectId: projectId, agent: choice) { result in
+        manager.createSession(projectId: projectId, agent: choice, model: model) { result in
             launching = nil
             switch result {
             case .success(let id):
                 if let id { router.open(.session(id)) }
             case .failure(let error):
                 launchError = error.message
+            }
+        }
+    }
+}
+
+private struct LaunchAgentTarget: Identifiable, Hashable {
+    let agent: String
+    var id: String { agent }
+}
+
+private func agentAcceptsModel(_ agent: String) -> Bool {
+    agent != "terminal" && agent != "opencode" && agent != "custom"
+}
+
+private struct LaunchModelSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let agent: String
+    let options: [RemoteModelOption]
+    let onLaunch: (String?) -> Void
+    @State private var searchText = ""
+    @State private var customModel = ""
+
+    private var filteredOptions: [RemoteModelOption] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return options }
+        return options.filter {
+            $0.label.localizedCaseInsensitiveContains(query)
+                || $0.id.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        dismiss()
+                        onLaunch("")
+                    } label: {
+                        Label("既定（CLI に任せる）", systemImage: "sparkles")
+                    }
+                }
+
+                if !options.isEmpty {
+                    Section("モデルを選択") {
+                        if options.count > 8 {
+                            TextField("モデルを絞り込む", text: $searchText)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        ForEach(filteredOptions) { option in
+                            Button {
+                                dismiss()
+                                onLaunch(option.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.label)
+                                        .foregroundStyle(OperonPalette.text)
+                                    if option.label != option.id {
+                                        Text(option.id)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(OperonPalette.textMuted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("直接入力") {
+                    TextField("モデル ID を入力", text: $customModel)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.body.monospaced())
+                    Button("このモデルで起動") {
+                        let trimmed = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                        dismiss()
+                        onLaunch(trimmed)
+                    }
+                    .disabled(customModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .navigationTitle("\(agentLabel(agent)) のモデル")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル") { dismiss() }
+                }
             }
         }
     }
