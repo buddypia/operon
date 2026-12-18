@@ -20,6 +20,15 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(TerminalText.plain(capture), "ab\n\nc")
     }
 
+    func testWidestLineCountsWideGlyphsAsWider() {
+        // Seven kana draw wider than ten ASCII cells; two spans add up.
+        let lines = TerminalText.lines("0123456789\nあいうえおかき\n\u{1B}[1mab\u{1B}[0mcd\n")
+        XCTAssertEqual(TerminalText.widestLine(lines).map(\.text), ["あいうえおかき"])
+        XCTAssertEqual(TerminalText.widestLine(TerminalText.lines("ab\n\u{1B}[1mabc\u{1B}[0mdef")).map(\.text), ["abc", "def"])
+        XCTAssertEqual(TerminalText.widestLine([]), [])
+        XCTAssertEqual(TerminalText.widestLine([[], []]), [])
+    }
+
     func testKeysWriteWhatATerminalWould() {
         XCTAssertEqual(TerminalKeys.modified("c", ctrl: true, alt: false), "\u{03}")
         XCTAssertEqual(TerminalKeys.modified("D", ctrl: true, alt: false), "\u{04}")
