@@ -162,10 +162,23 @@ impl OperonApp {
     /// The danger acknowledgement is decided before tmux is asked about: the
     /// sheet that asks for it does not need tmux to open, and a combination
     /// that skips permissions must never be one check away from starting.
+    #[cfg(test)]
     pub(crate) fn workspace_agent_launch(
         &self,
         place: impl Into<LaunchPlace>,
         agent: &str,
+    ) -> UiResult<PaneAgentLaunch> {
+        self.workspace_agent_launch_with_model(place, agent, None)
+    }
+
+    /// Like `workspace_agent_launch`, with an optional explicit `model_override`
+    /// (`Some("")` forces the CLI default; `Some("opus")` uses that model;
+    /// `None` keeps the pinned or last-used model).
+    pub(crate) fn workspace_agent_launch_with_model(
+        &self,
+        place: impl Into<LaunchPlace>,
+        agent: &str,
+        model_override: Option<&str>,
     ) -> UiResult<PaneAgentLaunch> {
         let Some(agent) = AGENTS.iter().copied().find(|known| *known == agent) else {
             return Err(tr("エージェントの起動オプションが不正です。").into());
@@ -181,10 +194,23 @@ impl OperonApp {
             .pinned
             .as_ref()
             .filter(|pin| pin.agent == agent);
-        let settings = pinned
+        let mut settings = pinned
             .map(|pin| pin.settings.clone())
             .or_else(|| self.recent_agent_settings.agents.get(agent).cloned())
             .unwrap_or_default();
+        if let Some(model) = model_override {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() {
+                if !agent_accepts_model(agent) {
+                    return Err(tr("エージェントの起動オプションが不正です。").into());
+                }
+                if trimmed.chars().count() > MAX_FIELD_STRING_LEN || !is_safe_agent_option(trimmed)
+                {
+                    return Err(tr("モデル名に使用できない文字が含まれています。").into());
+                }
+            }
+            settings.model = trimmed.to_owned();
+        }
         let account = pinned
             .and_then(|pin| pin.account)
             .filter(|id| self.accounts.get(*id).is_some())
@@ -295,10 +321,30 @@ impl OperonApp {
     /// The agent rows of a pane's + menu (change 273): start the CLI in that
     /// pane, or, when its options need the danger acknowledgement, open the
     /// launch sheet on it in the pane's folder.
+    #[cfg(test)]
     pub(crate) fn launch_workspace_agent(&mut self, place: LaunchPlace, agent: &str) {
-        match self.workspace_agent_launch(place, agent) {
+        self.launch_workspace_agent_with_model(place, agent, None);
+    }
+
+    pub(crate) fn launch_workspace_agent_with_model(
+        &mut self,
+        place: LaunchPlace,
+        agent: &str,
+        model_override: Option<&str>,
+    ) {
+        match self.workspace_agent_launch_with_model(place, agent, model_override) {
             Err(reason) => self.notice = Some(reason),
             Ok(PaneAgentLaunch::Start(start)) => {
+                if let Some(model) = model_override {
+                    let prev = self.recent_agent_settings.clone();
+                    record_recent_model(&mut self.recent_agent_settings, agent, model);
+                    if prev != self.recent_agent_settings {
+                        let _ = save_recent_agent_settings(
+                            &self.data_file,
+                            &self.recent_agent_settings,
+                        );
+                    }
+                }
                 if let Some(id) = self.open_workspace_agent_session(place.group(), &start) {
                     self.start_session(id);
                 }
@@ -317,6 +363,9 @@ impl OperonApp {
                     self.acknowledged_launch = None;
                     self.resume_conversation_input.clear();
                     self.agent_account_input = None;
+                }
+                if let Some(model) = model_override {
+                    self.agent_model_input = model.trim().to_owned();
                 }
                 if path_input.trim().is_empty() {
                     self.session_path_project = None;
@@ -343,18 +392,26 @@ impl OperonApp {
         let tools = &self.tools;
         // The 「未分類」 + starts at the home folder; read only while its menu
         // is open, never on a frame that draws the + alone.
-        let homeless = place == LaunchPlace::Unsorted
-            && egui::Popup::is_id_open(&add.ctx, popup)
-            && home_directory().is_none();
-        let chosen = egui::Popup::from_response(add)
+        let menu_open = egui::Popup::is_id_open(&add.ctx, popup);
+        let homeless = place == LaunchPlace::Unsorted && menu_open && home_directory().is_none();
+        let per_agent_models: Vec<(&'static str, Vec<AgentModelOption>)> = if menu_open {
+            WORKSPACE_LAUNCH_CHOICES
+                .into_iter()
+                .filter(|choice| *choice != "terminal" && agent_accepts_model(choice))
+                .map(|choice| (choice, self.model_options_for_agent(choice, "")))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let chosen: Option<(&'static str, Option<String>)> = egui::Popup::from_response(add)
             .id(popup)
             .open_memory(add.clicked().then_some(egui::SetOpenCommand::Toggle))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .align(egui::RectAlign::BOTTOM_START)
             .show(|ui| {
                 ui.set_min_width(LAUNCH_MENU_WIDTH);
                 ui.spacing_mut().item_spacing.y = SPACE_XS;
-                let mut chosen = None;
+                let mut chosen: Option<(&'static str, Option<String>)> = None;
                 for choice in WORKSPACE_LAUNCH_CHOICES {
                     let (label, enabled) = if choice == "terminal" {
                         (agent_short_label(choice), !homeless)
@@ -370,8 +427,42 @@ impl OperonApp {
                         tr("未準備（設定で確認）")
                     };
                     let mark = session_mark_texture(ui.ctx(), choice);
-                    if launch_choice_button(ui, mark, label, enabled, why).clicked() {
-                        chosen = Some(choice);
+                    let models = per_agent_models
+                        .iter()
+                        .find(|(agent, _)| *agent == choice)
+                        .map(|(_, list)| list.as_slice())
+                        .unwrap_or(&[]);
+                    if enabled && !models.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if launch_choice_button(ui, mark, label, enabled, why).clicked() {
+                                chosen = Some((choice, None));
+                                ui.close();
+                            }
+                            ui.menu_button("▸", |ui| {
+                                ui.set_min_width(180.0);
+                                if ui.button(tr("既定（CLI に任せる）")).clicked() {
+                                    chosen = Some((choice, Some(String::new())));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                egui::ScrollArea::vertical()
+                                    .max_height(280.0)
+                                    .show(ui, |ui| {
+                                        for option in models {
+                                            if ui.button(option.label.as_str()).clicked() {
+                                                chosen = Some((choice, Some(option.id.clone())));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                            })
+                            .response
+                            .on_hover_text(tr("モデルを選んで起動"));
+                        });
+                    } else if launch_choice_button(ui, mark, label, enabled, why).clicked() {
+                        chosen = Some((choice, None));
+                        ui.close();
                     }
                 }
                 chosen
@@ -379,9 +470,15 @@ impl OperonApp {
             .and_then(|response| response.inner);
         match (chosen, place) {
             (None, _) => {}
-            (Some(choice), LaunchPlace::Unsorted) => self.launch_unsorted(choice),
-            (Some("terminal"), LaunchPlace::Pane(group)) => self.launch_workspace_terminal(group),
-            (Some(agent), place) => self.launch_workspace_agent(place, agent),
+            (Some((choice, model)), LaunchPlace::Unsorted) => {
+                self.launch_unsorted_with_model(choice, model.as_deref());
+            }
+            (Some(("terminal", _)), LaunchPlace::Pane(group)) => {
+                self.launch_workspace_terminal(group);
+            }
+            (Some((agent, model)), place) => {
+                self.launch_workspace_agent_with_model(place, agent, model.as_deref());
+            }
         }
     }
 
@@ -389,7 +486,12 @@ impl OperonApp {
     /// home folder with no project chosen (change 330). The project is
     /// created on this first start; an agent whose options need the danger
     /// acknowledgement opens the launch sheet, as a pane's + does.
+    #[cfg(test)]
     pub(crate) fn launch_unsorted(&mut self, choice: &str) {
+        self.launch_unsorted_with_model(choice, None);
+    }
+
+    pub(crate) fn launch_unsorted_with_model(&mut self, choice: &str, model: Option<&str>) {
         let Some(project_id) = self.ensure_unsorted_project() else {
             return;
         };
@@ -399,7 +501,7 @@ impl OperonApp {
             };
             self.launch_empty_session_at(project, Some(project_id), &path);
         } else {
-            self.launch_workspace_agent(LaunchPlace::Unsorted, choice);
+            self.launch_workspace_agent_with_model(LaunchPlace::Unsorted, choice, model);
         }
     }
 

@@ -1,7 +1,9 @@
+use crate::agents::AgentModelOption;
 use crate::models::TerminalInput;
 use crate::prelude::*;
 use crate::remote::config::*;
 use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+use std::collections::BTreeMap;
 
 pub(crate) const REMOTE_MAX_FRAME_BYTES: usize = 65_536;
 pub(crate) const REMOTE_MAX_PROMPT_BYTES: usize = 16_384;
@@ -131,11 +133,13 @@ pub(crate) enum RemoteCommand {
         rows: u16,
     },
     /// Starts `agent` (a `WORKSPACE_LAUNCH_CHOICES` value) in the project's
-    /// own folder (change 358).
+    /// own folder (change 358), optionally overriding its `--model`.
     CreateSession {
         request_id: String,
         project_id: Uuid,
         agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// A new, empty project group named `name` (change 358).
     CreateGroup {
@@ -163,6 +167,7 @@ pub(crate) enum RemoteWorkspaceAction {
     CreateSession {
         project_id: Uuid,
         agent: String,
+        model: Option<String>,
     },
     CreateGroup {
         name: String,
@@ -177,10 +182,14 @@ impl RemoteWorkspaceAction {
     pub(crate) fn from_command(command: &RemoteCommand) -> Option<Self> {
         match command {
             RemoteCommand::CreateSession {
-                project_id, agent, ..
+                project_id,
+                agent,
+                model,
+                ..
             } => Some(Self::CreateSession {
                 project_id: *project_id,
                 agent: agent.clone(),
+                model: model.clone(),
             }),
             RemoteCommand::CreateGroup { name, .. } => {
                 Some(Self::CreateGroup { name: name.clone() })
@@ -202,6 +211,7 @@ pub(crate) struct RemoteLayout {
     pub(crate) groups: Vec<RemoteGroupEntry>,
     pub(crate) project_order: Vec<Uuid>,
     pub(crate) launch_choices: Vec<String>,
+    pub(crate) launch_models: BTreeMap<String, Vec<AgentModelOption>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,6 +349,8 @@ pub(crate) enum RemoteEvent {
         groups: Vec<RemoteGroupEntry>,
         #[serde(default)]
         launch_choices: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        launch_models: BTreeMap<String, Vec<AgentModelOption>>,
     },
     SessionDetail {
         request_id: String,

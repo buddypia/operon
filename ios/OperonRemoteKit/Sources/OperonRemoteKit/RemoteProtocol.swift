@@ -45,8 +45,9 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case sendApproval(requestId: String, sessionId: String, action: ApprovalAction)
     case sendRawInput(requestId: String, sessionId: String, data: String)
     case resizeTerminal(requestId: String, sessionId: String, cols: UInt16, rows: UInt16)
-    /// Change 358: start `agent` (a launch choice) in the project's own folder.
-    case createSession(requestId: String, projectId: String, agent: String)
+    /// Change 358: start `agent` (a launch choice) in the project's own folder,
+    /// optionally overriding its `--model`.
+    case createSession(requestId: String, projectId: String, agent: String, model: String? = nil)
     /// Change 358: a new, empty project group.
     case createGroup(requestId: String, name: String)
     /// Change 358: register a Mac folder as a project, inside a group when one is named.
@@ -66,6 +67,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case ts
         case project_id
         case agent
+        case model
         case name
         case path
         case group_id
@@ -111,11 +113,12 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             try c.encode(sessionId.lowercased(), forKey: .session_id)
             try c.encode(cols, forKey: .cols)
             try c.encode(rows, forKey: .rows)
-        case .createSession(let requestId, let projectId, let agent):
+        case .createSession(let requestId, let projectId, let agent, let model):
             try c.encode("create_session", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
             try c.encode(projectId.lowercased(), forKey: .project_id)
             try c.encode(agent, forKey: .agent)
+            try c.encodeIfPresent(model, forKey: .model)
         case .createGroup(let requestId, let name):
             try c.encode("create_group", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -182,7 +185,8 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             self = .createSession(
                 requestId: try c.decode(String.self, forKey: .request_id),
                 projectId: try c.decode(String.self, forKey: .project_id),
-                agent: try c.decode(String.self, forKey: .agent)
+                agent: try c.decode(String.self, forKey: .agent),
+                model: try c.decodeIfPresent(String.self, forKey: .model)
             )
         case "create_group":
             self = .createGroup(
@@ -286,6 +290,16 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct RemoteModelOption: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let label: String
+
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
 public struct ConversationPreview: Codable, Equatable, Sendable {
     public let user: String?
     public let assistant: String?
@@ -304,7 +318,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         projects: [RemoteProjectEntry],
         sessions: [RemoteSessionEntry],
         groups: [RemoteGroupEntry] = [],
-        launchChoices: [String] = []
+        launchChoices: [String] = [],
+        launchModels: [String: [RemoteModelOption]] = [:]
     )
     case sessionDetail(
         requestId: String,
@@ -341,6 +356,7 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         case reason
         case groups
         case launch_choices
+        case launch_models
         case created_id
     }
 
@@ -353,7 +369,7 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encode(hostName, forKey: .host_name)
             try c.encode(permissionMode, forKey: .permission_mode)
             try c.encode(protocolVersion, forKey: .protocol_version)
-        case .snapshot(let requestId, let permissionMode, let projects, let sessions, let groups, let launchChoices):
+        case .snapshot(let requestId, let permissionMode, let projects, let sessions, let groups, let launchChoices, let launchModels):
             try c.encode("snapshot", forKey: .type)
             try c.encodeIfPresent(requestId, forKey: .request_id)
             try c.encode(permissionMode, forKey: .permission_mode)
@@ -361,6 +377,9 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encode(sessions, forKey: .sessions)
             try c.encode(groups, forKey: .groups)
             try c.encode(launchChoices, forKey: .launch_choices)
+            if !launchModels.isEmpty {
+                try c.encode(launchModels, forKey: .launch_models)
+            }
         case .sessionDetail(let requestId, let sessionId, let preview, let tail, let diffSummary):
             try c.encode("session_detail", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -408,7 +427,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
                 projects: try c.decode([RemoteProjectEntry].self, forKey: .projects),
                 sessions: try c.decode([RemoteSessionEntry].self, forKey: .sessions),
                 groups: try c.decodeIfPresent([RemoteGroupEntry].self, forKey: .groups) ?? [],
-                launchChoices: try c.decodeIfPresent([String].self, forKey: .launch_choices) ?? []
+                launchChoices: try c.decodeIfPresent([String].self, forKey: .launch_choices) ?? [],
+                launchModels: try c.decodeIfPresent([String: [RemoteModelOption]].self, forKey: .launch_models) ?? [:]
             )
         case "session_detail":
             self = .sessionDetail(

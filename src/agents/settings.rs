@@ -48,10 +48,35 @@ pub(crate) struct RecentAgentSettings {
     /// edit still asks again, and unticking removes the entry.
     #[serde(default)]
     pub(crate) acknowledged: Vec<LaunchAcknowledgement>,
+    /// Recently used models per agent (MRU, newest first), merged with the
+    /// live model catalog so typed or custom IDs stay one click away.
+    #[serde(default)]
+    pub(crate) recent_models: HashMap<String, Vec<String>>,
 }
 
 /// How many acknowledged combinations are kept; the oldest goes first.
 pub(crate) const MAX_ACKNOWLEDGED_LAUNCHES: usize = 32;
+/// How many recently used models are remembered per agent.
+pub(crate) const MAX_RECENT_MODELS_PER_AGENT: usize = 12;
+
+/// Record `model` at the front of `agent`'s MRU list when it is a valid
+/// model option for that agent.
+pub(crate) fn record_recent_model(settings: &mut RecentAgentSettings, agent: &str, model: &str) {
+    if !agent_accepts_model(agent) {
+        return;
+    }
+    let trimmed = model.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_FIELD_STRING_LEN
+        || !is_safe_agent_option(trimmed)
+    {
+        return;
+    }
+    let list = settings.recent_models.entry(agent.to_owned()).or_default();
+    list.retain(|existing| existing != trimmed);
+    list.insert(0, trimmed.to_owned());
+    list.truncate(MAX_RECENT_MODELS_PER_AGENT);
+}
 
 /// The model and reasoning depth one handoff destination starts with. Kept
 /// apart from `AgentLaunchSettings`: a continuation is often meant to run on a
@@ -139,6 +164,29 @@ fn sanitized_recent_agent_settings(mut settings: RecentAgentSettings) -> RecentA
         .len()
         .saturating_sub(MAX_ACKNOWLEDGED_LAUNCHES);
     settings.acknowledged.drain(..excess);
+
+    settings
+        .recent_models
+        .retain(|agent, _| agent_accepts_model(agent));
+    for list in settings.recent_models.values_mut() {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut cleaned = Vec::new();
+        for model in list.iter() {
+            let trimmed = model.trim();
+            if !trimmed.is_empty()
+                && trimmed.chars().count() <= MAX_FIELD_STRING_LEN
+                && is_safe_agent_option(trimmed)
+                && seen.insert(trimmed.to_owned())
+            {
+                cleaned.push(trimmed.to_owned());
+                if cleaned.len() >= MAX_RECENT_MODELS_PER_AGENT {
+                    break;
+                }
+            }
+        }
+        *list = cleaned;
+    }
+    settings.recent_models.retain(|_, list| !list.is_empty());
 
     settings
 }

@@ -1,0 +1,12 @@
+# The evidence for change 364.
+digest: "4156c945534300ad"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked parse_codex_models_cache_filters_hidden_and_sorts_by_priority
+  - R2 empirical-test :: cargo test --locked parse_antigravity_models_output_handles_tabs_spaces_and_spinner_cr
+  - R3 empirical-test :: cargo test --locked parse_grok_models_output_extracts_list_and_default_marker
+  - R4 empirical-test :: cargo test --locked merge_model_options_and_recent_models_mru_roundtrip
+  - R5 empirical-test :: cargo test --locked workspace_agent_launch_with_model_overrides_and_validates
+  - R6 empirical-test :: cargo test --locked remote_layout_and_create_session_carry_models
+  - I1 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/364-session-model-picker/mutations.py
