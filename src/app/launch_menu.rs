@@ -460,9 +460,21 @@ impl OperonApp {
                             .response
                             .on_hover_text(tr("モデルを選んで起動"));
                         });
-                    } else if launch_choice_button(ui, mark, label, enabled, why).clicked() {
-                        chosen = Some((choice, None));
-                        ui.close();
+                    } else {
+                        let response = launch_choice_button(ui, mark, label, enabled, why);
+                        if response.clicked() {
+                            chosen = Some((choice, None));
+                            ui.close();
+                        } else if !enabled
+                            && ui.input(|i| {
+                                i.pointer.primary_clicked()
+                                    && i.pointer
+                                        .interact_pos()
+                                        .is_some_and(|pos| response.rect.contains(pos))
+                            })
+                        {
+                            ui.close();
+                        }
                     }
                 }
                 chosen
@@ -523,6 +535,76 @@ impl OperonApp {
         }
     }
 
+    pub(crate) fn refresh_agent_models(&mut self) {
+        self.agent_models.start_refresh(&self.tools);
+    }
+
+    pub(crate) fn model_options_for_agent(
+        &self,
+        agent: &str,
+        current: &str,
+    ) -> Vec<AgentModelOption> {
+        if !agent_accepts_model(agent) {
+            return Vec::new();
+        }
+        let discovered = self.agent_models.options_for(agent);
+        let recent = self
+            .recent_agent_settings
+            .recent_models
+            .get(agent)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        merge_model_options(discovered, recent, current)
+    }
+
+    pub(crate) fn handoff_model_options(&self, target: &str) -> Vec<AgentModelOption> {
+        if !agent_accepts_model(target) {
+            return Vec::new();
+        }
+        let current = self
+            .recent_agent_settings
+            .handoff
+            .get(target)
+            .map(|launch| launch.model.as_str())
+            .unwrap_or_default();
+        self.model_options_for_agent(target, current)
+    }
+
+    pub(crate) fn ui_launch_model_row(&mut self, ui: &mut egui::Ui) {
+        if !agent_accepts_model(&self.selected_agent) {
+            return;
+        }
+        let model_options =
+            self.model_options_for_agent(&self.selected_agent, &self.agent_model_input);
+        let refreshing = self.agent_models.is_refreshing();
+        let (mut model_changed, mut refresh_clicked) = (false, false);
+        ui.horizontal(|ui| {
+            ui.label(tr("モデル（任意）"));
+            model_changed |= ui_model_picker_fields(
+                ui,
+                "launch-model-picker",
+                &mut self.agent_model_input,
+                &model_options,
+                210.0,
+                150.0,
+            )
+            .0;
+            if ui
+                .add_enabled(!refreshing, egui::Button::new("↻"))
+                .on_hover_text(tr("モデル一覧を再取得"))
+                .clicked()
+            {
+                refresh_clicked = true;
+            }
+        });
+        if model_changed {
+            self.persist_recent_agent_settings();
+        }
+        if refresh_clicked {
+            self.refresh_agent_models();
+        }
+    }
+
     /// The plain terminal on the sheet's agent row: its mark and its name,
     /// framed like an agent. Pressing it starts a terminal with no AI right
     /// away rather than choosing it, since a terminal has no options to set.
@@ -573,4 +655,64 @@ impl OperonApp {
             .clicked()
             && enabled
     }
+}
+
+/// ComboBox + direct text input for selecting an agent model (or leaving empty
+/// for the CLI default). Returns `(changed, text_edit_response)`.
+pub(crate) fn ui_model_picker_fields(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut String,
+    options: &[AgentModelOption],
+    combo_width: f32,
+    input_width: f32,
+) -> (bool, egui::Response) {
+    let mut changed = false;
+    let selected_label = model_picker_selected_label(value, options);
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected_label)
+        .width(combo_width)
+        .show_ui(ui, |ui| {
+            changed |= ui
+                .selectable_value(value, String::new(), tr("既定（CLI に任せる）"))
+                .changed();
+            for option in options {
+                changed |= ui
+                    .selectable_value(value, option.id.clone(), option.label.as_str())
+                    .changed();
+            }
+        });
+    let response = ui.add(
+        egui::TextEdit::singleline(value)
+            .char_limit(MAX_FIELD_STRING_LEN)
+            .hint_text(tr("直接入力も可"))
+            .desired_width(input_width),
+    );
+    changed |= response.lost_focus();
+    (changed, response)
+}
+
+pub(crate) fn ui_handoff_model_picker(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    card_id: impl std::hash::Hash + std::fmt::Debug,
+    target: &str,
+    model: &mut String,
+    options: &[AgentModelOption],
+) -> bool {
+    ui.label(
+        RichText::new(tr("モデル（任意）"))
+            .size(12.0)
+            .color(palette.text_muted),
+    );
+    let (changed, response) =
+        ui_model_picker_fields(ui, ("handoff-model", card_id), model, options, 180.0, 140.0);
+    response.on_hover_ui(|ui| {
+        let name = agent_choice_copy(target).0;
+        ui.label(tf!(
+            "{p0} への Handoff で使うモデル。空欄なら {p0} の既定のモデルです。",
+            p0 = name
+        ));
+    });
+    changed
 }

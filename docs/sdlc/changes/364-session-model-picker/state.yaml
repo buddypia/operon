@@ -11,7 +11,7 @@ state:
   risk: "medium"
   readiness: "go"
   screen: "n/a"
-  features: "launch-sheet,launch-menu,remote-mobile"
+  features: "new-session"
   remaining: "none"
 
 # One sentence, for a session that has just arrived and read nothing else.

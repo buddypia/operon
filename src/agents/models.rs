@@ -309,21 +309,17 @@ impl AgentModelCatalog {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("operon-model-catalog".into())
-            .spawn(move || {
-                let mut result = HashMap::new();
-                for agent in targets {
-                    let discovered = discover_agent_models(agent);
-                    if !discovered.is_empty() {
-                        result.insert(agent.to_owned(), discovered);
-                    }
+        std::thread::spawn(move || {
+            let mut result = HashMap::new();
+            for agent in targets {
+                let discovered = discover_agent_models(agent);
+                if !discovered.is_empty() {
+                    result.insert(agent.to_owned(), discovered);
                 }
-                let _ = tx.send(result);
-            });
-        if spawned.is_ok() {
-            self.rx = Some(rx);
-        }
+            }
+            let _ = tx.send(result);
+        });
+        self.rx = Some(rx);
     }
 
     /// Drain a finished background refresh. Returns `true` when the catalog

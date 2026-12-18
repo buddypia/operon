@@ -1457,28 +1457,6 @@ impl OperonApp {
         self.recent_agent_settings.agents.insert(agent, settings);
     }
 
-    pub(crate) fn refresh_agent_models(&mut self) {
-        self.agent_models.start_refresh(&self.tools);
-    }
-
-    pub(crate) fn model_options_for_agent(
-        &self,
-        agent: &str,
-        current: &str,
-    ) -> Vec<AgentModelOption> {
-        if !agent_accepts_model(agent) {
-            return Vec::new();
-        }
-        let discovered = self.agent_models.options_for(agent);
-        let recent = self
-            .recent_agent_settings
-            .recent_models
-            .get(agent)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        merge_model_options(discovered, recent, current)
-    }
-
     pub(crate) fn persist_recent_agent_settings(&mut self) {
         let prev = self.recent_agent_settings.clone();
         self.record_current_agent_settings();
@@ -1520,64 +1498,20 @@ impl OperonApp {
                 .insert(target.to_owned(), HandoffLaunchSettings::default());
         }
         let mut changed = false;
-        let model_options = if agent_accepts_model(target) {
-            let current = self
-                .recent_agent_settings
-                .handoff
-                .get(target)
-                .map(|launch| launch.model.as_str())
-                .unwrap_or_default();
-            self.model_options_for_agent(target, current)
-        } else {
-            Vec::new()
-        };
+        let model_options = self.handoff_model_options(target);
         let Some(launch) = self.recent_agent_settings.handoff.get_mut(target) else {
             return;
         };
         ui.horizontal(|ui| {
             if agent_accepts_model(target) {
-                ui.label(
-                    RichText::new(tr("モデル（任意）"))
-                        .size(12.0)
-                        .color(palette.text_muted),
+                changed |= launch_menu::ui_handoff_model_picker(
+                    ui,
+                    palette,
+                    card_id,
+                    target,
+                    &mut launch.model,
+                    &model_options,
                 );
-                let selected_label = model_picker_selected_label(&launch.model, &model_options);
-                egui::ComboBox::from_id_salt(("handoff-model", card_id))
-                    .selected_text(selected_label)
-                    .width(180.0)
-                    .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(
-                                &mut launch.model,
-                                String::new(),
-                                tr("既定（CLI に任せる）"),
-                            )
-                            .changed();
-                        for option in &model_options {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut launch.model,
-                                    option.id.clone(),
-                                    option.label.as_str(),
-                                )
-                                .changed();
-                        }
-                    });
-                let response = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut launch.model)
-                            .char_limit(MAX_FIELD_STRING_LEN)
-                            .hint_text(tr("直接入力も可"))
-                            .desired_width(140.0),
-                    )
-                    .on_hover_ui(|ui| {
-                        let name = agent_choice_copy(target).0;
-                        ui.label(tf!(
-                            "{p0} への Handoff で使うモデル。空欄なら {p0} の既定のモデルです。",
-                            p0 = name
-                        ));
-                    });
-                changed |= response.lost_focus();
             }
             if !efforts.is_empty() {
                 ui.label(
@@ -2416,61 +2350,7 @@ impl OperonApp {
                             .desired_width(240.0),
                     );
                 });
-                if agent_accepts_model(&self.selected_agent) {
-                    let model_options = self
-                        .model_options_for_agent(&self.selected_agent, &self.agent_model_input);
-                    let refreshing = self.agent_models.is_refreshing();
-                    let mut model_changed = false;
-                    let mut refresh_clicked = false;
-                    ui.horizontal(|ui| {
-                        ui.label(tr("モデル（任意）"));
-                        let selected_label =
-                            model_picker_selected_label(&self.agent_model_input, &model_options);
-                        egui::ComboBox::from_id_salt("launch-model-picker")
-                            .selected_text(selected_label)
-                            .width(210.0)
-                            .show_ui(ui, |ui| {
-                                model_changed |= ui
-                                    .selectable_value(
-                                        &mut self.agent_model_input,
-                                        String::new(),
-                                        tr("既定（CLI に任せる）"),
-                                    )
-                                    .changed();
-                                for option in &model_options {
-                                    model_changed |= ui
-                                        .selectable_value(
-                                            &mut self.agent_model_input,
-                                            option.id.clone(),
-                                            option.label.as_str(),
-                                        )
-                                        .changed();
-                                }
-                            });
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.agent_model_input)
-                                .char_limit(MAX_FIELD_STRING_LEN)
-                                .hint_text(tr("直接入力も可"))
-                                .desired_width(150.0),
-                        );
-                        if response.lost_focus() {
-                            model_changed = true;
-                        }
-                        if ui
-                            .add_enabled(!refreshing, egui::Button::new("↻"))
-                            .on_hover_text(tr("モデル一覧を再取得"))
-                            .clicked()
-                        {
-                            refresh_clicked = true;
-                        }
-                    });
-                    if model_changed {
-                        self.persist_recent_agent_settings();
-                    }
-                    if refresh_clicked {
-                        self.refresh_agent_models();
-                    }
-                }
+                self.ui_launch_model_row(ui);
                 self.ui_launch_options(ui, palette);
                 if self.selected_agent != "custom" {
                     ui.horizontal(|ui| {
