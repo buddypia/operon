@@ -595,6 +595,7 @@ impl OperonApp {
         }
         if closed {
             self.remember_closed_tab(&tab);
+            self.end_closed_terminal_if_idle(id);
         }
     }
 
@@ -756,6 +757,63 @@ impl OperonApp {
                 .project_workspaces
                 .values()
                 .any(|(tabs, _)| tabs.session_ids().any(|id| id == session_id))
+    }
+
+    /// Whether the session is on screen somewhere or has yet to be put there:
+    /// it has a tab, or no workspace sync has placed it. What is left is a
+    /// session whose tab was closed (change 365).
+    pub(crate) fn session_is_open(&self, session_id: Uuid) -> bool {
+        self.session_has_a_tab(session_id) || !self.workspace_seen_sessions.contains(&session_id)
+    }
+
+    /// Closing the tab of a plain terminal that is only a shell at its prompt
+    /// ends the terminal with it (change 365). Nothing else could: the column
+    /// lists tabs, so a closed terminal was a shell and a terminal device held
+    /// where nobody would look for them. An agent, a terminal with anything
+    /// running, one others are queued behind, and a terminal Operon did not
+    /// start all keep running as before.
+    pub(crate) fn end_closed_terminal_if_idle(&mut self, id: Uuid) {
+        if !self.tools.tmux || self.setup_sessions.contains(&id) {
+            return;
+        }
+        let Some(name) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| {
+                session.id == id
+                    && session.status == SessionStatus::Active
+                    && session.agent == "terminal"
+                    && terminal_provenance(session) == Some(SessionOrigin::PlainTerminal)
+            })
+            .map(|session| session.tmux_name.clone())
+        else {
+            return;
+        };
+        if queued_dependency_count(&self.store.sessions, id) != 0 {
+            return;
+        }
+        self.spawn_background(BackgroundKey::ClosedTerminalProbe(id), move || {
+            BackgroundResult::ClosedTerminalProbed {
+                session_id: id,
+                idle: tmux_terminal_is_idle(&name),
+            }
+        });
+    }
+
+    /// The probe's answer. The terminal ends only if it was idle and its tab
+    /// is still closed: ⇧⌘T in between keeps it.
+    pub(crate) fn finish_closed_terminal_probe(&mut self, session_id: Uuid, idle: bool) {
+        self.background_tasks
+            .remove(&BackgroundKey::ClosedTerminalProbe(session_id));
+        let running = self
+            .store
+            .sessions
+            .iter()
+            .any(|session| session.id == session_id && session.status == SessionStatus::Active);
+        if idle && running && !self.session_has_a_tab(session_id) {
+            self.stop_session(session_id);
+        }
     }
 
     /// The 「未分類」 project (change 330), created at the home folder the
@@ -1395,7 +1453,8 @@ impl OperonApp {
         }
     }
 
-    /// Takes a terminal off the screen; its session keeps running.
+    /// Takes a terminal off the screen. Its session keeps running, unless it
+    /// is a plain terminal idle at its prompt (`end_closed_terminal_if_idle`).
     pub(crate) fn close_pane(&mut self, session_id: Uuid) {
         self.close_workspace_tab(&WorkspaceTab::Session(session_id));
     }
@@ -1435,6 +1494,9 @@ impl OperonApp {
         }
         if self.workspace.close(tab) {
             self.remember_closed_tab(tab);
+            if let WorkspaceTab::Session(id) = tab {
+                self.end_closed_terminal_if_idle(*id);
+            }
         }
         if let Some(next) = self.workspace.active().cloned() {
             self.activate_workspace_tab(&next);

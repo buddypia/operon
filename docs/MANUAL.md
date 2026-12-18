@@ -225,8 +225,13 @@ Other actions:
   stopped first; files and worktrees are never deleted.
 - **ターミナルを閉じる** (Close terminal) removes the leftover terminal of a
   finished or failed session.
-- Closing a session's tab (its ✕, or ⌘W) only takes it off the screen; the
+- Closing a session's tab (its ✕, or ⌘W) takes it off the screen; the
   agent keeps running and the session stays in the list. ⇧⌘T reopens it.
+  A plain terminal that is only a shell waiting at its prompt ends with its
+  tab and is kept in **History** as **Stopped** (a terminal that is running a
+  command, or one also open outside Operon such as in Terminal.app, keeps
+  running). A session whose tab is closed is not restored
+  automatically, neither after a crash nor when Operon starts again.
 - The `···` menu in the terminal header offers **Terminal.app で開く**
   (open the `tmux` session in Terminal.app, for mouse use and `tmux` commands),
   **表示中のログをすべてコピー** (copy the whole buffer without colour codes), and
@@ -292,7 +297,7 @@ centred dot instead of the pause bars. Sending the first request ends it, and a
 `/clear` that starts a new conversation brings it back. A resumed conversation
 stays **Idle**.
 
-Completed or cancelled sessions show **Exited normally** or **Stopped** on their own records in **History** (or on a pinned/reopened tab). When an unpinned session exits cleanly or is stopped, its workspace tab closes automatically and the record remains in **History**; if a running session crashes or its terminal disappears unexpectedly, Operon restores it in the same tab from its saved conversation ID or shell (with a 15-second cooldown per session to stop immediate crash loops).
+Completed or cancelled sessions show **Exited normally** or **Stopped** on their own records in **History** (or on a pinned/reopened tab). When an unpinned session exits cleanly or is stopped, its workspace tab closes automatically and the record remains in **History**; if a running session crashes or its terminal disappears unexpectedly, Operon restores it in the same tab from its saved conversation ID or shell (with a 15-second cooldown per session to stop immediate crash loops). Only a session whose tab is open is restored.
 
 The **Session** page lists each project's live sessions in the order you act on
 them: waiting on you first, then running, then idle.
@@ -640,7 +645,7 @@ Knowledge is stored in Operon's data folder on this Mac
 | Esc | Close the new-session sheet | |
 | ⌘S | Save the open file | In **Files** |
 | ⌘T | Open an empty terminal | In the focused pane; the tab strip's **+** → Terminal without the menu. From any page |
-| ⌘W | Close the active tab | A session's agent keeps running |
+| ⌘W | Close the active tab | A session's agent keeps running; a plain terminal that is only waiting at its prompt ends |
 | ⇧⌘T | Reopen closed tab | Newest first; a removed session's tab is skipped |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab | Wraps round within the focused pane |
 | ⌃Tab / ⌃⇧Tab | Next / previous tab | |

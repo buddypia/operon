@@ -118252,3 +118252,430 @@ fn remote_layout_and_create_session_carry_models() {
     );
     fs::remove_dir_all(&temp).ok();
 }
+
+// ── Change 365: a closed tab stops holding a terminal device ────────────────
+
+#[test]
+/// Change 365: closing a plain terminal's tab ends the terminal only when the
+/// pane holds a lone shell waiting at its prompt. Anything the listing cannot
+/// prove — a second process, a background job, a stopped or foreign process,
+/// a row that does not parse — keeps the terminal running.
+pub(crate) fn closed_365_only_a_lone_shell_at_its_prompt_reads_as_idle() {
+    for idle in [
+        "  501   400   501   501 Ss     0:00.05 -zsh\n",
+        "  501   400   501   501 S+     0:00.05 /bin/zsh\n",
+        "  501   400   501   501 Ss+    0:01.20 /opt/homebrew/bin/fish\n",
+        "\n  501   400   501   501 S      0:00.00 bash\n\n",
+    ] {
+        assert!(pane_holds_only_an_idle_shell(idle), "{idle:?}");
+    }
+    for busy in [
+        // A foreground command, and a background job, each beside the shell.
+        "  501   400   501   777 Ss     0:00.05 -zsh\n  777   501   777   777 S+     0:00.01 sleep\n",
+        "  501   400   501   501 Ss     0:00.05 -zsh\n  777   501   777   501 S      0:00.01 sleep\n",
+        // The shell alone, but something else owns the terminal's foreground.
+        "  501   400   501   777 Ss     0:00.05 -zsh\n",
+        // Not a group leader: a shell some other command started.
+        "  501   400   400   400 S+     0:00.05 zsh\n",
+        // Stopped, and exited but not yet reaped.
+        "  501   400   501   501 T      0:00.05 -zsh\n",
+        "  501   400   501   501 Z      0:00.05 zsh\n",
+        // A lone process that is not a shell — `exec claude`, an editor.
+        "  501   400   501   501 S+     0:03.10 claude\n",
+        "  501   400   501   501 S+     0:00.10 /usr/bin/vim\n",
+        "  501   400   501   501 S+     0:00.10 zsh-helper\n",
+        // Nothing readable.
+        "pid ppid pgid tpgid stat time comm\n",
+        "",
+        "\n\n",
+    ] {
+        assert!(!pane_holds_only_an_idle_shell(busy), "{busy:?}");
+    }
+
+    // Whose client is attached is read off the client's own device: the
+    // parent of the client's row, and nothing when the client has gone.
+    let device = "  900   400   900   950 Ss     0:00.05 -zsh\n  950   900   950   950 S+     0:00.01 tmux\n";
+    assert_eq!(client_parent(device, 950), Some(900));
+    assert_eq!(client_parent(device, 900), Some(400));
+    assert_eq!(client_parent(device, 400), None);
+    assert_eq!(client_parent("", 950), None);
+}
+
+#[test]
+/// Change 365: the same answer from a real pane. A shell at its prompt is
+/// idle — with this process's own client attached too — the same shell
+/// running a command is not, and neither a terminal somebody else is looking
+/// at, a second pane, nor a terminal that is not there is taken for one.
+pub(crate) fn closed_365_a_live_pane_is_idle_only_while_its_shell_waits() {
+    if !tool_available("tmux") {
+        return;
+    }
+
+    struct TmuxGuard(String);
+    impl Drop for TmuxGuard {
+        fn drop(&mut self) {
+            kill_tmux_session(&self.0);
+        }
+    }
+
+    fn tmux(arguments: &[&str]) {
+        let mut command = tmux_command();
+        command.args(arguments);
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
+        assert!(
+            output.status.success(),
+            "tmux {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn settles(name: &str, idle: bool) -> bool {
+        (0..100).any(|_| {
+            if tmux_terminal_is_idle(name) == idle {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+            false
+        })
+    }
+
+    let name = format!("operon-test-idle-{}", Uuid::new_v4().simple());
+    assert!(
+        !tmux_terminal_is_idle(&name),
+        "存在しないターミナルを待機中と判定しました"
+    );
+    // `/bin/sh` rather than the login shell: what the person's startup files
+    // leave running on the terminal is not this test's to predict.
+    tmux(&["new-session", "-d", "-s", &name, "-c", "/", "exec /bin/sh"]);
+    let _guard = TmuxGuard(name.clone());
+
+    assert!(
+        settles(&name, true),
+        "プロンプトで待つシェルを待機中と判定しませんでした"
+    );
+    tmux(&["send-keys", "-t", &name, "sleep 30", "Enter"]);
+    assert!(
+        settles(&name, false),
+        "コマンドを実行中のターミナルを待機中と判定しました"
+    );
+    tmux(&["send-keys", "-t", &name, "C-c"]);
+    assert!(
+        settles(&name, true),
+        "コマンドが終わったシェルを待機中と判定しませんでした"
+    );
+
+    // This process's own client is the tab that was just closed, on its way
+    // out: it does not keep the terminal.
+    let own = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    manager
+        .attach_live_sync_for_test(own, &name, (80, 12))
+        .expect("attach_live_sync_for_test should succeed");
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        settles(&name, true),
+        "自分のクライアントが付いているだけのターミナルを待機中と判定しませんでした"
+    );
+    manager.shutdown_all();
+
+    // A client something else started — here a second tmux session's pane —
+    // is somebody looking at it.
+    let viewer = format!("operon-test-idle-viewer-{}", Uuid::new_v4().simple());
+    let socket = tmux_command()
+        .get_args()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        &viewer,
+        "-c",
+        "/",
+        &format!("exec env -u TMUX -u TMUX_PANE tmux {socket} attach-session -t {name}"),
+    ]);
+    let viewer_guard = TmuxGuard(viewer);
+    assert!(
+        settles(&name, false),
+        "ほかのクライアントが見ているターミナルを待機中と判定しました"
+    );
+    drop(viewer_guard);
+    assert!(
+        settles(&name, true),
+        "ほかのクライアントが離れたターミナルを待機中と判定しませんでした"
+    );
+
+    tmux(&["split-window", "-t", &name, "exec /bin/sh"]);
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !tmux_terminal_is_idle(&name),
+        "ペインが 2 つあるターミナルを待機中と判定しました"
+    );
+}
+
+#[test]
+/// Change 365: a relaunch after the tmux server is gone starts again only the
+/// sessions that are on screen — one with a tab, or one no workspace has
+/// placed yet. A session whose tab was closed stays down: it used to come back
+/// as a shell and a terminal device that nothing on screen led to.
+pub(crate) fn closed_365_a_relaunch_restores_only_the_sessions_still_on_screen() {
+    let mut fixture = relaunch_270_fixture("closed-365-relaunch");
+    // `terminal`, `resumable` and `quit_cleanly` were placed once; only
+    // `resumable` still has its tab. `crashed` has never been placed.
+    for id in [fixture.terminal, fixture.resumable, fixture.quit_cleanly] {
+        fixture.app.workspace_seen_sessions.insert(id);
+    }
+    fixture
+        .app
+        .workspace
+        .open(WorkspaceTab::Session(fixture.resumable));
+    assert!(fixture.app.session_is_open(fixture.resumable));
+    assert!(fixture.app.session_is_open(fixture.crashed));
+    assert!(!fixture.app.session_is_open(fixture.terminal));
+
+    let states = relaunch_270_first_look(&fixture);
+    fixture
+        .app
+        .apply_session_poll(states, Vec::new(), Vec::new(), Vec::new());
+
+    for id in [fixture.resumable, fixture.crashed] {
+        assert_eq!(
+            relaunch_270_find(&fixture.app, id).status,
+            SessionStatus::Starting,
+            "画面にあるセッションが再開されませんでした"
+        );
+        assert!(fixture
+            .app
+            .background_tasks
+            .contains(&BackgroundKey::SessionStart(id)));
+    }
+    let terminal = relaunch_270_find(&fixture.app, fixture.terminal);
+    assert_eq!(
+        terminal.status,
+        SessionStatus::Lost,
+        "タブを閉じたターミナルが再開されました"
+    );
+    // A CLI that quit on its own used to become a shell in its own record.
+    let quit_cleanly = relaunch_270_find(&fixture.app, fixture.quit_cleanly);
+    assert_eq!(
+        (quit_cleanly.status, quit_cleanly.agent.as_str()),
+        (SessionStatus::Exited, "codex"),
+        "タブを閉じた CLI の終了後にシェルを開き直しました"
+    );
+    for id in [fixture.terminal, fixture.quit_cleanly] {
+        assert!(
+            !fixture
+                .app
+                .background_tasks
+                .contains(&BackgroundKey::SessionStart(id)),
+            "タブを閉じたセッションを起動しました"
+        );
+    }
+
+    for id in [fixture.resumable, fixture.crashed] {
+        wait_for_background_task(
+            &mut fixture.app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(30),
+        );
+    }
+    fs::remove_dir_all(fixture.root).ok();
+}
+
+#[test]
+/// Change 365: the same rule while the app runs. A terminal that disappears
+/// under a session comes back in its tab (change 291); with the tab closed
+/// there is no tab to come back in, and the session is left as it ended.
+pub(crate) fn closed_365_a_session_whose_tab_was_closed_is_not_restored_midrun() {
+    let mut fixture = relaunch_270_fixture("closed-365-midrun");
+    fixture.app.relaunch_candidates.clear();
+    for id in [fixture.terminal, fixture.resumable, fixture.crashed] {
+        fixture.app.workspace_seen_sessions.insert(id);
+    }
+    fixture
+        .app
+        .workspace
+        .open(WorkspaceTab::Session(fixture.resumable));
+    let gone = TmuxObservation {
+        state: TmuxState::Gone,
+        exit_status: None,
+    };
+    let failed = TmuxObservation {
+        state: TmuxState::Dead,
+        exit_status: Some(1),
+    };
+    fixture.app.apply_session_poll(
+        vec![
+            (fixture.terminal, gone),
+            (fixture.resumable, failed),
+            (fixture.crashed, failed),
+        ],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.resumable).status,
+        SessionStatus::Starting,
+        "タブのあるセッションが復元されませんでした"
+    );
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.terminal).status,
+        SessionStatus::Lost,
+        "タブを閉じたターミナルが復元されました"
+    );
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.crashed).status,
+        SessionStatus::Failed,
+        "タブを閉じた CLI が復元されました"
+    );
+    for id in [fixture.terminal, fixture.crashed] {
+        assert!(!fixture
+            .app
+            .background_tasks
+            .contains(&BackgroundKey::SessionStart(id)));
+    }
+    wait_for_background_task(
+        &mut fixture.app,
+        &BackgroundKey::SessionStart(fixture.resumable),
+        Duration::from_secs(30),
+    );
+    fs::remove_dir_all(fixture.root).ok();
+}
+
+#[test]
+/// Change 365: closing a tab asks whether the terminal behind it is idle only
+/// for a plain terminal Operon started that nothing is queued behind — in the
+/// shown project or another — and ends it only on a yes, with the tab still
+/// closed. An agent's tab closes as it always did.
+pub(crate) fn closed_365_closing_a_tab_ends_only_an_idle_plain_terminal() {
+    let mut fixture = relaunch_270_fixture("closed-365-close");
+    fixture.app.relaunch_candidates.clear();
+    let project = fixture.app.store.projects[0].id;
+    let probe = BackgroundKey::ClosedTerminalProbe;
+    let open = |app: &mut OperonApp, id: Uuid| {
+        app.workspace.open(WorkspaceTab::Session(id));
+        app.workspace_seen_sessions.insert(id);
+    };
+
+    // An agent: no question asked.
+    open(&mut fixture.app, fixture.resumable);
+    fixture
+        .app
+        .close_workspace_tab(&WorkspaceTab::Session(fixture.resumable));
+    assert!(!fixture.app.session_has_a_tab(fixture.resumable));
+    assert!(!fixture
+        .app
+        .background_tasks
+        .contains(&probe(fixture.resumable)));
+
+    // A terminal another session is queued behind keeps running.
+    let mut queued = relaunch_270_session(project, "codex", SessionStatus::Queued, None);
+    queued.depends_on = vec![fixture.alive];
+    let queued_id = queued.id;
+    fixture.app.store.sessions.push(queued);
+    open(&mut fixture.app, fixture.alive);
+    fixture.app.close_session_tab(fixture.alive);
+    assert!(!fixture.app.session_has_a_tab(fixture.alive));
+    assert!(!fixture.app.background_tasks.contains(&probe(fixture.alive)));
+    fixture
+        .app
+        .store
+        .sessions
+        .retain(|session| session.id != queued_id);
+
+    // A plain terminal: asked. Its tmux session does not exist, which is not
+    // a yes, so it is left running.
+    open(&mut fixture.app, fixture.terminal);
+    fixture
+        .app
+        .close_workspace_tab(&WorkspaceTab::Session(fixture.terminal));
+    assert!(fixture
+        .app
+        .background_tasks
+        .contains(&probe(fixture.terminal)));
+    wait_for_background_task(
+        &mut fixture.app,
+        &probe(fixture.terminal),
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.terminal).status,
+        SessionStatus::Active
+    );
+    assert!(!fixture
+        .app
+        .background_tasks
+        .contains(&BackgroundKey::SessionStop(fixture.terminal)));
+
+    // The tab of a project that is not the one shown asks the same question.
+    let mut elsewhere = WorkspaceTabs::default();
+    elsewhere.open(WorkspaceTab::Session(fixture.alive));
+    fixture
+        .app
+        .project_workspaces
+        .insert(Uuid::new_v4(), (elsewhere, None));
+    fixture.app.close_session_tab(fixture.alive);
+    assert!(!fixture.app.session_has_a_tab(fixture.alive));
+    assert!(fixture.app.background_tasks.contains(&probe(fixture.alive)));
+    wait_for_background_task(
+        &mut fixture.app,
+        &probe(fixture.alive),
+        Duration::from_secs(30),
+    );
+
+    // The answer: busy keeps it, and so does a tab reopened in the meantime.
+    fixture
+        .app
+        .finish_closed_terminal_probe(fixture.terminal, false);
+    open(&mut fixture.app, fixture.alive);
+    fixture
+        .app
+        .finish_closed_terminal_probe(fixture.alive, true);
+    for id in [fixture.terminal, fixture.alive] {
+        assert!(
+            !fixture
+                .app
+                .background_tasks
+                .contains(&BackgroundKey::SessionStop(id)),
+            "終了させてはいけないターミナルを停止しました"
+        );
+    }
+
+    // Idle with the tab still closed ends it, the way 「停止」 does: the intent
+    // is written first, then tmux is asked. What tmux answers about a session
+    // that never existed depends on whether a server is running, so the
+    // outcome of the kill is not this test's to read.
+    fixture
+        .app
+        .finish_closed_terminal_probe(fixture.terminal, true);
+    assert!(fixture
+        .app
+        .background_tasks
+        .contains(&BackgroundKey::SessionStop(fixture.terminal)));
+    assert!(
+        fixture
+            .app
+            .store
+            .pending_cancellations
+            .contains(&fixture.terminal),
+        "停止の意図が記録されませんでした"
+    );
+    assert!(!fixture
+        .app
+        .store
+        .pending_cancellations
+        .contains(&fixture.alive));
+    wait_for_background_task(
+        &mut fixture.app,
+        &BackgroundKey::SessionStop(fixture.terminal),
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.alive).status,
+        SessionStatus::Active
+    );
+    fs::remove_dir_all(fixture.root).ok();
+}

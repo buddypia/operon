@@ -1,0 +1,37 @@
+# The state of change 365. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+#
+# The report: Operon seemed to hold terminal devices and not give them back,
+# after a quit too. Measured on the person's machine 13 minutes after a
+# restart: 135 of 511 devices in use, 128 of them tmux sessions Operon had
+# started again at launch, 108 of those sessions with no tab anywhere and 105
+# never used since. The app itself leaked none. A session whose tab was closed
+# stayed `Active`, so every launch and every kill started it again, and killing
+# its tmux session from outside brought it straight back.
+#
+# The person chose, of the options asked: restore only sessions that have a
+# tab, and end a plain terminal that is idle at its prompt when its tab is
+# closed. Agents keep running when their tab closes, as before.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "3 3"
+  questions: "2 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "session-lifecycle"
+  remaining: "none"
+
+# One sentence, for a session that has just arrived and read nothing else. What
+# to do next — not what happened. If it needs a semicolon it is too long.
+resume: "Push fix/365-pty-release-after-quit, open the PR, wait for CI, and merge on the person's approval."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; cargo test --locked 1853 passed, 0 failed, 6 ignored on the branch with main (c13c33b) merged in, and the five closed_365 tests pass with tmux on PATH and off it. Before that merge the suite failed twice on this machine in code this change does not touch (a 500 ms timing bound beside another worktree's run, and a test that read the Operon terminal's own OPERON_SESSION through the shared suite tmux server, which change 363 has since ended), and the first CI run (50331279693) failed on this change's own closed_365_closing_a_tab_ends_only_an_idle_plain_terminal, which read the outcome of the kill — an answer that depends on a tmux server being up — and now reads the stop intent; CI run 50333644452 passed on bc0c81a"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 (no propose breaches; largest_module_lines unchanged at 9494)"
+  release-binary: "machine passed yes: src/app.rs, src/app/relaunch.rs, src/app/session_order.rs and src/tmux.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing"
+  guards-verified-by-mutation: "machine passed 9 of 9 caught: python3 docs/sdlc/changes/365-pty-release-after-quit/mutations.py. The sweep was 15 of 15 on this machine, twice; CI run 50344191304 timed it out at the 900 s an obligation gets (867 s on the run before), so six mutations whose assertions remain were taken out and the file says which"
