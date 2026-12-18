@@ -4567,17 +4567,26 @@ impl OperonApp {
         }
     }
 
+    pub(crate) fn terminal_total_lines(&self, session_id: Uuid) -> usize {
+        self.pty_terminals
+            .content_line_count(session_id)
+            .or_else(|| self.terminal_layouts.get(&session_id).map(Vec::len))
+            .or_else(|| {
+                self.terminal_fallback_layouts
+                    .get(&session_id)
+                    .map(Vec::len)
+            })
+            .unwrap_or(0)
+    }
+
     /// Records a user prompt turn and its starting line in terminal output for timeline navigation.
     pub(crate) fn record_prompt_turn(&mut self, session_id: Uuid, prompt: String) {
         let prompt = prompt.trim();
         if prompt.is_empty() {
             return;
         }
-        let line = self
-            .terminal_layouts
-            .get(&session_id)
-            .map(|lines| lines.len())
-            .unwrap_or(0);
+        self.pty_terminals.maybe_sync_history(session_id, true);
+        let line = self.terminal_total_lines(session_id);
         let turns = self.session_prompt_turns.entry(session_id).or_default();
         if let Some(last) = turns.last_mut() {
             if last.prompt == prompt && last.line == line {
@@ -4633,11 +4642,7 @@ impl OperonApp {
         };
         let goal = goal.trim();
         if !goal.is_empty() {
-            let line = self
-                .terminal_layouts
-                .get(&session_id)
-                .map(|lines| lines.len())
-                .unwrap_or(0);
+            let line = self.terminal_total_lines(session_id);
             self.session_prompt_turns
                 .entry(session_id)
                 .or_default()

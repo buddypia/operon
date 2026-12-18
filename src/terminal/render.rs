@@ -659,6 +659,7 @@ pub(crate) fn handle_terminal_grid_interaction(
     modifiers: egui::Modifiers,
     has_open_modifier: bool,
     has_focus: bool,
+    ignored_overlay_rect: Option<egui::Rect>,
 ) -> TerminalGridInteractionOutcome {
     let mut outcome = TerminalGridInteractionOutcome {
         open_target: None,
@@ -686,7 +687,22 @@ pub(crate) fn handle_terminal_grid_interaction(
         }
     }
 
-    if !pointer_on_scrollbar {
+    let pointer_on_overlay = ignored_overlay_rect.is_some_and(|overlay| {
+        ui.input(|input| {
+            input
+                .pointer
+                .hover_pos()
+                .is_some_and(|pos| overlay.contains(pos))
+                || input
+                    .pointer
+                    .press_origin()
+                    .is_some_and(|pos| overlay.contains(pos))
+        }) || terminal_response
+            .interact_pointer_pos()
+            .is_some_and(|pos| overlay.contains(pos))
+    });
+
+    if !pointer_on_scrollbar && !pointer_on_overlay {
         if paint.hovered_target.is_some() && has_open_modifier {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         } else if terminal_response.hovered() || terminal_response.dragged() {

@@ -6761,18 +6761,16 @@ impl OperonApp {
                                     .size(11.5)
                                     .color(palette.text_muted),
                             )
-                            .fill(palette.raised),
+                            .fill(palette.raised)
+                            .sense(egui::Sense::click_and_drag()),
                         )
                         .on_hover_text(tr("ターミナルの最新行へ移動"))
                         .clicked()
                     {
-                        let total_lines = self
-                            .terminal_layouts
-                            .get(&session_id)
-                            .map(|lines| lines.len())
-                            .unwrap_or(0);
+                        let total_lines = self.terminal_total_lines(session_id);
                         let search = self.terminal_search.entry(session_id).or_default();
                         search.scroll_to = Some(total_lines.saturating_sub(1));
+                        ui.ctx().request_repaint();
                     }
                 },
             );
@@ -8850,14 +8848,12 @@ impl OperonApp {
                     }
 
                     if let Some(target_line) = jump_target {
-                        let total_lines = self
-                            .terminal_layouts
-                            .get(&session_id)
-                            .map(|l| l.len())
-                            .unwrap_or(0);
+                        self.pty_terminals.maybe_sync_history(session_id, true);
+                        let total_lines = self.terminal_total_lines(session_id);
                         let line = target_line.min(total_lines.saturating_sub(1));
                         let search = self.terminal_search.entry(session_id).or_default();
                         search.scroll_to = Some(line);
+                        ui.ctx().request_repaint();
                     }
                 }
             });

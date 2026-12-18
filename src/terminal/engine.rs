@@ -1,9 +1,9 @@
 use crate::*;
 use alacritty_terminal::event::{Event as TermEvent, EventListener};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, Row, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config as TermConfig, RenderableContent, Term, TermMode};
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, Color, CursorShape, CursorStyle, Handler, Hyperlink,
@@ -495,6 +495,70 @@ impl TerminalEngine {
         self.term.resize(dims);
     }
 
+    pub(crate) fn grid_dimensions(&self) -> (u16, u16) {
+        self.size
+    }
+
+    pub(crate) fn apply_parsed_scrollback(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        history_rows_newest_first: Vec<Row<Cell>>,
+    ) -> bool {
+        if self.size != (cols, rows) {
+            return false;
+        }
+        let old_history = self.history_size();
+        let saved_display_offset = self.display_offset();
+        let saved_cursor = self.term.grid().cursor.clone();
+        let saved_saved_cursor = self.term.grid().saved_cursor.clone();
+        let viewport_rows: Vec<Row<Cell>> = (0..i32::from(rows))
+            .map(|r| self.term.grid()[Line(r)].clone())
+            .collect();
+
+        let applied = {
+            let grid = self.term.grid_mut();
+            grid.clear_history();
+            let wanted = history_rows_newest_first
+                .len()
+                .min(TERMINAL_SCROLLBACK_LINES);
+            while grid.history_size() < wanted {
+                let before = grid.history_size();
+                let step = (wanted - before).min(usize::from(rows));
+                if step == 0 {
+                    break;
+                }
+                grid.scroll_up::<Color>(&(Line(0)..Line(i32::from(rows))), step);
+                if grid.history_size() == before {
+                    break;
+                }
+            }
+            let applied = grid.history_size().min(history_rows_newest_first.len());
+            for (idx, row) in history_rows_newest_first
+                .into_iter()
+                .take(applied)
+                .enumerate()
+            {
+                grid[Line(-((idx + 1) as i32))] = row;
+            }
+            for (idx, row) in viewport_rows.into_iter().enumerate() {
+                grid[Line(idx as i32)] = row;
+            }
+            grid.cursor = saved_cursor;
+            grid.saved_cursor = saved_saved_cursor;
+            applied
+        };
+
+        if applied < old_history {
+            self.clear_selection();
+        }
+        if saved_display_offset != 0 {
+            let delta = applied.saturating_sub(old_history);
+            self.scroll_to_offset((saved_display_offset + delta).min(applied));
+        }
+        true
+    }
+
     pub(crate) fn mode(&self) -> TermMode {
         *self.term.mode()
     }
@@ -641,6 +705,41 @@ impl TerminalEngine {
         Point::new(line, col)
     }
 
+    fn row_is_empty(&self, grid_line: Line) -> bool {
+        let grid = self.term.grid();
+        if grid_line < grid.topmost_line() || grid_line > grid.bottommost_line() {
+            return true;
+        }
+        let row = &grid[grid_line];
+        let cols = grid.columns();
+        for col_idx in 0..cols {
+            let cell = &row[Column(col_idx)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            if cell.c != ' ' || cell.zerowidth().is_some_and(|zw| !zw.is_empty()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns the number of lines from oldest scrollback row through the
+    /// last non-empty row, matching `plain_lines().len()` without allocation.
+    pub(crate) fn content_line_count(&self) -> usize {
+        let grid = self.term.grid();
+        let start = grid.topmost_line().0;
+        let end = grid.bottommost_line().0;
+        for raw_line in (start..=end).rev() {
+            if !self.row_is_empty(Line(raw_line)) {
+                return (raw_line - start + 1) as usize;
+            }
+        }
+        0
+    }
+
     /// Returns all lines from oldest scrollback row through bottom screen row,
     /// trimming trailing completely empty screen rows.
     pub(crate) fn plain_lines(&self) -> Vec<String> {
@@ -660,6 +759,21 @@ impl TerminalEngine {
     pub(crate) fn plain_text(&self) -> String {
         self.plain_lines().join("\n")
     }
+}
+
+/// Parses `tmux capture-pane` ANSI scrollback into grid rows ordered newest-first
+/// (`Line(-1)` first through `Line(-history_size)` last) outside the live engine lock.
+pub(crate) fn parse_scrollback_rows(
+    history_ansi: &str,
+    cols: u16,
+    rows: u16,
+    scrollback: usize,
+) -> Vec<Row<Cell>> {
+    let mut temp = TerminalEngine::new(cols, rows, scrollback, true);
+    temp.seed_scrollback(history_ansi);
+    (1..=temp.history_size())
+        .map(|offset| temp.term.grid()[Line(-(offset as i32))].clone())
+        .collect()
 }
 
 pub(crate) fn terminal_search_matches_plain(lines: &[String], query: &str) -> Vec<TerminalMatch> {
