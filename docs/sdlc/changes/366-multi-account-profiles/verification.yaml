@@ -1,5 +1,5 @@
 # The evidence for change 366. Format: docs/sdlc/templates/verification.yaml.
-digest: "8407aa1a61c47447"
+digest: "ec39e3302931bbf0"
 
 obligations:
   - F1 empirical-test :: cargo test --locked all_clis_support_plan_and_api_accounts
