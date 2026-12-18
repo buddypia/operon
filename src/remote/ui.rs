@@ -1,6 +1,8 @@
+use crate::launch_menu::{LaunchPlace, PaneAgentLaunch, WORKSPACE_LAUNCH_CHOICES};
 use crate::prelude::*;
 use crate::remote::bridge::*;
 use crate::remote::config::*;
+use crate::remote::protocol::{RemoteGroupEntry, RemoteLayout, RemoteWorkspaceAction};
 use crate::*;
 
 use qrcode::QrCode;
@@ -23,6 +25,7 @@ impl OperonApp {
             if let Some(identity) = self.remote_identity.clone() {
                 let snapshot = self.agent_snapshot(crate::now());
                 self.remote_snapshot_written = serde_json::to_string(&snapshot).ok();
+                self.remote_layout_sent = None;
                 self.remote_bridge = Some(RemoteBridgeHandle::start(
                     self.data_file.clone(),
                     identity,
@@ -76,6 +79,12 @@ impl OperonApp {
                 BridgeEvent::Error(err) => {
                     self.remote_error = Some(err);
                 }
+                BridgeEvent::WorkspaceRequest(request) => {
+                    let result = self.apply_remote_workspace_action(&request.action);
+                    if let Some(bridge) = &self.remote_bridge {
+                        bridge.send(BridgeControl::WorkspaceReply { request, result });
+                    }
+                }
             }
         }
 
@@ -88,11 +97,156 @@ impl OperonApp {
                     self.remote_snapshot_written = Some(serialized);
                 }
             }
+            let layout = self.remote_layout();
+            if self.remote_layout_sent.as_ref() != Some(&layout) {
+                bridge.send(BridgeControl::UpdateLayout(layout.clone()));
+                self.remote_layout_sent = Some(layout);
+            }
             let waiting_count = self.attention_order.len();
             if waiting_count > self.remote_last_waiting_count {
                 bridge.send(BridgeControl::NotifyWaiting(waiting_count));
             }
             self.remote_last_waiting_count = waiting_count;
+        }
+    }
+
+    /// The column as a remote client draws it (change 358): groups with their
+    /// members, every project in column order, and what can be started now.
+    pub(crate) fn remote_layout(&self) -> RemoteLayout {
+        let tree = self.project_column_tree();
+        let mut layout = RemoteLayout::default();
+        for item in &tree {
+            match item {
+                ColumnItem::Project(id) => layout.project_order.push(*id),
+                ColumnItem::Group { id, members } => {
+                    layout.project_order.extend(members.iter().copied());
+                    let name = self
+                        .session_arrangement
+                        .groups
+                        .iter()
+                        .find(|group| group.id == *id)
+                        .map(|group| group.name.clone())
+                        .unwrap_or_default();
+                    layout.groups.push(RemoteGroupEntry {
+                        id: *id,
+                        name,
+                        projects: members.clone(),
+                    });
+                }
+            }
+        }
+        layout.launch_choices = WORKSPACE_LAUNCH_CHOICES
+            .into_iter()
+            .filter(|choice| {
+                self.tools.tmux && (*choice == "terminal" || self.tools.agent_available(choice))
+            })
+            .map(str::to_owned)
+            .collect();
+        layout
+    }
+
+    /// Carries out a remote client's workspace action (change 358) as the
+    /// window's own controls would, and says what it created or why not.
+    pub(crate) fn apply_remote_workspace_action(
+        &mut self,
+        action: &RemoteWorkspaceAction,
+    ) -> std::result::Result<Option<Uuid>, String> {
+        self.notice = None;
+        let refused = |app: &mut Self, fallback: &str| {
+            Err(app.notice.take().unwrap_or_else(|| fallback.to_owned()))
+        };
+        match action {
+            RemoteWorkspaceAction::CreateSession { project_id, agent } => {
+                let project_id = if *project_id == UNSORTED_PROJECT_ID {
+                    match self.ensure_unsorted_project() {
+                        Some(id) => id,
+                        None => return refused(self, tr("ホームフォルダが見つかりません")),
+                    }
+                } else {
+                    *project_id
+                };
+                let Some(project) = self
+                    .store
+                    .projects
+                    .iter()
+                    .find(|project| project.id == project_id)
+                    .cloned()
+                else {
+                    return Err(tr("プロジェクトが見つかりません。").to_owned());
+                };
+                let before: HashSet<Uuid> = self.store.sessions.iter().map(|s| s.id).collect();
+                if agent == "terminal" {
+                    self.launch_empty_session_at(project, Some(project_id), "");
+                } else {
+                    match self.workspace_agent_launch(LaunchPlace::Project(project_id), agent)? {
+                        PaneAgentLaunch::Start(start) => {
+                            if let Some(id) = self.open_workspace_agent_session(None, &start) {
+                                self.start_session(id);
+                            }
+                        }
+                        PaneAgentLaunch::Confirm { .. } => {
+                            return Err(
+                                tr("この起動オプションは Mac 側での確認が必要です。").to_owned()
+                            );
+                        }
+                    }
+                }
+                match self
+                    .store
+                    .sessions
+                    .iter()
+                    .find(|session| !before.contains(&session.id))
+                {
+                    Some(session) => Ok(Some(session.id)),
+                    None => refused(self, tr("セッションを開始できませんでした。")),
+                }
+            }
+            RemoteWorkspaceAction::CreateGroup { name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err(tr("グループ名を入力してください。").to_owned());
+                }
+                let name: String = name.chars().take(80).collect();
+                Ok(Some(self.create_named_project_group(name)))
+            }
+            RemoteWorkspaceAction::AddProject { path, group_id } => {
+                let trimmed = path.trim();
+                let path = match trimmed.strip_prefix('~') {
+                    Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                        match home_directory() {
+                            Some(home) => home.join(rest.trim_start_matches('/')),
+                            None => return Err(tr("ホームフォルダが見つかりません").to_owned()),
+                        }
+                    }
+                    _ => PathBuf::from(trimmed),
+                };
+                if !path.is_absolute() {
+                    return Err(
+                        tr("フォルダは絶対パスか ~/ で始まるパスで指定してください。").to_owned(),
+                    );
+                }
+                let project_id = match self.register_project_folder(path) {
+                    Ok(RegisteredProject::New(id) | RegisteredProject::Existing(id)) => id,
+                    Err(_) => return refused(self, tr("既存のフォルダを選んでください。")),
+                };
+                if let Some(group) = group_id {
+                    if self
+                        .session_arrangement
+                        .groups
+                        .iter()
+                        .any(|existing| existing.id == *group)
+                    {
+                        self.apply_column_drop(
+                            project_id,
+                            ColumnDrop::Group {
+                                group: *group,
+                                before: None,
+                            },
+                        );
+                    }
+                }
+                Ok(Some(project_id))
+            }
         }
     }
 

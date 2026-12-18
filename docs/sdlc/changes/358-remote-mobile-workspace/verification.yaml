@@ -1,0 +1,15 @@
+# The evidence for change 358. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1 is the host's reading of a phone's keys; R2-R5 the workspace tree and
+# actions end to end. I1 undoes each guard and confirms a test fails on every
+# mutation. The iOS side is covered by swift test and an xcodebuild build.
+digest: "ba56aab52c4c2a6a"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked remote_358_cursor_and_control_keys_reach_tmux_as_keys
+  - R2 empirical-test :: cargo test --locked remote_358_workspace_actions_need_full_control
+  - R3 empirical-test :: cargo test --locked remote_358_snapshot_carries_groups_and_column_order
+  - R4 empirical-test :: cargo test --locked remote_358_window_carries_out_remote_workspace_actions
+  - R5 empirical-test :: cargo test --locked remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/358-remote-mobile-workspace/mutations.py

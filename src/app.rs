@@ -798,6 +798,8 @@ pub(crate) struct OperonApp {
     pub(crate) remote_deploy_token_draft: String,
     pub(crate) remote_audit_entries: Vec<AuditEntry>,
     pub(crate) remote_snapshot_written: Option<String>,
+    /// The layout last handed to the bridge (change 358).
+    pub(crate) remote_layout_sent: Option<crate::remote::protocol::RemoteLayout>,
     pub(crate) remote_last_waiting_count: usize,
     pub(crate) remote_error: Option<String>,
     /// The sheet that sends one instruction to every idle agent (change 282).
@@ -1428,6 +1430,7 @@ impl OperonApp {
             remote_deploy_token_draft: String::new(),
             remote_audit_entries,
             remote_snapshot_written: None,
+            remote_layout_sent: None,
             remote_last_waiting_count: 0,
             remote_error: None,
             broadcast_sheet: None,
@@ -5183,7 +5186,7 @@ impl OperonApp {
         self.launch_empty_session_at(project, Some(project_id), &path);
     }
 
-    fn launch_empty_session_at(
+    pub(crate) fn launch_empty_session_at(
         &mut self,
         project: Project,
         path_project: Option<Uuid>,

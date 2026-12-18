@@ -342,6 +342,14 @@ impl OperonApp {
     /// 「グループを作成」: a new, empty group at the top of the column, its
     /// name open for editing.
     pub(crate) fn create_project_group(&mut self) -> Uuid {
+        let id = self.create_named_project_group(tr("新しいグループ").to_owned());
+        self.begin_group_rename(id);
+        id
+    }
+
+    /// A new, empty group named `name` at the top of the column (change 358:
+    /// a remote client names it as it asks).
+    pub(crate) fn create_named_project_group(&mut self, name: String) -> Uuid {
         let id = Uuid::new_v4();
         let mut tree = self.project_column_tree();
         tree.insert(
@@ -356,14 +364,13 @@ impl OperonApp {
             0,
             ProjectGroup {
                 id,
-                name: tr("新しいグループ").to_owned(),
+                name,
                 projects: Vec::new(),
                 folded: false,
             },
         );
         write_column_tree(&mut arrangement, &tree);
         self.commit_session_arrangement(arrangement);
-        self.begin_group_rename(id);
         id
     }
 

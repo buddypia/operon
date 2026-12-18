@@ -1,0 +1,238 @@
+import Foundation
+
+/// A colour as the pane's program set it (change 358): one of the 256 indexed
+/// colours, or a 24-bit one.
+public enum TerminalColor: Equatable, Hashable, Sendable {
+    case indexed(UInt8)
+    case rgb(UInt8, UInt8, UInt8)
+}
+
+/// The SGR attributes of a run of text.
+public struct TerminalStyle: Equatable, Hashable, Sendable {
+    public var foreground: TerminalColor?
+    public var background: TerminalColor?
+    public var bold = false
+    public var dim = false
+    public var italic = false
+    public var underline = false
+    public var inverse = false
+
+    public init() {}
+}
+
+/// A run of text that shares one style.
+public struct TerminalSpan: Equatable, Hashable, Sendable {
+    public let text: String
+    public let style: TerminalStyle
+
+    public init(text: String, style: TerminalStyle) {
+        self.text = text
+        self.style = style
+    }
+}
+
+/// Reads a tmux `capture-pane -e` capture into styled lines (change 358): SGR
+/// sequences become styles, every other escape sequence is dropped, so the
+/// phone shows the colours and highlighted menu rows a terminal would.
+public enum TerminalText {
+    public static func lines(_ capture: String) -> [[TerminalSpan]] {
+        var lines: [[TerminalSpan]] = []
+        var line: [TerminalSpan] = []
+        var run = ""
+        var style = TerminalStyle()
+        let scalars = Array(capture.unicodeScalars)
+        var i = 0
+
+        func flushRun() {
+            if !run.isEmpty {
+                line.append(TerminalSpan(text: run, style: style))
+                run = ""
+            }
+        }
+
+        while i < scalars.count {
+            let scalar = scalars[i]
+            i += 1
+            switch scalar {
+            case "\n":
+                flushRun()
+                lines.append(line)
+                line = []
+            case "\r":
+                continue
+            case "\u{1B}":
+                guard i < scalars.count else { break }
+                let kind = scalars[i]
+                if kind == "[" {
+                    var j = i + 1
+                    while j < scalars.count, !(0x40...0x7E).contains(scalars[j].value) {
+                        j += 1
+                    }
+                    guard j < scalars.count else {
+                        i = scalars.count
+                        break
+                    }
+                    if scalars[j] == "m" {
+                        flushRun()
+                        let params = String(String.UnicodeScalarView(scalars[(i + 1)..<j]))
+                        applySGR(params, to: &style)
+                    }
+                    i = j + 1
+                } else if kind == "]" {
+                    // OSC: up to BEL or ST.
+                    var j = i + 1
+                    while j < scalars.count {
+                        if scalars[j] == "\u{07}" {
+                            j += 1
+                            break
+                        }
+                        if scalars[j] == "\u{1B}", j + 1 < scalars.count, scalars[j + 1] == "\\" {
+                            j += 2
+                            break
+                        }
+                        j += 1
+                    }
+                    i = j
+                } else {
+                    i += 1
+                }
+            default:
+                if scalar.value < 0x20 && scalar != "\t" {
+                    continue
+                }
+                run.unicodeScalars.append(scalar)
+            }
+        }
+        flushRun()
+        if !line.isEmpty {
+            lines.append(line)
+        }
+        return lines
+    }
+
+    /// The capture's text with every escape sequence removed.
+    public static func plain(_ capture: String) -> String {
+        lines(capture)
+            .map { $0.map(\.text).joined() }
+            .joined(separator: "\n")
+    }
+
+    static func applySGR(_ params: String, to style: inout TerminalStyle) {
+        let codes = params.isEmpty
+            ? [0]
+            : params.split(separator: ";", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+        var k = 0
+        func extendedColor() -> TerminalColor? {
+            guard k + 1 < codes.count else { return nil }
+            if codes[k + 1] == 5, k + 2 < codes.count {
+                let index = UInt8(clamping: codes[k + 2])
+                k += 2
+                return .indexed(index)
+            }
+            if codes[k + 1] == 2, k + 4 < codes.count {
+                let color = TerminalColor.rgb(
+                    UInt8(clamping: codes[k + 2]),
+                    UInt8(clamping: codes[k + 3]),
+                    UInt8(clamping: codes[k + 4])
+                )
+                k += 4
+                return color
+            }
+            return nil
+        }
+        while k < codes.count {
+            let code = codes[k]
+            switch code {
+            case 0: style = TerminalStyle()
+            case 1: style.bold = true
+            case 2: style.dim = true
+            case 3: style.italic = true
+            case 4: style.underline = true
+            case 7: style.inverse = true
+            case 22:
+                style.bold = false
+                style.dim = false
+            case 23: style.italic = false
+            case 24: style.underline = false
+            case 27: style.inverse = false
+            case 30...37: style.foreground = .indexed(UInt8(code - 30))
+            case 38: style.foreground = extendedColor()
+            case 39: style.foreground = nil
+            case 40...47: style.background = .indexed(UInt8(code - 40))
+            case 48: style.background = extendedColor()
+            case 49: style.background = nil
+            case 90...97: style.foreground = .indexed(UInt8(code - 90 + 8))
+            case 100...107: style.background = .indexed(UInt8(code - 100 + 8))
+            default: break
+            }
+            k += 1
+        }
+    }
+}
+
+/// What a key on the phone writes to the pane (change 358), as a terminal
+/// would: the host turns these bytes back into tmux key names.
+public enum TerminalKeys {
+    public static let escape = "\u{1B}"
+    public static let tab = "\t"
+    public static let backTab = "\u{1B}[Z"
+    public static let enter = "\r"
+    public static let backspace = "\u{7F}"
+    public static let up = "\u{1B}[A"
+    public static let down = "\u{1B}[B"
+    public static let right = "\u{1B}[C"
+    public static let left = "\u{1B}[D"
+    public static let home = "\u{1B}[H"
+    public static let end = "\u{1B}[F"
+    public static let pageUp = "\u{1B}[5~"
+    public static let pageDown = "\u{1B}[6~"
+    public static let delete = "\u{1B}[3~"
+
+    /// `text` typed with Ctrl and/or Alt held. Ctrl turns a letter or one of
+    /// `@[\]^_?` and space into its control character; Alt prefixes ESC.
+    /// Ctrl on a cursor key becomes its xterm modified form.
+    public static func modified(_ text: String, ctrl: Bool, alt: Bool) -> String {
+        guard ctrl || alt else { return text }
+        if let cursor = cursorFinal(text) {
+            let modifier = 1 + (alt ? 2 : 0) + (ctrl ? 4 : 0)
+            return "\u{1B}[1;\(modifier)\(cursor)"
+        }
+        var out = text
+        if ctrl, let control = controlCharacter(for: text) {
+            out = control
+        }
+        if alt {
+            out = escape + out
+        }
+        return out
+    }
+
+    static func cursorFinal(_ text: String) -> Character? {
+        switch text {
+        case up: return "A"
+        case down: return "B"
+        case right: return "C"
+        case left: return "D"
+        default: return nil
+        }
+    }
+
+    static func controlCharacter(for text: String) -> String? {
+        guard text.unicodeScalars.count == 1, let scalar = text.unicodeScalars.first else {
+            return nil
+        }
+        let value = scalar.value
+        switch value {
+        case 0x61...0x7A: // a-z
+            return String(UnicodeScalar(UInt8(value - 0x60)))
+        case 0x40...0x5F: // @ A-Z [ \ ] ^ _
+            return String(UnicodeScalar(UInt8(value - 0x40)))
+        case 0x20: // space
+            return "\u{0}"
+        case 0x3F: // ?
+            return "\u{7F}"
+        default:
+            return nil
+        }
+    }
+}
