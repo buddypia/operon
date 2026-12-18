@@ -15,6 +15,7 @@ pub(crate) use hooks::*;
 pub(crate) fn tmux_command() -> Command {
     let mut command = Command::new("tmux");
     command.current_dir("/");
+    command.env_remove("TMUX").env_remove("TMUX_PANE");
     #[cfg(test)]
     command.args(["-L", "operon_suite"]);
     command.arg("-u");

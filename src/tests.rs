@@ -115919,3 +115919,433 @@ pub(crate) fn remote_358_window_carries_out_remote_workspace_actions() {
         fs::remove_dir_all(&root).ok();
     });
 }
+
+#[test]
+pub(crate) fn terminal_overlay_preserves_scroll_to_when_find_bar_is_closed() {
+    let palette = AppTheme::Dark.palette();
+    let search = TerminalSearch {
+        open: false,
+        query: String::new(),
+        matches: Vec::new(),
+        current: 0,
+        scroll_to: Some(42),
+        needs_focus: false,
+        composing: false,
+    };
+    let overlay = terminal_search_overlay_from(Some(&search), palette);
+    assert_eq!(overlay.scroll_to, Some(42));
+    assert!(overlay.matches.is_empty());
+    assert_eq!(overlay.current, None);
+}
+
+#[test]
+pub(crate) fn terminal_engine_content_line_count_matches_plain_lines() {
+    let mut empty = TerminalEngine::new(40, 8, 100, false);
+    assert_eq!(empty.content_line_count(), empty.plain_lines().len());
+    assert_eq!(empty.content_line_count(), 0);
+
+    empty.feed(b"row1\r\nrow2\r\n   \r\n");
+    assert_eq!(empty.content_line_count(), empty.plain_lines().len());
+    assert_eq!(empty.content_line_count(), 2);
+
+    let mut scrolled = TerminalEngine::new(40, 8, 100, false);
+    for idx in 1..=30 {
+        scrolled.feed(format!("line-{idx}\r\n").as_bytes());
+    }
+    assert!(scrolled.history_size() > 0);
+    assert_eq!(scrolled.content_line_count(), scrolled.plain_lines().len());
+}
+
+#[test]
+pub(crate) fn prompt_timeline_jumps_vt_terminal_pane_to_recorded_turn_line() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("prompt-timeline-vt-jump");
+        let mut app = test_app(root.join("store.json"));
+        let session = test_session(Uuid::new_v4(), SessionStatus::Exited);
+        let session_id = session.id;
+        app.store.sessions.push(session.clone());
+        app.select_session(session_id);
+
+        let early: String = (0..10).map(|i| format!("early-{i}\n")).collect();
+        app.pty_terminals
+            .ensure_static(session_id, &early, (80, 12));
+        assert!(app.terminal_layouts.is_empty());
+
+        app.record_prompt_turn(session_id, "同じプロンプト".into());
+        let turns = app.session_prompt_turns.get(&session_id).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].line, 10);
+
+        let full: String = (0..120).map(|i| format!("line-{i}\n")).collect();
+        app.pty_terminals.ensure_static(session_id, &full, (80, 12));
+        app.record_prompt_turn(session_id, "同じプロンプト".into());
+        let turns = app.session_prompt_turns.get(&session_id).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[1].line, 120);
+        assert_eq!(
+            app.pty_terminals
+                .with_engine(session_id, |engine| engine.display_offset()),
+            Some(0)
+        );
+
+        let palette = app.store.theme.palette();
+        let timeline_ctx = egui::Context::default();
+        configure_macos_fonts(&timeline_ctx, TerminalFont::default());
+        let run_timeline = |app: &mut OperonApp, events: Vec<egui::Event>| {
+            timeline_ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.ui_prompt_timeline(ui, palette, session_id);
+                    });
+                },
+            )
+        };
+        let settled = run_timeline(&mut app, Vec::new());
+        let turn1_rect = drawn_text_rects(&settled, |t| t == "#1 ターン")
+            .into_iter()
+            .next()
+            .expect("turn 1 card should render");
+        let click_pos = turn1_rect.center();
+        let _ = run_timeline(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_timeline(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            app.terminal_search
+                .get(&session_id)
+                .and_then(|search| search.scroll_to),
+            Some(10)
+        );
+
+        let pane_ctx = egui::Context::default();
+        configure_macos_fonts(&pane_ctx, TerminalFont::default());
+        let terminal_id = egui::Id::unique(("terminal-pane", session_id));
+        let _ = pane_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(800.0, 300.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            let cell = terminal_cell_size(ui);
+                            app.ui_live_pty_terminal_pane(
+                                ui,
+                                &session,
+                                false,
+                                true,
+                                terminal_id,
+                                800.0,
+                                300.0,
+                                cell,
+                                palette,
+                            );
+                        },
+                    );
+                });
+            },
+        );
+        let offset = app
+            .pty_terminals
+            .with_engine(session_id, |engine| engine.display_offset())
+            .expect("static engine should exist");
+        assert!(
+            offset > 0,
+            "clicking turn 1 with closed find bar must scroll the VT pane up (offset={offset})"
+        );
+        assert_eq!(
+            app.terminal_search
+                .get(&session_id)
+                .and_then(|search| search.scroll_to),
+            None
+        );
+
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn terminal_latest_button_scrolls_vt_pane_to_bottom_even_with_slight_drag() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("latest-button-vt-scroll");
+        let mut app = test_app(root.join("store.json"));
+        let session = test_session(Uuid::new_v4(), SessionStatus::Exited);
+        let session_id = session.id;
+        app.store.sessions.push(session.clone());
+        app.select_session(session_id);
+
+        let full: String = (0..120).map(|i| format!("row-{i}\n")).collect();
+        app.pty_terminals.ensure_static(session_id, &full, (80, 12));
+        app.pty_terminals
+            .with_engine(session_id, |engine| engine.scroll_to_absolute_line(5));
+        assert!(
+            app.pty_terminals
+                .with_engine(session_id, |engine| engine.display_offset())
+                .unwrap()
+                > 0
+        );
+
+        let palette = app.store.theme.palette();
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let terminal_id = egui::Id::unique(("terminal-pane", session_id));
+        let mut pane_rect = egui::Rect::NOTHING;
+        let run_pane =
+            |app: &mut OperonApp, pane_rect: &mut egui::Rect, events: Vec<egui::Event>| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 400.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let allocated = ui.allocate_ui_with_layout(
+                                egui::vec2(800.0, 300.0),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ui.set_min_width(800.0);
+                                    let cell = terminal_cell_size(ui);
+                                    app.ui_live_pty_terminal_pane(
+                                        ui,
+                                        &session,
+                                        false,
+                                        true,
+                                        terminal_id,
+                                        800.0,
+                                        300.0,
+                                        cell,
+                                        palette,
+                                    );
+                                },
+                            );
+                            *pane_rect = allocated.response.rect;
+                        });
+                    },
+                )
+            };
+
+        let settled = run_pane(&mut app, &mut pane_rect, Vec::new());
+        let latest_rect = drawn_text_rects(&settled, |t| t.contains("最新へ"))
+            .into_iter()
+            .next()
+            .expect("最新へ button should render");
+        // Scrollbar strip sits at [pane_rect.right() - 18.0, pane_rect.right() - 10.0].
+        assert!(
+            latest_rect.right() < pane_rect.right() - 18.0,
+            "最新へ button ({latest_rect:?}) must not overlap scrollbar strip (pane right={})",
+            pane_rect.right()
+        );
+
+        let press_pos = latest_rect.center();
+        let release_pos = press_pos + egui::vec2(2.0, 1.0);
+        let _ = run_pane(
+            &mut app,
+            &mut pane_rect,
+            vec![
+                egui::Event::PointerMoved(press_pos),
+                egui::Event::PointerButton {
+                    pos: press_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_pane(
+            &mut app,
+            &mut pane_rect,
+            vec![egui::Event::PointerMoved(release_pos)],
+        );
+        let _ = run_pane(
+            &mut app,
+            &mut pane_rect,
+            vec![egui::Event::PointerButton {
+                pos: release_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        assert_eq!(
+            app.pty_terminals
+                .with_engine(session_id, |engine| engine.display_offset()),
+            Some(0),
+            "clicking 最新へ with slight pointer movement must scroll to bottom"
+        );
+        assert_eq!(
+            app.pty_terminals.selected_text(session_id),
+            None,
+            "clicking 最新へ must not start a terminal text selection"
+        );
+
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn terminal_engine_apply_parsed_scrollback_preserves_viewport_and_offset() {
+    let mut engine = TerminalEngine::new(40, 6, 200, true);
+    engine.feed(b"VP0\r\nVP1\r\nVP2\r\nVP3\r\nVP4\r\nVP5");
+    assert_eq!(engine.history_size(), 0);
+    assert_eq!(engine.display_offset(), 0);
+
+    let history_ansi: String = (0..30).map(|i| format!("H-{i}\n")).collect();
+    let parsed = parse_scrollback_rows(&history_ansi, 40, 6, 200);
+    assert_eq!(parsed.len(), 30);
+
+    assert!(engine.apply_parsed_scrollback(40, 6, parsed.clone()));
+    assert_eq!(engine.history_size(), 30);
+    assert_eq!(engine.display_offset(), 0);
+    for row in 0..6 {
+        assert_eq!(engine.visible_row_text(row), format!("VP{row}"));
+    }
+
+    // When scrolled up, applying larger history shifts display_offset by +delta
+    // and keeps the viewport rows preserved.
+    engine.scroll_to_offset(5);
+    assert_eq!(engine.display_offset(), 5);
+    let longer_history: String = (0..40).map(|i| format!("H-{i}\n")).collect();
+    let longer_parsed = parse_scrollback_rows(&longer_history, 40, 6, 200);
+    assert_eq!(longer_parsed.len(), 40);
+    assert!(engine.apply_parsed_scrollback(40, 6, longer_parsed));
+    assert_eq!(engine.history_size(), 40);
+    assert_eq!(engine.display_offset(), 15);
+    engine.scroll_to_bottom();
+    for row in 0..6 {
+        assert_eq!(engine.visible_row_text(row), format!("VP{row}"));
+    }
+
+    // Mismatched dimensions must return false without mutating.
+    assert!(!engine.apply_parsed_scrollback(80, 6, parsed));
+    assert_eq!(engine.history_size(), 40);
+}
+
+#[test]
+pub(crate) fn terminal_live_pty_scrollback_accumulates_and_scroll_to_bottom_restores_latest() {
+    if !tool_available("tmux") {
+        return;
+    }
+
+    struct TmuxGuard(String);
+    impl Drop for TmuxGuard {
+        fn drop(&mut self) {
+            kill_tmux_session(&self.0);
+        }
+    }
+
+    let tmux_name = format!("operon-test-pty-scroll-{}", Uuid::new_v4().simple());
+    start_empty_tmux_session(&tmux_name, Path::new("/tmp"), &[]).unwrap();
+    let _guard = TmuxGuard(tmux_name.clone());
+
+    let session_id = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    manager
+        .attach_live_sync_for_test(session_id, &tmux_name, (80, 12))
+        .expect("attach_live_sync_for_test should succeed");
+    assert!(manager.has_live(session_id));
+
+    assert!(manager.write_bytes(session_id, b"seq 1 60; printf 'OPERON_SEQ_%s\\n' DONE\r"));
+
+    let mut saw_done = false;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(50));
+        if manager
+            .plain_text(session_id)
+            .is_some_and(|text| text.contains("OPERON_SEQ_DONE"))
+        {
+            saw_done = true;
+            break;
+        }
+    }
+    assert!(
+        saw_done,
+        "live PTY did not observe seq 1..60 completion; screen was: {:?}",
+        manager.plain_text(session_id)
+    );
+
+    manager.maybe_sync_history(session_id, true);
+    let mut history_size = 0;
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(50));
+        history_size = manager
+            .with_engine(session_id, |engine| engine.history_size())
+            .unwrap();
+        if history_size >= 30 {
+            break;
+        }
+    }
+    assert!(
+        history_size >= 30,
+        "expected scrollback history >= 30 after seq 1 60 and sync, got {history_size}"
+    );
+
+    manager.with_engine(session_id, |engine| engine.scroll_to_absolute_line(5));
+    let scrolled_offset = manager
+        .with_engine(session_id, |engine| engine.display_offset())
+        .unwrap();
+    assert!(
+        scrolled_offset > 0,
+        "scroll_to_absolute_line(5) should move display_offset above 0"
+    );
+
+    manager.with_engine(session_id, |engine| engine.scroll_to_bottom());
+    let bottom_offset = manager
+        .with_engine(session_id, |engine| engine.display_offset())
+        .unwrap();
+    assert_eq!(bottom_offset, 0);
+
+    manager.shutdown_all();
+}
+
+#[test]
+pub(crate) fn tmux_command_unsets_nested_tmux_env_vars() {
+    let command = tmux_command();
+    let removed: Vec<&std::ffi::OsStr> = command
+        .get_envs()
+        .filter_map(|(key, value)| value.is_none().then_some(key))
+        .collect();
+    assert!(
+        removed.contains(&std::ffi::OsStr::new("TMUX")),
+        "tmux_command should remove TMUX: {removed:?}"
+    );
+    assert!(
+        removed.contains(&std::ffi::OsStr::new("TMUX_PANE")),
+        "tmux_command should remove TMUX_PANE: {removed:?}"
+    );
+}

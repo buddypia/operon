@@ -1,0 +1,19 @@
+# The evidence for change 361. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# F1-F5 reproduce each root cause fixed for prompt timeline jump and the Latest
+# button in PTY/VT mode (none requires tmux so CI executes them directly).
+# I1 keeps content_line_count identical to plain_lines().len(), I2 verifies live
+# tmux scrollback sync end-to-end when tmux is available, and I3 mutates each
+# claim in turn and requires a test to fail.
+digest: "bcd0e31e14527dcb"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked terminal_overlay_preserves_scroll_to_when_find_bar_is_closed
+  - F2 empirical-test :: cargo test --locked prompt_timeline_jumps_vt_terminal_pane_to_recorded_turn_line
+  - F3 empirical-test :: cargo test --locked terminal_latest_button_scrolls_vt_pane_to_bottom_even_with_slight_drag
+  - F4 empirical-test :: cargo test --locked terminal_engine_apply_parsed_scrollback_preserves_viewport_and_offset
+  - F5 empirical-test :: cargo test --locked tmux_command_unsets_nested_tmux_env_vars
+  - I1 empirical-test :: cargo test --locked terminal_engine_content_line_count_matches_plain_lines
+  - I2 empirical-test :: cargo test --locked terminal_live_pty_scrollback_accumulates_and_scroll_to_bottom_restores_latest
+  - I3 empirical-mutation :: python3 docs/sdlc/changes/361-terminal-timeline-latest-jump/mutations.py

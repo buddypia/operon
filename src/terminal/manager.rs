@@ -1,16 +1,19 @@
 use crate::*;
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 
 const PTY_READ_BUF_BYTES: usize = 16 * 1024;
 const PTY_ATTACH_COOLDOWN: Duration = Duration::from_millis(1500);
 const PTY_REPAINT_COALESCE: Duration = Duration::from_millis(8);
 const PTY_MOUSE_PROBE_INTERVAL: Duration = Duration::from_millis(250);
+const PTY_HISTORY_SYNC_INTERVAL: Duration = Duration::from_millis(300);
 
 struct LivePtyPane {
     tmux_name: String,
     size: (u16, u16),
     engine: Arc<Mutex<TerminalEngine>>,
     pty: Arc<Mutex<PtyChild>>,
+    output_epoch: Arc<AtomicU64>,
     exited: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     reader_join: Option<thread::JoinHandle<()>>,
@@ -47,6 +50,14 @@ struct MouseProbeEntry {
     in_flight: bool,
 }
 
+#[derive(Default)]
+struct HistorySyncEntry {
+    last_epoch: u64,
+    last_checked_at: Option<Instant>,
+    last_tmux_history_size: usize,
+    in_flight: bool,
+}
+
 struct StaticTerminalPane {
     fingerprint: u64,
     size: (u16, u16),
@@ -64,6 +75,7 @@ pub(crate) struct PtyTerminalManager {
     ready_tx: Sender<ReadyAttachResult>,
     ready_rx: Receiver<ReadyAttachResult>,
     mouse_probes: Arc<Mutex<HashMap<Uuid, MouseProbeEntry>>>,
+    history_syncs: Arc<Mutex<HashMap<Uuid, HistorySyncEntry>>>,
     repaint: Arc<Mutex<Option<egui::Context>>>,
     pending_clipboard: Arc<Mutex<Option<String>>>,
 }
@@ -80,6 +92,7 @@ impl Default for PtyTerminalManager {
             ready_tx,
             ready_rx,
             mouse_probes: Arc::new(Mutex::new(HashMap::new())),
+            history_syncs: Arc::new(Mutex::new(HashMap::new())),
             repaint: Arc::new(Mutex::new(None)),
             pending_clipboard: Arc::new(Mutex::new(None)),
         }
@@ -92,15 +105,7 @@ impl Drop for PtyTerminalManager {
     }
 }
 
-fn prepare_tmux_and_capture_history(tmux_name: &str) -> String {
-    for args in [
-        ["set-option", "-t", tmux_name, "status", "off"],
-        ["set-option", "-t", tmux_name, "window-size", "latest"],
-    ] {
-        let mut cmd = tmux_command();
-        cmd.args(args);
-        let _ = run_command_with_timeout(&mut cmd, Duration::from_secs(2));
-    }
+fn capture_tmux_history(tmux_name: &str) -> String {
     let scrollback = format!("-{TERMINAL_SCROLLBACK_LINES}");
     let mut capture = tmux_command();
     capture.args([
@@ -127,6 +132,18 @@ fn prepare_tmux_and_capture_history(tmux_name: &str) -> String {
     }
 }
 
+fn prepare_tmux_and_capture_history(tmux_name: &str) -> String {
+    for args in [
+        ["set-option", "-t", tmux_name, "status", "off"],
+        ["set-option", "-t", tmux_name, "window-size", "latest"],
+    ] {
+        let mut cmd = tmux_command();
+        cmd.args(args);
+        let _ = run_command_with_timeout(&mut cmd, Duration::from_secs(2));
+    }
+    capture_tmux_history(tmux_name)
+}
+
 fn spawn_live_pane(
     tmux_name: &str,
     size: (u16, u16),
@@ -149,11 +166,13 @@ fn spawn_live_pane(
 
     let engine = Arc::new(Mutex::new(engine));
     let pty = Arc::new(Mutex::new(pty));
+    let output_epoch = Arc::new(AtomicU64::new(0));
     let exited = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
 
     let reader_engine = Arc::clone(&engine);
     let reader_pty = Arc::clone(&pty);
+    let reader_output_epoch = Arc::clone(&output_epoch);
     let reader_exited = Arc::clone(&exited);
     let reader_stop = Arc::clone(&stop);
     let reader_repaint = Arc::clone(&repaint);
@@ -169,6 +188,7 @@ fn spawn_live_pane(
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    reader_output_epoch.fetch_add(1, Ordering::Release);
                     let effects = {
                         let mut guard = reader_engine
                             .lock()
@@ -224,6 +244,7 @@ fn spawn_live_pane(
         size: (cols, rows),
         engine,
         pty,
+        output_epoch,
         exited,
         stop,
         reader_join: Some(reader_join),
@@ -406,6 +427,9 @@ impl PtyTerminalManager {
         if let Ok(mut guard) = self.mouse_probes.lock() {
             guard.remove(&session_id);
         }
+        if let Ok(mut guard) = self.history_syncs.lock() {
+            guard.remove(&session_id);
+        }
         if let Some(mut pane) = self.live.remove(&session_id) {
             pane.shutdown();
         }
@@ -436,6 +460,9 @@ impl PtyTerminalManager {
         self.desired_visible.clear();
         self.pending_attaches.clear();
         self.static_panes.clear();
+        if let Ok(mut guard) = self.history_syncs.lock() {
+            guard.clear();
+        }
         let panes: Vec<LivePtyPane> = self.live.drain().map(|(_, pane)| pane).collect();
         for mut pane in panes {
             pane.shutdown();
@@ -499,6 +526,19 @@ impl PtyTerminalManager {
         self.static_panes
             .get_mut(&session_id)
             .map(|pane| f(&mut pane.engine))
+    }
+
+    pub(crate) fn content_line_count(&self, session_id: Uuid) -> Option<usize> {
+        if let Some(pane) = self.live.get(&session_id) {
+            let guard = pane
+                .engine
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            return Some(guard.content_line_count());
+        }
+        self.static_panes
+            .get(&session_id)
+            .map(|pane| pane.engine.content_line_count())
     }
 
     pub(crate) fn plain_lines(&self, session_id: Uuid) -> Option<Vec<String>> {
@@ -600,6 +640,128 @@ impl PtyTerminalManager {
             });
         }
         cached
+    }
+
+    /// Synchronizes `tmux`'s own scrollback history (`#{history_size}`) into the
+    /// live `TerminalEngine` whenever new PTY output arrives or on demand.
+    pub(crate) fn maybe_sync_history(&self, session_id: Uuid, force: bool) {
+        let Some(pane) = self.live.get(&session_id) else {
+            return;
+        };
+        let current_epoch = pane.output_epoch.load(Ordering::Acquire);
+        let now = Instant::now();
+        let prev_tmux_history_size = {
+            let mut guard = self
+                .history_syncs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = guard.entry(session_id).or_default();
+            if entry.in_flight {
+                return;
+            }
+            if !force && entry.last_epoch == current_epoch {
+                return;
+            }
+            if !force
+                && entry
+                    .last_checked_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < PTY_HISTORY_SYNC_INTERVAL)
+            {
+                return;
+            }
+            entry.in_flight = true;
+            entry.last_tmux_history_size
+        };
+
+        let tmux_name = pane.tmux_name.clone();
+        let engine = Arc::clone(&pane.engine);
+        let history_syncs = Arc::clone(&self.history_syncs);
+        let mouse_probes = Arc::clone(&self.mouse_probes);
+        let repaint = Arc::clone(&self.repaint);
+
+        thread::spawn(move || {
+            let mut cmd = tmux_command();
+            cmd.args([
+                "display-message",
+                "-p",
+                "-t",
+                &tmux_name,
+                "#{history_size},#{alternate_on},#{mouse_any_flag},#{mouse_sgr_flag}",
+            ]);
+            let probe = run_command_with_timeout(&mut cmd, Duration::from_secs(1))
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    let mut parts = text.trim().split(',');
+                    let history_size = parts.next()?.parse::<usize>().ok()?;
+                    let alternate_on = parts.next()?.parse::<u8>().ok()?;
+                    let mouse_any = parts.next()?.parse::<u8>().ok()?;
+                    let mouse_sgr = parts.next()?.parse::<u8>().ok()?;
+                    if parts.next().is_some() {
+                        return None;
+                    }
+                    Some((
+                        history_size,
+                        TerminalMouse {
+                            alternate: alternate_on != 0,
+                            tracking: mouse_any != 0,
+                            sgr: mouse_sgr != 0,
+                        },
+                    ))
+                });
+
+            if let Some((tmux_history_size, mouse)) = probe {
+                {
+                    let mut guard = mouse_probes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let entry = guard.entry(session_id).or_default();
+                    entry.mouse = mouse;
+                    entry.probed_at = Some(Instant::now());
+                }
+                if !mouse.alternate && tmux_history_size > 0 {
+                    let (cols, rows, engine_history_size) = {
+                        let guard = engine
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let (cols, rows) = guard.grid_dimensions();
+                        (cols, rows, guard.history_size())
+                    };
+                    if tmux_history_size != prev_tmux_history_size
+                        || engine_history_size != tmux_history_size.min(TERMINAL_SCROLLBACK_LINES)
+                    {
+                        let history = capture_tmux_history(&tmux_name);
+                        let parsed_rows =
+                            parse_scrollback_rows(&history, cols, rows, TERMINAL_SCROLLBACK_LINES);
+                        let applied = {
+                            let mut guard = engine
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            guard.apply_parsed_scrollback(cols, rows, parsed_rows)
+                        };
+                        if applied {
+                            if let Ok(guard) = repaint.lock() {
+                                if let Some(ctx) = guard.as_ref() {
+                                    ctx.request_repaint();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut guard = history_syncs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = guard.entry(session_id).or_default();
+            entry.in_flight = false;
+            entry.last_checked_at = Some(Instant::now());
+            entry.last_epoch = current_epoch;
+            if let Some((tmux_history_size, _)) = probe {
+                entry.last_tmux_history_size = tmux_history_size;
+            }
+        });
     }
 
     pub(crate) fn paste_clipboard(&self, session_id: Uuid) {

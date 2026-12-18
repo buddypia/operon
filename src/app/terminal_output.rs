@@ -1435,6 +1435,7 @@ impl OperonApp {
             return;
         }
         if self.chord_consumed(ctx, "terminal.find") {
+            self.pty_terminals.maybe_sync_history(session_id, true);
             let search = self.terminal_search.entry(session_id).or_default();
             search.open = true;
             search.needs_focus = true;
@@ -1541,17 +1542,18 @@ pub(crate) fn terminal_search_overlay_from<'a>(
     search: Option<&'a TerminalSearch>,
     palette: &'a Palette,
 ) -> TerminalSearchOverlay<'a> {
+    let scroll_to = search.and_then(|search| search.scroll_to);
     match search {
         Some(search) if search.open && !search.matches.is_empty() => TerminalSearchOverlay {
             matches: &search.matches,
             current: Some(search.current),
-            scroll_to: search.scroll_to,
+            scroll_to,
             palette,
         },
         _ => TerminalSearchOverlay {
             matches: &[],
             current: None,
-            scroll_to: None,
+            scroll_to,
             palette,
         },
     }
@@ -1821,6 +1823,10 @@ impl OperonApp {
                 }
             }
         }
+        if is_live && is_active {
+            self.pty_terminals
+                .maybe_sync_history(session_id, pty_normal_scroll_notches > 0);
+        }
 
         let search_overlay =
             terminal_search_overlay_from(self.terminal_search.get(&session_id), palette);
@@ -1898,6 +1904,10 @@ impl OperonApp {
             });
         let terminal_rect = terminal.response.rect;
         let (live_paint, unresolved) = terminal.inner;
+        let jump = egui::Rect::from_min_size(
+            terminal_rect.right_bottom() - egui::vec2(106.0, 36.0),
+            egui::vec2(84.0, CONTROL_HEIGHT_SMALL),
+        );
 
         if let Some(search) = self.terminal_search.get_mut(&session_id) {
             search.scroll_to = None;
@@ -1937,6 +1947,7 @@ impl OperonApp {
                     modifiers,
                     has_open_modifier,
                     has_focus,
+                    Some(jump),
                 )
             });
             if let Some(outcome) = outcome {
@@ -2044,10 +2055,6 @@ impl OperonApp {
             }
         }
 
-        let jump = egui::Rect::from_min_size(
-            terminal_rect.right_bottom() - egui::vec2(96.0, 36.0),
-            egui::vec2(84.0, CONTROL_HEIGHT_SMALL),
-        );
         if ui
             .put(
                 jump,
@@ -2056,7 +2063,8 @@ impl OperonApp {
                         .size(11.5)
                         .color(palette.text_muted),
                 )
-                .fill(palette.raised),
+                .fill(palette.raised)
+                .sense(egui::Sense::click_and_drag()),
             )
             .on_hover_text(tr("ターミナルの最新行へ移動"))
             .clicked()
@@ -2064,6 +2072,25 @@ impl OperonApp {
             let _ = self
                 .pty_terminals
                 .with_engine(session_id, |engine| engine.scroll_to_bottom());
+            if is_live && is_active {
+                let mouse = self
+                    .pty_terminals
+                    .probe_inner_mouse(session_id, &session.tmux_name);
+                if mouse.alternate && mouse.tracking {
+                    let cols = ((terminal_rect.width() - 16.0) / cell.x.max(1.0))
+                        .floor()
+                        .max(1.0) as u16;
+                    let rows = ((terminal_rect.height() - 16.0) / cell.y.max(1.0))
+                        .floor()
+                        .max(1.0) as u16;
+                    let one_notch = terminal_vt_wheel_bytes(mouse, -1, cols / 2, rows / 2);
+                    if !one_notch.is_empty() {
+                        self.pty_terminals
+                            .write_bytes(session_id, &one_notch.repeat(64));
+                    }
+                }
+            }
+            ui.ctx().request_repaint();
         }
     }
 
