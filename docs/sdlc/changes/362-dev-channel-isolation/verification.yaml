@@ -1,5 +1,5 @@
 # The evidence for change 362.
-digest: "aa84d17fd1517e9c"
+digest: "a91bbe4775c40a7f"
 
 obligations:
   - R1 empirical-test :: cargo test --locked dev_362_the_install_is_read_from_the_executable_name_or_the_environment
