@@ -238,7 +238,7 @@ struct ProjectView: View {
                         }
                     }
                 } footer: {
-                    Text("アーカイブはこの iPhone の一覧から外すだけです。Mac 上のセッションは動き続け、左スワイプで一覧に戻せます。")
+                    Text("アーカイブすると Mac 側のタブも閉じます。セッション自体は動き続け、左スワイプで一覧と Mac 側のタブに戻せます。")
                 }
             }
         }
@@ -463,8 +463,8 @@ struct CountBadges: View {
     }
 }
 
-/// A session's row, opening its terminal. Swiping it left puts the session
-/// away on this phone; an archived one swipes back into the list.
+/// A session's row, opening its terminal. In Full Control, swiping it left
+/// archives the session (closing its Mac tab too) or restores it to the list.
 struct SessionLink: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
     let session: RemoteSessionEntry
@@ -476,16 +476,18 @@ struct SessionLink: View {
             SessionRow(session: session, showProject: showProject)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button {
-                withAnimation { manager.setArchived(!archived, sessionId: session.id) }
-            } label: {
-                if archived {
-                    Label("一覧に戻す", systemImage: "tray.and.arrow.up")
-                } else {
-                    Label("アーカイブ", systemImage: "archivebox")
+            if manager.permissionMode.allowsFullControl {
+                Button {
+                    withAnimation { manager.setArchived(!archived, sessionId: session.id) }
+                } label: {
+                    if archived {
+                        Label("一覧に戻す", systemImage: "tray.and.arrow.up")
+                    } else {
+                        Label("アーカイブ", systemImage: "archivebox")
+                    }
                 }
+                .tint(archived ? .blue : .indigo)
             }
-            .tint(archived ? .blue : .indigo)
         }
     }
 }
