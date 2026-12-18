@@ -1,3 +1,4 @@
+import OperonRemoteKit
 import SwiftUI
 
 enum OperonPalette {
@@ -49,5 +50,36 @@ struct OperonCardStyle: ViewModifier {
 extension View {
     func operonCard(borderColor: Color = OperonPalette.border) -> some View {
         modifier(OperonCardStyle(borderColor: borderColor))
+    }
+}
+
+/// A pane colour as a terminal shows it (change 358): the 16 ANSI colours,
+/// the 6×6×6 cube and the grey ramp of the 256-colour palette, or 24-bit.
+func terminalColor(_ color: TerminalColor) -> Color {
+    func rgb(_ r: Int, _ g: Int, _ b: Int) -> Color {
+        Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
+    }
+    switch color {
+    case .rgb(let r, let g, let b):
+        return rgb(Int(r), Int(g), Int(b))
+    case .indexed(let index):
+        let ansi: [(Int, Int, Int)] = [
+            (0x1D, 0x1F, 0x24), (0xEE, 0x66, 0x66), (0x37, 0xD2, 0xA1), (0xF6, 0xBB, 0x37),
+            (0x78, 0xAF, 0xFF), (0xC6, 0x8A, 0xF0), (0x4F, 0xC8, 0xD8), (0xCE, 0xD4, 0xDE),
+            (0x6B, 0x72, 0x80), (0xFF, 0x8A, 0x8A), (0x6E, 0xE7, 0xB7), (0xFF, 0xD8, 0x6B),
+            (0xA5, 0xC8, 0xFF), (0xE0, 0xB0, 0xFF), (0x8A, 0xE6, 0xF0), (0xFF, 0xFF, 0xFF),
+        ]
+        let i = Int(index)
+        if i < 16 {
+            let c = ansi[i]
+            return rgb(c.0, c.1, c.2)
+        }
+        if i < 232 {
+            let cube = i - 16
+            let level = { (v: Int) in v == 0 ? 0 : 55 + v * 40 }
+            return rgb(level(cube / 36), level((cube / 6) % 6), level(cube % 6))
+        }
+        let grey = 8 + (i - 232) * 10
+        return rgb(grey, grey, grey)
     }
 }

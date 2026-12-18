@@ -110,7 +110,7 @@ judge() {
     echo "review gate: scripts/check-review.sh is missing, empty, or cut short in the main checkout and on the main branch, so the update is refused. Land it there whole." >&2
     exit 1
   }
-  if output=$(bash "$gate" --commit "$1" 2>&1 </dev/null); then
+  if output=$(bash "$gate" --commit "$1" ${2:+--main "$2"} 2>&1 </dev/null); then
     [ -n "$output" ] && printf '%s\n' "$output" >&2
   else
     printf 'Commit refused by the review gate (%s):\n%s\n' "$(git rev-parse --short "$1" 2>/dev/null)" "$output" >&2
@@ -133,6 +133,14 @@ while read -r old new ref; do
     *) target=$new ;;
   esac
   [ "$(git cat-file -t "$target" 2>/dev/null)" = commit ] || continue
+  # An update of main lands its commits there, and the gate is told where
+  # main is going (change 360): in this state refs/heads/main still names the
+  # main before it, so a record from before the branch took main in again read
+  # as undoing what main has. A pull on a checked-out main arrives here as
+  # refs/heads/main, not HEAD — measured: git reports the branch a symbolic
+  # HEAD names, and a HEAD line only for a detached one.
+  landing_main=""
+  [ "$ref" = refs/heads/main ] && landing_main=$target
 
   # The commits this update makes reachable that no direct branch reaches yet,
   # oldest first, so a refusal names the first one that fails.
@@ -160,7 +168,7 @@ while read -r old new ref; do
   remembered=$(git reflog show --format=%H "$ref" 2>/dev/null)
   for sha in $fresh; do
     printf '%s\n' "$remembered" | grep -xF "$sha" >/dev/null && continue
-    judge "$sha"
+    judge "$sha" "$landing_main"
   done
 done
 exit 0

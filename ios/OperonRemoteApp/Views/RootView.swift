@@ -7,7 +7,7 @@ struct RootView: View {
     @AppStorage("operon.biometric_lock") private var biometricLockEnabled: Bool = false
     @State private var isUnlocked: Bool = false
     @State private var biometricError: String?
-    @State private var selectedTab: Int = 0
+    @StateObject private var router = AppRouter()
 
     var body: some View {
         ZStack {
@@ -20,31 +20,22 @@ struct RootView: View {
                     PairingView()
                 }
             } else {
-                TabView(selection: $selectedTab) {
-                    NavigationStack {
-                        SessionsView(onOpenTerminal: { selectedTab = 1 })
-                    }
-                    .tabItem {
-                        Label("セッション", systemImage: "rectangle.stack")
-                    }
-                    .tag(0)
-
-                    NavigationStack {
-                        TerminalView()
-                    }
-                    .tabItem {
-                        Label("ターミナル", systemImage: "terminal")
-                    }
-                    .tag(1)
-
-                    NavigationStack {
-                        SettingsView()
-                    }
-                    .tabItem {
-                        Label("設定", systemImage: "gearshape")
-                    }
-                    .tag(2)
+                NavigationStack(path: $router.path) {
+                    HomeView()
+                        .navigationDestination(for: Route.self) { route in
+                            switch route {
+                            case .group(let id):
+                                GroupView(groupId: id)
+                            case .project(let id):
+                                ProjectView(projectId: id)
+                            case .session(let id):
+                                SessionView(sessionId: id).id(id)
+                            case .settings:
+                                SettingsView()
+                            }
+                        }
                 }
+                .environmentObject(router)
                 .tint(OperonPalette.accent)
             }
         }

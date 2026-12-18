@@ -20,6 +20,10 @@
 #   bash scripts/check-review.sh --commit <sha>  a commit object, as its own diff
 #                                                against its first parent; what
 #                                                .githooks/reference-transaction runs
+#   bash scripts/check-review.sh --commit <sha> --main <tip>
+#                                                the same while main is being
+#                                                moved to <tip>: what the hook
+#                                                runs on an update of main
 #
 #   exit 0   ship; stdout is the first-view block — or nothing here was to be judged
 #   exit 1   blocked; stdout is ONE reason, because a gate whose first line is a
@@ -105,6 +109,7 @@ base=HEAD
 commit=""
 target=""
 obligations_dir=""
+landing_main=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --all) show_all=1 ;;
@@ -116,6 +121,9 @@ while [ "$#" -gt 0 ]; do
     --commit) shift; commit="${1:-}"; mode=commit ;;
     # CI's entry, change 242: see verification_check.
     --obligations) shift; obligations_dir="${1:-}" ;;
+    # Where main is about to move: the hook judges a pull's commits in the
+    # `prepared` state, while refs/heads/main still names the main before it.
+    --main) shift; landing_main="${1:-}" ;;
     "") ;;
     *) target="${1%/}" ;;
   esac
@@ -417,9 +425,16 @@ if quiet_diff . "$EXCLUDE"; then
     # record does not contain, whose parent is the main the record was
     # reviewed against. A record at main's tip has none, `^1` alone names no
     # commit, and it keeps main.
+    # While main is being moved to it (`--main`, from the hook in the
+    # `prepared` state), refs/heads/main still names the main before the pull,
+    # which does not contain the commit, and the diff against it undoes every
+    # change the pull brings in besides this one (change 360). The landing is
+    # read off where main is going.
+    main_tip=refs/heads/main
+    [ -n "$landing_main" ] && main_tip=$landing_main
     if [ "$mode" = commit ] && [ "$base" = refs/heads/main ] \
-      && git merge-base --is-ancestor "$commit" refs/heads/main 2>/dev/null; then
-      landing=$(git rev-list --first-parent refs/heads/main "^$commit" 2>/dev/null | tail -n 1)
+      && git merge-base --is-ancestor "$commit" "$main_tip" 2>/dev/null; then
+      landing=$(git rev-list --first-parent "$main_tip" "^$commit" 2>/dev/null | tail -n 1)
       landed_on=$(git rev-parse --verify --quiet "${landing}^1" 2>/dev/null) && base=$landed_on
     fi
   fi

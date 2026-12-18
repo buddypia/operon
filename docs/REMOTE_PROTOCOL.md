@@ -210,6 +210,12 @@ Sent plaintext ONLY between authenticated Host WS (`/ws/host/:ch`) and its `Chan
 - `approve_prompt`: `{ id, kind: "approve_prompt", sessionId, option }` (`ChatAndApprove`+)
 - `raw_input`: `{ id, kind: "raw_input", sessionId, key }` (`FullControl` only)
 
+### Workspace Tree & Actions (change 358)
+The reference host (`src/remote/protocol.rs`) adds, all optional on the wire:
+- `snapshot.groups`: `[{ id, name, projects: [project_id…] }]` in the session column's order; `snapshot.projects` are listed in column order and carry `unsorted: true` for the 「未分類」 project; `snapshot.launch_choices`: the launch choices the host can start now (`terminal`, `claude`, `codex`, `gemini`, `opencode`, `grok`).
+- `create_session`: `{ type, request_id, project_id, agent }`, `create_group`: `{ type, request_id, name }`, `add_project`: `{ type, request_id, path, group_id? }` (`path` absolute or `~/`). `FullControl` only. The host window carries them out and answers with `command_result`, whose optional `created_id` names what was created.
+- `send_raw_input.data` is read as what a terminal writes to its pane: CSI/SS3 cursor, editing and function keys (with xterm modifiers, e.g. `ESC[1;5C` = Ctrl+Right), control characters (`0x01`–`0x1a` = Ctrl+A–Z), `ESC` + printable (Meta), CR/LF (Enter), DEL/BS (Backspace); printable text is typed literally.
+
 ### Host Permission Modes
 1. **`ReadOnly`**: Allows `select_session` and `refresh_snapshot`; rejects all mutations (`send_message`, `approve_prompt`, `raw_input`).
 2. **`ChatAndApprove`**: Adds `send_message` and `approve_prompt` (dispatched onto interactive approval menus via `tmux`); rejects `raw_input`.

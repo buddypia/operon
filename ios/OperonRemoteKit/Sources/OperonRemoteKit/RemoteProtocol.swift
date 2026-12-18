@@ -45,6 +45,12 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case sendApproval(requestId: String, sessionId: String, action: ApprovalAction)
     case sendRawInput(requestId: String, sessionId: String, data: String)
     case resizeTerminal(requestId: String, sessionId: String, cols: UInt16, rows: UInt16)
+    /// Change 358: start `agent` (a launch choice) in the project's own folder.
+    case createSession(requestId: String, projectId: String, agent: String)
+    /// Change 358: a new, empty project group.
+    case createGroup(requestId: String, name: String)
+    /// Change 358: register a Mac folder as a project, inside a group when one is named.
+    case addProject(requestId: String, path: String, groupId: String?)
     case ping(ts: UInt64)
 
     private enum CodingKeys: String, CodingKey {
@@ -58,6 +64,11 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case cols
         case rows
         case ts
+        case project_id
+        case agent
+        case name
+        case path
+        case group_id
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -100,6 +111,20 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             try c.encode(sessionId.lowercased(), forKey: .session_id)
             try c.encode(cols, forKey: .cols)
             try c.encode(rows, forKey: .rows)
+        case .createSession(let requestId, let projectId, let agent):
+            try c.encode("create_session", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(projectId.lowercased(), forKey: .project_id)
+            try c.encode(agent, forKey: .agent)
+        case .createGroup(let requestId, let name):
+            try c.encode("create_group", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(name, forKey: .name)
+        case .addProject(let requestId, let path, let groupId):
+            try c.encode("add_project", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(path, forKey: .path)
+            try c.encodeIfPresent(groupId?.lowercased(), forKey: .group_id)
         case .ping(let ts):
             try c.encode("ping", forKey: .type)
             try c.encode(ts, forKey: .ts)
@@ -153,6 +178,23 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
                 cols: try c.decode(UInt16.self, forKey: .cols),
                 rows: try c.decode(UInt16.self, forKey: .rows)
             )
+        case "create_session":
+            self = .createSession(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                projectId: try c.decode(String.self, forKey: .project_id),
+                agent: try c.decode(String.self, forKey: .agent)
+            )
+        case "create_group":
+            self = .createGroup(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                name: try c.decode(String.self, forKey: .name)
+            )
+        case "add_project":
+            self = .addProject(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                path: try c.decode(String.self, forKey: .path),
+                groupId: try c.decodeIfPresent(String.self, forKey: .group_id)
+            )
         case "ping":
             self = .ping(ts: try c.decode(UInt64.self, forKey: .ts))
         default:
@@ -168,10 +210,48 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
 public struct RemoteProjectEntry: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
+    /// The host's 「未分類」 project (change 358).
+    public let unsorted: Bool
 
-    public init(id: String, name: String) {
+    public init(id: String, name: String, unsorted: Bool = false) {
         self.id = id
         self.name = name
+        self.unsorted = unsorted
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, unsorted
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        unsorted = try c.decodeIfPresent(Bool.self, forKey: .unsorted) ?? false
+    }
+}
+
+/// A project group of the host's session column, members in order (change 358).
+public struct RemoteGroupEntry: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let projects: [String]
+
+    public init(id: String, name: String, projects: [String]) {
+        self.id = id
+        self.name = name
+        self.projects = projects
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, projects
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        projects = try c.decodeIfPresent([String].self, forKey: .projects) ?? []
     }
 }
 
@@ -222,7 +302,9 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         requestId: String?,
         permissionMode: RemotePermissionMode,
         projects: [RemoteProjectEntry],
-        sessions: [RemoteSessionEntry]
+        sessions: [RemoteSessionEntry],
+        groups: [RemoteGroupEntry] = [],
+        launchChoices: [String] = []
     )
     case sessionDetail(
         requestId: String,
@@ -232,7 +314,7 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         diffSummary: String?
     )
     case terminalFrame(sessionId: String, fingerprint: UInt64, output: String, cursor: [UInt16]?)
-    case commandResult(requestId: String, ok: Bool, code: String?, message: String?)
+    case commandResult(requestId: String, ok: Bool, code: String?, message: String?, createdId: String? = nil)
     case pong(ts: UInt64)
     case revoked(reason: String)
 
@@ -257,6 +339,9 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         case message
         case ts
         case reason
+        case groups
+        case launch_choices
+        case created_id
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -268,12 +353,14 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encode(hostName, forKey: .host_name)
             try c.encode(permissionMode, forKey: .permission_mode)
             try c.encode(protocolVersion, forKey: .protocol_version)
-        case .snapshot(let requestId, let permissionMode, let projects, let sessions):
+        case .snapshot(let requestId, let permissionMode, let projects, let sessions, let groups, let launchChoices):
             try c.encode("snapshot", forKey: .type)
             try c.encodeIfPresent(requestId, forKey: .request_id)
             try c.encode(permissionMode, forKey: .permission_mode)
             try c.encode(projects, forKey: .projects)
             try c.encode(sessions, forKey: .sessions)
+            try c.encode(groups, forKey: .groups)
+            try c.encode(launchChoices, forKey: .launch_choices)
         case .sessionDetail(let requestId, let sessionId, let preview, let tail, let diffSummary):
             try c.encode("session_detail", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -287,12 +374,13 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encode(fingerprint, forKey: .fingerprint)
             try c.encode(output, forKey: .output)
             try c.encodeIfPresent(cursor, forKey: .cursor)
-        case .commandResult(let requestId, let ok, let code, let message):
+        case .commandResult(let requestId, let ok, let code, let message, let createdId):
             try c.encode("command_result", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
             try c.encode(ok, forKey: .ok)
             try c.encodeIfPresent(code, forKey: .code)
             try c.encodeIfPresent(message, forKey: .message)
+            try c.encodeIfPresent(createdId, forKey: .created_id)
         case .pong(let ts):
             try c.encode("pong", forKey: .type)
             try c.encode(ts, forKey: .ts)
@@ -318,7 +406,9 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
                 requestId: try c.decodeIfPresent(String.self, forKey: .request_id),
                 permissionMode: try c.decode(RemotePermissionMode.self, forKey: .permission_mode),
                 projects: try c.decode([RemoteProjectEntry].self, forKey: .projects),
-                sessions: try c.decode([RemoteSessionEntry].self, forKey: .sessions)
+                sessions: try c.decode([RemoteSessionEntry].self, forKey: .sessions),
+                groups: try c.decodeIfPresent([RemoteGroupEntry].self, forKey: .groups) ?? [],
+                launchChoices: try c.decodeIfPresent([String].self, forKey: .launch_choices) ?? []
             )
         case "session_detail":
             self = .sessionDetail(
@@ -340,7 +430,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
                 requestId: try c.decode(String.self, forKey: .request_id),
                 ok: try c.decode(Bool.self, forKey: .ok),
                 code: try c.decodeIfPresent(String.self, forKey: .code),
-                message: try c.decodeIfPresent(String.self, forKey: .message)
+                message: try c.decodeIfPresent(String.self, forKey: .message),
+                createdId: try c.decodeIfPresent(String.self, forKey: .created_id)
             )
         case "pong":
             self = .pong(ts: try c.decode(UInt64.self, forKey: .ts))

@@ -130,9 +130,86 @@ pub(crate) enum RemoteCommand {
         cols: u16,
         rows: u16,
     },
+    /// Starts `agent` (a `WORKSPACE_LAUNCH_CHOICES` value) in the project's
+    /// own folder (change 358).
+    CreateSession {
+        request_id: String,
+        project_id: Uuid,
+        agent: String,
+    },
+    /// A new, empty project group named `name` (change 358).
+    CreateGroup {
+        request_id: String,
+        name: String,
+    },
+    /// Registers the Mac folder `path` as a project, inside `group_id` when
+    /// one is named (change 358).
+    AddProject {
+        request_id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<Uuid>,
+    },
     Ping {
         ts: u64,
     },
+}
+
+/// What a remote client asks the window itself to change (change 358). The
+/// bridge thread cannot touch the store, so it hands these to the window and
+/// answers the client with the window's reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RemoteWorkspaceAction {
+    CreateSession {
+        project_id: Uuid,
+        agent: String,
+    },
+    CreateGroup {
+        name: String,
+    },
+    AddProject {
+        path: String,
+        group_id: Option<Uuid>,
+    },
+}
+
+impl RemoteWorkspaceAction {
+    pub(crate) fn from_command(command: &RemoteCommand) -> Option<Self> {
+        match command {
+            RemoteCommand::CreateSession {
+                project_id, agent, ..
+            } => Some(Self::CreateSession {
+                project_id: *project_id,
+                agent: agent.clone(),
+            }),
+            RemoteCommand::CreateGroup { name, .. } => {
+                Some(Self::CreateGroup { name: name.clone() })
+            }
+            RemoteCommand::AddProject { path, group_id, .. } => Some(Self::AddProject {
+                path: path.clone(),
+                group_id: *group_id,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The column's arrangement as the window draws it (change 358): its groups
+/// in order with their members, every project in column order, and which
+/// agent CLIs can be started now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RemoteLayout {
+    pub(crate) groups: Vec<RemoteGroupEntry>,
+    pub(crate) project_order: Vec<Uuid>,
+    pub(crate) launch_choices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteGroupEntry {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) projects: Vec<Uuid>,
 }
 
 impl RemoteCommand {
@@ -146,6 +223,9 @@ impl RemoteCommand {
             Self::SendApproval { .. } => "send_approval",
             Self::SendRawInput { .. } => "send_raw_input",
             Self::ResizeTerminal { .. } => "resize_terminal",
+            Self::CreateSession { .. } => "create_session",
+            Self::CreateGroup { .. } => "create_group",
+            Self::AddProject { .. } => "add_project",
             Self::Ping { .. } => "ping",
         }
     }
@@ -159,7 +239,10 @@ impl RemoteCommand {
             | Self::SendPrompt { request_id, .. }
             | Self::SendApproval { request_id, .. }
             | Self::SendRawInput { request_id, .. }
-            | Self::ResizeTerminal { request_id, .. } => Some(request_id),
+            | Self::ResizeTerminal { request_id, .. }
+            | Self::CreateSession { request_id, .. }
+            | Self::CreateGroup { request_id, .. }
+            | Self::AddProject { request_id, .. } => Some(request_id),
             Self::Ping { .. } => None,
         }
     }
@@ -173,7 +256,11 @@ impl RemoteCommand {
             | Self::SendApproval { session_id, .. }
             | Self::SendRawInput { session_id, .. }
             | Self::ResizeTerminal { session_id, .. } => Some(*session_id),
-            Self::GetSnapshot { .. } | Self::Ping { .. } => None,
+            Self::GetSnapshot { .. }
+            | Self::CreateSession { .. }
+            | Self::CreateGroup { .. }
+            | Self::AddProject { .. }
+            | Self::Ping { .. } => None,
         }
     }
 }
@@ -211,6 +298,9 @@ impl From<&AgentEntry> for RemoteSessionEntry {
 pub(crate) struct RemoteProjectEntry {
     pub(crate) id: Uuid,
     pub(crate) name: String,
+    /// The 「未分類」 project of change 330 (change 358).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unsorted: bool,
 }
 
 impl From<&AgentProject> for RemoteProjectEntry {
@@ -218,6 +308,7 @@ impl From<&AgentProject> for RemoteProjectEntry {
         Self {
             id: project.id,
             name: project.name.clone(),
+            unsorted: project.id == crate::UNSORTED_PROJECT_ID,
         }
     }
 }
@@ -243,6 +334,11 @@ pub(crate) enum RemoteEvent {
         permission_mode: RemotePermissionMode,
         projects: Vec<RemoteProjectEntry>,
         sessions: Vec<RemoteSessionEntry>,
+        /// Change 358: the column's groups, and what can be started.
+        #[serde(default)]
+        groups: Vec<RemoteGroupEntry>,
+        #[serde(default)]
+        launch_choices: Vec<String>,
     },
     SessionDetail {
         request_id: String,
@@ -267,6 +363,10 @@ pub(crate) enum RemoteEvent {
         code: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// The session, group or project a workspace action created
+        /// (change 358), so the client can open it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_id: Option<Uuid>,
     },
     Pong {
         ts: u64,
@@ -296,13 +396,17 @@ pub(crate) fn check_command_permission(
                 ))
             }
         }
-        RemoteCommand::SendRawInput { .. } | RemoteCommand::ResizeTerminal { .. } => {
+        RemoteCommand::SendRawInput { .. }
+        | RemoteCommand::ResizeTerminal { .. }
+        | RemoteCommand::CreateSession { .. }
+        | RemoteCommand::CreateGroup { .. }
+        | RemoteCommand::AddProject { .. } => {
             if mode.allows_full_control() {
                 Ok(())
             } else {
                 Err((
                     "PERMISSION_DENIED",
-                    "Raw terminal control requires Full Control permission mode",
+                    "Raw terminal control and workspace changes require Full Control permission mode",
                 ))
             }
         }

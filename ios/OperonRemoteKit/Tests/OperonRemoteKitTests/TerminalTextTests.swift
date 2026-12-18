@@ -1,0 +1,69 @@
+import XCTest
+@testable import OperonRemoteKit
+
+final class TerminalTextTests: XCTestCase {
+    func testColoursAndHighlightedRowsSurviveTheCapture() {
+        let capture = "plain \u{1B}[1;32mgreen\u{1B}[0m\n\u{1B}[7m❯ 1. Yes\u{1B}[27m\n\u{1B}[38;5;208mx\u{1B}[38;2;1;2;3my\u{1B}[39m"
+        let lines = TerminalText.lines(capture)
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(lines[0].map(\.text), ["plain ", "green"])
+        XCTAssertEqual(lines[0][1].style.foreground, .indexed(2))
+        XCTAssertTrue(lines[0][1].style.bold)
+        XCTAssertTrue(lines[1][0].style.inverse)
+        XCTAssertEqual(lines[1][0].text, "❯ 1. Yes")
+        XCTAssertEqual(lines[2][0].style.foreground, .indexed(208))
+        XCTAssertEqual(lines[2][1].style.foreground, .rgb(1, 2, 3))
+    }
+
+    func testOtherEscapesAreDroppedAndBlankLinesKept() {
+        let capture = "\u{1B}]0;title\u{07}a\u{1B}[2Kb\r\n\nc\u{1B}[?25h"
+        XCTAssertEqual(TerminalText.plain(capture), "ab\n\nc")
+    }
+
+    func testKeysWriteWhatATerminalWould() {
+        XCTAssertEqual(TerminalKeys.modified("c", ctrl: true, alt: false), "\u{03}")
+        XCTAssertEqual(TerminalKeys.modified("D", ctrl: true, alt: false), "\u{04}")
+        XCTAssertEqual(TerminalKeys.modified("[", ctrl: true, alt: false), "\u{1B}")
+        XCTAssertEqual(TerminalKeys.modified("b", ctrl: false, alt: true), "\u{1B}b")
+        XCTAssertEqual(TerminalKeys.modified(TerminalKeys.right, ctrl: true, alt: false), "\u{1B}[1;5C")
+        XCTAssertEqual(TerminalKeys.modified("あ", ctrl: true, alt: false), "あ")
+        XCTAssertEqual(TerminalKeys.modified("x", ctrl: false, alt: false), "x")
+    }
+
+    func testWorkspaceMessagesMatchTheHost() throws {
+        let command = RemoteCommand.createSession(requestId: "r1", projectId: "abc", agent: "claude")
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: Any]
+        XCTAssertEqual(json?["type"] as? String, "create_session")
+        XCTAssertEqual(json?["project_id"] as? String, "abc")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(command)), command)
+
+        let add = RemoteCommand.addProject(requestId: "r2", path: "~/dev/x", groupId: nil)
+        let addJson = try JSONSerialization.jsonObject(with: JSONEncoder().encode(add)) as? [String: Any]
+        XCTAssertNil(addJson?["group_id"])
+
+        let snapshot = """
+        {"type":"snapshot","permission_mode":"full_control","projects":[{"id":"p1","name":"P","unsorted":true}],"sessions":[],
+         "groups":[{"id":"g1","name":"Work","projects":["p1"]}],"launch_choices":["terminal","claude"]}
+        """
+        let event = try JSONDecoder().decode(RemoteEvent.self, from: Data(snapshot.utf8))
+        guard case .snapshot(_, _, let projects, _, let groups, let choices) = event else {
+            return XCTFail("not a snapshot")
+        }
+        XCTAssertTrue(projects[0].unsorted)
+        XCTAssertEqual(groups, [RemoteGroupEntry(id: "g1", name: "Work", projects: ["p1"])])
+        XCTAssertEqual(choices, ["terminal", "claude"])
+
+        let old = #"{"type":"snapshot","permission_mode":"read_only","projects":[{"id":"p","name":"n"}],"sessions":[]}"#
+        guard case .snapshot(_, _, let oldProjects, _, let oldGroups, _) = try JSONDecoder().decode(RemoteEvent.self, from: Data(old.utf8)) else {
+            return XCTFail("not a snapshot")
+        }
+        XCTAssertFalse(oldProjects[0].unsorted)
+        XCTAssertTrue(oldGroups.isEmpty)
+
+        let result = #"{"type":"command_result","request_id":"r1","ok":true,"created_id":"s9"}"#
+        XCTAssertEqual(
+            try JSONDecoder().decode(RemoteEvent.self, from: Data(result.utf8)),
+            .commandResult(requestId: "r1", ok: true, code: nil, message: nil, createdId: "s9")
+        )
+    }
+}

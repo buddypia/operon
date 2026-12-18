@@ -19,6 +19,7 @@
 16. 「データと復旧」 shows the data file path, 「データフォルダを表示」 (reveals the folder in Finder), the semantic-search model block, and 「tmux をスキャン」, which lists tmux sessions (safe name, existing working directory) that the store does not know. Each result shows its name and working directory and a 「セッションを引き継ぐ」 button, enabled only when a registered project contains that directory. Pinned by `recovery_scan_failure_is_reported_instead_of_as_zero_results`, `recovery_scan_distinguishes_no_server_from_a_real_tmux_failure`.
 17. 「キー割り当て」 lists every remappable action with its current chord (or 「なし」) and a 「キー割り当てファイルを開く」 button (see the key bindings feature). Pinned by `the_keys_section_lists_every_action`.
 18. 「リモート接続」 lets the user opt in (disabled by default) to outbound-only E2EE remote access through a Cloudflare Workers relay, choose the permission mode (`ReadOnly`, `ChatAndApprove`, `FullControl`), display single-use 300s QR pairing codes (with `#pair=` fragment links), revoke paired devices, trigger the immediate Kill Switch, and inspect the audit log.
+19. A paired phone sees the same group → project → session tree in the Mac column order. Terminal bytes it sends reach tmux as keys (arrows, Home/End, PgUp/PgDn, F-keys, Ctrl/Alt chords) rather than literal escape text, and the phone never resizes the Mac's tmux pane. Under `FullControl` only, it can create a group, add a project folder (absolute path, optional group) and start an agent or terminal session in a project; the Mac window carries these out, and a launch option that needs confirmation on the Mac is refused with 「この起動オプションは Mac 側での確認が必要です。」. Pinned by `remote_358_cursor_and_control_keys_reach_tmux_as_keys`, `remote_358_workspace_actions_need_full_control`, `remote_358_snapshot_carries_groups_and_column_order`, `remote_358_window_carries_out_remote_workspace_actions`.
 
 ## States
 - A setting that cannot be saved is reverted on screen (theme, font, language, notifications, folder-trust) and a notice 「データを保存できませんでした。直前の変更は適用されていません: …」 is shown.
@@ -76,6 +77,7 @@
 - Tests: `bundled_ui_font_has_english_japanese_and_korean_glyphs` pins glyph coverage.
 - Tests: `every_translation_table_is_sorted_by_message_id`, `every_translation_keeps_the_placeholder_names_of_its_message_id`, `no_tr_call_carries_a_placeholder` pin the i18n tables.
 - Tests: `an_account_is_one_variable_and_the_launch_carries_it`, `the_same_directory_cannot_be_registered_twice`, `a_session_reopens_under_the_account_that_had_it`, `an_account_record_for_a_session_that_is_gone_is_dropped`, `the_hooks_follow_every_account_that_is_registered`, `the_account_row_is_on_the_screen_without_unfolding_anything` pin the account rules.
+- Tests: `remote_358_cursor_and_control_keys_reach_tmux_as_keys`, `remote_358_workspace_actions_need_full_control`, `remote_358_snapshot_carries_groups_and_column_order`, `remote_358_window_carries_out_remote_workspace_actions` pin the phone's workspace actions and key translation.
 - Tests: `recovery_scan_failure_is_reported_instead_of_as_zero_results`, `recovery_scan_distinguishes_no_server_from_a_real_tmux_failure` pin the scan outcomes.
 
 ## Decisions inherited

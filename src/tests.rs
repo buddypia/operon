@@ -24024,7 +24024,8 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
         .find(|line| line.contains("bash \"$gate\""))
         .expect("reference-transaction が $gate を bash で走らせていません");
     assert!(
-        invocation.trim() == "if output=$(bash \"$gate\" --commit \"$1\" 2>&1 </dev/null); then",
+        invocation.trim()
+            == "if output=$(bash \"$gate\" --commit \"$1\" ${2:+--main \"$2\"} 2>&1 </dev/null); then",
         "reference-transaction の check-review.sh 呼び出し行が変わっています — \
          --commit に判定する commit を渡し、終了ステータスを見る行でなければなりません:\n{invocation}"
     );
@@ -25901,6 +25902,87 @@ pub(crate) fn the_review_gate_refuses_what_it_says_it_refuses() {
         "判定だけが commit されようとしています",
     );
     f.git(&["reset", "-q", "--hard"]);
+
+    c.finish();
+}
+
+#[test]
+/// Change 360: a record-only commit made before its branch took main in again
+/// lands through a pull. In the hook's `prepared` state refs/heads/main still
+/// names the main before the pull, which carries another change's directory
+/// the record never saw; judged against it, the record's diff undid that
+/// change and the pull was refused for touching two change directories. The
+/// hook tells the gate where main is going, so the record is judged as landed,
+/// as it is after the pull; a branch that has not landed is still judged
+/// against today's main.
+pub(crate) fn the_review_gate_lets_a_record_land_after_its_branch_took_main_in_again() {
+    let all = REVIEW_GATE_ALL_APPROVE;
+    let mut c = GateChecks::default();
+    let f = ReviewGateFixture::landed();
+
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    f.append("src/store.rs", "// the topic's change\n");
+    f.append(
+        "docs/sdlc/changes/900-fixture/state.yaml",
+        "resume: \"topic\"\n",
+    );
+    f.git(&["add", "-A"]);
+    let digest = f.current_digest_with(&["--against", "main"]);
+    f.record(&digest, all);
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "topic change"]);
+    f.record(
+        &digest,
+        "  subprocess-safety-reviewer: \"approve 0 0\"\n  rust-reviewer: \"approve 0 0\"\n",
+    );
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "re-verdict"]);
+    let re_verdict = f.git(&["rev-parse", "HEAD"]);
+    c.check(
+        "record alone before main moves",
+        f.gate_in("--commit", &[re_verdict.trim()]),
+        0,
+        "✅ SHIP",
+    );
+
+    // Another change lands on main, and the branch takes main in again.
+    f.git(&["checkout", "-q", "main"]);
+    fs::create_dir_all(f.root.join("docs/sdlc/changes/901-other")).unwrap();
+    f.write(
+        "docs/sdlc/changes/901-other/state.yaml",
+        "state:\n  route: \"docs\"\n  stage: \"build\"\n  status: \"done\"\n  remaining: \"none\"\n",
+    );
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "another change"]);
+    f.git(&["checkout", "-q", "topic"]);
+    f.git(&["merge", "-q", "--no-edit", "main"]);
+    c.check(
+        "unlanded record after the branch took main in",
+        f.gate_in("--commit", &[re_verdict.trim()]),
+        2,
+        "複数の変更ディレクトリ",
+    );
+
+    // The pull: main moves to the merge through the hook. The branch is
+    // origin's, not a local one that would vouch for its commits, so every
+    // one of them is judged as the pull makes it reachable.
+    let tip = f.git(&["rev-parse", "topic"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["branch", "-q", "-D", "topic"]);
+    f.git(&["config", "core.hooksPath", ".githooks"]);
+    c.check(
+        "the landing is not refused",
+        f.commit(&["merge", "-q", "--no-ff", "--no-edit", tip.trim()], None),
+        0,
+        "✅ SHIP",
+    );
+    f.git(&["config", "--unset", "core.hooksPath"]);
+    c.check(
+        "record re-judged after the landing",
+        f.gate_in("--commit", &[re_verdict.trim()]),
+        0,
+        "✅ SHIP",
+    );
 
     c.finish();
 }
@@ -112961,6 +113043,7 @@ pub(crate) fn remote_350_permission_matrix_read_only_chat_and_full_control() {
         &raw,
         RemotePermissionMode::ChatAndApprove,
         &snapshot,
+        &crate::remote::protocol::RemoteLayout::default(),
         "c1",
         "Phone",
         &mut subs,
@@ -112978,6 +113061,7 @@ pub(crate) fn remote_350_permission_matrix_read_only_chat_and_full_control() {
         &send_prompt,
         RemotePermissionMode::ChatAndApprove,
         &snapshot,
+        &crate::remote::protocol::RemoteLayout::default(),
         "c1",
         "Phone",
         &mut subs,
@@ -113325,6 +113409,107 @@ pub(crate) fn remote_350_live_ws_loopback_e2e_pairing_snapshot_and_command() {
         saw_req_snapshot,
         "client received encrypted Snapshot response"
     );
+
+    // Change 358: a workspace action is refused below Full Control, and in
+    // Full Control goes to the window, whose reply reaches the client.
+    let next_result = |client_session: &mut crate::remote::crypto::E2eeSession,
+                       handle: &RemoteBridgeHandle,
+                       request_id: &str|
+     -> (Option<RemoteEvent>, Vec<BridgeEvent>) {
+        let mut events = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            events.extend(handle.drain_events());
+            if let Ok(val) = relay_to_client_rx.recv_timeout(Duration::from_millis(50)) {
+                if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                    let ev: RemoteEvent = client_session.decrypt_json(&env).unwrap();
+                    if matches!(&ev, RemoteEvent::CommandResult { request_id: id, .. } if id == request_id)
+                    {
+                        return (Some(ev), events);
+                    }
+                }
+            }
+            if events
+                .iter()
+                .any(|e| matches!(e, BridgeEvent::WorkspaceRequest(_)))
+            {
+                return (None, events);
+            }
+        }
+        (None, events)
+    };
+    let create_group = |request_id: &str| RemoteCommand::CreateGroup {
+        request_id: request_id.to_owned(),
+        name: "Work".to_owned(),
+    };
+    let env = client_session
+        .encrypt_json(&create_group("g-denied"))
+        .unwrap();
+    client_to_relay_tx
+        .send(serde_json::to_value(env).unwrap())
+        .unwrap();
+    let (denied, events) = next_result(&mut client_session, &handle, "g-denied");
+    assert!(matches!(
+        denied,
+        Some(RemoteEvent::CommandResult { ok: false, ref code, .. })
+            if code.as_deref() == Some("PERMISSION_DENIED")
+    ));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, BridgeEvent::WorkspaceRequest(_))));
+
+    handle.send(BridgeControl::UpdateConfig(RemoteSettings {
+        enabled: true,
+        relay_url: relay_url.clone(),
+        permission_mode: RemotePermissionMode::FullControl,
+        ..RemoteSettings::default()
+    }));
+    // The mode change is broadcast as a snapshot once the bridge applied it.
+    let mode_deadline = Instant::now() + Duration::from_secs(5);
+    let mut saw_full_control = false;
+    while Instant::now() < mode_deadline && !saw_full_control {
+        if let Ok(val) = relay_to_client_rx.recv_timeout(Duration::from_millis(50)) {
+            if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                saw_full_control = matches!(
+                    client_session.decrypt_json(&env).unwrap(),
+                    RemoteEvent::Snapshot {
+                        permission_mode: RemotePermissionMode::FullControl,
+                        ..
+                    }
+                );
+            }
+        }
+    }
+    assert!(saw_full_control);
+    let env = client_session.encrypt_json(&create_group("g-ok")).unwrap();
+    client_to_relay_tx
+        .send(serde_json::to_value(env).unwrap())
+        .unwrap();
+    let (ok_result, events) = next_result(&mut client_session, &handle, "g-ok");
+    assert!(ok_result.is_none(), "{ok_result:?}");
+    let request = events
+        .into_iter()
+        .find_map(|e| match e {
+            BridgeEvent::WorkspaceRequest(request) => Some(request),
+            _ => None,
+        })
+        .expect("the window is asked to create the group");
+    assert_eq!(
+        request.action,
+        crate::remote::protocol::RemoteWorkspaceAction::CreateGroup {
+            name: "Work".to_owned()
+        }
+    );
+    let created = Uuid::new_v4();
+    handle.send(BridgeControl::WorkspaceReply {
+        request,
+        result: Ok(Some(created)),
+    });
+    let (answered, _) = next_result(&mut client_session, &handle, "g-ok");
+    assert!(matches!(
+        answered,
+        Some(RemoteEvent::CommandResult { ok: true, created_id: Some(id), .. }) if id == created
+    ));
 
     // Kill Switch immediately revokes connected peers
     handle.send(BridgeControl::KillSwitch);
@@ -115188,4 +115373,192 @@ pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_wit
         caret_anchor.is_none(),
         "finished/inactive VT pane must not draw a cursor or claim an IME caret anchor"
     );
+}
+
+#[test]
+pub(crate) fn remote_358_cursor_and_control_keys_reach_tmux_as_keys() {
+    use crate::remote::bridge::raw_input_to_terminal_inputs;
+    let key = |name: &str| TerminalInput::Key(name.to_owned());
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1b[A\x1b[B\x1b[C\x1b[D"),
+        vec![key("Up"), key("Down"), key("Right"), key("Left")]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1bOA\x1b[1;5C\x1b[1;2D\x1b[Z\x1b[3~\x1b[5~\x1b[6~"),
+        vec![
+            key("Up"),
+            key("C-Right"),
+            key("S-Left"),
+            key("BTab"),
+            key("DC"),
+            key("PPage"),
+            key("NPage"),
+        ]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x01\x04\x1a\x1bb"),
+        vec![key("C-a"), key("C-d"), key("C-z"), key("M-b")]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("日本語 ok\r\n"),
+        vec![TerminalInput::Text("日本語 ok".to_owned()), key("Enter")]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1b[200~"),
+        vec![TerminalInput::Bytes(b"\x1b[200~".to_vec())]
+    );
+    assert_eq!(raw_input_to_terminal_inputs("\x1b"), vec![key("Escape")]);
+}
+
+#[test]
+pub(crate) fn remote_358_workspace_actions_need_full_control() {
+    use crate::remote::protocol::*;
+    let commands = [
+        RemoteCommand::CreateSession {
+            request_id: "a".to_owned(),
+            project_id: Uuid::new_v4(),
+            agent: "claude".to_owned(),
+        },
+        RemoteCommand::CreateGroup {
+            request_id: "b".to_owned(),
+            name: "Work".to_owned(),
+        },
+        RemoteCommand::AddProject {
+            request_id: "c".to_owned(),
+            path: "~/dev".to_owned(),
+            group_id: None,
+        },
+    ];
+    for command in &commands {
+        assert!(RemoteWorkspaceAction::from_command(command).is_some());
+        assert!(check_command_permission(RemotePermissionMode::ReadOnly, command).is_err());
+        assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, command).is_err());
+        assert!(check_command_permission(RemotePermissionMode::FullControl, command).is_ok());
+    }
+    let wire: RemoteCommand = serde_json::from_str(
+        r#"{"type":"create_session","request_id":"x","project_id":"00000000-0000-0000-0000-000000000001","agent":"terminal"}"#,
+    )
+    .unwrap();
+    assert!(matches!(wire, RemoteCommand::CreateSession { ref agent, .. } if agent == "terminal"));
+}
+
+#[test]
+pub(crate) fn remote_358_snapshot_carries_groups_and_column_order() {
+    use crate::remote::protocol::*;
+    use crate::tmux::control::{AgentProject, AgentSnapshot};
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let group = Uuid::new_v4();
+    let project = |id: Uuid, name: &str| AgentProject {
+        id,
+        name: name.to_owned(),
+        path: PathBuf::from("/tmp"),
+    };
+    let snapshot = AgentSnapshot {
+        written_at: 0,
+        projects: vec![project(a, "a"), project(b, "b"), project(c, "c")],
+        sessions: Vec::new(),
+    };
+    let layout = RemoteLayout {
+        groups: vec![RemoteGroupEntry {
+            id: group,
+            name: "Work".to_owned(),
+            projects: vec![c],
+        }],
+        project_order: vec![c, a],
+        launch_choices: vec!["terminal".to_owned(), "claude".to_owned()],
+    };
+    let event = crate::remote::bridge::snapshot_event(
+        None,
+        RemotePermissionMode::FullControl,
+        &snapshot,
+        &layout,
+    );
+    let RemoteEvent::Snapshot {
+        projects,
+        groups,
+        launch_choices,
+        ..
+    } = event.clone()
+    else {
+        panic!("not a snapshot");
+    };
+    assert_eq!(
+        projects.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![c, a, b],
+        "column order first, unlisted projects after"
+    );
+    assert_eq!(groups, layout.groups);
+    assert_eq!(launch_choices, layout.launch_choices);
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["groups"][0]["name"], "Work");
+    // A snapshot from a host before change 358 still reads.
+    let old: RemoteEvent = serde_json::from_str(
+        r#"{"type":"snapshot","permission_mode":"read_only","projects":[],"sessions":[]}"#,
+    )
+    .unwrap();
+    assert!(matches!(old, RemoteEvent::Snapshot { ref groups, .. } if groups.is_empty()));
+}
+
+#[test]
+pub(crate) fn remote_358_window_carries_out_remote_workspace_actions() {
+    use crate::remote::protocol::RemoteWorkspaceAction;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-358-workspace");
+        let folder = root.join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app(root.join("store.json"));
+
+        let blank = app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateGroup {
+            name: "  ".to_owned(),
+        });
+        assert!(blank.is_err());
+        let group = app
+            .apply_remote_workspace_action(&RemoteWorkspaceAction::CreateGroup {
+                name: "Work".to_owned(),
+            })
+            .unwrap()
+            .unwrap();
+        assert!(
+            app.renaming_group.is_none(),
+            "a remote group is named already"
+        );
+
+        let relative = app.apply_remote_workspace_action(&RemoteWorkspaceAction::AddProject {
+            path: "relative/dir".to_owned(),
+            group_id: None,
+        });
+        assert!(relative.is_err());
+        let project = app
+            .apply_remote_workspace_action(&RemoteWorkspaceAction::AddProject {
+                path: folder.display().to_string(),
+                group_id: Some(group),
+            })
+            .unwrap()
+            .unwrap();
+        assert!(app.store.projects.iter().any(|p| p.id == project));
+
+        let layout = app.remote_layout();
+        assert_eq!(layout.groups.len(), 1);
+        assert_eq!(layout.groups[0].name, "Work");
+        assert_eq!(layout.groups[0].projects, vec![project]);
+        assert!(layout.project_order.contains(&project));
+
+        let missing = app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateSession {
+            project_id: Uuid::new_v4(),
+            agent: "terminal".to_owned(),
+        });
+        assert!(missing.is_err());
+        app.tools.tmux = false;
+        let before = app.store.sessions.len();
+        let refused = app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateSession {
+            project_id: project,
+            agent: "terminal".to_owned(),
+        });
+        assert_eq!(
+            refused,
+            Err("tmux が必要です。「設定」を開いてください。".to_owned())
+        );
+        assert_eq!(app.store.sessions.len(), before);
+        fs::remove_dir_all(&root).ok();
+    });
 }

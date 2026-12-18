@@ -1,7 +1,8 @@
 //! The tab strip's + menu (change 273): what it offers, and starting a plain
 //! terminal or an agent CLI in the pane whose + was pressed. An agent starts
 //! with its CLI's pinned or last-used options; options that need the danger
-//! acknowledgement open the launch sheet instead.
+//! acknowledgement open the launch sheet instead. The launch sheet's own
+//! terminal choice, which starts the same plain terminal, lives here too.
 //!
 //! A child of `src/app.rs`, like `screens.rs`, so that neither of them grows
 //! past the module-size band and `src/main.rs` keeps its module list.
@@ -22,6 +23,8 @@ pub(crate) const WORKSPACE_LAUNCH_CHOICES: [&str; 6] =
 pub(crate) enum LaunchPlace {
     Pane(Option<Uuid>),
     Unsorted,
+    /// A project's own folder, as a remote client names it (change 358).
+    Project(Uuid),
 }
 
 impl LaunchPlace {
@@ -29,7 +32,7 @@ impl LaunchPlace {
     fn group(self) -> Option<Uuid> {
         match self {
             Self::Pane(group) => group,
-            Self::Unsorted => None,
+            Self::Unsorted | Self::Project(_) => None,
         }
     }
 }
@@ -87,6 +90,12 @@ impl OperonApp {
                 .projects
                 .iter()
                 .find(|project| project.is_unsorted())
+                .map(|project| (project.clone(), String::new())),
+            LaunchPlace::Project(id) => self
+                .store
+                .projects
+                .iter()
+                .find(|project| project.id == id)
                 .map(|project| (project.clone(), String::new())),
         }
     }
@@ -386,5 +395,55 @@ impl OperonApp {
         {
             egui::Popup::close_all(ui);
         }
+    }
+
+    /// The plain terminal on the sheet's agent row: its mark and its name,
+    /// framed like an agent. Pressing it starts a terminal with no AI right
+    /// away rather than choosing it, since a terminal has no options to set.
+    pub(crate) fn ui_terminal_choice(&self, ui: &mut egui::Ui, project: &Project) -> bool {
+        let palette = self.store.theme.palette();
+        let enabled = self.tools.tmux && !self.worktree_mutation_running(project.id);
+        let response = ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt("terminal-choice")
+                        .sense(egui::Sense::click()),
+                    |ui| {
+                        ui.style_mut().interaction.selectable_labels = false;
+                        egui::Frame::new()
+                            .fill(palette.card)
+                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
+                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if let Some(texture) =
+                                        session_mark_texture(ui.ctx(), "terminal")
+                                    {
+                                        ui.add(egui::Image::new((
+                                            texture.id(),
+                                            egui::vec2(16.0, 16.0),
+                                        )));
+                                    }
+                                    ui.label(RichText::new(agent_short_label("terminal")).strong());
+                                });
+                            });
+                    },
+                )
+                .response
+            })
+            .inner;
+        let hint = if self.tools.tmux {
+            tr("AI を起動せずにターミナルだけ開きます")
+        } else {
+            tr("tmux が必要です")
+        };
+        response
+            .on_hover_text(hint)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            && enabled
     }
 }
