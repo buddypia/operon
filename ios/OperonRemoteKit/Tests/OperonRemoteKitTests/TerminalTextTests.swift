@@ -51,7 +51,13 @@ final class TerminalTextTests: XCTestCase {
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: Any]
         XCTAssertEqual(json?["type"] as? String, "create_session")
         XCTAssertEqual(json?["project_id"] as? String, "abc")
+        XCTAssertNil(json?["model"])
         XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(command)), command)
+
+        let withModel = RemoteCommand.createSession(requestId: "r1m", projectId: "abc", agent: "codex", model: "gpt-6.2-sol")
+        let withModelJson = try JSONSerialization.jsonObject(with: JSONEncoder().encode(withModel)) as? [String: Any]
+        XCTAssertEqual(withModelJson?["model"] as? String, "gpt-6.2-sol")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(withModel)), withModel)
 
         let add = RemoteCommand.addProject(requestId: "r2", path: "~/dev/x", groupId: nil)
         let addJson = try JSONSerialization.jsonObject(with: JSONEncoder().encode(add)) as? [String: Any]
@@ -59,22 +65,25 @@ final class TerminalTextTests: XCTestCase {
 
         let snapshot = """
         {"type":"snapshot","permission_mode":"full_control","projects":[{"id":"p1","name":"P","unsorted":true}],"sessions":[],
-         "groups":[{"id":"g1","name":"Work","projects":["p1"]}],"launch_choices":["terminal","claude"]}
+         "groups":[{"id":"g1","name":"Work","projects":["p1"]}],"launch_choices":["terminal","claude"],
+         "launch_models":{"claude":[{"id":"opus","label":"Opus"}]}}
         """
         let event = try JSONDecoder().decode(RemoteEvent.self, from: Data(snapshot.utf8))
-        guard case .snapshot(_, _, let projects, _, let groups, let choices) = event else {
+        guard case .snapshot(_, _, let projects, _, let groups, let choices, let launchModels) = event else {
             return XCTFail("not a snapshot")
         }
         XCTAssertTrue(projects[0].unsorted)
         XCTAssertEqual(groups, [RemoteGroupEntry(id: "g1", name: "Work", projects: ["p1"])])
         XCTAssertEqual(choices, ["terminal", "claude"])
+        XCTAssertEqual(launchModels, ["claude": [RemoteModelOption(id: "opus", label: "Opus")]])
 
         let old = #"{"type":"snapshot","permission_mode":"read_only","projects":[{"id":"p","name":"n"}],"sessions":[]}"#
-        guard case .snapshot(_, _, let oldProjects, _, let oldGroups, _) = try JSONDecoder().decode(RemoteEvent.self, from: Data(old.utf8)) else {
+        guard case .snapshot(_, _, let oldProjects, _, let oldGroups, _, let oldModels) = try JSONDecoder().decode(RemoteEvent.self, from: Data(old.utf8)) else {
             return XCTFail("not a snapshot")
         }
         XCTAssertFalse(oldProjects[0].unsorted)
         XCTAssertTrue(oldGroups.isEmpty)
+        XCTAssertTrue(oldModels.isEmpty)
 
         let result = #"{"type":"command_result","request_id":"r1","ok":true,"created_id":"s9"}"#
         XCTAssertEqual(

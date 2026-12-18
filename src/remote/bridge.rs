@@ -1532,9 +1532,9 @@ fn answer_workspace_request(
     result: std::result::Result<Option<Uuid>, String>,
 ) {
     let (action, target) = match &request.action {
-        RemoteWorkspaceAction::CreateSession { project_id, agent } => {
-            ("create_session", format!("{agent} in {project_id}"))
-        }
+        RemoteWorkspaceAction::CreateSession {
+            project_id, agent, ..
+        } => ("create_session", format!("{agent} in {project_id}")),
         RemoteWorkspaceAction::CreateGroup { name } => ("create_group", name.clone()),
         RemoteWorkspaceAction::AddProject { path, .. } => ("add_project", path.clone()),
         RemoteWorkspaceAction::SetSessionArchived {
@@ -1634,6 +1634,7 @@ pub(crate) fn snapshot_event(
         sessions,
         groups: layout.groups.clone(),
         launch_choices: layout.launch_choices.clone(),
+        launch_models: layout.launch_models.clone(),
     }
 }
 

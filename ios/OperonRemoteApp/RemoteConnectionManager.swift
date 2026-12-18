@@ -69,6 +69,7 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var sessionDetail: SessionDetailState?
     @Published private(set) var groups: [RemoteGroupEntry] = []
     @Published private(set) var launchChoices: [String] = []
+    @Published private(set) var launchModels: [String: [RemoteModelOption]] = [:]
     /// The subscribed session's screen, styled (change 358).
     @Published private(set) var terminalLines: [[TerminalSpan]] = []
     @Published private(set) var terminalDigest: AgentDigest?
@@ -234,9 +235,14 @@ final class RemoteConnectionManager: ObservableObject {
         sessions(inProject: projectId).filter { $0.state.lowercased() == "waiting" }.count
     }
 
-    func createSession(projectId: String, agent: String, completion: @escaping (Result<String?, RemoteActionError>) -> Void) {
+    func createSession(
+        projectId: String,
+        agent: String,
+        model: String? = nil,
+        completion: @escaping (Result<String?, RemoteActionError>) -> Void
+    ) {
         sendWorkspaceCommand(completion: completion) {
-            .createSession(requestId: $0, projectId: projectId, agent: agent)
+            .createSession(requestId: $0, projectId: projectId, agent: agent, model: model)
         }
     }
 
@@ -727,12 +733,13 @@ final class RemoteConnectionManager: ObservableObject {
                 sendCommand(.subscribeTerminal(requestId: nextReqId(), sessionId: sessionId))
             }
 
-        case .snapshot(_, let mode, let projects, let sessions, let groups, let launchChoices):
+        case .snapshot(_, let mode, let projects, let sessions, let groups, let launchChoices, let launchModels):
             self.permissionMode = mode
             self.projects = projects
             self.sessions = sessions
             self.groups = groups
             self.launchChoices = launchChoices
+            self.launchModels = launchModels
             let liveById = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.archived) })
             pendingArchiveOverrides = pendingArchiveOverrides.filter { sessionId, wanted in
                 guard let hostArchived = liveById[sessionId] else { return false }

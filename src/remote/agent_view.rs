@@ -646,7 +646,7 @@ fn extract_prompt_context(tail: &[&str], first_option_idx: usize) -> (String, Op
     }
     context_lines.reverse();
     if context_lines.is_empty() {
-        return ("承認・選択待ち".to_owned(), None);
+        return (crate::tr("承認・選択待ち").to_owned(), None);
     }
     // If the last context line looks like a question (ends with `?` / `？` / `:`),
     // use it as the title and the preceding lines as detail (e.g. Bash command).
@@ -695,13 +695,13 @@ fn extract_yes_no_prompt(tail: &[&str]) -> Option<PendingPromptDto> {
                 options: vec![
                     PromptOptionDto {
                         index: 1,
-                        label: "承認 (y)".to_owned(),
+                        label: crate::tr("承認 (y)").to_owned(),
                         selected: true,
                         action: "approve".to_owned(),
                     },
                     PromptOptionDto {
                         index: 2,
-                        label: "拒否 (n)".to_owned(),
+                        label: crate::tr("拒否 (n)").to_owned(),
                         selected: false,
                         action: "deny".to_owned(),
                     },
