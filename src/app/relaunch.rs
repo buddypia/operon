@@ -863,8 +863,16 @@ impl OperonApp {
             && queued_dependency_count(&self.store.sessions, session.id) == 0
     }
 
+    /// Whether a session whose terminal vanished comes back without being
+    /// asked. Only an open one does (change 365): a session whose tab the
+    /// person closed is drawn nowhere, and starting it again at every launch
+    /// and after every kill held a terminal device for each one that nothing
+    /// short of 「停止」 could give back. It stays stopped, with its manual
+    /// verb.
     pub(crate) fn can_auto_recover_session(&self, session: &Session) -> bool {
-        self.can_attempt_session_relaunch(session) || self.can_fallback_open_tab_to_shell(session)
+        self.session_is_open(session.id)
+            && (self.can_attempt_session_relaunch(session)
+                || self.can_fallback_open_tab_to_shell(session))
     }
 
     fn recover_cli_conversation_for_session(
