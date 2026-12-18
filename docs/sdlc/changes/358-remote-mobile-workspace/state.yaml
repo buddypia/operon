@@ -4,7 +4,7 @@
 state:
   route: "feature"
   stage: "test"
-  status: "reviewing"
+  status: "done"
   attempts: "1 3"
   questions: "1 7"
   autonomy: "supervised"
@@ -14,7 +14,7 @@ state:
   features: "settings new-session session-column"
   remaining: "none"
 
-resume: "Approved. Commit, push, open the PR and wait for CI; after merge repackage /Applications/Operon.app."
+resume: "Readiness is go and the landing gate takes this head; the person asked to merge (「マージクリーンアップして」, 2026-12-18). Merge into main, then repackage /Applications/Operon.app."
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; cargo test --locked 1790 passed, 7 tmux/ports tests failed only under full parallel load and pass serially (they do not touch this diff); swift test --package-path ios/OperonRemoteKit 8 passed; xcodebuild iOS Simulator build succeeded"
