@@ -1,0 +1,8 @@
+# Every binary cargo runs goes through scripts/suite-tmux.sh, which gives the
+# run a tmux server of its own and has it killed, with every pty its sessions
+# hold, once the run is gone (change 363). The path is relative to the
+# directory this one is in, so it is this checkout's script in every worktree.
+# `suite_tmux_363_the_suite_runs_under_the_script_that_releases_its_server` in
+# src/tests.rs fails when the suite is started any other way.
+[target.'cfg(unix)']
+runner = "scripts/suite-tmux.sh"
