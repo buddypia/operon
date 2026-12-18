@@ -11,7 +11,7 @@ state:
   risk: "medium"
   readiness: "go"
   screen: "approved"
-  features: "settings"
+  features: "settings new-session session-column"
   remaining: "none"
 
 resume: "Approved. Commit, push, open the PR and wait for CI; after merge repackage /Applications/Operon.app."

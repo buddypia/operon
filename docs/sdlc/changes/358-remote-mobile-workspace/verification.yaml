@@ -4,7 +4,7 @@
 # R1 is the host's reading of a phone's keys; R2-R5 the workspace tree and
 # actions end to end. I1 undoes each guard and confirms a test fails on every
 # mutation. The iOS side is covered by swift test and an xcodebuild build.
-digest: "ba56aab52c4c2a6a"
+digest: "6be17db66803734d"
 
 obligations:
   - R1 empirical-test :: cargo test --locked remote_358_cursor_and_control_keys_reach_tmux_as_keys
