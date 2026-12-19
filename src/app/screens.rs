@@ -7791,9 +7791,15 @@ impl OperonApp {
                                 any = true;
                                 let title = row_data.title.clone();
                                 let mut rename_finished = None;
+                                // What the row's marks and × sit on.
+                                let row_surface = if self.selected_session == Some(id) {
+                                    palette.row_selected
+                                } else {
+                                    palette.panel
+                                };
                                 let row = egui::Frame::new()
                                     .fill(if self.selected_session == Some(id) {
-                                        palette.row_selected
+                                        row_surface
                                     } else {
                                         Color32::TRANSPARENT
                                     })
@@ -7840,11 +7846,7 @@ impl OperonApp {
                                                 .is_some()
                                             {
                                                 // The tab's mark and dot (change 283).
-                                                let surface = if self.selected_session == Some(id) {
-                                                    palette.row_selected
-                                                } else {
-                                                    palette.panel
-                                                };
+                                                let surface = row_surface;
                                                 let session_account = self
                                                     .accounts
                                                     .account_of_session(id)
@@ -8007,7 +8009,19 @@ impl OperonApp {
                                 self.reveal_here(ui, row.rect, id);
                                 let mut rename = row.double_clicked();
                                 let mut toggle_pin = false;
-                                let mut close_row = false;
+                                // The tab's × on the row under the pointer,
+                                // drawn over the title's end (not on a pinned
+                                // or renamed row, nor during a drag).
+                                let mut close_row = !pinned
+                                    && self.renaming_session != Some(id)
+                                    && drag.is_none()
+                                    && session_row_close_button(
+                                        ui,
+                                        palette,
+                                        row.rect,
+                                        id,
+                                        row_surface,
+                                    );
                                 row.context_menu(|ui| {
                                     if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false)
                                         .clicked()

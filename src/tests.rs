@@ -7941,13 +7941,14 @@ pub(crate) fn selected_row_inks_stay_readable() {
 /// the same selection under a mark: the state dot's ring takes the fill of
 /// the active tab and the selected row it sits on. (Another,
 /// the selected project card, stopped wearing a fill at all when the
-/// project became a heading in change 245.) A borrower reached any other
+/// project became a heading in change 245.) The selected row's fill, its
+/// dot ring and its hover × share one spelling. A borrower reached any other
 /// way is review's to catch.
 #[test]
 pub(crate) fn only_selections_wear_the_selection_colour() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (file, expected) in [
-        ("src/app/screens.rs", 5),
+        ("src/app/screens.rs", 4),
         ("src/app/waiting_reply.rs", 1),
         ("src/ui/widgets.rs", 1),
         ("src/app/knowledge.rs", 0),
@@ -118959,6 +118960,141 @@ pub(crate) fn closed_365_closing_a_tab_ends_only_an_idle_plain_terminal() {
         SessionStatus::Active
     );
     fs::remove_dir_all(fixture.root).ok();
+}
+
+/// A session row under the pointer: the pointer rests on `at` for two frames.
+#[cfg(test)]
+fn row_close_hover(app: &mut OperonApp, ctx: &egui::Context, at: egui::Pos2) -> egui::FullOutput {
+    workspace_pointer_frame(app, ctx, vec![egui::Event::PointerMoved(at)]);
+    workspace_pointer_frame(app, ctx, vec![egui::Event::PointerMoved(at)])
+}
+
+/// The column's × marks on the line of `anchor`.
+#[cfg(test)]
+fn row_close_marks(output: &egui::FullOutput, anchor: egui::Rect) -> Vec<egui::Rect> {
+    let right = column_right(output);
+    drawn_text_rects(output, |text| text == ICON_CLOSE)
+        .into_iter()
+        .filter(|rect| {
+            rect.right() < right
+                && (rect.center().y - anchor.center().y).abs() < CONTROL_HEIGHT / 2.0
+        })
+        .collect()
+}
+
+#[test]
+fn row_close_hovered_row_shows_a_close_that_closes_its_tab() {
+    let root = temporary_directory("row-close-hover");
+    let names = ["oldest", "middle", "newest"];
+    let (mut app, _project, ids) = session_285_app(&root, &names);
+    let ctx = egui::Context::default();
+    let output = session_285_frame(&mut app, &ctx);
+    let row = column_rect(&output, "middle").unwrap();
+    let other = column_rect(&output, "oldest").unwrap();
+    assert!(row_close_marks(&output, row).is_empty(), "no × at rest");
+
+    let output = row_close_hover(&mut app, &ctx, row.center());
+    let marks = row_close_marks(&output, row);
+    assert_eq!(marks.len(), 1, "the hovered row shows one ×");
+    assert!(
+        row_close_marks(&output, other).is_empty(),
+        "only the hovered row"
+    );
+    let status = app.store.sessions[1].status.clone();
+
+    session_285_click(
+        &mut app,
+        &ctx,
+        marks[0].center(),
+        egui::PointerButton::Primary,
+    );
+    let output = session_285_frame(&mut app, &ctx);
+    let left = vec!["oldest", "newest"];
+    assert_eq!(session_285_rows(&output, &names), left, "the row is gone");
+    assert_eq!(session_285_tabs(&output, &names), left, "and its tab");
+    let kept = app.store.sessions.iter().find(|s| s.id == ids[1]);
+    assert_eq!(
+        kept.map(|s| s.status.clone()),
+        Some(status),
+        "the session itself is untouched"
+    );
+    app.reopen_closed_tab();
+    assert!(app.session_has_a_tab(ids[1]), "⇧⌘T brings it back");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn row_close_a_pinned_row_shows_no_close() {
+    let root = temporary_directory("row-close-pinned");
+    let names = ["kept", "plain"];
+    let (mut app, _project, ids) = session_285_app(&root, &names);
+    app.toggle_session_pin(ids[0]);
+    let ctx = egui::Context::default();
+    let output = session_285_frame(&mut app, &ctx);
+    let row = column_rect(&output, "kept").unwrap();
+    let output = row_close_hover(&mut app, &ctx, row.center());
+    assert!(
+        row_close_marks(&output, row).is_empty(),
+        "a pinned row keeps no ×"
+    );
+    assert!(app.session_has_a_tab(ids[0]));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn shift_drag_selection_survives_redraws_and_copies_what_was_selected() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let shift = egui::Modifiers::SHIFT;
+    let mut engine = TerminalEngine::new(40, 6, 100, false);
+    engine.feed(b"alpha beta\r\ngamma delta");
+    start_drag_selection(
+        &mut engine,
+        Point::new(Line(0), Column(0)),
+        Side::Left,
+        SelectionType::Simple,
+        shift,
+    );
+    // The program erases the line under the drag mid-way.
+    engine.feed(b"\x1b[1;1H\x1b[2K");
+    engine.update_selection(Point::new(Line(1), Column(4)), Side::Right);
+    engine.feed(b"\x1b[1;1Halpha beta");
+    engine.finish_selection();
+    assert_eq!(engine.selected_text().as_deref(), Some("alpha beta\ngamma"));
+
+    // A full redraw neither drops the selection nor changes what is copied.
+    engine.feed(b"\x1b[2J\x1b[Hother text");
+    assert!(engine.has_selection(), "the pinned selection stays drawn");
+    assert_eq!(engine.selected_text().as_deref(), Some("alpha beta\ngamma"));
+
+    engine.clear_selection();
+    assert!(!engine.has_pinned_selection());
+    assert!(engine.selected_text().is_none());
+}
+
+#[test]
+fn plain_drag_selection_still_follows_the_programs_redraws() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new(40, 6, 100, false);
+    engine.feed(b"alpha beta");
+    start_drag_selection(
+        &mut engine,
+        Point::new(Line(0), Column(0)),
+        Side::Left,
+        SelectionType::Simple,
+        egui::Modifiers::default(),
+    );
+    engine.update_selection(Point::new(Line(0), Column(4)), Side::Right);
+    engine.finish_selection();
+    assert!(!engine.has_pinned_selection());
+    engine.feed(b"\x1b[1;1H\x1b[2K");
+    assert!(
+        !engine.has_selection(),
+        "a plain selection goes with its line"
+    );
 }
 
 // --- change 367: Operon reads the keyboard and the input method itself -------
