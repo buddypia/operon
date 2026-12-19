@@ -51,6 +51,10 @@ fn workspace_launch_menu_id(place: LaunchPlace) -> egui::Id {
 /// The + menu's width: the longest name, 「Antigravity」, with its mark and the
 /// button padding, so the four rows line up as one column.
 const LAUNCH_MENU_WIDTH: f32 = 168.0;
+/// The column of names in it, beside which each agent's model is named.
+const LAUNCH_MENU_NAME_WIDTH: f32 = 132.0;
+/// How much of a model's name the menu shows: 「Claude Sonnet 5.5」 whole.
+const LAUNCH_MENU_MODEL_CHARS: usize = 18;
 
 /// Ends the sheet's agent row before a chip that would not fit on it. A chip
 /// is a child `Ui`, which a wrapping row draws at its cursor and never moves
@@ -154,6 +158,17 @@ impl OperonApp {
         Some((project, path))
     }
 
+    /// The options a plain press on `agent` under a + starts with: the pin
+    /// when it is for this CLI, else what the sheet last used for it.
+    pub(crate) fn remembered_launch_settings(&self, agent: &str) -> Option<&AgentLaunchSettings> {
+        self.recent_agent_settings
+            .pinned
+            .as_ref()
+            .filter(|pin| pin.agent == agent)
+            .map(|pin| &pin.settings)
+            .or_else(|| self.recent_agent_settings.agents.get(agent))
+    }
+
     /// What choosing `agent` under a pane's + would do (change 273), with no
     /// side effect. The options are the ones the launch sheet would open with
     /// for that CLI — the pin when it is for this CLI, else what the sheet last
@@ -194,9 +209,9 @@ impl OperonApp {
             .pinned
             .as_ref()
             .filter(|pin| pin.agent == agent);
-        let mut settings = pinned
-            .map(|pin| pin.settings.clone())
-            .or_else(|| self.recent_agent_settings.agents.get(agent).cloned())
+        let mut settings = self
+            .remembered_launch_settings(agent)
+            .cloned()
             .unwrap_or_default();
         if let Some(model) = model_override {
             let trimmed = model.trim();
@@ -403,15 +418,28 @@ impl OperonApp {
         // is open, never on a frame that draws the + alone.
         let menu_open = egui::Popup::is_id_open(&add.ctx, popup);
         let homeless = place == LaunchPlace::Unsorted && menu_open && home_directory().is_none();
-        let per_agent_models: Vec<(&'static str, Vec<AgentModelOption>)> = if menu_open {
+        // Per agent that takes a model: its list, and the model a plain press
+        // on its row starts with, which the row names (change 373).
+        let per_agent_models: Vec<(&'static str, Vec<AgentModelOption>, String)> = if menu_open {
             WORKSPACE_LAUNCH_CHOICES
                 .into_iter()
                 .filter(|choice| *choice != "terminal" && agent_accepts_model(choice))
-                .map(|choice| (choice, self.model_options_for_agent(choice, "")))
+                .map(|choice| {
+                    let remembered = self
+                        .remembered_launch_settings(choice)
+                        .map_or("", |settings| settings.model.trim());
+                    (
+                        choice,
+                        self.model_options_for_agent(choice, remembered),
+                        remembered.to_owned(),
+                    )
+                })
                 .collect()
         } else {
             Vec::new()
         };
+        let palette = self.store.theme.palette();
+        let recent_models = &self.recent_agent_settings.recent_models;
         let chosen: Option<(&'static str, Option<String>)> = egui::Popup::from_response(add)
             .id(popup)
             .open_memory(add.clicked().then_some(egui::SetOpenCommand::Toggle))
@@ -438,33 +466,56 @@ impl OperonApp {
                     let mark = session_mark_texture(ui.ctx(), choice);
                     let models = per_agent_models
                         .iter()
-                        .find(|(agent, _)| *agent == choice)
-                        .map(|(_, list)| list.as_slice())
-                        .unwrap_or(&[]);
-                    if enabled && !models.is_empty() {
+                        .find(|(agent, _, _)| *agent == choice);
+                    if let Some((_, models, remembered)) = models.filter(|_| enabled) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            if launch_choice_button(ui, mark, label, enabled, why).clicked() {
+                            // The names keep one column's width, so the models
+                            // beside them start at one x and never lie over a
+                            // name: a press on the name must reach the name.
+                            let name = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(LAUNCH_MENU_NAME_WIDTH, CONTROL_HEIGHT),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_min_width(LAUNCH_MENU_NAME_WIDTH);
+                                        launch_choice_button(ui, mark, label, enabled, why)
+                                    },
+                                )
+                                .inner;
+                            if name.clicked() {
                                 chosen = Some((choice, None));
                                 ui.close();
                             }
-                            ui.menu_button("▸", |ui| {
-                                ui.set_min_width(180.0);
-                                if ui.button(tr("既定（CLI に任せる）")).clicked() {
-                                    chosen = Some((choice, Some(String::new())));
-                                    ui.close();
+                            // The model that press starts with; pressing it
+                            // instead opens the list to start with another.
+                            let caption = truncate_chars(
+                                model_menu_caption(remembered, models),
+                                LAUNCH_MENU_MODEL_CHARS,
+                            );
+                            let title = (
+                                RichText::new(caption).size(12.0).color(palette.text_muted),
+                                RichText::new(ICON_DISCLOSURE_CLOSED)
+                                    .size(11.5)
+                                    .color(palette.text_muted),
+                            );
+                            ui.menu_button(title, |ui| {
+                                let list = model_picker::ModelList {
+                                    options: models,
+                                    recent: recent_models.get(choice).map_or(&[], Vec::as_slice),
+                                    refreshing: None,
+                                };
+                                let outcome = model_picker::ui_model_list(
+                                    ui,
+                                    palette,
+                                    popup.with(choice),
+                                    &list,
+                                    Some(remembered.as_str()),
+                                    false,
+                                );
+                                if let Some(model) = outcome.chosen {
+                                    chosen = Some((choice, Some(model)));
                                 }
-                                ui.separator();
-                                egui::ScrollArea::vertical()
-                                    .max_height(280.0)
-                                    .show(ui, |ui| {
-                                        for option in models {
-                                            if ui.button(option.label.as_str()).clicked() {
-                                                chosen = Some((choice, Some(option.id.clone())));
-                                                ui.close();
-                                            }
-                                        }
-                                    });
                             })
                             .response
                             .on_hover_text(tr("モデルを選んで起動"));
@@ -579,37 +630,125 @@ impl OperonApp {
         self.model_options_for_agent(target, current)
     }
 
-    pub(crate) fn ui_launch_model_row(&mut self, ui: &mut egui::Ui) {
+    /// The model and reasoning depth the card's chosen destination starts with
+    /// (change 180). Keyed by destination rather than by card: every card handing
+    /// off to Codex CLI uses Codex CLI's options, and so does the session menu.
+    pub(crate) fn ui_handoff_launch_options(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        card_id: &str,
+        target: &str,
+    ) {
+        let efforts = agent_effort_options(target);
+        // Inserted once per destination, so a frame after the first allocates
+        // nothing here.
+        if !self.recent_agent_settings.handoff.contains_key(target) {
+            self.recent_agent_settings
+                .handoff
+                .insert(target.to_owned(), HandoffLaunchSettings::default());
+        }
+        let (mut changed, mut refresh) = (false, false);
+        let model_options = self.handoff_model_options(target);
+        let recent = self.recent_models_for_agent(target);
+        let models = model_picker::ModelList {
+            options: &model_options,
+            recent: &recent,
+            refreshing: Some(self.agent_models.is_refreshing()),
+        };
+        let Some(launch) = self.recent_agent_settings.handoff.get_mut(target) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            if agent_accepts_model(target) {
+                let outcome = ui_handoff_model_picker(
+                    ui,
+                    palette,
+                    card_id,
+                    target,
+                    &mut launch.model,
+                    &models,
+                );
+                changed |= outcome.chosen.is_some();
+                refresh |= outcome.refresh;
+            }
+            if !efforts.is_empty() {
+                ui.label(
+                    RichText::new(tr("推論の深さ"))
+                        .size(12.0)
+                        .color(palette.text_muted),
+                );
+                egui::ComboBox::from_id_salt(("handoff-effort", card_id))
+                    .selected_text(if launch.effort.is_empty() {
+                        tr("既定（CLI に任せる）")
+                    } else {
+                        &launch.effort
+                    })
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        changed |= ui
+                            .selectable_value(
+                                &mut launch.effort,
+                                String::new(),
+                                tr("既定（CLI に任せる）"),
+                            )
+                            .changed();
+                        for effort in efforts {
+                            changed |= ui
+                                .selectable_value(&mut launch.effort, (*effort).to_owned(), *effort)
+                                .changed();
+                        }
+                    });
+            }
+        });
+        if changed {
+            self.persist_handoff_launch_settings();
+        }
+        if refresh {
+            self.refresh_agent_models();
+        }
+    }
+
+    /// The agent's recently used model IDs, newest first.
+    pub(crate) fn recent_models_for_agent(&self, agent: &str) -> Vec<String> {
+        self.recent_agent_settings
+            .recent_models
+            .get(agent)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The launch sheet's model: beside the agent, as the account is, since
+    /// which model runs is part of the same question (change 373). Not drawn
+    /// for a CLI that takes no model.
+    pub(crate) fn ui_launch_model_row(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         if !agent_accepts_model(&self.selected_agent) {
             return;
         }
-        let model_options =
-            self.model_options_for_agent(&self.selected_agent, &self.agent_model_input);
-        let refreshing = self.agent_models.is_refreshing();
-        let (mut model_changed, mut refresh_clicked) = (false, false);
-        ui.horizontal(|ui| {
-            ui.label(tr("モデル（任意）"));
-            model_changed |= ui_model_picker_fields(
-                ui,
-                "launch-model-picker",
-                &mut self.agent_model_input,
-                &model_options,
-                210.0,
-                150.0,
-            )
-            .0;
-            if ui
-                .add_enabled(!refreshing, egui::Button::new("↻"))
-                .on_hover_text(tr("モデル一覧を再取得"))
-                .clicked()
-            {
-                refresh_clicked = true;
-            }
-        });
-        if model_changed {
+        let options = self.model_options_for_agent(&self.selected_agent, &self.agent_model_input);
+        let recent = self.recent_models_for_agent(&self.selected_agent);
+        let list = model_picker::ModelList {
+            options: &options,
+            recent: &recent,
+            refreshing: Some(self.agent_models.is_refreshing()),
+        };
+        let outcome = ui
+            .horizontal(|ui| {
+                ui.label(tr("モデル"));
+                model_picker::ui_model_picker(
+                    ui,
+                    palette,
+                    "launch",
+                    &mut self.agent_model_input,
+                    &list,
+                    LAUNCH_MODEL_PICKER_WIDTH,
+                )
+            })
+            .inner;
+        if outcome.chosen.is_some() {
             self.persist_recent_agent_settings();
         }
-        if refresh_clicked {
+        if outcome.refresh {
             self.refresh_agent_models();
         }
     }
@@ -666,62 +805,50 @@ impl OperonApp {
     }
 }
 
-/// ComboBox + direct text input for selecting an agent model (or leaving empty
-/// for the CLI default). Returns `(changed, text_edit_response)`.
-pub(crate) fn ui_model_picker_fields(
-    ui: &mut egui::Ui,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    value: &mut String,
-    options: &[AgentModelOption],
-    combo_width: f32,
-    input_width: f32,
-) -> (bool, egui::Response) {
-    let mut changed = false;
-    let selected_label = model_picker_selected_label(value, options);
-    egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(selected_label)
-        .width(combo_width)
-        .show_ui(ui, |ui| {
-            changed |= ui
-                .selectable_value(value, String::new(), tr("既定（CLI に任せる）"))
-                .changed();
-            for option in options {
-                changed |= ui
-                    .selectable_value(value, option.id.clone(), option.label.as_str())
-                    .changed();
-            }
-        });
-    let response = ui.add(
-        egui::TextEdit::singleline(value)
-            .char_limit(MAX_FIELD_STRING_LEN)
-            .hint_text(tr("直接入力も可"))
-            .desired_width(input_width),
-    );
-    changed |= response.lost_focus();
-    (changed, response)
+/// The launch sheet's model button: a model's name with its ID beside it.
+const LAUNCH_MODEL_PICKER_WIDTH: f32 = 300.0;
+/// A Handoff card's, which shares its row with the reasoning depth.
+const HANDOFF_MODEL_PICKER_WIDTH: f32 = 240.0;
+
+/// What an agent's row under a + says its plain press starts with: the
+/// remembered model's name, or 「既定」 when the CLI is left to choose.
+pub(crate) fn model_menu_caption<'a>(
+    remembered: &'a str,
+    options: &'a [AgentModelOption],
+) -> &'a str {
+    if remembered.is_empty() {
+        tr("既定")
+    } else {
+        model_picker_selected_label(remembered, options)
+    }
 }
 
+/// A Handoff card's model, labelled as the launch sheet's reasoning depth
+/// beside it is. Returns what the picker did; a choice is already in `model`.
 pub(crate) fn ui_handoff_model_picker(
     ui: &mut egui::Ui,
     palette: &Palette,
     card_id: impl std::hash::Hash + std::fmt::Debug,
     target: &str,
     model: &mut String,
-    options: &[AgentModelOption],
-) -> bool {
+    list: &model_picker::ModelList<'_>,
+) -> model_picker::ModelListOutcome {
+    let name = agent_choice_copy(target).0;
     ui.label(
         RichText::new(tr("モデル（任意）"))
             .size(12.0)
             .color(palette.text_muted),
-    );
-    let (changed, response) =
-        ui_model_picker_fields(ui, ("handoff-model", card_id), model, options, 180.0, 140.0);
-    response.on_hover_ui(|ui| {
-        let name = agent_choice_copy(target).0;
-        ui.label(tf!(
-            "{p0} への Handoff で使うモデル。空欄なら {p0} の既定のモデルです。",
-            p0 = name
-        ));
-    });
-    changed
+    )
+    .on_hover_text(tf!(
+        "{p0} への Handoff で使うモデル。空欄なら {p0} の既定のモデルです。",
+        p0 = name
+    ));
+    model_picker::ui_model_picker(
+        ui,
+        palette,
+        ("handoff", card_id),
+        model,
+        list,
+        HANDOFF_MODEL_PICKER_WIDTH,
+    )
 }

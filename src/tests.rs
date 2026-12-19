@@ -40602,15 +40602,14 @@ pub(crate) fn a_folded_section_names_the_choices_made_inside_it() {
         "nothing is set, so the header has nothing to add"
     );
 
+    // The model is not named: since change 373 its row is beside the agent,
+    // outside the fold, so it is on screen whether the section is open or not.
     app.agent_model_input = "opus".into();
     app.agent_mode_input = "acceptEdits".into();
     let summary = app.launch_detail_summary();
     assert_eq!(
         summary,
-        vec![
-            format!("{} opus", tr("モデル")),
-            format!("{} acceptEdits", agent_mode_label("claude")),
-        ],
+        vec![format!("{} acceptEdits", agent_mode_label("claude"))],
         "the summary names what was chosen, in the order the section draws it"
     );
 
@@ -118443,7 +118442,7 @@ fn parse_codex_models_cache_filters_hidden_and_sorts_by_priority() {
         "models": [
             {"slug": "auto", "display_name": "Auto", "visibility": "list", "priority": 3},
             {"slug": "gpt-reserve", "display_name": "Reserve", "visibility": "hide", "priority": 1},
-            {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list", "priority": 1},
+            {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "description": " Frontier model. ", "visibility": "list", "priority": 1},
             {"slug": "gpt-6.3-astra", "display_name": "", "visibility": "list", "priority": 2},
             {"slug": "gpt-6.2-sol", "display_name": "Duplicate", "visibility": "list", "priority": 9},
             {"slug": "bad;rm -rf /", "display_name": "Unsafe", "visibility": "list", "priority": 0}
@@ -118453,7 +118452,7 @@ fn parse_codex_models_cache_filters_hidden_and_sorts_by_priority() {
     assert_eq!(
         parsed,
         vec![
-            AgentModelOption::new("gpt-6.2-sol", "GPT-6.2-Sol"),
+            AgentModelOption::new("gpt-6.2-sol", "GPT-6.2-Sol").detail("Frontier model."),
             AgentModelOption::new("gpt-6.3-astra", "gpt-6.3-astra"),
             AgentModelOption::new("auto", "Auto"),
         ]
@@ -118470,8 +118469,8 @@ fn parse_antigravity_models_output_handles_tabs_spaces_and_spinner_cr() {
     assert_eq!(
         parsed,
         vec![
-            AgentModelOption::new("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
-            AgentModelOption::new("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+            AgentModelOption::new("gemini-4-neon-medium", "Gemini 4 Neon (Medium)").group("Google"),
+            AgentModelOption::new("gemini-4-carbon-high", "Gemini 4 Carbon (High)").group("Google"),
         ]
     );
 }
@@ -118484,8 +118483,10 @@ fn parse_grok_models_output_extracts_list_and_default_marker() {
         parsed,
         vec![
             AgentModelOption::new("auto-smart", "auto-smart"),
-            AgentModelOption::new("grok-4.7", "grok-4.7"),
-            AgentModelOption::new("grok-4.6", "grok-4.6"),
+            AgentModelOption::new("grok-4.7", "grok-4.7")
+                .group("xAI")
+                .cli_default(true),
+            AgentModelOption::new("grok-4.6", "grok-4.6").group("xAI"),
         ]
     );
 }
@@ -118504,21 +118505,24 @@ fn merge_model_options_and_recent_models_mru_roundtrip() {
     );
     assert!(!settings.recent_models.contains_key("opencode"));
 
+    let listed = claude_model_options();
     let merged = merge_model_options(
-        &claude_model_aliases(),
+        &listed,
         settings.recent_models.get("claude").unwrap(),
         "claude-typed-now",
     );
-    let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
+    // What the CLI lists comes first and unchanged; an ID only a person
+    // typed follows, filed under its own section.
+    assert_eq!(merged[..listed.len()], listed[..]);
+    let typed: Vec<(&str, &str)> = merged[listed.len()..]
+        .iter()
+        .map(|model| (model.id.as_str(), model.group.as_str()))
+        .collect();
     assert_eq!(
-        ids,
+        typed,
         vec![
-            "opus",
-            "sonnet",
-            "haiku",
-            "fable",
-            "claude-custom-1",
-            "claude-typed-now",
+            ("claude-custom-1", MODEL_GROUP_TYPED),
+            ("claude-typed-now", MODEL_GROUP_TYPED),
         ]
     );
 }
@@ -118638,6 +118642,433 @@ fn remote_layout_and_create_session_carry_models() {
         )
     );
     fs::remove_dir_all(&temp).ok();
+}
+
+// ── Change 373: the model picker ───────────────────────────────────────────
+
+/// `claude-<family>-<major>[-<minor>]` as numbers, for comparing versions.
+fn picker_373_version(key: &str, family: &str) -> Option<Vec<u32>> {
+    let parts: Option<Vec<u32>> = key
+        .strip_prefix(&format!("claude-{family}-"))?
+        .split('-')
+        .map(|part| part.parse().ok())
+        .collect();
+    parts.filter(|parts| parts.len() <= 2)
+}
+
+/// Change 373: Claude Code has no command that lists its models, and the
+/// picker showed the bare word 「opus」. Each alias is now named by the newest
+/// version the price table knows, and still started by the alias, so a newer
+/// release is picked up by the CLI without waiting for this application.
+#[test]
+fn picker_373_claude_aliases_are_named_by_their_newest_version() {
+    let options = claude_model_options();
+    let latest: Vec<&AgentModelOption> = options
+        .iter()
+        .filter(|option| option.group == MODEL_GROUP_LATEST)
+        .collect();
+    let aliases: Vec<&str> = latest.iter().map(|option| option.id.as_str()).collect();
+    assert_eq!(
+        aliases, CLAUDE_MODEL_ALIASES,
+        "the aliases lead, newest tier first"
+    );
+    assert_eq!(
+        options[..latest.len()],
+        latest.iter().map(|o| (*o).clone()).collect::<Vec<_>>()[..]
+    );
+
+    for option in &latest {
+        let family = &option.id;
+        let newest = priced_model_keys()
+            .filter_map(|key| picker_373_version(key, family))
+            .max()
+            .unwrap_or_else(|| panic!("the price table has no {family} row"));
+        let mut title = family.clone();
+        title[..1].make_ascii_uppercase();
+        let version: Vec<String> = newest.iter().map(u32::to_string).collect();
+        assert_eq!(
+            option.label,
+            format!("Claude {title} {}", version.join(".")),
+            "{family} is named by its newest version"
+        );
+    }
+
+    // The versions before it are offered by their full ID, and only those the
+    // price table really has: an invented ID would start a CLI that refuses it.
+    let earlier: Vec<&AgentModelOption> = options
+        .iter()
+        .filter(|option| option.group == MODEL_GROUP_EARLIER)
+        .collect();
+    assert_eq!(latest.len() + earlier.len(), options.len());
+    assert!(!earlier.is_empty());
+    for option in earlier {
+        assert!(
+            priced_model_keys().any(|key| key == option.id),
+            "{} is not a model the price table knows",
+            option.id
+        );
+        assert!(
+            latest.iter().all(|alias| alias.label != option.label),
+            "{} is the version its alias already starts",
+            option.label
+        );
+        assert!(option.label.starts_with("Claude "), "{}", option.label);
+    }
+}
+
+fn picker_373_rows(options: &[AgentModelOption], recent: &[&str], query: &str) -> Vec<String> {
+    let recent: Vec<String> = recent.iter().map(|id| (*id).to_owned()).collect();
+    model_picker_rows(options, &recent, query)
+        .into_iter()
+        .map(|row| match row {
+            ModelPickerRow::Header(title) => format!("# {title}"),
+            ModelPickerRow::Model(option) => option.id.clone(),
+        })
+        .collect()
+}
+
+/// Change 373: what the list shows for what was typed. A short plain list is
+/// left alone; a long one is led by the models used most recently and filed
+/// under the sections its CLI gave it; typing narrows it by name, ID or
+/// description.
+#[test]
+fn picker_373_rows_are_sectioned_searched_and_led_by_recent_models() {
+    let plain = |count: usize| -> Vec<AgentModelOption> {
+        (0..count)
+            .map(|at| AgentModelOption::new(format!("m{at}"), format!("Model {at}")))
+            .collect()
+    };
+    assert_eq!(
+        picker_373_rows(&plain(3), &["m1"], ""),
+        ["m0", "m1", "m2"],
+        "a list read at a glance gets no headings and no shortcuts"
+    );
+    let long = picker_373_rows(&plain(10), &["m7", "gone", "m2", "m4", "m5"], "");
+    assert_eq!(
+        long[..6],
+        [
+            format!("# {}", tr("最近使ったモデル")),
+            "m7".to_owned(),
+            "m2".to_owned(),
+            "m4".to_owned(),
+            format!("# {}", tr("すべてのモデル")),
+            "m0".to_owned(),
+        ],
+        "at most {MODEL_PICKER_RECENT_ROWS} recent models, skipping one no longer listed"
+    );
+    assert_eq!(picker_373_rows(&plain(10), &[], "").len(), 10);
+
+    let claude = merge_model_options(&claude_model_options(), &["claude-custom".to_owned()], "");
+    let rows = picker_373_rows(&claude, &["sonnet"], "");
+    assert_eq!(
+        rows[..7],
+        [
+            format!("# {}", tr("最近使ったモデル")),
+            "sonnet".to_owned(),
+            format!("# {}", tr("最新")),
+            "fable".to_owned(),
+            "opus".to_owned(),
+            "sonnet".to_owned(),
+            "haiku".to_owned(),
+        ]
+    );
+    assert_eq!(rows[7], format!("# {}", tr("以前のバージョン")));
+    assert_eq!(
+        rows[rows.len() - 2..],
+        [
+            format!("# {}", tr("入力したモデル")),
+            "claude-custom".to_owned()
+        ],
+        "an ID only a person typed comes last"
+    );
+
+    // Typing searches every model and drops the shortcuts.
+    let found = picker_373_rows(&claude, &["sonnet"], "  SONNET ");
+    assert!(!found.contains(&format!("# {}", tr("最近使ったモデル"))));
+    assert!(found.contains(&"sonnet".to_owned()));
+    assert!(found
+        .iter()
+        .all(|row| row.starts_with('#') || row.contains("sonnet")));
+    assert!(picker_373_rows(&claude, &[], "no-such-model").is_empty());
+
+    // A CLI that serves several vendors is filed by vendor, in the order it
+    // listed them, with what no vendor claims after them.
+    let mixed = parse_grok_models_output(
+        "  - auto-smart\n  * grok-4.7 (default)\n  - claude-opus-5-5\n  - grok-4.6\n  - gpt-6.2-sol\n",
+    );
+    assert_eq!(
+        picker_373_rows(&mixed, &[], ""),
+        [
+            "# xAI".to_owned(),
+            "grok-4.7".to_owned(),
+            "grok-4.6".to_owned(),
+            "# Anthropic".to_owned(),
+            "claude-opus-5-5".to_owned(),
+            "# OpenAI".to_owned(),
+            "gpt-6.2-sol".to_owned(),
+            format!("# {}", tr("その他")),
+            "auto-smart".to_owned(),
+        ]
+    );
+    assert!(mixed
+        .iter()
+        .any(|model| model.id == "grok-4.7" && model.cli_default));
+    // A description is searched too.
+    let described = [AgentModelOption::new("gpt-x", "GPT X").detail("Fast coding model")];
+    assert_eq!(picker_373_rows(&described, &[], "coding fast"), ["gpt-x"]);
+}
+
+/// Change 373: the separate 「直接入力も可」 field is gone, so the search field
+/// has to take an ID no CLI listed — and nothing that could not be an ID.
+#[test]
+fn picker_373_what_is_typed_can_be_used_as_an_id() {
+    let claude = claude_model_options();
+    assert_eq!(
+        model_picker_typed_entry(&claude, " claude-opus-9 "),
+        Some("claude-opus-9")
+    );
+    for refused in ["", "   ", "opus", "claude opus", "bad;rm"] {
+        assert_eq!(
+            model_picker_typed_entry(&claude, refused),
+            None,
+            "{refused:?}"
+        );
+    }
+    // The + menu names what a plain press on the agent's row starts with.
+    assert_eq!(
+        crate::launch_menu::model_menu_caption("", &claude),
+        tr("既定")
+    );
+    assert_eq!(
+        crate::launch_menu::model_menu_caption("opus", &claude),
+        claude[1].label
+    );
+    assert_eq!(
+        crate::launch_menu::model_menu_caption("claude-opus-9", &claude),
+        "claude-opus-9"
+    );
+}
+
+/// Change 373: the launch sheet's model was a row inside the folded
+/// 「詳しい設定（任意）」, so a new session offered no model until a section
+/// labelled optional was opened. It is beside the agent now. Run against the
+/// real sheet: the field is pressed, the list it opens is pressed, and the
+/// session's model is what the press chose.
+#[test]
+fn picker_373_the_launch_sheet_chooses_a_model_beside_the_agent() {
+    let (mut app, _project, root) = launch_screen_fixture("picker-373-sheet");
+    app.select_agent("claude");
+    let context = egui::Context::default();
+    let frame = |app: &mut OperonApp, events: Vec<egui::Event>| {
+        app.launch_sheet_open = true;
+        context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.ui_launch_sheet(ctx),
+        )
+    };
+    let click = |app: &mut OperonApp, at: egui::Pos2| {
+        for pressed in [true, false] {
+            let _ = frame(
+                app,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+            );
+        }
+        // One pass sizes what the press opened; the next one is the screen.
+        let _ = frame(app, Vec::new());
+        frame(app, Vec::new())
+    };
+
+    let _ = frame(&mut app, Vec::new());
+    let drawn = frame(&mut app, Vec::new());
+    let field = drawn_text_rect(&drawn, |text| text == tr("既定（CLI に任せる）"))
+        .expect("the model field, naming the CLI's default");
+    let fold = drawn_text_rect(&drawn, |text| text == tr("詳しい設定（任意）"))
+        .expect("the folded section");
+    assert!(
+        field.max.y < fold.min.y,
+        "the model is chosen above the fold, not inside it"
+    );
+    let opus = claude_model_options()[1].clone();
+    assert!(
+        drawn_text_rect(&drawn, |text| text == opus.label).is_none(),
+        "the list is closed until the field is pressed"
+    );
+
+    let open = click(&mut app, field.center());
+    let row = drawn_text_rect(&open, |text| text == opus.label)
+        .expect("the opened list names Opus by its version");
+    assert!(drawn_text_rect(&open, |text| text == tr("最新")).is_some());
+    assert!(drawn_text_rect(&open, |text| text == tr("モデル一覧を再取得")).is_some());
+
+    let chosen = click(&mut app, row.center());
+    assert_eq!(
+        app.agent_model_input, "opus",
+        "the alias is what is started"
+    );
+    assert_eq!(
+        app.recent_agent_settings.agents["claude"].model, "opus",
+        "and what the next sheet starts with"
+    );
+    assert!(
+        drawn_text_rect(&chosen, |text| text == tr("最新")).is_none(),
+        "choosing closes the list"
+    );
+    assert!(
+        drawn_text_rect(&chosen, |text| text == opus.label).is_some(),
+        "the field names the model in use"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 373: the keyboard alone chooses. The list opens with its search
+/// field in focus, so an ID no CLI listed is typed and Enter starts with it —
+/// what the separate 「直接入力も可」 field was for.
+#[test]
+fn picker_373_a_typed_id_is_chosen_from_the_keyboard() {
+    let (mut app, _project, root) = launch_screen_fixture("picker-373-keys");
+    app.select_agent("claude");
+    let context = egui::Context::default();
+    let frame = |app: &mut OperonApp, events: Vec<egui::Event>| {
+        app.launch_sheet_open = true;
+        context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.ui_launch_sheet(ctx),
+        )
+    };
+    let _ = frame(&mut app, Vec::new());
+    let drawn = frame(&mut app, Vec::new());
+    let field = drawn_text_rect(&drawn, |text| text == tr("既定（CLI に任せる）"))
+        .expect("the model field")
+        .center();
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(field),
+                egui::Event::PointerButton {
+                    pos: field,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+    }
+    let _ = frame(&mut app, Vec::new());
+    let _ = frame(&mut app, Vec::new());
+    let _ = frame(&mut app, vec![egui::Event::Text("claude-opus-9".into())]);
+    let typed = frame(&mut app, Vec::new());
+    assert!(
+        drawn_text_rect(&typed, |text| text
+            == tf!("「{model}」を使う", model = "claude-opus-9"))
+        .is_some(),
+        "what was typed went to the search field and is offered as an ID"
+    );
+    assert!(drawn_text_rect(&typed, |text| text == tr("最新")).is_none());
+    let _ = frame(
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+    let _ = frame(&mut app, Vec::new());
+    assert_eq!(app.agent_model_input, "claude-opus-9");
+    assert!(app.launch_sheet_open, "Enter chose a model, not the launch");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 373: under a tab strip's +, an agent's row names the model a plain
+/// press starts with, and pressing that name opens the same list. A press in
+/// its search field must not close the menu around it, typing narrows it, and
+/// the model pressed is what the agent is started with.
+#[test]
+fn picker_373_the_plus_menu_lists_models_and_starts_the_one_chosen() {
+    let root = temporary_directory("picker-373-menu");
+    let (mut app, first, _) = app_with_two_sessions(&root);
+    // No tmux: whatever the choice reaches, nothing can start a real CLI.
+    app.tools.tmux = false;
+    session_273_every_cli(&mut app);
+    app.select_session(first);
+    app.show_session_inspector = false;
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    let out = workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    let add = session_254_add_rect(&app, &out);
+    let primary = egui::PointerButton::Primary;
+
+    let menu = session_253_pointer(&mut app, &ctx, add.center(), primary);
+    let claude = session_273_menu_rows(&menu, add)
+        .into_iter()
+        .find(|(name, _)| *name == "Claude Code")
+        .expect("Claude Code in the menu")
+        .1;
+    let caption = drawn_text_rects(&menu, |text| text == tr("既定"))
+        .into_iter()
+        .find(|rect| rect.y_range().contains(claude.center().y) && rect.left() > claude.right())
+        .expect("the model a plain press starts with, beside the name");
+
+    let options = claude_model_options();
+    let (opus, sonnet) = (options[1].label.as_str(), options[2].label.as_str());
+    let list = session_253_pointer(&mut app, &ctx, caption.center(), primary);
+    assert!(drawn_text_rect(&list, |text| text == opus).is_some());
+    let search = drawn_text_rect(&list, |text| {
+        text.contains(tr("モデルを検索、または ID を入力"))
+    })
+    .expect("the search field");
+    let pressed = session_253_pointer(&mut app, &ctx, search.center(), primary);
+    assert!(
+        drawn_text_rect(&pressed, |text| text == opus).is_some(),
+        "a press in the search field keeps the menu open"
+    );
+    workspace_pointer_frame(&mut app, &ctx, vec![egui::Event::Text("sonnet".into())]);
+    let narrowed = workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    assert!(drawn_text_rect(&narrowed, |text| text == opus).is_none());
+    let row = drawn_text_rect(&narrowed, |text| text == sonnet).expect("the match");
+
+    let count = app.store.sessions.len();
+    app.notice = None;
+    let after = session_253_pointer(&mut app, &ctx, row.center(), primary);
+    assert_eq!(app.store.sessions.len(), count);
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap_or_default()
+            .contains("tmux が必要"),
+        "the choice reached the launch: {:?}",
+        app.notice
+    );
+    assert!(
+        session_273_menu_rows(&after, add).is_empty(),
+        "choosing closes the menu"
+    );
+    fs::remove_dir_all(root).unwrap();
 }
 
 // ── Change 365: a closed tab stops holding a terminal device ────────────────

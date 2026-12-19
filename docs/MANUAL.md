@@ -162,6 +162,10 @@ Press **New session** (⌘N) from any page. A sheet opens over the current page:
 2. **Account** — only for Claude Code and Codex, and only if you have registered
    accounts (see [Settings](#9-settings-and-language)). The default is
    **This machine**.
+   Under it, **Model** chooses the model to start. The list shows each model's
+   name beside the ID passed to the CLI; typing narrows it, and an ID that is
+   not listed can be typed and used as it is. **Default (leave it to the CLI)**
+   is that CLI's own default model.
 3. **Request (optional)** — what you want the agent to do. It is typed into the
    agent as the first message. **Insert template** adds a built-in request
    (review this diff, fix the CI error, resolve merge conflicts, add tests) or
@@ -173,7 +177,7 @@ Press **New session** (⌘N) from any page. A sheet opens over the current page:
 4. **Where to work** — **Project root**, or a worktree (shown as
    **Worktree: branch**). Create worktrees in the project's **worktree** tab.
 5. **More settings (optional)** — collapsed by default. It holds the session
-   name, the model, the CLI's own permission mode, **Reasoning effort**, the
+   name, the CLI's own permission mode, **Reasoning effort**, the
    switches that CLI accepts, and **ほかのセッションの後に開始** (Start after
    another session).
 

@@ -1487,74 +1487,6 @@ impl OperonApp {
         }
     }
 
-    /// The model and reasoning depth the card's chosen destination starts with
-    /// (change 180). Keyed by destination rather than by card: every card handing
-    /// off to Codex CLI uses Codex CLI's options, and so does the session menu.
-    pub(crate) fn ui_handoff_launch_options(
-        &mut self,
-        ui: &mut egui::Ui,
-        palette: &Palette,
-        card_id: &str,
-        target: &str,
-    ) {
-        let efforts = agent_effort_options(target);
-        // Inserted once per destination, so a frame after the first allocates
-        // nothing here.
-        if !self.recent_agent_settings.handoff.contains_key(target) {
-            self.recent_agent_settings
-                .handoff
-                .insert(target.to_owned(), HandoffLaunchSettings::default());
-        }
-        let mut changed = false;
-        let model_options = self.handoff_model_options(target);
-        let Some(launch) = self.recent_agent_settings.handoff.get_mut(target) else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            if agent_accepts_model(target) {
-                changed |= launch_menu::ui_handoff_model_picker(
-                    ui,
-                    palette,
-                    card_id,
-                    target,
-                    &mut launch.model,
-                    &model_options,
-                );
-            }
-            if !efforts.is_empty() {
-                ui.label(
-                    RichText::new(tr("推論の深さ"))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
-                egui::ComboBox::from_id_salt(("handoff-effort", card_id))
-                    .selected_text(if launch.effort.is_empty() {
-                        tr("既定（CLI に任せる）")
-                    } else {
-                        &launch.effort
-                    })
-                    .width(200.0)
-                    .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(
-                                &mut launch.effort,
-                                String::new(),
-                                tr("既定（CLI に任せる）"),
-                            )
-                            .changed();
-                        for effort in efforts {
-                            changed |= ui
-                                .selectable_value(&mut launch.effort, (*effort).to_owned(), *effort)
-                                .changed();
-                        }
-                    });
-            }
-        });
-        if changed {
-            self.persist_handoff_launch_settings();
-        }
-    }
-
     pub(crate) fn apply_agent_launch_settings(&mut self, agent: &str) {
         if let Some(settings) = self.recent_agent_settings.agents.get(agent).cloned() {
             self.agent_model_input = settings.model;
@@ -2162,6 +2094,9 @@ impl OperonApp {
         // account row for an agent that cannot be pointed anywhere
         // would be a choice with no effect.
         self.ui_launch_account_row(ui, palette, project.id);
+        // The model, for the same reason: which model runs is part of
+        // choosing the agent, not an optional detail (change 373).
+        self.ui_launch_model_row(ui, palette);
         ui.add_space(SPACE_MD);
         ui.horizontal(|ui| {
             ui.label(
@@ -2332,7 +2267,6 @@ impl OperonApp {
                             .desired_width(240.0),
                     );
                 });
-                self.ui_launch_model_row(ui);
                 self.ui_launch_options(ui, palette);
                 if self.selected_agent != "custom" {
                     ui.horizontal(|ui| {
