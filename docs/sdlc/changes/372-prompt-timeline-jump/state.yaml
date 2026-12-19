@@ -1,0 +1,29 @@
+# Change 372: clicking a card in the 会話 tab scrolled the terminal to the line
+# recorded when the prompt was sent, and that line drifts — scrollback past the
+# cap is trimmed from the top, a tmux resync rebuilds the buffer, a resize
+# reflows it — so the jump landed on unrelated output.
+#
+# The fix: the card first looks for the prompt's own first line in the
+# terminal's current text (runs of whitespace collapsed, first 24 characters),
+# taking the copy nearest the recorded line when the prompt was sent more than
+# once. The recorded line is only the fallback when the text is gone.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "reviewing"
+  attempts: "1 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "terminal-pane"
+  remaining: "none"
+
+resume: "Push fix/prompt-timeline-jump, open the PR, wait for CI, and merge per the repository policy."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; prompt_turn_line_finds_the_prompt_after_the_buffer_moved passes"
+  release-binary: "machine passed yes: src/app/screens.rs is a release source, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing"
+  guards-verified-by-mutation: "machine passed 3 of 3 caught: python3 docs/sdlc/changes/372-prompt-timeline-jump/mutations.py"

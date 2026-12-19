@@ -1,0 +1,8 @@
+# Change 372's evidence. F1 is the reported failure: a 会話 card must land on
+# its prompt after the recorded line drifted, on the nearest copy when the
+# prompt repeats, and fall back when the text is gone. I1 shows each part of
+# the match is guarded.
+digest: "06f207837cccf51e"
+obligations:
+  - F1 empirical-test :: cargo test --locked prompt_turn_line_finds_the_prompt_after_the_buffer_moved
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/372-prompt-timeline-jump/mutations.py

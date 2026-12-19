@@ -36908,6 +36908,40 @@ pub(crate) fn test_open_terminal_target_in_worktree_opens_under_worktree_root() 
     fs::remove_dir_all(&root).ok();
 }
 
+/// A 会話 card lands on its prompt's text even after the recorded line has
+/// drifted, as it does once scrollback past the cap is trimmed.
+#[test]
+pub(crate) fn prompt_turn_line_finds_the_prompt_after_the_buffer_moved() {
+    use crate::screens::prompt_turn_line;
+    let lines: Vec<String> = [
+        "old output",
+        "> fix   the login bug please",
+        "working…",
+        "> add tests",
+        "done",
+        "> fix the login bug please",
+        "again",
+    ]
+    .iter()
+    .map(|line| line.to_string())
+    .collect();
+
+    // Recorded at 5_000 before 4_998 lines were trimmed: the nearest copy wins.
+    assert_eq!(
+        prompt_turn_line(&lines, "fix the login bug please\nmore", 5_000),
+        Some(5)
+    );
+    // The same prompt sent twice: the copy near the recorded line wins.
+    assert_eq!(
+        prompt_turn_line(&lines, "fix the login bug please", 2),
+        Some(1)
+    );
+    assert_eq!(prompt_turn_line(&lines, "add tests", 9_999), Some(3));
+    // Gone from the buffer, or nothing to look for: the caller falls back.
+    assert_eq!(prompt_turn_line(&lines, "not on screen", 4), None);
+    assert_eq!(prompt_turn_line(&lines, "  \n ", 4), None);
+}
+
 /// Acceptance Criteria R1 & R2:
 /// Verify modifier detection distinguishes Command (⌘) from plain clicks and Option (⌥).
 #[test]

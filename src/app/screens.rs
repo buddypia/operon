@@ -8811,7 +8811,17 @@ impl OperonApp {
                     if let Some(target_line) = jump_target {
                         self.pty_terminals.maybe_sync_history(session_id, true);
                         let total_lines = self.terminal_total_lines(session_id);
-                        let line = target_line.min(total_lines.saturating_sub(1));
+                        // The recorded line is only where the buffer ended at
+                        // send time. Scrollback trimmed at the cap, a tmux
+                        // resync, or a reflow on resize all move it, so the
+                        // prompt's own text is looked for first.
+                        let found = self
+                            .pty_terminals
+                            .plain_lines(session_id)
+                            .and_then(|lines| prompt_turn_line(&lines, &turn.prompt, target_line));
+                        let line = found
+                            .unwrap_or(target_line)
+                            .min(total_lines.saturating_sub(1));
                         let search = self.terminal_search.entry(session_id).or_default();
                         search.scroll_to = Some(line);
                         ui.ctx().request_repaint();
@@ -8819,6 +8829,26 @@ impl OperonApp {
                 }
             });
     }
+}
+
+/// The terminal line where a prompt turn's text shows, the one closest to
+/// `recorded` when the same prompt was sent more than once. Only the start of
+/// the prompt's first line is matched, with runs of whitespace collapsed, so a
+/// prompt the agent wraps or indents is still found. `None` when it is not on
+/// screen any more, and the caller falls back to `recorded`.
+pub(crate) fn prompt_turn_line(lines: &[String], prompt: &str, recorded: usize) -> Option<usize> {
+    fn collapse(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+    let first_line = prompt.lines().find(|line| !line.trim().is_empty())?;
+    let needle: String = collapse(first_line).chars().take(24).collect();
+    let needle = needle.trim_end();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| collapse(line).contains(needle))
+        .map(|(index, _)| index)
+        .min_by_key(|index| index.abs_diff(recorded))
 }
 
 /// Whether modifiers include Command (⌘) to trigger opening a terminal target externally.
