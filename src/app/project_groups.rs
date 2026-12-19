@@ -468,6 +468,7 @@ impl OperonApp {
         let mut fold = false;
         let mut rename = false;
         let mut delete = false;
+        let mut add = None;
         let mut finished = None;
         // Folded over the current project, the group stands in for it.
         let holds_current = folded
@@ -542,12 +543,20 @@ impl OperonApp {
                                     ));
                                 });
                             response.context_menu(|ui| {
+                                // Create, then edit, then delete (change 370).
+                                if let Some(choice) =
+                                    Self::ui_group_add_items(ui, palette, members > 0)
+                                {
+                                    add = Some(choice);
+                                }
+                                ui.separator();
                                 if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false)
                                     .clicked()
                                 {
                                     rename = true;
                                     ui.close();
                                 }
+                                ui.separator();
                                 if menu_item(ui, palette, ICON_DELETE, tr("グループを削除"), true)
                                     .on_hover_text(tr("プロジェクトはグループの外に残ります"))
                                     .clicked()
@@ -581,6 +590,9 @@ impl OperonApp {
         }
         if delete {
             self.delete_project_group(id);
+        }
+        if let Some(choice) = add {
+            self.apply_group_add(id, choice);
         }
         frame.response.rect
     }

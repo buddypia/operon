@@ -77,12 +77,102 @@ impl OperonApp {
     pub(crate) fn ui_column_add_items(ui: &mut egui::Ui, palette: &Palette) -> Option<ColumnAdd> {
         let mut chosen = None;
         for choice in COLUMN_ADD_CHOICES {
+            // What is made, then how the column is arranged (change 370).
+            if choice == ColumnAdd::Group {
+                ui.separator();
+            }
             if menu_item(ui, palette, choice.icon(), choice.label(), false).clicked() {
                 chosen = Some(choice);
                 ui.close();
             }
         }
         chosen
+    }
+
+    /// A group heading's creation rows (change 370): a new session in one
+    /// of its projects, when it holds any, and a project filed into it.
+    pub(crate) fn ui_group_add_items(
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        holds_projects: bool,
+    ) -> Option<ColumnAdd> {
+        let mut chosen = None;
+        let session = ColumnAdd::Session;
+        if holds_projects
+            && menu_item(ui, palette, session.icon(), session.label(), false).clicked()
+        {
+            chosen = Some(session);
+            ui.close();
+        }
+        if Self::ui_column_add_project_item(ui, palette) {
+            chosen = Some(ColumnAdd::Project);
+        }
+        chosen
+    }
+
+    /// Acts on a group heading's creation row (change 370). The session sheet
+    /// opens on the group's project in use, else its first; a project chosen
+    /// in the picker is filed into the group.
+    pub(crate) fn apply_group_add(&mut self, group: Uuid, choice: ColumnAdd) {
+        match choice {
+            ColumnAdd::Session => {
+                let Some(members) = self
+                    .session_arrangement
+                    .groups
+                    .iter()
+                    .find(|g| g.id == group)
+                    .map(|g| g.projects.clone())
+                else {
+                    return;
+                };
+                let current = self
+                    .selected_session
+                    .and_then(|session| {
+                        self.store
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == session)
+                            .map(|s| s.project_id)
+                    })
+                    .or(self.selected_project)
+                    .filter(|project| members.contains(project));
+                if let Some(project) = current.or_else(|| members.first().copied()) {
+                    self.open_project_session_setup(project);
+                }
+            }
+            ColumnAdd::Project => self.open_folder_picker(FolderPickerTarget::Group(group)),
+            ColumnAdd::Scan | ColumnAdd::Group => self.apply_column_add(choice),
+        }
+    }
+
+    /// The folder the picker opened for a group's 「プロジェクトを追加…」:
+    /// added as from the column, then filed last into the group, which is
+    /// unfolded so the project shows (change 370).
+    pub(crate) fn apply_group_project_folder(&mut self, group: Uuid, selection: Option<PathBuf>) {
+        let Some(project) = self.apply_column_project_folder(selection) else {
+            return;
+        };
+        let Some(entry) = self
+            .session_arrangement
+            .groups
+            .iter()
+            .find(|g| g.id == group)
+        else {
+            return;
+        };
+        let (holds, folded) = (entry.projects.contains(&project), entry.folded);
+        if !holds {
+            self.apply_column_drop(
+                project,
+                ColumnDrop::Group {
+                    group,
+                    before: None,
+                },
+            );
+        }
+        if folded {
+            self.toggle_group_fold(group);
+        }
     }
 
     /// 「プロジェクトを追加…」 alone, for the heading menu.
@@ -98,11 +188,14 @@ impl OperonApp {
     /// The folder the picker opened for the column (or `None` when the macOS
     /// dialog was cancelled): registered as anywhere else, then kept on the
     /// session page, unfolded and chosen. A folder already registered is
-    /// unfolded and chosen the same way.
-    pub(crate) fn apply_column_project_folder(&mut self, selection: Option<PathBuf>) {
+    /// unfolded and chosen the same way. Returns the project, when there is one.
+    pub(crate) fn apply_column_project_folder(
+        &mut self,
+        selection: Option<PathBuf>,
+    ) -> Option<Uuid> {
         let Some(path) = selection else {
             self.notice = Some(tr("プロジェクトの選択をキャンセルしました。").into());
-            return;
+            return None;
         };
         let (project_id, notice) = match self.register_project_folder(path) {
             Ok(RegisteredProject::New(id)) => (id, tr("プロジェクトを追加しました。")),
@@ -110,7 +203,7 @@ impl OperonApp {
                 (id, tr("そのプロジェクトは追加済みのため、開きました。"))
             }
             // register_project_folder has said why.
-            Err(_) => return,
+            Err(_) => return None,
         };
         // Beside a project's detail, the added one's detail; otherwise the
         // terminals, as from the column it always was (change 329).
@@ -128,6 +221,7 @@ impl OperonApp {
             // Says so itself when the order file cannot be written.
             self.toggle_project_fold(project_id);
         }
+        Some(project_id)
     }
 }
 

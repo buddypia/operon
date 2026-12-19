@@ -1,0 +1,9 @@
+# The evidence for change 370. Format: docs/sdlc/templates/verification.yaml.
+digest: "924f06fa6d07e82c"
+
+obligations:
+  - I1 empirical-test :: cargo test --locked change_370_a_group_menu_creates_sessions_and_projects
+  - I2 empirical-test :: cargo test --locked change_370_a_project_added_from_a_group_joins_it
+  - I3 empirical-test :: cargo test --locked change_370_column_menus_read_create_edit_move_then_remove
+  - I4 empirical-test :: cargo test --locked menu_331
+  - I5 empirical-mutation :: python3 docs/sdlc/changes/370-group-context-menu/mutations.py
