@@ -24,7 +24,12 @@ pub(crate) fn agent_shell_command(agent: &str, goal: &str) -> String {
         // terminal so their agent can receive follow-up messages from the inspector.
         "agy" => format!("{launched} --prompt-interactive {quoted}"),
         // OpenCode's positional is the project directory, not a prompt.
-        "opencode" => format!("{launched} --prompt {quoted}"),
+        // `=` keeps a value that starts with `-` from being read as a flag.
+        "opencode" => format!("{launched} --prompt={quoted}"),
+        // `--` ends option parsing, so a request that starts with `-` (a pasted
+        // bullet list) reaches the CLI as the prompt instead of failing with
+        // "unknown option". All three accept it; a custom CLI might not.
+        "claude" | "codex" | "grok" => format!("{launched} -- {quoted}"),
         _ => format!("{launched} {quoted}"),
     }
 }

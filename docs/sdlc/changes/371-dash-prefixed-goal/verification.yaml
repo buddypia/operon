@@ -1,0 +1,11 @@
+# Change 371's evidence. F1 is the reported failure: a dash-led first request
+# must reach claude, codex and grok after `--`, and opencode joined by `=`.
+# I1-I2 keep the ordinary launch shapes; I3 shows each separator is guarded;
+# I4 re-proves the launch gate this file sits beside (unchanged by the fix).
+digest: "2c85d72d65de6c4d"
+obligations:
+  - F1 empirical-test :: cargo test --locked passes_a_dash_prefixed_request_as_the_prompt_not_an_option
+  - I1 empirical-test :: cargo test --locked goal_command
+  - I2 empirical-test :: cargo test --locked opencode_356_launch_allocate_and_resume
+  - I3 empirical-mutation :: python3 docs/sdlc/changes/371-dash-prefixed-goal/mutations.py
+  - I4 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break
