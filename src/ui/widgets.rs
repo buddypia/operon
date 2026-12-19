@@ -2042,3 +2042,40 @@ pub(crate) fn ui_widget_catalog_showcase(ui: &mut egui::Ui, palette: &Palette, t
         });
     });
 }
+
+/// The × at the right end of a session row while the pointer is on the row:
+/// true when clicked. Its backdrop hides the title's end beneath it.
+pub(crate) fn session_row_close_button(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    row: egui::Rect,
+    id: Uuid,
+    surface: Color32,
+) -> bool {
+    if !ui.rect_contains_pointer(row) {
+        return false;
+    }
+    let size = egui::vec2(CONTROL_HEIGHT_SMALL, CONTROL_HEIGHT_SMALL.min(row.height()));
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(row.right() - SPACE_XS - size.x / 2.0, row.center().y),
+        size,
+    );
+    ui.painter().rect_filled(
+        rect.expand2(egui::vec2(SPACE_XS, 0.0)),
+        RADIUS_CONTROL,
+        surface,
+    );
+    ui.push_id(("session-row-close", id), |ui| {
+        let response = ui
+            .put(
+                rect,
+                egui::Button::new(RichText::new(ICON_CLOSE).size(12.0))
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(size),
+            )
+            .on_hover_text(tr("閉じる"));
+        paint_button_focus(ui, &response, palette);
+        response.clicked()
+    })
+    .inner
+}

@@ -1,0 +1,34 @@
+# The state of change 368. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "1 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "approved"
+  features: "session-column terminal-pane"
+  remaining: "none"
+
+# One sentence, for a session that has just arrived and read nothing else.
+resume: "Push feature/session-close-and-shift-select, open the PR, wait for CI, and merge."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; cargo test --locked 1864 passed 0 failed"
+  bands: "machine passed bash scripts/check-bands.sh"
+  release-binary: "machine passed yes: src/app/screens.rs, src/terminal/engine.rs, src/terminal/render.rs, src/ui/widgets.rs are release sources; package from main with bash scripts/package-macos.sh after landing"
+  guards-verified-by-mutation: "machine passed python3 docs/sdlc/changes/368-session-close-and-shift-select/mutations.py"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

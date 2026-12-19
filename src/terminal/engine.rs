@@ -381,6 +381,15 @@ pub(crate) struct TerminalEngine {
     processor: Processor,
     suppress_outer_alt_screen: bool,
     size: (u16, u16),
+    pinned: Option<PinnedSelection>,
+}
+
+/// A Shift+drag selection: kept through the program's redraws, which would
+/// otherwise drop a selection they touch, and copied as it read when the drag
+/// ended.
+struct PinnedSelection {
+    selection: Selection,
+    text: Option<String>,
 }
 
 impl TerminalEngine {
@@ -408,6 +417,7 @@ impl TerminalEngine {
             processor: Processor::new(),
             suppress_outer_alt_screen,
             size: (cols, rows),
+            pinned: None,
         }
     }
 
@@ -422,6 +432,19 @@ impl TerminalEngine {
             self.processor.advance(&mut filter, bytes);
         } else {
             self.processor.advance(&mut self.term, bytes);
+        }
+        self.keep_pinned_selection();
+    }
+
+    /// Puts a pinned selection back when the output cleared it, and follows it
+    /// when the output scrolled it.
+    fn keep_pinned_selection(&mut self) {
+        let Some(pinned) = self.pinned.as_mut() else {
+            return;
+        };
+        match &self.term.selection {
+            Some(selection) => pinned.selection = selection.clone(),
+            None => self.term.selection = Some(pinned.selection.clone()),
         }
     }
 
@@ -493,6 +516,12 @@ impl TerminalEngine {
             rows: usize::from(rows),
         };
         self.term.resize(dims);
+        // A resize that dropped the selection reflowed it: nothing to restore.
+        match (&self.term.selection, self.pinned.as_mut()) {
+            (Some(selection), Some(pinned)) => pinned.selection = selection.clone(),
+            (None, Some(_)) => self.pinned = None,
+            _ => {}
+        }
     }
 
     pub(crate) fn grid_dimensions(&self) -> (u16, u16) {
@@ -586,17 +615,52 @@ impl TerminalEngine {
     pub(crate) fn start_selection(&mut self, point: Point, side: Side, ty: SelectionType) {
         let point = self.clamp_point(point);
         self.term.selection = Some(Selection::new(ty, point, side));
+        self.pinned = None;
+    }
+
+    /// Starts a selection that output does not clear (Shift+drag): it stays
+    /// until the next click, selection, or clear.
+    pub(crate) fn start_pinned_selection(&mut self, point: Point, side: Side, ty: SelectionType) {
+        self.start_selection(point, side, ty);
+        self.pinned = self
+            .term
+            .selection
+            .clone()
+            .map(|selection| PinnedSelection {
+                selection,
+                text: None,
+            });
     }
 
     pub(crate) fn update_selection(&mut self, point: Point, side: Side) {
         let point = self.clamp_point(point);
+        self.keep_pinned_selection();
         if let Some(selection) = self.term.selection.as_mut() {
             selection.update(point, side);
         }
+        if let (Some(pinned), Some(selection)) = (self.pinned.as_mut(), &self.term.selection) {
+            pinned.selection = selection.clone();
+            pinned.text = None;
+        }
+    }
+
+    /// Ends a drag: a pinned selection keeps the text it covers now, so a
+    /// later redraw under it does not change what is copied.
+    pub(crate) fn finish_selection(&mut self) {
+        let text = self.live_selected_text();
+        if let Some(pinned) = self.pinned.as_mut() {
+            pinned.text = text;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pinned_selection(&self) -> bool {
+        self.pinned.is_some()
     }
 
     pub(crate) fn clear_selection(&mut self) {
         self.term.selection = None;
+        self.pinned = None;
     }
 
     #[cfg(test)]
@@ -608,6 +672,13 @@ impl TerminalEngine {
     }
 
     pub(crate) fn selected_text(&self) -> Option<String> {
+        if let Some(text) = self.pinned.as_ref().and_then(|pinned| pinned.text.clone()) {
+            return Some(text).filter(|text| !text.is_empty());
+        }
+        self.live_selected_text()
+    }
+
+    fn live_selected_text(&self) -> Option<String> {
         self.term
             .selection_to_string()
             .filter(|text| !text.is_empty())

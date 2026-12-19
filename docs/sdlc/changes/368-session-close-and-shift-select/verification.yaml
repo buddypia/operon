@@ -1,0 +1,10 @@
+# The evidence for change 368. Format: docs/sdlc/templates/verification.yaml.
+digest: "b41eb35e0bf63c20"
+
+obligations:
+  - I1 empirical-test :: cargo test --locked row_close_hovered_row_shows_a_close_that_closes_its_tab
+  - I2 empirical-test :: cargo test --locked row_close_a_pinned_row_shows_no_close
+  - I3 empirical-test :: cargo test --locked shift_drag_selection_survives_redraws_and_copies_what_was_selected
+  - I4 empirical-test :: cargo test --locked plain_drag_selection_still_follows_the_programs_redraws
+  - I5 empirical-test :: cargo test --locked only_selections_wear_the_selection_colour
+  - I6 empirical-mutation :: python3 docs/sdlc/changes/368-session-close-and-shift-select/mutations.py

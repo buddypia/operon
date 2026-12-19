@@ -637,6 +637,23 @@ pub(crate) struct TerminalGridInteractionOutcome {
     pub(crate) should_focus: bool,
 }
 
+/// A drag's selection. With Shift held — the gesture terminals keep for a
+/// selection the program cannot take over — it is pinned: the program's
+/// redraws do not clear it, and it is copied as it read when the drag ended.
+pub(crate) fn start_drag_selection(
+    engine: &mut TerminalEngine,
+    point: Point,
+    side: Side,
+    ty: SelectionType,
+    modifiers: egui::Modifiers,
+) {
+    if modifiers.shift {
+        engine.start_pinned_selection(point, side, ty);
+    } else {
+        engine.start_selection(point, side, ty);
+    }
+}
+
 /// Processes click/drag selection, link clicks, scrollbar scrubbing, and right-clicks
 /// for a rendered `TerminalEngine` pane.
 #[allow(clippy::too_many_arguments)]
@@ -712,7 +729,7 @@ pub(crate) fn handle_terminal_grid_interaction(
             let sel_type = click_tracker.selection_type_for_press(start_pos, modifiers);
             click_tracker.drag_selection_type = Some(sel_type);
             let (point, side) = pointer_to_grid_point(start_pos, paint.grid_rect, cell, engine);
-            engine.start_selection(point, side, sel_type);
+            start_drag_selection(engine, point, side, sel_type, modifiers);
             if !has_focus {
                 outcome.should_focus = true;
             }
@@ -727,7 +744,7 @@ pub(crate) fn handle_terminal_grid_interaction(
                 let sel_type = click_tracker.selection_type_for_press(start_pos, modifiers);
                 click_tracker.drag_selection_type = Some(sel_type);
                 let (point, side) = pointer_to_grid_point(start_pos, paint.grid_rect, cell, engine);
-                engine.start_selection(point, side, sel_type);
+                start_drag_selection(engine, point, side, sel_type, modifiers);
             }
             if let Some(pos) = terminal_response.interact_pointer_pos() {
                 if pos.y < paint.grid_rect.top() {
@@ -748,6 +765,7 @@ pub(crate) fn handle_terminal_grid_interaction(
 
         if terminal_response.drag_stopped_by(egui::PointerButton::Primary) {
             click_tracker.drag_selection_type = None;
+            engine.finish_selection();
         }
 
         if terminal_response.clicked_by(egui::PointerButton::Primary) {
