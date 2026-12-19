@@ -1,5 +1,5 @@
 # The evidence for change 370. Format: docs/sdlc/templates/verification.yaml.
-digest: "3d325034ccc9cec8"
+digest: "924f06fa6d07e82c"
 
 obligations:
   - I1 empirical-test :: cargo test --locked change_370_a_group_menu_creates_sessions_and_projects
