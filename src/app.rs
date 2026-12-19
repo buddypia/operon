@@ -16,6 +16,7 @@ pub(crate) mod knowledge;
 pub(crate) mod launch_menu;
 pub(crate) mod launch_projects;
 pub(crate) mod meter_view;
+pub(crate) mod model_picker;
 mod panicked_job;
 pub(crate) mod ports_view;
 pub(crate) mod project_groups;
@@ -8228,9 +8229,7 @@ impl OperonApp {
         if !self.session_name_input.trim().is_empty() {
             chosen.push(named(tr("セッション名"), self.session_name_input.trim()));
         }
-        if !self.agent_model_input.trim().is_empty() {
-            chosen.push(named(tr("モデル"), self.agent_model_input.trim()));
-        }
+        // Not the model: its row is beside the agent, always in view.
         if !self.agent_mode_input.is_empty() {
             chosen.push(named(
                 agent_mode_label(&self.selected_agent),

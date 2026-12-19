@@ -192,7 +192,7 @@ features:
     screen: new-session
     domain: agents
     summary: エージェント・依頼・作業場所・詳しい設定を選んでセッションを起動する。危険な設定には確認を求める。
-    paths: src/agents.rs src/agents/models.rs src/agents/settings.rs src/app/launch_menu.rs src/app/launch_projects.rs src/app/screens.rs src/app.rs
+    paths: src/agents.rs src/agents/models.rs src/agents/settings.rs src/app/launch_menu.rs src/app/model_picker.rs src/app/launch_projects.rs src/app/screens.rs src/app.rs
     keywords: launch new-session sheet agent flag template issue parallel 起動 dangerous
     manual: セッションを起動する
     image: 06-new-session.png
