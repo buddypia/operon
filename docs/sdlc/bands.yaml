@@ -122,11 +122,13 @@ metrics:
   largest_module_lines: "max 8162 8800 9400 10000"
   modules: "max 19 24 28 34"
 
-  # The surfaces where a mistake is unrecoverable rather than merely wrong. A
-  # fourth unsafe block goes straight to propose. The reading is three: the three
-  # with a `// SAFETY:` argument (src/main.rs, src/store.rs, and src/sys.rs).
-  # Re-based to baseline 3.
-  unsafe_blocks: "max 3 4 5 6"
+  # The surfaces where a mistake is unrecoverable rather than merely wrong. The
+  # reading is six, each with a `// SAFETY:` argument: two in src/exec.rs
+  # (`pre_exec` and `killpg`), one in src/store.rs (`flock`),
+  # and three in src/sys.rs (the notification, the Dock badge, and
+  # `install_text_input`, which change 367 added). Re-based to baseline 6 by
+  # change 367 on the person's word; a seventh is a warning, a ninth a proposal.
+  unsafe_blocks: "max 6 7 8 9"
   unwrapped_spawns: "max 2 3 4 6"
   subprocess_sites: "max 29 36 44 56"
 

@@ -735,14 +735,9 @@ pub(crate) fn terminal_input_events(
         //
         // Counting rather than matching on position is what makes this hold
         // whichever way round the platform delivers the pair: the key before
-        // the commit, or after it.
-        let mut enters_the_ime_owns = input
-            .events
-            .iter()
-            .filter(
-                |e| matches!(e, egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty()),
-            )
-            .count();
+        // the commit, or after it. Where Operon reads the keyboard itself the
+        // count is zero (change 367): `text_input::enters_the_ime_owns`.
+        let mut enters_the_ime_owns = crate::text_input::enters_the_ime_owns(&input.events);
 
         let mut preedit_update = TerminalPreeditUpdate::Unchanged;
         for event in &input.events {
@@ -817,10 +812,7 @@ pub(crate) fn terminal_input_events(
 /// pane: each confirmed conversion owns one Enter wherever it falls in the
 /// frame (lesson 016), and an Enter while a preedit is showing is the IME's.
 pub(crate) fn find_bar_step(events: &[egui::Event], composing: bool) -> (Option<bool>, bool) {
-    let mut enters_the_ime_owns = events
-        .iter()
-        .filter(|e| matches!(e, egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty()))
-        .count();
+    let mut enters_the_ime_owns = crate::text_input::enters_the_ime_owns(events);
     let mut composing = composing;
     let mut step = None;
     for event in events {

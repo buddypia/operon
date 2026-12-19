@@ -40,6 +40,7 @@ mod sys;
 mod terminal;
 #[cfg(test)]
 mod tests;
+mod text_input;
 mod theme;
 mod tmux;
 mod transcript;
@@ -141,6 +142,9 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |creation| {
             install_terminal_font_fallback(&creation.egui_ctx);
+            if !sys::install_text_input(&creation.egui_ctx) {
+                eprintln!("Operon: the keyboard is read through winit (view not recognised)");
+            }
             Ok(Box::new(OperonApp::new_with_instance_locks(
                 instance_locks,
                 migration,

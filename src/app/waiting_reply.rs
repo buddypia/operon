@@ -232,12 +232,7 @@ impl OperonApp {
 /// `terminal_input_events`: the Enter that ends 「はい」's conversion is not
 /// the one that sends it.
 pub(crate) fn reply_enter_sends(events: &[egui::Event]) -> bool {
-    let confirmed = events
-        .iter()
-        .filter(|event| {
-            matches!(event, egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty())
-        })
-        .count();
+    let confirmed = crate::text_input::enters_the_ime_owns(events);
     let pressed = events
         .iter()
         .filter(|event| {

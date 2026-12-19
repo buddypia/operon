@@ -92,6 +92,7 @@
 - Change 146: a panel can never be docked where it is not drawn; a refused move says why.
 - Change 255: resizing is debounced so a window drag does not redraw every terminal repeatedly.
 - Change 264: Shift+Enter is a newline, not a send.
+- Change 367: which Enter is the input method's is decided where the keyboard is read (`enters_the_ime_owns`): an Enter that confirms a conversion never arrives as a key, and one the input method hands back — Korean commits the syllable and passes Enter on — is sent.
 - Change 355: the wheel belongs to a full-screen CLI on the alternate screen, as in a native terminal.
 - Change 265: protected home folders are not probed for links, to avoid permission prompts naming Operon.
 - Change 270: the workspace, splits and running sessions come back after a relaunch; a closed tab stays closed.
