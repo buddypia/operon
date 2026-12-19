@@ -14,7 +14,13 @@ and Codex CLI (`[tui] status_line` preset).
 - `src/tmux/hooks.rs`
 - `src/git.rs`
 - `src/app.rs`
+- `src/app/meter_view.rs`
 - `src/app/launch_menu.rs`
 - `src/app/screens.rs`
 - `src/i18n_tables.rs`
 - `src/tests.rs`
+- `docs/features/settings/spec.md`
+- `docs/features/status-detection/spec.md`
+- `docs/features/worktrees/spec.md`
+- `docs/features/local-data/spec.md`
+- `docs/features/new-session/spec.md`

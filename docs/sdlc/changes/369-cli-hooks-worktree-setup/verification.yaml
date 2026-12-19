@@ -1,5 +1,5 @@
 # The evidence for change 369. Format: docs/sdlc/templates/verification.yaml.
-digest: "e758e90e7e3d5454"
+digest: "19145341622b1740"
 
 obligations:
   - I1 empirical-test :: cargo test --locked fresh_install_hook_settings_default_to_opt_in_while_legacy_file_stays_enabled

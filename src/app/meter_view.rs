@@ -212,3 +212,536 @@ pub(crate) fn session_meter_tooltip(meter: &SessionMeter) -> String {
     }
     lines.join("\n")
 }
+
+impl OperonApp {
+    pub(crate) fn save_hook_preferences(&mut self) {
+        self.hook_settings.enabled = self.hooks_enabled;
+        if let Err(error) = save_hook_settings(&self.data_file, &self.hook_settings) {
+            self.notice = Some(tf!(
+                "フック設定を保存できませんでした: {error}",
+                error = error
+            ));
+        }
+    }
+
+    pub(crate) fn dismiss_hook_setup_banner(&mut self) {
+        self.hook_settings.setup_completed = true;
+        self.save_hook_preferences();
+    }
+
+    pub(crate) fn apply_hook_setup(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.hook_settings.setup_completed = true;
+        self.hooks_enabled = enabled;
+        self.hook_settings.enabled = enabled;
+        if enabled {
+            self.bind_hook_listener(ctx);
+        }
+        self.request_hook_apply(enabled);
+    }
+
+    pub(crate) fn request_codex_tui_statusline_apply(&mut self) {
+        if self
+            .background_tasks
+            .contains(&BackgroundKey::CodexStatusLineApply)
+        {
+            return;
+        }
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return;
+        };
+        let accounts = self.accounts.clone();
+        self.spawn_background(BackgroundKey::CodexStatusLineApply, move || {
+            let result = install_codex_tui_statusline(&home, &accounts).map_err(|e| e.to_string());
+            BackgroundResult::CodexStatusLineApplied { result }
+        });
+    }
+
+    /// Probes a session's real git worktree and branch off the UI thread after
+    /// a hook or statusLine hint arrives.
+    pub(crate) fn request_session_workspace_sync(
+        &mut self,
+        session_id: Uuid,
+        hint: HookWorkspaceHint,
+    ) {
+        if !self.hook_settings.auto_rename_tab_on_worktree
+            && !self.hook_settings.auto_sync_worktree_path
+        {
+            return;
+        }
+        if self
+            .background_tasks
+            .contains(&BackgroundKey::SessionWorkspaceSync(session_id))
+        {
+            return;
+        }
+        let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {
+            return;
+        };
+        let project_id = session.project_id;
+        let Some(project_path) = self
+            .store
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .map(|p| p.path.clone())
+        else {
+            return;
+        };
+        let tmux_name = session.tmux_name.clone();
+        let current_worktree = session.worktree_path.clone();
+        let claimed_worktrees: HashSet<PathBuf> = self
+            .store
+            .sessions
+            .iter()
+            .filter(|s| s.project_id == project_id && s.id != session_id)
+            .filter_map(|s| s.worktree_path.as_ref())
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
+            .collect();
+        self.spawn_background(BackgroundKey::SessionWorkspaceSync(session_id), move || {
+            let normalized_project = project_path
+                .canonicalize()
+                .unwrap_or_else(|_| project_path.clone());
+            let resolve_relative = |path: PathBuf| -> PathBuf {
+                if path.is_absolute() {
+                    path
+                } else {
+                    hint.cwd
+                        .as_deref()
+                        .or(current_worktree.as_deref())
+                        .unwrap_or(&project_path)
+                        .join(path)
+                }
+            };
+            let pane_cwd = || {
+                let mut command = tmux_command();
+                command.args([
+                    "display-message",
+                    "-p",
+                    "-t",
+                    &tmux_name,
+                    "#{pane_current_path}",
+                ]);
+                run_command_with_timeout(&mut command, Duration::from_secs(2))
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+                    .filter(|text| !text.is_empty())
+                    .map(PathBuf::from)
+            };
+            let candidate = hint
+                .explicit_path
+                .map(resolve_relative)
+                .filter(|p| p.is_dir())
+                .or_else(|| hint.cwd.clone().filter(|p| p.is_dir()))
+                .or_else(|| pane_cwd().filter(|p| p.is_dir()))
+                .or_else(|| current_worktree.clone().filter(|p| p.is_dir()));
+            let mut resolved = candidate
+                .as_deref()
+                .and_then(resolve_git_toplevel)
+                .or_else(|| {
+                    candidate
+                        .as_deref()
+                        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+                });
+            // `cd`-less worktree creation fallback: if the agent stayed in the
+            // main project root but just created/entered a worktree, pick the
+            // matching unclaimed linked worktree when unambiguous.
+            if hint.mentions_worktree && resolved.as_deref() == Some(normalized_project.as_path()) {
+                if let Ok(worktrees) = list_worktrees(&project_path) {
+                    let unclaimed: Vec<Worktree> = worktrees
+                        .into_iter()
+                        .filter(|wt| !wt.is_main && !claimed_worktrees.contains(&wt.path))
+                        .collect();
+                    let cmd_lower = hint
+                        .command
+                        .as_deref()
+                        .map(str::to_ascii_lowercase)
+                        .unwrap_or_default();
+                    let matched = unclaimed.iter().find(|wt| {
+                        let branch_match = wt.branch.as_deref().is_some_and(|b| {
+                            !cmd_lower.is_empty()
+                                && (cmd_lower.contains(&b.to_ascii_lowercase())
+                                    || cmd_lower.contains(
+                                        &format_branch_tab_name(b, true).to_ascii_lowercase(),
+                                    ))
+                        });
+                        let dir_match =
+                            wt.path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|name| {
+                                    !cmd_lower.is_empty()
+                                        && cmd_lower.contains(&name.to_ascii_lowercase())
+                                });
+                        branch_match || dir_match
+                    });
+                    if let Some(wt) = matched {
+                        resolved = Some(wt.path.clone());
+                    } else if unclaimed.len() == 1 {
+                        resolved = Some(unclaimed[0].path.clone());
+                    }
+                }
+            }
+            let Some(resolved_path) = resolved else {
+                return BackgroundResult::SessionWorkspaceSynced {
+                    session_id,
+                    worktree_path: None,
+                    branch: None,
+                    is_mainline: true,
+                    is_linked_worktree: false,
+                };
+            };
+            if !is_allowed_session_path(&project_path, &resolved_path) {
+                return BackgroundResult::SessionWorkspaceSynced {
+                    session_id,
+                    worktree_path: None,
+                    branch: None,
+                    is_mainline: true,
+                    is_linked_worktree: false,
+                };
+            }
+            let branch = git_branch(&resolved_path)
+                .ok()
+                .filter(|b| !b.trim().is_empty())
+                .or(hint.explicit_branch);
+            let is_mainline = branch
+                .as_deref()
+                .is_none_or(|b| is_mainline_branch(&project_path, b));
+            let is_linked_worktree = resolved_path != normalized_project;
+            BackgroundResult::SessionWorkspaceSynced {
+                session_id,
+                worktree_path: Some(resolved_path),
+                branch,
+                is_mainline,
+                is_linked_worktree,
+            }
+        });
+    }
+
+    pub(crate) fn finish_session_workspace_sync(
+        &mut self,
+        session_id: Uuid,
+        worktree_path: Option<PathBuf>,
+        branch: Option<String>,
+        is_mainline: bool,
+        is_linked_worktree: bool,
+    ) {
+        let Some(ref resolved_path) = worktree_path else {
+            return;
+        };
+        let previous_store = self.store.clone();
+        let mut changed = false;
+        let mut workspace_changed = false;
+        let mut project_id = None;
+        if let Some(session) = self
+            .store
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+        {
+            project_id = Some(session.project_id);
+            if self.hook_settings.auto_sync_worktree_path {
+                if session.worktree_path.as_deref() != Some(resolved_path.as_path()) {
+                    session.worktree_path = Some(resolved_path.clone());
+                    changed = true;
+                    workspace_changed = true;
+                }
+                if branch.is_some() && session.branch != branch {
+                    session.branch = branch.clone();
+                    changed = true;
+                    workspace_changed = true;
+                }
+            }
+            if self.hook_settings.auto_rename_tab_on_worktree
+                && session_eligible_for_auto_rename(session)
+            {
+                let desired_name = if !is_mainline {
+                    branch.as_deref().map(|b| {
+                        format_branch_tab_name(b, self.hook_settings.shorten_branch_tab_name)
+                    })
+                } else if is_linked_worktree && branch.is_none() {
+                    resolved_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
+                if let Some(new_name) = desired_name.filter(|n| !n.trim().is_empty()) {
+                    if session.name != new_name || !session.auto_named {
+                        session.name = new_name;
+                        session.auto_named = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed && !self.persist() {
+            self.store = previous_store;
+            return;
+        }
+        if workspace_changed && self.selected_session == Some(session_id) {
+            if let Some(project) =
+                project_id.and_then(|id| self.store.projects.iter().find(|p| p.id == id).cloned())
+            {
+                self.request_git_changes(&project);
+                self.request_git_diff(&project, None);
+                self.request_worktrees(&project);
+            }
+        }
+    }
+
+    pub(crate) fn ui_hooks_setup_banner(&mut self, root: &mut egui::Ui, palette: &Palette) {
+        if self.hook_settings.setup_completed
+            || self.hooks_enabled
+            || self.tools.available_agent_count() == 0
+            || self.page == Page::Settings
+        {
+            return;
+        }
+        let ctx_for_setup = root.ctx().clone();
+        egui::Panel::top("hooks-setup-banner")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.raised)
+                    .stroke(egui::Stroke::new(1.0, palette.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(SPACE_MD as i8, SPACE_XS as i8)),
+            )
+            .show(root, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(tr(
+                            "CLI フックを設定すると、状態検知・Worktree のタブ名自動変更・使用量表示が有効になります。",
+                        ))
+                        .size(12.5)
+                        .color(palette.text),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if secondary_button(ui, tr("後で")).clicked() {
+                            self.dismiss_hook_setup_banner();
+                        }
+                        if secondary_button(ui, tr("詳細を見る")).clicked() {
+                            self.open_settings(SettingsSection::Agents);
+                        }
+                        if primary_button(ui, palette, ICON_START, tr("自動設定")).clicked() {
+                            self.apply_hook_setup(&ctx_for_setup, true);
+                        }
+                    });
+                });
+            });
+    }
+
+    pub(crate) fn ui_hooks_setup_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        tools: &ToolStatus,
+    ) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new(tr("CLI フック・StatusLine セットアップ")).strong());
+            ui.add_space(SPACE_XS);
+            ui.label(
+                RichText::new(tr("導入すると次の機能が使えるようになります:"))
+                    .size(12.5)
+                    .color(palette.text),
+            );
+            for reason in [
+                tr("エージェントの作業中・承認待ち・完了をリアルタイムで検知して通知"),
+                tr("Worktree やブランチの作成・切り替え時にタブ名と Diff・Files の作業パスを自動同期"),
+                tr("Claude Code・Antigravity の StatusLine から使用量や Worktree 情報をローカル取得"),
+            ] {
+                ui.label(
+                    RichText::new(format!("- {reason}"))
+                        .size(12.0)
+                        .color(palette.text_muted),
+                );
+            }
+            ui.add_space(SPACE_XS);
+            ui.label(
+                RichText::new(tr(
+                    "ローカルの Unix ソケットのみで通信し、外部へ送信しません。既存のユーザー設定は保持し、初回変更前に .operon.bak を作成します。",
+                ))
+                .small()
+                .weak(),
+            );
+            ui.add_space(SPACE_XS);
+            let toggle_label = if self.hook_files_preview_open {
+                tr("変更対象の設定ファイルを隠す")
+            } else {
+                tr("変更対象の設定ファイルを表示")
+            };
+            if secondary_button(ui, toggle_label).clicked() {
+                self.hook_files_preview_open = !self.hook_files_preview_open;
+            }
+            if self.hook_files_preview_open {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                if let Some(home) = home {
+                    let targets = hook_target_files(
+                        &home,
+                        tools,
+                        &self.accounts,
+                        self.hook_settings.statusline_mode,
+                    );
+                    if targets.is_empty() {
+                        ui.label(
+                            RichText::new(tr("対象となるインストール済み CLI が見つかりません。"))
+                                .small()
+                                .weak(),
+                        );
+                    } else {
+                        for (provider, path) in targets {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {}",
+                                    provider.label(),
+                                    friendly_path(&path)
+                                ))
+                                .monospace()
+                                .size(11.5)
+                                .color(palette.text_muted),
+                            );
+                        }
+                    }
+                }
+            }
+            ui.add_space(SPACE_SM);
+            let ctx_for_setup = ui.ctx().clone();
+            ui.horizontal_wrapped(|ui| {
+                let mut hooks_enabled = self.hooks_enabled;
+                if ui
+                    .checkbox(
+                        &mut hooks_enabled,
+                        tr("エージェント CLI のフックで状態を検知する"),
+                    )
+                    .changed()
+                {
+                    self.apply_hook_setup(&ctx_for_setup, hooks_enabled);
+                }
+                if !self.hooks_enabled {
+                    if primary_button(ui, palette, ICON_START, tr("CLI フックを自動設定"))
+                        .clicked()
+                    {
+                        self.apply_hook_setup(&ctx_for_setup, true);
+                    }
+                } else {
+                    if secondary_button(ui, tr("再同期")).clicked() {
+                        self.apply_hook_setup(&ctx_for_setup, true);
+                    }
+                    if secondary_button(ui, tr("すべて解除")).clicked() {
+                        self.apply_hook_setup(&ctx_for_setup, false);
+                    }
+                }
+            });
+            ui.add_space(SPACE_XS);
+            let previous_auto_approve_workspace_prompts = self.store.auto_approve_workspace_prompts;
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut self.store.auto_approve_workspace_prompts,
+                        tr("初回起動時のフォルダ信頼プロンプトを自動承認する"),
+                    )
+                    .changed()
+                    && !self.persist()
+                {
+                    self.store.auto_approve_workspace_prompts =
+                        previous_auto_approve_workspace_prompts;
+                }
+                ui.label(
+                    RichText::new(tr("フォルダ信頼のみ"))
+                        .size(12.0)
+                        .color(palette.text_faint),
+                );
+            });
+            ui.add_space(SPACE_SM);
+            ui.separator();
+            ui.add_space(SPACE_XS);
+            ui.label(RichText::new(tr("Worktree・ブランチ連動")).strong());
+            let mut prefs_changed = false;
+            if ui
+                .checkbox(
+                    &mut self.hook_settings.auto_rename_tab_on_worktree,
+                    tr("Worktree・ブランチの作成時にタブ名を自動で変更する"),
+                )
+                .changed()
+            {
+                prefs_changed = true;
+            }
+            ui.label(
+                RichText::new(tr(
+                    "手動で変更したタブ名や既定ブランチ（main 等）は上書きしません。",
+                ))
+                .small()
+                .weak(),
+            );
+            ui.add_enabled_ui(self.hook_settings.auto_rename_tab_on_worktree, |ui| {
+                if ui
+                    .checkbox(
+                        &mut self.hook_settings.shorten_branch_tab_name,
+                        tr("ブランチの接頭辞（feature/・fix/ 等）を省略して短く表示する"),
+                    )
+                    .changed()
+                {
+                    prefs_changed = true;
+                }
+            });
+            if ui
+                .checkbox(
+                    &mut self.hook_settings.auto_sync_worktree_path,
+                    tr("Worktree の作成・移動に合わせて Diff・Files の作業パスも同期する"),
+                )
+                .changed()
+            {
+                prefs_changed = true;
+            }
+            ui.add_space(SPACE_XS);
+            ui.separator();
+            ui.add_space(SPACE_XS);
+            ui.label(RichText::new(tr("StatusLine の設定")).strong());
+            let mut mode_changed = false;
+            for (mode, label) in [
+                (
+                    StatusLineMode::TelemetrySilent,
+                    tr("自動（既存を保持し、空き枠のみ使用量を取得）"),
+                ),
+                (
+                    StatusLineMode::OperonDisplay,
+                    tr("Operon 標準の StatusLine を表示"),
+                ),
+                (
+                    StatusLineMode::WrapExisting,
+                    tr("既存の StatusLine を維持して Operon と併用（ラップ）"),
+                ),
+                (StatusLineMode::Off, tr("StatusLine を使わない")),
+            ] {
+                if ui
+                    .radio_value(&mut self.hook_settings.statusline_mode, mode, label)
+                    .changed()
+                {
+                    prefs_changed = true;
+                    mode_changed = true;
+                }
+            }
+            if tools.codex {
+                ui.add_space(SPACE_XS);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(tr("Codex CLI は組み込み TUI ステータス行を使用します"))
+                            .small()
+                            .weak(),
+                    );
+                    if secondary_button(ui, tr("Codex おすすめ status_line を適用")).clicked() {
+                        self.request_codex_tui_statusline_apply();
+                    }
+                });
+            }
+            if prefs_changed {
+                self.save_hook_preferences();
+            }
+            if mode_changed && self.hooks_enabled {
+                self.request_hook_apply(true);
+            }
+        });
+    }
+}

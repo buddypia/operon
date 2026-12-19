@@ -10,10 +10,10 @@ state:
   risk: "high"
   readiness: "go"
   screen: "n/a"
-  features: "settings status-detection worktrees session-lifecycle"
+  features: "settings status-detection worktrees local-data new-session"
   remaining: "none"
 
-resume: "Push feature/cli-hooks-worktree-setup, open the PR, wait for CI, merge into main, and clean up worktree without installing the app."
+resume: "Fix CI checks on PR #74, wait for green CI, merge into main, and clean up worktree without installing the app."
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; targeted cargo test --locked passed"
