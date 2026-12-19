@@ -47147,16 +47147,22 @@ pub(crate) fn test_titlebar_controls_and_traffic_lights_do_not_drag_or_maximize(
 
     // 3. Rate limits display when present: dragging or double clicking on it
     let now = std::time::Instant::now();
-    app.rate_limits = Some((
-        crate::RateLimits {
-            five_hour: Some(crate::UsageWindow {
-                used_percent: 42.0,
-                resets_at: Some(crate::now() + 3600),
-            }),
-            seven_day: None,
+    app.account_limits.insert(
+        crate::UsageOwner {
+            agent: "claude".to_owned(),
+            account: None,
         },
-        now,
-    ));
+        (
+            crate::RateLimits {
+                five_hour: Some(crate::UsageWindow {
+                    used_percent: 42.0,
+                    resets_at: Some(crate::now() + 3600),
+                }),
+                seven_day: None,
+            },
+            now,
+        ),
+    );
 
     // Render a frame with rate limits to update layout
     let mut raw_input = egui::RawInput::default();
@@ -47171,7 +47177,7 @@ pub(crate) fn test_titlebar_controls_and_traffic_lights_do_not_drag_or_maximize(
 
     // Rate limits sit left of the search and new-session buttons; found where
     // the frame drew them, not at a typed coordinate.
-    let rate_limit_pos = drawn_text_rect(&rendered, |text| text.contains("42%"))
+    let rate_limit_pos = drawn_text_rect(&rendered, |text| text.contains("58%"))
         .expect("the rate limits are drawn")
         .center();
     let mut raw_input = egui::RawInput::default();
@@ -47601,16 +47607,22 @@ pub(crate) fn test_titlebar_adversarial_all_controls_immunity() {
 
     // 6. Rate limits double click immunity
     let now = std::time::Instant::now();
-    app.rate_limits = Some((
-        crate::RateLimits {
-            five_hour: Some(crate::UsageWindow {
-                used_percent: 50.0,
-                resets_at: None,
-            }),
-            seven_day: None,
+    app.account_limits.insert(
+        crate::UsageOwner {
+            agent: "claude".to_owned(),
+            account: None,
         },
-        now,
-    ));
+        (
+            crate::RateLimits {
+                five_hour: Some(crate::UsageWindow {
+                    used_percent: 50.0,
+                    resets_at: None,
+                }),
+                seven_day: None,
+            },
+            now,
+        ),
+    );
     let with_limits = render_frame(&mut app, 15.0, vec![]);
     let rl_pos = drawn_text_rect(&with_limits, |text| text.contains("50%"))
         .expect("the rate limits are drawn")
@@ -47925,19 +47937,25 @@ pub(crate) fn test_titlebar_adversarial_comprehensive_matrix() {
 
     // 5. Multi-window rate limits (both 5h and 7d active)
     let now = std::time::Instant::now();
-    app.rate_limits = Some((
-        crate::RateLimits {
-            five_hour: Some(crate::UsageWindow {
-                used_percent: 75.0,
-                resets_at: Some(crate::now() + 1800),
-            }),
-            seven_day: Some(crate::UsageWindow {
-                used_percent: 30.0,
-                resets_at: Some(crate::now() + 86400),
-            }),
+    app.account_limits.insert(
+        crate::UsageOwner {
+            agent: "claude".to_owned(),
+            account: None,
         },
-        now,
-    ));
+        (
+            crate::RateLimits {
+                five_hour: Some(crate::UsageWindow {
+                    used_percent: 75.0,
+                    resets_at: Some(crate::now() + 1800),
+                }),
+                seven_day: Some(crate::UsageWindow {
+                    used_percent: 30.0,
+                    resets_at: Some(crate::now() + 86400),
+                }),
+            },
+            now,
+        ),
+    );
     let with_limits = render_frame(&mut app, 12.0, 1280.0, vec![]);
     // Points across the multi-window chip, read from where it was drawn: its
     // two percentages and the gap between them.
@@ -120499,4 +120517,239 @@ pub(crate) fn model_check_369_session_auto_named_and_hook_settings_round_trip() 
         64,
     );
     assert!(coverage.states >= 4);
+}
+
+#[test]
+/// Codex files its windows, plan, and credits on every `token_count`; the
+/// account's own bucket is `codex`, and a model-specific one is not it.
+pub(crate) fn codex_rate_limits_read_windows_plan_and_credits() {
+    let facts = parse_codex_rate_limits(
+        &serde_json::json!({
+            "limit_id": "codex",
+            "primary": { "used_percent": 62.5, "window_minutes": 300, "resets_at": 1_900_000_000_u64 },
+            "secondary": { "used_percent": 18.0, "window_minutes": 10080, "resets_in_seconds": 600 },
+            "credits": { "has_credits": true, "unlimited": false, "balance": "12.5" },
+            "plan_type": "plus",
+            "rate_limit_reached_type": null
+        }),
+        1_000,
+    )
+    .expect("読めていない");
+    let limits = facts.limits.expect("窓がない");
+    assert_eq!(limits.five_hour.unwrap().used_percent, 62.5);
+    assert_eq!(limits.five_hour.unwrap().resets_at, Some(1_900_000_000));
+    assert_eq!(limits.seven_day.unwrap().resets_at, Some(1_600));
+    assert_eq!(facts.plan.as_deref(), Some("Plus"));
+    assert_eq!(facts.credits, Some(CodexCredits::Balance(12.5)));
+    assert!(!facts.limit_reached);
+    assert_eq!(facts.read_at, Some(1_000));
+
+    // A business seat reports no windows, only its plan and credits.
+    let business = parse_codex_rate_limits(
+        &serde_json::json!({
+            "limit_id": "codex", "primary": null, "secondary": null,
+            "credits": { "has_credits": true, "unlimited": false, "balance": null },
+            "plan_type": "business", "rate_limit_reached_type": "primary"
+        }),
+        0,
+    )
+    .expect("読めていない");
+    assert!(business.limits.is_none());
+    assert_eq!(business.plan.as_deref(), Some("Business"));
+    assert_eq!(business.credits, Some(CodexCredits::Available));
+    assert!(business.limit_reached);
+
+    assert!(parse_codex_rate_limits(
+        &serde_json::json!({ "limit_id": "codex_other", "primary": { "used_percent": 90.0 } }),
+        0
+    )
+    .is_none());
+    assert!(parse_codex_rate_limits(&serde_json::json!(null), 0).is_none());
+}
+
+#[test]
+/// Claude Code's global config names the plan and whether extra usage is on;
+/// the tier is the fallback for a config without a display name.
+pub(crate) fn claude_profile_reads_plan_and_extra_usage() {
+    let facts = parse_claude_profile(&serde_json::json!({
+        "oauthAccount": { "planDisplayName": "Max", "hasExtraUsageEnabled": true },
+        "claudeMaxTier": "max_20x"
+    }));
+    assert_eq!(facts.plan.as_deref(), Some("Max"));
+    assert_eq!(facts.extra_usage, Some(true));
+    let tier = parse_claude_profile(&serde_json::json!({ "claudeMaxTier": "max_5x" }));
+    assert_eq!(tier.plan.as_deref(), Some("Max 5x"));
+    assert_eq!(tier.extra_usage, None);
+}
+
+#[test]
+/// The newest rollout of a Codex home holds the account's latest reading, and
+/// a Claude config dir holds its plan; a login with nothing to say is left out.
+pub(crate) fn plan_facts_come_from_each_login_directory() {
+    let root = temporary_directory("plan-facts");
+    let codex = root.join("codex");
+    let old_day = codex.join("sessions/2026/12/19");
+    let new_day = codex.join("sessions/2026/12/20");
+    fs::create_dir_all(&old_day).unwrap();
+    fs::create_dir_all(&new_day).unwrap();
+    let line = |used: f64| {
+        serde_json::json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "rate_limits": {
+                    "limit_id": "codex",
+                    "primary": { "used_percent": used, "resets_at": 4_000_000_000_u64 },
+                    "plan_type": "pro"
+                }
+            }
+        })
+        .to_string()
+    };
+    fs::write(old_day.join("rollout-a.jsonl"), line(99.0) + "\n").unwrap();
+    fs::write(
+        new_day.join("rollout-b.jsonl"),
+        format!(
+            "{}\n{}\n{{\"type\":\"event_msg\"}}\n",
+            line(10.0),
+            line(40.0)
+        ),
+    )
+    .unwrap();
+    let claude = root.join("claude");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(
+        claude.join(".claude.json"),
+        r#"{"oauthAccount":{"planDisplayName":"Pro","hasExtraUsageEnabled":false}}"#,
+    )
+    .unwrap();
+    let account = Uuid::new_v4();
+    let owner = |agent: &str, account: Option<Uuid>| UsageOwner {
+        agent: agent.to_owned(),
+        account,
+    };
+    let facts = collect_plan_facts(&[
+        PlanTarget {
+            owner: owner("codex", Some(account)),
+            dir: codex,
+        },
+        PlanTarget {
+            owner: owner("claude", None),
+            dir: claude,
+        },
+        PlanTarget {
+            owner: owner("claude", Some(account)),
+            dir: root.join("missing"),
+        },
+    ]);
+    assert_eq!(facts.len(), 2);
+    let codex_facts = &facts[&owner("codex", Some(account))];
+    assert_eq!(
+        codex_facts.limits.unwrap().five_hour.unwrap().used_percent,
+        40.0
+    );
+    assert_eq!(codex_facts.plan.as_deref(), Some("Pro"));
+    let claude_facts = &facts[&owner("claude", None)];
+    assert_eq!(claude_facts.plan.as_deref(), Some("Pro"));
+    assert_eq!(claude_facts.extra_usage, Some(false));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// A window whose reset has passed is empty again, and the chip shows what is
+/// left of the tightest window rather than what is spent.
+pub(crate) fn usage_left_follows_the_tightest_unexpired_window() {
+    let current = 10_000;
+    let limits = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 95.0,
+            resets_at: Some(current - 1),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 30.0,
+            resets_at: Some(current + 60),
+        }),
+    };
+    assert_eq!(effective_used(limits.five_hour.unwrap(), current), 0.0);
+    let (slot, window) = tightest_window(&limits, current).unwrap();
+    assert_eq!(slot, 1);
+    assert_eq!(window.used_percent, 30.0);
+}
+
+#[test]
+/// Two logins of one CLI each keep their own numbers: a status-line reading is
+/// filed under the account its session runs on, and one from a pane Operon
+/// does not know is the machine's own login.
+pub(crate) fn statusline_readings_are_filed_per_account() {
+    let root = temporary_directory("usage-per-account");
+    let mut app = test_app(root.join("store-v2.json"));
+    let project_id = Uuid::new_v4();
+    let account = |name: &str, mode: AccountAuthMode| AgentAccount {
+        id: Uuid::new_v4(),
+        agent: "claude".to_owned(),
+        name: name.to_owned(),
+        path: PathBuf::new(),
+        auth_mode: mode,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::Blue,
+    };
+    let work = account("work", AccountAuthMode::Plan);
+    let api = account("api", AccountAuthMode::Api);
+    app.accounts.accounts = vec![work.clone(), api.clone()];
+    let session_on = |app: &mut OperonApp, account: Option<Uuid>| {
+        let id = Uuid::new_v4();
+        let tmux_name = managed_tmux_name(id);
+        app.store.sessions.push(Session {
+            id,
+            project_id,
+            name: "s".to_owned(),
+            goal: String::new(),
+            agent: "claude".to_owned(),
+            tmux_name: tmux_name.clone(),
+            created_at: now(),
+            launched_at: Some(now()),
+            status: SessionStatus::Active,
+            worktree_path: Some(root.clone()),
+            branch: None,
+            agent_command: "claude".to_owned(),
+            native_session_id: None,
+            native_session_path: None,
+            origin: None,
+            depends_on: Vec::new(),
+            auto_named: false,
+        });
+        app.accounts.remember_session(id, account);
+        tmux_name
+    };
+    let work_pane = session_on(&mut app, Some(work.id));
+    let post = |app: &mut OperonApp, session: String, used: u32| {
+        app.apply_hook_event(HookEvent {
+            source: CliProvider::Claude,
+            session,
+            launch_token: String::new(),
+            event: STATUSLINE_EVENT.to_owned(),
+            cwd: None,
+            payload: serde_json::json!({
+                "rate_limits": { "five_hour": { "used_percentage": used } }
+            }),
+        });
+    };
+    post(&mut app, work_pane, 62);
+    post(&mut app, managed_tmux_name(Uuid::new_v4()), 10);
+    assert_eq!(app.account_limits.len(), 2);
+
+    let entries = app.usage_entries(AppTheme::Dark.palette());
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["work", "api", tr("この Mac のログイン")]);
+    assert_eq!(entries[0].remaining_percent(now()), Some(38.0));
+    assert!(entries[1].is_api);
+    assert_eq!(entries[1].remaining_percent(now()), None);
+    assert_eq!(entries[2].owner.account, None);
+    assert_eq!(entries[2].remaining_percent(now()), Some(90.0));
+    // The work login has others of its CLI to switch to.
+    assert!(entries[0].has_alternative);
+    fs::remove_dir_all(&root).ok();
 }

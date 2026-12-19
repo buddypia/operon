@@ -176,8 +176,8 @@ impl OperonApp {
                         if let Some(remote_rect) = self.ui_remote_status_pill(ui, palette) {
                             register_control(remote_rect);
                         }
-                        if let Some(rate_limits_rect) = self.ui_rate_limits(ui, palette) {
-                            register_control(rate_limits_rect);
+                        if let Some(usage_rect) = self.ui_account_usage(ui, palette) {
+                            register_control(usage_rect);
                         }
                     });
                 });
@@ -9105,83 +9105,6 @@ impl OperonApp {
         if !open {
             self.pending_run_script = None;
         }
-    }
-}
-
-/// What the account has left, as the CLI itself reported it.
-impl OperonApp {
-    /// The chip in the toolbar. Absent until something has been said, which is
-    /// most of the time on a machine that has not run Claude Code today.
-    pub(crate) fn ui_rate_limits(
-        &mut self,
-        ui: &mut egui::Ui,
-        palette: &Palette,
-    ) -> Option<egui::Rect> {
-        let (limits, at) = self.rate_limits?;
-        let age = at.elapsed().as_secs();
-        let stale = age >= STATUSLINE_STALE_AFTER_SECONDS;
-        let windows = [
-            (tr("5 時間枠"), "5h", limits.five_hour),
-            (tr("7 日枠"), "7d", limits.seven_day),
-        ];
-        let mut hover = Vec::new();
-        for (name, _, window) in windows {
-            let Some(window) = window else {
-                continue;
-            };
-            hover.push(match window.resets_at {
-                Some(resets_at) => tf!(
-                    "{p0} {p1}%（{p2}でリセット）",
-                    p0 = name,
-                    p1 = window.used_percent.round(),
-                    p2 = time_until(resets_at)
-                ),
-                None => tf!("{p0} {p1}%", p0 = name, p1 = window.used_percent.round()),
-            });
-        }
-        if hover.is_empty() {
-            return None;
-        }
-        if stale {
-            hover.push(tf!(
-                "{p0}の値です",
-                p0 = relative_time(now().saturating_sub(age))
-            ));
-        }
-        let hover = hover.join("\n");
-        let inner = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SPACE_XS;
-            let mut first = true;
-            for (_, short, window) in windows {
-                let Some(window) = window else {
-                    continue;
-                };
-                if !first {
-                    ui.label(RichText::new("·").size(11.5).color(palette.text_faint));
-                }
-                first = false;
-                // Only the number that is worth noticing changes colour, so a
-                // busy window does not make the quiet one look urgent too.
-                let colour = if stale {
-                    palette.text_faint
-                } else if window.used_percent >= STATUSLINE_WARN_PERCENT {
-                    palette.warning
-                } else {
-                    palette.text_muted
-                };
-                ui.label(
-                    RichText::new(tf!(
-                        "{p0} {p1}%",
-                        p0 = short,
-                        p1 = window.used_percent.round()
-                    ))
-                    .size(11.5)
-                    .color(colour),
-                )
-                .on_hover_text(&hover);
-            }
-        });
-        Some(inner.response.rect)
     }
 }
 
