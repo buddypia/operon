@@ -6453,12 +6453,12 @@ pub(crate) fn names_the_agent_and_session_in_activity_notifications() {
 pub(crate) fn builds_codex_goal_command() {
     assert_eq!(
         agent_shell_command("codex", "fix tests"),
-        "codex -c check_for_update_on_startup=false 'fix tests'"
+        "codex -c check_for_update_on_startup=false -- 'fix tests'"
     );
     // Only Codex gets the option, and only where Codex accepts it.
     assert_eq!(
         agent_shell_command("claude", "fix tests"),
-        "claude 'fix tests'"
+        "claude -- 'fix tests'"
     );
     assert_eq!(
         suppress_codex_startup_update_prompt("codex-like-tool run"),
@@ -6469,8 +6469,24 @@ pub(crate) fn builds_codex_goal_command() {
 pub(crate) fn builds_an_interactive_claude_goal_command() {
     assert_eq!(
         agent_shell_command("claude", "fix tests"),
-        "claude 'fix tests'"
+        "claude -- 'fix tests'"
     );
+}
+#[test]
+pub(crate) fn passes_a_dash_prefixed_request_as_the_prompt_not_an_option() {
+    // A pasted bullet list made Claude Code exit with "unknown option '- …'".
+    let goal = "- 대기자 명단 API\n---\n배포해줘";
+    for (agent, expected_prefix) in [
+        ("claude", "claude -- '- "),
+        ("codex", "codex -c check_for_update_on_startup=false -- '- "),
+        ("grok", "grok -- '- "),
+    ] {
+        let launched = agent_shell_command(agent, goal);
+        assert!(launched.starts_with(expected_prefix), "{launched}");
+    }
+    // agy takes the value as-is (checked); OpenCode needs it joined by `=`.
+    assert!(agent_shell_command("agy", goal).starts_with("agy --prompt-interactive '- "));
+    assert!(agent_shell_command("opencode", goal).starts_with("opencode --prompt='- "));
 }
 #[test]
 pub(crate) fn opens_a_visible_terminal_for_claude_only() {
@@ -107716,7 +107732,7 @@ pub(crate) fn grok_356_launch_allocate_and_resume_carry_options() {
     );
     assert_eq!(
         agent_shell_command(&cmd, "fix failing tests"),
-        "grok --model grok-4.7 --effort high --permission-mode plan 'fix failing tests'"
+        "grok --model grok-4.7 --effort high --permission-mode plan -- 'fix failing tests'"
     );
 
     let id = Uuid::new_v4();
@@ -107778,7 +107794,7 @@ pub(crate) fn opencode_356_launch_allocate_and_resume() {
     assert!(agent_accepts_model("grok"));
     assert_eq!(
         agent_shell_command("opencode", "fix it"),
-        "opencode --prompt 'fix it'"
+        "opencode --prompt='fix it'"
     );
 
     let id = Uuid::new_v4();
@@ -107795,7 +107811,7 @@ pub(crate) fn opencode_356_launch_allocate_and_resume() {
     );
     assert_eq!(
         agent_shell_command(&launched, "fix it"),
-        format!("opencode -s {allocated} --prompt 'fix it'")
+        format!("opencode -s {allocated} --prompt='fix it'")
     );
     assert_eq!(
         native_session_id_from_agent_command(CliProvider::OpenCode, &launched).as_deref(),
