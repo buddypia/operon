@@ -47,6 +47,11 @@ pub(crate) struct Session {
     pub(crate) origin: Option<SessionOrigin>,
     #[serde(default)]
     pub(crate) depends_on: Vec<Uuid>,
+    /// Whether `name` was automatically assigned from a git branch or worktree.
+    /// Cleared when the user manually renames the session, so manual tab names
+    /// are never overwritten by subsequent branch/worktree switches.
+    #[serde(default)]
+    pub(crate) auto_named: bool,
 }
 
 /// What the agent inside a managed terminal is doing right now.

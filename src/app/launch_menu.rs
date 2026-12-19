@@ -300,6 +300,7 @@ impl OperonApp {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;

@@ -1328,6 +1328,397 @@ pub(crate) fn session_path_owner<'a>(
         .map(|(root, _)| root.as_path())
 }
 
+/// Returns true when `branch` is empty, `"HEAD"`, `"main"`, `"master"`, or the
+/// repository's own detected mainline branch (e.g. `origin/HEAD` pointing to `develop`).
+pub(crate) fn is_mainline_branch(project: &Path, branch: &str) -> bool {
+    let trimmed = branch.trim();
+    if trimmed.is_empty() || matches!(trimmed, "HEAD" | "main" | "master") {
+        return true;
+    }
+    if let Some(base) = detect_worktree_base(project) {
+        let base_name = base
+            .display
+            .strip_prefix("origin/")
+            .unwrap_or(&base.display);
+        if trimmed == base_name || trimmed == base.display {
+            return true;
+        }
+    }
+    false
+}
+
+/// Formats a git branch name for a session tab. When `shorten` is true, strips
+/// at most one leading conventional prefix (`feature/`, `fix/`, `worktree-`, etc.)
+/// as long as the remainder is non-empty.
+pub(crate) fn format_branch_tab_name(branch: &str, shorten: bool) -> String {
+    let trimmed = branch.trim();
+    if !shorten {
+        return trimmed.to_owned();
+    }
+    const PREFIXES: &[&str] = &[
+        "feature/",
+        "feat/",
+        "bugfix/",
+        "hotfix/",
+        "fix/",
+        "chore/",
+        "refactor/",
+        "docs/",
+        "test/",
+        "ci/",
+        "build/",
+        "perf/",
+        "release/",
+        "worktree-",
+    ];
+    for prefix in PREFIXES {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return rest.to_owned();
+            }
+        }
+    }
+    trimmed.to_owned()
+}
+
+/// Minimal quote-aware POSIX shell tokenizer (single quotes, double quotes,
+/// backslash escapes) for inspecting command lines in hook payloads.
+fn shell_split_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => {
+                in_token = true;
+                for inner in chars.by_ref() {
+                    if inner == '\'' {
+                        break;
+                    }
+                    current.push(inner);
+                }
+            }
+            '"' => {
+                in_token = true;
+                while let Some(inner) = chars.next() {
+                    if inner == '"' {
+                        break;
+                    }
+                    if inner == '\\' {
+                        if let Some(escaped) = chars.next() {
+                            current.push(escaped);
+                        }
+                    } else {
+                        current.push(inner);
+                    }
+                }
+            }
+            '\\' => {
+                in_token = true;
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_token {
+                    tokens.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+            }
+            ';' | '|' | '&' => {
+                if in_token {
+                    tokens.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+                tokens.push(ch.to_string());
+            }
+            c => {
+                in_token = true;
+                current.push(c);
+            }
+        }
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Extracts the destination directory from a `git worktree add ... <path>` command,
+/// honoring `-C <dir>`, `-b`/`-B`, and common flags. Resolves relative paths
+/// against the `-C` dir (or `base_cwd`).
+pub(crate) fn extract_git_worktree_add_path(command: &str, base_cwd: &Path) -> Option<PathBuf> {
+    let tokens = shell_split_tokens(command);
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let cmd_name = tokens[idx].rsplit('/').next().unwrap_or(&tokens[idx]);
+        if cmd_name != "git" {
+            idx += 1;
+            continue;
+        }
+        let mut cursor = idx + 1;
+        let mut git_base = base_cwd.to_path_buf();
+        while cursor < tokens.len() {
+            let tok = tokens[cursor].as_str();
+            if tok == ";" || tok == "|" || tok == "&" {
+                break;
+            }
+            if tok == "-C" {
+                if let Some(dir) = tokens.get(cursor + 1) {
+                    let dir_path = Path::new(dir);
+                    git_base = if dir_path.is_absolute() {
+                        dir_path.to_path_buf()
+                    } else {
+                        git_base.join(dir_path)
+                    };
+                    cursor += 2;
+                    continue;
+                }
+                break;
+            }
+            if let Some(dir) = tok.strip_prefix("-C") {
+                if !dir.is_empty() {
+                    let dir_path = Path::new(dir);
+                    git_base = if dir_path.is_absolute() {
+                        dir_path.to_path_buf()
+                    } else {
+                        git_base.join(dir_path)
+                    };
+                    cursor += 1;
+                    continue;
+                }
+            }
+            if tok == "-c" || tok == "--git-dir" || tok == "--work-tree" || tok == "--exec-path" {
+                cursor += 2;
+                continue;
+            }
+            if tok.starts_with('-') {
+                cursor += 1;
+                continue;
+            }
+            break;
+        }
+        if tokens.get(cursor).map(String::as_str) == Some("worktree")
+            && tokens.get(cursor + 1).map(String::as_str) == Some("add")
+        {
+            let mut arg_idx = cursor + 2;
+            while arg_idx < tokens.len() {
+                let tok = tokens[arg_idx].as_str();
+                if tok == ";" || tok == "|" || tok == "&" {
+                    break;
+                }
+                if tok == "--" {
+                    arg_idx += 1;
+                    if let Some(path_tok) = tokens.get(arg_idx) {
+                        let p = Path::new(path_tok);
+                        return Some(if p.is_absolute() {
+                            p.to_path_buf()
+                        } else {
+                            git_base.join(p)
+                        });
+                    }
+                    break;
+                }
+                if matches!(tok, "-b" | "-B" | "--reason") {
+                    arg_idx += 2;
+                    continue;
+                }
+                if tok.starts_with('-') {
+                    arg_idx += 1;
+                    continue;
+                }
+                let p = Path::new(tok);
+                return Some(if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    git_base.join(p)
+                });
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
+/// Runs `git rev-parse --show-toplevel` for `path` without inheriting any
+/// parent repository environment.
+pub(crate) fn resolve_git_toplevel(path: &Path) -> Option<PathBuf> {
+    let output = git_output(path, &["rev-parse", "--show-toplevel"]).ok()?;
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved = PathBuf::from(trimmed);
+    Some(resolved.canonicalize().unwrap_or(resolved))
+}
+
+/// Hints extracted from a hook or statusLine event to trigger workspace path
+/// and tab-name synchronization without blocking the UI thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HookWorkspaceHint {
+    pub(crate) explicit_path: Option<PathBuf>,
+    pub(crate) explicit_branch: Option<String>,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) command: Option<String>,
+    pub(crate) mentions_worktree: bool,
+}
+
+fn is_shell_tool_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "bash" | "shell" | "run_command" | "execute_command" | "exec_command" | "terminal"
+    )
+}
+
+fn extract_tool_command(payload: &serde_json::Value) -> Option<String> {
+    let input = payload
+        .get("tool_input")
+        .or_else(|| payload.get("input"))
+        .or_else(|| payload.get("toolCall").and_then(|c| c.get("args")));
+    let input = input?;
+    ["command", "CommandLine", "cmd", "script"]
+        .into_iter()
+        .find_map(|key| input.get(key).and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+}
+
+/// Extracts workspace/worktree clues from an incoming hook or statusLine event.
+pub(crate) fn extract_hook_workspace_hint(event: &HookEvent) -> Option<HookWorkspaceHint> {
+    let payload = &event.payload;
+    let envelope_cwd = event
+        .cwd
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if event.event == STATUSLINE_EVENT {
+        let wt_obj = payload.get("worktree");
+        let wt_path = wt_obj
+            .and_then(|w| w.get("path"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let wt_branch = wt_obj
+            .and_then(|w| w.get("branch"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let current_dir = payload
+            .get("workspace")
+            .and_then(|ws| ws.get("current_dir"))
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| payload.get("cwd").and_then(serde_json::Value::as_str))
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let git_wt_name = payload
+            .get("workspace")
+            .and_then(|ws| ws.get("git_worktree"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if wt_path.is_some()
+            || wt_branch.is_some()
+            || current_dir.is_some()
+            || git_wt_name.is_some()
+        {
+            return Some(HookWorkspaceHint {
+                explicit_path: wt_path.or(current_dir),
+                explicit_branch: wt_branch,
+                cwd: envelope_cwd,
+                command: git_wt_name,
+                mentions_worktree: wt_obj.is_some()
+                    || payload
+                        .get("workspace")
+                        .and_then(|ws| ws.get("git_worktree"))
+                        .is_some(),
+            });
+        }
+        return None;
+    }
+    if event.event == "CwdChanged" {
+        let new_cwd = payload
+            .get("new_cwd")
+            .or_else(|| payload.get("cwd"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or(envelope_cwd.clone());
+        return Some(HookWorkspaceHint {
+            explicit_path: new_cwd,
+            cwd: envelope_cwd,
+            ..HookWorkspaceHint::default()
+        });
+    }
+    if matches!(event.event.as_str(), "PostToolUse" | "PostToolUseFailure") {
+        let tool = payload_string(payload, &["tool_name", "name"]).or_else(|| {
+            payload
+                .get("toolCall")
+                .and_then(|call| payload_string(call, &["name", "toolName", "tool_name"]))
+        });
+        let is_enter_worktree = tool
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("enterworktree"));
+        let is_shell = tool.as_deref().is_some_and(is_shell_tool_name);
+        if is_enter_worktree {
+            return Some(HookWorkspaceHint {
+                cwd: envelope_cwd,
+                mentions_worktree: true,
+                ..HookWorkspaceHint::default()
+            });
+        }
+        if is_shell {
+            let command = extract_tool_command(payload);
+            let cmd_lower = command
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            let mentions_worktree = cmd_lower.contains("worktree") || cmd_lower.contains("wt.new");
+            let mentions_git_or_cd = mentions_worktree
+                || cmd_lower.contains("git ")
+                || cmd_lower.contains("cd ")
+                || cmd_lower.starts_with("cd");
+            if mentions_git_or_cd {
+                let explicit_path = command.as_deref().and_then(|cmd| {
+                    let base = envelope_cwd.as_deref().unwrap_or_else(|| Path::new("."));
+                    extract_git_worktree_add_path(cmd, base)
+                });
+                return Some(HookWorkspaceHint {
+                    explicit_path,
+                    cwd: envelope_cwd,
+                    command,
+                    mentions_worktree,
+                    explicit_branch: None,
+                });
+            }
+        }
+        if envelope_cwd.is_some() {
+            return Some(HookWorkspaceHint {
+                cwd: envelope_cwd,
+                ..HookWorkspaceHint::default()
+            });
+        }
+        return None;
+    }
+    if event.event == "Stop" && envelope_cwd.is_some() {
+        return Some(HookWorkspaceHint {
+            cwd: envelope_cwd,
+            ..HookWorkspaceHint::default()
+        });
+    }
+    None
+}
+
+/// Only sessions that still carry an automatic/default name (or were previously
+/// auto-named from a branch/worktree) are eligible for automatic tab renaming.
+/// Manual renames clear `auto_named` and are strictly preserved.
+pub(crate) fn session_eligible_for_auto_rename(session: &Session) -> bool {
+    session.auto_named
+        || session_name_number(&session.name).is_some()
+        || is_mechanism_session_name(&session.name)
+}
+
 /// Where this branch stands against the branch it pushes to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct UpstreamState {

@@ -138,6 +138,11 @@ pub(crate) enum BackgroundKey {
     /// settings files. One key: the three CLIs are done in one pass so that a
     /// toggle cannot leave two of them half-registered.
     HookApply,
+    /// Applying the recommended `[tui] status_line` preset to Codex config.
+    CodexStatusLineApply,
+    /// Resolving a session's live worktree/branch in the background after a hook
+    /// or statusLine event.
+    SessionWorkspaceSync(Uuid),
     CheckpointCapture(Uuid, usize),
     Checkpoints(Uuid),
     CheckpointRestore(Uuid),
@@ -181,7 +186,8 @@ impl BackgroundKey {
             | BackgroundKey::CheckpointCapture(id, _)
             | BackgroundKey::Checkpoints(id)
             | BackgroundKey::CheckpointRestore(id)
-            | BackgroundKey::CheckpointDiff(id) => Some(*id),
+            | BackgroundKey::CheckpointDiff(id)
+            | BackgroundKey::SessionWorkspaceSync(id) => Some(*id),
             _ => None,
         }
     }
@@ -200,6 +206,16 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 pub(crate) enum BackgroundResult {
     HooksApplied {
         installs: Vec<HookInstall>,
+    },
+    CodexStatusLineApplied {
+        result: UiResult<usize>,
+    },
+    SessionWorkspaceSynced {
+        session_id: Uuid,
+        worktree_path: Option<PathBuf>,
+        branch: Option<String>,
+        is_mainline: bool,
+        is_linked_worktree: bool,
     },
     WorkspaceScan {
         workspace: PathBuf,
@@ -842,7 +858,9 @@ pub(crate) struct OperonApp {
     /// event carrying an older one belongs to a process that has been replaced.
     pub(crate) hook_launch_tokens: HashMap<Uuid, String>,
     pub(crate) hook_installs: Vec<HookInstall>,
+    pub(crate) hook_settings: HookSettings,
     pub(crate) hooks_enabled: bool,
+    pub(crate) hook_files_preview_open: bool,
     pub(crate) hooks_started: bool,
     pub(crate) handoff_archive_sweep_started: bool,
     /// Sessions that said something while nobody was reading them. In memory:
@@ -1478,7 +1496,9 @@ impl OperonApp {
             terminal_focus_request: None,
             hook_launch_tokens: HashMap::new(),
             hook_installs: Vec::new(),
+            hook_settings,
             hooks_enabled,
+            hook_files_preview_open: false,
             hooks_started: false,
             handoff_archive_sweep_started: false,
             unread_sessions: HashSet::new(),
@@ -1951,6 +1971,48 @@ impl OperonApp {
                         ));
                     }
                     self.hook_installs = installs;
+                }
+                BackgroundResult::CodexStatusLineApplied { result } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::CodexStatusLineApply);
+                    match result {
+                        Ok(updated) if updated > 0 => {
+                            self.notice_briefly(tr(
+                                "Codex CLI の status_line におすすめ項目を適用しました。",
+                            ));
+                            if self.hooks_enabled {
+                                self.request_hook_apply(true);
+                            }
+                        }
+                        Ok(_) => {
+                            self.notice_briefly(tr(
+                                "Codex CLI の status_line はすでに設定済みです。",
+                            ));
+                        }
+                        Err(error) => {
+                            self.notice = Some(tf!(
+                                "Codex CLI の設定を更新できませんでした: {error}",
+                                error = error
+                            ));
+                        }
+                    }
+                }
+                BackgroundResult::SessionWorkspaceSynced {
+                    session_id,
+                    worktree_path,
+                    branch,
+                    is_mainline,
+                    is_linked_worktree,
+                } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::SessionWorkspaceSync(session_id));
+                    self.finish_session_workspace_sync(
+                        session_id,
+                        worktree_path,
+                        branch,
+                        is_mainline,
+                        is_linked_worktree,
+                    );
                 }
                 BackgroundResult::WorkspaceScan {
                     workspace,
@@ -2953,6 +3015,7 @@ impl OperonApp {
                                 native_session_path: None,
                                 origin: Some(SessionOrigin::Adopted),
                                 depends_on: Vec::new(),
+                                auto_named: false,
                             });
                             if !self.persist() {
                                 self.store = previous_store;
@@ -4352,8 +4415,8 @@ impl OperonApp {
         self.hooks_started = true;
         if self.hooks_enabled {
             self.bind_hook_listener(ctx);
+            self.request_hook_apply(true);
         }
-        self.request_hook_apply(self.hooks_enabled);
     }
 
     /// Deletes handoff archives past their expiry once per launch, off the UI
@@ -4393,6 +4456,8 @@ impl OperonApp {
     /// Registers or removes the managed hooks. Off the UI thread: it reads and
     /// rewrites three settings files that belong to other products.
     pub(crate) fn request_hook_apply(&mut self, enabled: bool) {
+        self.hooks_enabled = enabled;
+        self.hook_settings.enabled = enabled;
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return;
         };
@@ -4402,10 +4467,289 @@ impl OperonApp {
         // Every registered account's directory gets the hooks too, so an agent
         // running under a second login still reports what it is doing.
         let accounts = self.accounts.clone();
+        let desired = self.hook_settings.clone();
         self.spawn_background(BackgroundKey::HookApply, move || {
-            let (installs, _) = apply_hooks(&data_file, &home, &socket, &tools, enabled, &accounts);
+            let (installs, _) =
+                apply_hooks_with_settings(&data_file, &home, &socket, &tools, &desired, &accounts);
             BackgroundResult::HooksApplied { installs }
         });
+    }
+
+    pub(crate) fn save_hook_preferences(&mut self) {
+        self.hook_settings.enabled = self.hooks_enabled;
+        if let Err(error) = save_hook_settings(&self.data_file, &self.hook_settings) {
+            self.notice = Some(tf!(
+                "フック設定を保存できませんでした: {error}",
+                error = error
+            ));
+        }
+    }
+
+    pub(crate) fn dismiss_hook_setup_banner(&mut self) {
+        self.hook_settings.setup_completed = true;
+        self.save_hook_preferences();
+    }
+
+    pub(crate) fn apply_hook_setup(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.hook_settings.setup_completed = true;
+        self.hooks_enabled = enabled;
+        self.hook_settings.enabled = enabled;
+        if enabled {
+            self.bind_hook_listener(ctx);
+        }
+        self.request_hook_apply(enabled);
+    }
+
+    pub(crate) fn request_codex_tui_statusline_apply(&mut self) {
+        if self
+            .background_tasks
+            .contains(&BackgroundKey::CodexStatusLineApply)
+        {
+            return;
+        }
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return;
+        };
+        let accounts = self.accounts.clone();
+        self.spawn_background(BackgroundKey::CodexStatusLineApply, move || {
+            let result = install_codex_tui_statusline(&home, &accounts).map_err(|e| e.to_string());
+            BackgroundResult::CodexStatusLineApplied { result }
+        });
+    }
+
+    /// Probes a session's real git worktree and branch off the UI thread after
+    /// a hook or statusLine hint arrives.
+    pub(crate) fn request_session_workspace_sync(
+        &mut self,
+        session_id: Uuid,
+        hint: HookWorkspaceHint,
+    ) {
+        if !self.hook_settings.auto_rename_tab_on_worktree
+            && !self.hook_settings.auto_sync_worktree_path
+        {
+            return;
+        }
+        if self
+            .background_tasks
+            .contains(&BackgroundKey::SessionWorkspaceSync(session_id))
+        {
+            return;
+        }
+        let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {
+            return;
+        };
+        let project_id = session.project_id;
+        let Some(project_path) = self
+            .store
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .map(|p| p.path.clone())
+        else {
+            return;
+        };
+        let tmux_name = session.tmux_name.clone();
+        let current_worktree = session.worktree_path.clone();
+        let claimed_worktrees: HashSet<PathBuf> = self
+            .store
+            .sessions
+            .iter()
+            .filter(|s| s.project_id == project_id && s.id != session_id)
+            .filter_map(|s| s.worktree_path.as_ref())
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
+            .collect();
+        self.spawn_background(BackgroundKey::SessionWorkspaceSync(session_id), move || {
+            let normalized_project = project_path
+                .canonicalize()
+                .unwrap_or_else(|_| project_path.clone());
+            let resolve_relative = |path: PathBuf| -> PathBuf {
+                if path.is_absolute() {
+                    path
+                } else {
+                    hint.cwd
+                        .as_deref()
+                        .or(current_worktree.as_deref())
+                        .unwrap_or(&project_path)
+                        .join(path)
+                }
+            };
+            let pane_cwd = || {
+                let mut command = tmux_command();
+                command.args([
+                    "display-message",
+                    "-p",
+                    "-t",
+                    &tmux_name,
+                    "#{pane_current_path}",
+                ]);
+                run_command_with_timeout(&mut command, Duration::from_secs(2))
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+                    .filter(|text| !text.is_empty())
+                    .map(PathBuf::from)
+            };
+            let candidate = hint
+                .explicit_path
+                .map(resolve_relative)
+                .filter(|p| p.is_dir())
+                .or_else(|| hint.cwd.clone().filter(|p| p.is_dir()))
+                .or_else(|| pane_cwd().filter(|p| p.is_dir()))
+                .or_else(|| current_worktree.clone().filter(|p| p.is_dir()));
+            let mut resolved = candidate
+                .as_deref()
+                .and_then(resolve_git_toplevel)
+                .or_else(|| {
+                    candidate
+                        .as_deref()
+                        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+                });
+            // `cd`-less worktree creation fallback: if the agent stayed in the
+            // main project root but just created/entered a worktree, pick the
+            // matching unclaimed linked worktree when unambiguous.
+            if hint.mentions_worktree && resolved.as_deref() == Some(normalized_project.as_path()) {
+                if let Ok(worktrees) = list_worktrees(&project_path) {
+                    let unclaimed: Vec<Worktree> = worktrees
+                        .into_iter()
+                        .filter(|wt| !wt.is_main && !claimed_worktrees.contains(&wt.path))
+                        .collect();
+                    let cmd_lower = hint
+                        .command
+                        .as_deref()
+                        .map(str::to_ascii_lowercase)
+                        .unwrap_or_default();
+                    let matched = unclaimed.iter().find(|wt| {
+                        let branch_match = wt.branch.as_deref().is_some_and(|b| {
+                            !cmd_lower.is_empty()
+                                && (cmd_lower.contains(&b.to_ascii_lowercase())
+                                    || cmd_lower.contains(
+                                        &format_branch_tab_name(b, true).to_ascii_lowercase(),
+                                    ))
+                        });
+                        let dir_match =
+                            wt.path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|name| {
+                                    !cmd_lower.is_empty()
+                                        && cmd_lower.contains(&name.to_ascii_lowercase())
+                                });
+                        branch_match || dir_match
+                    });
+                    if let Some(wt) = matched {
+                        resolved = Some(wt.path.clone());
+                    } else if unclaimed.len() == 1 {
+                        resolved = Some(unclaimed[0].path.clone());
+                    }
+                }
+            }
+            let Some(resolved_path) = resolved else {
+                return BackgroundResult::SessionWorkspaceSynced {
+                    session_id,
+                    worktree_path: None,
+                    branch: None,
+                    is_mainline: true,
+                    is_linked_worktree: false,
+                };
+            };
+            if !is_allowed_session_path(&project_path, &resolved_path) {
+                return BackgroundResult::SessionWorkspaceSynced {
+                    session_id,
+                    worktree_path: None,
+                    branch: None,
+                    is_mainline: true,
+                    is_linked_worktree: false,
+                };
+            }
+            let branch = git_branch(&resolved_path)
+                .ok()
+                .filter(|b| !b.trim().is_empty())
+                .or(hint.explicit_branch);
+            let is_mainline = branch
+                .as_deref()
+                .is_none_or(|b| is_mainline_branch(&project_path, b));
+            let is_linked_worktree = resolved_path != normalized_project;
+            BackgroundResult::SessionWorkspaceSynced {
+                session_id,
+                worktree_path: Some(resolved_path),
+                branch,
+                is_mainline,
+                is_linked_worktree,
+            }
+        });
+    }
+
+    pub(crate) fn finish_session_workspace_sync(
+        &mut self,
+        session_id: Uuid,
+        worktree_path: Option<PathBuf>,
+        branch: Option<String>,
+        is_mainline: bool,
+        is_linked_worktree: bool,
+    ) {
+        let Some(ref resolved_path) = worktree_path else {
+            return;
+        };
+        let previous_store = self.store.clone();
+        let mut changed = false;
+        let mut workspace_changed = false;
+        let mut project_id = None;
+        if let Some(session) = self
+            .store
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+        {
+            project_id = Some(session.project_id);
+            if self.hook_settings.auto_sync_worktree_path {
+                if session.worktree_path.as_deref() != Some(resolved_path.as_path()) {
+                    session.worktree_path = Some(resolved_path.clone());
+                    changed = true;
+                    workspace_changed = true;
+                }
+                if branch.is_some() && session.branch != branch {
+                    session.branch = branch.clone();
+                    changed = true;
+                    workspace_changed = true;
+                }
+            }
+            if self.hook_settings.auto_rename_tab_on_worktree
+                && session_eligible_for_auto_rename(session)
+            {
+                let desired_name = if !is_mainline {
+                    branch.as_deref().map(|b| {
+                        format_branch_tab_name(b, self.hook_settings.shorten_branch_tab_name)
+                    })
+                } else if is_linked_worktree && branch.is_none() {
+                    resolved_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
+                if let Some(new_name) = desired_name.filter(|n| !n.trim().is_empty()) {
+                    if session.name != new_name || !session.auto_named {
+                        session.name = new_name;
+                        session.auto_named = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed && !self.persist() {
+            self.store = previous_store;
+            return;
+        }
+        if workspace_changed && self.selected_session == Some(session_id) {
+            if let Some(project) =
+                project_id.and_then(|id| self.store.projects.iter().find(|p| p.id == id).cloned())
+            {
+                self.request_git_changes(&project);
+                self.request_git_diff(&project, None);
+                self.request_worktrees(&project);
+            }
+        }
     }
 
     /// The identity the next launch of this session carries into its pane.
@@ -4460,6 +4804,17 @@ impl OperonApp {
             if let Some(limits) = parse_rate_limits(&event.payload) {
                 self.rate_limits = Some((limits, Instant::now()));
             }
+            if let Some(hint) = extract_hook_workspace_hint(&event) {
+                if let Some(session_id) = self
+                    .store
+                    .sessions
+                    .iter()
+                    .find(|session| session.tmux_name == event.session)
+                    .map(|session| session.id)
+                {
+                    self.request_session_workspace_sync(session_id, hint);
+                }
+            }
             return;
         }
         let Some(session_id) = self
@@ -4481,6 +4836,16 @@ impl OperonApp {
             .is_some_and(|token| *token != event.launch_token)
         {
             return;
+        }
+        let workspace_hint = extract_hook_workspace_hint(&event);
+        if event.event == "CwdChanged" {
+            if let Some(hint) = workspace_hint {
+                self.request_session_workspace_sync(session_id, hint);
+            }
+            return;
+        }
+        if let Some(hint) = workspace_hint {
+            self.request_session_workspace_sync(session_id, hint);
         }
         let Some(reading) = normalise_hook_event(&event) else {
             return;
@@ -5189,6 +5554,7 @@ impl OperonApp {
             native_session_path: None,
             origin: None,
             depends_on,
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -5294,6 +5660,7 @@ impl OperonApp {
             native_session_path: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -5432,6 +5799,7 @@ impl OperonApp {
             native_session_path: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -5810,6 +6178,7 @@ impl OperonApp {
                 from: cli_session.provider,
             }),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -5972,6 +6341,7 @@ impl OperonApp {
             native_session_path,
             origin: Some(SessionOrigin::Resumed { from: provider }),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -6166,6 +6536,7 @@ impl OperonApp {
                 from: source.provider,
             }),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -6731,9 +7102,16 @@ impl OperonApp {
             return;
         };
         if session.name == name {
+            if session.auto_named {
+                session.auto_named = false;
+                if !self.persist() {
+                    self.store = previous_store;
+                }
+            }
             return;
         }
         session.name = name;
+        session.auto_named = false;
         if !self.persist() {
             self.store = previous_store;
         }
@@ -8733,6 +9111,7 @@ impl OperonApp {
             native_session_path: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
