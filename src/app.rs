@@ -1,5 +1,6 @@
 use crate::*;
 
+pub(crate) mod account_usage;
 pub(crate) mod agent_send;
 pub(crate) use agent_send::AgentSend;
 pub(crate) mod agent_snapshot;
@@ -167,6 +168,7 @@ pub(crate) enum BackgroundKey {
     HandoffArchiveSweep,
     /// Reading local session logs for live token/cost telemetry (change 333).
     MeterRefresh,
+    PlanUsageRefresh,
     /// A click's text for one agent's pane (change 342).
     AgentSend(Uuid),
 }
@@ -422,6 +424,7 @@ pub(crate) enum BackgroundResult {
         path_notice: Option<String>,
     },
     MeterRefreshed(MeterSnapshot),
+    PlanUsageRefreshed(HashMap<UsageOwner, PlanFacts>),
     OrphanedTmuxSessions(UiResult<Vec<OrphanedTmuxSession>>),
     OrphanAdopted {
         orphan: OrphanedTmuxSession,
@@ -916,10 +919,15 @@ pub(crate) struct OperonApp {
     /// Looking through one session's scrollback. Per session, and not
     /// persisted: a search is a question being asked right now.
     pub(crate) terminal_search: HashMap<Uuid, TerminalSearch>,
-    /// What Claude Code last said about the account's limits, and when it said
-    /// it. Not persisted: a percentage is true for minutes, and one read from a
-    /// previous run would be drawn as current.
-    pub(crate) rate_limits: Option<(RateLimits, Instant)>,
+    /// What each account's CLI last said about its limits through the status
+    /// line, and when it said it. Keyed by account so two logins of one CLI
+    /// never overwrite each other. Not persisted: a percentage is true for
+    /// minutes, and one read from a previous run would be drawn as current.
+    pub(crate) account_limits: HashMap<UsageOwner, (RateLimits, Instant)>,
+    /// What each login's files say about its plan (name, credits, Codex
+    /// windows), refreshed on a background worker.
+    pub(crate) plan_facts: HashMap<UsageOwner, PlanFacts>,
+    pub(crate) last_plan_poll: Option<Instant>,
     /// Where a path seen in output actually is, once. `None` means it was
     /// looked for and is not a file, which is as worth remembering as a hit:
     /// output repeats itself, and the answer does not change while a session
@@ -1515,7 +1523,9 @@ impl OperonApp {
             ports_generation: 0,
             pending_port_stop: None,
             terminal_search: HashMap::new(),
-            rate_limits: None,
+            account_limits: HashMap::new(),
+            plan_facts: HashMap::new(),
+            last_plan_poll: None,
             resolved_paths: HashMap::new(),
             resolved_paths_generation: 0,
             touched_files_cache: None,
@@ -2946,6 +2956,11 @@ impl OperonApp {
                 BackgroundResult::MeterRefreshed(snapshot) => {
                     self.background_tasks.remove(&BackgroundKey::MeterRefresh);
                     self.meter = snapshot;
+                }
+                BackgroundResult::PlanUsageRefreshed(facts) => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::PlanUsageRefresh);
+                    self.plan_facts = facts;
                 }
                 BackgroundResult::OrphanedTmuxSessions(result) => {
                     self.background_tasks.remove(&BackgroundKey::RecoveryScan);
@@ -4525,7 +4540,17 @@ impl OperonApp {
         // still knows the true numbers.
         if event.event == STATUSLINE_EVENT {
             if let Some(limits) = parse_rate_limits(&event.payload) {
-                self.rate_limits = Some((limits, Instant::now()));
+                let account = self
+                    .store
+                    .sessions
+                    .iter()
+                    .find(|session| session.tmux_name == event.session)
+                    .and_then(|session| self.accounts.account_of_session(session.id));
+                let owner = UsageOwner {
+                    agent: event.source.agent().to_owned(),
+                    account,
+                };
+                self.account_limits.insert(owner, (limits, Instant::now()));
             }
             if let Some(hint) = extract_hook_workspace_hint(&event) {
                 if let Some(session_id) = self
@@ -7402,6 +7427,7 @@ impl eframe::App for OperonApp {
         if !dragging {
             self.poll_sessions_when_due(focused, Instant::now());
             self.poll_meter_when_due(focused, Instant::now());
+            self.poll_plan_usage_when_due(focused, Instant::now());
         }
         ctx.request_repaint_after(Duration::from_secs(2));
         // A toast leaves on time even when nothing else would wake the frame.

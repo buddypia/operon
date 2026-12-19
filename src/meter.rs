@@ -7,6 +7,9 @@
 
 use crate::*;
 
+mod plan_usage;
+pub(crate) use plan_usage::*;
+
 /// USD-per-million-token rates for a model family.
 #[derive(Debug, Clone, Copy)]
 struct ModelRates {
