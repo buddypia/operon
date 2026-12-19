@@ -1,5 +1,5 @@
 # The evidence for change 368. Format: docs/sdlc/templates/verification.yaml.
-digest: "b41eb35e0bf63c20"
+digest: "b820ad0d7a881198"
 
 obligations:
   - I1 empirical-test :: cargo test --locked row_close_hovered_row_shows_a_close_that_closes_its_tab
