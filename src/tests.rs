@@ -119576,3 +119576,183 @@ pub(crate) fn text_input_367_text_with_no_key_behind_it_is_typed() {
     marked.unmark_text();
     assert!(marked.take_events().is_empty());
 }
+
+/// The words of an open menu, top to bottom (change 370).
+#[cfg(test)]
+fn menu_370_tops(output: &egui::FullOutput, words: &[&str]) -> Vec<f32> {
+    words
+        .iter()
+        .map(|word| menu_331_entry(output, word).1.top())
+        .collect()
+}
+
+#[cfg(test)]
+fn menu_370_in_order(tops: &[f32]) -> bool {
+    tops.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+/// Change 370, R1 and R3: a group heading's menu offers a new session (when
+/// the group holds a project) and a project, above its rename and delete.
+#[test]
+pub(crate) fn change_370_a_group_menu_creates_sessions_and_projects() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let mut column = ArrangedColumn::new("change-370-group-menu");
+        column.app.page = Page::Sessions;
+        column.app.session_library_open = false;
+        column.app.show_session_inspector = false;
+        let group = column.app.create_project_group();
+        column.app.group_rename_input = "仕事".into();
+        column.app.finish_group_rename(true);
+        let ctx = egui::Context::default();
+
+        // Empty, the group offers a project but no session.
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let heading = column_rect(&output, "仕事").expect("the group heading is drawn");
+        sidebar_302_click(
+            &mut column.app,
+            &ctx,
+            heading.center(),
+            egui::PointerButton::Secondary,
+        );
+        let menu = sidebar_302_frame(&mut column.app, &ctx, Vec::new());
+        assert!(drawn_text_rect(&menu, |t| t == tr("新しいセッション…")).is_none());
+        let tops = menu_370_tops(
+            &menu,
+            &[
+                tr("プロジェクトを追加…"),
+                tr("名前を変更"),
+                tr("グループを削除"),
+            ],
+        );
+        assert!(menu_370_in_order(&tops), "{tops:?}");
+        menu_331_escape(&mut column.app, &ctx);
+
+        // Holding beta and alpha, it offers a session too; the sheet opens on
+        // the group's first project.
+        column.app.regroup_project(Some((column.beta, Some(group))));
+        column
+            .app
+            .regroup_project(Some((column.alpha, Some(group))));
+        column.app.select_project(None);
+        let output = sidebar_302_settled(&mut column.app, &ctx);
+        let heading = column_rect(&output, "仕事").unwrap();
+        sidebar_302_click(
+            &mut column.app,
+            &ctx,
+            heading.center(),
+            egui::PointerButton::Secondary,
+        );
+        let menu = sidebar_302_frame(&mut column.app, &ctx, Vec::new());
+        let tops = menu_370_tops(
+            &menu,
+            &[
+                tr("新しいセッション…"),
+                tr("プロジェクトを追加…"),
+                tr("名前を変更"),
+                tr("グループを削除"),
+            ],
+        );
+        assert!(menu_370_in_order(&tops), "{tops:?}");
+        column_319_click(&mut column.app, &ctx, tr("新しいセッション…"));
+        assert!(column.app.launch_sheet_open, "the sheet opens");
+        assert_eq!(column.app.selected_project, Some(column.beta));
+
+        // The project in use wins over the first.
+        column.app.launch_sheet_open = false;
+        column.app.select_project(Some(column.alpha));
+        column.app.apply_group_add(group, ColumnAdd::Session);
+        assert_eq!(column.app.selected_project, Some(column.alpha));
+    });
+}
+
+/// Change 370, R2: 「プロジェクトを追加…」 from a group files the folder into
+/// that group, and unfolds a folded group so the project shows.
+#[test]
+pub(crate) fn change_370_a_project_added_from_a_group_joins_it() {
+    let (mut app, root, other) = folder_317_fixture("change-370-group-project");
+    app.page = Page::Sessions;
+    let group = app.create_project_group();
+    app.finish_group_rename(true);
+    app.toggle_group_fold(group);
+    app.apply_group_add(group, ColumnAdd::Project);
+    assert_eq!(
+        column_319_target(&mut app),
+        Some(FolderPickerTarget::Group(group))
+    );
+
+    app.apply_group_add(group, ColumnAdd::Project);
+    folder_317_type(&mut app, &other.display().to_string());
+    app.submit_folder_picker();
+    assert!(app.folder_picker.is_none());
+    let added = app
+        .store
+        .projects
+        .iter()
+        .find(|project| project.path == other)
+        .expect("the folder is a project")
+        .id;
+    let entry = app
+        .session_arrangement
+        .groups
+        .iter()
+        .find(|g| g.id == group)
+        .unwrap();
+    assert_eq!(entry.projects, [added], "filed into the group");
+    assert!(!entry.folded, "the group opens to show it");
+    assert_eq!(app.page, Page::Sessions);
+
+    // Cancelled, nothing is filed.
+    app.apply_group_project_folder(group, None);
+    assert_eq!(app.session_arrangement.groups[0].projects, [added]);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 370, R4: the column's menus read create, edit, move, then close or
+/// delete.
+#[test]
+pub(crate) fn change_370_column_menus_read_create_edit_move_then_remove() {
+    let root = temporary_directory("change-370-order");
+    let (mut app, _p, _q, _ids) = move_330_app(&root);
+    let ctx = egui::Context::default();
+
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let heading = column_rect(&output, "q").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, heading, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let tops = menu_370_tops(
+        &menu,
+        &[
+            tr("セッションを開始"),
+            tr("プロジェクトを追加…"),
+            tr("名前を変更"),
+            tr("プロジェクトを削除"),
+        ],
+    );
+    assert!(menu_370_in_order(&tops), "project heading: {tops:?}");
+    menu_331_escape(&mut app, &ctx);
+
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let row = column_rect(&output, "moved").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, row, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let tops = menu_370_tops(
+        &menu,
+        &[
+            tr("名前を変更"),
+            tr("ピン留め"),
+            tr("プロジェクトへ移動"),
+            tr("閉じる"),
+        ],
+    );
+    assert!(menu_370_in_order(&tops), "session row: {tops:?}");
+    menu_331_escape(&mut app, &ctx);
+
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let plus = column_319_heading_plus(&output);
+    sidebar_302_click(&mut app, &ctx, plus, egui::PointerButton::Primary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let labels = COLUMN_ADD_CHOICES.map(ColumnAdd::label);
+    let tops = menu_370_tops(&menu, &labels);
+    assert!(menu_370_in_order(&tops), "column +: {tops:?}");
+    fs::remove_dir_all(&root).ok();
+}

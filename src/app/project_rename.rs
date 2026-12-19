@@ -92,10 +92,15 @@ pub(crate) fn ui_project_heading_menu(
     (groups, in_group): (&[(Uuid, String)], Option<Uuid>),
 ) -> Option<ProjectHeadingMenuAction> {
     let mut action = None;
+    // Create, edit, move, then delete (change 370).
     if menu_item(ui, palette, ICON_START, tr("セッションを開始"), false).clicked() {
         action = Some(ProjectHeadingMenuAction::StartSession);
         ui.close();
     }
+    if OperonApp::ui_column_add_project_item(ui, palette) {
+        action = Some(ProjectHeadingMenuAction::AddProject);
+    }
+    ui.separator();
     if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false).clicked() {
         action = Some(ProjectHeadingMenuAction::Rename);
         ui.close();
@@ -105,12 +110,10 @@ pub(crate) fn ui_project_heading_menu(
         action = Some(ProjectHeadingMenuAction::ResetName);
         ui.close();
     }
-    if OperonApp::ui_column_add_project_item(ui, palette) {
-        action = Some(ProjectHeadingMenuAction::AddProject);
-    }
     if let Some(choice) = OperonApp::ui_project_group_items(ui, palette, groups, in_group) {
         action = Some(ProjectHeadingMenuAction::Regroup(choice));
     }
+    ui.separator();
     // Removal asks in the detail, where the project is shown whole (change 329).
     if menu_item(ui, palette, ICON_DELETE, tr("プロジェクトを削除"), true).clicked() {
         action = Some(ProjectHeadingMenuAction::Remove);

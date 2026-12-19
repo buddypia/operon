@@ -584,6 +584,21 @@ pub(crate) fn menu_item(
 
 /// `menu_item`'s icon and word in `ink`, also a submenu's title in
 /// `ui.menu_button`.
+/// A session's 「閉じる」, last in its menu below a separator (change 370),
+/// and, as the tab's ×, not on a pinned session (change 286). Closes the menu
+/// and returns `true` when clicked.
+pub(crate) fn menu_close_item(ui: &mut egui::Ui, palette: &Palette, pinned: bool) -> bool {
+    if pinned {
+        return false;
+    }
+    ui.separator();
+    let clicked = menu_item(ui, palette, ICON_CLOSE, tr("閉じる"), false).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
 pub(crate) fn menu_item_text(icon: &str, label: &str, ink: Color32) -> (RichText, RichText) {
     (
         RichText::new(icon).color(ink),

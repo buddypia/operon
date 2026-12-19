@@ -30,6 +30,9 @@ pub(crate) enum FolderPickerTarget {
     /// The session page's column (change 319): the folder is added, and the
     /// window stays on the session page with it unfolded and chosen.
     SessionColumn,
+    /// A group heading's 「プロジェクトを追加…」 (change 370): as
+    /// `SessionColumn`, then filed into the group.
+    Group(Uuid),
     /// 「ワークスペースをスキャン…」 (change 346, #15): chooses a folder to scan
     /// for Git repositories and hands it to `import_workspace`.
     WorkspaceScan,
@@ -925,7 +928,10 @@ impl OperonApp {
                 self.add_project_path(path);
             }
             FolderPickerTarget::LaunchSheet => self.apply_launch_project_folder(Some(path)),
-            FolderPickerTarget::SessionColumn => self.apply_column_project_folder(Some(path)),
+            FolderPickerTarget::SessionColumn => {
+                self.apply_column_project_folder(Some(path));
+            }
+            FolderPickerTarget::Group(group) => self.apply_group_project_folder(group, Some(path)),
             FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(Some(path)),
         }
     }
@@ -1037,7 +1043,10 @@ impl OperonApp {
         match picker.target {
             FolderPickerTarget::Projects => self.apply_project_folder_choice(Some(path)),
             FolderPickerTarget::LaunchSheet => self.apply_launch_project_folder(Some(path)),
-            FolderPickerTarget::SessionColumn => self.apply_column_project_folder(Some(path)),
+            FolderPickerTarget::SessionColumn => {
+                self.apply_column_project_folder(Some(path));
+            }
+            FolderPickerTarget::Group(group) => self.apply_group_project_folder(group, Some(path)),
             FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(Some(path)),
         }
     }

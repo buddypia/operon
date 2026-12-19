@@ -7197,11 +7197,7 @@ impl OperonApp {
                                                             toggle_pin = true;
                                                             ui.close();
                                                         }
-                                                        // As the ×: not on a pinned tab (change 286).
-                                                        if !pinned && menu_item(ui, palette, ICON_CLOSE, tr("閉じる"), false).clicked() {
-                                                            close_from_menu = true;
-                                                            ui.close();
-                                                        }
+                                                        close_from_menu = menu_close_item(ui, palette, pinned);
                                                     });
                                                     if close_from_menu {
                                                         close = Some(tab.clone());
@@ -8038,14 +8034,6 @@ impl OperonApp {
                                         toggle_pin = true;
                                         ui.close();
                                     }
-                                    // As the tab's ×: not on a pinned session (change 286).
-                                    if !pinned
-                                        && menu_item(ui, palette, ICON_CLOSE, tr("閉じる"), false)
-                                            .clicked()
-                                    {
-                                        close_row = true;
-                                        ui.close();
-                                    }
                                     // The drag's other way (change 330):
                                     // every other block, 「未分類」 first as
                                     // the column draws it.
@@ -8066,6 +8054,9 @@ impl OperonApp {
                                             }
                                         }
                                     });
+                                    if menu_close_item(ui, palette, pinned) {
+                                        close_row = true;
+                                    }
                                 });
                                 if toggle_pin {
                                     pin = Some(id);
