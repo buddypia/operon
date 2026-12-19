@@ -126,8 +126,8 @@ metrics:
   # reading is six, each with a `// SAFETY:` argument: two in src/exec.rs
   # (`pre_exec` and `killpg`), one in src/store.rs (`flock`),
   # and three in src/sys.rs (the notification, the Dock badge, and
-  # `install_text_input`, which change 366 added). Re-based to baseline 6 by
-  # change 366 on the person's word; a seventh is a warning, a ninth a proposal.
+  # `install_text_input`, which change 367 added). Re-based to baseline 6 by
+  # change 367 on the person's word; a seventh is a warning, a ninth a proposal.
   unsafe_blocks: "max 6 7 8 9"
   unwrapped_spawns: "max 2 3 4 6"
   subprocess_sites: "max 29 36 44 56"

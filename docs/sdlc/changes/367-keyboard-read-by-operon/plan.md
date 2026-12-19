@@ -51,5 +51,16 @@
   fast-forwarded to `bb53f48` before the first commit; `src/tests.rs` took
   main's additions with the nine tests appended after them, and no other file
   of this change met main's.
-- The check with real input methods in the built application is still owed and
-  is the person's: `state.yaml` keeps `real-input-methods` as `human pending`.
+- The check with real input methods in the built application was the
+  person's. They were asked to type Korean and Japanese in the built
+  application and to say whether to merge, and answered 「承認」 on 2026-12-19;
+  `state.yaml` records that word and what it answered. The session itself drove
+  no real input method.
+- The change was opened as 366. Main took 366 for `366-multi-account-profiles`
+  while this one waited, and `change_directory_numbers_are_unique` makes the
+  second lander move, so this is 367: the directory is
+  `docs/sdlc/changes/367-keyboard-read-by-operon` and the tests are
+  `text_input_367_*`. The plan above is left as it was judged, so its four
+  lines that say 366 name this change. The move was made in the merge of main
+  (`1ca480e`), where `src/tests.rs` again took main's additions with the nine
+  tests appended after them.

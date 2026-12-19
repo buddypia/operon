@@ -313,7 +313,7 @@ pub(crate) fn set_dock_badge(label: Option<&str>) {
     unsafe { set_dock_badge_impl(label) }
 }
 
-// --- the keyboard and the input method (change 366) --------------------------
+// --- the keyboard and the input method (change 367) --------------------------
 //
 // winit's view class keeps its window, pointer and drawing methods; the eight
 // below are replaced on it with these, which report to `crate::text_input`

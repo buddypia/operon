@@ -2,13 +2,29 @@ import OperonRemoteKit
 import SwiftUI
 import UIKit
 
-/// One session's live terminal (change 358): the pane as the Mac shows it, in
-/// colour and following the newest line, with a keyboard that types into it.
+enum SessionViewMode: String, CaseIterable, Identifiable {
+    case agent
+    case terminal
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .agent: return "エージェント"
+        case .terminal: return "ターミナル"
+        }
+    }
+}
+
+/// One session's hybrid remote controller: structured CLI agent view (conversation,
+/// approval/choice action cards, quick actions) by default, with 1-tap switching
+/// to the live ANSI raw terminal and a cross-project session switcher.
 struct SessionView: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
     @EnvironmentObject private var router: AppRouter
     let sessionId: String
 
+    @AppStorage("operon.session_view_mode") private var viewModeRaw: String = SessionViewMode.agent.rawValue
     @AppStorage("operon.terminal_font_size") private var fontSize: Double = 11
     @AppStorage("operon.terminal_wrap") private var wrapLines: Bool = false
     @State private var follow = true
@@ -17,27 +33,95 @@ struct SessionView: View {
     @State private var alt = false
     @State private var composer = ""
     @State private var showingDetail = false
+    @State private var showingSwitcher = false
+    @State private var confirmStop = false
+    @State private var confirmRestart = false
     @State private var pinchBase: Double?
     @State private var keyTaps = 0
-    @State private var copied = false
+    @State private var copiedToast: String?
 
     private var session: RemoteSessionEntry? { manager.session(sessionId) }
     private var lines: [[TerminalSpan]] {
         manager.terminalSessionId == sessionId ? manager.terminalLines : []
     }
+    private var digest: AgentDigest? {
+        manager.terminalSessionId == sessionId ? manager.terminalDigest : nil
+    }
+    private var viewMode: Binding<SessionViewMode> {
+        Binding(
+            get: { SessionViewMode(rawValue: viewModeRaw) ?? .agent },
+            set: { newValue in
+                viewModeRaw = newValue.rawValue
+                if newValue == .agent { keyboardActive = false }
+            }
+        )
+    }
+
+    private let quickPresets: [(title: String, prompt: String)] = [
+        ("続けて", "続けてください。"),
+        ("テスト実行", "テストを実行して結果を教えてください。"),
+        ("変更を要約", "ここまでの変更内容を簡潔に要約してください。"),
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
-            terminal
-            controls
+            modeBar
+            if viewMode.wrappedValue == .agent {
+                agentView
+                agentControls
+            } else {
+                if let prompt = digest?.pendingPrompt {
+                    compactPromptBanner(prompt)
+                }
+                terminal
+                terminalControls
+            }
         }
         .background(OperonPalette.bgWindow)
         .navigationTitle(session?.name ?? "セッション")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
+        .overlay(alignment: .top) {
+            if let copiedToast {
+                Label(copiedToast, systemImage: "checkmark")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(OperonPalette.bgElevated, in: Capsule())
+                    .foregroundStyle(OperonPalette.text)
+                    .padding(.top, 52)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .task(id: copiedToast) {
+                        try? await Task.sleep(nanoseconds: 2_200_000_000)
+                        if !Task.isCancelled { self.copiedToast = nil }
+                    }
+            }
+        }
         .sheet(isPresented: $showingDetail) {
             SessionDetailSheet(sessionId: sessionId)
+        }
+        .sheet(isPresented: $showingSwitcher) {
+            QuickSessionSwitcherSheet(currentSessionId: sessionId) { otherId in
+                switchTo(otherId)
+            }
+        }
+        .alert("セッションを停止しますか？", isPresented: $confirmStop) {
+            Button("停止", role: .destructive) {
+                manager.stopSession(sessionId)
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("Mac 上の tmux プロセスを終了します。作業ディレクトリのファイルは保持されます。")
+        }
+        .alert("セッションを再起動しますか？", isPresented: $confirmRestart) {
+            Button("再起動") {
+                manager.restartSession(sessionId)
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("停止・失敗状態のセッションを Mac 側で再起動します。")
         }
         .onAppear(perform: subscribeIfKnown)
         .onChange(of: manager.sessions) { _, _ in
@@ -54,10 +138,50 @@ struct SessionView: View {
         manager.subscribeTerminal(sessionId: sessionId)
     }
 
+    /// Copies text to iOS clipboard with a 60-second expiration and local-only
+    /// flag so sensitive terminal output is never synced over Handoff.
+    private func copyExpiring(_ text: String, label: String = "コピーしました（60秒後に自動消去）") {
+        let expiration = Date().addingTimeInterval(60)
+        UIPasteboard.general.setItems(
+            [[UIPasteboard.typeAutomatic: text]],
+            options: [
+                .expirationDate: expiration,
+                .localOnly: true,
+            ]
+        )
+        copiedToast = label
+    }
+
+    // MARK: Mode selector
+
+    private var modeBar: some View {
+        HStack(spacing: 8) {
+            Picker("表示モード", selection: viewMode) {
+                ForEach(SessionViewMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if digest?.pendingPrompt != nil && viewMode.wrappedValue == .terminal {
+                Button {
+                    viewMode.wrappedValue = .agent
+                } label: {
+                    Label("承認", systemImage: "exclamationmark.circle.fill")
+                        .font(.caption.weight(.bold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(OperonPalette.warning)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(OperonPalette.bgCard)
+    }
+
     // MARK: Connection and command status
 
-    /// A terminal that has stopped updating says why: the connection is not
-    /// up, or the Mac refused the last command.
     @ViewBuilder
     private var statusBanner: some View {
         if !manager.phase.isOnline {
@@ -91,7 +215,309 @@ struct SessionView: View {
         }
     }
 
-    // MARK: Terminal output
+    // MARK: Structured Agent View
+
+    private var agentView: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if let prompt = digest?.pendingPrompt {
+                        pendingPromptCard(prompt)
+                    }
+
+                    if let activity = digest?.activityLine, !activity.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(activity)
+                                .font(.caption)
+                                .foregroundStyle(OperonPalette.info)
+                                .lineLimit(2)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(OperonPalette.info.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    let messages = digest?.messages ?? []
+                    if messages.isEmpty && digest?.pendingPrompt == nil {
+                        emptyAgentPlaceholder
+                    } else {
+                        ForEach(Array(messages.enumerated()), id: \.offset) { _, msg in
+                            messageBubble(msg)
+                        }
+                    }
+
+                    Color.clear.frame(height: 1).id("agent-bottom")
+                }
+                .padding(12)
+            }
+            .background(OperonPalette.bgWindow)
+            .onChange(of: digest) { _, _ in
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo("agent-bottom", anchor: .bottom)
+                }
+            }
+            .onAppear {
+                proxy.scrollTo("agent-bottom", anchor: .bottom)
+            }
+        }
+    }
+
+    private var emptyAgentPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if session?.agent == "terminal" {
+                Label("通常のターミナルセッションです", systemImage: "terminal")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(OperonPalette.text)
+                Text("シェル操作は「ターミナル」タブで直接入力できます。")
+                    .font(.footnote)
+                    .foregroundStyle(OperonPalette.textMuted)
+            } else {
+                Label(
+                    lines.isEmpty ? "出力を読み込んでいます…" : "構造化できる会話・承認プロンプトはまだありません",
+                    systemImage: "sparkles"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(OperonPalette.text)
+                Text("エージェントへ指示を送信するか、「ターミナル」タブで生出力を確認できます。")
+                    .font(.footnote)
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+            Button {
+                viewMode.wrappedValue = .terminal
+            } label: {
+                Label("ターミナル表示に切り替え", systemImage: "terminal")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(OperonPalette.accent)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(OperonPalette.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func messageBubble(_ message: AgentMessage) -> some View {
+        let isUser = message.role == "user"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(
+                    isUser ? "あなた" : agentLabel(session?.agent ?? "agent"),
+                    systemImage: isUser ? "person.fill" : "sparkles"
+                )
+                .font(.caption.weight(.bold))
+                .foregroundStyle(isUser ? OperonPalette.accent : OperonPalette.info)
+                Spacer()
+                Button {
+                    copyExpiring(message.text)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption2)
+                        .foregroundStyle(OperonPalette.textMuted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("メッセージをコピー")
+            }
+            Text(message.text)
+                .font(.callout)
+                .foregroundStyle(OperonPalette.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .background(isUser ? OperonPalette.accent.opacity(0.12) : OperonPalette.bgCard)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(
+                    isUser ? OperonPalette.accent.opacity(0.3) : OperonPalette.bgElevated,
+                    lineWidth: 1
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func pendingPromptCard(_ prompt: PendingPrompt) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(OperonPalette.warning)
+                Text("承認・選択待ち")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(OperonPalette.warning)
+                Spacer()
+            }
+
+            Text(prompt.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(OperonPalette.text)
+
+            if let detail = prompt.detail, !detail.isEmpty {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    Text(detail)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(OperonPalette.fgTerminal)
+                        .textSelection(.enabled)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(OperonPalette.bgTerminal)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            if manager.permissionMode.allowsChatAndApprove {
+                VStack(spacing: 8) {
+                    ForEach(prompt.options) { option in
+                        Button {
+                            keyTaps += 1
+                            manager.sendPromptOption(option, sessionId: sessionId)
+                        } label: {
+                            HStack {
+                                Text("\(option.index).")
+                                    .font(.caption.monospaced().weight(.bold))
+                                Text(option.label)
+                                    .font(.subheadline.weight(.semibold))
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                if option.selected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(promptOptionTint(option))
+                    }
+                }
+            } else {
+                Text("応答するには Mac 側で「対話と承認」以上の権限が必要です。")
+                    .font(.caption)
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+        }
+        .padding(12)
+        .background(OperonPalette.warning.opacity(0.08))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(OperonPalette.warning.opacity(0.45), lineWidth: 1.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func compactPromptBanner(_ prompt: PendingPrompt) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(OperonPalette.warning)
+                Text(prompt.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(OperonPalette.text)
+                    .lineLimit(1)
+                Spacer()
+            }
+            if manager.permissionMode.allowsChatAndApprove, !prompt.options.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(prompt.options) { option in
+                            Button("\(option.index). \(option.label)") {
+                                keyTaps += 1
+                                manager.sendPromptOption(option, sessionId: sessionId)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .tint(promptOptionTint(option))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(OperonPalette.warning.opacity(0.12))
+    }
+
+    private func promptOptionTint(_ option: PromptOption) -> Color {
+        let lower = option.label.lowercased()
+        if lower.hasPrefix("no") || lower.contains("拒否") || lower.contains("deny") || lower.contains("cancel") {
+            return OperonPalette.danger
+        }
+        if option.index == 1 || option.selected {
+            return OperonPalette.success
+        }
+        return OperonPalette.accent
+    }
+
+    // MARK: Agent Controls (Quick actions + presets + prompt composer)
+
+    @ViewBuilder
+    private var agentControls: some View {
+        if manager.permissionMode.allowsChatAndApprove {
+            VStack(spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        approval("中断 (^C)", .ctrlC, OperonPalette.danger)
+                        approval("Esc", .escape, OperonPalette.textMuted)
+                        approval("モード切替 (⇧Tab)", .backTab, OperonPalette.accent)
+                        Button {
+                            showingDetail = true
+                        } label: {
+                            Label("差分", systemImage: "doc.text.magnifyingglass")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(OperonPalette.info)
+
+                        Divider().frame(height: 18)
+
+                        ForEach(quickPresets, id: \.title) { preset in
+                            Button(preset.title) {
+                                keyTaps += 1
+                                manager.sendPrompt(preset.prompt, sessionId: sessionId)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .tint(OperonPalette.textMuted)
+                        }
+                    }
+                }
+                .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
+
+                HStack(spacing: 8) {
+                    TextField("エージェントへ指示を送信…", text: $composer, axis: .vertical)
+                        .lineLimit(1...4)
+                        .padding(8)
+                        .background(OperonPalette.bgWindow)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    Button {
+                        manager.sendPrompt(composer, sessionId: sessionId)
+                        composer = ""
+                    } label: {
+                        Image(systemName: "paperplane.fill")
+                            .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(OperonPalette.accent)
+                    .disabled(composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("指示を送信")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .background(OperonPalette.bgCard)
+        } else {
+            Text("Mac 側で「読み取り専用」モードが有効です。")
+                .font(.caption)
+                .foregroundStyle(OperonPalette.textMuted)
+                .padding(10)
+        }
+    }
+
+    // MARK: Raw Terminal Output
 
     private var terminal: some View {
         Group {
@@ -105,8 +531,6 @@ struct SessionView: View {
         .background(OperonPalette.bgTerminal)
         .simultaneousGesture(
             DragGesture(minimumDistance: 12).onChanged { value in
-                // Scrolling back through history stops following new output;
-                // panning sideways to read a long line does not.
                 if value.translation.height > abs(value.translation.width) { follow = false }
             }
         )
@@ -135,36 +559,11 @@ struct SessionView: View {
                 .padding(10)
             }
         }
-        .overlay(alignment: .top) {
-            Label("出力をコピーしました", systemImage: "checkmark")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(OperonPalette.bgElevated, in: Capsule())
-                .foregroundStyle(OperonPalette.text)
-                .padding(.top, 10)
-                .opacity(copied ? 1 : 0)
-                .animation(.easeInOut(duration: 0.2), value: copied)
-                .allowsHitTesting(false)
-                .accessibilityHidden(!copied)
-                .task(id: copied) {
-                    guard copied else { return }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    if !Task.isCancelled { copied = false }
-                }
-        }
     }
 
-    /// Unwrapped lines pan sideways in a scroll view of their own, so that
-    /// following the newest line moves the pane only up and down. One scroll
-    /// view for both axes took its width from the capture's first line, which
-    /// the host cuts at a different byte every frame, and following centred
-    /// the pane on that width each time: it shook and could not be panned.
     private var pannedLines: some View {
         GeometryReader { viewport in
             ScrollView(.horizontal) {
-                // Laid out but never drawn: the widest line gives the pane a
-                // width that holds still while its lines come and go.
                 Text(attributed(TerminalText.widestLine(lines)))
                     .lineLimit(1)
                     .fixedSize()
@@ -176,9 +575,6 @@ struct SessionView: View {
         }
     }
 
-    /// Following scrolls just far enough to show the marker under the last
-    /// line. Asking for its bottom edge instead moved output shorter than the
-    /// pane down by the top inset at the next redraw.
     private var followingLines: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
@@ -233,10 +629,10 @@ struct SessionView: View {
         return result
     }
 
-    // MARK: Input
+    // MARK: Raw Terminal Input
 
     @ViewBuilder
-    private var controls: some View {
+    private var terminalControls: some View {
         if manager.permissionMode.allowsFullControl {
             VStack(spacing: 6) {
                 keyBar
@@ -256,7 +652,7 @@ struct SessionView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(8)
-                        .background(OperonPalette.bgCard)
+                        .background(OperonPalette.bgWindow)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .onTapGesture { keyboardActive = false }
 
@@ -273,7 +669,6 @@ struct SessionView: View {
                     .disabled(composer.isEmpty)
                     .accessibilityLabel("送信して Enter")
                 }
-                // Holds the first responder that types straight into the pane.
                 TerminalKeyInput(isActive: $keyboardActive) { text in
                     type(text)
                 }
@@ -289,10 +684,13 @@ struct SessionView: View {
                     HStack(spacing: 6) {
                         approval("承認 (y)", .approve, OperonPalette.success)
                         approval("拒否 (n)", .deny, OperonPalette.danger)
+                        approval("1", .digit1, OperonPalette.accent)
+                        approval("2", .digit2, OperonPalette.accent)
+                        approval("3", .digit3, OperonPalette.accent)
                         approval("↑", .up, OperonPalette.textMuted)
                         approval("↓", .down, OperonPalette.textMuted)
                         approval("Enter", .enter, OperonPalette.textMuted)
-                        approval("Tab", .tab, OperonPalette.textMuted)
+                        approval("⇧Tab", .backTab, OperonPalette.textMuted)
                         approval("Esc", .escape, OperonPalette.textMuted)
                         approval("Ctrl+C", .ctrlC, OperonPalette.danger)
                     }
@@ -341,8 +739,6 @@ struct SessionView: View {
                 key("→", TerminalKeys.right, repeats: true)
                 key("⏎", TerminalKeys.enter)
                 key("⌫", TerminalKeys.backspace, repeats: true)
-                // The system's own paste button: it reads the clipboard
-                // without the "allow paste" prompt a plain button would raise.
                 PasteButton(payloadType: String.self) { strings in
                     let text = strings.joined(separator: "\n")
                     DispatchQueue.main.async { paste(text) }
@@ -367,14 +763,11 @@ struct SessionView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
     }
 
-    /// Types the clipboard into the pane, line breaks as Enter. No held
-    /// modifier applies: Ctrl stays for the key it was held for.
     private func paste(_ text: String) {
         follow = true
         manager.sendRawInput(TerminalKeys.pasted(text), sessionId: sessionId)
     }
 
-    /// Sends what was typed, with any held modifier applied once.
     private func type(_ text: String) {
         let data = TerminalKeys.modified(text, ctrl: ctrl, alt: alt)
         ctrl = false
@@ -383,8 +776,6 @@ struct SessionView: View {
         manager.sendRawInput(data, sessionId: sessionId)
     }
 
-    /// A key of the bar. One that `repeats` keeps typing while it is held,
-    /// as a keyboard's arrows and Backspace do.
     private func key(
         _ title: String,
         _ data: String,
@@ -406,13 +797,14 @@ struct SessionView: View {
             keyTaps += 1
             isOn.wrappedValue.toggle()
         }
-            .font(.caption.monospaced().weight(.semibold))
-            .buttonStyle(.borderedProminent)
-            .tint(isOn.wrappedValue ? OperonPalette.accent : OperonPalette.bgElevated)
+        .font(.caption.monospaced().weight(.semibold))
+        .buttonStyle(.borderedProminent)
+        .tint(isOn.wrappedValue ? OperonPalette.accent : OperonPalette.bgElevated)
     }
 
     private func approval(_ title: String, _ action: ApprovalAction, _ tint: Color) -> some View {
         Button(title) {
+            keyTaps += 1
             follow = true
             manager.sendApproval(action, sessionId: sessionId)
         }
@@ -426,30 +818,35 @@ struct SessionView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            VStack(spacing: 1) {
-                Text(session?.name ?? "セッション")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                if let session {
-                    Text("\(agentLabel(session.agent)) · \(session.state)")
-                        .font(.caption2)
-                        .foregroundStyle(OperonPalette.stateColor(for: session.state))
+            Button {
+                showingSwitcher = true
+            } label: {
+                VStack(spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(session?.name ?? "セッション")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OperonPalette.text)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(OperonPalette.textMuted)
+                    }
+                    if let session {
+                        Text("\(agentLabel(session.agent)) · \(session.state)")
+                            .font(.caption2)
+                            .foregroundStyle(OperonPalette.stateColor(for: session.state))
+                    }
                 }
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("セッションを切り替え")
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                if let session {
-                    let siblings = manager.sessions(inProject: session.project_id).filter { $0.id != sessionId }
-                    if !siblings.isEmpty {
-                        Section("同じプロジェクトのセッション") {
-                            ForEach(siblings) { other in
-                                Button("\(other.name) (\(other.state))") {
-                                    switchTo(other.id)
-                                }
-                            }
-                        }
-                    }
+                Button {
+                    showingSwitcher = true
+                } label: {
+                    Label("開いているセッションを切り替え", systemImage: "rectangle.stack")
                 }
                 Button {
                     showingDetail = true
@@ -457,10 +854,9 @@ struct SessionView: View {
                     Label("会話と差分", systemImage: "doc.text.magnifyingglass")
                 }
                 Button {
-                    UIPasteboard.general.string = TerminalText.plain(lines)
-                    copied = true
+                    copyExpiring(TerminalText.plain(lines))
                 } label: {
-                    Label("出力をコピー", systemImage: "doc.on.doc")
+                    Label("出力をコピー（60秒消去）", systemImage: "doc.on.doc")
                 }
                 .disabled(lines.isEmpty)
                 Toggle(isOn: $wrapLines) {
@@ -494,6 +890,16 @@ struct SessionView: View {
                         } label: {
                             Label("アーカイブ", systemImage: "archivebox")
                         }
+                    }
+                    Button {
+                        confirmRestart = true
+                    } label: {
+                        Label("セッションを再起動", systemImage: "arrow.clockwise")
+                    }
+                    Button(role: .destructive) {
+                        confirmStop = true
+                    } label: {
+                        Label("セッションを停止", systemImage: "stop.circle")
                     }
                 }
             } label: {

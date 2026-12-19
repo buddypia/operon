@@ -5,15 +5,15 @@
 
 ## Requirements
 
-1. Text the input method inserts after it has committed a syllable in the same press is typed: `insertText("한")`, `setMarkedText("")`, `insertText(".")` gives the commit 「한」 and then the text `.`, and no key event. Pinned by `text_input_366_punctuation_after_a_korean_syllable_is_typed`.
-2. A space typed with nothing composing — `setMarkedText(" ")`, `insertText(" ")`, `setMarkedText("")` — is one space: one commit, no key event, and no pre-edit for the mark that was already committed. Pinned by `text_input_366_a_space_with_nothing_composing_is_one_space`.
-3. A press the input method hands back through `doCommandBySelector:` is the application's key, and one it keeps is not: Enter after a Korean syllable commits the syllable and is sent, Enter that confirms a conversion is not a key at all, and `enters_the_ime_owns` counts no Enter for the input method once Operon reads the keyboard. Pinned by `text_input_366_a_key_the_input_method_hands_back_is_the_applications`.
-4. Plain typing reads as it did through winit: the key event, then the text; keys that type nothing are a key alone; a control code is a key and not text; a release is a key with `pressed: false`. Pinned by `text_input_366_plain_typing_reads_as_key_then_text`.
-5. ⌘X, ⌘C and ⌘V are `Cut`, `Copy` and `Paste` rather than keys, whether or not a field asks for the input method; a paste carries `\r\n` as `\n`, nothing to paste is no event, and ⇧⌘V is a key. Pinned by `text_input_366_clipboard_chords_are_their_own_events`.
-6. A press names its key as winit named it: by what the layout types, by what it types without ⌃ or ⌘ under those, and by its position when the layout names no key egui knows (ㅊ is where C is). Pinned by `text_input_366_a_stroke_names_its_key_as_winit_named_it`.
-7. While no field asks for the input method a press is a key and the text it types, with no input method consulted; when a field stops asking while text is marked, the pre-edit is cleared and the input method is told once to drop what it holds. Pinned by `text_input_366_without_a_field_a_key_is_a_key`.
-8. Marked text is reported to egui in characters and to AppKit in UTF-16 units, so a pre-edit holding a character outside the basic plane has the right selection and `markedRange`. Pinned by `text_input_366_marked_text_is_reported_in_characters`.
-9. Text inserted with no key behind it — the emoji picker, dictation, a held key's accent menu — is typed. Pinned by `text_input_366_text_with_no_key_behind_it_is_typed`.
+1. Text the input method inserts after it has committed a syllable in the same press is typed: `insertText("한")`, `setMarkedText("")`, `insertText(".")` gives the commit 「한」 and then the text `.`, and no key event. Pinned by `text_input_367_punctuation_after_a_korean_syllable_is_typed`.
+2. A space typed with nothing composing — `setMarkedText(" ")`, `insertText(" ")`, `setMarkedText("")` — is one space: one commit, no key event, and no pre-edit for the mark that was already committed. Pinned by `text_input_367_a_space_with_nothing_composing_is_one_space`.
+3. A press the input method hands back through `doCommandBySelector:` is the application's key, and one it keeps is not: Enter after a Korean syllable commits the syllable and is sent, Enter that confirms a conversion is not a key at all, and `enters_the_ime_owns` counts no Enter for the input method once Operon reads the keyboard. Pinned by `text_input_367_a_key_the_input_method_hands_back_is_the_applications`.
+4. Plain typing reads as it did through winit: the key event, then the text; keys that type nothing are a key alone; a control code is a key and not text; a release is a key with `pressed: false`. Pinned by `text_input_367_plain_typing_reads_as_key_then_text`.
+5. ⌘X, ⌘C and ⌘V are `Cut`, `Copy` and `Paste` rather than keys, whether or not a field asks for the input method; a paste carries `\r\n` as `\n`, nothing to paste is no event, and ⇧⌘V is a key. Pinned by `text_input_367_clipboard_chords_are_their_own_events`.
+6. A press names its key as winit named it: by what the layout types, by what it types without ⌃ or ⌘ under those, and by its position when the layout names no key egui knows (ㅊ is where C is). Pinned by `text_input_367_a_stroke_names_its_key_as_winit_named_it`.
+7. While no field asks for the input method a press is a key and the text it types, with no input method consulted; when a field stops asking while text is marked, the pre-edit is cleared and the input method is told once to drop what it holds. Pinned by `text_input_367_without_a_field_a_key_is_a_key`.
+8. Marked text is reported to egui in characters and to AppKit in UTF-16 units, so a pre-edit holding a character outside the basic plane has the right selection and `markedRange`. Pinned by `text_input_367_marked_text_is_reported_in_characters`.
+9. Text inserted with no key behind it — the emoji picker, dictation, a held key's accent menu — is typed. Pinned by `text_input_367_text_with_no_key_behind_it_is_typed`.
 
 ## Behaviour
 
@@ -52,8 +52,8 @@
 
 ## Acceptance
 
-- The nine `text_input_366_*` tests pass, with the existing input-method tests (`terminal_input_events_handles_ime_preedit_and_commit_enter_suppression`, `terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppression`, `the_find_bar_steps_on_enter_but_not_on_a_conversions_enter`, `reply_279_enter_that_confirms_a_conversion_does_not_send`) unchanged and green.
-- `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked` and `python3 docs/sdlc/changes/366-keyboard-read-by-operon/mutations.py` (13 of 13 caught) pass.
+- The nine `text_input_367_*` tests pass, with the existing input-method tests (`terminal_input_events_handles_ime_preedit_and_commit_enter_suppression`, `terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppression`, `the_find_bar_steps_on_enter_but_not_on_a_conversions_enter`, `reply_279_enter_that_confirms_a_conversion_does_not_send`) unchanged and green.
+- `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked` and `python3 docs/sdlc/changes/367-keyboard-read-by-operon/mutations.py` (13 of 13 caught) pass.
 - In the built application, with the Korean input source: 「한.」 and 「한?」 keep their punctuation, a space is one space, 「한」 then Enter sends; with the Japanese one, the Enter that confirms a conversion does not send.
 
 ## Rejected alternatives

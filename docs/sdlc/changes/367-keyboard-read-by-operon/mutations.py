@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Change 366's mutation sweep: each rule of the keyboard and input-method
+"""Change 367's mutation sweep: each rule of the keyboard and input-method
 contract in src/text_input.rs is guarded. Undoing any one of them must turn a
-`text_input_366_` test red. None needs AppKit or a window.
+`text_input_367_` test red. None needs AppKit or a window.
 """
 import sys
 from pathlib import Path
@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 2700
 
-TESTS = ["text_input_366_"]
+TESTS = ["text_input_367_"]
 CHECKS = [["cargo", "test", "--locked", "--manifest-path", str(ROOT / "Cargo.toml"), "--", *TESTS]]
 
 TEXT_INPUT = ROOT / "src/text_input.rs"

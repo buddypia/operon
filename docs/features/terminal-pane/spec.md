@@ -92,7 +92,7 @@
 - Change 146: a panel can never be docked where it is not drawn; a refused move says why.
 - Change 255: resizing is debounced so a window drag does not redraw every terminal repeatedly.
 - Change 264: Shift+Enter is a newline, not a send.
-- Change 366: which Enter is the input method's is decided where the keyboard is read (`enters_the_ime_owns`): an Enter that confirms a conversion never arrives as a key, and one the input method hands back — Korean commits the syllable and passes Enter on — is sent.
+- Change 367: which Enter is the input method's is decided where the keyboard is read (`enters_the_ime_owns`): an Enter that confirms a conversion never arrives as a key, and one the input method hands back — Korean commits the syllable and passes Enter on — is sent.
 - Change 355: the wheel belongs to a full-screen CLI on the alternate screen, as in a native terminal.
 - Change 265: protected home folders are not probed for links, to avoid permission prompts naming Operon.
 - Change 270: the workspace, splits and running sessions come back after a relaunch; a closed tab stays closed.
@@ -105,3 +105,4 @@
 - Change 356: `WORKSPACE_LAUNCH_CHOICES` offers `opencode` and `grok` in place of `freehand`.
 - Change 333: adds `freehand` to `WORKSPACE_LAUNCH_CHOICES` and paints the live local runtime meter (`src/app/meter_view.rs::ui_session_meter`) in the session header beside listening ports.
 - Change 359: live Active panes keep `tmux` as the session persistence daemon while attaching via a real PTY (`tmux attach-session`) into `alacritty_terminal` for native terminal emulation, scrollback, text selection, copy/paste, and direct key/resize streaming; non-live/static snapshots preserve `LayoutJob` rendering.
+- Change 366: pane `+` launches honour project/group account bindings (and lock enforcement), and tabs/pane headers paint account colour indicators and badge chips.

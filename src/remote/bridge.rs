@@ -1,3 +1,4 @@
+use crate::remote::agent_view::{extract_agent_digest, redact_remote_secrets};
 use crate::remote::config::*;
 use crate::remote::crypto::*;
 use crate::remote::protocol::*;
@@ -539,11 +540,13 @@ fn run_connected_session(
                 BridgeControl::UpdateSnapshot(snapshot) => {
                     rt.snapshot = snapshot;
                     broadcast_snapshot(rt, ws);
+                    broadcast_waiting_inbox(rt, ws, target_host);
                 }
                 BridgeControl::UpdateLayout(layout) => {
                     if rt.layout != layout {
                         rt.layout = layout;
                         broadcast_snapshot(rt, ws);
+                        broadcast_waiting_inbox(rt, ws, target_host);
                     }
                 }
                 BridgeControl::WorkspaceReply { request, result } => {
@@ -802,6 +805,19 @@ fn handle_peer_frame(
                     let snap =
                         snapshot_event(None, rt.settings.permission_mode, &rt.snapshot, &rt.layout);
                     send_encrypted_event(ws, peer_id, &mut session, &snap);
+                    let inbox_items = build_waiting_inbox(
+                        &rt.snapshot,
+                        &rt.layout,
+                        rt.settings.redact_secrets,
+                        target_host,
+                    );
+                    if !inbox_items.is_empty() {
+                        let inbox = RemoteEvent::WaitingInbox {
+                            request_id: None,
+                            items: inbox_items,
+                        };
+                        send_encrypted_event(ws, peer_id, &mut session, &inbox);
+                    }
 
                     rt.peers.insert(
                         peer_id.to_owned(),
@@ -890,9 +906,10 @@ fn handle_peer_frame(
                         .insert(peer_id.to_owned(), PeerState::Established(peer));
                     return;
                 }
-                let (events, audit) = execute_remote_command(
+                let (events, audit) = execute_remote_command_with_redaction(
                     &cmd,
                     rt.settings.permission_mode,
+                    rt.settings.redact_secrets,
                     &rt.snapshot,
                     &rt.layout,
                     &peer.client_id.to_string(),
@@ -916,10 +933,38 @@ fn handle_peer_frame(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_remote_command(
     command: &RemoteCommand,
     mode: RemotePermissionMode,
+    snapshot: &AgentSnapshot,
+    layout: &RemoteLayout,
+    client_id: &str,
+    device_name: &str,
+    subscribed_sessions: &mut HashSet<Uuid>,
+    last_terminal_fingerprints: &mut HashMap<Uuid, u64>,
+    target_host: &mut dyn RemoteTargetHost,
+) -> (Vec<RemoteEvent>, Option<AuditEntry>) {
+    execute_remote_command_with_redaction(
+        command,
+        mode,
+        true,
+        snapshot,
+        layout,
+        client_id,
+        device_name,
+        subscribed_sessions,
+        last_terminal_fingerprints,
+        target_host,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_remote_command_with_redaction(
+    command: &RemoteCommand,
+    mode: RemotePermissionMode,
+    redact_secrets: bool,
     snapshot: &AgentSnapshot,
     layout: &RemoteLayout,
     client_id: &str,
@@ -962,6 +1007,16 @@ pub(crate) fn execute_remote_command(
             )],
             None,
         ),
+        RemoteCommand::GetWaitingInbox { request_id } => {
+            let items = build_waiting_inbox(snapshot, layout, redact_secrets, target_host);
+            (
+                vec![RemoteEvent::WaitingInbox {
+                    request_id: Some(request_id.clone()),
+                    items,
+                }],
+                None,
+            )
+        }
         RemoteCommand::GetSessionDetail {
             request_id,
             session_id,
@@ -991,7 +1046,8 @@ pub(crate) fn execute_remote_command(
             let capped_lines = (*tail_lines).clamp(1, REMOTE_MAX_TAIL_LINES);
             let capture = target_host.capture_with_cursor(&entry.tmux_name).ok();
             let (preview, tail) = if let Some(cap) = capture {
-                let conv = read_conversation_preview(&entry.agent, &cap.output);
+                let sanitized = maybe_redact(&cap.output, redact_secrets);
+                let conv = read_conversation_preview(&entry.agent, &sanitized);
                 let preview = if conv.is_empty() {
                     None
                 } else {
@@ -1000,12 +1056,14 @@ pub(crate) fn execute_remote_command(
                         assistant: conv.reply,
                     })
                 };
-                let tail = tail_last_lines_utf8(&cap.output, capped_lines, MAX_DETAIL_TAIL_BYTES);
+                let tail = tail_last_lines_utf8(&sanitized, capped_lines, MAX_DETAIL_TAIL_BYTES);
                 (preview, tail)
             } else {
                 (None, String::new())
             };
-            let diff_summary = target_host.diff_summary(&entry.folder);
+            let diff_summary = target_host
+                .diff_summary(&entry.folder)
+                .map(|d| maybe_redact(&d, redact_secrets));
             (
                 vec![RemoteEvent::SessionDetail {
                     request_id: request_id.clone(),
@@ -1042,14 +1100,17 @@ pub(crate) fn execute_remote_command(
                 created_id: None,
             }];
             if let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) {
-                let output = truncate_tail_utf8(&cap.output, MAX_TERMINAL_OUTPUT_BYTES);
+                let sanitized = maybe_redact(&cap.output, redact_secrets);
+                let output = truncate_tail_utf8(&sanitized, MAX_TERMINAL_OUTPUT_BYTES);
                 let fp = terminal_output_fingerprint(&output);
+                let digest = extract_agent_digest(&entry.agent, &entry.state, &output);
                 last_terminal_fingerprints.insert(*session_id, fp);
                 events.push(RemoteEvent::TerminalFrame {
                     session_id: *session_id,
                     fingerprint: fp,
                     output,
                     cursor: cap.cursor.map(|c| (c.x, c.y)),
+                    digest,
                 });
             }
             (events, None)
@@ -1197,7 +1258,9 @@ pub(crate) fn execute_remote_command(
         RemoteCommand::CreateSession { request_id, .. }
         | RemoteCommand::CreateGroup { request_id, .. }
         | RemoteCommand::AddProject { request_id, .. }
-        | RemoteCommand::SetSessionArchived { request_id, .. } => (
+        | RemoteCommand::SetSessionArchived { request_id, .. }
+        | RemoteCommand::StopSession { request_id, .. }
+        | RemoteCommand::RestartSession { request_id, .. } => (
             vec![RemoteEvent::CommandResult {
                 request_id: request_id.clone(),
                 ok: false,
@@ -1327,7 +1390,12 @@ fn poll_subscribed_terminals(
     if subscriptions.is_empty() {
         return;
     }
-    type CachedTerminalFrame = (u64, String, Option<(u16, u16)>);
+    type CachedTerminalFrame = (
+        u64,
+        String,
+        Option<(u16, u16)>,
+        Option<crate::remote::agent_view::AgentDigestDto>,
+    );
     let mut frames: HashMap<Uuid, CachedTerminalFrame> = HashMap::new();
     for session_id in subscriptions {
         let Some(entry) = resolve_session_tmux(&rt.snapshot, session_id) else {
@@ -1336,16 +1404,21 @@ fn poll_subscribed_terminals(
         let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) else {
             continue;
         };
-        let output = truncate_tail_utf8(&cap.output, MAX_TERMINAL_OUTPUT_BYTES);
+        let sanitized = maybe_redact(&cap.output, rt.settings.redact_secrets);
+        let output = truncate_tail_utf8(&sanitized, MAX_TERMINAL_OUTPUT_BYTES);
         let fp = terminal_output_fingerprint(&output);
-        frames.insert(session_id, (fp, output, cap.cursor.map(|c| (c.x, c.y))));
+        let digest = extract_agent_digest(&entry.agent, &entry.state, &output);
+        frames.insert(
+            session_id,
+            (fp, output, cap.cursor.map(|c| (c.x, c.y)), digest),
+        );
     }
     for (peer_id, peer) in &mut rt.peers {
         let PeerState::Established(est) = peer else {
             continue;
         };
         for &session_id in &est.subscribed_sessions {
-            let Some((fp, output, cursor)) = frames.get(&session_id) else {
+            let Some((fp, output, cursor, digest)) = frames.get(&session_id) else {
                 continue;
             };
             if est.last_terminal_fingerprints.get(&session_id) == Some(fp) {
@@ -1357,7 +1430,93 @@ fn poll_subscribed_terminals(
                 fingerprint: *fp,
                 output: output.clone(),
                 cursor: *cursor,
+                digest: digest.clone(),
             };
+            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+        }
+    }
+}
+
+fn maybe_redact(text: &str, redact_secrets: bool) -> String {
+    if redact_secrets {
+        redact_remote_secrets(text)
+    } else {
+        text.to_owned()
+    }
+}
+
+pub(crate) fn build_waiting_inbox(
+    snapshot: &AgentSnapshot,
+    layout: &RemoteLayout,
+    redact_secrets: bool,
+    target_host: &mut dyn RemoteTargetHost,
+) -> Vec<WaitingInboxItemDto> {
+    let mut items = Vec::new();
+    for entry in &snapshot.sessions {
+        if layout.archived_sessions.contains(&entry.id) {
+            continue;
+        }
+        if !entry.state.eq_ignore_ascii_case("waiting")
+            && !entry.state.eq_ignore_ascii_case("blocked")
+        {
+            continue;
+        }
+        let project_name = snapshot
+            .projects
+            .iter()
+            .find(|p| p.id == entry.project_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "Workspace".to_owned());
+        let digest = target_host
+            .capture_with_cursor(&entry.tmux_name)
+            .ok()
+            .and_then(|cap| {
+                let sanitized = maybe_redact(&cap.output, redact_secrets);
+                let tail = truncate_tail_utf8(&sanitized, MAX_TERMINAL_OUTPUT_BYTES);
+                extract_agent_digest(&entry.agent, &entry.state, &tail)
+            });
+        let (summary, pending_prompt) = match digest {
+            Some(d) => (d.waiting_summary, d.pending_prompt),
+            None => (None, None),
+        };
+        items.push(WaitingInboxItemDto {
+            session_id: entry.id,
+            project_id: entry.project_id,
+            project_name,
+            session_name: entry.name.clone(),
+            agent: entry.agent.clone(),
+            state: entry.state.clone(),
+            summary,
+            pending_prompt,
+        });
+    }
+    items
+}
+
+fn broadcast_waiting_inbox(
+    rt: &mut BridgeRuntime,
+    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    target_host: &mut dyn RemoteTargetHost,
+) {
+    let has_established = rt
+        .peers
+        .values()
+        .any(|peer| matches!(peer, PeerState::Established(_)));
+    if !has_established {
+        return;
+    }
+    let items = build_waiting_inbox(
+        &rt.snapshot,
+        &rt.layout,
+        rt.settings.redact_secrets,
+        target_host,
+    );
+    let ev = RemoteEvent::WaitingInbox {
+        request_id: None,
+        items,
+    };
+    for (peer_id, peer) in &mut rt.peers {
+        if let PeerState::Established(est) = peer {
             send_encrypted_event(ws, peer_id, &mut est.session, &ev);
         }
     }
@@ -1385,6 +1544,12 @@ fn answer_workspace_request(
             "set_session_archived",
             format!("{session_id} archived={archived}"),
         ),
+        RemoteWorkspaceAction::StopSession { session_id } => {
+            ("stop_session", session_id.to_string())
+        }
+        RemoteWorkspaceAction::RestartSession { session_id } => {
+            ("restart_session", session_id.to_string())
+        }
     };
     let event = match &result {
         Ok(created_id) => RemoteEvent::CommandResult {

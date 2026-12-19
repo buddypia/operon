@@ -736,7 +736,7 @@ pub(crate) fn terminal_input_events(
         // Counting rather than matching on position is what makes this hold
         // whichever way round the platform delivers the pair: the key before
         // the commit, or after it. Where Operon reads the keyboard itself the
-        // count is zero (change 366): `text_input::enters_the_ime_owns`.
+        // count is zero (change 367): `text_input::enters_the_ime_owns`.
         let mut enters_the_ime_owns = crate::text_input::enters_the_ime_owns(&input.events);
 
         let mut preedit_update = TerminalPreeditUpdate::Unchanged;

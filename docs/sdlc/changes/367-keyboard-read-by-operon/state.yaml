@@ -1,0 +1,46 @@
+# The state of change 367. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+#
+# Opened as 366 and renumbered in the merge of main: 366 went to
+# multi-account-profiles while this change waited for the person.
+
+state:
+  route: "modify"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "2 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "app-shell terminal-pane needs-you"
+  remaining: "none"
+
+# One sentence, for a session that has just arrived and read nothing else. What
+# to do next — not what happened. If it needs a semicolon it is too long.
+resume: "Wait for CI on fix/korean-ime-punctuation, merge it into main as the person said, then package the app with bash scripts/package-macos.sh."
+
+# The person approved the plan with 「承認」 on 2026-12-18 and answered 「承認」
+# again on 2026-12-19 to the report that asked for the check with real input
+# methods and for the word to merge. The session drove no real input method
+# itself: what it ran is the nine tests, the mutation sweep and the glue harness
+# that sends the view the calls the Korean input source makes.
+contract:
+  three-gates: "machine passed cargo fmt --check clean and cargo clippy --locked -- -D warnings clean and cargo test --locked 1869 passed, 0 failed, 6 ignored with main 1ca480e merged in (two earlier runs under load failed two tests and then one, the_eval_runner_enforces_deadlines_without_gnu_timeout, which passes alone and in the third full run)"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 after the re-base the person approved: unsafe_blocks 6 is the baseline, and largest_module_lines 9454 (diagnose), modules 26 (warn) and approval_escapes 1 (warn) block nothing"
+  release-binary: "machine passed yes: src/text_input.rs, src/sys.rs, src/main.rs, src/app.rs, src/terminal/engine.rs, src/ui/terminal.rs and src/app/waiting_reply.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing"
+  guards-verified-by-mutation: "machine passed 13 of 13 caught with main 1ca480e merged in: python3 docs/sdlc/changes/367-keyboard-read-by-operon/mutations.py"
+  plan-approved: "human passed the person answered 「承認」 on 2026-12-18 to plan.md, which edits the paused surface unsafe-and-path and re-bases unsafe_blocks (approvals.log)"
+  real-input-methods: "human passed the person answered 「承認」 on 2026-12-19 to the report that asked them to type 한. and 한?, a space, and 한 then Enter with the Korean input source and to confirm a Japanese conversion with Enter in the built app; the answer gave no observation in words, and the session drove no real input method (the nine text_input_367_* tests and the glue harness replay the calls)"
+  landing-approved: "human passed the person answered 「承認」 on 2026-12-19 to the same report, which said that on their word main would be merged in again, the branch merged and the app packaged"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

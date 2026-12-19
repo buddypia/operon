@@ -35784,6 +35784,12 @@ fn fake_lsof_262(dir: &Path, name: &str, stdout: &str, stderr: &str, code: i32) 
     let mut permissions = fs::metadata(&script).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
     fs::set_permissions(&script, permissions).unwrap();
+    // macOS inspects a file the first time it is run, one file at a time: a
+    // script written a moment ago takes about a second to start, and several
+    // seconds when other tests are starting theirs. Run here, that wait is not
+    // spent inside the two seconds `read_listener` gives `lsof`, where it read
+    // as "not known" and failed whichever test asked.
+    let _ = Command::new(&script).output();
     script
 }
 
@@ -38999,12 +39005,280 @@ pub(crate) fn an_account_is_one_variable_and_the_launch_carries_it() {
     // every build before this one made.
     assert!(account_variables(&accounts, None).is_empty());
 
-    // An agent with no such variable cannot be pointed anywhere.
-    assert!(!agent_supports_accounts("gemini"));
+    // An agent with no Plan folder variable cannot register a Plan folder,
+    // though all five built-in CLIs support accounts (Plan and/or API).
+    assert!(!agent_supports_plan_accounts("gemini"));
+    assert!(agent_supports_accounts("gemini"));
     assert!(register_account(&mut accounts, "gemini", "仕事", &work).is_err());
     assert_eq!(account_variable("codex"), Some(CODEX_ACCOUNT_ENV));
+    assert_eq!(account_variable("grok"), Some(GROK_ACCOUNT_ENV));
+    assert_eq!(account_variable("opencode"), Some(OPENCODE_CONFIG_ENV));
 
     fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn all_clis_support_plan_and_api_accounts() {
+    let root = temporary_directory("account-all-clis");
+    let claude_dir = root.join("claude-work");
+    let codex_dir = root.join("codex-work");
+    let grok_dir = root.join("grok-work");
+    let opencode_dir = root.join("opencode-work");
+    for d in [&claude_dir, &codex_dir, &grok_dir, &opencode_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+
+    let mut accounts = AgentAccounts::default();
+    let claude_id = register_plan_account(
+        &mut accounts,
+        "claude",
+        "会社",
+        &claude_dir,
+        AccountBadge::Work,
+        AccountColor::Blue,
+    )
+    .unwrap();
+    let codex_id = register_plan_account(
+        &mut accounts,
+        "codex",
+        "会社",
+        &codex_dir,
+        AccountBadge::Work,
+        AccountColor::Green,
+    )
+    .unwrap();
+    let grok_id = register_plan_account(
+        &mut accounts,
+        "grok",
+        "会社",
+        &grok_dir,
+        AccountBadge::Work,
+        AccountColor::Purple,
+    )
+    .unwrap();
+    let opencode_id = register_plan_account(
+        &mut accounts,
+        "opencode",
+        "会社",
+        &opencode_dir,
+        AccountBadge::Work,
+        AccountColor::Teal,
+    )
+    .unwrap();
+
+    // Plan accounts set their CLI's config dir and explicitly unset ambient API keys
+    // so subscription/plan billing is never hijacked.
+    assert_eq!(
+        account_variables(&accounts, Some(claude_id)),
+        vec![(CLAUDE_ACCOUNT_ENV, claude_dir.display().to_string())]
+    );
+    assert_eq!(
+        account_unset_variables(&accounts, Some(claude_id)),
+        vec![CLAUDE_API_KEY_ENV]
+    );
+    assert_eq!(
+        account_variables(&accounts, Some(codex_id)),
+        vec![(CODEX_ACCOUNT_ENV, codex_dir.display().to_string())]
+    );
+    assert_eq!(
+        account_unset_variables(&accounts, Some(codex_id)),
+        vec![CODEX_API_KEY_ENV]
+    );
+    assert_eq!(
+        account_variables(&accounts, Some(grok_id)),
+        vec![(GROK_ACCOUNT_ENV, grok_dir.display().to_string())]
+    );
+    assert_eq!(
+        account_unset_variables(&accounts, Some(grok_id)),
+        vec![GROK_API_KEY_ENV]
+    );
+    assert_eq!(
+        account_variables(&accounts, Some(opencode_id)),
+        vec![
+            (
+                OPENCODE_CONFIG_ENV,
+                opencode_dir.join("config").display().to_string()
+            ),
+            (
+                OPENCODE_DATA_ENV,
+                opencode_dir.join("data").display().to_string()
+            ),
+            (
+                OPENCODE_STATE_ENV,
+                opencode_dir.join("state").display().to_string()
+            ),
+        ]
+    );
+
+    // API accounts work for all 5 built-in CLIs including gemini (Antigravity).
+    for agent in ["claude", "codex", "gemini", "opencode", "grok"] {
+        let api_id = register_api_account(
+            &mut accounts,
+            agent,
+            "API",
+            "",
+            "",
+            false,
+            AccountBadge::Api,
+            AccountColor::Amber,
+        )
+        .unwrap();
+        let acc = accounts.get(api_id).unwrap();
+        assert!(acc.is_api());
+        assert_eq!(acc.effective_api_key_env(), default_api_key_env(agent));
+        assert!(account_unset_variables(&accounts, Some(api_id)).is_empty());
+        assert!(account_ready_to_launch(&accounts, Some(api_id)).is_ok());
+    }
+
+    // Invalid API env var name is rejected.
+    assert!(register_api_account(
+        &mut accounts,
+        "claude",
+        "bad-env",
+        "UNSUPPORTED_KEY",
+        "",
+        false,
+        AccountBadge::Api,
+        AccountColor::None,
+    )
+    .is_err());
+
+    assert!(account_keychain_service(claude_id).starts_with("com.buddypia.operon.account."));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn project_and_group_account_bindings_resolve_and_enforce_lock() {
+    let root = temporary_directory("account-bindings");
+    let work_dir = root.join("claude-work");
+    let personal_dir = root.join("claude-personal");
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::create_dir_all(&personal_dir).unwrap();
+
+    let mut accounts = AgentAccounts::default();
+    let work_id = register_plan_account(
+        &mut accounts,
+        "claude",
+        "会社",
+        &work_dir,
+        AccountBadge::Work,
+        AccountColor::Blue,
+    )
+    .unwrap();
+    let personal_id = register_plan_account(
+        &mut accounts,
+        "claude",
+        "個人",
+        &personal_dir,
+        AccountBadge::Personal,
+        AccountColor::Green,
+    )
+    .unwrap();
+
+    let work_group = Uuid::new_v4();
+    let work_project = Uuid::new_v4();
+    let override_project = Uuid::new_v4();
+
+    // Group binding locks all projects in the work group to `work_id`.
+    accounts.set_binding(
+        AccountBindingScope::Group(work_group),
+        "claude",
+        Some(work_id),
+        true,
+    );
+    let resolved = accounts
+        .resolve_binding(work_project, Some(work_group), "claude")
+        .expect("group binding applies to member project");
+    assert_eq!(resolved.account, Some(work_id));
+    assert!(resolved.locked);
+
+    // Locked binding allows the bound account and refuses any other account or machine default.
+    assert!(accounts
+        .validate_launch_account(work_project, Some(work_group), "claude", Some(work_id))
+        .is_ok());
+    assert!(accounts
+        .validate_launch_account(work_project, Some(work_group), "claude", Some(personal_id))
+        .is_err());
+    assert!(accounts
+        .validate_launch_account(work_project, Some(work_group), "claude", None)
+        .is_err());
+
+    // Project-level binding overrides the group binding.
+    accounts.set_binding(
+        AccountBindingScope::Project(override_project),
+        "claude",
+        Some(personal_id),
+        false,
+    );
+    let overridden = accounts
+        .resolve_binding(override_project, Some(work_group), "claude")
+        .expect("project binding overrides group binding");
+    assert_eq!(overridden.account, Some(personal_id));
+    assert!(!overridden.locked);
+    assert!(accounts
+        .validate_launch_account(override_project, Some(work_group), "claude", Some(work_id))
+        .is_ok());
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn managed_plan_profile_dir_and_login_command() {
+    let root = temporary_directory("account-managed-dir");
+    let data_file = root.join("store.json");
+    let id = Uuid::new_v4();
+
+    let opencode_dir = prepare_managed_plan_dir(&data_file, "opencode", id).unwrap();
+    assert!(opencode_dir.join("config").is_dir());
+    assert!(opencode_dir.join("data").is_dir());
+    assert!(opencode_dir.join("state").is_dir());
+
+    let claude_dir = prepare_managed_plan_dir(&data_file, "claude", id).unwrap();
+    assert!(claude_dir.is_dir());
+
+    let mut accounts = AgentAccounts::default();
+    let claude_acc_id = register_plan_account(
+        &mut accounts,
+        "claude",
+        "会社",
+        &claude_dir,
+        AccountBadge::Work,
+        AccountColor::Blue,
+    )
+    .unwrap();
+    let cmd = account_login_shell_command(accounts.get(claude_acc_id).unwrap())
+        .expect("claude plan account has login command");
+    assert!(cmd.contains("CLAUDE_CONFIG_DIR="));
+    assert!(cmd.contains("ANTHROPIC_API_KEY="));
+    assert!(cmd.ends_with("claude"));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn legacy_agent_accounts_json_deserializes_with_defaults() {
+    let id = Uuid::new_v4();
+    let legacy = format!(
+        r#"{{
+  "accounts": [
+    {{
+      "id": "{id}",
+      "agent": "claude",
+      "name": "仕事",
+      "path": "/tmp/claude-work"
+    }}
+  ],
+  "sessions": []
+}}"#
+    );
+    let parsed: AgentAccounts = serde_json::from_str(&legacy).expect("legacy json parses");
+    assert_eq!(parsed.accounts.len(), 1);
+    let acc = &parsed.accounts[0];
+    assert_eq!(acc.auth_mode, AccountAuthMode::Plan);
+    assert_eq!(acc.badge, AccountBadge::User);
+    assert_eq!(acc.color, AccountColor::None);
+    assert!(parsed.bindings.is_empty());
 }
 
 /// The failure this change exists to avoid: a session under a second login
@@ -40235,13 +40509,19 @@ pub(crate) fn the_account_row_is_on_the_screen_without_unfolding_anything() {
         "the row is drawn but says nothing about which login is chosen"
     );
 
-    // Not for an agent that has no variable to point anywhere: a choice with no
-    // effect is worse than no choice.
+    // All five built-in CLIs (including Antigravity / "gemini") offer the
+    // account row (Plan and/or API). Custom commands do not.
     app.selected_agent = "gemini".into();
     let labels = sheet_labels(&mut app, &project);
     assert!(
+        labels.iter().any(|label| label == tr("アカウント")),
+        "Antigravity should offer the account row for API accounts"
+    );
+    app.selected_agent = "custom".into();
+    let labels = sheet_labels(&mut app, &project);
+    assert!(
         !labels.iter().any(|label| label == tr("アカウント")),
-        "Antigravity has no account variable and was offered an account anyway"
+        "custom command has no account support and should not offer an account row"
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -44307,6 +44587,12 @@ pub(crate) fn pinned_launch_fills_the_sheet_each_time_it_opens() {
         agent: "claude".to_owned(),
         name: "仕事用".to_owned(),
         path: root.join("account"),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::Blue,
     });
     app.select_agent("claude");
     app.agent_model_input = "opus".to_owned();
@@ -62132,7 +62418,7 @@ pub(crate) fn the_channel_cli_refuses_missing_bundles_and_unknown_subcommands() 
 
     for bad_args in [
         &["not-a-subcommand"][..],
-        &["dev"][..],
+        &["nightly"][..],
         &["stable", "--promote", "--rollback"][..],
     ] {
         let unknown = Command::new("bash")
@@ -62294,6 +62580,8 @@ pub(crate) fn the_readmes_document_the_channel_cli() {
             "operon-channel.sh stable --promote",
             "operon-channel.sh stable --rollback",
             "operon-channel.sh status",
+            "operon-channel.sh dev --build",
+            "package-macos.sh --dev",
         ] {
             assert!(
                 text.contains(required),
@@ -63362,7 +63650,7 @@ pub(crate) fn launch_stored_session_does_not_block_on_workspace_trust_polling() 
     session.goal = String::new();
 
     let launch_started = Instant::now();
-    let result = launch_stored_session(&session, &temp, false, true, None, &[]);
+    let result = launch_stored_session(&session, &temp, false, true, None, &[], &[]);
     let launch_elapsed = launch_started.elapsed();
     let _ = tmux_command()
         .args(["kill-session", "-t", &tmux_name])
@@ -82408,6 +82696,7 @@ pub(crate) fn pane_288_configure_tmux_suppresses_dead_pane_banner_and_keeps_scro
         false,
         None,
         &[("OPERON_PANE_288_ENV", "kept".into())],
+        &[],
     )
     .unwrap();
     assert_eq!(tmux_observation(&name).state, TmuxState::Alive);
@@ -82451,7 +82740,7 @@ pub(crate) fn pane_288_configure_tmux_suppresses_dead_pane_banner_and_keeps_scro
         }
         thread::sleep(Duration::from_millis(20));
     }
-    launch_stored_session(&session, &project.path, true, false, None, &[]).unwrap();
+    launch_stored_session(&session, &project.path, true, false, None, &[], &[]).unwrap();
     assert_eq!(tmux_observation(&name).state, TmuxState::Alive);
     let retried_screen = tmux_capture(&name).unwrap();
     assert!(
@@ -116525,6 +116814,1241 @@ pub(crate) fn tmux_command_unsets_nested_tmux_env_vars() {
     );
 }
 
+#[test]
+pub(crate) fn remote_secret_redaction_masks_tokens_while_keeping_ansi() {
+    use crate::remote::agent_view::redact_remote_secrets;
+
+    let sample = concat!(
+        "\x1b[32mOPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop\x1b[0m\n",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456\n",
+        "ghp_abcdefghijklmnopqrstuvwxyz1234567890\n",
+        "AKIAIOSFODNN7EXAMPLE\n",
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----\n",
+        "Normal path: /Users/dev/project/src/main.rs\n",
+    );
+    let redacted = redact_remote_secrets(sample);
+    assert!(
+        redacted.contains("\x1b[32m"),
+        "ANSI color codes must survive"
+    );
+    assert!(redacted.contains("\x1b[0m"), "ANSI reset must survive");
+    assert!(!redacted.contains("sk-proj-1234567890"));
+    assert!(!redacted.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
+    assert!(!redacted.contains("ghp_abcdefghijklmnopqrstuvwxyz"));
+    assert!(!redacted.contains("AKIAIOSFODNN7EXAMPLE"));
+    assert!(!redacted.contains("MIIEowIBAAKCAQEAtest"));
+    assert!(redacted.contains("[REDACTED]"));
+    assert!(redacted.contains("[REDACTED_PRIVATE_KEY]"));
+    assert!(redacted.contains("/Users/dev/project/src/main.rs"));
+}
+
+#[test]
+pub(crate) fn remote_agent_digest_extracts_claude_prompt_and_messages() {
+    use crate::remote::agent_view::extract_agent_digest;
+
+    let screen = concat!(
+        "❯ Run the test suite\n",
+        "⏺ I will run cargo test now.\n",
+        "──────────────────────────────\n",
+        "Bash command\n",
+        "  cargo test --locked remote\n",
+        "Do you want to proceed?\n",
+        "❯ 1. Yes\n",
+        "  2. Yes, and don't ask again for cargo test\n",
+        "  3. No\n",
+    );
+    let digest = extract_agent_digest("claude", "waiting", screen).expect("digest");
+    assert_eq!(digest.messages.len(), 2);
+    assert_eq!(digest.messages[0].role, "user");
+    assert!(digest.messages[0].text.contains("Run the test suite"));
+    assert_eq!(digest.messages[1].role, "assistant");
+    assert!(digest.messages[1].text.contains("cargo test now"));
+
+    let prompt = digest.pending_prompt.expect("pending prompt");
+    assert_eq!(prompt.title, "Do you want to proceed?");
+    assert!(prompt
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("cargo test --locked remote"));
+    assert_eq!(prompt.options.len(), 3);
+    assert_eq!(prompt.options[0].index, 1);
+    assert!(prompt.options[0].selected);
+    assert_eq!(prompt.options[0].action, "digit_1");
+    assert_eq!(prompt.options[1].action, "digit_2");
+    assert_eq!(prompt.options[2].action, "digit_3");
+    assert!(digest.waiting_summary.is_some());
+}
+
+#[test]
+pub(crate) fn remote_waiting_inbox_and_new_actions_respect_permissions() {
+    use crate::remote::bridge::{build_waiting_inbox, execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{
+        check_command_permission, ApprovalAction, RemoteCommand, RemoteEvent, RemoteLayout,
+    };
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+
+    struct StubHost {
+        screen: String,
+    }
+    impl RemoteTargetHost for StubHost {
+        fn send_input(&mut self, _tmux: &str, _input: &[TerminalInput]) -> Result<()> {
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.screen.clone(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let project_id = Uuid::new_v4();
+    let waiting_id = Uuid::new_v4();
+    let archived_id = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: vec![AgentProject {
+            id: project_id,
+            name: "Operon".to_owned(),
+            path: PathBuf::from("/tmp/operon"),
+        }],
+        sessions: vec![
+            AgentEntry {
+                id: waiting_id,
+                project_id,
+                name: "claude-1".to_owned(),
+                agent: "claude".to_owned(),
+                branch: Some("main".to_owned()),
+                folder: PathBuf::from("/tmp/operon"),
+                tmux_name: "op-1".to_owned(),
+                state: "waiting".to_owned(),
+                working_since: None,
+                context_percent: Some(42),
+            },
+            AgentEntry {
+                id: archived_id,
+                project_id,
+                name: "claude-archived".to_owned(),
+                agent: "claude".to_owned(),
+                branch: None,
+                folder: PathBuf::from("/tmp/operon"),
+                tmux_name: "op-2".to_owned(),
+                state: "waiting".to_owned(),
+                working_since: None,
+                context_percent: None,
+            },
+        ],
+    };
+    let layout = RemoteLayout {
+        archived_sessions: vec![archived_id],
+        ..RemoteLayout::default()
+    };
+    let mut host = StubHost {
+        screen: "API_KEY=sk-ant-1234567890abcdefghijklmnop\nProceed? (y/n)\n".to_owned(),
+    };
+
+    let inbox = build_waiting_inbox(&snapshot, &layout, true, &mut host);
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].session_id, waiting_id);
+    assert_eq!(inbox[0].project_name, "Operon");
+    let prompt = inbox[0].pending_prompt.as_ref().expect("yn prompt");
+    assert_eq!(prompt.options.len(), 2);
+    assert!(!prompt
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("sk-ant-1234567890"));
+
+    // Permissions: Digit1/BackTab allowed in ChatAndApprove; Stop/Restart require FullControl.
+    let digit_cmd = RemoteCommand::SendApproval {
+        request_id: "r1".to_owned(),
+        session_id: waiting_id,
+        action: ApprovalAction::Digit1,
+    };
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &digit_cmd).is_ok());
+    let stop_cmd = RemoteCommand::StopSession {
+        request_id: "r2".to_owned(),
+        session_id: waiting_id,
+    };
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &stop_cmd).is_err());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &stop_cmd).is_ok());
+    let restart_cmd = RemoteCommand::RestartSession {
+        request_id: "r3".to_owned(),
+        session_id: waiting_id,
+    };
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &restart_cmd).is_err());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &restart_cmd).is_ok());
+
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let (events, _) = execute_remote_command(
+        &RemoteCommand::GetWaitingInbox {
+            request_id: "r4".to_owned(),
+        },
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &layout,
+        "client-1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    assert!(matches!(
+        events.first(),
+        Some(RemoteEvent::WaitingInbox { items, .. }) if items.len() == 1
+    ));
+}
+
+// ── change 362: the development install ─────────────────────────────────────
+
+/// Change 362: the bundle's executable name or `OPERON_CHANNEL=dev` makes a
+/// process the development install, either one alone, and nothing makes one
+/// stable — a development bundle cannot be talked into the stable data.
+#[test]
+pub(crate) fn dev_362_the_install_is_read_from_the_executable_name_or_the_environment() {
+    let stable = Path::new("/Applications/Operon.app/Contents/MacOS/Operon");
+    let dev = Path::new("/repo/dist/Operon Dev.app/Contents/MacOS").join(DEV_EXECUTABLE_NAME);
+    assert_eq!(Channel::detect(Some(stable), None), Channel::Stable);
+    assert_eq!(
+        Channel::detect(Some(Path::new("target/release/operon")), None),
+        Channel::Stable
+    );
+    assert_eq!(Channel::detect(None, None), Channel::Stable);
+    assert_eq!(Channel::detect(Some(&dev), None), Channel::Dev);
+    assert_eq!(
+        Channel::detect(Some(stable), Some(DEV_CHANNEL_VALUE)),
+        Channel::Dev
+    );
+    assert_eq!(Channel::detect(None, Some(DEV_CHANNEL_VALUE)), Channel::Dev);
+    assert_eq!(Channel::detect(Some(&dev), Some("stable")), Channel::Dev);
+    // Only the value as written: a near miss leaves the process what it was.
+    for other in ["", "Dev", "development", "1", "dev "] {
+        assert_eq!(
+            Channel::detect(Some(stable), Some(other)),
+            Channel::Stable,
+            "{other:?}"
+        );
+    }
+    // The name of the file, not of a folder on the way to it.
+    assert_eq!(
+        Channel::detect(Some(Path::new("/repo/OperonDev/operon")), None),
+        Channel::Stable
+    );
+}
+
+/// Change 362: the suite is the stable install whatever pane it runs in, and a
+/// test that asks to be the development one is that for its own closure, on its
+/// own thread, and no longer.
+#[test]
+pub(crate) fn dev_362_a_test_is_the_stable_install_unless_it_says_otherwise() {
+    assert_eq!(channel(), Channel::Stable);
+    let seen = with_test_channel(Channel::Dev, || {
+        let nested = with_test_channel(Channel::Stable, channel);
+        let elsewhere = thread::spawn(channel).join().unwrap();
+        (channel(), nested, channel(), elsewhere)
+    });
+    assert_eq!(
+        seen,
+        (Channel::Dev, Channel::Stable, Channel::Dev, Channel::Stable)
+    );
+    assert_eq!(channel(), Channel::Stable);
+}
+
+/// Change 362: the two installs keep their data in sibling directories, and the
+/// stable one stays where it has always been.
+#[test]
+pub(crate) fn dev_362_each_install_keeps_its_own_data_directory() {
+    let stable = channel_data_directory(Channel::Stable);
+    let dev = channel_data_directory(Channel::Dev);
+    assert_eq!(stable.file_name().unwrap(), "com.local.operon");
+    assert_eq!(dev.file_name().unwrap(), "com.local.operon-dev");
+    assert_eq!(stable.parent(), dev.parent());
+
+    assert_eq!(app_data_directory(), stable);
+    assert_eq!(app_data_file(), stable.join("store-v2.json"));
+    with_test_channel(Channel::Dev, || {
+        assert_eq!(app_data_directory(), dev);
+        assert_eq!(app_data_file(), dev.join("store-v2.json"));
+    });
+
+    // The stable copy of a file is found from the file's own path, so it
+    // follows a data directory that is somewhere else.
+    assert_eq!(
+        stable_data_file(&dev.join("store-v2.json")),
+        Some(stable.join("store-v2.json"))
+    );
+    assert_eq!(
+        stable_data_file(Path::new("/elsewhere/anything/store-v2.json")),
+        Some(PathBuf::from("/elsewhere/com.local.operon/store-v2.json"))
+    );
+    assert_eq!(stable_data_file(Path::new("store-v2.json")), None);
+}
+
+/// Change 362: what a build under the previous name left behind is the stable
+/// install's. The development one imports none of it and does not hold that
+/// build's lock, which the stable install holds while it runs.
+#[test]
+pub(crate) fn dev_362_what_an_earlier_build_left_is_the_stable_installs() {
+    assert_eq!(legacy_app_data_files().len(), 3);
+    let root = temporary_directory("dev-legacy");
+    let current = root.join("data").join("store-v2.json");
+    fs::create_dir_all(current.parent().unwrap()).unwrap();
+    with_test_channel(Channel::Dev, || {
+        assert!(legacy_app_data_files().is_empty());
+        assert_eq!(legacy_brand_instance_lock_file(), None);
+        let outcome = import_legacy_store_if_available(&current).unwrap();
+        assert!(outcome.notice.is_none());
+        assert!(!current.exists());
+        let locks = acquire_instance_locks(&current).unwrap();
+        assert_eq!(locks.len(), 1);
+    });
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 362: the development install's sessions live on a tmux server of its
+/// own, and the Terminal window opened on one attaches to that server.
+#[test]
+pub(crate) fn dev_362_the_development_install_drives_a_tmux_server_of_its_own() {
+    assert_eq!(Channel::Stable.tmux_socket(), None);
+    assert_eq!(Channel::Dev.tmux_socket(), Some(DEV_TMUX_SOCKET));
+    assert_eq!(
+        terminal_attach_script("operon_ab12", Channel::Stable.tmux_socket()),
+        "tell application \"Terminal\" to do script \"tmux attach -t operon_ab12\""
+    );
+    assert_eq!(
+        terminal_attach_script("operon_ab12", Channel::Dev.tmux_socket()),
+        "tell application \"Terminal\" to do script \"tmux -L operon-dev attach -t operon_ab12\""
+    );
+    // What a running app hands every tmux it starts.
+    assert_eq!(tmux_socket_for(None, Channel::Stable), None);
+    assert_eq!(
+        tmux_socket_for(None, Channel::Dev).as_deref(),
+        Some(DEV_TMUX_SOCKET)
+    );
+    // The suite stays on its run's own server (change 363) as either install.
+    let run = suite_tmux_socket();
+    for install in [Channel::Stable, Channel::Dev] {
+        assert_eq!(
+            tmux_socket_for(Some(run.clone()), install),
+            Some(run.clone())
+        );
+        with_test_channel(install, || {
+            assert_eq!(tmux_socket(), Some(run.clone()));
+            let command = tmux_command();
+            let arguments: Vec<_> = command.get_args().collect();
+            assert_eq!(arguments, ["-L", run.as_str(), "-u"], "{install:?}");
+        });
+    }
+}
+
+/// Change 362: a development session carries the install that started it, so
+/// an Operon run inside the pane under another name reads the same data. A
+/// stable session carries nothing new.
+#[test]
+pub(crate) fn dev_362_a_development_session_says_which_install_started_it() {
+    let stable = session_variables_with_path(None, &[], None);
+    assert!(stable.is_empty(), "{stable:?}");
+    let dev = with_test_channel(Channel::Dev, || {
+        session_variables_with_path(None, &[], None)
+    });
+    assert_eq!(dev, vec![(CHANNEL_ENV, DEV_CHANNEL_VALUE.to_owned())]);
+}
+
+/// Change 362: a CLI's settings file names one install's script, and it runs in
+/// every pane. The script hands the event to the copy beside the pane's own
+/// endpoint file, with stdin and the environment as they came, and goes on
+/// itself when that is where it already is, when the pane is nobody's, or when
+/// the other install has no copy.
+#[test]
+pub(crate) fn dev_362_a_hook_script_hands_the_event_to_the_install_that_started_the_pane() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temporary_directory("dev-handoff");
+    let registered = root.join("stable").join(HOOK_DIRECTORY);
+    let launcher = root.join("dev").join(HOOK_DIRECTORY);
+    for directory in [&registered, &launcher] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    let place = |path: &Path, body: &str| {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // Stands in for the other install's copy: says that it ran, as what, for
+    // which event, and with what on stdin.
+    let stand_in = "#!/bin/sh\nprintf 'dev:%s:%s:' \"$0\" \"$OPERON_HOOK_EVENT\"\ncat\n";
+    let payload = br#"{"session_id":"x"}"#;
+
+    for (name, script) in [
+        (
+            hook_script_name(CliProvider::Claude),
+            hook_script(CliProvider::Claude),
+        ),
+        (
+            hook_script_name(CliProvider::Codex),
+            hook_script(CliProvider::Codex),
+        ),
+        (STATUSLINE_SCRIPT_FILE_NAME.to_owned(), statusline_script()),
+    ] {
+        let ours = registered.join(&name);
+        let theirs = launcher.join(&name);
+        place(&ours, &script);
+        place(&theirs, stand_in);
+        let run = |endpoint: Option<PathBuf>| {
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg(&ours)
+                .env(HOOK_EVENT_ENV, "Stop")
+                .env_remove(HOOK_SOCKET_ENV)
+                .env_remove(HOOK_SESSION_ENV)
+                .env_remove(HOOK_EXECUTABLE_ENV)
+                .env_remove(GROK_HOOK_EVENT_ENV)
+                .env_remove(HOOK_ENDPOINT_ENV);
+            if let Some(endpoint) = endpoint {
+                command.env(HOOK_ENDPOINT_ENV, endpoint);
+            }
+            let output = run_with_stdin(&mut command, payload);
+            assert!(output.status.success(), "{name}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+
+        let alone = run(None);
+        assert!(!alone.starts_with("dev:"), "{name}: {alone}");
+        assert_eq!(
+            run(Some(launcher.join(HOOK_ENDPOINT_FILE))),
+            format!(
+                "dev:{}:Stop:{}",
+                theirs.display(),
+                String::from_utf8_lossy(payload)
+            ),
+            "{name}"
+        );
+        // Its own pane: nothing to hand over, and no loop.
+        assert_eq!(
+            run(Some(registered.join(HOOK_ENDPOINT_FILE))),
+            alone,
+            "{name}"
+        );
+        // Two real copies hand over once and stop there.
+        place(&theirs, &script);
+        assert_eq!(
+            run(Some(launcher.join(HOOK_ENDPOINT_FILE))),
+            alone,
+            "{name}"
+        );
+        // A file there that cannot be run is not handed anything.
+        fs::write(&theirs, stand_in).unwrap();
+        fs::set_permissions(&theirs, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            run(Some(launcher.join(HOOK_ENDPOINT_FILE))),
+            alone,
+            "{name}"
+        );
+        // An install with no copy of this script leaves the event with the one
+        // that was run.
+        fs::remove_file(&theirs).unwrap();
+        assert_eq!(
+            run(Some(launcher.join(HOOK_ENDPOINT_FILE))),
+            alone,
+            "{name}"
+        );
+        // A value that is no path at all is not followed anywhere.
+        assert_eq!(run(Some(PathBuf::from("endpoint"))), alone, "{name}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The two installs' index files side by side, as their data directories are on
+/// a Mac.
+fn dev_362_data_files(root: &Path) -> (PathBuf, PathBuf) {
+    let file = |install: Channel| {
+        let directory = root.join(channel_data_directory(install).file_name().unwrap());
+        fs::create_dir_all(&directory).unwrap();
+        directory.join("store-v2.json")
+    };
+    (file(Channel::Stable), file(Channel::Dev))
+}
+
+/// Change 362: the CLIs' settings files are shared by both installs and name
+/// one script each. They are the stable install's to write whenever it is on
+/// the Mac with its hooks switched on: the development install then neither
+/// installs into a file nor removes from it, whatever the file holds. With the
+/// stable install's hooks off, or its scripts gone, the development install
+/// writes the file as any install would, and the stable one takes it back the
+/// next time it installs.
+#[test]
+pub(crate) fn dev_362_leaves_a_settings_file_the_stable_install_holds() {
+    let root = temporary_directory("dev-hooks");
+    let home = root.join("home");
+    let (stable, dev) = dev_362_data_files(&root);
+    home_with_foreign_hooks(&home);
+    let claude_root = claude_config_root(&home);
+    let codex_root = codex_config_root(&home);
+    let grok_root = home.join(".grok");
+    fs::create_dir_all(&grok_root).unwrap();
+    let providers = [
+        CliProvider::Claude,
+        CliProvider::Codex,
+        CliProvider::Gemini,
+        CliProvider::Grok,
+    ];
+    let files = [
+        (CliProvider::Claude, claude_settings_in(&claude_root)),
+        (CliProvider::Codex, codex_hooks_in(&codex_root)),
+        (CliProvider::Gemini, antigravity_hooks_path(&home)),
+        (CliProvider::Grok, grok_hooks_path(&grok_root)),
+    ];
+    let config = codex_config_in(&codex_root);
+    let paths: Vec<PathBuf> = files
+        .iter()
+        .map(|(_, path)| path.clone())
+        .chain([config.clone()])
+        .collect();
+    // `None` for a file that is not there: Grok's is Operon's alone.
+    let snapshot = || {
+        paths
+            .iter()
+            .map(|path| fs::read_to_string(path).ok())
+            .collect::<Vec<_>>()
+    };
+    let install = |data_file: &Path, keys: &[String], remove_only: bool| {
+        install_claude_hooks(data_file, &claude_root, remove_only).unwrap();
+        let keys = install_codex_hooks(data_file, &codex_root, keys, remove_only).unwrap();
+        install_antigravity_hooks(data_file, &home, remove_only).unwrap();
+        install_grok_hooks(data_file, &grok_root, remove_only).unwrap();
+        keys
+    };
+    // Which install's script each file names: (stable, development).
+    let named = || {
+        files
+            .iter()
+            .map(|(provider, path)| {
+                let text = fs::read_to_string(path).unwrap_or_default();
+                let names = |data_file: &Path| {
+                    text.contains(&hook_script_path(data_file, *provider).display().to_string())
+                };
+                (names(&stable), names(&dev))
+            })
+            .collect::<Vec<_>>()
+    };
+    let as_dev = |keys: &[String], remove_only: bool| {
+        with_test_channel(Channel::Dev, || install(&dev, keys, remove_only))
+    };
+    let untouched = snapshot();
+
+    write_hook_runtime(&stable, &root.join("stable.sock"), &providers).unwrap();
+    with_test_channel(Channel::Dev, || {
+        write_hook_runtime(&dev, &root.join("dev.sock"), &providers).unwrap();
+    });
+    // Its own scripts are written whoever holds the files: the handoff lands
+    // on them.
+    for provider in providers {
+        assert!(hook_script_path(&dev, provider).is_file(), "{provider:?}");
+    }
+
+    // The stable install is here and has not written yet, or another tool
+    // rewrote the files without its entries: they are still not the
+    // development install's to write. The keys it wrote on an earlier launch
+    // are kept for the launch that next writes.
+    let earlier = vec!["earlier".to_owned()];
+    for remove_only in [false, true] {
+        assert_eq!(as_dev(&earlier, remove_only), earlier);
+        assert_eq!(snapshot(), untouched, "remove_only={remove_only}");
+    }
+
+    let stable_keys = install(&stable, &[], false);
+    assert_eq!(named(), [(true, false); 4]);
+    let held = snapshot();
+    for remove_only in [false, true] {
+        assert_eq!(as_dev(&earlier, remove_only), earlier);
+        assert_eq!(snapshot(), held, "remove_only={remove_only}");
+    }
+
+    // A note of the stable install's that cannot be read is its default — on
+    // — and is left as it was found, not moved aside.
+    let note = hook_settings_path(&stable);
+    fs::write(&note, b"{ not json").unwrap();
+    as_dev(&earlier, false);
+    assert_eq!(snapshot(), held);
+    assert_eq!(fs::read(&note).unwrap(), b"{ not json");
+    assert_eq!(
+        fs::read_dir(note.parent().unwrap())
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(HOOK_SETTINGS_FILE)
+            })
+            .count(),
+        1
+    );
+
+    // The stable install's hooks are switched off: it has left the files, and
+    // the development install writes them as any install would.
+    install(&stable, &stable_keys, true);
+    save_hook_settings(
+        &stable,
+        &HookSettings {
+            enabled: false,
+            codex_trust_keys: Vec::new(),
+        },
+    )
+    .unwrap();
+    let dev_keys = as_dev(&[], false);
+    assert_eq!(named(), [(false, true); 4]);
+    assert_eq!(dev_keys.len(), stable_keys.len());
+
+    // Switched back on, the stable install takes the files over as it always
+    // has, one entry each, and the development install stands aside again.
+    save_hook_settings(
+        &stable,
+        &HookSettings {
+            enabled: true,
+            codex_trust_keys: Vec::new(),
+        },
+    )
+    .unwrap();
+    install(&stable, &dev_keys, false);
+    assert_eq!(named(), [(true, false); 4]);
+    assert_eq!(snapshot(), held);
+    as_dev(&dev_keys, true);
+    assert_eq!(snapshot(), held);
+
+    // The stable install is gone from the Mac: its entries name nothing, and
+    // the files are the development install's.
+    fs::remove_dir_all(hook_directory(&stable)).unwrap();
+    as_dev(&stable_keys, false);
+    assert_eq!(named(), [(false, true); 4]);
+    // The stable install never stands aside for anybody.
+    write_hook_runtime(&stable, &root.join("stable.sock"), &providers).unwrap();
+    install(&stable, &dev_keys, false);
+    assert_eq!(named(), [(true, false); 4]);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 362: the packager names the development bundle's executable and the
+/// app reads which install it is off that name, so the two spellings are one;
+/// the channel script quits the development install by the same name.
+#[test]
+pub(crate) fn the_development_bundle_is_named_as_the_app_reads_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let packager = fs::read_to_string(root.join("scripts/package-macos.sh")).unwrap();
+    assert!(
+        packager.contains(&format!("dev_executable_name=\"{DEV_EXECUTABLE_NAME}\"\n")),
+        "scripts/package-macos.sh の dev_executable_name が {DEV_EXECUTABLE_NAME} ではありません"
+    );
+    assert!(packager.contains("  executable_name=\"$dev_executable_name\"\n"));
+    assert!(
+        packager.contains("cp \"$binary\" \"$staged_bundle/Contents/MacOS/$executable_name\"\n")
+    );
+    assert!(packager
+        .contains("plutil -insert CFBundleExecutable -string \"$executable_name\" \"$plist\"\n"));
+    // A bundle of its own: another identifier, another name, another file.
+    assert!(packager.contains("  bundle_identifier=\"local.operon.dev\"\n"));
+    assert!(packager.contains("  app_name=\"Operon Dev\"\n"));
+    assert!(packager.contains("bundle=\"$dist_dir/$app_name.app\"\n"));
+    assert!(root.join("assets/operon-dev-icon-1024.png").is_file());
+    // The stable bundle is what it was.
+    for line in [
+        "app_name=\"Operon\"\n",
+        "executable_name=\"Operon\"\n",
+        "bundle_identifier=\"local.operon\"\n",
+    ] {
+        assert!(packager.contains(&format!("\n{line}")), "{line}");
+    }
+    // The stable install's process names are not the development one's, so
+    // neither script quits the other.
+    assert_ne!(DEV_EXECUTABLE_NAME, APP_NAME);
+    assert!(!DEV_EXECUTABLE_NAME.eq_ignore_ascii_case(APP_NAME));
+    let channels = fs::read_to_string(root.join("scripts/operon-channel.sh")).unwrap();
+    assert!(channels.contains(&format!(
+        "for name in ${{OPERON_DEV_PROCESS_NAMES:-{DEV_EXECUTABLE_NAME}}}; do\n"
+    )));
+    assert!(channels.contains("for name in ${OPERON_PROCESS_NAMES:-Operon operon}; do\n"));
+}
+
+/// Change 362: `operon-channel.sh dev` builds the development bundle with
+/// `--dev`, quits only the development install, and opens it; canary and
+/// stable are neither built nor quit.
+#[test]
+pub(crate) fn dev_362_the_channel_cli_builds_and_opens_the_development_install() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory("channel-cli-dev");
+    let dist_dir = root.join("dist");
+    let dev_app = dist_dir.join("Operon Dev.app");
+    let events = root.join("events.log");
+    let executable = |name: &str, body: &str| {
+        let path = root.join(name);
+        fs::write(
+            &path,
+            format!("#!/usr/bin/env bash\nset -euo pipefail\n{body}"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let fake_packager = executable(
+        "fake-packager.sh",
+        "printf 'package:%s\\n' \"$*\" >> \"$OPERON_TEST_EVENTS\"\ncase \" $* \" in\n  *' --dev '*) app='Operon Dev.app' ;;\n  *) app='Operon.app' ;;\nesac\nmkdir -p \"$OPERON_DIST_DIR/$app\"\n",
+    );
+    let fake_open = executable(
+        "fake-open.sh",
+        "printf 'open:%s\\n' \"$1\" >> \"$OPERON_TEST_EVENTS\"\n",
+    );
+    let fake_quit = executable(
+        "fake-quit.sh",
+        "printf 'quit:%s\\n' \"$*\" >> \"$OPERON_TEST_EVENTS\"\n",
+    );
+    let run = |arguments: &[&str]| {
+        fs::write(&events, "").unwrap();
+        let output = Command::new("bash")
+            .arg(repo_root.join("scripts/operon-channel.sh"))
+            .args(arguments)
+            .env("OPERON_DIST_DIR", &dist_dir)
+            .env("OPERON_STABLE_APP", root.join("Apps/Operon Stable.app"))
+            .env("OPERON_PACKAGER", &fake_packager)
+            .env("OPERON_CHANNEL_OPEN_CMD", &fake_open)
+            .env("OPERON_CHANNEL_QUIT_HOOK", &fake_quit)
+            .env("OPERON_TEST_EVENTS", &events)
+            .env_remove("OPERON_DEV_APP")
+            .env_remove("OPERON_CANARY_APP")
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            fs::read_to_string(&events).unwrap(),
+        )
+    };
+
+    // A bundle that is not there yet is built without being asked.
+    let (code, stdout, logged) = run(&["dev"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(
+        logged,
+        format!("package:--dev\nquit:dev\nopen:{}\n", dev_app.display())
+    );
+    assert!(stdout.contains(&format!("Opened dev: {}", dev_app.display())));
+    assert!(!dist_dir.join("Operon.app").exists());
+
+    // One that is there is opened as it is.
+    let (code, _, logged) = run(&["dev"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(logged, format!("quit:dev\nopen:{}\n", dev_app.display()));
+
+    let (code, stdout, logged) = run(&["dev", "--full", "--no-open"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(logged, "package:--dev --full\n");
+    assert!(stdout.contains(&format!("Dev ready: {}", dev_app.display())));
+
+    let (code, stdout, _) = run(&["status"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.contains(&format!("dev: {} (unstamped)", dev_app.display())),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&format!(
+        "canary: {} (missing)",
+        dist_dir.join("Operon.app").display()
+    )));
+
+    // The stable install's quit is still the stable install's.
+    let (code, _, logged) = run(&["canary", "--no-open"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(logged, "package:\n");
+    let (code, _, logged) = run(&["quit"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(logged, "quit:\n");
+
+    let (code, _, logged) = run(&["dev", "--promote"]);
+    assert_eq!(code, Some(64));
+    assert_eq!(logged, "");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 362: with nothing standing in for it, quitting the development
+/// install looks for `OperonDev` and asks `local.operon.dev` to quit; a running
+/// `Operon` is left alone, and the stable `quit` does not find `OperonDev`. A
+/// cargo build is `operon` for either install, and belongs to the one it was
+/// started as: `OPERON_CHANNEL=dev` in its environment, the app's own rule.
+#[test]
+pub(crate) fn dev_362_the_channel_cli_quits_only_the_install_it_is_opening() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory("channel-cli-dev-quit");
+    let dist_dir = root.join("dist");
+    let dev_app = dist_dir.join("Operon Dev.app");
+    fs::create_dir_all(&dev_app).unwrap();
+    let events = root.join("events.log");
+    let fake_bin = root.join("bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let executable = |path: PathBuf, body: &str| {
+        fs::write(
+            &path,
+            format!("#!/usr/bin/env bash\nset -euo pipefail\n{body}"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    // Reports the stand-in process for the one name it is told is running, and
+    // only while that process is alive.
+    executable(
+        fake_bin.join("pgrep"),
+        "printf 'pgrep:%s\\n' \"$*\" >> \"$OPERON_TEST_EVENTS\"\nif [ \"${1:-}\" = \"-x\" ] && [ \"${2:-}\" = \"$OPERON_TEST_RUNNING_NAME\" ]; then\n  pid=\"$(cat \"$OPERON_TEST_PID_FILE\")\"\n  state=\"$(ps -o state= -p \"$pid\" 2>/dev/null | tr -d '[:space:]' || true)\"\n  case \"$state\" in\n    ''|Z*) exit 1 ;;\n    *) printf '%s\\n' \"$pid\"; exit 0 ;;\n  esac\nfi\nexit 1\n",
+    );
+    executable(
+        fake_bin.join("osascript"),
+        "printf 'osascript:%s\\n' \"$*\" >> \"$OPERON_TEST_EVENTS\"\n",
+    );
+    // Asked for a process's environment, answers for the stand-in — `ps` shows
+    // none for a system binary such as `sleep`. Anything else is the real `ps`.
+    executable(
+        fake_bin.join("ps"),
+        "case \" $* \" in\n  *\" -E \"*) printf 'operon HOME=/nowhere%s LANG=C\\n' \"${OPERON_TEST_STARTED_WITH:+ OPERON_CHANNEL=$OPERON_TEST_STARTED_WITH}\" ;;\n  *) exec /bin/ps \"$@\" ;;\nesac\n",
+    );
+    let fake_open = executable(
+        root.join("fake-open.sh"),
+        "printf 'open:%s\\n' \"$1\" >> \"$OPERON_TEST_EVENTS\"\n",
+    );
+    let path_with_fake = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let pid_file = root.join("pid");
+    let started_with = std::cell::Cell::new("");
+    let run = |subcommand: &str, running: &str, stand_in: &mut std::process::Child| {
+        fs::write(&pid_file, format!("{}\n", stand_in.id())).unwrap();
+        fs::write(&events, "").unwrap();
+        let output = Command::new("bash")
+            .arg(repo_root.join("scripts/operon-channel.sh"))
+            .arg(subcommand)
+            .env("OPERON_TEST_STARTED_WITH", started_with.get())
+            .env("OPERON_DIST_DIR", &dist_dir)
+            .env("OPERON_STABLE_APP", root.join("Apps/Operon Stable.app"))
+            .env("OPERON_CHANNEL_OPEN_CMD", &fake_open)
+            .env("OPERON_TEST_EVENTS", &events)
+            .env("OPERON_TEST_PID_FILE", &pid_file)
+            .env("OPERON_TEST_RUNNING_NAME", running)
+            .env("OPERON_QUIT_WAIT_SECONDS", "5")
+            .env("PATH", &path_with_fake)
+            .env_remove("OPERON_DEV_APP")
+            .env_remove("OPERON_CHANNEL_QUIT_HOOK")
+            .env_remove("OPERON_PROCESS_NAMES")
+            .env_remove("OPERON_DEV_PROCESS_NAMES")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{subcommand}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read_to_string(&events).unwrap()
+    };
+    let stand_in = || Command::new("sleep").arg("60").spawn().unwrap();
+    let alive = |child: &mut std::process::Child| child.try_wait().unwrap().is_none();
+
+    // The development install is running: `dev` quits it and opens the bundle.
+    let mut running_dev = stand_in();
+    let logged = run("dev", DEV_EXECUTABLE_NAME, &mut running_dev);
+    let _ = running_dev.wait();
+    assert!(
+        logged.contains("osascript:-e tell application id \"local.operon.dev\" to quit\n"),
+        "{logged}"
+    );
+    assert!(!logged.contains("\"local.operon\""), "{logged}");
+    assert!(
+        logged.ends_with(&format!("open:{}\n", dev_app.display())),
+        "{logged}"
+    );
+
+    // Only the stable install is running: `dev` opens beside it.
+    let mut running_stable = stand_in();
+    let logged = run("dev", "Operon", &mut running_stable);
+    assert!(alive(&mut running_stable), "{logged}");
+    assert!(!logged.contains("osascript:"), "{logged}");
+    assert!(
+        logged.ends_with(&format!("open:{}\n", dev_app.display())),
+        "{logged}"
+    );
+    let _ = running_stable.kill();
+    let _ = running_stable.wait();
+
+    // Only the development install is running: `quit` is not about it.
+    let mut running_dev = stand_in();
+    let logged = run("quit", DEV_EXECUTABLE_NAME, &mut running_dev);
+    assert!(alive(&mut running_dev), "{logged}");
+    assert!(!logged.contains("osascript:"), "{logged}");
+    assert!(!logged.contains(DEV_EXECUTABLE_NAME), "{logged}");
+    let _ = running_dev.kill();
+    let _ = running_dev.wait();
+
+    // A cargo build started as the development install: `quit` leaves it, and
+    // `dev` quits it before opening the bundle that would find its data held.
+    for started in ["dev", "", "devel"] {
+        started_with.set(started);
+        let development = started == "dev";
+        let mut cargo_build = stand_in();
+        let logged = run("quit", "operon", &mut cargo_build);
+        assert_eq!(
+            alive(&mut cargo_build),
+            development,
+            "{started:?}: {logged}"
+        );
+        let _ = cargo_build.kill();
+        let _ = cargo_build.wait();
+
+        let mut cargo_build = stand_in();
+        let logged = run("dev", "operon", &mut cargo_build);
+        assert_eq!(
+            alive(&mut cargo_build),
+            !development,
+            "{started:?}: {logged}"
+        );
+        let _ = cargo_build.kill();
+        let _ = cargo_build.wait();
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Change 362. A frame is what starts the hook install, and a test app has the
+/// real home folder and no CLI it can find — so every test that drew a frame
+/// removed Operon's entries from the settings files of whoever ran the suite.
+/// That is how a run left a Mac with no hook registered, and how a development
+/// build started just afterwards found the files free to take.
+///
+/// Run in a child whose home is a fixture: with the guard in `apply_hooks`
+/// undone it is the fixture that loses its entries, not the real folder.
+#[test]
+pub(crate) fn dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone() {
+    const PROBE: &str = "OPERON_SUITE_FRAME_PROBE";
+    if std::env::var_os(PROBE).is_some() {
+        let root = temporary_directory("dev-362-suite-frame");
+        let mut app = test_app(root.join("store-v2.json"));
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app_frame(&mut app, ui, &mut frame));
+        assert!(app.hooks_started, "the frame is what starts the hooks");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.background_tasks.contains(&BackgroundKey::HookApply) {
+            assert!(Instant::now() < deadline, "the hook install never ended");
+            app.process_background_results();
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::remove_dir_all(root).ok();
+        return;
+    }
+
+    let root = temporary_directory("dev-362-suite-home");
+    let home = root.join("home");
+    home_with_foreign_hooks(&home);
+    let data_file = root.join("data").join("store-v2.json");
+    let claude_root = claude_config_root(&home);
+    let grok_root = home.join(".grok");
+    fs::create_dir_all(&grok_root).unwrap();
+    install_claude_hooks(&data_file, &claude_root, false).unwrap();
+    install_grok_hooks(&data_file, &grok_root, false).unwrap();
+    let files = [
+        claude_settings_in(&claude_root),
+        grok_hooks_path(&grok_root),
+    ];
+    let before: Vec<String> = files
+        .iter()
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect();
+    assert!(before[0].contains(&hook_command_marker(CliProvider::Claude)));
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone",
+        ])
+        .env("HOME", &home)
+        .env(PROBE, "1")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("GROK_HOME")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+
+    let after: Vec<Option<String>> = files
+        .iter()
+        .map(|path| fs::read_to_string(path).ok())
+        .collect();
+    assert_eq!(
+        after,
+        before.into_iter().map(Some).collect::<Vec<_>>(),
+        "a frame drawn in a test rewrote its home's hook registrations"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// One Mac with both installs on it, as the model of change 362 sees it: which
+/// are running, the locks they hold, and what each has written, read for
+/// import and driven. A `true` beside an entry is the development install.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+struct InstallsModel {
+    /// `[stable, development]`.
+    running: [bool; 2],
+    locks: std::collections::BTreeSet<(PathBuf, bool)>,
+    written: std::collections::BTreeSet<(PathBuf, bool)>,
+    imported: std::collections::BTreeSet<(PathBuf, bool)>,
+    servers: std::collections::BTreeSet<(Option<String>, bool)>,
+    fault: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+enum InstallEvent {
+    /// A start, by executable and `OPERON_CHANNEL`, with the install a person
+    /// starting it that way means.
+    Launch {
+        executable: &'static str,
+        requested: Option<&'static str>,
+        development: bool,
+    },
+    Quit {
+        development: bool,
+    },
+}
+
+fn installs_model_step(state: &InstallsModel, event: &InstallEvent) -> Option<InstallsModel> {
+    let mut next = state.clone();
+    match *event {
+        InstallEvent::Quit { development } => {
+            if !state.running[usize::from(development)] {
+                return None;
+            }
+            next.running[usize::from(development)] = false;
+            next.locks.retain(|(_, holder)| *holder != development);
+        }
+        InstallEvent::Launch {
+            executable,
+            requested,
+            development,
+        } => {
+            let install = Channel::detect(Some(Path::new(executable)), requested);
+            if (install == Channel::Dev) != development {
+                next.fault = Some(format!(
+                    "{executable} with {requested:?} started as {install:?}"
+                ));
+                return Some(next);
+            }
+            let (locks, written, imported) = with_test_channel(install, || {
+                let data_file = app_data_file();
+                // The locks `acquire_instance_locks` takes, in its order.
+                let mut locks = vec![instance_lock_file(&data_file).unwrap()];
+                locks.extend(legacy_brand_instance_lock_file());
+                let mut written = vec![
+                    data_file.clone(),
+                    hook_socket_path(&data_file),
+                    hook_endpoint_path(&data_file),
+                    hook_settings_path(&data_file),
+                ];
+                written.extend(
+                    [
+                        CliProvider::Claude,
+                        CliProvider::Codex,
+                        CliProvider::Gemini,
+                        CliProvider::Grok,
+                    ]
+                    .map(|provider| hook_script_path(&data_file, provider)),
+                );
+                (locks, written, legacy_app_data_files())
+            });
+            // A lock another process holds refuses the launch.
+            if locks
+                .iter()
+                .any(|lock| state.locks.iter().any(|(held, _)| held == lock))
+            {
+                return None;
+            }
+            if state.running[usize::from(development)] {
+                next.fault = Some(format!("{install:?} started twice"));
+            }
+            next.running[usize::from(development)] = true;
+            next.locks
+                .extend(locks.into_iter().map(|path| (path, development)));
+            next.written
+                .extend(written.into_iter().map(|path| (path, development)));
+            next.imported
+                .extend(imported.into_iter().map(|path| (path, development)));
+            next.servers
+                .insert((tmux_socket_for(None, install), development));
+        }
+    }
+    Some(next)
+}
+
+/// Change 362, the formal half: every order in which the two installs can be
+/// started and quit on one Mac, by every name a start can carry. Nothing the
+/// development install holds, writes or reads lies outside its own directory,
+/// neither touches the other's, no tmux server is driven by both, and the two
+/// run side by side while a second copy of either is refused.
+#[test]
+pub(crate) fn model_check_362_two_installs_never_share_what_either_owns() {
+    let mut events = vec![
+        InstallEvent::Quit { development: false },
+        InstallEvent::Quit { development: true },
+    ];
+    for (executable, named) in [
+        ("/Applications/Operon.app/Contents/MacOS/Operon", false),
+        (
+            "/Applications/Operon Dev.app/Contents/MacOS/OperonDev",
+            true,
+        ),
+        // A folder with the name is not an executable with the name.
+        ("/work/OperonDev/target/debug/operon", false),
+    ] {
+        for (requested, asked) in [
+            (None, false),
+            (Some("dev"), true),
+            (Some("stable"), false),
+            (Some("DEV"), false),
+            (Some("dev "), false),
+            (Some(""), false),
+        ] {
+            events.push(InstallEvent::Launch {
+                executable,
+                requested,
+                development: named || asked,
+            });
+        }
+    }
+    let stable = channel_data_directory(Channel::Stable);
+    let development = channel_data_directory(Channel::Dev);
+    let earlier = legacy_brand_data_directory();
+    assert!(!stable.starts_with(&development) && !development.starts_with(&stable));
+    let coverage = exhaustive_check(
+        InstallsModel::default(),
+        &events,
+        installs_model_step,
+        |state| {
+            if let Some(fault) = &state.fault {
+                return Err(fault.clone());
+            }
+            for (path, by_development) in state.locks.iter().chain(&state.written) {
+                if *by_development && !path.starts_with(&development) {
+                    return Err(format!(
+                        "the development install took {} outside its own directory",
+                        path.display()
+                    ));
+                }
+                if !*by_development && path.starts_with(&development) {
+                    return Err(format!(
+                        "the stable install took {} in the development directory",
+                        path.display()
+                    ));
+                }
+            }
+            for (path, by_development) in &state.imported {
+                if *by_development || path.starts_with(&development) {
+                    return Err(format!(
+                        "{} was read for import across installs",
+                        path.display()
+                    ));
+                }
+                if !path.starts_with(&stable) && !path.starts_with(&earlier) {
+                    return Err(format!("{} is no earlier build's store", path.display()));
+                }
+            }
+            match state
+                .servers
+                .iter()
+                .find(|(server, by)| state.servers.contains(&(server.clone(), !*by)))
+            {
+                Some((server, _)) => Err(format!("both installs drive tmux server {server:?}")),
+                None => Ok(()),
+            }
+        },
+        1_000,
+    );
+    // Each install is never started, running, or quit with its files left
+    // behind: nine states only if each runs whatever the other is doing.
+    assert_eq!(coverage.states, 9, "{coverage:?}");
+}
+
+/// Change 362: what an install tells its panes about themselves is not handed
+/// to the tmux this process runs. A tmux server keeps the environment of the
+/// client that started it for every pane it opens later, so a development
+/// build run from a stable pane would otherwise open panes that name the
+/// stable install's session and socket wherever it sets none of its own.
+#[test]
+pub(crate) fn dev_362_a_tmux_started_from_a_pane_does_not_inherit_the_panes_identity() {
+    let identity = [
+        HOOK_SESSION_ENV,
+        HOOK_LAUNCH_ENV,
+        HOOK_ENDPOINT_ENV,
+        HOOK_SOCKET_ENV,
+        HOOK_EXECUTABLE_ENV,
+    ];
+    assert_eq!(PANE_IDENTITY_ENV_KEYS, identity);
+    let removed = |command: &Command| -> Vec<String> {
+        let mut keys: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        keys.sort();
+        keys
+    };
+    // Nothing else goes: a person's account directories are theirs to set for
+    // every pane.
+    let mut plain = Command::new("true");
+    forget_pane_identity(&mut plain);
+    let mut sorted = identity.map(str::to_owned);
+    sorted.sort();
+    assert_eq!(removed(&plain), sorted);
+    // And every tmux the app runs starts without them.
+    let taken = removed(&tmux_command());
+    for key in identity {
+        assert!(taken.iter().any(|gone| gone == key), "{key} is handed on");
+    }
+}
+
+/// Change 362: the home the suite must not rewrite is the real one however it
+/// is spelled — through a link as much as by its own path.
+#[test]
+pub(crate) fn dev_362_the_real_home_is_recognised_through_a_link() {
+    let Some(real) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    assert!(suite_would_touch_the_real_home(&real));
+    let root = temporary_directory("dev-362-home-link");
+    let link = root.join("home");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(suite_would_touch_the_real_home(&link));
+    assert!(!suite_would_touch_the_real_home(&root));
+    assert!(!suite_would_touch_the_real_home(&root.join("missing")));
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// tmux on a server that is not this run's, which `tmux_command` cannot name:
 /// through `sh`, as in `a_session_a_test_starts_is_not_on_the_persons_tmux_server`.
 /// Whether it succeeded.
@@ -117010,27 +118534,454 @@ fn remote_layout_and_create_session_carry_models() {
     fs::remove_dir_all(&temp).ok();
 }
 
-// --- change 366: Operon reads the keyboard and the input method itself -------
+// ── Change 365: a closed tab stops holding a terminal device ────────────────
 
-const TEXT_INPUT_366_SHIFT: u64 = 1 << 17;
-const TEXT_INPUT_366_CONTROL: u64 = 1 << 18;
-const TEXT_INPUT_366_COMMAND: u64 = 1 << 20;
+#[test]
+/// Change 365: closing a plain terminal's tab ends the terminal only when the
+/// pane holds a lone shell waiting at its prompt. Anything the listing cannot
+/// prove — a second process, a background job, a stopped or foreign process,
+/// a row that does not parse — keeps the terminal running.
+pub(crate) fn closed_365_only_a_lone_shell_at_its_prompt_reads_as_idle() {
+    for idle in [
+        "  501   400   501   501 Ss     0:00.05 -zsh\n",
+        "  501   400   501   501 S+     0:00.05 /bin/zsh\n",
+        "  501   400   501   501 Ss+    0:01.20 /opt/homebrew/bin/fish\n",
+        "\n  501   400   501   501 S      0:00.00 bash\n\n",
+    ] {
+        assert!(pane_holds_only_an_idle_shell(idle), "{idle:?}");
+    }
+    for busy in [
+        // A foreground command, and a background job, each beside the shell.
+        "  501   400   501   777 Ss     0:00.05 -zsh\n  777   501   777   777 S+     0:00.01 sleep\n",
+        "  501   400   501   501 Ss     0:00.05 -zsh\n  777   501   777   501 S      0:00.01 sleep\n",
+        // The shell alone, but something else owns the terminal's foreground.
+        "  501   400   501   777 Ss     0:00.05 -zsh\n",
+        // Not a group leader: a shell some other command started.
+        "  501   400   400   400 S+     0:00.05 zsh\n",
+        // Stopped, and exited but not yet reaped.
+        "  501   400   501   501 T      0:00.05 -zsh\n",
+        "  501   400   501   501 Z      0:00.05 zsh\n",
+        // A lone process that is not a shell — `exec claude`, an editor.
+        "  501   400   501   501 S+     0:03.10 claude\n",
+        "  501   400   501   501 S+     0:00.10 /usr/bin/vim\n",
+        "  501   400   501   501 S+     0:00.10 zsh-helper\n",
+        // Nothing readable.
+        "pid ppid pgid tpgid stat time comm\n",
+        "",
+        "\n\n",
+    ] {
+        assert!(!pane_holds_only_an_idle_shell(busy), "{busy:?}");
+    }
+
+    // Whose client is attached is read off the client's own device: the
+    // parent of the client's row, and nothing when the client has gone.
+    let device = "  900   400   900   950 Ss     0:00.05 -zsh\n  950   900   950   950 S+     0:00.01 tmux\n";
+    assert_eq!(client_parent(device, 950), Some(900));
+    assert_eq!(client_parent(device, 900), Some(400));
+    assert_eq!(client_parent(device, 400), None);
+    assert_eq!(client_parent("", 950), None);
+}
+
+#[test]
+/// Change 365: the same answer from a real pane. A shell at its prompt is
+/// idle — with this process's own client attached too — the same shell
+/// running a command is not, and neither a terminal somebody else is looking
+/// at, a second pane, nor a terminal that is not there is taken for one.
+pub(crate) fn closed_365_a_live_pane_is_idle_only_while_its_shell_waits() {
+    if !tool_available("tmux") {
+        return;
+    }
+
+    struct TmuxGuard(String);
+    impl Drop for TmuxGuard {
+        fn drop(&mut self) {
+            kill_tmux_session(&self.0);
+        }
+    }
+
+    fn tmux(arguments: &[&str]) {
+        let mut command = tmux_command();
+        command.args(arguments);
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
+        assert!(
+            output.status.success(),
+            "tmux {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn settles(name: &str, idle: bool) -> bool {
+        (0..100).any(|_| {
+            if tmux_terminal_is_idle(name) == idle {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+            false
+        })
+    }
+
+    let name = format!("operon-test-idle-{}", Uuid::new_v4().simple());
+    assert!(
+        !tmux_terminal_is_idle(&name),
+        "存在しないターミナルを待機中と判定しました"
+    );
+    // `/bin/sh` rather than the login shell: what the person's startup files
+    // leave running on the terminal is not this test's to predict.
+    tmux(&["new-session", "-d", "-s", &name, "-c", "/", "exec /bin/sh"]);
+    let _guard = TmuxGuard(name.clone());
+
+    assert!(
+        settles(&name, true),
+        "プロンプトで待つシェルを待機中と判定しませんでした"
+    );
+    tmux(&["send-keys", "-t", &name, "sleep 30", "Enter"]);
+    assert!(
+        settles(&name, false),
+        "コマンドを実行中のターミナルを待機中と判定しました"
+    );
+    tmux(&["send-keys", "-t", &name, "C-c"]);
+    assert!(
+        settles(&name, true),
+        "コマンドが終わったシェルを待機中と判定しませんでした"
+    );
+
+    // This process's own client is the tab that was just closed, on its way
+    // out: it does not keep the terminal.
+    let own = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    manager
+        .attach_live_sync_for_test(own, &name, (80, 12))
+        .expect("attach_live_sync_for_test should succeed");
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        settles(&name, true),
+        "自分のクライアントが付いているだけのターミナルを待機中と判定しませんでした"
+    );
+    manager.shutdown_all();
+
+    // A client something else started — here a second tmux session's pane —
+    // is somebody looking at it.
+    let viewer = format!("operon-test-idle-viewer-{}", Uuid::new_v4().simple());
+    let socket = tmux_command()
+        .get_args()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        &viewer,
+        "-c",
+        "/",
+        &format!("exec env -u TMUX -u TMUX_PANE tmux {socket} attach-session -t {name}"),
+    ]);
+    let viewer_guard = TmuxGuard(viewer);
+    assert!(
+        settles(&name, false),
+        "ほかのクライアントが見ているターミナルを待機中と判定しました"
+    );
+    drop(viewer_guard);
+    assert!(
+        settles(&name, true),
+        "ほかのクライアントが離れたターミナルを待機中と判定しませんでした"
+    );
+
+    tmux(&["split-window", "-t", &name, "exec /bin/sh"]);
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !tmux_terminal_is_idle(&name),
+        "ペインが 2 つあるターミナルを待機中と判定しました"
+    );
+}
+
+#[test]
+/// Change 365: a relaunch after the tmux server is gone starts again only the
+/// sessions that are on screen — one with a tab, or one no workspace has
+/// placed yet. A session whose tab was closed stays down: it used to come back
+/// as a shell and a terminal device that nothing on screen led to.
+pub(crate) fn closed_365_a_relaunch_restores_only_the_sessions_still_on_screen() {
+    let mut fixture = relaunch_270_fixture("closed-365-relaunch");
+    // `terminal`, `resumable` and `quit_cleanly` were placed once; only
+    // `resumable` still has its tab. `crashed` has never been placed.
+    for id in [fixture.terminal, fixture.resumable, fixture.quit_cleanly] {
+        fixture.app.workspace_seen_sessions.insert(id);
+    }
+    fixture
+        .app
+        .workspace
+        .open(WorkspaceTab::Session(fixture.resumable));
+    assert!(fixture.app.session_is_open(fixture.resumable));
+    assert!(fixture.app.session_is_open(fixture.crashed));
+    assert!(!fixture.app.session_is_open(fixture.terminal));
+
+    let states = relaunch_270_first_look(&fixture);
+    fixture
+        .app
+        .apply_session_poll(states, Vec::new(), Vec::new(), Vec::new());
+
+    for id in [fixture.resumable, fixture.crashed] {
+        assert_eq!(
+            relaunch_270_find(&fixture.app, id).status,
+            SessionStatus::Starting,
+            "画面にあるセッションが再開されませんでした"
+        );
+        assert!(fixture
+            .app
+            .background_tasks
+            .contains(&BackgroundKey::SessionStart(id)));
+    }
+    let terminal = relaunch_270_find(&fixture.app, fixture.terminal);
+    assert_eq!(
+        terminal.status,
+        SessionStatus::Lost,
+        "タブを閉じたターミナルが再開されました"
+    );
+    // A CLI that quit on its own used to become a shell in its own record.
+    let quit_cleanly = relaunch_270_find(&fixture.app, fixture.quit_cleanly);
+    assert_eq!(
+        (quit_cleanly.status, quit_cleanly.agent.as_str()),
+        (SessionStatus::Exited, "codex"),
+        "タブを閉じた CLI の終了後にシェルを開き直しました"
+    );
+    for id in [fixture.terminal, fixture.quit_cleanly] {
+        assert!(
+            !fixture
+                .app
+                .background_tasks
+                .contains(&BackgroundKey::SessionStart(id)),
+            "タブを閉じたセッションを起動しました"
+        );
+    }
+
+    for id in [fixture.resumable, fixture.crashed] {
+        wait_for_background_task(
+            &mut fixture.app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(30),
+        );
+    }
+    fs::remove_dir_all(fixture.root).ok();
+}
+
+#[test]
+/// Change 365: the same rule while the app runs. A terminal that disappears
+/// under a session comes back in its tab (change 291); with the tab closed
+/// there is no tab to come back in, and the session is left as it ended.
+pub(crate) fn closed_365_a_session_whose_tab_was_closed_is_not_restored_midrun() {
+    let mut fixture = relaunch_270_fixture("closed-365-midrun");
+    fixture.app.relaunch_candidates.clear();
+    for id in [fixture.terminal, fixture.resumable, fixture.crashed] {
+        fixture.app.workspace_seen_sessions.insert(id);
+    }
+    fixture
+        .app
+        .workspace
+        .open(WorkspaceTab::Session(fixture.resumable));
+    let gone = TmuxObservation {
+        state: TmuxState::Gone,
+        exit_status: None,
+    };
+    let failed = TmuxObservation {
+        state: TmuxState::Dead,
+        exit_status: Some(1),
+    };
+    fixture.app.apply_session_poll(
+        vec![
+            (fixture.terminal, gone),
+            (fixture.resumable, failed),
+            (fixture.crashed, failed),
+        ],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.resumable).status,
+        SessionStatus::Starting,
+        "タブのあるセッションが復元されませんでした"
+    );
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.terminal).status,
+        SessionStatus::Lost,
+        "タブを閉じたターミナルが復元されました"
+    );
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.crashed).status,
+        SessionStatus::Failed,
+        "タブを閉じた CLI が復元されました"
+    );
+    for id in [fixture.terminal, fixture.crashed] {
+        assert!(!fixture
+            .app
+            .background_tasks
+            .contains(&BackgroundKey::SessionStart(id)));
+    }
+    wait_for_background_task(
+        &mut fixture.app,
+        &BackgroundKey::SessionStart(fixture.resumable),
+        Duration::from_secs(30),
+    );
+    fs::remove_dir_all(fixture.root).ok();
+}
+
+#[test]
+/// Change 365: closing a tab asks whether the terminal behind it is idle only
+/// for a plain terminal Operon started that nothing is queued behind — in the
+/// shown project or another — and ends it only on a yes, with the tab still
+/// closed. An agent's tab closes as it always did.
+pub(crate) fn closed_365_closing_a_tab_ends_only_an_idle_plain_terminal() {
+    let mut fixture = relaunch_270_fixture("closed-365-close");
+    fixture.app.relaunch_candidates.clear();
+    let project = fixture.app.store.projects[0].id;
+    let probe = BackgroundKey::ClosedTerminalProbe;
+    let open = |app: &mut OperonApp, id: Uuid| {
+        app.workspace.open(WorkspaceTab::Session(id));
+        app.workspace_seen_sessions.insert(id);
+    };
+
+    // An agent: no question asked.
+    open(&mut fixture.app, fixture.resumable);
+    fixture
+        .app
+        .close_workspace_tab(&WorkspaceTab::Session(fixture.resumable));
+    assert!(!fixture.app.session_has_a_tab(fixture.resumable));
+    assert!(!fixture
+        .app
+        .background_tasks
+        .contains(&probe(fixture.resumable)));
+
+    // A terminal another session is queued behind keeps running.
+    let mut queued = relaunch_270_session(project, "codex", SessionStatus::Queued, None);
+    queued.depends_on = vec![fixture.alive];
+    let queued_id = queued.id;
+    fixture.app.store.sessions.push(queued);
+    open(&mut fixture.app, fixture.alive);
+    fixture.app.close_session_tab(fixture.alive);
+    assert!(!fixture.app.session_has_a_tab(fixture.alive));
+    assert!(!fixture.app.background_tasks.contains(&probe(fixture.alive)));
+    fixture
+        .app
+        .store
+        .sessions
+        .retain(|session| session.id != queued_id);
+
+    // A plain terminal: asked. Its tmux session does not exist, which is not
+    // a yes, so it is left running.
+    open(&mut fixture.app, fixture.terminal);
+    fixture
+        .app
+        .close_workspace_tab(&WorkspaceTab::Session(fixture.terminal));
+    assert!(fixture
+        .app
+        .background_tasks
+        .contains(&probe(fixture.terminal)));
+    wait_for_background_task(
+        &mut fixture.app,
+        &probe(fixture.terminal),
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.terminal).status,
+        SessionStatus::Active
+    );
+    assert!(!fixture
+        .app
+        .background_tasks
+        .contains(&BackgroundKey::SessionStop(fixture.terminal)));
+
+    // The tab of a project that is not the one shown asks the same question.
+    let mut elsewhere = WorkspaceTabs::default();
+    elsewhere.open(WorkspaceTab::Session(fixture.alive));
+    fixture
+        .app
+        .project_workspaces
+        .insert(Uuid::new_v4(), (elsewhere, None));
+    fixture.app.close_session_tab(fixture.alive);
+    assert!(!fixture.app.session_has_a_tab(fixture.alive));
+    assert!(fixture.app.background_tasks.contains(&probe(fixture.alive)));
+    wait_for_background_task(
+        &mut fixture.app,
+        &probe(fixture.alive),
+        Duration::from_secs(30),
+    );
+
+    // The answer: busy keeps it, and so does a tab reopened in the meantime.
+    fixture
+        .app
+        .finish_closed_terminal_probe(fixture.terminal, false);
+    open(&mut fixture.app, fixture.alive);
+    fixture
+        .app
+        .finish_closed_terminal_probe(fixture.alive, true);
+    for id in [fixture.terminal, fixture.alive] {
+        assert!(
+            !fixture
+                .app
+                .background_tasks
+                .contains(&BackgroundKey::SessionStop(id)),
+            "終了させてはいけないターミナルを停止しました"
+        );
+    }
+
+    // Idle with the tab still closed ends it, the way 「停止」 does: the intent
+    // is written first, then tmux is asked. What tmux answers about a session
+    // that never existed depends on whether a server is running, so the
+    // outcome of the kill is not this test's to read.
+    fixture
+        .app
+        .finish_closed_terminal_probe(fixture.terminal, true);
+    assert!(fixture
+        .app
+        .background_tasks
+        .contains(&BackgroundKey::SessionStop(fixture.terminal)));
+    assert!(
+        fixture
+            .app
+            .store
+            .pending_cancellations
+            .contains(&fixture.terminal),
+        "停止の意図が記録されませんでした"
+    );
+    assert!(!fixture
+        .app
+        .store
+        .pending_cancellations
+        .contains(&fixture.alive));
+    wait_for_background_task(
+        &mut fixture.app,
+        &BackgroundKey::SessionStop(fixture.terminal),
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        relaunch_270_find(&fixture.app, fixture.alive).status,
+        SessionStatus::Active
+    );
+    fs::remove_dir_all(fixture.root).ok();
+}
+
+// --- change 367: Operon reads the keyboard and the input method itself -------
+
+const TEXT_INPUT_367_SHIFT: u64 = 1 << 17;
+const TEXT_INPUT_367_CONTROL: u64 = 1 << 18;
+const TEXT_INPUT_367_COMMAND: u64 = 1 << 20;
 
 /// macOS virtual key codes the scenarios below press.
-const TEXT_INPUT_366_KEY_A: u16 = 0x00;
-const TEXT_INPUT_366_KEY_C: u16 = 0x08;
-const TEXT_INPUT_366_KEY_V: u16 = 0x09;
-const TEXT_INPUT_366_KEY_RETURN: u16 = 0x24;
-const TEXT_INPUT_366_KEY_SLASH: u16 = 0x2c;
-const TEXT_INPUT_366_KEY_PERIOD: u16 = 0x2f;
-const TEXT_INPUT_366_KEY_SPACE: u16 = 0x31;
-const TEXT_INPUT_366_KEY_LEFT: u16 = 0x7b;
+const TEXT_INPUT_367_KEY_A: u16 = 0x00;
+const TEXT_INPUT_367_KEY_C: u16 = 0x08;
+const TEXT_INPUT_367_KEY_V: u16 = 0x09;
+const TEXT_INPUT_367_KEY_RETURN: u16 = 0x24;
+const TEXT_INPUT_367_KEY_SLASH: u16 = 0x2c;
+const TEXT_INPUT_367_KEY_PERIOD: u16 = 0x2f;
+const TEXT_INPUT_367_KEY_SPACE: u16 = 0x31;
+const TEXT_INPUT_367_KEY_LEFT: u16 = 0x7b;
 
-fn text_input_366_stroke(key_code: u16, characters: &str, flags: u64) -> text_input::KeyStroke {
+fn text_input_367_stroke(key_code: u16, characters: &str, flags: u64) -> text_input::KeyStroke {
     text_input::KeyStroke::from_appkit(key_code, characters, characters, flags)
 }
 
-fn text_input_366_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+fn text_input_367_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
         physical_key: Some(key),
@@ -117040,13 +118991,13 @@ fn text_input_366_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Eve
     }
 }
 
-fn text_input_366_commit(text: &str) -> egui::Event {
+fn text_input_367_commit(text: &str) -> egui::Event {
     egui::Event::Ime(egui::ImeEvent::Commit(text.into()))
 }
 
 /// What a field ends up holding: the text typed and the text committed, in
 /// the order they arrived.
-fn text_input_366_typed(events: &[egui::Event]) -> String {
+fn text_input_367_typed(events: &[egui::Event]) -> String {
     events
         .iter()
         .filter_map(|event| match event {
@@ -117059,10 +119010,10 @@ fn text_input_366_typed(events: &[egui::Event]) -> String {
 }
 
 /// A field composing 「한」, as three presses of the Korean input method leave it.
-fn text_input_366_composing(marked: &str) -> text_input::TextInput {
+fn text_input_367_composing(marked: &str) -> text_input::TextInput {
     let mut input = text_input::TextInput::default();
     input.set_ime_allowed(true);
-    input.begin_press(text_input_366_stroke(TEXT_INPUT_366_KEY_A, "ㅁ", 0), None);
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
     input.set_marked_text(marked, (marked.encode_utf16().count(), 0));
     input.end_press();
     input.take_events();
@@ -117071,21 +119022,21 @@ fn text_input_366_composing(marked: &str) -> text_input::TextInput {
 
 /// Operon's own reading of the keyboard for the length of a test, put back
 /// after it: the flag is the thread's, and a thread can run more than one test.
-struct TextInput366Owns(bool);
+struct TextInput367Owns(bool);
 
-impl TextInput366Owns {
+impl TextInput367Owns {
     fn new() -> Self {
         Self(text_input::set_owns_keyboard(true))
     }
 }
 
-impl Drop for TextInput366Owns {
+impl Drop for TextInput367Owns {
     fn drop(&mut self) {
         text_input::set_owns_keyboard(self.0);
     }
 }
 
-fn text_input_366_vt_bytes(events: Vec<egui::Event>, is_preediting: bool) -> Vec<u8> {
+fn text_input_367_vt_bytes(events: Vec<egui::Event>, is_preediting: bool) -> Vec<u8> {
     use alacritty_terminal::term::TermMode;
     let ctx = egui::Context::default();
     ctx.input_mut(|input| input.events = events);
@@ -117093,11 +119044,11 @@ fn text_input_366_vt_bytes(events: Vec<egui::Event>, is_preediting: bool) -> Vec
 }
 
 #[test]
-pub(crate) fn text_input_366_punctuation_after_a_korean_syllable_is_typed() {
+pub(crate) fn text_input_367_punctuation_after_a_korean_syllable_is_typed() {
     // The order measured on macOS 14: commit, clear the mark, insert the key.
-    let mut input = text_input_366_composing("한");
+    let mut input = text_input_367_composing("한");
     input.begin_press(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_PERIOD, ".", 0),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_PERIOD, ".", 0),
         None,
     );
     input.insert_text("한");
@@ -117107,42 +119058,42 @@ pub(crate) fn text_input_366_punctuation_after_a_korean_syllable_is_typed() {
     let events = input.take_events();
     assert_eq!(
         events,
-        vec![text_input_366_commit("한"), egui::Event::Text(".".into())],
+        vec![text_input_367_commit("한"), egui::Event::Text(".".into())],
         "the syllable is committed and the period is text; no key, the input method kept it"
     );
-    assert_eq!(text_input_366_vt_bytes(events, true), "한.".as_bytes());
+    assert_eq!(text_input_367_vt_bytes(events, true), "한.".as_bytes());
 
     // Nothing rests on that order: the mark cleared first, or one insert for
     // both, types the same thing.
-    let mut cleared_first = text_input_366_composing("한");
+    let mut cleared_first = text_input_367_composing("한");
     cleared_first.begin_press(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_PERIOD, ".", 0),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_PERIOD, ".", 0),
         None,
     );
     cleared_first.set_marked_text("", (0, 0));
     cleared_first.insert_text("한");
     cleared_first.insert_text(".");
     cleared_first.end_press();
-    assert_eq!(text_input_366_typed(&cleared_first.take_events()), "한.");
+    assert_eq!(text_input_367_typed(&cleared_first.take_events()), "한.");
 
-    let mut together = text_input_366_composing("한");
+    let mut together = text_input_367_composing("한");
     together.begin_press(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_SLASH, "?", TEXT_INPUT_366_SHIFT),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_SLASH, "?", TEXT_INPUT_367_SHIFT),
         None,
     );
     together.insert_text("한?");
     together.end_press();
-    assert_eq!(together.take_events(), vec![text_input_366_commit("한?")]);
+    assert_eq!(together.take_events(), vec![text_input_367_commit("한?")]);
 }
 
 #[test]
-pub(crate) fn text_input_366_a_space_with_nothing_composing_is_one_space() {
+pub(crate) fn text_input_367_a_space_with_nothing_composing_is_one_space() {
     let mut input = text_input::TextInput::default();
     input.set_ime_allowed(true);
     // Mark, insert, unmark: what the Korean input method does with a space
     // when no syllable is open.
     input.begin_press(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_SPACE, " ", 0),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_SPACE, " ", 0),
         None,
     );
     input.set_marked_text(" ", (1, 0));
@@ -117150,7 +119101,7 @@ pub(crate) fn text_input_366_a_space_with_nothing_composing_is_one_space() {
     input.set_marked_text("", (0, 0));
     input.end_press();
     let events = input.take_events();
-    assert_eq!(text_input_366_typed(&events), " ");
+    assert_eq!(text_input_367_typed(&events), " ");
     assert!(
         !events
             .iter()
@@ -117158,15 +119109,15 @@ pub(crate) fn text_input_366_a_space_with_nothing_composing_is_one_space() {
         "the input method typed the space; reporting the key as well is the second one: {events:?}"
     );
     assert_eq!(input.marked_utf16_len(), 0);
-    assert_eq!(text_input_366_vt_bytes(events, false), b" ");
+    assert_eq!(text_input_367_vt_bytes(events, false), b" ");
 }
 
 #[test]
-pub(crate) fn text_input_366_a_key_the_input_method_hands_back_is_the_applications() {
+pub(crate) fn text_input_367_a_key_the_input_method_hands_back_is_the_applications() {
     // Korean: Return commits the syllable and is handed back.
-    let mut korean = text_input_366_composing("한");
+    let mut korean = text_input_367_composing("한");
     korean.begin_press(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_RETURN, "\r", 0),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_RETURN, "\r", 0),
         None,
     );
     korean.insert_text("한");
@@ -117176,28 +119127,28 @@ pub(crate) fn text_input_366_a_key_the_input_method_hands_back_is_the_applicatio
     assert_eq!(
         korean,
         vec![
-            text_input_366_commit("한"),
-            text_input_366_press(egui::Key::Enter, egui::Modifiers::NONE),
+            text_input_367_commit("한"),
+            text_input_367_press(egui::Key::Enter, egui::Modifiers::NONE),
         ]
     );
 
     // Japanese: Return confirms the conversion and is kept.
-    let mut japanese = text_input_366_composing("日本語");
+    let mut japanese = text_input_367_composing("日本語");
     japanese.begin_press(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_RETURN, "\r", 0),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_RETURN, "\r", 0),
         None,
     );
     japanese.insert_text("日本語");
     japanese.end_press();
     assert_eq!(
         japanese.take_events(),
-        vec![text_input_366_commit("日本語")]
+        vec![text_input_367_commit("日本語")]
     );
 
     // An arrow while composing is the input method's unless it says otherwise.
-    let mut kept = text_input_366_composing("にほん");
+    let mut kept = text_input_367_composing("にほん");
     kept.begin_press(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_LEFT, "\u{f702}", 0),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_LEFT, "\u{f702}", 0),
         None,
     );
     kept.set_marked_text("にほん", (2, 0));
@@ -117209,44 +119160,44 @@ pub(crate) fn text_input_366_a_key_the_input_method_hands_back_is_the_applicatio
 
     // Read by Operon, the Enter that arrived is the person's: the line is sent.
     {
-        let _owns = TextInput366Owns::new();
+        let _owns = TextInput367Owns::new();
         assert_eq!(text_input::enters_the_ime_owns(&korean), 0);
         assert_eq!(
-            text_input_366_vt_bytes(korean.clone(), true),
+            text_input_367_vt_bytes(korean.clone(), true),
             "한\r".as_bytes()
         );
         assert!(app::waiting_reply::reply_enter_sends(&korean));
     }
     // Read by winit, a commit still owns one Enter (lesson 016).
     assert_eq!(text_input::enters_the_ime_owns(&korean), 1);
-    assert_eq!(text_input_366_vt_bytes(korean, true), "한".as_bytes());
+    assert_eq!(text_input_367_vt_bytes(korean, true), "한".as_bytes());
 }
 
 #[test]
-pub(crate) fn text_input_366_plain_typing_reads_as_key_then_text() {
+pub(crate) fn text_input_367_plain_typing_reads_as_key_then_text() {
     let mut input = text_input::TextInput::default();
     input.set_ime_allowed(true);
 
-    input.begin_press(text_input_366_stroke(TEXT_INPUT_366_KEY_A, "a", 0), None);
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
     input.insert_text("a");
     input.end_press();
     assert_eq!(
         input.take_events(),
         vec![
-            text_input_366_press(egui::Key::A, egui::Modifiers::NONE),
+            text_input_367_press(egui::Key::A, egui::Modifiers::NONE),
             egui::Event::Text("a".into()),
         ]
     );
 
     input.begin_press(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_LEFT, "\u{f702}", 0),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_LEFT, "\u{f702}", 0),
         None,
     );
     input.do_command();
     input.end_press();
     assert_eq!(
         input.take_events(),
-        vec![text_input_366_press(
+        vec![text_input_367_press(
             egui::Key::ArrowLeft,
             egui::Modifiers::NONE
         )]
@@ -117259,10 +119210,10 @@ pub(crate) fn text_input_366_plain_typing_reads_as_key_then_text() {
     };
     input.begin_press(
         text_input::KeyStroke::from_appkit(
-            TEXT_INPUT_366_KEY_C,
+            TEXT_INPUT_367_KEY_C,
             "\u{3}",
             "c",
-            TEXT_INPUT_366_CONTROL,
+            TEXT_INPUT_367_CONTROL,
         ),
         None,
     );
@@ -117270,18 +119221,18 @@ pub(crate) fn text_input_366_plain_typing_reads_as_key_then_text() {
     input.end_press();
     assert_eq!(
         input.take_events(),
-        vec![text_input_366_press(egui::Key::C, control)]
+        vec![text_input_367_press(egui::Key::C, control)]
     );
 
     // A key nobody answered for is still a key, once, and types nothing.
-    input.begin_press(text_input_366_stroke(TEXT_INPUT_366_KEY_A, "a", 0), None);
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
     input.end_press();
     assert_eq!(
         input.take_events(),
-        vec![text_input_366_press(egui::Key::A, egui::Modifiers::NONE)]
+        vec![text_input_367_press(egui::Key::A, egui::Modifiers::NONE)]
     );
 
-    input.release(&text_input_366_stroke(TEXT_INPUT_366_KEY_A, "a", 0));
+    input.release(&text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0));
     assert_eq!(
         input.take_events(),
         vec![egui::Event::Key {
@@ -117295,8 +119246,8 @@ pub(crate) fn text_input_366_plain_typing_reads_as_key_then_text() {
 }
 
 #[test]
-pub(crate) fn text_input_366_clipboard_chords_are_their_own_events() {
-    let paste = || text_input_366_stroke(TEXT_INPUT_366_KEY_V, "v", TEXT_INPUT_366_COMMAND);
+pub(crate) fn text_input_367_clipboard_chords_are_their_own_events() {
+    let paste = || text_input_367_stroke(TEXT_INPUT_367_KEY_V, "v", TEXT_INPUT_367_COMMAND);
     let mut input = text_input::TextInput::default();
 
     // No field: straight to the key.
@@ -117308,12 +119259,12 @@ pub(crate) fn text_input_366_clipboard_chords_are_their_own_events() {
         "nothing to paste is no event"
     );
     input.press_without_ime(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_C, "c", TEXT_INPUT_366_COMMAND),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_C, "c", TEXT_INPUT_367_COMMAND),
         None,
     );
     assert_eq!(input.take_events(), vec![egui::Event::Copy]);
     input.press_without_ime(
-        text_input_366_stroke(0x07, "x", TEXT_INPUT_366_COMMAND),
+        text_input_367_stroke(0x07, "x", TEXT_INPUT_367_COMMAND),
         None,
     );
     assert_eq!(input.take_events(), vec![egui::Event::Cut]);
@@ -117329,10 +119280,10 @@ pub(crate) fn text_input_366_clipboard_chords_are_their_own_events() {
     );
 
     // ⇧⌘V is a chord of the keymap's, not a paste.
-    let shifted = text_input_366_stroke(
-        TEXT_INPUT_366_KEY_V,
+    let shifted = text_input_367_stroke(
+        TEXT_INPUT_367_KEY_V,
         "v",
-        TEXT_INPUT_366_COMMAND | TEXT_INPUT_366_SHIFT,
+        TEXT_INPUT_367_COMMAND | TEXT_INPUT_367_SHIFT,
     );
     assert_eq!(shifted.clipboard_chord(), None);
     input.begin_press(shifted, None);
@@ -117349,35 +119300,35 @@ pub(crate) fn text_input_366_clipboard_chords_are_their_own_events() {
 }
 
 #[test]
-pub(crate) fn text_input_366_a_stroke_names_its_key_as_winit_named_it() {
-    let latin = text_input_366_stroke(TEXT_INPUT_366_KEY_A, "a", 0);
+pub(crate) fn text_input_367_a_stroke_names_its_key_as_winit_named_it() {
+    let latin = text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0);
     assert_eq!(
         (latin.key, latin.physical_key, latin.text.as_deref()),
         (Some(egui::Key::A), Some(egui::Key::A), Some("a"))
     );
 
     // A Korean layout names no key egui knows: the position stands in.
-    let korean = text_input_366_stroke(TEXT_INPUT_366_KEY_C, "ㅊ", 0);
+    let korean = text_input_367_stroke(TEXT_INPUT_367_KEY_C, "ㅊ", 0);
     assert_eq!(korean.key, Some(egui::Key::C));
     assert_eq!(korean.text.as_deref(), Some("ㅊ"));
 
-    let question = text_input_366_stroke(TEXT_INPUT_366_KEY_SLASH, "?", TEXT_INPUT_366_SHIFT);
+    let question = text_input_367_stroke(TEXT_INPUT_367_KEY_SLASH, "?", TEXT_INPUT_367_SHIFT);
     assert_eq!(question.key, Some(egui::Key::Questionmark));
     assert_eq!(question.physical_key, Some(egui::Key::Slash));
     assert!(question.modifiers.shift);
 
     // Under ⌃ the key is named by what it types without it.
     let control_a = text_input::KeyStroke::from_appkit(
-        TEXT_INPUT_366_KEY_A,
+        TEXT_INPUT_367_KEY_A,
         "\u{1}",
         "a",
-        TEXT_INPUT_366_CONTROL,
+        TEXT_INPUT_367_CONTROL,
     );
     assert_eq!(control_a.key, Some(egui::Key::A));
     assert_eq!(control_a.text, None);
     assert!(control_a.modifiers.ctrl && !control_a.modifiers.command);
 
-    let command_c = text_input_366_stroke(TEXT_INPUT_366_KEY_C, "c", TEXT_INPUT_366_COMMAND);
+    let command_c = text_input_367_stroke(TEXT_INPUT_367_KEY_C, "c", TEXT_INPUT_367_COMMAND);
     assert!(command_c.modifiers.command && command_c.modifiers.mac_cmd);
     assert_eq!(
         command_c.clipboard_chord(),
@@ -117385,34 +119336,34 @@ pub(crate) fn text_input_366_a_stroke_names_its_key_as_winit_named_it() {
     );
 
     // Named keys are themselves whatever `characters` holds.
-    let enter = text_input_366_stroke(TEXT_INPUT_366_KEY_RETURN, "\r", 0);
+    let enter = text_input_367_stroke(TEXT_INPUT_367_KEY_RETURN, "\r", 0);
     assert_eq!((enter.key, enter.text), (Some(egui::Key::Enter), None));
-    let left = text_input_366_stroke(TEXT_INPUT_366_KEY_LEFT, "\u{f702}", 0);
+    let left = text_input_367_stroke(TEXT_INPUT_367_KEY_LEFT, "\u{f702}", 0);
     assert_eq!((left.key, left.text), (Some(egui::Key::ArrowLeft), None));
-    let space = text_input_366_stroke(TEXT_INPUT_366_KEY_SPACE, " ", 0);
+    let space = text_input_367_stroke(TEXT_INPUT_367_KEY_SPACE, " ", 0);
     assert_eq!(space.key, Some(egui::Key::Space));
     assert_eq!(space.text.as_deref(), Some(" "));
 
-    let keypad = text_input_366_stroke(0x53, "1", 0);
+    let keypad = text_input_367_stroke(0x53, "1", 0);
     assert_eq!(keypad.key, Some(egui::Key::Num1));
-    assert_eq!(text_input_366_stroke(0x6e, "", 0).key, None);
+    assert_eq!(text_input_367_stroke(0x6e, "", 0).key, None);
 }
 
 #[test]
-pub(crate) fn text_input_366_without_a_field_a_key_is_a_key() {
+pub(crate) fn text_input_367_without_a_field_a_key_is_a_key() {
     let mut input = text_input::TextInput::default();
-    input.press_without_ime(text_input_366_stroke(TEXT_INPUT_366_KEY_A, "a", 0), None);
+    input.press_without_ime(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
     assert_eq!(
         input.take_events(),
         vec![
-            text_input_366_press(egui::Key::A, egui::Modifiers::NONE),
+            text_input_367_press(egui::Key::A, egui::Modifiers::NONE),
             egui::Event::Text("a".into()),
         ]
     );
 
     // ⌘A selects; it does not type an 'a'.
     input.press_without_ime(
-        text_input_366_stroke(TEXT_INPUT_366_KEY_A, "a", TEXT_INPUT_366_COMMAND),
+        text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", TEXT_INPUT_367_COMMAND),
         None,
     );
     assert!(matches!(
@@ -117425,7 +119376,7 @@ pub(crate) fn text_input_366_without_a_field_a_key_is_a_key() {
 
     // The field goes away mid-composition: the pre-edit is cleared here, and
     // the input method is told once to drop its copy.
-    let mut leaving = text_input_366_composing("한");
+    let mut leaving = text_input_367_composing("한");
     leaving.set_ime_allowed(false);
     assert_eq!(
         leaving.take_events(),
@@ -117441,10 +119392,10 @@ pub(crate) fn text_input_366_without_a_field_a_key_is_a_key() {
 }
 
 #[test]
-pub(crate) fn text_input_366_marked_text_is_reported_in_characters() {
+pub(crate) fn text_input_367_marked_text_is_reported_in_characters() {
     let mut input = text_input::TextInput::default();
     input.set_ime_allowed(true);
-    input.begin_press(text_input_366_stroke(TEXT_INPUT_366_KEY_A, "a", 0), None);
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
     // 「😀」 is two UTF-16 units and one character: AppKit's offset 3 is the
     // second character's end.
     input.set_marked_text("😀にほ", (3, 1));
@@ -117460,7 +119411,7 @@ pub(crate) fn text_input_366_marked_text_is_reported_in_characters() {
     assert_eq!(input.marked_utf16_len(), 4);
 
     // Deleting the last marked character clears the pre-edit.
-    input.begin_press(text_input_366_stroke(0x33, "\u{7f}", 0), None);
+    input.begin_press(text_input_367_stroke(0x33, "\u{7f}", 0), None);
     input.set_marked_text("", (0, 0));
     input.end_press();
     assert_eq!(
@@ -117474,7 +119425,7 @@ pub(crate) fn text_input_366_marked_text_is_reported_in_characters() {
 }
 
 #[test]
-pub(crate) fn text_input_366_text_with_no_key_behind_it_is_typed() {
+pub(crate) fn text_input_367_text_with_no_key_behind_it_is_typed() {
     let mut input = text_input::TextInput::default();
     input.set_ime_allowed(true);
     // The emoji picker and dictation insert with no key down.
@@ -117482,9 +119433,9 @@ pub(crate) fn text_input_366_text_with_no_key_behind_it_is_typed() {
     assert_eq!(input.take_events(), vec![egui::Event::Text("😀".into())]);
 
     // `unmarkText` accepts what is marked.
-    let mut marked = text_input_366_composing("한");
+    let mut marked = text_input_367_composing("한");
     marked.unmark_text();
-    assert_eq!(marked.take_events(), vec![text_input_366_commit("한")]);
+    assert_eq!(marked.take_events(), vec![text_input_367_commit("한")]);
     assert_eq!(marked.marked_utf16_len(), 0);
     marked.unmark_text();
     assert!(marked.take_events().is_empty());

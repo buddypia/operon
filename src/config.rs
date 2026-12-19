@@ -1,4 +1,19 @@
 pub(crate) const APP_NAME: &str = "Operon";
+/// The development install beside the stable one (change 362). A process is
+/// the development install when its executable carries this name, which is
+/// what `scripts/package-macos.sh` gives the bundle's binary under `--dev`, or when
+/// `CHANNEL_ENV` says so, which is how `cargo run` and a command inside a
+/// development session's pane are told. Nothing names the stable install: it
+/// is whatever is not this, so a build from before the split is stable.
+pub(crate) const DEV_EXECUTABLE_NAME: &str = "OperonDev";
+pub(crate) const CHANNEL_ENV: &str = "OPERON_CHANNEL";
+pub(crate) const DEV_CHANNEL_VALUE: &str = "dev";
+/// The `ProjectDirs` application each install keeps its data under.
+pub(crate) const STABLE_DATA_APPLICATION: &str = "operon";
+pub(crate) const DEV_DATA_APPLICATION: &str = "operon-dev";
+/// The tmux server the development install's sessions live on (`tmux -L`).
+/// The stable install stays on the default server, where its sessions are.
+pub(crate) const DEV_TMUX_SOCKET: &str = "operon-dev";
 /// The prefix every managed tmux session is named with, and the only thing
 /// `is_safe_tmux_name` has to recognize one by. It gates opening a terminal,
 /// resizing a pane, and discovering unregistered sessions, so a name built from
@@ -659,6 +674,20 @@ pub(crate) const CLOSED_TAB_LIMIT: usize = 20;
 /// choice a person made.
 pub(crate) const CLAUDE_ACCOUNT_ENV: &str = "CLAUDE_CONFIG_DIR";
 pub(crate) const CODEX_ACCOUNT_ENV: &str = "CODEX_HOME";
+pub(crate) const GROK_ACCOUNT_ENV: &str = "GROK_HOME";
+pub(crate) const OPENCODE_CONFIG_ENV: &str = "XDG_CONFIG_HOME";
+pub(crate) const OPENCODE_DATA_ENV: &str = "XDG_DATA_HOME";
+pub(crate) const OPENCODE_STATE_ENV: &str = "XDG_STATE_HOME";
+pub(crate) const CLAUDE_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+pub(crate) const CODEX_API_KEY_ENV: &str = "OPENAI_API_KEY";
+pub(crate) const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
+pub(crate) const GROK_API_KEY_ENV: &str = "XAI_API_KEY";
+pub(crate) const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
+pub(crate) const GOOGLE_API_KEY_ENV: &str = "GOOGLE_API_KEY";
+pub(crate) const AZURE_OPENAI_API_KEY_ENV: &str = "AZURE_OPENAI_API_KEY";
+/// Subdirectory under Operon's data folder where managed Plan account profiles
+/// created from Settings live (`<data_dir>/accounts/<agent>/<id>`).
+pub(crate) const MANAGED_ACCOUNTS_DIRECTORY: &str = "accounts";
 /// Which directories hold a login, and which session used which. Beside the
 /// store rather than in it, because the store is a paused surface.
 pub(crate) const AGENT_ACCOUNTS_FILE_NAME: &str = "agent-accounts.json";

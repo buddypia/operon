@@ -110,6 +110,9 @@ pub(crate) enum BackgroundKey {
     TerminalInput(Uuid),
     TerminalResize(Uuid),
     TerminalClose(Uuid),
+    /// Asking whether a terminal whose tab was just closed is an idle shell
+    /// (change 365).
+    ClosedTerminalProbe(Uuid),
     FullHistoryImport(Uuid),
     NativeSessionResolution(Uuid),
     WorktreeMutation(Uuid),
@@ -173,6 +176,7 @@ impl BackgroundKey {
             | BackgroundKey::TerminalInput(id)
             | BackgroundKey::TerminalResize(id)
             | BackgroundKey::TerminalClose(id)
+            | BackgroundKey::ClosedTerminalProbe(id)
             | BackgroundKey::NativeSessionResolution(id)
             | BackgroundKey::CheckpointCapture(id, _)
             | BackgroundKey::Checkpoints(id)
@@ -312,6 +316,10 @@ pub(crate) enum BackgroundResult {
     SessionStopped {
         session_id: Uuid,
         result: UiResult<()>,
+    },
+    ClosedTerminalProbed {
+        session_id: Uuid,
+        idle: bool,
     },
     SessionOutput {
         session_id: Uuid,
@@ -546,9 +554,16 @@ pub(crate) struct OperonApp {
     /// Which registered login the next session runs under, or `None` for the
     /// machine's own — which is what every launch before change 031 did.
     pub(crate) agent_account_input: Option<Uuid>,
-    /// The two fields of the "add an account" row in settings.
+    /// The fields of the "add an account" form in settings.
     pub(crate) account_agent_input: String,
     pub(crate) account_name_input: String,
+    pub(crate) account_auth_mode_input: AccountAuthMode,
+    pub(crate) account_badge_input: AccountBadge,
+    pub(crate) account_color_input: AccountColor,
+    pub(crate) account_api_env_input: String,
+    pub(crate) account_source_env_input: String,
+    pub(crate) account_use_keychain_input: bool,
+    pub(crate) account_api_secret_input: String,
     pub(crate) agent_model_input: String,
     pub(crate) agent_mode_input: String,
     pub(crate) agent_effort_input: String,
@@ -1306,6 +1321,13 @@ impl OperonApp {
             agent_account_input: None,
             account_agent_input: "claude".to_owned(),
             account_name_input: String::new(),
+            account_auth_mode_input: AccountAuthMode::Plan,
+            account_badge_input: AccountBadge::Work,
+            account_color_input: AccountColor::Blue,
+            account_api_env_input: String::new(),
+            account_source_env_input: String::new(),
+            account_use_keychain_input: false,
+            account_api_secret_input: String::new(),
             agent_model_input,
             agent_mode_input,
             agent_effort_input,
@@ -1719,6 +1741,7 @@ impl OperonApp {
             self.managed_handoff_targets.clear();
         }
         self.selected_project = project_id;
+        self.apply_project_account_binding_to_launch();
     }
 
     pub(crate) fn request_system_action(
@@ -2564,6 +2587,9 @@ impl OperonApp {
                     if !self.is_layout_dragging() {
                         self.flush_terminal_resize(session_id);
                     }
+                }
+                BackgroundResult::ClosedTerminalProbed { session_id, idle } => {
+                    self.finish_closed_terminal_probe(session_id, idle);
                 }
                 BackgroundResult::TerminalClosed { session_id, result } => {
                     self.background_tasks
@@ -4124,12 +4150,16 @@ impl OperonApp {
             if first_look {
                 looked.push(id);
             }
+            // A session whose tab was closed gets no shell in its place
+            // (change 365): nobody would see it, and it would hold a terminal
+            // device until it was stopped by hand.
             let reopen_shell = !cancellation_pending
                 && self.tools.tmux
                 && !self.setup_sessions.contains(&id)
                 && next == Some(SessionStatus::Exited)
                 && is_interactive_terminal_session(&self.store.sessions[idx])
-                && queued_dependency_count(&self.store.sessions, id) == 0;
+                && queued_dependency_count(&self.store.sessions, id) == 0
+                && self.session_is_open(id);
             if reopen_shell {
                 reopen_shells.push(id);
             }
@@ -5030,6 +5060,16 @@ impl OperonApp {
         let account = self
             .agent_account_input
             .filter(|_| agent_supports_accounts(&self.selected_agent));
+        let group_id = self.project_group(project.id).map(|g| g.id);
+        if let Err(reason) = self.accounts.validate_launch_account(
+            project.id,
+            group_id,
+            &self.selected_agent,
+            account,
+        ) {
+            self.notice = Some(reason);
+            return;
+        }
         if let Err(reason) = account_ready_to_launch(&self.accounts, account) {
             self.notice = Some(reason);
             return;
@@ -6836,6 +6876,7 @@ impl OperonApp {
         // the process that held the previous one, and the events still in
         // flight from that process must not land on the new turn.
         let hooks = self.mint_hook_environment(session_id);
+        let account_unset = account_unset_variables(&self.accounts, account);
         let account = account_variables(&self.accounts, account);
         if focus == LaunchFocus::Keep {
             self.quiet_launches.insert(session_id);
@@ -6893,6 +6934,7 @@ impl OperonApp {
                 auto_approve,
                 hooks.as_ref(),
                 &account,
+                &account_unset,
             );
             BackgroundResult::SessionStarted { session_id, result }
         });
@@ -7335,12 +7377,12 @@ impl eframe::App for OperonApp {
         self.ui_port_stop_modal(ctx, palette);
         self.sync_visible_sessions_and_streams(focused);
         // Read last, once every field has had its say: whether the next key
-        // press is the input method's to see first (change 366).
+        // press is the input method's to see first (change 367).
         text_input::set_ime_allowed(ctx.output(|output| output.ime.is_some()));
     }
 
     /// What the keyboard produced since the last frame, which winit no longer
-    /// reports once `sys::install_text_input` has taken it over (change 366).
+    /// reports once `sys::install_text_input` has taken it over (change 367).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         text_input::drain_into(&mut raw_input.events);
     }
@@ -8159,66 +8201,6 @@ impl OperonApp {
                     error = error
                 ));
             }
-        }
-    }
-
-    /// Register a login: a name the person chose and a folder they pick.
-    ///
-    /// The folder picker is the only way in, because an account is a directory
-    /// that already exists and a typed path is a directory that might not.
-    /// Adding one re-runs the hook install, which is what puts the managed
-    /// entries into the new folder.
-    pub(crate) fn choose_agent_account_folder(&mut self) {
-        let selection = rfd::FileDialog::new()
-            .set_title(tr("アカウントのフォルダを選択"))
-            .pick_folder();
-        self.add_agent_account(selection);
-    }
-
-    /// The choice, separated from the dialog that made it, so that every
-    /// refusal is testable without a window — the same shape
-    /// `apply_project_folder_choice` already has.
-    pub(crate) fn add_agent_account(&mut self, selection: Option<PathBuf>) {
-        let Some(path) = selection else {
-            self.notice = Some(tr("アカウントの選択をキャンセルしました。").into());
-            return;
-        };
-        let agent = self.account_agent_input.clone();
-        let name = self.account_name_input.clone();
-        match register_account(&mut self.accounts, &agent, &name, &path) {
-            Ok(_) => {
-                if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
-                    self.notice = Some(tf!(
-                        "アカウントの記録を保存できませんでした: {error}",
-                        error = error
-                    ));
-                    return;
-                }
-                self.account_name_input.clear();
-                self.notice = Some(tf!("アカウント「{name}」を追加しました。", name = name));
-                // The hooks have to reach the new folder, or a session under it
-                // would run without any of them.
-                self.request_hook_apply(self.hooks_enabled);
-            }
-            Err(reason) => self.notice = Some(reason),
-        }
-    }
-
-    /// Remove a login. The folder is left exactly as it is — including the
-    /// managed hook entries, which the hook setting removes when it is turned
-    /// off and which are not this button's to take out of a directory the
-    /// person may still be using.
-    pub(crate) fn forget_agent_account(&mut self, id: Uuid) {
-        self.accounts.accounts.retain(|account| account.id != id);
-        self.accounts.sessions.retain(|record| record.account != id);
-        if self.agent_account_input == Some(id) {
-            self.agent_account_input = None;
-        }
-        if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
-            self.notice = Some(tf!(
-                "アカウントの記録を保存できませんでした: {error}",
-                error = error
-            ));
         }
     }
 

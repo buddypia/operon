@@ -191,10 +191,111 @@ pub(crate) struct MigrationOutcome {
     pub(crate) durability_retry_needed: bool,
 }
 
+/// Which install this process is (change 362). The two keep separate data
+/// directories and separate tmux servers, so a development build can run
+/// beside the stable one without reading or writing what the stable one owns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Channel {
+    Stable,
+    Dev,
+}
+
+impl Channel {
+    /// What an executable path and `CHANNEL_ENV` say. Either one is enough to
+    /// make a process the development install and nothing makes one stable, so
+    /// a development build can never be talked into the stable data.
+    pub(crate) fn detect(executable: Option<&Path>, requested: Option<&str>) -> Self {
+        let named = executable
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == DEV_EXECUTABLE_NAME);
+        if named || requested == Some(DEV_CHANNEL_VALUE) {
+            Self::Dev
+        } else {
+            Self::Stable
+        }
+    }
+
+    /// The `tmux -L` socket this install's sessions live on, or the default
+    /// server.
+    pub(crate) fn tmux_socket(self) -> Option<&'static str> {
+        match self {
+            Self::Stable => None,
+            Self::Dev => Some(DEV_TMUX_SOCKET),
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_CHANNEL_OVERRIDE: std::cell::Cell<Option<Channel>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The install this process is. Read once: neither the executable nor the
+/// environment it was started with changes while it runs. The suite is always
+/// the stable install unless a test says otherwise, whatever pane it runs in.
+pub(crate) fn channel() -> Channel {
+    #[cfg(test)]
+    {
+        TEST_CHANNEL_OVERRIDE
+            .with(std::cell::Cell::get)
+            .unwrap_or(Channel::Stable)
+    }
+    #[cfg(not(test))]
+    {
+        static CHANNEL: std::sync::OnceLock<Channel> = std::sync::OnceLock::new();
+        *CHANNEL.get_or_init(|| {
+            Channel::detect(
+                std::env::current_exe().ok().as_deref(),
+                std::env::var(CHANNEL_ENV).ok().as_deref(),
+            )
+        })
+    }
+}
+
+/// Runs `f` as the given install on this thread, as `with_test_language` does
+/// for the language.
+#[cfg(test)]
+pub(crate) fn with_test_channel<T>(channel: Channel, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Channel>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let previous = self.0;
+            TEST_CHANNEL_OVERRIDE.with(|cell| cell.set(previous));
+        }
+    }
+    let previous = TEST_CHANNEL_OVERRIDE.with(|cell| cell.replace(Some(channel)));
+    let _guard = Reset(previous);
+    f()
+}
+
 pub(crate) fn app_data_directory() -> PathBuf {
-    ProjectDirs::from("com", "local", "operon")
+    channel_data_directory(channel())
+}
+
+pub(crate) fn channel_data_directory(channel: Channel) -> PathBuf {
+    let (application, fallback) = match channel {
+        Channel::Stable => (STABLE_DATA_APPLICATION, ".operon"),
+        Channel::Dev => (DEV_DATA_APPLICATION, ".operon-dev"),
+    };
+    ProjectDirs::from("com", "local", application)
         .map(|dirs| dirs.data_local_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(".operon"))
+        .unwrap_or_else(|| PathBuf::from(fallback))
+}
+
+/// The stable install's copy of a file in this install's data directory: the
+/// same name, in the stable directory beside this one. Derived from the path
+/// rather than from the home folder so that it follows wherever the data
+/// directory was put.
+pub(crate) fn stable_data_file(data_file: &Path) -> Option<PathBuf> {
+    let directory = data_file.parent()?;
+    let stable = channel_data_directory(Channel::Stable);
+    Some(
+        directory
+            .parent()?
+            .join(stable.file_name()?)
+            .join(data_file.file_name()?),
+    )
 }
 
 pub(crate) fn app_data_file() -> PathBuf {
@@ -215,9 +316,16 @@ pub(crate) fn legacy_brand_data_directory() -> PathBuf {
 /// pre-versioned one keeps the newer of the two, and every candidate is only
 /// ever read: the originals stay in place as the pre-rename rollback path, the
 /// same way `store.json` survives the `store-v2.json` migration.
-pub(crate) fn legacy_app_data_files() -> [PathBuf; 3] {
+///
+/// None for the development install (change 362): what an earlier build left
+/// behind is the stable install's to import, and a development build that took
+/// it in would start from a copy of the very data it exists to stay out of.
+pub(crate) fn legacy_app_data_files() -> Vec<PathBuf> {
+    if channel() == Channel::Dev {
+        return Vec::new();
+    }
     let legacy_brand = legacy_brand_data_directory();
-    [
+    vec![
         legacy_brand.join("store-v2.json"),
         app_data_directory().join("store.json"),
         legacy_brand.join("store.json"),
@@ -276,7 +384,15 @@ impl std::error::Error for InstanceLockError {}
 /// two records at once — the exclusion one shared directory used to give for
 /// free. `None` on a Mac that never ran it: an absent directory means no other
 /// index to guard, and creating one here would invent a data location.
+///
+/// `None` for the development install too (change 362): it drives a tmux
+/// server of its own, so it has no sessions in common with that build, and
+/// holding this lock would stop it from running beside the stable install,
+/// which holds the same one.
 pub(crate) fn legacy_brand_instance_lock_file() -> Option<PathBuf> {
+    if channel() == Channel::Dev {
+        return None;
+    }
     let directory = legacy_brand_data_directory();
     directory
         .is_dir()

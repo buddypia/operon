@@ -12,20 +12,28 @@ pub(crate) use hooks::*;
 /// tmux runs first starts the server, which keeps that process's directory for
 /// as long as it lives; from `/` it can never be left in a deleted worktree
 /// (change 164).
+///
+/// The development install has a server of its own for the same reason
+/// (change 362): on the default one it would list the stable install's
+/// sessions as unregistered, and stop or resize them by name.
 pub(crate) fn tmux_command() -> Command {
     let mut command = Command::new("tmux");
     command.current_dir("/");
     command.env_remove("TMUX").env_remove("TMUX_PANE");
+    forget_pane_identity(&mut command);
     #[cfg(test)]
     {
-        command.args(["-L", &suite_tmux_socket()]);
         // A server's global environment is that of the tmux that started it,
         // and a run's first tmux now starts the run's server. Run from a shell
         // inside an Operon session, the suite would hand every pane that
-        // session's hook and account variables (change 363).
+        // session's account variables too (change 363); what the session says
+        // of its own panes is already gone, in every build (change 362).
         for key in MANAGED_TMUX_ENV_KEYS {
             command.env_remove(key);
         }
+    }
+    if let Some(socket) = tmux_socket() {
+        command.args(["-L", &socket]);
     }
     command.arg("-u");
     if std::env::var_os("LANG").is_none() {
@@ -35,6 +43,33 @@ pub(crate) fn tmux_command() -> Command {
         command.env("LC_ALL", "ja_JP.UTF-8");
     }
     command
+}
+
+/// Takes what an install tells its panes about themselves out of the
+/// environment `command` starts with (change 362). A process started in one of
+/// those panes carries it — a development build run from a stable pane, the
+/// suite — and a tmux server keeps the environment of the client that started
+/// it as the default for every pane it opens later: handed on, a pane opened
+/// without those variables would name the other install's session and socket.
+pub(crate) fn forget_pane_identity(command: &mut Command) {
+    for key in PANE_IDENTITY_ENV_KEYS {
+        command.env_remove(key);
+    }
+}
+
+/// The `-L` socket every tmux this process runs is given. A test gets its
+/// run's own (change 363), whatever install it is being run as, so no test
+/// reaches a server a person's sessions are on.
+pub(crate) fn tmux_socket() -> Option<String> {
+    #[cfg(test)]
+    let suite = Some(suite_tmux_socket());
+    #[cfg(not(test))]
+    let suite = None;
+    tmux_socket_for(suite, channel())
+}
+
+pub(crate) fn tmux_socket_for(suite: Option<String>, install: Channel) -> Option<String> {
+    suite.or_else(|| install.tmux_socket().map(str::to_owned))
 }
 
 /// The suite's tmux server: one per run, named for the process whose end releases
@@ -438,6 +473,98 @@ pub(crate) fn parse_pane_process_health(listing: &str) -> Option<PaneProcessHeal
     })
 }
 
+/// The shells a plain terminal can be waiting in. `exec "$SHELL" -l` leaves the
+/// pane's one process under one of these names, with or without the leading
+/// `-` a login shell may carry.
+const IDLE_SHELLS: [&str; 9] = [
+    "zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu",
+];
+
+/// Whether a pane's terminal device holds nothing but a shell waiting at its
+/// prompt (change 365): one process on the device, a shell, leading the
+/// foreground group and not stopped. A command in the foreground, a job in the
+/// background, or a line that cannot be read all say no. The answer ends the
+/// terminal, so doubt keeps it running.
+pub(crate) fn pane_holds_only_an_idle_shell(listing: &str) -> bool {
+    let mut lines = listing.lines().filter(|line| !line.trim().is_empty());
+    let (Some(only), None) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let Some((pid, _, pgid, tpgid, stat, _, comm)) = parse_extended_ps_rows(only).next() else {
+        return false;
+    };
+    let executable = comm.rsplit('/').next().unwrap_or(comm);
+    let shell = executable.strip_prefix('-').unwrap_or(executable);
+    pid == pgid && pgid == tpgid && !stat.starts_with(['T', 'Z']) && IDLE_SHELLS.contains(&shell)
+}
+
+/// The process that started the tmux client `client`, read from the processes
+/// on the client's own device. `None` when the client is no longer there.
+pub(crate) fn client_parent(listing: &str, client: u32) -> Option<u32> {
+    parse_extended_ps_rows(listing)
+        .find(|row| row.0 == client)
+        .map(|row| row.1)
+}
+
+/// Whether somebody else is looking at the terminal `name`: a client on a
+/// terminal device that this process did not start — Terminal.app opened from
+/// the header menu, a second Operon showing the same session. A control client
+/// has no device and is nobody's screen. Doubt says yes.
+fn tmux_terminal_has_a_foreign_client(name: &str) -> bool {
+    let mut clients = tmux_command();
+    clients.args([
+        "list-clients",
+        "-t",
+        name,
+        "-F",
+        "#{client_pid} #{client_tty}",
+    ]);
+    let Ok(output) = run_command_with_timeout(&mut clients, Duration::from_secs(5)) else {
+        return true;
+    };
+    if !output.status.success() {
+        return true;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().split_once(' '))
+        .any(|(pid, tty)| {
+            let (Ok(pid), Some(device)) = (pid.parse::<u32>(), pane_device(tty)) else {
+                return true;
+            };
+            pane_device_processes(device)
+                .and_then(|processes| client_parent(&processes, pid))
+                .is_some_and(|parent| parent != std::process::id())
+        })
+}
+
+/// Whether the terminal `name` is one pane holding an idle shell that nobody
+/// else is looking at, read from the processes on that pane's device. A
+/// session split into several panes, or one tmux cannot list, is not idle.
+pub(crate) fn tmux_terminal_is_idle(name: &str) -> bool {
+    let mut panes = tmux_command();
+    panes.args(["list-panes", "-s", "-t", name, "-F", "#{pane_tty}"]);
+    let Ok(output) = run_command_with_timeout(&mut panes, Duration::from_secs(5)) else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    if listing
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+        != 1
+    {
+        return false;
+    }
+    pane_device(&listing)
+        .and_then(pane_device_processes)
+        .is_some_and(|processes| pane_holds_only_an_idle_shell(&processes))
+        && !tmux_terminal_has_a_foreign_client(name)
+}
+
 /// The terminal device of the first pane `list-panes -F '#{pane_tty}'`
 /// printed, as `ps -t` takes it: `ttys012` for `/dev/ttys012`. Anything but a
 /// plain device name is refused, since `ps` would read it as an option or a
@@ -646,6 +773,7 @@ pub(crate) fn launch_stored_session(
     // module so the tmux layer stays a layer that starts sessions rather than
     // one that knows what an account is.
     account: &[(&'static str, String)],
+    unset_environment: &[&'static str],
 ) -> UiResult<Option<String>> {
     let worktree_path = session
         .worktree_path
@@ -683,11 +811,12 @@ pub(crate) fn launch_stored_session(
                 executable = executable
             ));
         }
-        start_tmux_agent_session(
+        start_tmux_agent_session_with_unset(
             &session.tmux_name,
             &worktree_path,
             &agent_shell_command(&command, &session.goal),
             &session_variables(hooks, account),
+            unset_environment,
         )
         .map_err(|error| error.to_string())?;
         if auto_approve_workspace_prompts {
@@ -751,6 +880,12 @@ pub(crate) fn session_variables_with_path(
 ) -> Vec<(&'static str, String)> {
     let mut variables = hook_variables(hooks);
     variables.extend(account.iter().cloned());
+    // A command in the pane that runs an Operon by another name — `cargo run`,
+    // or the stable bundle's `knowledge search` — is the development install
+    // there too, and reads the data this session belongs to (change 362).
+    if channel() == Channel::Dev {
+        variables.push((CHANNEL_ENV, DEV_CHANNEL_VALUE.to_owned()));
+    }
     // The PATH `tool_available` checked the command against (changes 327, 346).
     // A tmux server started earlier by another program keeps that program's
     // PATH, which could run a different `codex` than the one Operon found.
@@ -765,6 +900,16 @@ pub(crate) fn start_tmux_agent_session(
     cwd: &Path,
     command: &str,
     environment: &[(&'static str, String)],
+) -> Result<()> {
+    start_tmux_agent_session_with_unset(name, cwd, command, environment, &[])
+}
+
+pub(crate) fn start_tmux_agent_session_with_unset(
+    name: &str,
+    cwd: &Path,
+    command: &str,
+    environment: &[(&'static str, String)],
+    unset_environment: &[&'static str],
 ) -> Result<()> {
     // tmux destroys a window whose command exits while retain-on-exit is still
     // off, taking the agent's exit status and its error output with it. An
@@ -786,7 +931,18 @@ pub(crate) fn start_tmux_agent_session(
     if !created.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&created.stderr).to_string()));
     }
+    let unset_steps = unset_environment
+        .iter()
+        .map(|key| TmuxStep::required(["set-environment", "-u", "-t", name, key]))
+        .collect::<Vec<_>>();
     if let Err(error) = configure_tmux_session(name)
+        .and_then(|()| {
+            if unset_steps.is_empty() {
+                Ok(())
+            } else {
+                run_tmux_steps(&unset_steps)
+            }
+        })
         .and_then(|()| retire_tmux_placeholder(name))
         .and_then(|()| respawn_tmux_pane(name, cwd, command))
     {
@@ -1030,7 +1186,17 @@ pub(crate) fn dead_pane_reopen_steps(
     steps
 }
 
-pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
+/// What an install sets in a session to tell its panes which session they are
+/// and where its hooks listen.
+pub(crate) const PANE_IDENTITY_ENV_KEYS: [&str; 5] = [
+    HOOK_SESSION_ENV,
+    HOOK_LAUNCH_ENV,
+    HOOK_ENDPOINT_ENV,
+    HOOK_SOCKET_ENV,
+    HOOK_EXECUTABLE_ENV,
+];
+
+pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 11] = [
     HOOK_SESSION_ENV,
     HOOK_LAUNCH_ENV,
     HOOK_ENDPOINT_ENV,
@@ -1038,6 +1204,10 @@ pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 7] = [
     HOOK_EXECUTABLE_ENV,
     CLAUDE_ACCOUNT_ENV,
     CODEX_ACCOUNT_ENV,
+    GROK_ACCOUNT_ENV,
+    OPENCODE_CONFIG_ENV,
+    OPENCODE_DATA_ENV,
+    OPENCODE_STATE_ENV,
 ];
 
 pub(crate) fn tmux_session_environment_steps(
@@ -2196,13 +2366,36 @@ pub(crate) fn open_tmux(name: &str) -> Result<()> {
     if !is_safe_tmux_name(name) {
         return Err(anyhow!(tf!("管理ターミナル名が不正です")));
     }
-    let script = format!(
-        "tell application \"Terminal\" to do script \"tmux attach -t {}\"",
-        name.replace('"', "\\\"")
-    );
+    let script = terminal_attach_script(name, tmux_socket().as_deref());
     let mut command = Command::new("osascript");
     command.args(["-e", &script]);
     run_system_command(&mut command).context(tr("ターミナルに tmux への接続を依頼"))
+}
+
+/// What Terminal.app is asked to run. It starts a tmux of its own, which has
+/// to be pointed at the server the session is on (change 362).
+pub(crate) fn terminal_attach_script(name: &str, socket: Option<&str>) -> String {
+    let server = socket.map_or_else(String::new, |socket| format!("-L {socket} "));
+    format!(
+        "tell application \"Terminal\" to do script \"tmux {server}attach -t {}\"",
+        name.replace('"', "\\\"")
+    )
+}
+
+/// Opens Terminal.app with the Plan account's isolated environment variables
+/// exported and launches the CLI's interactive login command.
+pub(crate) fn open_account_login_in_terminal(account: &AgentAccount) -> Result<()> {
+    let Some(shell_cmd) = account_login_shell_command(account) else {
+        return Err(anyhow!(tr(
+            "このアカウントはログインコマンドに対応していません。"
+        )));
+    };
+    let escaped = shell_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+    let script =
+        format!("tell application \"Terminal\"\nactivate\ndo script \"{escaped}\"\nend tell");
+    let mut command = Command::new("osascript");
+    command.args(["-e", &script]);
+    run_system_command(&mut command).context(tr("ターミナルでログイン画面を開く"))
 }
 /// The only place a managed tmux session gets its name. It sat inline at five
 /// call sites, which is how the name the app wrote and the prefix

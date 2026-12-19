@@ -1,4 +1,4 @@
-//! The keyboard and the input method, read by Operon itself (change 366).
+//! The keyboard and the input method, read by Operon itself (change 367).
 //!
 //! winit answers AppKit's `NSTextInputClient` calls with a state machine that
 //! decides from the state it is in whether a call belongs to a composition, and

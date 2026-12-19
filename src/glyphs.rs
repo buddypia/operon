@@ -37,6 +37,16 @@ pub(crate) const ICON_AVAILABLE: &str = icons::CHECK;
 pub(crate) const ICON_UNAVAILABLE: &str = icons::X;
 pub(crate) const ICON_SKILL: &str = icons::SPARKLE;
 pub(crate) const ICON_NOTICE: &str = icons::INFO;
+/// Account profile badges, lock, and login icons.
+pub(crate) const ICON_ACCOUNT_USER: &str = icons::USER;
+pub(crate) const ICON_ACCOUNT_WORK: &str = icons::BRIEFCASE;
+pub(crate) const ICON_ACCOUNT_PERSONAL: &str = icons::HOUSE;
+pub(crate) const ICON_ACCOUNT_API: &str = icons::KEY;
+pub(crate) const ICON_ACCOUNT_TEAM: &str = icons::USERS;
+pub(crate) const ICON_ACCOUNT_STAR: &str = icons::STAR;
+pub(crate) const ICON_ACCOUNT_SHIELD: &str = icons::SHIELD;
+pub(crate) const ICON_LOCK: &str = icons::LOCK_SIMPLE;
+pub(crate) const ICON_LOGIN: &str = icons::SIGN_IN;
 
 /// The editor's own marks. A file gets one of three faces — plain text,
 /// Markdown, or source — because that is the distinction a person makes when
@@ -180,6 +190,15 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_UNAVAILABLE", ICON_UNAVAILABLE),
     ("ICON_SKILL", ICON_SKILL),
     ("ICON_NOTICE", ICON_NOTICE),
+    ("ICON_ACCOUNT_USER", ICON_ACCOUNT_USER),
+    ("ICON_ACCOUNT_WORK", ICON_ACCOUNT_WORK),
+    ("ICON_ACCOUNT_PERSONAL", ICON_ACCOUNT_PERSONAL),
+    ("ICON_ACCOUNT_API", ICON_ACCOUNT_API),
+    ("ICON_ACCOUNT_TEAM", ICON_ACCOUNT_TEAM),
+    ("ICON_ACCOUNT_STAR", ICON_ACCOUNT_STAR),
+    ("ICON_ACCOUNT_SHIELD", ICON_ACCOUNT_SHIELD),
+    ("ICON_LOCK", ICON_LOCK),
+    ("ICON_LOGIN", ICON_LOGIN),
     ("ICON_FILE", ICON_FILE),
     ("ICON_FILE_MARKDOWN", ICON_FILE_MARKDOWN),
     ("ICON_FILE_CODE", ICON_FILE_CODE),
