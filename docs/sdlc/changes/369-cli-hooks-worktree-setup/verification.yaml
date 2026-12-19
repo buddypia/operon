@@ -1,0 +1,15 @@
+# The evidence for change 369. Format: docs/sdlc/templates/verification.yaml.
+digest: "19145341622b1740"
+
+obligations:
+  - I1 empirical-test :: cargo test --locked fresh_install_hook_settings_default_to_opt_in_while_legacy_file_stays_enabled
+  - I2 empirical-test :: cargo test --locked hook_events_include_cwd_changed_for_claude_and_grok_and_never_worktree_create
+  - I3 empirical-test :: cargo test --locked hook_scripts_report_escaped_cwd_and_pass_sh_syntax
+  - I4 empirical-test :: cargo test --locked statusline_wrap_existing_preserves_user_output_forwards_telemetry_and_restores_on_remove
+  - I5 empirical-test :: cargo test --locked statusline_operon_display_renders_without_jq
+  - I6 empirical-test :: cargo test --locked antigravity_statusline_installs_with_stack_with_default_and_removes_cleanly
+  - I7 empirical-test :: cargo test --locked codex_tui_statusline_preset_updates_only_tui_table_safely
+  - I8 empirical-test :: cargo test --locked branch_and_worktree_auto_rename_respects_manual_names_and_mainline_branches
+  - I9 empirical-test :: cargo test --locked settings_agents_shows_hooks_setup_explanation_and_actions
+  - I10 formal-model :: cargo test --locked model_check_369_session_auto_named_and_hook_settings_round_trip
+  - I11 empirical-mutation :: python3 docs/sdlc/changes/369-cli-hooks-worktree-setup/mutations.py

@@ -16,6 +16,7 @@
 13. Other files in the directory (owned by their features): `store-v2.json.pending-cancellations.json`, `recent-agent-settings.json`, `session-order.json`, `agent-accounts.json`, `keybindings.json`, `diff-comments.json`, `setup-trust.json`, `approved-scripts/`, `agent-hooks/`, `shared-sessions/`, `knowledge/`, `models/`, `.operon-instance.lock`.
 14. Every child process goes through `src/exec.rs`: `run_command_with_timeout` caps stdout at `COMMAND_OUTPUT_MAX_BYTES` (8 MiB) and stderr at `COMMAND_ERROR_MAX_BYTES` (256 KiB); overflowing stdout is an error 「コマンド出力が安全上限の {p0} KiB を超えました」, overflowing stderr is truncated with a marker. `run_command_cancellable` reports `CommandCancelled` when stopped.
 15. `reveal_path`, `open_path` and `open_url` in `src/sys.rs` run `open` through `run_system_command`; notifications use the native macOS API with an AppleScript fallback when the app is not bundled.
+16. `Session.auto_named` is persisted with `#[serde(default)]` so older session records default to `false` and preserve manual tab names. `agent-hooks/settings.json` (`HookSettings`) defaults to opt-in (`enabled: false, setup_completed: false`) when absent on a fresh install, while existing files without `setup_completed` deserialize as enabled and completed. Pinned by `model_check_369_session_auto_named_and_hook_settings_round_trip`, `fresh_install_hook_settings_default_to_opt_in_while_legacy_file_stays_enabled`.
 
 ## States
 - Store file absent: `Store::default()`.

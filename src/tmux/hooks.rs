@@ -135,6 +135,7 @@ pub(crate) fn hook_events(provider: CliProvider) -> &'static [(&'static str, boo
             ("Stop", false),
             ("StopFailure", false),
             ("PostCompact", false),
+            ("CwdChanged", false),
             ("PreToolUse", true),
             ("PostToolUse", true),
             ("PostToolUseFailure", true),
@@ -161,6 +162,7 @@ pub(crate) fn hook_events(provider: CliProvider) -> &'static [(&'static str, boo
             ("UserPromptSubmit", false),
             ("Stop", false),
             ("StopFailure", false),
+            ("CwdChanged", false),
             ("PreToolUse", true),
             ("PostToolUse", true),
             ("PostToolUseFailure", true),
@@ -288,8 +290,39 @@ fi
 if [ ! -S "${HOOK_SOCKET_ENV}" ]; then
   exit 0
 fi
-printf '{{"source":"{source}","session":"%s","token":"%s","event":"%s","payload":%s}}' \
-  "${HOOK_SESSION_ENV}" "${HOOK_LAUNCH_ENV}" "${HOOK_EVENT_ENV}" "$payload" \
+raw_cwd=$(pwd -P 2>/dev/null || pwd 2>/dev/null || :)
+cwd=''
+rest=$raw_cwd
+while [ -n "$rest" ]; do
+  case "$rest" in
+    *\\*)
+      chunk=${{rest%%\\*}}
+      cwd="${{cwd}}${{chunk}}\\\\"
+      rest=${{rest#*\\}}
+      ;;
+    *)
+      cwd="${{cwd}}${{rest}}"
+      rest=''
+      ;;
+  esac
+done
+rest=$cwd
+cwd=''
+while [ -n "$rest" ]; do
+  case "$rest" in
+    *\"*)
+      chunk=${{rest%%\"*}}
+      cwd="${{cwd}}${{chunk}}\\\""
+      rest=${{rest#*\"}}
+      ;;
+    *)
+      cwd="${{cwd}}${{rest}}"
+      rest=''
+      ;;
+  esac
+done
+printf '{{"source":"{source}","session":"%s","token":"%s","event":"%s","cwd":"%s","payload":%s}}' \
+  "${HOOK_SESSION_ENV}" "${HOOK_LAUNCH_ENV}" "${HOOK_EVENT_ENV}" "$cwd" "$payload" \
   | curl -sS -X POST --unix-socket "${HOOK_SOCKET_ENV}" http://localhost/hook \
       --connect-timeout 0.5 --max-time 1.5 \
       -H 'Content-Type: application/json' \
@@ -330,6 +363,33 @@ pub(crate) enum HookInstallState {
     Failed(String),
 }
 
+/// How Operon configures a CLI's `statusLine` slot (Claude Code & Antigravity).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StatusLineMode {
+    /// Silent telemetry reader only when the slot is free (never overwrites user statusLine).
+    #[default]
+    TelemetrySilent,
+    /// Compact zero-dependency Operon status line + telemetry (only when slot is free or ours).
+    OperonDisplay,
+    /// Wrap an existing user statusLine command so their output stays identical while
+    /// Operon also receives telemetry; restores original command on removal/mode switch.
+    WrapExisting,
+    /// Do not install or manage any statusLine.
+    Off,
+}
+
+/// Per-CLI statusLine registration status reported to the setup UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum StatusLineInstallState {
+    Installed,
+    Wrapped(String),
+    UserOwned(String),
+    BuiltinOnly,
+    #[default]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HookInstall {
     pub(crate) provider: CliProvider,
@@ -338,20 +398,53 @@ pub(crate) struct HookInstall {
     /// into, already in the person's words: the install skips such a folder
     /// rather than creating it, and this is where the skip is said.
     pub(crate) missing_accounts: Vec<String>,
+    pub(crate) statusline_state: StatusLineInstallState,
 }
 
-/// Operon's own note beside the scripts: whether the mechanism is on, and the
-/// exact Codex trust keys the last install wrote, so removal deletes those and
+/// Operon's own note beside the scripts: whether the mechanism is on, setup
+/// preferences for tab renaming / worktree sync / statusLine, and the exact
+/// Codex trust keys the last install wrote, so removal deletes those and
 /// nothing a person approved themselves.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct HookSettings {
     #[serde(default = "hooks_enabled_by_default")]
     pub(crate) enabled: bool,
     #[serde(default)]
     pub(crate) codex_trust_keys: Vec<String>,
+    /// Existing `settings.json` files without this key deserialize as `true`
+    /// (existing users are undisturbed); a brand-new install with no file yet
+    /// starts with `enabled: false, setup_completed: false` (OSS opt-in).
+    #[serde(default = "default_true")]
+    pub(crate) setup_completed: bool,
+    #[serde(default = "default_true")]
+    pub(crate) auto_rename_tab_on_worktree: bool,
+    #[serde(default = "default_true")]
+    pub(crate) auto_sync_worktree_path: bool,
+    #[serde(default = "default_true")]
+    pub(crate) shorten_branch_tab_name: bool,
+    #[serde(default)]
+    pub(crate) statusline_mode: StatusLineMode,
+}
+
+impl Default for HookSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            codex_trust_keys: Vec::new(),
+            setup_completed: false,
+            auto_rename_tab_on_worktree: true,
+            auto_sync_worktree_path: true,
+            shorten_branch_tab_name: true,
+            statusline_mode: StatusLineMode::TelemetrySilent,
+        }
+    }
 }
 
 pub(crate) fn hooks_enabled_by_default() -> bool {
+    true
+}
+
+pub(crate) fn default_true() -> bool {
     true
 }
 
@@ -365,13 +458,7 @@ pub(crate) fn load_hook_settings(data_file: &Path) -> HookSettings {
 pub(crate) fn load_hook_settings_reporting(data_file: &Path) -> (HookSettings, Option<PathBuf>) {
     let (settings, aside) =
         read_sidecar_or_set_aside(&hook_settings_path(data_file), HOOK_SETTINGS_MAX_BYTES);
-    (
-        settings.unwrap_or(HookSettings {
-            enabled: hooks_enabled_by_default(),
-            codex_trust_keys: Vec::new(),
-        }),
-        aside,
-    )
+    (settings.unwrap_or_default(), aside)
 }
 
 pub(crate) fn save_hook_settings(data_file: &Path, settings: &HookSettings) -> Result<()> {
@@ -414,6 +501,15 @@ pub(crate) fn write_hook_runtime(
         let reader = statusline_script_path(data_file);
         write_file_atomically(&reader, statusline_script().as_bytes())?
             .accept_best_effort_dir_sync();
+        fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
+    }
+    if providers.contains(&CliProvider::Gemini) {
+        let reader = antigravity_statusline_script_path(data_file);
+        write_file_atomically(
+            &reader,
+            antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None).as_bytes(),
+        )?
+        .accept_best_effort_dir_sync();
         fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
@@ -541,7 +637,10 @@ fn keep_first_backup(path: &Path, backup: &Path) -> Result<()> {
 /// entries, so its handlers keep the shape they were trusted in.
 pub(crate) fn hook_runs_async(provider: CliProvider, event: &str) -> bool {
     provider == CliProvider::Claude
-        && matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure")
+        && matches!(
+            event,
+            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "CwdChanged"
+        )
 }
 
 fn managed_handler(command: String, run_async: bool) -> serde_json::Value {
@@ -769,6 +868,62 @@ pub(crate) fn antigravity_hooks_path(home: &Path) -> PathBuf {
         .join(GEMINI_HOOKS_FILE)
 }
 
+pub(crate) fn antigravity_settings_path(home: &Path) -> PathBuf {
+    home.join(GEMINI_STORE_DIRECTORY)
+        .join(GEMINI_ANTIGRAVITY_CLI_DIRECTORY)
+        .join(GEMINI_SETTINGS_FILE)
+}
+
+/// Every settings file Operon will touch on this machine for the currently
+/// installed CLIs and chosen statusLine mode. Shown transparently in the setup UI.
+pub(crate) fn hook_target_files(
+    home: &Path,
+    tools: &ToolStatus,
+    accounts: &AgentAccounts,
+    statusline_mode: StatusLineMode,
+) -> Vec<(CliProvider, PathBuf)> {
+    let mut files = Vec::new();
+    for provider in [
+        CliProvider::Claude,
+        CliProvider::Codex,
+        CliProvider::Gemini,
+        CliProvider::Grok,
+    ] {
+        if !tools.agent_available(provider.agent()) {
+            continue;
+        }
+        match provider {
+            CliProvider::Claude => {
+                for root in account_roots(provider, home, accounts) {
+                    files.push((provider, claude_settings_in(&root)));
+                }
+            }
+            CliProvider::Codex => {
+                for root in account_roots(provider, home, accounts) {
+                    files.push((provider, codex_hooks_in(&root)));
+                    files.push((provider, codex_config_in(&root)));
+                }
+            }
+            CliProvider::Gemini => {
+                files.push((provider, antigravity_hooks_path(home)));
+                let settings = antigravity_settings_path(home);
+                if statusline_mode != StatusLineMode::Off
+                    && (settings.exists() || settings.parent().is_some_and(Path::is_dir))
+                {
+                    files.push((provider, settings));
+                }
+            }
+            CliProvider::Grok => {
+                for root in account_roots(provider, home, accounts) {
+                    files.push((provider, grok_hooks_path(&root)));
+                }
+            }
+            CliProvider::OpenCode => {}
+        }
+    }
+    files
+}
+
 /// `GROK_HOME`, as Grok Build itself reads it, or `~/.grok`.
 pub(crate) fn grok_config_root(home: &Path) -> PathBuf {
     std::env::var_os("GROK_HOME")
@@ -783,13 +938,31 @@ pub(crate) fn grok_hooks_path(root: &Path) -> PathBuf {
     root.join(GROK_HOOKS_DIRECTORY).join(GROK_HOOKS_FILE)
 }
 
+#[cfg(test)]
 pub(crate) fn install_claude_hooks(data_file: &Path, root: &Path, remove_only: bool) -> Result<()> {
+    let _ = install_claude_hooks_with_mode(
+        data_file,
+        root,
+        remove_only,
+        StatusLineMode::TelemetrySilent,
+        true,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn install_claude_hooks_with_mode(
+    data_file: &Path,
+    root: &Path,
+    remove_only: bool,
+    mode: StatusLineMode,
+    write_script: bool,
+) -> Result<StatusLineInstallState> {
     let path = claude_settings_in(root);
     if remove_only && !path.exists() {
-        return Ok(());
+        return Ok(StatusLineInstallState::Off);
     }
     if stable_install_holds(data_file, CliProvider::Claude) {
-        return Ok(());
+        return Ok(StatusLineInstallState::Off);
     }
     let script = hook_script_path(data_file, CliProvider::Claude);
     let mut settings = read_json_object(&path)?;
@@ -800,9 +973,28 @@ pub(crate) fn install_claude_hooks(data_file: &Path, root: &Path, remove_only: b
     // the reader out of each account after the first (change 203).
     let reader = statusline_script_path(data_file);
     let marker = statusline_marker_path(data_file, &path);
+    let wrap_record = statusline_wrap_record_path(data_file, &path);
     let installed_before = marker.exists();
     let ours_before = statusline_slot(&settings, &reader, installed_before) == StatusLineSlot::Ours;
-    apply_statusline(&mut settings, &reader, installed_before, !remove_only);
+    let effective_enable = !remove_only && mode != StatusLineMode::Off;
+    let (statusline_state, script_to_write) = manage_statusline_slot(
+        &mut settings,
+        &reader,
+        installed_before,
+        effective_enable,
+        mode,
+        &wrap_record,
+        false,
+        write_script,
+    );
+    if write_script {
+        if let Some((script_mode, wrapped_cmd)) = script_to_write {
+            let content = statusline_script_for(script_mode, wrapped_cmd.as_deref());
+            ensure_hook_directory(&reader)?;
+            write_file_atomically(&reader, content.as_bytes())?.accept_best_effort_dir_sync();
+            fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
+        }
+    }
     write_json_object(&path, &settings)?;
     // Only once the file says so. The marker means "the reader has been in
     // this slot": written when it is seen there, never for a slot somebody
@@ -814,10 +1006,225 @@ pub(crate) fn install_claude_hooks(data_file: &Path, root: &Path, remove_only: b
         if !installed_before {
             let _ = write_file_atomically(&marker, b"");
         }
-    } else if ours_before && remove_only {
+    } else if ours_before && !effective_enable {
         let _ = fs::remove_file(&marker);
     }
-    Ok(())
+    Ok(statusline_state)
+}
+
+pub(crate) fn statusline_wrap_record_path(data_file: &Path, settings: &Path) -> PathBuf {
+    let digest = sha256_hex(settings.to_string_lossy().as_bytes());
+    hook_directory(data_file).join(format!(
+        "{STATUSLINE_WRAP_PREFIX}{}{STATUSLINE_WRAP_SUFFIX}",
+        &digest[..16]
+    ))
+}
+
+fn read_wrap_record(path: &Path) -> Option<serde_json::Value> {
+    let raw = fs::read(path).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn command_is_operon_statusline(command: &str) -> bool {
+    command.contains(STATUSLINE_SCRIPT_FILE_NAME)
+        || command.contains(ANTIGRAVITY_STATUSLINE_SCRIPT_FILE_NAME)
+        || command.contains(&format!("{HOOK_DIRECTORY}/"))
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Manages one `statusLine` JSON slot (Claude Code or Antigravity) across all
+/// `StatusLineMode`s, preserving/restoring any wrapped user entry via `wrap_record`.
+/// Returns the resulting UI state and, if the script file should be written,
+/// `(mode, wrapped_command)`.
+#[allow(clippy::too_many_arguments)]
+fn manage_statusline_slot(
+    settings: &mut serde_json::Map<String, serde_json::Value>,
+    script: &Path,
+    installed_before: bool,
+    enable: bool,
+    mode: StatusLineMode,
+    wrap_record: &Path,
+    is_antigravity: bool,
+    allow_wrap_write: bool,
+) -> (
+    StatusLineInstallState,
+    Option<(StatusLineMode, Option<String>)>,
+) {
+    let slot = statusline_slot(settings, script, installed_before);
+    let saved_original = read_wrap_record(wrap_record);
+    let existing_entry = settings.get("statusLine").cloned();
+    let existing_cmd = existing_entry
+        .as_ref()
+        .and_then(|v| v.get("command"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+
+    let make_entry = |base: Option<&serde_json::Value>, stack_default: bool| {
+        if is_antigravity {
+            let mut obj = base
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            obj.insert("type".to_owned(), serde_json::json!("command"));
+            obj.insert(
+                "command".to_owned(),
+                serde_json::json!(script.display().to_string()),
+            );
+            obj.entry("enabled".to_owned())
+                .or_insert(serde_json::json!(true));
+            obj.entry("padding".to_owned())
+                .or_insert(serde_json::json!(0));
+            if base.is_none() {
+                obj.insert(
+                    "stack_with_default".to_owned(),
+                    serde_json::json!(stack_default),
+                );
+            }
+            serde_json::Value::Object(obj)
+        } else {
+            serde_json::json!({
+                "type": "command",
+                "command": script.display().to_string(),
+            })
+        }
+    };
+
+    if !enable || mode == StatusLineMode::Off {
+        if slot == StatusLineSlot::Ours {
+            if let Some(original) = saved_original {
+                settings.insert("statusLine".to_owned(), original);
+                let _ = fs::remove_file(wrap_record);
+                return (StatusLineInstallState::Off, None);
+            }
+            settings.remove("statusLine");
+        }
+        return (StatusLineInstallState::Off, None);
+    }
+
+    match mode {
+        StatusLineMode::Off => (StatusLineInstallState::Off, None),
+        StatusLineMode::TelemetrySilent => {
+            if slot == StatusLineSlot::Ours {
+                if let Some(original) = saved_original {
+                    let cmd = original
+                        .get("command")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    settings.insert("statusLine".to_owned(), original);
+                    let _ = fs::remove_file(wrap_record);
+                    return (StatusLineInstallState::UserOwned(cmd), None);
+                }
+                if is_antigravity {
+                    settings.insert("statusLine".to_owned(), make_entry(None, true));
+                }
+                return (
+                    StatusLineInstallState::Installed,
+                    Some((StatusLineMode::TelemetrySilent, None)),
+                );
+            }
+            match slot {
+                StatusLineSlot::Theirs => match existing_cmd {
+                    Some(cmd) if !cmd.is_empty() => (StatusLineInstallState::UserOwned(cmd), None),
+                    _ => (StatusLineInstallState::Off, None),
+                },
+                StatusLineSlot::Free => {
+                    settings.insert("statusLine".to_owned(), make_entry(None, true));
+                    (
+                        StatusLineInstallState::Installed,
+                        Some((StatusLineMode::TelemetrySilent, None)),
+                    )
+                }
+                StatusLineSlot::Ours => unreachable!(),
+            }
+        }
+        StatusLineMode::OperonDisplay => {
+            if slot == StatusLineSlot::Ours {
+                if let Some(original) = saved_original {
+                    let cmd = original
+                        .get("command")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    settings.insert("statusLine".to_owned(), original);
+                    let _ = fs::remove_file(wrap_record);
+                    return (StatusLineInstallState::UserOwned(cmd), None);
+                }
+                if is_antigravity {
+                    settings.insert("statusLine".to_owned(), make_entry(None, false));
+                }
+                return (
+                    StatusLineInstallState::Installed,
+                    Some((StatusLineMode::OperonDisplay, None)),
+                );
+            }
+            match slot {
+                StatusLineSlot::Theirs => match existing_cmd {
+                    Some(cmd) if !cmd.is_empty() => (StatusLineInstallState::UserOwned(cmd), None),
+                    _ => (StatusLineInstallState::Off, None),
+                },
+                StatusLineSlot::Free => {
+                    settings.insert("statusLine".to_owned(), make_entry(None, false));
+                    (
+                        StatusLineInstallState::Installed,
+                        Some((StatusLineMode::OperonDisplay, None)),
+                    )
+                }
+                StatusLineSlot::Ours => unreachable!(),
+            }
+        }
+        StatusLineMode::WrapExisting => {
+            if slot == StatusLineSlot::Ours {
+                if let Some(original) = saved_original {
+                    let cmd = original
+                        .get("command")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    if !cmd.is_empty() && !command_is_operon_statusline(&cmd) {
+                        return (
+                            StatusLineInstallState::Wrapped(cmd.clone()),
+                            Some((StatusLineMode::WrapExisting, Some(cmd))),
+                        );
+                    }
+                }
+                return (
+                    StatusLineInstallState::Installed,
+                    Some((StatusLineMode::TelemetrySilent, None)),
+                );
+            }
+            if let (Some(original), Some(cmd)) = (existing_entry, existing_cmd.clone()) {
+                if !cmd.is_empty() && !command_is_operon_statusline(&cmd) && allow_wrap_write {
+                    if let Ok(encoded) = serde_json::to_string_pretty(&original) {
+                        let _ = ensure_hook_directory(wrap_record);
+                        if let Ok(outcome) =
+                            write_file_atomically(wrap_record, format!("{encoded}\n").as_bytes())
+                        {
+                            outcome.accept_best_effort_dir_sync();
+                        }
+                    }
+                    settings.insert("statusLine".to_owned(), make_entry(Some(&original), true));
+                    return (
+                        StatusLineInstallState::Wrapped(cmd.clone()),
+                        Some((StatusLineMode::WrapExisting, Some(cmd))),
+                    );
+                }
+                return (StatusLineInstallState::UserOwned(cmd), None);
+            }
+            // Free slot: behave like silent telemetry reader.
+            if slot == StatusLineSlot::Free {
+                settings.insert("statusLine".to_owned(), make_entry(None, true));
+                return (
+                    StatusLineInstallState::Installed,
+                    Some((StatusLineMode::TelemetrySilent, None)),
+                );
+            }
+            (StatusLineInstallState::Off, None)
+        }
+    }
 }
 
 /// Where the usage-reader marker for one Claude settings file lives: beside
@@ -2082,43 +2489,128 @@ pub(crate) fn install_codex_hooks(
 /// Antigravity groups its hooks by bundle name at the top level of its file.
 /// Ours is one key beside anybody else's, so installing and removing is setting
 /// and clearing that one key.
+#[cfg(test)]
 pub(crate) fn install_antigravity_hooks(
     data_file: &Path,
     home: &Path,
     remove_only: bool,
 ) -> Result<()> {
+    let _ = install_antigravity_hooks_with_mode(
+        data_file,
+        home,
+        remove_only,
+        StatusLineMode::TelemetrySilent,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn install_antigravity_hooks_with_mode(
+    data_file: &Path,
+    home: &Path,
+    remove_only: bool,
+    mode: StatusLineMode,
+) -> Result<StatusLineInstallState> {
     let path = antigravity_hooks_path(home);
-    if remove_only && !path.exists() {
-        return Ok(());
-    }
     if stable_install_holds(data_file, CliProvider::Gemini) {
-        return Ok(());
+        return Ok(StatusLineInstallState::Off);
     }
-    let script = hook_script_path(data_file, CliProvider::Gemini);
-    let mut settings = read_json_object(&path)?;
-    settings.remove(HOOK_ANTIGRAVITY_BUNDLE);
-    if !remove_only {
-        let mut bundle = serde_json::Map::new();
-        for (event, needs_matcher) in hook_events(CliProvider::Gemini) {
-            let handler = managed_handler(
-                hook_managed_command(&script, CliProvider::Gemini, event),
-                hook_runs_async(CliProvider::Gemini, event),
+    if !(remove_only && !path.exists()) {
+        let script = hook_script_path(data_file, CliProvider::Gemini);
+        let mut settings = read_json_object(&path)?;
+        settings.remove(HOOK_ANTIGRAVITY_BUNDLE);
+        if !remove_only {
+            let mut bundle = serde_json::Map::new();
+            for (event, needs_matcher) in hook_events(CliProvider::Gemini) {
+                let handler = managed_handler(
+                    hook_managed_command(&script, CliProvider::Gemini, event),
+                    hook_runs_async(CliProvider::Gemini, event),
+                );
+                let entry = if *needs_matcher {
+                    serde_json::json!([{ "matcher": "*", "hooks": [handler] }])
+                } else {
+                    // Antigravity's non-tool events put the command directly in the
+                    // entry rather than inside a `hooks` array.
+                    serde_json::json!([handler])
+                };
+                bundle.insert((*event).to_owned(), entry);
+            }
+            settings.insert(
+                HOOK_ANTIGRAVITY_BUNDLE.to_owned(),
+                serde_json::Value::Object(bundle),
             );
-            let entry = if *needs_matcher {
-                serde_json::json!([{ "matcher": "*", "hooks": [handler] }])
-            } else {
-                // Antigravity's non-tool events put the command directly in the
-                // entry rather than inside a `hooks` array.
-                serde_json::json!([handler])
-            };
-            bundle.insert((*event).to_owned(), entry);
         }
-        settings.insert(
-            HOOK_ANTIGRAVITY_BUNDLE.to_owned(),
-            serde_json::Value::Object(bundle),
-        );
+        write_json_object(&path, &settings)?;
     }
-    write_json_object(&path, &settings)
+    // Manage Antigravity CLI's `settings.json` statusLine when the CLI dir or
+    // file already exists (never invent `~/.gemini/antigravity-cli` on machines
+    // that haven't run it).
+    let agy_settings_path = antigravity_settings_path(home);
+    let can_touch_settings = if remove_only {
+        agy_settings_path.exists()
+    } else {
+        mode != StatusLineMode::Off
+            && (agy_settings_path.exists() || agy_settings_path.parent().is_some_and(Path::is_dir))
+    };
+    if !can_touch_settings {
+        // Still clean up if user switched mode to Off and file exists.
+        if mode == StatusLineMode::Off && agy_settings_path.exists() {
+            let mut agy_settings = read_json_object(&agy_settings_path)?;
+            let reader = antigravity_statusline_script_path(data_file);
+            let marker = statusline_marker_path(data_file, &agy_settings_path);
+            let wrap_record = statusline_wrap_record_path(data_file, &agy_settings_path);
+            let ours_before =
+                statusline_slot(&agy_settings, &reader, marker.exists()) == StatusLineSlot::Ours;
+            let (state, _) = manage_statusline_slot(
+                &mut agy_settings,
+                &reader,
+                marker.exists(),
+                false,
+                StatusLineMode::Off,
+                &wrap_record,
+                true,
+                true,
+            );
+            write_json_object(&agy_settings_path, &agy_settings)?;
+            if ours_before {
+                let _ = fs::remove_file(&marker);
+            }
+            return Ok(state);
+        }
+        return Ok(StatusLineInstallState::Off);
+    }
+    let mut agy_settings = read_json_object(&agy_settings_path)?;
+    let reader = antigravity_statusline_script_path(data_file);
+    let marker = statusline_marker_path(data_file, &agy_settings_path);
+    let wrap_record = statusline_wrap_record_path(data_file, &agy_settings_path);
+    let installed_before = marker.exists();
+    let ours_before =
+        statusline_slot(&agy_settings, &reader, installed_before) == StatusLineSlot::Ours;
+    let effective_enable = !remove_only && mode != StatusLineMode::Off;
+    let (statusline_state, script_to_write) = manage_statusline_slot(
+        &mut agy_settings,
+        &reader,
+        installed_before,
+        effective_enable,
+        mode,
+        &wrap_record,
+        true,
+        true,
+    );
+    if let Some((script_mode, wrapped_cmd)) = script_to_write {
+        let content = antigravity_statusline_script_for(script_mode, wrapped_cmd.as_deref());
+        ensure_hook_directory(&reader)?;
+        write_file_atomically(&reader, content.as_bytes())?.accept_best_effort_dir_sync();
+        fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
+    }
+    write_json_object(&agy_settings_path, &agy_settings)?;
+    if statusline_slot(&agy_settings, &reader, false) == StatusLineSlot::Ours {
+        if !installed_before {
+            let _ = write_file_atomically(&marker, b"");
+        }
+    } else if ours_before && !effective_enable {
+        let _ = fs::remove_file(&marker);
+    }
+    Ok(statusline_state)
 }
 
 /// The file is Operon's alone, in Claude Code's `hooks.<Event>` shape: written
@@ -2168,6 +2660,7 @@ pub(crate) fn suite_would_touch_the_real_home(home: &Path) -> bool {
 /// Every CLI is attempted independently: one unreadable settings file must not
 /// stop the other two, and the failure is what the settings screen shows for
 /// that row.
+#[cfg(test)]
 pub(crate) fn apply_hooks(
     data_file: &Path,
     home: &Path,
@@ -2176,9 +2669,23 @@ pub(crate) fn apply_hooks(
     enabled: bool,
     accounts: &AgentAccounts,
 ) -> (Vec<HookInstall>, Vec<String>) {
+    let mut settings = load_hook_settings(data_file);
+    settings.enabled = enabled;
+    apply_hooks_with_settings(data_file, home, socket, tools, &settings, accounts)
+}
+
+pub(crate) fn apply_hooks_with_settings(
+    data_file: &Path,
+    home: &Path,
+    socket: &Path,
+    tools: &ToolStatus,
+    desired: &HookSettings,
+    accounts: &AgentAccounts,
+) -> (Vec<HookInstall>, Vec<String>) {
     if suite_would_touch_the_real_home(home) {
         return (Vec::new(), Vec::new());
     }
+    let enabled = desired.enabled;
     let providers = [
         CliProvider::Codex,
         CliProvider::Claude,
@@ -2202,6 +2709,7 @@ pub(crate) fn apply_hooks(
                             "フックスクリプトを書き込めませんでした: {error}",
                             error = error
                         )),
+                        statusline_state: StatusLineInstallState::Off,
                     })
                     .collect(),
                 settings.codex_trust_keys,
@@ -2218,10 +2726,55 @@ pub(crate) fn apply_hooks(
         // machine's own, then each registered account's. Installing into only
         // the first is a switch that silently turns the state chip off.
         let mut outcome = Ok(());
-        for root in account_roots(provider, home, accounts) {
+        let mut statusline_state = if provider == CliProvider::Codex && enabled && available {
+            let cfg_path = codex_config_in(&codex_config_root(home));
+            let cfg_text = fs::read_to_string(&cfg_path).unwrap_or_default();
+            if codex_tui_statusline_state(&cfg_text) {
+                StatusLineInstallState::BuiltinOnly
+            } else {
+                StatusLineInstallState::Off
+            }
+        } else {
+            StatusLineInstallState::Off
+        };
+        for (root_index, root) in account_roots(provider, home, accounts)
+            .into_iter()
+            .enumerate()
+        {
             let attempt = match provider {
-                CliProvider::Claude => install_claude_hooks(data_file, &root, remove_only),
-                CliProvider::Gemini => install_antigravity_hooks(data_file, &root, remove_only),
+                CliProvider::Claude => {
+                    match install_claude_hooks_with_mode(
+                        data_file,
+                        &root,
+                        remove_only,
+                        desired.statusline_mode,
+                        root_index == 0,
+                    ) {
+                        Ok(sl_state) => {
+                            if root_index == 0 {
+                                statusline_state = sl_state;
+                            }
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                CliProvider::Gemini => {
+                    match install_antigravity_hooks_with_mode(
+                        data_file,
+                        &root,
+                        remove_only,
+                        desired.statusline_mode,
+                    ) {
+                        Ok(sl_state) => {
+                            if root_index == 0 {
+                                statusline_state = sl_state;
+                            }
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
                 CliProvider::Grok => install_grok_hooks(data_file, &root, remove_only),
                 CliProvider::OpenCode => Ok(()),
                 CliProvider::Codex => {
@@ -2265,16 +2818,147 @@ pub(crate) fn apply_hooks(
             provider,
             state,
             missing_accounts: missing_account_notices(provider, accounts),
+            statusline_state,
         });
     }
-    let _ = save_hook_settings(
-        data_file,
-        &HookSettings {
-            enabled,
-            codex_trust_keys: codex_keys.clone(),
-        },
-    );
+    let mut persisted = desired.clone();
+    persisted.enabled = enabled;
+    persisted.codex_trust_keys = codex_keys.clone();
+    let _ = save_hook_settings(data_file, &persisted);
     (installs, codex_keys)
+}
+
+/// Returns true when the Codex `config.toml` already defines `status_line` under `[tui]`.
+pub(crate) fn codex_tui_statusline_state(config_text: &str) -> bool {
+    let lines: Vec<String> = config_text.lines().map(str::to_owned).collect();
+    let (outside, _) = structural_lines(&lines);
+    let structural = |index: &usize| outside[*index];
+    let Some(header) = (0..lines.len())
+        .filter(structural)
+        .find(|index| opens_table(&lines[*index], "tui"))
+    else {
+        return lines.iter().enumerate().any(|(i, line)| {
+            outside[i]
+                && assignment_of(line)
+                    .is_some_and(|(k, _)| k.trim_matches(['"', '\'']) == "tui.status_line")
+        });
+    };
+    let end = (header + 1..lines.len())
+        .filter(structural)
+        .find(|index| is_table_header(&lines[*index]))
+        .unwrap_or(lines.len());
+    lines[header + 1..end]
+        .iter()
+        .any(|line| might_bind(line, "status_line"))
+}
+
+/// Safely sets `status_line` to `CODEX_RECOMMENDED_STATUS_LINE` under `[tui]`
+/// in Codex's `config.toml`, leaving all other tables and comments untouched.
+pub(crate) fn apply_codex_tui_statusline(existing: &str) -> String {
+    let items: Vec<String> = CODEX_RECOMMENDED_STATUS_LINE
+        .iter()
+        .map(|item| format!("\"{item}\""))
+        .collect();
+    let assignment = format!("status_line = [{}]", items.join(", "));
+    let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
+    let (outside, understood) = structural_lines(&lines);
+    if !understood {
+        let mut out = existing.to_owned();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        return out;
+    }
+    let structural = |index: &usize| outside[*index];
+    let Some(header) = (0..lines.len())
+        .filter(structural)
+        .find(|index| opens_table(&lines[*index], "tui"))
+    else {
+        if lines
+            .iter()
+            .any(|line| might_open_table(line, "tui") || might_bind(line, "tui"))
+        {
+            let mut out = lines.join("\n");
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            return out;
+        }
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push("[tui]".to_owned());
+        lines.push(assignment);
+        let mut out = lines.join("\n");
+        out.push('\n');
+        return out;
+    };
+    let end = (header + 1..lines.len())
+        .filter(structural)
+        .find(|index| is_table_header(&lines[*index]))
+        .unwrap_or(lines.len());
+    if let Some(existing_idx) = (header + 1..end).find(|index| {
+        outside[*index]
+            && assignment_of(&lines[*index])
+                .is_some_and(|(key, _)| key.trim_matches(['"', '\'']) == "status_line")
+    }) {
+        if let Some((_, value)) = assignment_of(&lines[existing_idx]) {
+            if !opens_multiline_value(value) {
+                lines[existing_idx] = assignment;
+            }
+        }
+    } else if !lines[header + 1..end]
+        .iter()
+        .any(|line| might_bind(line, "status_line"))
+    {
+        lines.insert(header + 1, assignment);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Applies the recommended `[tui] status_line` preset to every Codex config root.
+/// Returns the number of files updated.
+pub(crate) fn install_codex_tui_statusline(home: &Path, accounts: &AgentAccounts) -> Result<usize> {
+    if suite_would_touch_the_real_home(home) {
+        return Ok(0);
+    }
+    let mut updated_count = 0usize;
+    for root in account_roots(CliProvider::Codex, home, accounts) {
+        let config_path = codex_config_in(&root);
+        let existing = match fs::read(&config_path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            read => read
+                .map_err(anyhow::Error::from)
+                .and_then(|raw| String::from_utf8(raw).map_err(anyhow::Error::from))
+                .with_context(|| {
+                    tf!(
+                        "{path} を読み取れないため、書き換えませんでした",
+                        path = config_path.display()
+                    )
+                })?,
+        };
+        let updated = apply_codex_tui_statusline(&existing);
+        if updated != existing {
+            if let Some(parent) = config_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let target = written_path(&config_path);
+            let mode = fs::metadata(&target)
+                .ok()
+                .map(|metadata| metadata.permissions().mode());
+            keep_first_backup(&config_path, &config_path.with_extension("toml.operon.bak"))?;
+            let written = write_settings_file(&config_path, &target, updated.as_bytes())?;
+            let _ =
+                fs::set_permissions(&written, fs::Permissions::from_mode(mode.unwrap_or(0o600)));
+            updated_count += 1;
+        }
+    }
+    Ok(updated_count)
 }
 
 // ── receiving what the scripts post ─────────────────────────────────────────
@@ -2287,6 +2971,7 @@ pub(crate) struct HookEvent {
     pub(crate) session: String,
     pub(crate) launch_token: String,
     pub(crate) event: String,
+    pub(crate) cwd: Option<String>,
     pub(crate) payload: serde_json::Value,
 }
 
@@ -2305,6 +2990,11 @@ pub(crate) fn parse_hook_envelope(body: &[u8]) -> Option<HookEvent> {
     if session.is_empty() {
         return None;
     }
+    let cwd = value
+        .get("cwd")
+        .and_then(serde_json::Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
     Some(HookEvent {
         source,
         session,
@@ -2318,6 +3008,7 @@ pub(crate) fn parse_hook_envelope(body: &[u8]) -> Option<HookEvent> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        cwd,
         payload: value
             .get("payload")
             .cloned()
@@ -2483,7 +3174,7 @@ pub(crate) struct HookReading {
     pub(crate) tool_finished: bool,
 }
 
-fn payload_string(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
+pub(crate) fn payload_string(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
         payload
             .get(*key)
@@ -2898,9 +3589,72 @@ pub(crate) struct RateLimits {
 /// machine carry, and `utilization` is the older name that some versions still
 /// send. A window that says neither is not a reading.
 pub(crate) fn parse_rate_limits(payload: &serde_json::Value) -> Option<RateLimits> {
-    let limits = payload.get("rate_limits")?;
-    let five_hour = parse_usage_window(limits.get("five_hour"));
-    let seven_day = parse_usage_window(limits.get("seven_day"));
+    if let Some(limits) = payload.get("rate_limits") {
+        let five_hour = parse_usage_window(limits.get("five_hour"));
+        let seven_day = parse_usage_window(limits.get("seven_day"));
+        if five_hour.is_some() || seven_day.is_some() {
+            return Some(RateLimits {
+                five_hour,
+                seven_day,
+            });
+        }
+    }
+    parse_antigravity_quota(payload)
+}
+
+/// Read Antigravity CLI's `quota` map into `RateLimits`.
+/// Each bucket reports `remaining_fraction` (0.0..=1.0) and optional
+/// `reset_in_seconds` / `reset_time`.
+pub(crate) fn parse_antigravity_quota(payload: &serde_json::Value) -> Option<RateLimits> {
+    let quota = payload.get("quota")?.as_object()?;
+    let mut five_hour: Option<UsageWindow> = None;
+    let mut seven_day: Option<UsageWindow> = None;
+    let mut unnamed: Vec<UsageWindow> = Vec::new();
+    let current = now();
+    for (bucket_name, bucket) in quota {
+        if bucket.get("disabled").and_then(serde_json::Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(remaining) = bucket
+            .get("remaining_fraction")
+            .and_then(serde_json::Value::as_f64)
+        else {
+            continue;
+        };
+        let used_percent = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0) as f32;
+        let resets_at = bucket
+            .get("reset_in_seconds")
+            .and_then(serde_json::Value::as_u64)
+            .map(|secs| current.saturating_add(secs))
+            .or_else(|| {
+                bucket.get("reset_time").and_then(|value| {
+                    value
+                        .as_u64()
+                        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                })
+            });
+        let window = UsageWindow {
+            used_percent,
+            resets_at,
+        };
+        let key = bucket_name.to_ascii_lowercase();
+        if key.contains("5h") || key.contains("five") || key.contains("hour") {
+            if five_hour.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                five_hour = Some(window);
+            }
+        } else if key.contains("7d") || key.contains("week") || key.contains("seven") {
+            if seven_day.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                seven_day = Some(window);
+            }
+        } else {
+            unnamed.push(window);
+        }
+    }
+    if five_hour.is_none() && seven_day.is_none() {
+        unnamed.sort_by(|a, b| b.used_percent.total_cmp(&a.used_percent));
+        five_hour = unnamed.first().copied();
+        seven_day = unnamed.get(1).copied();
+    }
     if five_hour.is_none() && seven_day.is_none() {
         return None;
     }
@@ -2941,67 +3695,296 @@ fn parse_usage_window(window: Option<&serde_json::Value>) -> Option<UsageWindow>
 /// than spawning `date`, using POSIX parameter expansion alone, so the throttle
 /// costs no process at all.
 pub(crate) fn statusline_script() -> String {
+    statusline_script_for(StatusLineMode::TelemetrySilent, None)
+}
+
+/// Pure POSIX shell helpers for extracting basic string/number fields from a
+/// JSON payload without requiring `jq`.
+fn posix_statusline_display_block(is_antigravity: bool) -> String {
+    let quota_block = if is_antigravity {
+        r#"quota_pct=''
+case "$payload" in
+  *'"remaining_fraction":'*)
+    qval=${payload#*\"remaining_fraction\":}
+    qval=${qval# }
+    qint=${qval%%[!0-9.]*}
+    case "$qint" in
+      0.*)
+        frac=${qint#0.}
+        frac="${frac}00"
+        d2=$(printf '%.2s' "$frac")
+        d2=${d2#0}
+        case "$d2" in ''|*[!0-9]*) ;; *) quota_pct=$((100 - d2)) ;; esac
+        ;;
+      1|1.*) quota_pct=0 ;;
+      0) quota_pct=100 ;;
+    esac
+    ;;
+esac
+[ -n "$quota_pct" ] && out="${out:+$out · }q ${quota_pct}%"
+"#
+    } else {
+        r#"rl_5h=''
+case "$payload" in
+  *'"five_hour"'*)
+    rl_sec=${payload#*\"five_hour\"}
+    case "$rl_sec" in
+      *'"used_percentage":'*)
+        rl_v=${rl_sec#*\"used_percentage\":}
+        rl_v=${rl_v# }
+        rl_5h=${rl_v%%[!0-9]*}
+        ;;
+    esac
+    ;;
+esac
+[ -n "$rl_5h" ] && out="${out:+$out · }5h ${rl_5h}%"
+"#
+    };
+    let dir_block = if is_antigravity {
+        r#"dir=''
+case "$payload" in
+  *'"cwd":"'*)
+    dval=${payload#*\"cwd\":\"}
+    dval=${dval%%\"*}
+    dir=${dval##*/}
+    ;;
+esac
+[ -n "$dir" ] && out="${out:+$out · }$dir"
+"#
+    } else {
+        r#"dir=''
+case "$payload" in
+  *'"worktree"'*)
+    wsec=${payload#*\"worktree\"}
+    case "$wsec" in
+      *'"branch":"'*)
+        bval=${wsec#*\"branch\":\"}
+        dir=${bval%%\"*}
+        ;;
+      *'"name":"'*)
+        bval=${wsec#*\"name\":\"}
+        dir=${bval%%\"*}
+        ;;
+    esac
+    ;;
+esac
+if [ -z "$dir" ]; then
+  case "$payload" in
+    *'"git_worktree":"'*)
+      bval=${payload#*\"git_worktree\":\"}
+      dir=${bval%%\"*}
+      ;;
+    *'"current_dir":"'*)
+      dval=${payload#*\"current_dir\":\"}
+      dval=${dval%%\"*}
+      dir=${dval##*/}
+      ;;
+  esac
+fi
+[ -n "$dir" ] && out="${out:+$out · }$dir"
+"#
+    };
+    format!(
+        r#"out=''
+model=''
+case "$payload" in
+  *'"display_name":"'*)
+    mval=${{payload#*\"display_name\":\"}}
+    model=${{mval%%\"*}}
+    ;;
+esac
+[ -n "$model" ] && out="$model"
+{dir_block}ctx=''
+case "$payload" in
+  *'"context_window"'*)
+    csec=${{payload#*\"context_window\"}}
+    case "$csec" in
+      *'"used_percentage":'*)
+        cv=${{csec#*\"used_percentage\":}}
+        cv=${{cv# }}
+        ctx=${{cv%%[!0-9]*}}
+        ;;
+    esac
+    ;;
+esac
+[ -n "$ctx" ] && out="${{out:+$out · }}ctx ${{ctx}}%"
+{quota_block}[ -n "$out" ] && printf '%s\n' "$out"
+"#
+    )
+}
+
+pub(crate) fn statusline_script_for(mode: StatusLineMode, wrapped_command: Option<&str>) -> String {
     let handoff = hook_handoff(STATUSLINE_SCRIPT_FILE_NAME);
+    let output_block = match (mode, wrapped_command) {
+        (StatusLineMode::OperonDisplay, _) => posix_statusline_display_block(false),
+        (StatusLineMode::WrapExisting, Some(cmd)) if !cmd.is_empty() => {
+            let quoted = shell_single_quote(cmd);
+            format!("printf '%s' \"$payload\" | /bin/sh -c {quoted}\n")
+        }
+        _ => String::new(),
+    };
+    let curl_max = if matches!(mode, StatusLineMode::WrapExisting) {
+        "--connect-timeout 0.2 --max-time 0.5"
+    } else {
+        "--connect-timeout 0.5 --max-time 1.5"
+    };
     format!(
         r#"#!/bin/sh
 # Operon usage reader — generated file, rewritten on every launch.
-# Reads the rate limits Claude Code already reports and forwards them to the
-# Operon that started this pane. Prints nothing, never fails, never blocks.
+# Reads the rate limits and worktree context Claude Code already reports and
+# forwards them to the Operon that started this pane. Never fails, never blocks.
 {handoff}payload=$({{ command -p cat 2>/dev/null || cat; }})
 if [ -z "$payload" ]; then exit 0; fi
+should_post=0
 case "$payload" in
-  *'"rate_limits"'*) : ;;
-  *) exit 0 ;;
+  *'"rate_limits"'*|*'"worktree"'*|*'"git_worktree"'*) should_post=1 ;;
 esac
-if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
-  . "${HOOK_ENDPOINT_ENV}" 2>/dev/null || :
+if [ "$should_post" -eq 1 ]; then
+  if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
+    . "${HOOK_ENDPOINT_ENV}" 2>/dev/null || :
+  fi
+  if [ -n "${HOOK_SOCKET_ENV}" ] && [ -n "${HOOK_SESSION_ENV}" ] && [ -S "${HOOK_SOCKET_ENV}" ]; then
+    # Detect worktree changes immediately so tab renaming stays instant.
+    wt_sig=''
+    case "$payload" in
+      *'"worktree"'*)
+        wt_sec=${{payload#*\"worktree\"}}
+        wt_sig=${{wt_sec%%\\}}*}}
+        ;;
+      *'"git_worktree":"'*)
+        wt_sec=${{payload#*\"git_worktree\":\"}}
+        wt_sig=${{wt_sec%%\"*}}
+        ;;
+    esac
+    wt_stamp="${{TMPDIR:-/tmp}}/operon-statusline-${HOOK_SESSION_ENV}.wt"
+    wt_changed=0
+    if [ -n "$wt_sig" ]; then
+      old_wt=''
+      [ -r "$wt_stamp" ] && read -r old_wt < "$wt_stamp" 2>/dev/null
+      if [ "$wt_sig" != "$old_wt" ]; then
+        wt_changed=1
+        printf '%s\n' "$wt_sig" > "$wt_stamp" 2>/dev/null || :
+      fi
+    fi
+    # The clock comes out of the payload, so the throttle spawns nothing.
+    now=${{payload#*\"total_duration_ms\":}}
+    if [ "$now" = "$payload" ]; then
+      now=0
+    else
+      now=${{now%%[!0-9]*}}
+      [ -n "$now" ] || now=0
+    fi
+    stamp="${{TMPDIR:-/tmp}}/operon-statusline-${HOOK_SESSION_ENV}"
+    last=0
+    if [ -r "$stamp" ]; then
+      read -r last < "$stamp" 2>/dev/null
+      case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    fi
+    do_post=1
+    if [ "$wt_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ "$now" -ge "$last" ] && [ $((now - last)) -lt {STATUSLINE_MIN_POST_INTERVAL_MS} ]; then
+      do_post=0
+    fi
+    if [ "$do_post" -eq 1 ]; then
+      printf '%s\n' "$now" > "$stamp" 2>/dev/null || :
+      printf '{{"source":"claude","session":"%s","token":"%s","event":"{STATUSLINE_EVENT}","payload":%s}}' \
+        "${HOOK_SESSION_ENV}" "${HOOK_LAUNCH_ENV}" "$payload" \
+        | curl -sS -X POST --unix-socket "${HOOK_SOCKET_ENV}" http://localhost/hook \
+            {curl_max} \
+            -H 'Content-Type: application/json' \
+            --data-binary @- >/dev/null 2>&1 || :
+    fi
+  fi
 fi
-if [ -z "${HOOK_SOCKET_ENV}" ] || [ -z "${HOOK_SESSION_ENV}" ]; then
-  exit 0
+{output_block}exit 0
+"#,
+    )
+}
+
+pub(crate) fn antigravity_statusline_script_for(
+    mode: StatusLineMode,
+    wrapped_command: Option<&str>,
+) -> String {
+    let handoff = hook_handoff(ANTIGRAVITY_STATUSLINE_SCRIPT_FILE_NAME);
+    let output_block = match (mode, wrapped_command) {
+        (StatusLineMode::OperonDisplay, _) => posix_statusline_display_block(true),
+        (StatusLineMode::WrapExisting, Some(cmd)) if !cmd.is_empty() => {
+            let quoted = shell_single_quote(cmd);
+            format!("printf '%s' \"$payload\" | /bin/sh -c {quoted}\n")
+        }
+        _ => String::new(),
+    };
+    let curl_max = if matches!(mode, StatusLineMode::WrapExisting) {
+        "--connect-timeout 0.2 --max-time 0.5"
+    } else {
+        "--connect-timeout 0.5 --max-time 1.5"
+    };
+    format!(
+        r#"#!/bin/sh
+# Operon Antigravity statusLine reader — generated file, rewritten on launch.
+# Reads quota, context, and cwd reported by Antigravity CLI and forwards them
+# to the Operon that started this pane. Never fails, never blocks.
+{handoff}payload=$({{ command -p cat 2>/dev/null || cat; }})
+if [ -z "$payload" ]; then exit 0; fi
+should_post=0
+case "$payload" in
+  *'"quota"'*|*'"cwd"'*|*'"context_window"'*) should_post=1 ;;
+esac
+if [ "$should_post" -eq 1 ]; then
+  if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
+    . "${HOOK_ENDPOINT_ENV}" 2>/dev/null || :
+  fi
+  if [ -n "${HOOK_SOCKET_ENV}" ] && [ -n "${HOOK_SESSION_ENV}" ] && [ -S "${HOOK_SOCKET_ENV}" ]; then
+    cwd_sig=''
+    case "$payload" in
+      *'"cwd":"'*)
+        c_sec=${{payload#*\"cwd\":\"}}
+        cwd_sig=${{c_sec%%\"*}}
+        ;;
+    esac
+    cwd_stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}.cwd"
+    cwd_changed=0
+    if [ -n "$cwd_sig" ]; then
+      old_cwd=''
+      [ -r "$cwd_stamp" ] && read -r old_cwd < "$cwd_stamp" 2>/dev/null
+      if [ "$cwd_sig" != "$old_cwd" ]; then
+        cwd_changed=1
+        printf '%s\n' "$cwd_sig" > "$cwd_stamp" 2>/dev/null || :
+      fi
+    fi
+    stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}"
+    now=$(command -p date +%s 2>/dev/null || date +%s 2>/dev/null || printf '0')
+    case "$now" in ''|*[!0-9]*) now=0 ;; esac
+    last=0
+    if [ -r "$stamp" ]; then
+      read -r last < "$stamp" 2>/dev/null
+      case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    fi
+    do_post=1
+    if [ "$cwd_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ $((now - last)) -lt 15 ]; then
+      do_post=0
+    fi
+    if [ "$do_post" -eq 1 ]; then
+      printf '%s\n' "$now" > "$stamp" 2>/dev/null || :
+      printf '{{"source":"gemini","session":"%s","token":"%s","event":"{STATUSLINE_EVENT}","payload":%s}}' \
+        "${HOOK_SESSION_ENV}" "${HOOK_LAUNCH_ENV}" "$payload" \
+        | curl -sS -X POST --unix-socket "${HOOK_SOCKET_ENV}" http://localhost/hook \
+            {curl_max} \
+            -H 'Content-Type: application/json' \
+            --data-binary @- >/dev/null 2>&1 || :
+    fi
+  fi
 fi
-if [ ! -S "${HOOK_SOCKET_ENV}" ]; then
-  exit 0
-fi
-# The clock comes out of the payload, so the throttle spawns nothing.
-now=${{payload#*\"total_duration_ms\":}}
-if [ "$now" = "$payload" ]; then
-  now=0
-else
-  now=${{now%%[!0-9]*}}
-  [ -n "$now" ] || now=0
-fi
-stamp="${{TMPDIR:-/tmp}}/operon-statusline-${HOOK_SESSION_ENV}"
-last=0
-if [ -r "$stamp" ]; then
-  # `read` returns non-zero at end of file even when it assigned the value.
-  # Two things stop that discarding the stamp: it is written with a trailing
-  # newline, and the result is judged by what landed in the variable rather
-  # than by the exit status. Either alone is enough; both together is the
-  # margin, because the first version of this had neither and throttled
-  # nothing — a status line ticking three times a second posted every tick.
-  read -r last < "$stamp" 2>/dev/null
-  case "$last" in ''|*[!0-9]*) last=0 ;; esac
-fi
-# A clock behind the stamp is a new CLI in the same pane, which counts from
-# zero again: that posts, and its stamp replaces the old one. Read as a tick
-# inside the interval, it went quiet for as long as the last CLI had run.
-if [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ "$now" -ge "$last" ] && [ $((now - last)) -lt {STATUSLINE_MIN_POST_INTERVAL_MS} ]; then
-  exit 0
-fi
-printf '%s\n' "$now" > "$stamp" 2>/dev/null || :
-printf '{{"source":"claude","session":"%s","token":"%s","event":"{STATUSLINE_EVENT}","payload":%s}}' \
-  "${HOOK_SESSION_ENV}" "${HOOK_LAUNCH_ENV}" "$payload" \
-  | curl -sS -X POST --unix-socket "${HOOK_SOCKET_ENV}" http://localhost/hook \
-      --connect-timeout 0.5 --max-time 1.5 \
-      -H 'Content-Type: application/json' \
-      --data-binary @- >/dev/null 2>&1 || :
-exit 0
+{output_block}exit 0
 "#,
     )
 }
 
 pub(crate) fn statusline_script_path(data_file: &Path) -> PathBuf {
     hook_directory(data_file).join(STATUSLINE_SCRIPT_FILE_NAME)
+}
+
+pub(crate) fn antigravity_statusline_script_path(data_file: &Path) -> PathBuf {
+    hook_directory(data_file).join(ANTIGRAVITY_STATUSLINE_SCRIPT_FILE_NAME)
 }
 
 /// Whether Operon may put its reader in the `statusLine` slot.
@@ -3046,6 +4029,7 @@ pub(crate) fn statusline_slot(
 /// Put the reader in the slot, or take it out again. Returns whether the
 /// settings changed, so a file that would be rewritten identically is left
 /// alone.
+#[cfg(test)]
 pub(crate) fn apply_statusline(
     settings: &mut serde_json::Map<String, serde_json::Value>,
     script: &Path,
