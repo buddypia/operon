@@ -832,12 +832,12 @@ struct GroupRow: View {
     let group: RemoteGroupEntry
 
     var body: some View {
-        let waiting = group.projects.reduce(0) { $0 + manager.waitingCount(inProject: $1) }
-        HStack {
-            Label(group.name, systemImage: "folder")
-            Spacer()
-            CountBadges(total: group.projects.count, waiting: waiting, unit: "件")
-        }
+        FolderStatusRow(
+            name: group.name,
+            systemImage: "folder.fill",
+            counts: manager.statusCounts(inGroup: group),
+            caption: "\(group.projects.count) プロジェクト"
+        )
     }
 }
 
@@ -846,37 +846,119 @@ struct ProjectRow: View {
     let project: RemoteProjectEntry
 
     var body: some View {
-        HStack {
-            Label(project.name, systemImage: project.unsorted ? "tray" : "shippingbox")
-            Spacer()
-            CountBadges(
-                total: manager.sessions(inProject: project.id).count,
-                waiting: manager.waitingCount(inProject: project.id),
-                unit: "セッション"
-            )
+        FolderStatusRow(
+            name: project.name,
+            systemImage: project.unsorted ? "tray.fill" : "shippingbox.fill",
+            counts: manager.statusCounts(inProject: project.id),
+            caption: nil
+        )
+    }
+}
+
+/// A group or project row: the icon takes the colour of the most urgent
+/// status inside it (approval waiting first), and the chips below the name
+/// count sessions per status so the folder can be read without opening it.
+struct FolderStatusRow: View {
+    let name: String
+    let systemImage: String
+    let counts: SessionStatusCounts
+    let caption: String?
+
+    var body: some View {
+        let dominant = counts.dominant
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.title3)
+                .foregroundStyle(dominant.map(OperonPalette.bucketColor) ?? OperonPalette.textMuted)
+                .frame(width: 28)
+                .overlay(alignment: .topTrailing) {
+                    if dominant == .waiting {
+                        Circle()
+                            .fill(OperonPalette.warning)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(OperonPalette.bgWindow, lineWidth: 1.5))
+                            .offset(x: 3, y: -3)
+                    }
+                }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(name)
+                        .font(.body.weight(dominant == .waiting ? .semibold : .regular))
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(caption ?? "\(counts.total) セッション")
+                        .font(.caption)
+                        .foregroundStyle(OperonPalette.textMuted)
+                }
+                if counts.total > 0 {
+                    // Narrow rows drop the words and keep icon + count.
+                    ViewThatFits(in: .horizontal) {
+                        chips(compact: false)
+                        chips(compact: true)
+                    }
+                } else {
+                    Text("セッションなし")
+                        .font(.caption2)
+                        .foregroundStyle(OperonPalette.textMuted)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func chips(compact: Bool) -> some View {
+        HStack(spacing: 5) {
+            ForEach(counts.nonEmpty, id: \.bucket) { entry in
+                StatusCountChip(bucket: entry.bucket, count: entry.count, compact: compact)
+            }
         }
     }
 }
 
-struct CountBadges: View {
-    let total: Int
-    let waiting: Int
-    let unit: String
+struct StatusCountChip: View {
+    let bucket: SessionStatusBucket
+    let count: Int
+    var compact = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            if waiting > 0 {
-                Text("\(waiting) 待ち")
-                    .font(.caption2.weight(.bold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(OperonPalette.warning.opacity(0.18))
-                    .foregroundStyle(OperonPalette.warning)
-                    .clipShape(Capsule())
-            }
-            Text("\(total) \(unit)")
-                .font(.caption)
-                .foregroundStyle(OperonPalette.textMuted)
+        let color = OperonPalette.bucketColor(bucket)
+        HStack(spacing: 3) {
+            Image(systemName: bucket.symbol)
+                .font(.system(size: 9, weight: .bold))
+            Text(compact ? "\(count)" : "\(bucket.label) \(count)")
+                .font(.caption2.weight(.bold))
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(color.opacity(bucket == .waiting ? 0.28 : 0.16))
+        .foregroundStyle(color)
+        .clipShape(Capsule())
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityLabel("\(bucket.label) \(count)")
+    }
+}
+
+extension SessionStatusBucket {
+    var label: String {
+        switch self {
+        case .waiting: return "承認待ち"
+        case .error: return "エラー"
+        case .working: return "作業中"
+        case .done: return "完了"
+        case .notStarted: return "未開始"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .waiting: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.octagon.fill"
+        case .working: return "arrow.triangle.2.circlepath"
+        case .done: return "checkmark.circle.fill"
+        case .notStarted: return "circle.dashed"
         }
     }
 }
@@ -945,13 +1027,17 @@ struct StateBadge: View {
     let state: String
 
     var body: some View {
-        Text(state)
+        let bucket = SessionStatusBucket(state: state)
+        let color = OperonPalette.bucketColor(bucket)
+        Label(bucket.label, systemImage: bucket.symbol)
             .font(.caption2.weight(.bold))
+            .labelStyle(.titleAndIcon)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(OperonPalette.stateColor(for: state).opacity(0.18))
-            .foregroundStyle(OperonPalette.stateColor(for: state))
+            .background(color.opacity(0.18))
+            .foregroundStyle(color)
             .clipShape(Capsule())
+            .fixedSize()
     }
 }
 

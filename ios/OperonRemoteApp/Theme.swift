@@ -16,18 +16,13 @@ enum OperonPalette {
     static let warning = Color(red: 0xF6 / 255, green: 0xBB / 255, blue: 0x37 / 255)
     static let danger = Color(red: 0xEE / 255, green: 0x66 / 255, blue: 0x66 / 255)
 
-    static func stateColor(for state: String) -> Color {
-        switch state.lowercased() {
-        case "waiting", "approval":
-            return warning
-        case "working", "running", "active":
-            return info
-        case "done", "completed", "idle", "ready":
-            return success
-        case "error", "failed":
-            return danger
-        default:
-            return textMuted
+    static func bucketColor(_ bucket: SessionStatusBucket) -> Color {
+        switch bucket {
+        case .waiting: return warning
+        case .error: return danger
+        case .working: return info
+        case .done: return success
+        case .notStarted: return textMuted
         }
     }
 }
