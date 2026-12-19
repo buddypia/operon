@@ -32,6 +32,7 @@ struct SessionView: View {
     @State private var ctrl = false
     @State private var alt = false
     @State private var composer = ""
+    @FocusState private var composerFocused: Bool
     @State private var showingDetail = false
     @State private var showingSwitcher = false
     @State private var confirmStop = false
@@ -544,7 +545,10 @@ struct SessionView: View {
                 .onEnded { _ in pinchBase = nil }
         )
         .onTapGesture {
-            if manager.permissionMode.allowsFullControl { keyboardActive = true }
+            if manager.permissionMode.allowsFullControl {
+                composerFocused = false
+                keyboardActive = true
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             if !follow {
@@ -638,6 +642,7 @@ struct SessionView: View {
                 keyBar
                 HStack(spacing: 8) {
                     Button {
+                        if !keyboardActive { composerFocused = false }
                         keyboardActive.toggle()
                     } label: {
                         Image(systemName: keyboardActive ? "keyboard.chevron.compact.down" : "keyboard")
@@ -654,7 +659,12 @@ struct SessionView: View {
                         .padding(8)
                         .background(OperonPalette.bgWindow)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .onTapGesture { keyboardActive = false }
+                        // The raw key capture view cannot compose IME text, so
+                        // it must give up the keyboard while this field edits.
+                        .focused($composerFocused)
+                        .onChange(of: composerFocused) { _, focused in
+                            if focused { keyboardActive = false }
+                        }
 
                     Button {
                         guard !composer.isEmpty else { return }
