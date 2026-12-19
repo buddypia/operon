@@ -231,8 +231,14 @@ final class RemoteConnectionManager: ObservableObject {
         projects.first(where: \.unsorted)
     }
 
-    func waitingCount(inProject projectId: String) -> Int {
-        sessions(inProject: projectId).filter { $0.state.lowercased() == "waiting" }.count
+    /// Status breakdown of the project's listed (non-archived) sessions.
+    func statusCounts(inProject projectId: String) -> SessionStatusCounts {
+        SessionStatusCounts(states: sessions(inProject: projectId).map(\.state))
+    }
+
+    /// Status breakdown across every project of the group.
+    func statusCounts(inGroup group: RemoteGroupEntry) -> SessionStatusCounts {
+        group.projects.reduce(into: SessionStatusCounts()) { $0.merge(statusCounts(inProject: $1)) }
     }
 
     func createSession(
