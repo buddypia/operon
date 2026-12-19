@@ -40,6 +40,7 @@ struct SessionView: View {
     @State private var pinchBase: Double?
     @State private var keyTaps = 0
     @State private var copiedToast: String?
+    @State private var confirmSlash: SlashCommand?
 
     private var session: RemoteSessionEntry? { manager.session(sessionId) }
     private var lines: [[TerminalSpan]] {
@@ -123,6 +124,20 @@ struct SessionView: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("停止・失敗状態のセッションを Mac 側で再起動します。")
+        }
+        .confirmationDialog(
+            "\(confirmSlash?.command ?? "") を送信しますか？",
+            isPresented: Binding(
+                get: { confirmSlash != nil },
+                set: { if !$0 { confirmSlash = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: confirmSlash
+        ) { command in
+            Button("送信", role: .destructive) { sendSlash(command) }
+            Button("キャンセル", role: .cancel) {}
+        } message: { _ in
+            Text("現在の会話がリセットされます。")
         }
         .onAppear(perform: subscribeIfKnown)
         .onChange(of: manager.sessions) { _, _ in
@@ -459,6 +474,7 @@ struct SessionView: View {
     private var agentControls: some View {
         if manager.permissionMode.allowsChatAndApprove {
             VStack(spacing: 6) {
+                slashCommandBar
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         approval("中断 (^C)", .ctrlC, OperonPalette.danger)
@@ -639,6 +655,7 @@ struct SessionView: View {
     private var terminalControls: some View {
         if manager.permissionMode.allowsFullControl {
             VStack(spacing: 6) {
+                slashCommandBar
                 keyBar
                 HStack(spacing: 8) {
                     Button {
@@ -690,6 +707,7 @@ struct SessionView: View {
             .background(OperonPalette.bgCard)
         } else if manager.permissionMode.allowsChatAndApprove {
             VStack(spacing: 6) {
+                slashCommandBar
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         approval("承認 (y)", .approve, OperonPalette.success)
@@ -733,6 +751,52 @@ struct SessionView: View {
                 .foregroundStyle(OperonPalette.textMuted)
                 .padding(10)
         }
+    }
+
+    /// One-tap slash commands for the session's agent CLI (/resume, /clear…).
+    @ViewBuilder
+    private var slashCommandBar: some View {
+        let commands = SlashCommandCatalog.commands(for: session?.agent ?? "")
+        if !commands.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Image(systemName: "command")
+                        .font(.caption2)
+                        .foregroundStyle(OperonPalette.textMuted)
+                        .accessibilityHidden(true)
+                    ForEach(commands) { command in
+                        Button {
+                            keyTaps += 1
+                            if command.confirms {
+                                confirmSlash = command
+                            } else {
+                                sendSlash(command)
+                            }
+                        } label: {
+                            VStack(spacing: 0) {
+                                Text(command.command)
+                                    .font(.caption.monospaced().weight(.semibold))
+                                Text(command.label)
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(OperonPalette.textMuted)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(command.confirms ? OperonPalette.warning : OperonPalette.info)
+                        .accessibilityLabel("\(command.label)（\(command.command)）")
+                    }
+                }
+            }
+            .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
+        }
+    }
+
+    /// Sends the command with Enter. A command that opens a list switches to
+    /// the terminal so the list can be driven with the arrow keys.
+    private func sendSlash(_ command: SlashCommand) {
+        follow = true
+        manager.sendPrompt(command.command, sessionId: sessionId)
+        if command.opensPicker { viewMode.wrappedValue = .terminal }
     }
 
     private var keyBar: some View {
