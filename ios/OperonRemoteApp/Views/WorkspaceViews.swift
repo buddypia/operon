@@ -686,7 +686,7 @@ func agentLabel(_ agent: String) -> String {
     case "terminal": return "ターミナル"
     case "claude": return "Claude Code"
     case "codex": return "Codex"
-    case "gemini": return "Gemini CLI"
+    case "gemini": return "Antigravity CLI"
     case "opencode": return "OpenCode"
     case "grok": return "Grok"
     default: return agent
