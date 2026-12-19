@@ -119096,3 +119096,483 @@ fn plain_drag_selection_still_follows_the_programs_redraws() {
         "a plain selection goes with its line"
     );
 }
+
+// --- change 367: Operon reads the keyboard and the input method itself -------
+
+const TEXT_INPUT_367_SHIFT: u64 = 1 << 17;
+const TEXT_INPUT_367_CONTROL: u64 = 1 << 18;
+const TEXT_INPUT_367_COMMAND: u64 = 1 << 20;
+
+/// macOS virtual key codes the scenarios below press.
+const TEXT_INPUT_367_KEY_A: u16 = 0x00;
+const TEXT_INPUT_367_KEY_C: u16 = 0x08;
+const TEXT_INPUT_367_KEY_V: u16 = 0x09;
+const TEXT_INPUT_367_KEY_RETURN: u16 = 0x24;
+const TEXT_INPUT_367_KEY_SLASH: u16 = 0x2c;
+const TEXT_INPUT_367_KEY_PERIOD: u16 = 0x2f;
+const TEXT_INPUT_367_KEY_SPACE: u16 = 0x31;
+const TEXT_INPUT_367_KEY_LEFT: u16 = 0x7b;
+
+fn text_input_367_stroke(key_code: u16, characters: &str, flags: u64) -> text_input::KeyStroke {
+    text_input::KeyStroke::from_appkit(key_code, characters, characters, flags)
+}
+
+fn text_input_367_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn text_input_367_commit(text: &str) -> egui::Event {
+    egui::Event::Ime(egui::ImeEvent::Commit(text.into()))
+}
+
+/// What a field ends up holding: the text typed and the text committed, in
+/// the order they arrived.
+fn text_input_367_typed(events: &[egui::Event]) -> String {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A field composing 「한」, as three presses of the Korean input method leave it.
+fn text_input_367_composing(marked: &str) -> text_input::TextInput {
+    let mut input = text_input::TextInput::default();
+    input.set_ime_allowed(true);
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+    input.set_marked_text(marked, (marked.encode_utf16().count(), 0));
+    input.end_press();
+    input.take_events();
+    input
+}
+
+/// Operon's own reading of the keyboard for the length of a test, put back
+/// after it: the flag is the thread's, and a thread can run more than one test.
+struct TextInput367Owns(bool);
+
+impl TextInput367Owns {
+    fn new() -> Self {
+        Self(text_input::set_owns_keyboard(true))
+    }
+}
+
+impl Drop for TextInput367Owns {
+    fn drop(&mut self) {
+        text_input::set_owns_keyboard(self.0);
+    }
+}
+
+fn text_input_367_vt_bytes(events: Vec<egui::Event>, is_preediting: bool) -> Vec<u8> {
+    use alacritty_terminal::term::TermMode;
+    let ctx = egui::Context::default();
+    ctx.input_mut(|input| input.events = events);
+    terminal_vt_events(&ctx, is_preediting, TermMode::empty()).bytes
+}
+
+#[test]
+pub(crate) fn text_input_367_punctuation_after_a_korean_syllable_is_typed() {
+    // The order measured on macOS 14: commit, clear the mark, insert the key.
+    let mut input = text_input_367_composing("한");
+    input.begin_press(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_PERIOD, ".", 0),
+        None,
+    );
+    input.insert_text("한");
+    input.set_marked_text("", (0, 0));
+    input.insert_text(".");
+    input.end_press();
+    let events = input.take_events();
+    assert_eq!(
+        events,
+        vec![text_input_367_commit("한"), egui::Event::Text(".".into())],
+        "the syllable is committed and the period is text; no key, the input method kept it"
+    );
+    assert_eq!(text_input_367_vt_bytes(events, true), "한.".as_bytes());
+
+    // Nothing rests on that order: the mark cleared first, or one insert for
+    // both, types the same thing.
+    let mut cleared_first = text_input_367_composing("한");
+    cleared_first.begin_press(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_PERIOD, ".", 0),
+        None,
+    );
+    cleared_first.set_marked_text("", (0, 0));
+    cleared_first.insert_text("한");
+    cleared_first.insert_text(".");
+    cleared_first.end_press();
+    assert_eq!(text_input_367_typed(&cleared_first.take_events()), "한.");
+
+    let mut together = text_input_367_composing("한");
+    together.begin_press(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_SLASH, "?", TEXT_INPUT_367_SHIFT),
+        None,
+    );
+    together.insert_text("한?");
+    together.end_press();
+    assert_eq!(together.take_events(), vec![text_input_367_commit("한?")]);
+}
+
+#[test]
+pub(crate) fn text_input_367_a_space_with_nothing_composing_is_one_space() {
+    let mut input = text_input::TextInput::default();
+    input.set_ime_allowed(true);
+    // Mark, insert, unmark: what the Korean input method does with a space
+    // when no syllable is open.
+    input.begin_press(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_SPACE, " ", 0),
+        None,
+    );
+    input.set_marked_text(" ", (1, 0));
+    input.insert_text(" ");
+    input.set_marked_text("", (0, 0));
+    input.end_press();
+    let events = input.take_events();
+    assert_eq!(text_input_367_typed(&events), " ");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, egui::Event::Key { .. })),
+        "the input method typed the space; reporting the key as well is the second one: {events:?}"
+    );
+    assert_eq!(input.marked_utf16_len(), 0);
+    assert_eq!(text_input_367_vt_bytes(events, false), b" ");
+}
+
+#[test]
+pub(crate) fn text_input_367_a_key_the_input_method_hands_back_is_the_applications() {
+    // Korean: Return commits the syllable and is handed back.
+    let mut korean = text_input_367_composing("한");
+    korean.begin_press(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_RETURN, "\r", 0),
+        None,
+    );
+    korean.insert_text("한");
+    korean.do_command();
+    korean.end_press();
+    let korean = korean.take_events();
+    assert_eq!(
+        korean,
+        vec![
+            text_input_367_commit("한"),
+            text_input_367_press(egui::Key::Enter, egui::Modifiers::NONE),
+        ]
+    );
+
+    // Japanese: Return confirms the conversion and is kept.
+    let mut japanese = text_input_367_composing("日本語");
+    japanese.begin_press(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_RETURN, "\r", 0),
+        None,
+    );
+    japanese.insert_text("日本語");
+    japanese.end_press();
+    assert_eq!(
+        japanese.take_events(),
+        vec![text_input_367_commit("日本語")]
+    );
+
+    // An arrow while composing is the input method's unless it says otherwise.
+    let mut kept = text_input_367_composing("にほん");
+    kept.begin_press(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_LEFT, "\u{f702}", 0),
+        None,
+    );
+    kept.set_marked_text("にほん", (2, 0));
+    kept.end_press();
+    assert!(!kept
+        .take_events()
+        .iter()
+        .any(|event| matches!(event, egui::Event::Key { .. })));
+
+    // Read by Operon, the Enter that arrived is the person's: the line is sent.
+    {
+        let _owns = TextInput367Owns::new();
+        assert_eq!(text_input::enters_the_ime_owns(&korean), 0);
+        assert_eq!(
+            text_input_367_vt_bytes(korean.clone(), true),
+            "한\r".as_bytes()
+        );
+        assert!(app::waiting_reply::reply_enter_sends(&korean));
+    }
+    // Read by winit, a commit still owns one Enter (lesson 016).
+    assert_eq!(text_input::enters_the_ime_owns(&korean), 1);
+    assert_eq!(text_input_367_vt_bytes(korean, true), "한".as_bytes());
+}
+
+#[test]
+pub(crate) fn text_input_367_plain_typing_reads_as_key_then_text() {
+    let mut input = text_input::TextInput::default();
+    input.set_ime_allowed(true);
+
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+    input.insert_text("a");
+    input.end_press();
+    assert_eq!(
+        input.take_events(),
+        vec![
+            text_input_367_press(egui::Key::A, egui::Modifiers::NONE),
+            egui::Event::Text("a".into()),
+        ]
+    );
+
+    input.begin_press(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_LEFT, "\u{f702}", 0),
+        None,
+    );
+    input.do_command();
+    input.end_press();
+    assert_eq!(
+        input.take_events(),
+        vec![text_input_367_press(
+            egui::Key::ArrowLeft,
+            egui::Modifiers::NONE
+        )]
+    );
+
+    // ⌃C comes back as the control code it types: a key, and no text.
+    let control = egui::Modifiers {
+        ctrl: true,
+        ..egui::Modifiers::NONE
+    };
+    input.begin_press(
+        text_input::KeyStroke::from_appkit(
+            TEXT_INPUT_367_KEY_C,
+            "\u{3}",
+            "c",
+            TEXT_INPUT_367_CONTROL,
+        ),
+        None,
+    );
+    input.insert_text("\u{3}");
+    input.end_press();
+    assert_eq!(
+        input.take_events(),
+        vec![text_input_367_press(egui::Key::C, control)]
+    );
+
+    // A key nobody answered for is still a key, once, and types nothing.
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+    input.end_press();
+    assert_eq!(
+        input.take_events(),
+        vec![text_input_367_press(egui::Key::A, egui::Modifiers::NONE)]
+    );
+
+    input.release(&text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0));
+    assert_eq!(
+        input.take_events(),
+        vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    );
+}
+
+#[test]
+pub(crate) fn text_input_367_clipboard_chords_are_their_own_events() {
+    let paste = || text_input_367_stroke(TEXT_INPUT_367_KEY_V, "v", TEXT_INPUT_367_COMMAND);
+    let mut input = text_input::TextInput::default();
+
+    // No field: straight to the key.
+    input.press_without_ime(paste(), Some("a\r\nb".into()));
+    assert_eq!(input.take_events(), vec![egui::Event::Paste("a\nb".into())]);
+    input.press_without_ime(paste(), None);
+    assert!(
+        input.take_events().is_empty(),
+        "nothing to paste is no event"
+    );
+    input.press_without_ime(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_C, "c", TEXT_INPUT_367_COMMAND),
+        None,
+    );
+    assert_eq!(input.take_events(), vec![egui::Event::Copy]);
+    input.press_without_ime(
+        text_input_367_stroke(0x07, "x", TEXT_INPUT_367_COMMAND),
+        None,
+    );
+    assert_eq!(input.take_events(), vec![egui::Event::Cut]);
+
+    // A field: the input method hands ⌘V back, and it is still a paste.
+    input.set_ime_allowed(true);
+    input.begin_press(paste(), Some("pasted".into()));
+    input.do_command();
+    input.end_press();
+    assert_eq!(
+        input.take_events(),
+        vec![egui::Event::Paste("pasted".into())]
+    );
+
+    // ⇧⌘V is a chord of the keymap's, not a paste.
+    let shifted = text_input_367_stroke(
+        TEXT_INPUT_367_KEY_V,
+        "v",
+        TEXT_INPUT_367_COMMAND | TEXT_INPUT_367_SHIFT,
+    );
+    assert_eq!(shifted.clipboard_chord(), None);
+    input.begin_press(shifted, None);
+    input.do_command();
+    input.end_press();
+    assert!(matches!(
+        input.take_events().as_slice(),
+        [egui::Event::Key {
+            key: egui::Key::V,
+            pressed: true,
+            ..
+        }]
+    ));
+}
+
+#[test]
+pub(crate) fn text_input_367_a_stroke_names_its_key_as_winit_named_it() {
+    let latin = text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0);
+    assert_eq!(
+        (latin.key, latin.physical_key, latin.text.as_deref()),
+        (Some(egui::Key::A), Some(egui::Key::A), Some("a"))
+    );
+
+    // A Korean layout names no key egui knows: the position stands in.
+    let korean = text_input_367_stroke(TEXT_INPUT_367_KEY_C, "ㅊ", 0);
+    assert_eq!(korean.key, Some(egui::Key::C));
+    assert_eq!(korean.text.as_deref(), Some("ㅊ"));
+
+    let question = text_input_367_stroke(TEXT_INPUT_367_KEY_SLASH, "?", TEXT_INPUT_367_SHIFT);
+    assert_eq!(question.key, Some(egui::Key::Questionmark));
+    assert_eq!(question.physical_key, Some(egui::Key::Slash));
+    assert!(question.modifiers.shift);
+
+    // Under ⌃ the key is named by what it types without it.
+    let control_a = text_input::KeyStroke::from_appkit(
+        TEXT_INPUT_367_KEY_A,
+        "\u{1}",
+        "a",
+        TEXT_INPUT_367_CONTROL,
+    );
+    assert_eq!(control_a.key, Some(egui::Key::A));
+    assert_eq!(control_a.text, None);
+    assert!(control_a.modifiers.ctrl && !control_a.modifiers.command);
+
+    let command_c = text_input_367_stroke(TEXT_INPUT_367_KEY_C, "c", TEXT_INPUT_367_COMMAND);
+    assert!(command_c.modifiers.command && command_c.modifiers.mac_cmd);
+    assert_eq!(
+        command_c.clipboard_chord(),
+        Some(text_input::ClipboardChord::Copy)
+    );
+
+    // Named keys are themselves whatever `characters` holds.
+    let enter = text_input_367_stroke(TEXT_INPUT_367_KEY_RETURN, "\r", 0);
+    assert_eq!((enter.key, enter.text), (Some(egui::Key::Enter), None));
+    let left = text_input_367_stroke(TEXT_INPUT_367_KEY_LEFT, "\u{f702}", 0);
+    assert_eq!((left.key, left.text), (Some(egui::Key::ArrowLeft), None));
+    let space = text_input_367_stroke(TEXT_INPUT_367_KEY_SPACE, " ", 0);
+    assert_eq!(space.key, Some(egui::Key::Space));
+    assert_eq!(space.text.as_deref(), Some(" "));
+
+    let keypad = text_input_367_stroke(0x53, "1", 0);
+    assert_eq!(keypad.key, Some(egui::Key::Num1));
+    assert_eq!(text_input_367_stroke(0x6e, "", 0).key, None);
+}
+
+#[test]
+pub(crate) fn text_input_367_without_a_field_a_key_is_a_key() {
+    let mut input = text_input::TextInput::default();
+    input.press_without_ime(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+    assert_eq!(
+        input.take_events(),
+        vec![
+            text_input_367_press(egui::Key::A, egui::Modifiers::NONE),
+            egui::Event::Text("a".into()),
+        ]
+    );
+
+    // ⌘A selects; it does not type an 'a'.
+    input.press_without_ime(
+        text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", TEXT_INPUT_367_COMMAND),
+        None,
+    );
+    assert!(matches!(
+        input.take_events().as_slice(),
+        [egui::Event::Key {
+            key: egui::Key::A,
+            ..
+        }]
+    ));
+
+    // The field goes away mid-composition: the pre-edit is cleared here, and
+    // the input method is told once to drop its copy.
+    let mut leaving = text_input_367_composing("한");
+    leaving.set_ime_allowed(false);
+    assert_eq!(
+        leaving.take_events(),
+        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: String::new(),
+            active_range_chars: None,
+        })]
+    );
+    assert_eq!(leaving.marked_utf16_len(), 0);
+    assert!(leaving.take_discard());
+    assert!(!leaving.take_discard());
+    assert!(!leaving.ime_allowed());
+}
+
+#[test]
+pub(crate) fn text_input_367_marked_text_is_reported_in_characters() {
+    let mut input = text_input::TextInput::default();
+    input.set_ime_allowed(true);
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+    // 「😀」 is two UTF-16 units and one character: AppKit's offset 3 is the
+    // second character's end.
+    input.set_marked_text("😀にほ", (3, 1));
+    input.end_press();
+    assert_eq!(
+        input.take_events(),
+        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "😀にほ".into(),
+            active_range_chars: Some(2..3),
+        })],
+        "marking is the input method's: no key"
+    );
+    assert_eq!(input.marked_utf16_len(), 4);
+
+    // Deleting the last marked character clears the pre-edit.
+    input.begin_press(text_input_367_stroke(0x33, "\u{7f}", 0), None);
+    input.set_marked_text("", (0, 0));
+    input.end_press();
+    assert_eq!(
+        input.take_events(),
+        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: String::new(),
+            active_range_chars: None,
+        })]
+    );
+    assert_eq!(input.marked_utf16_len(), 0);
+}
+
+#[test]
+pub(crate) fn text_input_367_text_with_no_key_behind_it_is_typed() {
+    let mut input = text_input::TextInput::default();
+    input.set_ime_allowed(true);
+    // The emoji picker and dictation insert with no key down.
+    input.insert_text("😀");
+    assert_eq!(input.take_events(), vec![egui::Event::Text("😀".into())]);
+
+    // `unmarkText` accepts what is marked.
+    let mut marked = text_input_367_composing("한");
+    marked.unmark_text();
+    assert_eq!(marked.take_events(), vec![text_input_367_commit("한")]);
+    assert_eq!(marked.marked_utf16_len(), 0);
+    marked.unmark_text();
+    assert!(marked.take_events().is_empty());
+}

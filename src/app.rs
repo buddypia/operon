@@ -7376,6 +7376,15 @@ impl eframe::App for OperonApp {
         self.ui_run_script_modal(ctx, palette);
         self.ui_port_stop_modal(ctx, palette);
         self.sync_visible_sessions_and_streams(focused);
+        // Read last, once every field has had its say: whether the next key
+        // press is the input method's to see first (change 367).
+        text_input::set_ime_allowed(ctx.output(|output| output.ime.is_some()));
+    }
+
+    /// What the keyboard produced since the last frame, which winit no longer
+    /// reports once `sys::install_text_input` has taken it over (change 367).
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        text_input::drain_into(&mut raw_input.events);
     }
 }
 

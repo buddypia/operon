@@ -1,0 +1,20 @@
+# The evidence for change 367.
+# The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1-R9 are the spec's requirements, each pinned by the test that drives the
+# contract with the calls AppKit sends. I1 mutates each rule of the contract in
+# turn and requires a test to fail.
+digest: "7e4402a191311ebb"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked text_input_367_punctuation_after_a_korean_syllable_is_typed
+  - R2 empirical-test :: cargo test --locked text_input_367_a_space_with_nothing_composing_is_one_space
+  - R3 empirical-test :: cargo test --locked text_input_367_a_key_the_input_method_hands_back_is_the_applications
+  - R4 empirical-test :: cargo test --locked text_input_367_plain_typing_reads_as_key_then_text
+  - R5 empirical-test :: cargo test --locked text_input_367_clipboard_chords_are_their_own_events
+  - R6 empirical-test :: cargo test --locked text_input_367_a_stroke_names_its_key_as_winit_named_it
+  - R7 empirical-test :: cargo test --locked text_input_367_without_a_field_a_key_is_a_key
+  - R8 empirical-test :: cargo test --locked text_input_367_marked_text_is_reported_in_characters
+  - R9 empirical-test :: cargo test --locked text_input_367_text_with_no_key_behind_it_is_typed
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/367-keyboard-read-by-operon/mutations.py

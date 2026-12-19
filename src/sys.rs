@@ -18,7 +18,7 @@ pub(crate) fn open_url(url: &str) -> Result<()> {
     run_system_command(&mut command).with_context(|| format!("opening {url}"))
 }
 use anyhow::bail;
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 
 #[repr(C)]
 struct BlockDescriptor {
@@ -311,6 +311,359 @@ pub(crate) fn set_dock_badge(label: Option<&str>) {
     // `MsgSend0` and `MsgSend1` casts, and what the cast reads back from the
     // void `setBadgeLabel:` is discarded unread.
     unsafe { set_dock_badge_impl(label) }
+}
+
+// --- the keyboard and the input method (change 367) --------------------------
+//
+// winit's view class keeps its window, pointer and drawing methods; the eight
+// below are replaced on it with these, which report to `crate::text_input`
+// instead of winit's own state machine. `firstRectForCharacterRange:` stays
+// winit's, so the candidate window still follows the caret egui reports.
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NSRange {
+    location: usize,
+    length: usize,
+}
+
+/// `NSNotFound`.
+const NS_NOT_FOUND: usize = isize::MAX as usize;
+
+extern "C" {
+    fn object_getClass(object: *mut c_void) -> *mut c_void;
+    fn class_getName(class: *mut c_void) -> *const c_char;
+    fn class_getSuperclass(class: *mut c_void) -> *mut c_void;
+    fn class_getInstanceMethod(class: *mut c_void, selector: *mut c_void) -> *mut c_void;
+    fn method_getTypeEncoding(method: *mut c_void) -> *const c_char;
+    fn class_replaceMethod(
+        class: *mut c_void,
+        selector: *mut c_void,
+        implementation: *const c_void,
+        types: *const c_char,
+    ) -> *const c_void;
+}
+
+type MsgSendCount = unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize;
+type MsgSendIndex = unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> *mut c_void;
+type MsgSendTest = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> bool;
+type MsgSendKeyCode = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u16;
+type MsgSendUtf8 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *const c_char;
+
+/// # Safety
+/// `string` is nil or an `NSString`.
+unsafe fn nsstring_to_string(string: *mut c_void) -> String {
+    if string.is_null() {
+        return String::new();
+    }
+    let utf8: MsgSendUtf8 = std::mem::transmute(objc_msgSend as *const ());
+    let bytes = utf8(string, sel_registerName(c"UTF8String".as_ptr()));
+    if bytes.is_null() {
+        return String::new();
+    }
+    CStr::from_ptr(bytes).to_string_lossy().into_owned()
+}
+
+/// The text AppKit handed over, which is an `NSString` or an
+/// `NSAttributedString` and says so only at run time.
+///
+/// # Safety
+/// `object` is nil or one of those two.
+unsafe fn text_of(object: *mut c_void) -> String {
+    if object.is_null() {
+        return String::new();
+    }
+    let is_kind: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let attributed = objc_getClass(c"NSAttributedString".as_ptr());
+    if !attributed.is_null()
+        && is_kind(
+            object,
+            sel_registerName(c"isKindOfClass:".as_ptr()),
+            attributed,
+        )
+    {
+        return nsstring_to_string(msg_send_0(object, sel_registerName(c"string".as_ptr())));
+    }
+    nsstring_to_string(object)
+}
+
+/// # Safety
+/// `event` is a key-down or key-up `NSEvent`; `characters` raises on any other.
+unsafe fn key_stroke_of(event: *mut c_void) -> text_input::KeyStroke {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let key_code: MsgSendKeyCode = std::mem::transmute(objc_msgSend as *const ());
+    let flags: MsgSendCount = std::mem::transmute(objc_msgSend as *const ());
+    let characters =
+        nsstring_to_string(msg_send_0(event, sel_registerName(c"characters".as_ptr())));
+    let unmodified = nsstring_to_string(msg_send_0(
+        event,
+        sel_registerName(c"charactersIgnoringModifiers".as_ptr()),
+    ));
+    text_input::KeyStroke::from_appkit(
+        key_code(event, sel_registerName(c"keyCode".as_ptr())),
+        &characters,
+        &unmodified,
+        flags(event, sel_registerName(c"modifierFlags".as_ptr())) as u64,
+    )
+}
+
+/// The general pasteboard's text, for ⌘V.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn pasteboard_string() -> Option<String> {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let class = objc_getClass(c"NSPasteboard".as_ptr());
+    if class.is_null() {
+        return None;
+    }
+    let board = msg_send_0(class, sel_registerName(c"generalPasteboard".as_ptr()));
+    if board.is_null() {
+        return None;
+    }
+    let text = msg_send_1(
+        board,
+        sel_registerName(c"stringForType:".as_ptr()),
+        to_nsstring("public.utf8-plain-text"),
+    );
+    (!text.is_null()).then(|| nsstring_to_string(text))
+}
+
+/// `keyDown:`. Asks the input method about the key while a field wants it,
+/// and reports the key as a key otherwise.
+unsafe extern "C" fn text_input_key_down(
+    view: *mut c_void,
+    _selector: *mut c_void,
+    event: *mut c_void,
+) {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let stroke = key_stroke_of(event);
+    let pasted = if stroke.clipboard_chord() == Some(text_input::ClipboardChord::Paste) {
+        pasteboard_string()
+    } else {
+        None
+    };
+    let (asks, discard) = text_input::with(|input| (input.ime_allowed(), input.take_discard()))
+        .unwrap_or((false, false));
+    if discard {
+        let context = msg_send_0(view, sel_registerName(c"inputContext".as_ptr()));
+        if !context.is_null() {
+            msg_send_0(context, sel_registerName(c"discardMarkedText".as_ptr()));
+        }
+    }
+    if asks {
+        text_input::with(|input| input.begin_press(stroke, pasted));
+        let events = msg_send_1(
+            objc_getClass(c"NSArray".as_ptr()),
+            sel_registerName(c"arrayWithObject:".as_ptr()),
+            event,
+        );
+        // Calls back into the methods below, none of which is inside
+        // `text_input::with` while this runs.
+        msg_send_1(
+            view,
+            sel_registerName(c"interpretKeyEvents:".as_ptr()),
+            events,
+        );
+        text_input::with(text_input::TextInput::end_press);
+    } else {
+        text_input::with(|input| input.press_without_ime(stroke, pasted));
+    }
+    text_input::request_repaint();
+}
+
+/// `keyUp:`.
+unsafe extern "C" fn text_input_key_up(
+    _view: *mut c_void,
+    _selector: *mut c_void,
+    event: *mut c_void,
+) {
+    let stroke = key_stroke_of(event);
+    text_input::with(|input| input.release(&stroke));
+    text_input::request_repaint();
+}
+
+/// `insertText:replacementRange:`.
+unsafe extern "C" fn text_input_insert_text(
+    _view: *mut c_void,
+    _selector: *mut c_void,
+    string: *mut c_void,
+    _replacement: NSRange,
+) {
+    let text = text_of(string);
+    text_input::with(|input| input.insert_text(&text));
+    text_input::request_repaint();
+}
+
+/// `setMarkedText:selectedRange:replacementRange:`.
+unsafe extern "C" fn text_input_set_marked_text(
+    _view: *mut c_void,
+    _selector: *mut c_void,
+    string: *mut c_void,
+    selected: NSRange,
+    _replacement: NSRange,
+) {
+    let text = text_of(string);
+    text_input::with(|input| input.set_marked_text(&text, (selected.location, selected.length)));
+    text_input::request_repaint();
+}
+
+/// `unmarkText`.
+unsafe extern "C" fn text_input_unmark_text(_view: *mut c_void, _selector: *mut c_void) {
+    text_input::with(text_input::TextInput::unmark_text);
+    text_input::request_repaint();
+}
+
+/// `hasMarkedText`.
+unsafe extern "C" fn text_input_has_marked_text(
+    _view: *mut c_void,
+    _selector: *mut c_void,
+) -> bool {
+    text_input::with(|input| input.marked_utf16_len() > 0).unwrap_or(false)
+}
+
+/// `markedRange`.
+unsafe extern "C" fn text_input_marked_range(
+    _view: *mut c_void,
+    _selector: *mut c_void,
+) -> NSRange {
+    match text_input::with(|input| input.marked_utf16_len()) {
+        Some(length) if length > 0 => NSRange {
+            location: 0,
+            length,
+        },
+        _ => NSRange {
+            location: NS_NOT_FOUND,
+            length: 0,
+        },
+    }
+}
+
+/// `doCommandBySelector:`. The command is not performed: the key it stands
+/// for is what egui is told about.
+unsafe extern "C" fn text_input_do_command(
+    _view: *mut c_void,
+    _selector: *mut c_void,
+    _command: *mut c_void,
+) {
+    text_input::with(text_input::TextInput::do_command);
+}
+
+/// Puts the eight methods above on the class of the window's content view.
+/// All of them or none: half of winit's reading and half of this one is worse
+/// than either.
+///
+/// # Safety
+/// Main thread only, after the window exists.
+unsafe fn install_text_input_impl() -> bool {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let count: MsgSendCount = std::mem::transmute(objc_msgSend as *const ());
+    let object_at: MsgSendIndex = std::mem::transmute(objc_msgSend as *const ());
+    let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+    let cls_application = objc_getClass(c"NSApplication".as_ptr());
+    if cls_application.is_null() {
+        return false;
+    }
+    let application = msg_send_0(
+        cls_application,
+        sel_registerName(c"sharedApplication".as_ptr()),
+    );
+    if application.is_null() {
+        return false;
+    }
+    let windows = msg_send_0(application, sel_registerName(c"windows".as_ptr()));
+    if windows.is_null() {
+        return false;
+    }
+    let marks = sel_registerName(c"setMarkedText:selectedRange:replacementRange:".as_ptr());
+    let mut class = std::ptr::null_mut();
+    for index in 0..count(windows, sel_registerName(c"count".as_ptr())) {
+        let window = object_at(windows, sel_registerName(c"objectAtIndex:".as_ptr()), index);
+        let view = msg_send_0(window, sel_registerName(c"contentView".as_ptr()));
+        if view.is_null()
+            || !responds(
+                view,
+                sel_registerName(c"respondsToSelector:".as_ptr()),
+                marks,
+            )
+        {
+            continue;
+        }
+        // winit's own class, by name, wherever it sits above the view's:
+        // AccessKit puts a subclass of its own on the instance, and an
+        // AppKit class must never be written to.
+        let mut candidate = object_getClass(view);
+        while !candidate.is_null() && CStr::from_ptr(class_getName(candidate)) != c"WinitView" {
+            candidate = class_getSuperclass(candidate);
+        }
+        if !candidate.is_null() {
+            class = candidate;
+            break;
+        }
+    }
+    if class.is_null() {
+        return false;
+    }
+    let methods: [(&CStr, *const c_void); 8] = [
+        (c"keyDown:", text_input_key_down as *const c_void),
+        (c"keyUp:", text_input_key_up as *const c_void),
+        (
+            c"insertText:replacementRange:",
+            text_input_insert_text as *const c_void,
+        ),
+        (
+            c"setMarkedText:selectedRange:replacementRange:",
+            text_input_set_marked_text as *const c_void,
+        ),
+        (c"unmarkText", text_input_unmark_text as *const c_void),
+        (
+            c"hasMarkedText",
+            text_input_has_marked_text as *const c_void,
+        ),
+        (c"markedRange", text_input_marked_range as *const c_void),
+        (
+            c"doCommandBySelector:",
+            text_input_do_command as *const c_void,
+        ),
+    ];
+    let mut replacements = Vec::with_capacity(methods.len());
+    for (name, implementation) in methods {
+        let selector = sel_registerName(name.as_ptr());
+        let method = class_getInstanceMethod(class, selector);
+        if method.is_null() {
+            return false;
+        }
+        replacements.push((selector, implementation, method_getTypeEncoding(method)));
+    }
+    for (selector, implementation, types) in replacements {
+        class_replaceMethod(class, selector, implementation, types);
+    }
+    true
+}
+
+/// Hands the keyboard and the input method to `crate::text_input`. False when
+/// the view is not the one this was written against, and then nothing was
+/// changed: winit goes on reading the keyboard as before.
+pub(crate) fn install_text_input(ctx: &egui::Context) -> bool {
+    // SAFETY: called from eframe's creation callback, which runs on the main
+    // thread after the window and its content view exist. Every receiver is
+    // checked for nil before it is messaged, and each `objc_msgSend` cast
+    // matches its selector's signature. Only the class named `WinitView` is
+    // written to, with `class_replaceMethod`, which adds to that class and
+    // never to its superclass; each replacement takes the type
+    // encoding of the method it replaces, and its parameters are that
+    // method's (`NSRange` is two machine words, passed and returned in
+    // registers on arm64 and x86_64). The replacements touch only
+    // thread-local state through `text_input::with`, which refuses a nested
+    // borrow instead of panicking, so nothing unwinds into AppKit.
+    let installed = unsafe { install_text_input_impl() };
+    if installed {
+        text_input::keyboard_installed(ctx);
+    }
+    installed
 }
 
 pub(crate) fn is_bundled_app() -> bool {
