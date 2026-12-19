@@ -407,6 +407,16 @@ pub(crate) const CODEX_CONFIG_FILE: &str = "config.toml";
 pub(crate) const GEMINI_STORE_DIRECTORY: &str = ".gemini";
 pub(crate) const GEMINI_CONFIG_DIRECTORY: &str = "config";
 pub(crate) const GEMINI_HOOKS_FILE: &str = "hooks.json";
+pub(crate) const GEMINI_ANTIGRAVITY_CLI_DIRECTORY: &str = "antigravity-cli";
+pub(crate) const GEMINI_SETTINGS_FILE: &str = "settings.json";
+pub(crate) const CODEX_RECOMMENDED_STATUS_LINE: &[&str] = &[
+    "model-with-reasoning",
+    "current-dir",
+    "git-branch",
+    "context-used",
+    "five-hour-limit",
+    "weekly-limit",
+];
 /// Grok Build's home (`GROK_HOME`, else `~/.grok`) and the file under its
 /// `hooks/` directory that holds Operon's entries. Grok Build loads every
 /// `*.json` there, so the file is Operon's alone and is removed whole.
@@ -614,6 +624,9 @@ pub(crate) const TERMINAL_SEARCH_MAX_MATCHES: usize = 2000;
 /// never reaches the state machine; the listener routes on this name alone.
 pub(crate) const STATUSLINE_EVENT: &str = "StatusLine";
 pub(crate) const STATUSLINE_SCRIPT_FILE_NAME: &str = "claude-statusline.sh";
+pub(crate) const ANTIGRAVITY_STATUSLINE_SCRIPT_FILE_NAME: &str = "antigravity-statusline.sh";
+pub(crate) const STATUSLINE_WRAP_PREFIX: &str = "statusline-wrapped-";
+pub(crate) const STATUSLINE_WRAP_SUFFIX: &str = ".json";
 /// How often the usage reader may post, in milliseconds of the CLI's own clock.
 /// A status line runs several times a second while a response streams, and the
 /// number it carries moves about once a turn.

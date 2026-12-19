@@ -228,6 +228,7 @@ impl OperonApp {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(palette.border_subtle))
             .show(root, |_| {});
+        self.ui_hooks_setup_banner(root, palette);
     }
 
     /// The fixed actions: the key the dispatch matches, the label a person reads
@@ -5017,6 +5018,39 @@ impl OperonApp {
                             );
                         }
                         if let Some(install) = hook {
+                            match &install.statusline_state {
+                                StatusLineInstallState::Installed => {
+                                    ui.label(
+                                        RichText::new(tr("StatusLine 導入済み"))
+                                            .size(11.5)
+                                            .color(palette.success),
+                                    );
+                                }
+                                StatusLineInstallState::Wrapped(cmd) => {
+                                    ui.label(
+                                        RichText::new(tr("StatusLine ラップ中"))
+                                            .size(11.5)
+                                            .color(palette.success),
+                                    )
+                                    .on_hover_text(cmd);
+                                }
+                                StatusLineInstallState::UserOwned(cmd) => {
+                                    ui.label(
+                                        RichText::new(tr("StatusLine 既存保持"))
+                                            .size(11.5)
+                                            .color(palette.text_muted),
+                                    )
+                                    .on_hover_text(cmd);
+                                }
+                                StatusLineInstallState::BuiltinOnly => {
+                                    ui.label(
+                                        RichText::new(tr("StatusLine 設定済み"))
+                                            .size(11.5)
+                                            .color(palette.success),
+                                    );
+                                }
+                                StatusLineInstallState::Off => {}
+                            }
                             hook_cell(ui, &install.state, palette);
                             // Where the install skipped a registered folder
                             // that is gone, beside the verdict it qualifies.
@@ -5072,52 +5106,9 @@ impl OperonApp {
             );
         }
         ui.add_space(SPACE_MD);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(tr("起動時の動作")).strong());
-            ui.add_space(SPACE_XS);
-            if ui
-                .checkbox(
-                    &mut self.hooks_enabled,
-                    tr("エージェント CLI のフックで状態を検知する"),
-                )
-                .changed()
-            {
-                let enabled = self.hooks_enabled;
-                if enabled {
-                    let ctx = ui.ctx().clone();
-                    self.bind_hook_listener(&ctx);
-                }
-                self.request_hook_apply(enabled);
-            }
-            ui.label(
-                RichText::new(tr(
-                    "各 CLI の設定ファイルに Operon 用の項目を追加し、ターンの開始と完了をその CLI 自身に報告させます。オフにすると項目を取り除き、画面の読み取りだけで判定します。",
-                ))
-                .small()
-                .weak(),
-            );
-            let previous_auto_approve_workspace_prompts = self.store.auto_approve_workspace_prompts;
-            ui.horizontal(|ui| {
-                if ui
-                    .checkbox(
-                        &mut self.store.auto_approve_workspace_prompts,
-                        tr("初回起動時のフォルダ信頼プロンプトを自動承認する"),
-                    )
-                    .changed()
-                    && !self.persist()
-                {
-                    self.store.auto_approve_workspace_prompts =
-                        previous_auto_approve_workspace_prompts;
-                }
-                ui.label(
-                    RichText::new(tr("フォルダ信頼のみ"))
-                        .size(12.0)
-                        .color(palette.text_faint),
-                );
-            });
-        });
-        ui.add_space(SPACE_LG);
         self.ui_agent_accounts(ui, palette);
+        ui.add_space(SPACE_LG);
+        self.ui_hooks_setup_card(ui, palette, &tools);
     }
 
     fn ui_settings_notifications(&mut self, ui: &mut egui::Ui) {

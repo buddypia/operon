@@ -138,6 +138,11 @@ pub(crate) enum BackgroundKey {
     /// settings files. One key: the three CLIs are done in one pass so that a
     /// toggle cannot leave two of them half-registered.
     HookApply,
+    /// Applying the recommended `[tui] status_line` preset to Codex config.
+    CodexStatusLineApply,
+    /// Resolving a session's live worktree/branch in the background after a hook
+    /// or statusLine event.
+    SessionWorkspaceSync(Uuid),
     CheckpointCapture(Uuid, usize),
     Checkpoints(Uuid),
     CheckpointRestore(Uuid),
@@ -181,7 +186,8 @@ impl BackgroundKey {
             | BackgroundKey::CheckpointCapture(id, _)
             | BackgroundKey::Checkpoints(id)
             | BackgroundKey::CheckpointRestore(id)
-            | BackgroundKey::CheckpointDiff(id) => Some(*id),
+            | BackgroundKey::CheckpointDiff(id)
+            | BackgroundKey::SessionWorkspaceSync(id) => Some(*id),
             _ => None,
         }
     }
@@ -200,6 +206,16 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 pub(crate) enum BackgroundResult {
     HooksApplied {
         installs: Vec<HookInstall>,
+    },
+    CodexStatusLineApplied {
+        result: UiResult<usize>,
+    },
+    SessionWorkspaceSynced {
+        session_id: Uuid,
+        worktree_path: Option<PathBuf>,
+        branch: Option<String>,
+        is_mainline: bool,
+        is_linked_worktree: bool,
     },
     WorkspaceScan {
         workspace: PathBuf,
@@ -842,7 +858,9 @@ pub(crate) struct OperonApp {
     /// event carrying an older one belongs to a process that has been replaced.
     pub(crate) hook_launch_tokens: HashMap<Uuid, String>,
     pub(crate) hook_installs: Vec<HookInstall>,
+    pub(crate) hook_settings: HookSettings,
     pub(crate) hooks_enabled: bool,
+    pub(crate) hook_files_preview_open: bool,
     pub(crate) hooks_started: bool,
     pub(crate) handoff_archive_sweep_started: bool,
     /// Sessions that said something while nobody was reading them. In memory:
@@ -1478,7 +1496,9 @@ impl OperonApp {
             terminal_focus_request: None,
             hook_launch_tokens: HashMap::new(),
             hook_installs: Vec::new(),
+            hook_settings,
             hooks_enabled,
+            hook_files_preview_open: false,
             hooks_started: false,
             handoff_archive_sweep_started: false,
             unread_sessions: HashSet::new(),
@@ -1951,6 +1971,48 @@ impl OperonApp {
                         ));
                     }
                     self.hook_installs = installs;
+                }
+                BackgroundResult::CodexStatusLineApplied { result } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::CodexStatusLineApply);
+                    match result {
+                        Ok(updated) if updated > 0 => {
+                            self.notice_briefly(tr(
+                                "Codex CLI の status_line におすすめ項目を適用しました。",
+                            ));
+                            if self.hooks_enabled {
+                                self.request_hook_apply(true);
+                            }
+                        }
+                        Ok(_) => {
+                            self.notice_briefly(tr(
+                                "Codex CLI の status_line はすでに設定済みです。",
+                            ));
+                        }
+                        Err(error) => {
+                            self.notice = Some(tf!(
+                                "Codex CLI の設定を更新できませんでした: {error}",
+                                error = error
+                            ));
+                        }
+                    }
+                }
+                BackgroundResult::SessionWorkspaceSynced {
+                    session_id,
+                    worktree_path,
+                    branch,
+                    is_mainline,
+                    is_linked_worktree,
+                } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::SessionWorkspaceSync(session_id));
+                    self.finish_session_workspace_sync(
+                        session_id,
+                        worktree_path,
+                        branch,
+                        is_mainline,
+                        is_linked_worktree,
+                    );
                 }
                 BackgroundResult::WorkspaceScan {
                     workspace,
@@ -2953,6 +3015,7 @@ impl OperonApp {
                                 native_session_path: None,
                                 origin: Some(SessionOrigin::Adopted),
                                 depends_on: Vec::new(),
+                                auto_named: false,
                             });
                             if !self.persist() {
                                 self.store = previous_store;
@@ -4352,8 +4415,8 @@ impl OperonApp {
         self.hooks_started = true;
         if self.hooks_enabled {
             self.bind_hook_listener(ctx);
+            self.request_hook_apply(true);
         }
-        self.request_hook_apply(self.hooks_enabled);
     }
 
     /// Deletes handoff archives past their expiry once per launch, off the UI
@@ -4393,6 +4456,8 @@ impl OperonApp {
     /// Registers or removes the managed hooks. Off the UI thread: it reads and
     /// rewrites three settings files that belong to other products.
     pub(crate) fn request_hook_apply(&mut self, enabled: bool) {
+        self.hooks_enabled = enabled;
+        self.hook_settings.enabled = enabled;
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return;
         };
@@ -4402,8 +4467,10 @@ impl OperonApp {
         // Every registered account's directory gets the hooks too, so an agent
         // running under a second login still reports what it is doing.
         let accounts = self.accounts.clone();
+        let desired = self.hook_settings.clone();
         self.spawn_background(BackgroundKey::HookApply, move || {
-            let (installs, _) = apply_hooks(&data_file, &home, &socket, &tools, enabled, &accounts);
+            let (installs, _) =
+                apply_hooks_with_settings(&data_file, &home, &socket, &tools, &desired, &accounts);
             BackgroundResult::HooksApplied { installs }
         });
     }
@@ -4460,6 +4527,17 @@ impl OperonApp {
             if let Some(limits) = parse_rate_limits(&event.payload) {
                 self.rate_limits = Some((limits, Instant::now()));
             }
+            if let Some(hint) = extract_hook_workspace_hint(&event) {
+                if let Some(session_id) = self
+                    .store
+                    .sessions
+                    .iter()
+                    .find(|session| session.tmux_name == event.session)
+                    .map(|session| session.id)
+                {
+                    self.request_session_workspace_sync(session_id, hint);
+                }
+            }
             return;
         }
         let Some(session_id) = self
@@ -4481,6 +4559,16 @@ impl OperonApp {
             .is_some_and(|token| *token != event.launch_token)
         {
             return;
+        }
+        let workspace_hint = extract_hook_workspace_hint(&event);
+        if event.event == "CwdChanged" {
+            if let Some(hint) = workspace_hint {
+                self.request_session_workspace_sync(session_id, hint);
+            }
+            return;
+        }
+        if let Some(hint) = workspace_hint {
+            self.request_session_workspace_sync(session_id, hint);
         }
         let Some(reading) = normalise_hook_event(&event) else {
             return;
@@ -5189,6 +5277,7 @@ impl OperonApp {
             native_session_path: None,
             origin: None,
             depends_on,
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -5294,6 +5383,7 @@ impl OperonApp {
             native_session_path: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -5432,6 +5522,7 @@ impl OperonApp {
             native_session_path: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -5810,6 +5901,7 @@ impl OperonApp {
                 from: cli_session.provider,
             }),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -5972,6 +6064,7 @@ impl OperonApp {
             native_session_path,
             origin: Some(SessionOrigin::Resumed { from: provider }),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -6166,6 +6259,7 @@ impl OperonApp {
                 from: source.provider,
             }),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;
@@ -6731,9 +6825,16 @@ impl OperonApp {
             return;
         };
         if session.name == name {
+            if session.auto_named {
+                session.auto_named = false;
+                if !self.persist() {
+                    self.store = previous_store;
+                }
+            }
             return;
         }
         session.name = name;
+        session.auto_named = false;
         if !self.persist() {
             self.store = previous_store;
         }
@@ -8733,6 +8834,7 @@ impl OperonApp {
             native_session_path: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
+            auto_named: false,
         });
         if !self.persist() {
             self.store = previous_store;

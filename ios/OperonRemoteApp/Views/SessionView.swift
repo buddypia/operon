@@ -832,9 +832,10 @@ struct SessionView: View {
                             .foregroundStyle(OperonPalette.textMuted)
                     }
                     if let session {
-                        Text("\(agentLabel(session.agent)) · \(session.state)")
+                        let bucket = SessionStatusBucket(state: session.state)
+                        Text("\(agentLabel(session.agent)) · \(bucket.label)")
                             .font(.caption2)
-                            .foregroundStyle(OperonPalette.stateColor(for: session.state))
+                            .foregroundStyle(OperonPalette.bucketColor(bucket))
                     }
                 }
             }

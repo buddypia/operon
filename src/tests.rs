@@ -5367,6 +5367,7 @@ pub(crate) fn a_panicked_job_leaves_nothing_waiting_on_screen() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         });
         app.launch_progress = Some(LaunchProgress {
             session_id,
@@ -17303,6 +17304,7 @@ pub(crate) fn test_session(id: Uuid, status: SessionStatus) -> Session {
         native_session_path: None,
         origin: None,
         depends_on: Vec::new(),
+        auto_named: false,
     }
 }
 
@@ -29528,8 +29530,13 @@ pub(crate) fn claude_tool_hooks_run_async_and_every_other_handler_waits() {
     }
     assert_eq!(
         async_events,
-        ["PreToolUse", "PostToolUse", "PostToolUseFailure"],
-        "async にするのはツールの 3 イベントだけです"
+        [
+            "CwdChanged",
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure"
+        ],
+        "async にするのはツールと CwdChanged の 4 イベントだけです"
     );
 
     let codex = read_json(&codex_hooks_in(&codex_config_root(&home)));
@@ -32387,6 +32394,7 @@ fn hook_event(source: CliProvider, event: &str, payload: serde_json::Value) -> H
         session: managed_tmux_name(Uuid::new_v4()),
         launch_token: "tok".to_owned(),
         event: event.to_owned(),
+        cwd: None,
         payload,
     }
 }
@@ -32910,6 +32918,7 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
         native_session_path: None,
         origin: None,
         depends_on: Vec::new(),
+        auto_named: false,
     });
 
     // The CLI says it is working, and names the tool it is running.
@@ -32918,6 +32927,7 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
         session: tmux_name.clone(),
         launch_token: String::new(),
         event: "PreToolUse".to_owned(),
+        cwd: None,
         payload: serde_json::json!({ "tool_name": "Bash", "session_id": "conv-1" }),
     });
     let session = app.store.sessions[0].clone();
@@ -32972,6 +32982,7 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
         session: tmux_name,
         launch_token: "stale".to_owned(),
         event: "PreToolUse".to_owned(),
+        cwd: None,
         payload: serde_json::json!({ "tool_name": "Bash" }),
     });
     assert!(app.hook_status.is_empty(), "古いトークンが採用されました");
@@ -33137,6 +33148,7 @@ fn app_with_two_sessions(root: &Path) -> (OperonApp, Uuid, Uuid) {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         });
         id
     };
@@ -33583,6 +33595,7 @@ fn app_with_palette_content(root: &Path) -> (OperonApp, Uuid, Uuid) {
         native_session_path: None,
         origin: None,
         depends_on: Vec::new(),
+        auto_named: false,
     });
     (app, project_id, session_id)
 }
@@ -33758,6 +33771,7 @@ pub(crate) fn ranking_the_palette_over_a_full_store_stays_inside_a_frame() {
                 native_session_path: None,
                 origin: None,
                 depends_on: Vec::new(),
+                auto_named: false,
             });
         }
     }
@@ -40800,6 +40814,7 @@ pub(crate) fn the_card_shows_the_command_the_restart_will_run() {
         native_session_path: None,
         origin: None,
         depends_on: Vec::new(),
+        auto_named: false,
     };
     app.store.sessions.push(session.clone());
 
@@ -50474,6 +50489,7 @@ pub(crate) fn the_hook_cell_follows_the_hooks_switch() {
             "アカウント「{name}」のフォルダが見つかりません。",
             name = "古い"
         )],
+        statusline_state: StatusLineInstallState::Installed,
     }];
     app.hooks_enabled = true;
     let on = settings_texts(&mut app, SettingsSection::Agents);
@@ -61706,6 +61722,7 @@ fn run_script_session(project_id: Uuid, worktree: &Path, status: SessionStatus) 
         native_session_path: None,
         origin: Some(SessionOrigin::PlainTerminal),
         depends_on: Vec::new(),
+        auto_named: false,
     }
 }
 
@@ -65729,6 +65746,7 @@ fn terminal_workspace_tab_switch_does_not_rebuild_unchanged_panes() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(id, format!("output for {name}\n"), None);
@@ -65861,6 +65879,7 @@ fn terminal_workspace_split_only_builds_affected_panes() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(id, format!("output for {name}\n"), None);
@@ -65975,6 +65994,7 @@ fn adversarial_focus_toggle_between_split_panes() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(id, format!("output content for {name}\n"), None);
@@ -66564,6 +66584,7 @@ fn adversarial_rapid_20_cycle_focus_toggle_zero_misses() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(id, format!("output content for {name}\n"), None);
@@ -66676,6 +66697,7 @@ fn adversarial_varying_content_and_cursor_positions_focus_invariance() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         id
@@ -66799,6 +66821,7 @@ fn adversarial_multi_split_configurations_focus_invariance() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(
@@ -66937,6 +66960,7 @@ fn adversarial_secondary_factors_during_focus_toggle() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(
@@ -67278,6 +67302,7 @@ fn adversarial_rapid_tab_cycling_zero_leak_zero_redundant_builds() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(
@@ -67397,6 +67422,7 @@ fn adversarial_deeply_nested_asymmetric_split_isolation() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(id, format!("output content for {name}\n"), None);
@@ -67525,6 +67551,7 @@ fn adversarial_concurrent_sibling_mutation_during_tab_switch() {
             native_session_path: None,
             origin: None,
             depends_on: Vec::new(),
+            auto_named: false,
         };
         app.store.sessions.push(session);
         app.set_session_output(id, format!("output content for {name}\n"), None);
@@ -75877,6 +75904,7 @@ pub(crate) fn ide_261_format_code_context_and_extract_terminal_error() {
         worktree_path: None,
         branch: None,
         depends_on: Vec::new(),
+        auto_named: false,
         native_session_id: None,
         native_session_path: None,
         origin: Some(SessionOrigin::PlainTerminal),
@@ -75925,6 +75953,7 @@ fn sends_342_app(label: &str) -> (OperonApp, Uuid, Uuid, PathBuf) {
         native_session_path: None,
         origin: None,
         depends_on: Vec::new(),
+        auto_named: false,
     });
     (app, project_id, session_id, root)
 }
@@ -76739,6 +76768,7 @@ fn relaunch_270_session(
         native_session_path: None,
         origin,
         depends_on: Vec::new(),
+        auto_named: false,
     }
 }
 
@@ -76754,6 +76784,7 @@ fn relaunch_270_report(app: &mut OperonApp, tmux_name: &str, source: CliProvider
         }
         .to_owned(),
         payload: serde_json::json!({ "source": "startup", "session_id": id }),
+        cwd: None,
     });
 }
 
@@ -92481,6 +92512,7 @@ fn unstarted_308_hook(
         session: tmux_name,
         launch_token: String::new(),
         event: event.to_owned(),
+        cwd: None,
         payload,
     });
 }
@@ -107915,6 +107947,7 @@ pub(crate) fn grok_356_hook_events_map_to_activity() {
             session: "s".to_owned(),
             launch_token: String::new(),
             event: event.to_owned(),
+            cwd: None,
             payload,
         })
     };
@@ -109489,6 +109522,7 @@ pub(crate) fn backlog_346_hung_cli_detection_and_safe_auto_restore() {
         native_session_path: None,
         origin: None,
         depends_on: Vec::new(),
+        auto_named: false,
     });
     let sample = HangSample {
         screen_hash: 7,
@@ -117403,6 +117437,7 @@ pub(crate) fn dev_362_leaves_a_settings_file_the_stable_install_holds() {
         &HookSettings {
             enabled: false,
             codex_trust_keys: Vec::new(),
+            ..HookSettings::default()
         },
     )
     .unwrap();
@@ -117417,6 +117452,7 @@ pub(crate) fn dev_362_leaves_a_settings_file_the_stable_install_holds() {
         &HookSettings {
             enabled: true,
             codex_trust_keys: Vec::new(),
+            ..HookSettings::default()
         },
     )
     .unwrap();
@@ -117743,6 +117779,7 @@ pub(crate) fn dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone() 
     if std::env::var_os(PROBE).is_some() {
         let root = temporary_directory("dev-362-suite-frame");
         let mut app = test_app(root.join("store-v2.json"));
+        app.hooks_enabled = true;
         let ctx = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let raw = egui::RawInput {
@@ -119755,4 +119792,695 @@ pub(crate) fn change_370_column_menus_read_create_edit_move_then_remove() {
     let tops = menu_370_tops(&menu, &labels);
     assert!(menu_370_in_order(&tops), "column +: {tops:?}");
     fs::remove_dir_all(&root).ok();
+}
+#[test]
+pub(crate) fn fresh_install_hook_settings_default_to_opt_in_while_legacy_file_stays_enabled() {
+    let root = temporary_directory("hook-settings-opt-in");
+    let data_file = root.join("store-v2.json");
+    let fresh = load_hook_settings(&data_file);
+    assert!(!fresh.enabled, "fresh install must default to opt-in");
+    assert!(
+        !fresh.setup_completed,
+        "fresh install must show setup banner"
+    );
+    assert!(fresh.auto_rename_tab_on_worktree);
+    assert!(fresh.auto_sync_worktree_path);
+    assert!(fresh.shorten_branch_tab_name);
+    assert_eq!(fresh.statusline_mode, StatusLineMode::TelemetrySilent);
+
+    let legacy_path = hook_settings_path(&data_file);
+    fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    fs::write(&legacy_path, br#"{"enabled": true}"#).unwrap();
+    let legacy = load_hook_settings(&data_file);
+    assert!(legacy.enabled);
+    assert!(legacy.setup_completed);
+
+    fs::write(&legacy_path, br#"{}"#).unwrap();
+    let implicit_legacy = load_hook_settings(&data_file);
+    assert!(implicit_legacy.enabled);
+    assert!(implicit_legacy.setup_completed);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn hook_events_include_cwd_changed_for_claude_and_grok_and_never_worktree_create() {
+    assert!(hook_events(CliProvider::Claude)
+        .iter()
+        .any(|(event, _)| *event == "CwdChanged"));
+    assert!(hook_events(CliProvider::Grok)
+        .iter()
+        .any(|(event, _)| *event == "CwdChanged"));
+    assert!(hook_runs_async(CliProvider::Claude, "CwdChanged"));
+    assert!(
+        !hook_events(CliProvider::Claude)
+            .iter()
+            .any(|(event, _)| *event == "WorktreeCreate"),
+        "WorktreeCreate replaces git worktree creation in Claude Code and must never be registered"
+    );
+}
+
+#[test]
+pub(crate) fn hook_scripts_report_escaped_cwd_and_pass_sh_syntax() {
+    let root = temporary_directory("hook-script-cwd");
+    let weird_dir = root.join("dir with \"quotes\" and space");
+    fs::create_dir_all(&weird_dir).unwrap();
+    let socket = root.join("hook.sock");
+    let (listener, rx) = HookListener::bind(&socket, None).unwrap();
+
+    for provider in [
+        CliProvider::Claude,
+        CliProvider::Codex,
+        CliProvider::Gemini,
+        CliProvider::Grok,
+    ] {
+        let script_path = root.join(hook_script_name(provider));
+        let script = hook_script(provider);
+        fs::write(&script_path, &script).unwrap();
+        let syntax = Command::new("/bin/sh")
+            .args(["-n"])
+            .arg(&script_path)
+            .output()
+            .unwrap();
+        assert!(
+            syntax.status.success(),
+            "{provider:?} sh -n failed: {}",
+            String::from_utf8_lossy(&syntax.stderr)
+        );
+    }
+
+    let script_path = root.join(hook_script_name(CliProvider::Claude));
+    let mut child = Command::new("/bin/sh")
+        .arg(&script_path)
+        .current_dir(&weird_dir)
+        .env_remove(HOOK_ENDPOINT_ENV)
+        .env(HOOK_SOCKET_ENV, &socket)
+        .env(HOOK_SESSION_ENV, "sess-cwd")
+        .env(HOOK_LAUNCH_ENV, "tok-1")
+        .env(HOOK_EVENT_ENV, "CwdChanged")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{"new_cwd":"/tmp/somewhere"}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(event.event, "CwdChanged");
+    let reported_cwd = event.cwd.expect("hook envelope must include cwd");
+    assert!(
+        reported_cwd.ends_with("dir with \"quotes\" and space"),
+        "unexpected cwd: {reported_cwd}"
+    );
+    drop(listener);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn statusline_wrap_existing_preserves_user_output_forwards_telemetry_and_restores_on_remove(
+) {
+    let root = temporary_directory("statusline-wrap");
+    let home = root.join("home");
+    let claude_root = claude_config_root(&home);
+    let data_file = root.join("data").join("store-v2.json");
+    let socket = root.join("hook.sock");
+    fs::create_dir_all(&claude_root).unwrap();
+    fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+
+    let user_script = root.join("my-statusline.sh");
+    fs::write(&user_script, "#!/bin/sh\nprintf 'USER-BAR-OK\\n'\n").unwrap();
+    fs::set_permissions(&user_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let original = serde_json::json!({
+        "statusLine": {
+            "type": "command",
+            "command": user_script.display().to_string(),
+        }
+    });
+    let settings_path = claude_settings_in(&claude_root);
+    fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&original).unwrap(),
+    )
+    .unwrap();
+
+    let (listener, rx) = HookListener::bind(&socket, None).unwrap();
+    write_hook_runtime(&data_file, &socket, &[CliProvider::Claude]).unwrap();
+    let state = install_claude_hooks_with_mode(
+        &data_file,
+        &claude_root,
+        false,
+        StatusLineMode::WrapExisting,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        state,
+        StatusLineInstallState::Wrapped(user_script.display().to_string())
+    );
+
+    let wrapper = statusline_script_path(&data_file);
+    let session_name = format!("sess-wrap-{}", Uuid::new_v4().simple());
+    let mut child = Command::new("/bin/sh")
+        .arg(&wrapper)
+        .env_remove(HOOK_ENDPOINT_ENV)
+        .env("TMPDIR", &root)
+        .env(HOOK_SOCKET_ENV, &socket)
+        .env(HOOK_SESSION_ENV, &session_name)
+        .env(HOOK_LAUNCH_ENV, "tok-wrap")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            br#"{"total_duration_ms":1000,"rate_limits":{"five_hour":{"used_percentage":42}}}"#,
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "USER-BAR-OK\n");
+
+    let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(event.event, STATUSLINE_EVENT);
+    assert_eq!(
+        parse_rate_limits(&event.payload)
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent,
+        42.0
+    );
+
+    let removed_state = install_claude_hooks_with_mode(
+        &data_file,
+        &claude_root,
+        true,
+        StatusLineMode::WrapExisting,
+        true,
+    )
+    .unwrap();
+    assert_eq!(removed_state, StatusLineInstallState::Off);
+    assert_eq!(
+        read_json(&settings_path)["statusLine"],
+        original["statusLine"]
+    );
+    drop(listener);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn statusline_operon_display_renders_without_jq() {
+    let root = temporary_directory("statusline-display");
+    let claude_script = root.join("claude-display.sh");
+    fs::write(
+        &claude_script,
+        statusline_script_for(StatusLineMode::OperonDisplay, None),
+    )
+    .unwrap();
+    let mut child = Command::new("/bin/sh")
+        .arg(&claude_script)
+        .env_remove(HOOK_ENDPOINT_ENV)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{"model":{"display_name":"Claude Sonnet"},"worktree":{"branch":"feat/login"},"context_window":{"used_percentage":18},"rate_limits":{"five_hour":{"used_percentage":24}}}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let line = String::from_utf8_lossy(&out.stdout);
+    assert!(line.contains("Claude Sonnet"), "got: {line}");
+    assert!(line.contains("feat/login"), "got: {line}");
+    assert!(line.contains("ctx 18%"), "got: {line}");
+    assert!(line.contains("5h 24%"), "got: {line}");
+
+    let agy_script = root.join("agy-display.sh");
+    fs::write(
+        &agy_script,
+        antigravity_statusline_script_for(StatusLineMode::OperonDisplay, None),
+    )
+    .unwrap();
+    let mut agy_child = Command::new("/bin/sh")
+        .arg(&agy_script)
+        .env_remove(HOOK_ENDPOINT_ENV)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    agy_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{"model":{"display_name":"Gemini Pro"},"cwd":"/work/operon","context_window":{"used_percentage":35},"quota":{"5h":{"remaining_fraction":0.75}}}"#)
+        .unwrap();
+    let agy_out = agy_child.wait_with_output().unwrap();
+    assert!(agy_out.status.success());
+    let agy_line = String::from_utf8_lossy(&agy_out.stdout);
+    assert!(agy_line.contains("Gemini Pro"), "got: {agy_line}");
+    assert!(agy_line.contains("operon"), "got: {agy_line}");
+    assert!(agy_line.contains("ctx 35%"), "got: {agy_line}");
+    assert!(agy_line.contains("q 25%"), "got: {agy_line}");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn antigravity_statusline_installs_with_stack_with_default_and_removes_cleanly() {
+    let root = temporary_directory("agy-statusline-install");
+    let home = root.join("home");
+    let data_file = root.join("data").join("store-v2.json");
+    let agy_dir = home
+        .join(GEMINI_STORE_DIRECTORY)
+        .join(GEMINI_ANTIGRAVITY_CLI_DIRECTORY);
+    fs::create_dir_all(&agy_dir).unwrap();
+    fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+
+    let state = install_antigravity_hooks_with_mode(
+        &data_file,
+        &home,
+        false,
+        StatusLineMode::TelemetrySilent,
+    )
+    .unwrap();
+    assert_eq!(state, StatusLineInstallState::Installed);
+    let agy_settings = read_json(&antigravity_settings_path(&home));
+    assert_eq!(agy_settings["statusLine"]["stack_with_default"], true);
+    assert_eq!(agy_settings["statusLine"]["enabled"], true);
+
+    let limits = parse_rate_limits(&serde_json::json!({
+        "quota": {
+            "five_hour_bucket": { "remaining_fraction": 0.4, "reset_in_seconds": 600 },
+            "weekly_bucket": { "remaining_fraction": 0.8 }
+        }
+    }))
+    .expect("quota should parse into RateLimits");
+    assert!((limits.five_hour.unwrap().used_percent - 60.0).abs() < 0.01);
+    assert!((limits.seven_day.unwrap().used_percent - 20.0).abs() < 0.01);
+
+    let removed = install_antigravity_hooks_with_mode(
+        &data_file,
+        &home,
+        true,
+        StatusLineMode::TelemetrySilent,
+    )
+    .unwrap();
+    assert_eq!(removed, StatusLineInstallState::Off);
+    assert!(read_json(&antigravity_settings_path(&home))
+        .get("statusLine")
+        .is_none());
+
+    // User-owned slot must stay untouched in TelemetrySilent mode.
+    let user_cfg = serde_json::json!({
+        "statusLine": { "type": "command", "command": "/usr/local/bin/my-agy-bar" }
+    });
+    fs::write(
+        antigravity_settings_path(&home),
+        serde_json::to_string_pretty(&user_cfg).unwrap(),
+    )
+    .unwrap();
+    let kept = install_antigravity_hooks_with_mode(
+        &data_file,
+        &home,
+        false,
+        StatusLineMode::TelemetrySilent,
+    )
+    .unwrap();
+    assert_eq!(
+        kept,
+        StatusLineInstallState::UserOwned("/usr/local/bin/my-agy-bar".to_owned())
+    );
+    assert_eq!(
+        read_json(&antigravity_settings_path(&home))["statusLine"]["command"],
+        "/usr/local/bin/my-agy-bar"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn codex_tui_statusline_preset_updates_only_tui_table_safely() {
+    let base = "model = \"gpt-5\"\n\n[features]\nhooks = true\n";
+    assert!(!codex_tui_statusline_state(base));
+    let updated = apply_codex_tui_statusline(base);
+    assert!(codex_tui_statusline_state(&updated));
+    assert!(updated.contains("model = \"gpt-5\""));
+    assert!(updated.contains("hooks = true"));
+    assert!(updated.contains("[tui]"));
+    assert!(updated.contains("git-branch"));
+    assert!(updated.contains("five-hour-limit"));
+
+    let existing_tui = "[tui]\nanimation = false\nstatus_line = [\"model\"]\n\n[other]\nk = 1\n";
+    let replaced = apply_codex_tui_statusline(existing_tui);
+    assert!(replaced.contains("animation = false"));
+    assert!(replaced.contains("[other]\nk = 1"));
+    assert!(replaced.contains("weekly-limit"));
+    assert_eq!(replaced.matches("[tui]").count(), 1);
+    assert_eq!(replaced.matches("status_line =").count(), 1);
+}
+
+#[test]
+pub(crate) fn branch_and_worktree_auto_rename_respects_manual_names_and_mainline_branches() {
+    let root = temporary_directory("auto-rename-branch");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    assert!(git_command(&repo)
+        .args(["init", "-b", "develop"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(repo.join("README.md"), "hi\n").unwrap();
+    assert!(git_command(&repo)
+        .args(["add", "README.md"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(git_command(&repo)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "init",
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    assert!(is_mainline_branch(&repo, "main"));
+    assert!(is_mainline_branch(&repo, "master"));
+    assert!(!is_mainline_branch(&repo, "feature/login-fix"));
+    assert_eq!(
+        format_branch_tab_name("feature/login-fix", true),
+        "login-fix"
+    );
+    assert_eq!(
+        format_branch_tab_name("feature/login-fix", false),
+        "feature/login-fix"
+    );
+    assert_eq!(format_branch_tab_name("feature/", true), "feature/");
+    assert_eq!(
+        extract_git_worktree_add_path(
+            "git -C /work/repo worktree add --no-track -b feat/x '../my wt' origin/main",
+            Path::new("/tmp"),
+        ),
+        Some(PathBuf::from("/work/repo/../my wt"))
+    );
+
+    let mut app = test_app(root.join("store-v2.json"));
+    let project_id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: project_id,
+        path: repo.clone(),
+        name: "repo".to_owned(),
+        added_at: 1,
+    });
+    app.store.sessions.push(Session {
+        id: session_id,
+        project_id,
+        name: "セッション1".to_owned(),
+        goal: String::new(),
+        agent: "claude".to_owned(),
+        tmux_name: managed_tmux_name(session_id),
+        created_at: 1,
+        launched_at: None,
+        status: SessionStatus::Active,
+        worktree_path: Some(repo.clone()),
+        branch: Some("main".to_owned()),
+        agent_command: "claude".to_owned(),
+        native_session_id: None,
+        native_session_path: None,
+        origin: None,
+        depends_on: Vec::new(),
+        auto_named: false,
+    });
+    let wt_path = root.join("repo-wt");
+    fs::create_dir_all(&wt_path).unwrap();
+    app.finish_session_workspace_sync(
+        session_id,
+        Some(wt_path.clone()),
+        Some("feature/auth-flow".to_owned()),
+        false,
+        true,
+    );
+    let session = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == session_id)
+        .unwrap();
+    assert_eq!(session.name, "auth-flow");
+    assert!(session.auto_named);
+    assert_eq!(session.worktree_path.as_deref(), Some(wt_path.as_path()));
+    assert_eq!(session.branch.as_deref(), Some("feature/auth-flow"));
+
+    // Mainline branch never overwrites tab name.
+    app.finish_session_workspace_sync(
+        session_id,
+        Some(repo.clone()),
+        Some("main".to_owned()),
+        true,
+        false,
+    );
+    assert_eq!(
+        app.store
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .unwrap()
+            .name,
+        "auth-flow"
+    );
+
+    // Manual rename locks the name against future auto-renames.
+    let session_snapshot = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == session_id)
+        .unwrap()
+        .clone();
+    app.begin_session_rename(&session_snapshot);
+    app.rename_input = "My Custom Tab".to_owned();
+    app.commit_session_rename();
+    app.finish_session_workspace_sync(
+        session_id,
+        Some(wt_path),
+        Some("fix/another-task".to_owned()),
+        false,
+        true,
+    );
+    let locked = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == session_id)
+        .unwrap();
+    assert_eq!(locked.name, "My Custom Tab");
+    assert!(!locked.auto_named);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn settings_agents_shows_hooks_setup_explanation_and_actions() {
+    let root = temporary_directory("settings-hooks-setup-ui");
+    let mut app = test_app(root.join("store-v2.json"));
+    app.hooks_enabled = false;
+    app.tools.codex = true;
+
+    let render_tall = |app: &mut OperonApp, lang: Language| {
+        crate::i18n::with_test_language(lang, || {
+            app.page = Page::Settings;
+            app.settings_section = SettingsSection::Agents;
+            let context = egui::Context::default();
+            let mut draw = || {
+                context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200.0, 2000.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| app.ui_settings(ui));
+                        });
+                    },
+                )
+            };
+            let _ = draw();
+            let drawn = draw();
+            let mut texts = Vec::new();
+            for clipped in &drawn.shapes {
+                collect_text_shapes(&clipped.shape, &mut texts);
+            }
+            texts
+        })
+    };
+
+    let ja_texts = render_tall(&mut app, Language::Ja);
+    assert!(ja_texts
+        .iter()
+        .any(|t| t == "CLI フック・StatusLine セットアップ"));
+    assert!(ja_texts.iter().any(|t| t.contains("CLI フックを自動設定")));
+    assert!(ja_texts
+        .iter()
+        .any(|t| t == "Worktree・ブランチの作成時にタブ名を自動で変更する"));
+    assert!(ja_texts
+        .iter()
+        .any(|t| t == "Codex おすすめ status_line を適用"));
+    assert!(
+        !ja_texts.iter().any(|t| t.starts_with("フック")),
+        "hooks_enabled=false must not show hook cell labels: {ja_texts:?}"
+    );
+
+    let ko_texts = render_tall(&mut app, Language::Ko);
+    assert!(ko_texts.iter().any(|t| t == "CLI Hooks 및 StatusLine 설정"));
+    assert!(ko_texts.iter().any(|t| t.contains("CLI Hooks 자동 설정")));
+
+    let en_texts = render_tall(&mut app, Language::En);
+    assert!(en_texts.iter().any(|t| t == "CLI Hooks & StatusLine Setup"));
+    assert!(en_texts.iter().any(|t| t.contains("Set up CLI hooks")));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 369 formal model check: exhaustively verifies every reachable state
+/// of `Session.auto_named` across automatic worktree/branch renames, manual
+/// renames, and serde JSON round-trips, plus `HookSettings` opt-in vs legacy
+/// deserialization invariants.
+#[test]
+pub(crate) fn model_check_369_session_auto_named_and_hook_settings_round_trip() {
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct TabModel {
+        auto_named: bool,
+        name: &'static str,
+        manual_locked: bool,
+    }
+
+    #[derive(Clone, Debug)]
+    enum TabEvent {
+        AutoBranch(&'static str, bool),
+        ManualRename(&'static str),
+        RoundTrip,
+        LegacyDeserialize,
+    }
+
+    let initial = TabModel {
+        auto_named: false,
+        name: "Session 1",
+        manual_locked: false,
+    };
+    let events = [
+        TabEvent::AutoBranch("main", true),
+        TabEvent::AutoBranch("feature/alpha", false),
+        TabEvent::AutoBranch("fix/beta", false),
+        TabEvent::ManualRename("My Custom Tab"),
+        TabEvent::RoundTrip,
+        TabEvent::LegacyDeserialize,
+    ];
+
+    let make_probe = |name: &str, auto_named: bool, branch: &str| Session {
+        id: Uuid::nil(),
+        project_id: Uuid::nil(),
+        name: name.to_owned(),
+        goal: String::new(),
+        agent: "claude".to_owned(),
+        tmux_name: "s".to_owned(),
+        created_at: 1,
+        launched_at: None,
+        status: SessionStatus::Active,
+        worktree_path: Some(PathBuf::from("/repo")),
+        branch: Some(branch.to_owned()),
+        agent_command: "claude".to_owned(),
+        native_session_id: None,
+        native_session_path: None,
+        origin: None,
+        depends_on: Vec::new(),
+        auto_named,
+    };
+
+    let step = |state: &TabModel, event: &TabEvent| -> Option<TabModel> {
+        match event {
+            TabEvent::AutoBranch(branch, is_mainline) => {
+                let probe = make_probe(state.name, state.auto_named, branch);
+                if *is_mainline || !session_eligible_for_auto_rename(&probe) {
+                    return Some(state.clone());
+                }
+                Some(TabModel {
+                    auto_named: true,
+                    name: branch,
+                    manual_locked: state.manual_locked,
+                })
+            }
+            TabEvent::ManualRename(new_name) => Some(TabModel {
+                auto_named: false,
+                name: new_name,
+                manual_locked: true,
+            }),
+            TabEvent::RoundTrip => {
+                let probe = make_probe(state.name, state.auto_named, "feature/x");
+                let json = serde_json::to_string(&probe).ok()?;
+                let decoded: Session = serde_json::from_str(&json).ok()?;
+                assert_eq!(decoded.auto_named, probe.auto_named);
+                assert_eq!(decoded.name, probe.name);
+                // Legacy session JSON without `auto_named` must default to false.
+                let mut value: serde_json::Value = serde_json::from_str(&json).ok()?;
+                value.as_object_mut()?.remove("auto_named");
+                let legacy_decoded: Session = serde_json::from_value(value).ok()?;
+                assert!(!legacy_decoded.auto_named);
+                Some(state.clone())
+            }
+            TabEvent::LegacyDeserialize => {
+                let legacy_hooks: HookSettings = serde_json::from_str("{}").ok()?;
+                assert!(legacy_hooks.enabled);
+                assert!(legacy_hooks.setup_completed);
+                let fresh_hooks = HookSettings::default();
+                assert!(!fresh_hooks.enabled);
+                assert!(!fresh_hooks.setup_completed);
+                let round_tripped: HookSettings =
+                    serde_json::from_str(&serde_json::to_string(&fresh_hooks).ok()?).ok()?;
+                assert!(!round_tripped.enabled);
+                assert!(!round_tripped.setup_completed);
+                Some(state.clone())
+            }
+        }
+    };
+
+    let coverage = exhaustive_check(
+        initial,
+        &events,
+        step,
+        |state| {
+            if state.manual_locked && state.auto_named {
+                return Err("manual rename must never become auto_named again".to_owned());
+            }
+            if state.manual_locked && state.name != "My Custom Tab" {
+                return Err(format!("manual tab name overwritten by {}", state.name));
+            }
+            if state.name == "main" {
+                return Err("mainline branch must never rename the tab".to_owned());
+            }
+            Ok(())
+        },
+        64,
+    );
+    assert!(coverage.states >= 4);
 }
