@@ -121220,6 +121220,128 @@ pub(crate) fn statusline_readings_are_filed_per_account() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// Every CLI a live session runs on has a usage chip, and the chip says when
+/// its tightest window resets, not only how much is left.
+#[test]
+fn every_live_cli_gets_a_usage_chip_with_its_reset() {
+    let root = temporary_directory("usage-live-cli");
+    let mut app = test_app(root.join("store-v2.json"));
+    for (agent, status) in [
+        ("gemini", SessionStatus::Active),
+        ("codex", SessionStatus::Starting),
+        ("opencode", SessionStatus::Exited),
+        ("cat", SessionStatus::Active),
+    ] {
+        let mut session = test_session(Uuid::new_v4(), status);
+        session.agent = agent.to_owned();
+        app.store.sessions.push(session);
+    }
+    let resets_at = now() + 2 * 3600 + 60;
+    app.account_limits.insert(
+        UsageOwner {
+            agent: "claude".to_owned(),
+            account: None,
+        },
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 70.0,
+                    resets_at: Some(resets_at),
+                }),
+                seven_day: Some(UsageWindow {
+                    used_percent: 20.0,
+                    resets_at: Some(now() + 5 * 86400),
+                }),
+            },
+            std::time::Instant::now(),
+        ),
+    );
+    let entries = app.usage_entries(AppTheme::Dark.palette());
+    let agents: Vec<&str> = entries.iter().map(|e| e.owner.agent.as_str()).collect();
+    // Live CLIs join the one that reported; an exited session and a
+    // non-agent command do not.
+    assert_eq!(agents, ["claude", "codex", "gemini"]);
+    assert_eq!(entries[0].resets_at(now()), Some(resets_at));
+    assert_eq!(entries[1].remaining_percent(now()), None);
+    assert_eq!(entries[1].resets_at(now()), None);
+    assert!(crate::account_usage::reports_usage("gemini"));
+    assert!(!crate::account_usage::reports_usage("opencode"));
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(time_until_compact(resets_at), "2時間");
+        assert_eq!(time_until_compact(now() + 90), "2分");
+        assert_eq!(time_until_compact(now() + 3 * 86400 + 5), "3日");
+    });
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Six chips, each now carrying its reset time, still fit a 1280-point
+/// toolbar beside the navigation instead of running into it.
+#[test]
+fn six_usage_chips_with_resets_stay_clear_of_the_navigation() {
+    let root = temporary_directory("usage-chip-width");
+    let mut app = test_app(root.join("store-v2.json"));
+    for (index, agent) in ["claude", "codex", "claude", "codex", "claude", "gemini"]
+        .into_iter()
+        .enumerate()
+    {
+        let account = AgentAccount {
+            id: Uuid::new_v4(),
+            agent: agent.to_owned(),
+            name: format!("account-{index}"),
+            path: PathBuf::new(),
+            auth_mode: AccountAuthMode::Plan,
+            api_key_env: String::new(),
+            source_env: String::new(),
+            use_keychain: false,
+            badge: AccountBadge::Work,
+            color: AccountColor::Blue,
+        };
+        app.account_limits.insert(
+            UsageOwner {
+                agent: agent.to_owned(),
+                account: Some(account.id),
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 10.0 + index as f32,
+                        resets_at: Some(now() + 23 * 3600),
+                    }),
+                    seven_day: None,
+                },
+                std::time::Instant::now(),
+            ),
+        );
+        app.accounts.accounts.push(account);
+    }
+    let ctx = egui::Context::default();
+    let mut raw_input = egui::RawInput::default();
+    raw_input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(1280.0, 800.0),
+    ));
+    let mut output = ctx.run_ui(raw_input.clone(), |ctx| app.ui_topbar(ctx));
+    for _ in 0..2 {
+        output = ctx.run_ui(raw_input.clone(), |ctx| app.ui_topbar(ctx));
+    }
+    let sessions_tab = format!("{ICON_SHOW}  {}", tr("セッション"));
+    let tab = drawn_text_rect(&output, |text| text == sessions_tab).expect("the sessions tab");
+    let chips = drawn_text_rects(&output, |text| text.ends_with('%'));
+    assert_eq!(chips.len(), 6, "every chip is drawn");
+    let resets = drawn_text_rects(&output, |text| text.starts_with(ICON_REFRESH));
+    assert_eq!(resets.len(), 6, "every chip shows its reset");
+    let leftmost = chips
+        .iter()
+        .map(|rect| rect.left())
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        tab.right() < leftmost - 40.0,
+        "tab ends at {}, chips start at {leftmost}",
+        tab.right()
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 374, the first half: `Downloads/guide.html` opened and
 /// `Downloads/guide.md` beside it did not. A name hovered before its file
 /// exists is recorded as a miss, and the miss was only forgotten when new
