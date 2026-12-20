@@ -1,0 +1,15 @@
+# Change 373's evidence. R1 is that models are named by their newest version;
+# R2 and R3 the sectioned, searchable list and the typed ID; R4 to R6 the model
+# chosen on the sheet's face, from the keyboard, and under the + menu. I1 is
+# the defect found on the way: a model name laid over an agent's name in the +
+# menu swallowed the press on the name. I2 shows each claim is guarded.
+digest: "6e8585a8b1c84a01"
+obligations:
+  - R1 empirical-test :: cargo test --locked picker_373_claude_aliases_are_named_by_their_newest_version
+  - R2 empirical-test :: cargo test --locked picker_373_rows_are_sectioned_searched_and_led_by_recent_models
+  - R3 empirical-test :: cargo test --locked picker_373_what_is_typed_can_be_used_as_an_id
+  - R4 empirical-test :: cargo test --locked picker_373_the_launch_sheet_chooses_a_model_beside_the_agent
+  - R5 empirical-test :: cargo test --locked picker_373_a_typed_id_is_chosen_from_the_keyboard
+  - R6 empirical-test :: cargo test --locked picker_373_the_plus_menu_lists_models_and_starts_the_one_chosen
+  - I1 empirical-test :: cargo test --locked session_273_dangerous_options_open_the_sheet
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/373-model-picker-polish/mutations.py

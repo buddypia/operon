@@ -211,6 +211,13 @@ const MODEL_CONTEXT_WINDOWS: &[(&str, u64)] = &[
     ("grok-4", 256_000),
 ];
 
+/// Every model the pricing table names, in table order. The model picker
+/// reads Claude's versions off this (`claude_model_options`), so a release is
+/// written down once, here.
+pub(crate) fn priced_model_keys() -> impl Iterator<Item = &'static str> {
+    MODEL_PRICING.iter().map(|(key, _)| *key)
+}
+
 /// Normalize a gateway or provider-prefixed model name to its canonical key
 /// (e.g. `gw/gpt-6-astra@team` -> `gpt-6-astra`, `anthropic/claude-opus-5-5-20261101` -> `claude-opus-5-5`).
 pub(crate) fn canonical_model_key(model: &str) -> String {
