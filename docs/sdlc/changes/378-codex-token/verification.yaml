@@ -1,0 +1,7 @@
+digest: "a986a4661578fbc8"
+obligations:
+  - F1 empirical-test :: cargo test --locked codex_launch_goal_never_appends_or_replays_tracking_tokens
+  - I1 empirical-test :: cargo test --locked managed_codex
+  - I2 empirical-test :: cargo test --locked strips_the_tracking_token
+  - I3 empirical-mutation :: python3 docs/sdlc/changes/378-codex-token/mutations.py
+  - I4 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break

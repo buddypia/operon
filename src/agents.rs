@@ -63,33 +63,35 @@ pub(crate) fn native_tracking_token(session_id: Uuid) -> String {
     format!("OPERON-NATIVE-SESSION:{session_id}")
 }
 
-/// Codex allocates its native ID internally. Put a per-launch opaque marker in
-/// its first prompt so local history can be correlated without trusting a
-/// timestamp or a duplicate user task.
-pub(crate) fn goal_with_native_tracking_token(
-    agent: &str,
-    goal: String,
-    session_id: Uuid,
-) -> String {
-    if goal.trim().is_empty() {
-        return String::new();
-    }
+/// Codex reports its ID through the session hook. Old saved requests can
+/// carry several launch markers after copying or retrying. Only peel complete
+/// suffixes so that a quoted example inside a request keeps the text after it.
+pub(crate) fn launch_goal(agent: &str, mut goal: &str) -> String {
     if agent == "codex" {
-        format!(
-            "{goal}{} {}",
-            NATIVE_TRACKING_TOKEN_PREAMBLES[0],
-            native_tracking_token(session_id)
-        )
-    } else {
-        goal
+        while let Some((before, line)) = goal.trim_end().rsplit_once("\n\n") {
+            let Some(id) = NATIVE_TRACKING_TOKEN_PREAMBLES
+                .iter()
+                .zip([" OPERON-NATIVE-SESSION:", " XIRP-NATIVE-SESSION:"])
+                .find_map(|(preamble, prefix)| {
+                    line.strip_prefix(preamble.trim_start())?
+                        .strip_prefix(prefix)
+                })
+            else {
+                break;
+            };
+            if id.len() != 36 || Uuid::parse_str(id).is_err() {
+                break;
+            }
+            goal = before;
+        }
     }
+    goal.to_owned()
 }
 
 /// Claude Code, Grok Build and OpenCode accept a caller-chosen ID for a new
 /// interactive session. Storing it before launch avoids a later transcript
 /// scan and lets the very first managed session be resumed by ID. Codex
-/// allocates its own ID, which is captured from its local session file
-/// immediately after launch instead.
+/// allocates its own ID, which its session hook reports after launch.
 ///
 /// OpenCode's `-s` and `--session` are one option ("continue, or create if it
 /// does not exist"), so the launch writes the short spelling and the resume the

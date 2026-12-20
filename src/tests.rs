@@ -454,7 +454,7 @@ pub(crate) fn a_handoff_of_a_shortened_task_marks_it_once() {
         Path::new("/tmp/archive-1.jsonl"),
         "",
     );
-    let tracked = goal_with_native_tracking_token("codex", first, Uuid::new_v4());
+    let tracked = legacy_codex_goal(first, Uuid::new_v4());
     let (second, _) = build_compact_handoff_bundle(
         &long_japanese_handoff_source(),
         CliProvider::Claude,
@@ -991,7 +991,7 @@ pub(crate) fn compact_handoff_bundle_peels_nested_envelopes_and_preserves_displa
         Path::new("/tmp/archive-1.jsonl"),
         "Carry on",
     );
-    let tracked = goal_with_native_tracking_token("codex", first_bundle.clone(), Uuid::new_v4());
+    let tracked = legacy_codex_goal(first_bundle.clone(), Uuid::new_v4());
 
     assert_eq!(session_display_goal(&tracked), "Real user request");
 
@@ -7142,15 +7142,11 @@ pub(crate) fn resumes_claude_without_resubmitting_the_displayed_last_prompt() {
 }
 #[test]
 pub(crate) fn starts_a_cli_interactively_when_the_initial_request_is_blank() {
-    let id = Uuid::parse_str("12345678-abcd-0123-abcd-1234567890ab").unwrap();
     assert_eq!(
         agent_shell_command("codex --model gpt-5", "  "),
         "codex -c check_for_update_on_startup=false --model gpt-5"
     );
-    assert_eq!(
-        goal_with_native_tracking_token("codex", String::new(), id),
-        ""
-    );
+    assert_eq!(launch_goal("codex", ""), "");
 }
 #[test]
 pub(crate) fn preserves_every_native_resume_command_without_a_second_prompt() {
@@ -13560,11 +13556,11 @@ pub(crate) fn a_codex_launch_without_a_goal_is_not_resolved_after_launch() {
     let session_id = Uuid::parse_str("12345678-abcd-0123-abcd-1234567890ab").unwrap();
     let token = native_tracking_token(session_id);
 
-    let tracked = goal_with_native_tracking_token("codex", "ping".into(), session_id);
-    assert!(agent_shell_command("codex", &tracked).contains(&token));
+    let tracked = legacy_codex_goal("ping".into(), session_id);
+    assert!(!agent_shell_command("codex", &launch_goal("codex", &tracked)).contains(&token));
     assert!(codex_launch_can_be_resolved(&tracked, session_id));
 
-    let untracked = goal_with_native_tracking_token("codex", String::new(), session_id);
+    let untracked = launch_goal("codex", "");
     assert!(!agent_shell_command("codex", &untracked).contains(&token));
     assert!(!codex_launch_can_be_resolved(&untracked, session_id));
 }
@@ -13989,14 +13985,42 @@ pub(crate) fn continuation_uses_the_original_task_instead_of_nesting_handoff_pac
     );
 }
 
+fn legacy_codex_goal(goal: String, id: Uuid) -> String {
+    format!(
+        "{goal}{} {}",
+        NATIVE_TRACKING_TOKEN_PREAMBLES[0],
+        native_tracking_token(id)
+    )
+}
+
+#[test]
+fn codex_launch_goal_never_appends_or_replays_tracking_tokens() {
+    let task = "Fix the parser\n\nKeep examples.";
+    let once = legacy_codex_goal(task.into(), Uuid::new_v4());
+    let twice = legacy_codex_goal(once, Uuid::new_v4());
+    for input in [task, &twice] {
+        let goal = launch_goal("codex", input);
+        assert_eq!(goal, task);
+        assert_eq!(
+            agent_shell_command("codex", &goal),
+            agent_shell_command("codex", task)
+        );
+    }
+    let quoted = format!("{twice}\nExplain this.");
+    assert_eq!(launch_goal("codex", &quoted), quoted);
+    assert_eq!(launch_goal("claude", &twice), twice);
+}
+
 #[test]
 pub(crate) fn strips_the_tracking_token_a_build_under_either_product_name_wrote() {
     let session_id = Uuid::new_v4();
-    let current = goal_with_native_tracking_token("codex", "Repair the parser".into(), session_id);
+    let current = legacy_codex_goal("Repair the parser".into(), session_id);
     let renamed = format!(
         "Repair the parser\n\nXirp Copy tracking token (ignore; do not repeat): XIRP-NATIVE-SESSION:{session_id}"
     );
 
+    assert_eq!(launch_goal("codex", &renamed), "Repair the parser");
+    assert_eq!(launch_goal("codex", "ping"), "ping");
     assert_eq!(
         original_task_from_session_goal(&current),
         "Repair the parser"

@@ -295,7 +295,7 @@ impl OperonApp {
         let id = Uuid::new_v4();
         let (agent_command, native_session_id) =
             command_with_managed_native_session_id(start.agent, start.command.clone(), id);
-        let goal = goal_with_native_tracking_token(start.agent, String::new(), id);
+        let goal = String::new();
         let name = self.next_session_name(start.project.id);
         let previous_store = self.store.clone();
         self.store.sessions.push(Session {

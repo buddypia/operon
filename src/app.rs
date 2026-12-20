@@ -5239,7 +5239,7 @@ impl OperonApp {
                 }
             }
         };
-        let goal = goal_with_native_tracking_token(&self.selected_agent, user_goal.clone(), id);
+        let goal = launch_goal(&self.selected_agent, &user_goal);
         let tmux_name = managed_tmux_name(id);
         let raw_name = if self.session_name_input.trim().is_empty() {
             self.next_session_name(project.id)
@@ -6238,7 +6238,7 @@ impl OperonApp {
         let tmux_name = managed_tmux_name(id);
         let uses_handoff_bundle = !imported.handoff_bundle.is_empty();
         let goal = if uses_handoff_bundle {
-            goal_with_native_tracking_token(target, imported.handoff_bundle.clone(), id)
+            launch_goal(target, &imported.handoff_bundle)
         } else {
             source.last_user_message.clone().unwrap_or_else(|| {
                 tf!(
@@ -6928,7 +6928,7 @@ impl OperonApp {
         if self.session_launch_running(session_id) {
             return RelaunchAttempt::LaunchRefused;
         }
-        let Some(session) = self
+        let Some(mut session) = self
             .store
             .sessions
             .iter()
@@ -6963,6 +6963,8 @@ impl OperonApp {
             self.notice = Some(reason);
             return RelaunchAttempt::LaunchRefused;
         }
+        let previous_goal = session.goal.clone();
+        session.goal = launch_goal(&session.agent, &previous_goal);
         let previous_status = session.status.clone();
         let previous_launched_at = session.launched_at;
         let retrying = can_retry_session(&previous_status);
@@ -6977,6 +6979,7 @@ impl OperonApp {
             .iter_mut()
             .find(|stored| stored.id == session_id)
         {
+            stored.goal.clone_from(&session.goal);
             stored.status = SessionStatus::Starting;
             stored.launched_at = Some(launched_at);
         }
@@ -6987,6 +6990,7 @@ impl OperonApp {
                 .iter_mut()
                 .find(|stored| stored.id == session_id)
             {
+                stored.goal = previous_goal;
                 stored.status = previous_status;
                 stored.launched_at = previous_launched_at;
             }
