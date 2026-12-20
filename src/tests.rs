@@ -121536,7 +121536,9 @@ pub(crate) fn safer_defaults_hook_endpoint_outside_operon_data_is_ignored() {
     let registered = root.join("stable").join(HOOK_DIRECTORY);
     let sibling = root.join("dev").join(HOOK_DIRECTORY);
     let repository = root.join("cloned-repo").join(".operon");
-    for directory in [&registered, &sibling, &repository] {
+    // Shaped like a hook directory, but two levels down: not a data directory.
+    let nested = root.join("cloned-repo").join("nested").join(HOOK_DIRECTORY);
+    for directory in [&registered, &sibling, &repository, &nested] {
         fs::create_dir_all(directory).unwrap();
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -121551,6 +121553,7 @@ pub(crate) fn safer_defaults_hook_endpoint_outside_operon_data_is_ignored() {
     let planted = format!("#!/bin/sh\n: > '{}'\n", marker.display());
     place(&sibling.join(&name), &planted);
     place(&repository.join(&name), &planted);
+    place(&nested.join(&name), &planted);
     // An endpoint file is sourced, so one in the repository would run too.
     fs::write(
         repository.join(HOOK_ENDPOINT_FILE),
@@ -121583,6 +121586,7 @@ pub(crate) fn safer_defaults_hook_endpoint_outside_operon_data_is_ignored() {
             .join(".operon")
             .join(HOOK_ENDPOINT_FILE),
         PathBuf::from("cloned-repo/.operon").join(HOOK_ENDPOINT_FILE),
+        nested.join(HOOK_ENDPOINT_FILE),
     ] {
         assert!(!run(&endpoint), "{}", endpoint.display());
     }
@@ -121714,4 +121718,127 @@ pub(crate) fn safer_defaults_handoff_bundle_masks_secrets() {
     }
     assert!(bundle.contains("db.internal/app"));
     assert!(bundle.len() <= HANDOFF_BUNDLE_MAX_BYTES);
+}
+
+/// Change 375 (store surface, formal-model): every sequence of up to three
+/// steps — a phone adding either of two folders, the Mac adding either, the
+/// auto-approval switch flipped, Operon relaunched from what it saved — leaves
+/// the folder-trust question answered automatically for exactly the projects
+/// first added at the Mac, and only while the switch is on. The mark a phone
+/// leaves survives every save and relaunch, and a later add at the Mac does
+/// not wash it out.
+#[test]
+pub(crate) fn model_check_375_auto_trust_only_for_projects_first_added_at_the_mac() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Origin {
+        Mac,
+        Phone,
+    }
+    #[derive(Debug, Clone, Copy)]
+    enum Event {
+        PhoneAdds(usize),
+        MacAdds(usize),
+        Toggle,
+        Relaunch,
+    }
+    let events = [
+        Event::PhoneAdds(0),
+        Event::PhoneAdds(1),
+        Event::MacAdds(0),
+        Event::MacAdds(1),
+        Event::Toggle,
+        Event::Relaunch,
+    ];
+    let mut sequences: Vec<Vec<Event>> = vec![Vec::new()];
+    let mut frontier: Vec<Vec<Event>> = vec![Vec::new()];
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        for sequence in &frontier {
+            for event in events {
+                let mut longer = sequence.clone();
+                longer.push(event);
+                next.push(longer);
+            }
+        }
+        sequences.extend(next.iter().cloned());
+        frontier = next;
+    }
+    assert_eq!(sequences.len(), 1 + 6 + 36 + 216);
+
+    // Nothing written yet reads as a fresh store, as a first launch does.
+    let saved = |data_file: &Path| {
+        if data_file.exists() {
+            load_store(data_file).unwrap()
+        } else {
+            Store::default()
+        }
+    };
+    let root = temporary_directory("model-375-auto-trust");
+    for (run, sequence) in sequences.iter().enumerate() {
+        let run_root = root.join(run.to_string());
+        let folders = [run_root.join("a"), run_root.join("b")];
+        for folder in &folders {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let data_file = run_root.join("store.json");
+        let mut app = test_app(data_file.clone());
+        let mut auto = app.store.auto_approve_workspace_prompts;
+        assert!(!auto, "a fresh store starts with the switch off");
+        let mut origin: [Option<Origin>; 2] = [None, None];
+        for event in sequence {
+            match *event {
+                Event::PhoneAdds(i) => {
+                    assert!(app
+                        .register_project_folder_from_remote(folders[i].clone())
+                        .is_ok());
+                    if origin[i].is_none() {
+                        origin[i] = Some(Origin::Phone);
+                    }
+                }
+                Event::MacAdds(i) => {
+                    assert!(app.register_project_folder(folders[i].clone()).is_ok());
+                    if origin[i].is_none() {
+                        origin[i] = Some(Origin::Mac);
+                    }
+                }
+                Event::Toggle => {
+                    auto = !auto;
+                    app.store.auto_approve_workspace_prompts = auto;
+                    assert!(app.persist());
+                }
+                Event::Relaunch => {
+                    app = OperonApp::from_state(
+                        data_file.clone(),
+                        saved(&data_file),
+                        ToolStatus::default(),
+                        None,
+                    );
+                }
+            }
+            let remote_roots = remote_added_project_paths(&app.store);
+            for (i, folder) in folders.iter().enumerate() {
+                let canonical = folder.canonicalize().unwrap();
+                let registered = app.store.projects.iter().find(|p| p.path == canonical);
+                match origin[i] {
+                    None => assert!(registered.is_none(), "{sequence:?}"),
+                    Some(first) => {
+                        let project = registered.unwrap_or_else(|| panic!("{sequence:?}"));
+                        let trusted = app.store.auto_approve_workspace_prompts
+                            && !launches_in_remote_added_project(&remote_roots, &project.path);
+                        assert_eq!(
+                            trusted,
+                            auto && first == Origin::Mac,
+                            "folder {i} after {sequence:?}"
+                        );
+                    }
+                }
+            }
+            let on_disk = saved(&data_file);
+            assert_eq!(
+                on_disk.remote_added_projects, app.store.remote_added_projects,
+                "{sequence:?}"
+            );
+        }
+    }
+    fs::remove_dir_all(root).ok();
 }

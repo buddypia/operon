@@ -1,0 +1,27 @@
+# Shape: docs/sdlc/templates/state.yaml.
+#
+# Written from a cloud session that could not build the crate: the Rust suite
+# and the mutation sweep run in CI on the branch head (scripts/run-obligations.sh).
+# The store is a paused surface, so the intent, spec and plan wait for the
+# person's approval before this lands.
+
+state:
+  route: "security"
+  stage: "test"
+  status: "awaiting-user"
+  attempts: "1 2"
+  questions: "1 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "pending"
+  screen: "n/a"
+  features: "settings status-detection history-handoff"
+  remaining: "pending"
+
+resume: "Wait for the person to approve intent, spec and plan (store is paused), then confirm CI re-ran every obligation green on the branch head."
+
+contract:
+  three-gates: "machine pending cargo fmt --check and clippy run in CI; the cloud session could only run rustfmt on the changed files"
+  bands: "machine pending bash scripts/check-bands.sh, run in CI"
+  release-binary: "machine pending yes: src/store.rs, src/tmux/hooks.rs, src/remote and src/app change, so the installed app goes stale until repackaged"
+  guards-verified-by-mutation: "machine pending python3 docs/sdlc/changes/375-safer-defaults/mutations.py, run in CI"
