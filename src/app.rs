@@ -4220,6 +4220,7 @@ impl OperonApp {
             } else {
                 session_status_after_observation(&self.store.sessions[idx].status, observation)
             };
+            let next = self.interrupt_as_exit(idx, observation, next);
             // Startup's first look announces remembered sessions together; a
             // forced kill or crash later in the run restores automatically
             // within `AUTO_RESTORE_COOLDOWN`, and a clean exit opens a shell in

@@ -1,0 +1,47 @@
+# Change 375: two reports from one person.
+#
+# 1. The 新しいセッション sheet should open on the AI chosen last: Claude Code
+#    chosen, the next sheet is Claude Code. Their recent-agent-settings.json
+#    held a pin (change 138, 「この設定を毎回使う」) for Antigravity, and every
+#    sheet opened on the pin whatever was chosen since. Two more gaps: an AI
+#    started from a tab strip's + was never recorded as the last chosen, and
+#    choosing an AI on the sheet recorded the AI being left, so only a launch
+#    from the sheet moved it.
+#
+#    The fix: an AI chosen after the pin, on the sheet or from a +, is what
+#    the next sheet opens on, with its own last options; choosing the pinned
+#    AI again brings the whole pin back. The footer says which of the two the
+#    next sheet will be.
+#
+# 2. Quitting the CLI should leave a shell in the pane. Antigravity's CLI quit
+#    with Ctrl+C twice ends with status 130 (measured: the person's dead panes
+#    operon-35e61c28 and operon-51e3a0a0, `^C^C` then status 130), which the
+#    poll read as a failure: a failure notice, and no shell. Claude Code 2.1.353
+#    ends with 0 on /exit, Ctrl+C twice and Ctrl+D twice (measured in a suite
+#    tmux), which already reopened a shell; Grok and OpenCode were left out of
+#    the kinds that reopen one at all (a Grok pane exited 0 stayed dead).
+#
+#    The fix: status 130 of an interactive CLI is an exit, not a failure, unless
+#    it is a setup run or others wait on it; Grok and OpenCode reopen as shells.
+#    The person's own Claude Code occurrence was not reproduced.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "reviewing"
+  attempts: "1 3"
+  questions: "1 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "new-session session-lifecycle"
+  remaining: "none"
+
+resume: "Push fix/375-remember-agent-and-shell-on-exit, open the PR, wait for CI, and merge per the repository policy."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; both new tests pass; the full suite's 6 tmux and timing failures under load pass when rerun alone"
+  bands: "machine passed bash scripts/check-bands.sh: largest_module_lines already over its diagnose tier on main (app.rs 9409); this change leaves it at 9410"
+  release-binary: "machine passed yes: src/app.rs, src/app/launch_menu.rs, src/app/relaunch.rs and src/app/screens.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing"
+  guards-verified-by-mutation: "machine passed 6 of 6 caught: python3 docs/sdlc/changes/375-remember-agent-and-shell-on-exit/mutations.py"

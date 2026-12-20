@@ -1544,11 +1544,29 @@ impl OperonApp {
     }
 
     /// Fills the sheet from the pin. Only the form: the recents are written,
-    /// as before, by an edit or a launch.
+    /// as before, by an edit or a launch. A different AI chosen since the pin
+    /// was made wins (change 375): the sheet opens on what was last chosen,
+    /// with that AI's own last options, and the pin waits until it is chosen
+    /// again.
     pub(crate) fn apply_pinned_launch(&mut self) {
         let Some(pinned) = self.recent_agent_settings.pinned.clone() else {
             return;
         };
+        if let Some(last) = self
+            .recent_agent_settings
+            .last_selected_agent
+            .clone()
+            .filter(|last| *last != pinned.agent)
+        {
+            if self.selected_agent != last {
+                self.selected_agent = last.clone();
+                self.apply_agent_launch_settings(&last);
+                self.acknowledged_launch = None;
+                self.resume_conversation_input.clear();
+                self.agent_account_input = None;
+            }
+            return;
+        }
         self.selected_agent = pinned.agent;
         self.agent_model_input = pinned.settings.model;
         self.agent_mode_input = pinned.settings.mode;
@@ -1606,6 +1624,9 @@ impl OperonApp {
         self.record_current_agent_settings();
         self.selected_agent = agent.to_owned();
         self.apply_agent_launch_settings(agent);
+        // The AI just chosen is the one the next sheet opens on (change 375),
+        // not the one whose options were recorded on the way out.
+        self.recent_agent_settings.last_selected_agent = Some(agent.to_owned());
         if let Err(error) = save_recent_agent_settings(&self.data_file, &self.recent_agent_settings)
         {
             eprintln!("Operon: failed to save recent agent settings: {error}");
@@ -2407,14 +2428,21 @@ impl OperonApp {
             }
         }
         if pinned && !self.launch_matches_pin() {
+            // Another AI than the pinned one is what the next sheet opens on
+            // (change 375), so only an edit of the pinned AI's options goes
+            // back to the pin.
+            let note = if self
+                .recent_agent_settings
+                .pinned
+                .as_ref()
+                .is_some_and(|pin| pin.agent != self.selected_agent)
+            {
+                tr("固定した AI とは別の AI を選んでいます。次回もこの AI で開きます。")
+            } else {
+                tr("固定した設定から変更しています。次回は固定した設定で開きます。")
+            };
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(tr(
-                        "固定した設定から変更しています。次回は固定した設定で開きます。",
-                    ))
-                    .small()
-                    .weak(),
-                );
+                ui.label(RichText::new(note).small().weak());
                 if secondary_button(ui, tr("今の設定で固定し直す")).clicked() {
                     self.pin_launch_settings();
                 }
