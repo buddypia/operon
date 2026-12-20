@@ -89,6 +89,9 @@ final class RemoteConnectionManager: ObservableObject {
     private let keychain = KeychainStore.shared
     private let authClient = RelayAuthClient()
     private var wsTask: URLSessionWebSocketTask?
+    /// The connection's one way out: frames leave in the order they were
+    /// numbered, or the host drops the peer as a replay.
+    private var outbox: OrderedFrameSender?
     private var receiveLoopTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var e2eeSession: E2eeSession?
@@ -112,7 +115,8 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func startupIfNeeded() {
-        if let pairedHost, wsTask == nil {
+        // Appearing and becoming active both land here; one connect is enough.
+        if let pairedHost, wsTask == nil, phase != .checkingAuth {
             connectPairedHost(host: pairedHost)
         }
     }
@@ -643,20 +647,28 @@ final class RemoteConnectionManager: ObservableObject {
             return
         }
 
-        let task = URLSession.shared.webSocketTask(with: request)
-        self.wsTask = task
-        task.resume()
-
-        do {
-            let helloData = try JSONEncoder().encode(handshake.hello)
-            guard let helloText = String(data: helloData, encoding: .utf8) else {
-                throw RemoteCryptoError.invalidCiphertext
-            }
-            try await task.send(.string(helloText))
-        } catch {
-            handleSocketEnded(host: host, closeCode: task.closeCode, error: error)
+        guard let helloData = try? JSONEncoder().encode(handshake.hello),
+              let helloText = String(data: helloData, encoding: .utf8)
+        else {
+            phase = .error(RemoteCryptoError.invalidCiphertext.localizedDescription)
             return
         }
+
+        let task = URLSession.shared.webSocketTask(with: request)
+        let outbox = OrderedFrameSender(
+            transport: { text in try await task.send(.string(text)) },
+            onFailure: { [weak self] error in
+                Task { @MainActor in
+                    guard let self, self.wsTask === task else { return }
+                    self.lastCommandError = error.localizedDescription
+                }
+            }
+        )
+        self.wsTask = task
+        self.outbox = outbox
+        task.resume()
+        // A send that fails ends the socket, and the receive loop reports it.
+        outbox.enqueue(helloText)
 
         receiveLoopTask = Task { [weak self] in
             guard let self else { return }
@@ -674,6 +686,8 @@ final class RemoteConnectionManager: ObservableObject {
         while !Task.isCancelled && self.wsTask === task {
             do {
                 let message = try await task.receive()
+                // A newer connection took over while this one was waiting.
+                guard self.wsTask === task else { break }
                 let text: String
                 switch message {
                 case .string(let s):
@@ -704,7 +718,7 @@ final class RemoteConnectionManager: ObservableObject {
                     }
                     let finishData = try JSONEncoder().encode(finishEnv)
                     if let finishText = String(data: finishData, encoding: .utf8) {
-                        try await task.send(.string(finishText))
+                        outbox?.enqueue(finishText)
                     }
                     continue
                 }
@@ -716,7 +730,7 @@ final class RemoteConnectionManager: ObservableObject {
                 }
             } catch {
                 if !Task.isCancelled && self.wsTask === task {
-                    handleSocketEnded(host: workingHost, closeCode: task.closeCode, error: error)
+                    handleSocketEnded(host: workingHost, task: task, error: error)
                 }
                 break
             }
@@ -783,6 +797,10 @@ final class RemoteConnectionManager: ObservableObject {
             break
 
         case .revoked(let reason):
+            // The host says this when it quits or remote access is switched
+            // off, too. Only a revoked device loses its pairing; for the rest
+            // the relay closes the socket and the phone reconnects.
+            guard RemoteDisconnect.eventEndsPairing(reason: reason) else { break }
             intentionalDisconnect = true
             closeCurrentSocket()
             keychain.clearPairedHost()
@@ -800,7 +818,7 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     private func sendCommand(_ command: RemoteCommand) {
-        guard let task = wsTask, let session = e2eeSession else {
+        guard let outbox, let session = e2eeSession else {
             lastCommandError = "E2EEセッションが未確立です"
             return
         }
@@ -808,15 +826,7 @@ final class RemoteConnectionManager: ObservableObject {
             let envelope = try session.encryptJSON(command)
             let data = try JSONEncoder().encode(envelope)
             guard let text = String(data: data, encoding: .utf8) else { return }
-            Task {
-                do {
-                    try await task.send(.string(text))
-                } catch {
-                    await MainActor.run {
-                        self.lastCommandError = error.localizedDescription
-                    }
-                }
-            }
+            outbox.enqueue(text)
         } catch {
             lastCommandError = error.localizedDescription
         }
@@ -832,10 +842,12 @@ final class RemoteConnectionManager: ObservableObject {
 
     private func handleSocketEnded(
         host: PairedHostRecord,
-        closeCode: URLSessionWebSocketTask.CloseCode,
+        task: URLSessionWebSocketTask,
         error: Error
     ) {
         wsTask = nil
+        outbox?.cancel()
+        outbox = nil
         e2eeSession = nil
         failPendingResults()
         receiveLoopTask?.cancel()
@@ -843,7 +855,9 @@ final class RemoteConnectionManager: ObservableObject {
 
         guard !intentionalDisconnect else { return }
 
-        if closeCode.rawValue == 4001 {
+        // The relay closes with 4001 whenever the host drops a peer; only its
+        // revocation reason means the pairing is gone.
+        if RemoteDisconnect.closeEndsPairing(code: task.closeCode.rawValue, reason: task.closeReason) {
             keychain.clearPairedHost()
             pairedHost = nil
             phase = .revoked("Mac側でアクセスが取り消されました")
@@ -900,6 +914,8 @@ final class RemoteConnectionManager: ObservableObject {
         receiveLoopTask = nil
         wsTask?.cancel(with: .normalClosure, reason: nil)
         wsTask = nil
+        outbox?.cancel()
+        outbox = nil
         e2eeSession = nil
     }
 }
