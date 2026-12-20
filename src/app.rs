@@ -3590,7 +3590,7 @@ impl OperonApp {
         self.project_tab = ProjectTab::Files;
         if self.page == Page::Sessions {
             self.switch_workspace_project(project.id);
-            self.workspace.open(WorkspaceTab::Document(id.clone()));
+            self.workspace.open_over(WorkspaceTab::Document(id.clone()));
         }
         self.active_document = Some(id.clone());
         if self.document_index(&id).is_some() {

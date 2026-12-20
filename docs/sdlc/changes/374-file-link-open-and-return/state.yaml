@@ -1,0 +1,44 @@
+# Change 374: two reports about a file path an agent prints in a session.
+#
+# 1. Of two paths of the same shape, `Downloads/guide.html` opened and
+#    `Downloads/guide.md` did not. Nothing in detection, resolution or opening
+#    tells the two extensions apart. What does tell two names apart is the miss
+#    cache: a name hovered before its file exists is recorded as "not a file",
+#    and that record was only forgotten when new output arrived — so on a
+#    screen that had stopped changing, the name stayed dead after the file was
+#    written. The person's own occurrence was not reproduced on their machine;
+#    this is the one mechanism found that produces the report, reproduced in
+#    `a_missed_terminal_path_is_asked_again_once_its_miss_is_stale`.
+#
+#    The fix: a miss lasts `TERMINAL_NEGATIVE_PATH_TTL` (two seconds, change
+#    292's window) and is then forgotten at the start of the next frame, new
+#    output or not, so the next hover asks again.
+#
+# 2. A file opened from a session takes a new tab at the end of the row, and
+#    closing it showed the tab beside it instead of that session.
+#
+#    The fix: the workspace remembers the tab that was in front when a file was
+#    opened, and closing the front tab shows that tab when it is still in the
+#    row. A tab closed while another is in front changes nothing, and a tab
+#    that is gone is not brought back.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "reviewing"
+  attempts: "1 3"
+  questions: "1 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "terminal-pane"
+  remaining: "none"
+
+resume: "Push fix/374-file-link-open-and-return, open the PR, wait for CI, and merge per the repository policy."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; both new tests pass; the full suite's 8 failures under load were tmux and timing tests that pass when rerun alone"
+  bands: "machine passed bash scripts/check-bands.sh: largest_module_lines already over its diagnose tier on main (app.rs 9409); this change leaves it at 9409"
+  release-binary: "machine passed yes: src/app.rs, src/app/terminal_paths.rs and src/ui/session_tree.rs are release sources, so /Applications/Operon.app goes stale; package from main with bash scripts/package-macos.sh after landing"
+  guards-verified-by-mutation: "machine passed 8 of 8 caught: python3 docs/sdlc/changes/374-file-link-open-and-return/mutations.py"

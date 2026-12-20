@@ -1,0 +1,9 @@
+# Change 374's evidence. F1 is the first report: a path that missed while its
+# file did not exist must open once the file is written, with no new output.
+# F2 is the second: closing a file opened from a session returns to that
+# session, not to the tab beside it. I1 shows each part of both is guarded.
+digest: "5a7c35dc7c8c0f77"
+obligations:
+  - F1 empirical-test :: cargo test --locked a_missed_terminal_path_is_asked_again_once_its_miss_is_stale
+  - F2 empirical-test :: cargo test --locked closing_a_file_returns_to_the_tab_it_was_opened_from
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/374-file-link-open-and-return/mutations.py
