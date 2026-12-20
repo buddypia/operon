@@ -16,6 +16,6 @@ state:
 resume: "Check the full suite and launch proof in CI before merge."
 
 contract:
-  three-gates: "fmt and clippy passed. Five isolated launch tests passed. Full local test linking ran out of disk space."
-  release-binary: "Rebuild Operon after landing."
-  guards-verified-by-mutation: "The focused test rejected a single peel and a prompt with an appended marker."
+  three-gates: "machine pending fmt, clippy and 11 targeted tests passed locally. Full suite pending CI after correcting this record."
+  release-binary: "machine passed release source changed, rebuild Operon after landing."
+  guards-verified-by-mutation: "machine passed The focused test rejected a single peel and a prompt with an appended marker."
