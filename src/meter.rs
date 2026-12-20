@@ -108,7 +108,7 @@ const MODEL_PRICING: &[(&str, ModelRates)] = &[
     ("claude-opus-4-7", flat_rates(5.0, 0.50, 6.25, 25.0)),
     ("claude-opus-4-6", flat_rates(5.0, 0.50, 6.25, 25.0)),
     ("claude-opus-4-5", flat_rates(5.0, 0.50, 6.25, 25.0)),
-    ("claude-sonnet-5-5", flat_rates(2.0, 0.20, 2.50, 10.0)),
+    ("claude-sonnet-5-5", flat_rates(2.0, 0.10, 2.50, 10.0)),
     ("claude-sonnet-5", flat_rates(2.0, 0.20, 2.50, 10.0)),
     ("claude-sonnet-4-6", flat_rates(3.0, 0.30, 3.75, 15.0)),
     ("claude-sonnet-4-5", flat_rates(3.0, 0.30, 3.75, 15.0)),
@@ -120,8 +120,13 @@ const MODEL_PRICING: &[(&str, ModelRates)] = &[
     // Google Gemini
     ("gemini-4-neon", flat_rates(3.0, 0.15, 3.0, 15.0)),
     ("gemini-4-hydrogen", flat_rates(1.50, 0.075, 1.50, 7.50)),
-    ("gemini-4-carbon", flat_rates(2.0, 0.10, 2.0, 10.0)),
-    ("gemini-4-argon", flat_rates(2.0, 0.10, 2.0, 10.0)),
+    // Carbon/Argon: $2/$10 promo ended 2026-11-30; $4/$20 from 2026-12-01.
+    ("gemini-4-carbon", flat_rates(4.0, 0.20, 4.0, 20.0)),
+    ("gemini-4-argon", flat_rates(4.0, 0.20, 4.0, 20.0)),
+    // 3.8/3.6 Flash: intro $0.75/$3.75 through 2026-12-31; $1.50/$7.50 from 2027-01-01.
+    ("gemini-3.8-flash", flat_rates(1.50, 0.15, 1.50, 7.50)),
+    ("gemini-3.6-flash", flat_rates(1.50, 0.15, 1.50, 7.50)),
+    ("gemini-3.5-flash-lite", flat_rates(0.30, 0.03, 0.30, 2.50)),
     (
         "gemini-2.5-pro",
         tiered_rates(1.25, 0.125, 1.25, 10.0, 200_000, (2.50, 0.25, 2.50, 15.0)),
