@@ -44715,9 +44715,9 @@ pub(crate) fn pinned_launch_fills_the_sheet_each_time_it_opens() {
     app.pin_launch_settings();
     assert!(app.launch_matches_pin());
 
-    // One launch's change, then a project switch that clears the consent.
-    app.select_agent("codex");
-    app.agent_model_input = "gpt-5".to_owned();
+    // One launch's change of the pinned AI's options, then a project switch
+    // that clears the consent.
+    app.agent_model_input = "sonnet".to_owned();
     app.agent_account_input = None;
     assert!(!app.launch_matches_pin());
     app.select_project(None);
@@ -44747,6 +44747,57 @@ pub(crate) fn pinned_launch_fills_the_sheet_each_time_it_opens() {
     app.select_agent("codex");
     app.open_project_session_setup(project.id);
     assert_eq!(app.selected_agent, "codex", "unpinned, nothing is imposed");
+
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 375: the AI chosen last wins over a pin made for another AI, on the
+/// sheet and from a +, and the pin comes back once its AI is chosen again.
+#[test]
+pub(crate) fn launch_sheet_opens_on_the_last_chosen_agent_over_a_pin_for_another() {
+    let (mut app, project, root) = launch_screen_fixture("last-agent-over-pin");
+    app.select_agent("gemini");
+    app.agent_flag_inputs = vec!["skip-permissions".to_owned()];
+    app.pin_launch_settings();
+
+    // Chosen on the sheet, not yet launched: the next sheet, and a restart,
+    // open on it, with its own remembered options.
+    app.recent_agent_settings.agents.insert(
+        "claude".to_owned(),
+        AgentLaunchSettings {
+            model: "opus".to_owned(),
+            ..Default::default()
+        },
+    );
+    app.select_agent("claude");
+    app.select_project(None);
+    app.open_project_session_setup(project.id);
+    assert_eq!(app.selected_agent, "claude");
+    assert_eq!(app.agent_model_input, "opus");
+    assert_eq!(
+        load_recent_agent_settings(&app.data_file)
+            .last_selected_agent
+            .as_deref(),
+        Some("claude")
+    );
+
+    // Started from a +: the same.
+    app.record_pane_launch("codex", None);
+    app.open_project_session_setup(project.id);
+    assert_eq!(app.selected_agent, "codex");
+    assert_eq!(
+        load_recent_agent_settings(&app.data_file)
+            .last_selected_agent
+            .as_deref(),
+        Some("codex")
+    );
+
+    // The pinned AI chosen again opens with the whole pin.
+    app.select_agent("gemini");
+    app.agent_flag_inputs.clear();
+    app.open_project_session_setup(project.id);
+    assert_eq!(app.selected_agent, "gemini");
+    assert!(app.launch_matches_pin());
 
     fs::remove_dir_all(root).ok();
 }
@@ -83034,6 +83085,82 @@ pub(crate) fn pane_288_clean_exit_reopens_interactive_session_as_shell() {
     }
 
     for id in [cli_id, adopted_id] {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(15),
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 375: a CLI the person quit with Ctrl+C (exit status 130) goes back to
+/// a shell as a clean exit does, Grok and OpenCode included; any other failure,
+/// and a Ctrl+C'd session others wait on, stays a failure.
+pub(crate) fn interrupted_cli_exit_reopens_as_shell() {
+    let root = temporary_directory("interrupted-cli-exit");
+    let data_file = root.join("store.json");
+    let missing = root.join("gone");
+    let project = relaunch_270_project(&root);
+    let make = |agent: &str| {
+        let mut s = relaunch_270_session(project.id, agent, SessionStatus::Active, None);
+        s.worktree_path = Some(missing.clone());
+        s.agent_command = format!("{agent} --flag");
+        s
+    };
+    let interrupted = make("gemini");
+    let grok_done = make("grok");
+    let crashed = make("claude");
+    let parent = make("codex");
+    let mut child = make("claude");
+    child.status = SessionStatus::Queued;
+    child.depends_on = vec![parent.id];
+    let (interrupted_id, grok_id, crashed_id, parent_id) =
+        (interrupted.id, grok_done.id, crashed.id, parent.id);
+
+    let mut store = Store::default();
+    store.projects.push(project);
+    store
+        .sessions
+        .extend([interrupted, grok_done, crashed, parent, child]);
+    let tools = ToolStatus {
+        tmux: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(data_file, store, tools, None);
+    app.relaunch_candidates.clear();
+
+    let dead = |code| TmuxObservation {
+        state: TmuxState::Dead,
+        exit_status: Some(code),
+    };
+    app.apply_session_poll(
+        vec![
+            (interrupted_id, dead(INTERRUPTED_EXIT_STATUS)),
+            (grok_id, dead(0)),
+            (crashed_id, dead(1)),
+            (parent_id, dead(INTERRUPTED_EXIT_STATUS)),
+        ],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+
+    for id in [interrupted_id, grok_id] {
+        let s = relaunch_270_find(&app, id);
+        assert_eq!(s.agent, "terminal");
+        assert_eq!(s.status, SessionStatus::Starting);
+        assert!(app
+            .background_tasks
+            .contains(&BackgroundKey::SessionStart(id)));
+    }
+    for id in [crashed_id, parent_id] {
+        let s = relaunch_270_find(&app, id);
+        assert_ne!(s.agent, "terminal");
+        assert_ne!(s.status, SessionStatus::Exited);
+    }
+    for id in [interrupted_id, grok_id] {
         wait_for_background_task(
             &mut app,
             &BackgroundKey::SessionStart(id),

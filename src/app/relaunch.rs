@@ -117,15 +117,29 @@ pub(crate) fn relaunch_kind(session: &Session) -> Option<RelaunchKind> {
 }
 
 /// Interactive terminal and agent kinds whose pane should stay usable as a
-/// login shell when their top-level command exits cleanly with status 0
-/// (change 288). One-shot `.operon/run.sh` runs (`RUN_SCRIPT_AGENT`) and
-/// synthetic test fixtures are excluded.
+/// login shell when the person ends its top-level command (change 288): every
+/// CLI a + menu starts, Grok and OpenCode included (change 375). One-shot
+/// `.operon/run.sh` runs (`RUN_SCRIPT_AGENT`) and synthetic test fixtures are
+/// excluded.
 pub(crate) fn is_interactive_terminal_session(session: &Session) -> bool {
     matches!(
         session.agent.as_str(),
-        "terminal" | "existing terminal" | "claude" | "codex" | "gemini" | "custom"
+        "terminal"
+            | "existing terminal"
+            | "claude"
+            | "codex"
+            | "gemini"
+            | "opencode"
+            | "grok"
+            | "custom"
     )
 }
+
+/// The status a command ends with when the person stops it with Ctrl+C: 128
+/// plus SIGINT. Antigravity's CLI leaves with it after 「press ctrl+c again to
+/// exit」 (measured on agy 1.6.1, change 375), which is the person quitting,
+/// not a crash to report or restore.
+pub(crate) const INTERRUPTED_EXIT_STATUS: i32 = 130;
 
 /// Whether `session` began as a terminal rather than as a CLI launch, and
 /// which kind of terminal: its recorded origin, or for a record written before
@@ -869,6 +883,31 @@ impl OperonApp {
     /// and after every kill held a terminal device for each one that nothing
     /// short of 「停止」 could give back. It stays stopped, with its manual
     /// verb.
+    /// An interactive CLI the person quit with Ctrl+C has exited, as one quit
+    /// with its own exit command has (change 375): its pane goes back to a
+    /// shell instead of reporting a failure. A setup run, and a session others
+    /// wait on, keep the failure they had. `next` is what the poll decided for
+    /// the session at `idx`.
+    pub(crate) fn interrupt_as_exit(
+        &self,
+        idx: usize,
+        observation: TmuxObservation,
+        next: Option<SessionStatus>,
+    ) -> Option<SessionStatus> {
+        let session = &self.store.sessions[idx];
+        match next {
+            Some(SessionStatus::Failed)
+                if observation.exit_status == Some(INTERRUPTED_EXIT_STATUS)
+                    && !self.setup_sessions.contains(&session.id)
+                    && is_interactive_terminal_session(session)
+                    && queued_dependency_count(&self.store.sessions, session.id) == 0 =>
+            {
+                Some(SessionStatus::Exited)
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn can_auto_recover_session(&self, session: &Session) -> bool {
         self.session_is_open(session.id)
             && (self.can_attempt_session_relaunch(session)

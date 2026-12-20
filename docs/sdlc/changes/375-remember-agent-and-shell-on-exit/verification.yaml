@@ -1,0 +1,8 @@
+# Change 375's evidence. F1: the sheet opens on the AI chosen last over a pin
+# for another AI. F2: a CLI quit with Ctrl+C reopens as a shell, Grok included.
+# I1 shows each part of both is guarded.
+digest: "8734a3e0ec4d3429"
+obligations:
+  - F1 empirical-test :: cargo test --locked launch_sheet_opens_on_the_last_chosen_agent_over_a_pin_for_another
+  - F2 empirical-test :: cargo test --locked interrupted_cli_exit_reopens_as_shell
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/375-remember-agent-and-shell-on-exit/mutations.py
