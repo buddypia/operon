@@ -193,7 +193,8 @@ Every encrypted application frame (`"t": "enc"`) carries:
 ### Host ↔ Relay Control Frames (Metadata Only)
 Sent plaintext ONLY between authenticated Host WS (`/ws/host/:ch`) and its `ChannelRelay` DO:
 - `control.pairing`: `{ t: "control.pairing", open: bool, gateHash?: hex64, expiresAtEpochSec?: u64 }`
-- `control.allowlist`: `{ t: "control.allowlist", allowHashes: hex64[] }` (relay closes evicted clients with WebSocket close code `4001`, `"Device revoked"`)
+- `control.allowlist`: `{ t: "control.allowlist", allowHashes: hex64[] }` (relay closes evicted clients with WebSocket close code `4001`, `"Client access revoked"`)
+- `disconnect_peer`: `{ type: "disconnect_peer", peer_id }` (relay closes that client with `4001`, `"Disconnected by host"`). The host sends it when it quits, when remote access is switched off, and when a frame fails its checks, so a client MUST NOT read close code `4001` alone as revocation: only the `"Client access revoked"` reason, or a decrypted `revoked` event whose `reason` is `"revoked"`, ends the pairing. Anything else is a disconnect to reconnect from.
 - `control.push_notify`: `{ t: "control.push_notify", kind: "approval" | "error" | "completed" }` (triggers empty zero-payload VAPID Web Push tickles, cooldown `15s`)
 
 ### Decrypted Host → Client Messages (`dir: "h2c"`)
