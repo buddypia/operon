@@ -128,6 +128,36 @@ impl OperonApp {
         }
     }
 
+    /// Forget every miss older than `TERMINAL_NEGATIVE_PATH_TTL`, and every
+    /// miss with no time against it, so the next hover asks again.
+    ///
+    /// New output used to be the only thing that forgot a miss. An agent that
+    /// names a file, writes it, and prints nothing more left the name dead on a
+    /// screen that had stopped changing, beside names that opened (change 374).
+    pub(crate) fn expire_terminal_path_misses(&mut self, now: Instant) {
+        let probed = &self.negative_path_probed_at;
+        let keep = |path: &String, resolved: &mut Option<PathBuf>| {
+            resolved.is_some()
+                || probed.get(path).is_some_and(|probed_at| {
+                    now.saturating_duration_since(*probed_at) < TERMINAL_NEGATIVE_PATH_TTL
+                })
+        };
+        let before = self.resolved_paths.len();
+        self.resolved_paths.retain(keep);
+        if let Some(cache) = self
+            .resolved_paths_session
+            .and_then(|session| self.terminal_path_caches.get_mut(&session))
+        {
+            cache.retain(keep);
+        }
+        if self.resolved_paths.len() != before {
+            self.resolved_paths_generation += 1;
+        }
+        self.negative_path_probed_at.retain(|_, probed_at| {
+            now.saturating_duration_since(*probed_at) < TERMINAL_NEGATIVE_PATH_TTL
+        });
+    }
+
     /// A primary click on an openable target. ⌘ and ⌥ both open it inside
     /// Operon; a plain click opens nothing, because the pane owns typing.
     pub(crate) fn open_clicked_terminal_target(
@@ -262,11 +292,12 @@ impl OperonApp {
             self.resolved_paths_generation += 1;
         }
         self.resolved_paths_session = self.selected_session;
+        let probed_at = Instant::now();
+        self.expire_terminal_path_misses(probed_at);
         if self.unresolved_paths.is_empty() {
             return;
         }
         let candidates = std::mem::take(&mut self.unresolved_paths);
-        let probed_at = Instant::now();
         let Some((project, worktree_path)) = self
             .selected_session
             .and_then(|id| self.store.sessions.iter().find(|session| session.id == id))

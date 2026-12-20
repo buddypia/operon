@@ -101747,6 +101747,7 @@ pub(crate) fn perf_322_f1_stale_fingerprint_and_drag_cancel_fixes() {
             first: Box::new(PaneNode::Leaf(Uuid::nil())),
             second: Box::new(PaneNode::Leaf(Uuid::from_u128(99))),
         }),
+        opened_from: Vec::new(),
     };
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
     assert_eq!(
@@ -121216,5 +121217,156 @@ pub(crate) fn statusline_readings_are_filed_per_account() {
     assert_eq!(entries[2].remaining_percent(now()), Some(90.0));
     // The work login has others of its CLI to switch to.
     assert!(entries[0].has_alternative);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 374, the first half: `Downloads/guide.html` opened and
+/// `Downloads/guide.md` beside it did not. A name hovered before its file
+/// exists is recorded as a miss, and the miss was only forgotten when new
+/// output arrived — so on a screen that had stopped changing, the name stayed
+/// dead after the file was written. A miss now lasts
+/// `TERMINAL_NEGATIVE_PATH_TTL` and no longer.
+#[test]
+fn a_missed_terminal_path_is_asked_again_once_its_miss_is_stale() {
+    let root = temporary_directory("stale-path-miss");
+    let project_path = root.join("project");
+    fs::create_dir_all(project_path.join("Downloads")).unwrap();
+    let html = project_path.join("Downloads/guide.html");
+    fs::write(&html, "<p>guide</p>\n").unwrap();
+
+    let mut app = test_app(root.join("store.json"));
+    let project_id = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: project_id,
+        name: "home".into(),
+        path: project_path.clone(),
+        added_at: 0,
+    });
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.project_id = project_id;
+    session.worktree_path = Some(project_path.clone());
+    let session_id = session.id;
+    app.store.sessions.push(session);
+    app.page = Page::Sessions;
+    app.select_session(session_id);
+
+    // Both names are on screen and hovered while only the HTML file exists.
+    let (html_name, markdown_name) = ("Downloads/guide.html", "Downloads/guide.md");
+    app.unresolved_paths
+        .extend([html_name.to_owned(), markdown_name.to_owned()]);
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.resolved_paths.get(html_name),
+        Some(&Some(html.canonicalize().unwrap()))
+    );
+    assert_eq!(app.resolved_paths.get(markdown_name), Some(&None));
+
+    // The agent writes the Markdown file and prints nothing more.
+    let markdown = project_path.join("Downloads/guide.md");
+    fs::write(&markdown, "# guide\n").unwrap();
+
+    // A fresh miss stands, so a token that is not a file is not asked about on
+    // every frame (change 292).
+    app.resolve_terminal_paths();
+    assert_eq!(app.resolved_paths.get(markdown_name), Some(&None));
+
+    // A stale one is forgotten without any new output, in the pane's cache and
+    // in the session's, and the hit beside it is kept.
+    app.negative_path_probed_at.insert(
+        markdown_name.to_owned(),
+        Instant::now()
+            .checked_sub(TERMINAL_NEGATIVE_PATH_TTL + Duration::from_millis(50))
+            .unwrap(),
+    );
+    app.resolve_terminal_paths();
+    assert!(
+        !app.resolved_paths.contains_key(markdown_name),
+        "a stale miss must be forgotten so the next hover asks again"
+    );
+    assert!(!app.terminal_path_caches[&session_id].contains_key(markdown_name));
+    assert!(!app.negative_path_probed_at.contains_key(markdown_name));
+    assert!(app.resolved_paths[html_name].is_some());
+
+    // The next hover asks, and the name opens.
+    app.unresolved_paths.push(markdown_name.to_owned());
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.resolved_paths.get(markdown_name),
+        Some(&Some(markdown.canonicalize().unwrap()))
+    );
+
+    // A miss with no time against it — the one a session switch brings back
+    // from the session's cache — is stale too.
+    app.resolved_paths.insert("Downloads/later.md".into(), None);
+    app.resolve_terminal_paths();
+    assert!(!app.resolved_paths.contains_key("Downloads/later.md"));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 374, the second half: a file opened from a session takes a new tab
+/// at the end of the row, and closing it showed the tab beside it instead of
+/// the session it was opened from.
+#[test]
+fn closing_a_file_returns_to_the_tab_it_was_opened_from() {
+    let root = temporary_directory("file-tab-returns");
+    fs::write(root.join("guide.md"), "# guide\n").unwrap();
+    fs::write(root.join("guide.html"), "<p>guide</p>\n").unwrap();
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let (first_tab, second_tab) = (WorkspaceTab::Session(first), WorkspaceTab::Session(second));
+    app.select_session(first);
+    app.select_session(second);
+    app.select_session(first);
+    assert_eq!(
+        app.workspace.groups[0].tabs,
+        vec![first_tab.clone(), second_tab.clone()]
+    );
+    let open = |app: &mut OperonApp, name: &str| {
+        app.open_terminal_target(TerminalTargetKind::Path {
+            path: name.into(),
+            line: None,
+        });
+        let file = WorkspaceTab::Document(app.active_document.clone().unwrap());
+        assert_eq!(app.workspace.active(), Some(&file));
+        file
+    };
+
+    // Opened from the first session, with the second session's tab between
+    // them: closing returns to the first, not to the neighbour.
+    let file = open(&mut app, "guide.md");
+    assert_eq!(app.workspace.groups[0].tabs.last(), Some(&file));
+    app.close_workspace_tab(&file);
+    assert_eq!(app.workspace.active(), Some(&first_tab));
+    assert_eq!(app.selected_session, Some(first));
+    assert!(
+        app.workspace.opened_from.is_empty(),
+        "a closed tab keeps no way back"
+    );
+
+    // Opened again from the other session, the way back is that session.
+    let file = open(&mut app, "guide.md");
+    app.select_session(second);
+    assert_eq!(open(&mut app, "guide.md"), file);
+    app.select_session(first);
+    app.workspace.open(file.clone());
+    app.close_workspace_tab(&file);
+    assert_eq!(app.workspace.active(), Some(&second_tab));
+    assert_eq!(app.selected_session, Some(second));
+
+    // A file closed while another tab is in front leaves that tab in front.
+    app.select_session(first);
+    let file = open(&mut app, "guide.html");
+    app.select_session(second);
+    app.close_workspace_tab(&file);
+    assert_eq!(app.workspace.active(), Some(&second_tab));
+
+    // A tab that is gone is nobody's way back, and is not brought back.
+    app.select_session(first);
+    let file = open(&mut app, "guide.html");
+    app.workspace.close(&first_tab);
+    app.close_workspace_tab(&file);
+    assert_eq!(app.workspace.groups[0].tabs, vec![second_tab.clone()]);
+    assert_eq!(app.workspace.active(), Some(&second_tab));
+
     fs::remove_dir_all(&root).ok();
 }

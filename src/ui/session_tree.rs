@@ -1146,6 +1146,9 @@ pub(crate) struct WorkspaceTabs {
     pub(crate) groups: Vec<WorkspaceGroup>,
     pub(crate) focused: Option<Uuid>,
     pub(crate) layout: PaneLayout,
+    /// A tab and the tab that was in front when it was opened, which is where
+    /// closing it returns to (change 374).
+    pub(crate) opened_from: Vec<(WorkspaceTab, WorkspaceTab)>,
 }
 
 impl WorkspaceTabs {
@@ -1183,6 +1186,17 @@ impl WorkspaceTabs {
         group.active = group.tabs.len() - 1;
         self.focused = Some(group.id);
         group.id
+    }
+
+    /// `open` over the tab in front, which is remembered as the way back. A
+    /// file opened from a session lands at the end of the row, and closing it
+    /// showed the tab beside it instead of that session (change 374).
+    pub(crate) fn open_over(&mut self, tab: WorkspaceTab) -> Uuid {
+        if let Some(front) = self.active().filter(|front| **front != tab).cloned() {
+            self.opened_from.retain(|(opened, _)| *opened != tab);
+            self.opened_from.push((tab.clone(), front));
+        }
+        self.open(tab)
     }
 
     pub(crate) fn select(&mut self, id: Uuid, tab: &WorkspaceTab) -> bool {
@@ -1282,11 +1296,20 @@ impl WorkspaceTabs {
         else {
             return false;
         };
+        // The front tab stays in front; when it is the one closing, the tab
+        // it was opened from takes its place if that is still in this row.
+        let way_back = self
+            .opened_from
+            .iter()
+            .find(|(opened, _)| opened == tab)
+            .map(|(_, from)| from.clone());
         let group = &mut self.groups[index];
         let old_active = group.tabs.get(group.active).cloned();
         group.tabs.retain(|candidate| candidate != tab);
-        group.active = old_active
-            .and_then(|active| group.tabs.iter().position(|candidate| *candidate == active))
+        group.active = [old_active, way_back]
+            .into_iter()
+            .flatten()
+            .find_map(|front| group.tabs.iter().position(|candidate| *candidate == front))
             .unwrap_or_else(|| group.active.min(group.tabs.len().saturating_sub(1)));
         self.settle(index);
         true
@@ -1294,6 +1317,10 @@ impl WorkspaceTabs {
 
     fn settle(&mut self, old_index: usize) {
         self.groups.retain(|group| !group.tabs.is_empty());
+        let groups = &self.groups;
+        let shown = |tab: &WorkspaceTab| groups.iter().any(|group| group.tabs.contains(tab));
+        self.opened_from
+            .retain(|(opened, from)| shown(opened) && shown(from));
         self.layout
             .retain(|id| self.groups.iter().any(|group| group.id == id));
         if !self
@@ -1554,6 +1581,7 @@ impl WorkspaceTabs {
             groups,
             focused,
             layout,
+            opened_from: Vec::new(),
         })
     }
 
