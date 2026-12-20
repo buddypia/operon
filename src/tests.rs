@@ -32766,6 +32766,30 @@ pub(crate) fn a_late_pre_tool_use_does_not_hide_a_permission_prompt() {
 }
 
 #[test]
+fn codex_late_tool_post_keeps_the_turn_finished() {
+    let now = Instant::now();
+    let read = |event, payload| {
+        normalise_hook_event(&hook_event(CliProvider::Codex, event, payload)).unwrap()
+    };
+    let call = serde_json::json!({"tool_name": "Bash", "tool_use_id": "call_1"});
+    let (working, _) = apply_hook_reading(None, read("PreToolUse", call.clone()), now);
+    let permission = read("PermissionRequest", serde_json::json!({}));
+    let (waiting, _) = apply_hook_reading(Some(&working), permission, now);
+    assert_eq!(waiting.activity, AgentActivity::AwaitingInput);
+    let (working, _) = apply_hook_reading(Some(&waiting), read("PostToolUse", call.clone()), now);
+    assert_eq!(working.activity, AgentActivity::Working);
+
+    let (done, _) = apply_hook_reading(Some(&working), read("Stop", serde_json::json!({})), now);
+    let (late, notice) = apply_hook_reading(Some(&done), read("PostToolUse", call), now);
+    assert_eq!(late.activity, AgentActivity::Idle);
+    assert_eq!(notice, None);
+
+    let next = read("PreToolUse", serde_json::json!({"tool_use_id": "call_2"}));
+    let (working, _) = apply_hook_reading(Some(&late), next, now);
+    assert_eq!(working.activity, AgentActivity::Working);
+}
+
+#[test]
 /// Change 301: a tool post that lost the race to the turn's Stop must not
 /// reopen the finished turn for the half hour a hook state outranks the screen.
 /// A call nobody has seen yet still does: a Stop hook that blocks continues the

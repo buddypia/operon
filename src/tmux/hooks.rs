@@ -3212,7 +3212,7 @@ pub(crate) struct HookReading {
     pub(crate) last_message: Option<String>,
     pub(crate) session_id: Option<String>,
     pub(crate) transcript_path: Option<String>,
-    /// Claude's id for the tool call a tool event is about.
+    /// The CLI's id for the tool call a tool event is about.
     pub(crate) tool_use_id: Option<String>,
     /// The call itself — tool name and input — as a hash, for Claude: the one
     /// way to pair a PermissionRequest, which carries no id, with its call.
@@ -3299,9 +3299,12 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
                     hasher.finish()
                 }),
         ),
+        CliProvider::Codex if matches!(event.event.as_str(), "PreToolUse" | "PostToolUse") => {
+            (payload_string(payload, &["tool_use_id"]), None)
+        }
         _ => (None, None),
     };
-    let tool_finished = event.source == CliProvider::Claude
+    let tool_finished = matches!(event.source, CliProvider::Claude | CliProvider::Codex)
         && matches!(event.event.as_str(), "PostToolUse" | "PostToolUseFailure");
     let activity = match event.source {
         CliProvider::Claude => match event.event.as_str() {
@@ -3447,7 +3450,7 @@ pub(crate) struct HookStatus {
     /// The transcript `agy` said it had finished. A bookkeeping tool event
     /// arriving after that Stop must not turn the row yellow again.
     pub(crate) completed_transcript: Option<String>,
-    /// The last Claude tool-call ids reported, newest last, at most
+    /// The last tool-call ids reported, newest last, at most
     /// `HOOK_SEEN_TOOL_IDS_MAX`.
     pub(crate) seen_tool_ids: Vec<String>,
     /// While awaiting input, the call that is waiting (`HookReading::tool_call`).
@@ -3472,8 +3475,7 @@ pub(crate) fn apply_hook_reading(
         unchanged.received_at = now;
         return (unchanged, None);
     }
-    // Claude's tool events run async (change 301), so their posts are not
-    // ordered against the Stop or the question that followed them.
+    // A late tool event must not reopen a turn after Stop (change 301).
     if let Some(waiting) = previous.filter(|status| is_late_tool_event(status, &reading)) {
         let mut unchanged = waiting.clone();
         unchanged.received_at = now;
@@ -3549,6 +3551,9 @@ fn is_late_tool_event(previous: &HookStatus, reading: &HookReading) -> bool {
     }
     match previous.activity {
         AgentActivity::Idle => seen,
+        // Codex does not pair permission requests by input. Its PostToolUse
+        // can resume the very call whose PreToolUse we already saw.
+        AgentActivity::AwaitingInput if reading.source == CliProvider::Codex => false,
         AgentActivity::AwaitingInput => {
             if reading.tool_call.is_some() && reading.tool_call == previous.awaiting_call {
                 !reading.tool_finished
