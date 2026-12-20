@@ -270,18 +270,45 @@ pub(crate) const SECRET_NAME_WORDS: [&str; 8] = [
     "COOKIE",
 ];
 
-/// Shapes of tokens that are secrets on their own, whatever names them.
-pub(crate) const SECRET_VALUE_PREFIXES: [&str; 10] = [
+/// Shapes of tokens that are secrets on their own, whatever names them. Kept
+/// in step with `match_known_secret_prefix` in `src/remote/agent_view.rs`,
+/// which masks the same shapes in what leaves the Mac.
+pub(crate) const SECRET_VALUE_PREFIXES: [&str; 33] = [
     "sk-",
+    // Stripe secret, restricted and webhook signing keys.
+    "sk_live_",
+    "sk_test_",
+    "rk_live_",
+    "rk_test_",
+    "whsec_",
     "ghp_",
     "gho_",
+    "ghu_",
     "ghs_",
+    "ghr_",
     "github_pat_",
     "glpat-",
     "xoxb-",
     "xoxp-",
+    "xoxa-",
+    "xapp-",
     "AKIA",
+    "ASIA",
     "AIza",
+    "ya29.",
+    "GOCSPX-",
+    "npm_",
+    "pypi-",
+    "SG.",
+    "shpat_",
+    "sbp_",
+    "dop_v1_",
+    "lin_api_",
+    "PMAK-",
+    "AGE-SECRET-KEY-1",
+    // A JWT's header, and a PEM block's first line.
+    "eyJ",
+    "-----BEGIN",
 ];
 
 const REDACTED: &str = "***";

@@ -267,7 +267,7 @@ impl OperonApp {
                         tr("フォルダは絶対パスか ~/ で始まるパスで指定してください。").to_owned(),
                     );
                 }
-                let project_id = match self.register_project_folder(path) {
+                let project_id = match self.register_project_folder_from_remote(path) {
                     Ok(RegisteredProject::New(id) | RegisteredProject::Existing(id)) => id,
                     Err(_) => return refused(self, tr("既存のフォルダを選んでください。")),
                 };

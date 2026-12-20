@@ -96,7 +96,7 @@ function parseSessionTtlSec(raw: string | undefined): number {
   return Math.min(Math.max(parsed, MIN_SESSION_TTL_SEC), MAX_SESSION_TTL_SEC);
 }
 
-/** Resolve owner-authentication mode fail-closed when partial or invalid secrets are present. */
+/** Resolve owner-authentication mode fail-closed when secrets are missing, partial or invalid. */
 export function resolveOwnerAuthState(env: Env): OwnerAuthState {
   if (env.SITE_AUTH_LOCKED?.trim().toLowerCase() === "true") {
     return { mode: "locked" };
@@ -106,7 +106,19 @@ export function resolveOwnerAuthState(env: Env): OwnerAuthState {
   const sessionSecret = env.SITE_AUTH_SESSION_SECRET?.trim() ?? "";
 
   if (!passwordHash && !sessionSecret) {
-    return { mode: "open" };
+    // No owner secrets: refuse rather than serve an open relay. A deploy made
+    // before `npm run auth:set-password` therefore answers 503 everywhere and
+    // 403 on /ws/host/* until both secrets exist. Local development can opt in
+    // to the old open behaviour explicitly; a deployed Worker should never set
+    // this.
+    if (env.SITE_AUTH_ALLOW_OPEN?.trim().toLowerCase() === "true") {
+      return { mode: "open" };
+    }
+    return {
+      mode: "misconfigured",
+      reason:
+        "Owner authentication is not set up: run `npm run auth:set-password` to set SITE_AUTH_PASSWORD_HASH and SITE_AUTH_SESSION_SECRET",
+    };
   }
   if (!passwordHash || !sessionSecret) {
     return {

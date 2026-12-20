@@ -334,6 +334,30 @@ pub(crate) fn session_launch_folder(
     )
 }
 
+/// The folders of the projects a paired phone registered (see
+/// `Store::remote_added_projects`).
+pub(crate) fn remote_added_project_paths(store: &Store) -> Vec<PathBuf> {
+    store
+        .projects
+        .iter()
+        .filter(|project| store.remote_added_projects.contains(&project.id))
+        .map(|project| project.path.clone())
+        .collect()
+}
+
+/// Whether `project_path`, the folder `session_launch_folder` chose, is one a
+/// phone registered. Compared canonically, as `session_path_owner` compares.
+pub(crate) fn launches_in_remote_added_project(
+    remote_added: &[PathBuf],
+    project_path: &Path,
+) -> bool {
+    let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let project_path = normalize(project_path);
+    remote_added
+        .iter()
+        .any(|root| normalize(root) == project_path)
+}
+
 /// The folders a stored session may launch in, for `session_path_owner`: the
 /// session's own project first, then every other, the 「未分類」 one root-only.
 pub(crate) fn session_launch_roots(projects: &[Project], own: Uuid) -> Vec<(PathBuf, bool)> {

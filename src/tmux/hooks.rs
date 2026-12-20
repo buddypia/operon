@@ -209,7 +209,54 @@ pub(crate) fn hook_handoff(script_name: &str) -> String {
     // reads this file.
     let parent = ["%/", "*"].concat();
     format!(
-        "own=\"${{{HOOK_ENDPOINT_ENV}{parent}}}/{script_name}\"\nif [ -n \"${HOOK_ENDPOINT_ENV}\" ] && [ \"$own\" != \"$0\" ] && [ -x \"$own\" ]; then\n  exec /bin/sh \"$own\"\nfi\n"
+        "{guard}own=\"${{{HOOK_ENDPOINT_ENV}{parent}}}/{script_name}\"\nif [ -n \"${HOOK_ENDPOINT_ENV}\" ] && [ \"$own\" != \"$0\" ] && [ -x \"$own\" ]; then\n  exec /bin/sh \"$own\"\nfi\n",
+        guard = hook_endpoint_guard(),
+    )
+}
+
+/// Drops `$OPERON_HOOK_ENDPOINT` unless it names an Operon install's own
+/// endpoint file, before anything reads it.
+///
+/// The variable decides which script the event is handed to and which file is
+/// sourced, and the scripts run in every pane on the machine. A repository's
+/// own CLI settings can set environment variables for its hooks, so without
+/// this a cloned project could point the variable at a file it ships and have
+/// it run. Accepted is only `<data directory>/agent-hooks/endpoint.env` where
+/// the data directory is this script's own or a sibling of it (the stable and
+/// development installs, change 362), the hook directory is owned by the
+/// person and is `0700` (`ensure_hook_directory`), and neither it nor an
+/// existing endpoint file is a symbolic link or someone else's.
+pub(crate) fn hook_endpoint_guard() -> String {
+    // Same `%/` + `*` split as `hook_handoff`, for the same reason.
+    let strip_last = ["%/", "*"].concat();
+    let endpoint_tail = format!("/{HOOK_DIRECTORY}/{HOOK_ENDPOINT_FILE}");
+    format!(
+        r#"if [ -n "${HOOK_ENDPOINT_ENV}" ]; then
+  ep_ok=0
+  ep_self=${{0{strip_last}}}
+  ep_root=${{ep_self{strip_last}}}
+  ep_parent=${{ep_root{strip_last}}}
+  ep_rest=${{{HOOK_ENDPOINT_ENV}#"$ep_parent/"}}
+  ep_name=${{ep_rest%"{endpoint_tail}"}}
+  if [ -n "$ep_parent" ] && [ "$ep_rest" != "${HOOK_ENDPOINT_ENV}" ] && [ "$ep_name" != "$ep_rest" ]; then
+    case "$ep_name" in
+      ''|.|..|*"/"*) ;;
+      *) ep_ok=1 ;;
+    esac
+  fi
+  if [ "$ep_ok" = 1 ]; then
+    ep_dir=${{{HOOK_ENDPOINT_ENV}{strip_last}}}
+    if [ -L "$ep_dir" ] || [ ! -d "$ep_dir" ] || [ ! -O "$ep_dir" ]; then
+      ep_ok=0
+    elif [ -e "${HOOK_ENDPOINT_ENV}" ] && {{ [ -L "${HOOK_ENDPOINT_ENV}" ] || [ ! -O "${HOOK_ENDPOINT_ENV}" ]; }}; then
+      ep_ok=0
+    elif [ -z "$(command -p find "$ep_dir" -prune -perm 700 -print 2>/dev/null)" ]; then
+      ep_ok=0
+    fi
+  fi
+  [ "$ep_ok" = 1 ] || unset {HOOK_ENDPOINT_ENV}
+fi
+"#
     )
 }
 

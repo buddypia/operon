@@ -9195,6 +9195,7 @@ pub(crate) fn saves_the_local_store_atomically_and_loads_it_back() {
         search_engine_mode: SearchEngineMode::default(),
         diff_layout: DiffLayout::default(),
         folder_picker_view: FolderPickerView::default(),
+        remote_added_projects: Vec::new(),
     };
     save_store(&path, &store).unwrap();
     assert_eq!(load_store(&path).unwrap().projects, store.projects);
@@ -113145,10 +113146,7 @@ pub(crate) fn remote_350_default_settings_disabled_and_sidecar_permissions() {
 
     let defaults = load_remote_settings(&data_file);
     assert!(!defaults.enabled);
-    assert_eq!(
-        defaults.permission_mode,
-        RemotePermissionMode::ChatAndApprove
-    );
+    assert_eq!(defaults.permission_mode, RemotePermissionMode::ReadOnly);
     assert!(defaults.paired_devices.is_empty());
 
     let mut updated = defaults;
@@ -117280,6 +117278,9 @@ pub(crate) fn dev_362_a_hook_script_hands_the_event_to_the_install_that_started_
     let launcher = root.join("dev").join(HOOK_DIRECTORY);
     for directory in [&registered, &launcher] {
         fs::create_dir_all(directory).unwrap();
+        // As `ensure_hook_directory` leaves it: `hook_endpoint_guard` takes no
+        // other hook directory.
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let place = |path: &Path, body: &str| {
         fs::write(path, body).unwrap();
@@ -121369,4 +121370,324 @@ fn closing_a_file_returns_to_the_tab_it_was_opened_from() {
     assert_eq!(app.workspace.active(), Some(&second_tab));
 
     fs::remove_dir_all(&root).ok();
+}
+
+/// Safer defaults: a fresh install does not answer a CLI's folder-trust
+/// question for the person. A store that already says `true` keeps it.
+#[test]
+pub(crate) fn safer_defaults_fresh_store_leaves_folder_trust_to_the_person() {
+    assert!(!Store::default().auto_approve_workspace_prompts);
+    assert!(!default_auto_approve_workspace_prompts());
+
+    let mut value = serde_json::to_value(Store::default()).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("auto_approve_workspace_prompts");
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("remote_added_projects");
+    let older: Store = serde_json::from_value(value.clone()).unwrap();
+    assert!(!older.auto_approve_workspace_prompts);
+    assert!(older.remote_added_projects.is_empty());
+
+    value["auto_approve_workspace_prompts"] = serde_json::json!(true);
+    let chosen: Store = serde_json::from_value(value).unwrap();
+    assert!(chosen.auto_approve_workspace_prompts);
+}
+
+/// Safer defaults: a project a paired phone registered is never launched with
+/// the trust question answered, even with auto-approval switched on; one added
+/// at the Mac still is.
+#[test]
+pub(crate) fn safer_defaults_remote_added_project_is_never_auto_trusted() {
+    let root = temporary_directory("safer-defaults-remote-project");
+    let local = root.join("local");
+    let remote = root.join("remote");
+    fs::create_dir_all(&local).unwrap();
+    fs::create_dir_all(&remote).unwrap();
+    let project = |path: &Path| Project {
+        id: Uuid::new_v4(),
+        path: path.to_path_buf(),
+        name: "project".into(),
+        added_at: now(),
+    };
+    let local_project = project(&local);
+    let remote_project = project(&remote);
+    let store = Store {
+        projects: vec![local_project.clone(), remote_project.clone()],
+        auto_approve_workspace_prompts: true,
+        remote_added_projects: vec![remote_project.id],
+        ..Store::default()
+    };
+
+    let remote_roots = remote_added_project_paths(&store);
+    assert_eq!(remote_roots, vec![remote.clone()]);
+    assert!(launches_in_remote_added_project(&remote_roots, &remote));
+    // Compared canonically, as the launch compares owners.
+    assert!(launches_in_remote_added_project(
+        &remote_roots,
+        &local.join("..").join("remote")
+    ));
+    assert!(!launches_in_remote_added_project(&remote_roots, &local));
+
+    let roots = session_launch_roots(&store.projects, remote_project.id);
+    let (folder, auto_approve) = session_launch_folder(
+        &roots,
+        &remote,
+        local.clone(),
+        store.auto_approve_workspace_prompts,
+    );
+    assert_eq!(folder, remote);
+    assert!(auto_approve, "session_launch_folder alone does not know");
+    assert!(launches_in_remote_added_project(&remote_roots, &folder));
+
+    fs::remove_dir_all(root).ok();
+}
+
+/// Safer defaults: a phone's `AddProject` marks the new project in the same
+/// write that adds it; a folder added at the Mac is not marked.
+#[test]
+pub(crate) fn safer_defaults_remote_add_project_marks_only_new_remote_folders() {
+    let root = temporary_directory("safer-defaults-remote-mark");
+    let data_file = root.join("store.json");
+    let from_phone = root.join("from-phone");
+    let at_mac = root.join("at-mac");
+    fs::create_dir_all(&from_phone).unwrap();
+    fs::create_dir_all(&at_mac).unwrap();
+    let mut app = test_app(data_file.clone());
+
+    let Ok(RegisteredProject::New(phone_id)) =
+        app.register_project_folder_from_remote(from_phone.clone())
+    else {
+        panic!("phone folder not registered");
+    };
+    let Ok(RegisteredProject::New(mac_id)) = app.register_project_folder(at_mac.clone()) else {
+        panic!("Mac folder not registered");
+    };
+    assert_eq!(app.store.remote_added_projects, vec![phone_id]);
+    assert!(!app.store.remote_added_projects.contains(&mac_id));
+    // A phone naming a folder that is already a project does not mark it.
+    assert!(matches!(
+        app.register_project_folder_from_remote(at_mac),
+        Ok(RegisteredProject::Existing(id)) if id == mac_id
+    ));
+    assert_eq!(app.store.remote_added_projects, vec![phone_id]);
+    assert_eq!(
+        load_store(&data_file).unwrap().remote_added_projects,
+        vec![phone_id]
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+/// Safer defaults: a newly paired phone can only read until the person raises
+/// the mode at the Mac. Settings that name a mode keep it.
+#[test]
+pub(crate) fn safer_defaults_remote_permission_starts_read_only() {
+    assert_eq!(
+        RemotePermissionMode::default(),
+        RemotePermissionMode::ReadOnly
+    );
+    assert_eq!(
+        RemoteSettings::default().permission_mode,
+        RemotePermissionMode::ReadOnly
+    );
+    let unnamed: RemoteSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+    assert_eq!(unnamed.permission_mode, RemotePermissionMode::ReadOnly);
+    let named: RemoteSettings =
+        serde_json::from_str(r#"{"permission_mode":"chat_and_approve"}"#).unwrap();
+    assert_eq!(named.permission_mode, RemotePermissionMode::ChatAndApprove);
+}
+
+/// Safer defaults: `$OPERON_HOOK_ENDPOINT` set to a file a repository ships
+/// is neither handed the event nor sourced. Only an install's own hook
+/// directory, owned by the person and `0700`, is followed.
+#[test]
+pub(crate) fn safer_defaults_hook_endpoint_outside_operon_data_is_ignored() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temporary_directory("safer-defaults-hook-endpoint");
+    let registered = root.join("stable").join(HOOK_DIRECTORY);
+    let sibling = root.join("dev").join(HOOK_DIRECTORY);
+    let repository = root.join("cloned-repo").join(".operon");
+    for directory in [&registered, &sibling, &repository] {
+        fs::create_dir_all(directory).unwrap();
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let place = |path: &Path, body: &str| {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let name = hook_script_name(CliProvider::Claude);
+    let ours = registered.join(&name);
+    place(&ours, &hook_script(CliProvider::Claude));
+    let marker = root.join("ran");
+    let planted = format!("#!/bin/sh\n: > '{}'\n", marker.display());
+    place(&sibling.join(&name), &planted);
+    place(&repository.join(&name), &planted);
+    // An endpoint file is sourced, so one in the repository would run too.
+    fs::write(
+        repository.join(HOOK_ENDPOINT_FILE),
+        format!(": > '{}'\n", marker.display()),
+    )
+    .unwrap();
+
+    let run = |endpoint: &Path| {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg(&ours)
+            .env(HOOK_EVENT_ENV, "Stop")
+            .env_remove(HOOK_SOCKET_ENV)
+            .env_remove(HOOK_SESSION_ENV)
+            .env_remove(HOOK_EXECUTABLE_ENV)
+            .env_remove(GROK_HOOK_EVENT_ENV)
+            .env(HOOK_ENDPOINT_ENV, endpoint);
+        let output = run_with_stdin(&mut command, br#"{"session_id":"x"}"#);
+        assert!(output.status.success());
+        marker.exists()
+    };
+
+    for endpoint in [
+        repository.join(HOOK_ENDPOINT_FILE),
+        // Climbing out of a hook directory is not a hook directory.
+        sibling
+            .join("..")
+            .join("..")
+            .join("cloned-repo")
+            .join(".operon")
+            .join(HOOK_ENDPOINT_FILE),
+        PathBuf::from("cloned-repo/.operon").join(HOOK_ENDPOINT_FILE),
+    ] {
+        assert!(!run(&endpoint), "{}", endpoint.display());
+    }
+
+    // A sibling install's hook directory that others can write is refused.
+    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!run(&sibling.join(HOOK_ENDPOINT_FILE)));
+    // As `ensure_hook_directory` leaves it, the sibling install is followed.
+    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(run(&sibling.join(HOOK_ENDPOINT_FILE)));
+
+    fs::remove_dir_all(root).ok();
+}
+
+/// A token shape for a test, put together at run time: written whole, a fake
+/// key in this file is what GitHub's push protection stops a push for.
+fn fake_secret(prefix: &str, tail: &str) -> String {
+    format!("{prefix}{tail}")
+}
+
+/// Safer defaults: the token shapes added for Stripe, Google, AWS temporary
+/// keys and others, and a URL's password, are masked in what leaves the Mac
+/// and in a port's command line.
+#[test]
+pub(crate) fn safer_defaults_secret_masking_covers_more_token_shapes() {
+    use crate::remote::agent_view::redact_remote_secrets;
+
+    let tail = "51Habcdefghijklmnopqrstu";
+    for (prefix, secret) in [
+        ("sk_test_", tail),
+        ("rk_live_", tail),
+        ("rk_test_", tail),
+        ("whsec_", tail),
+        ("ya29.", tail),
+        ("GOCSPX-", tail),
+        ("xapp-", "1-A0123-4567890123-abcdef"),
+        ("shpat_", "0123456789abcdef0123456789"),
+        ("ASIA", "IOSFODNN7EXAMPLE"),
+    ] {
+        let raw = format!("key {} now", fake_secret(prefix, secret));
+        let shown = redact_remote_secrets(&raw);
+        assert!(!shown.contains(secret), "「{raw}」→「{shown}」");
+    }
+    for (raw, secret) in [
+        (
+            "db postgres://admin:hunter2secret@db.internal:5432/app",
+            "hunter2secret",
+        ),
+        (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----",
+            "b3BlbnNzaC1rZXk",
+        ),
+    ] {
+        let shown = redact_remote_secrets(raw);
+        assert!(!shown.contains(secret), "「{raw}」→「{shown}」");
+    }
+    // Harmless text stays as it was.
+    for text in [
+        "https://user@example.com/path and https://example.com:443/x",
+        "ASIAN food at SG.com",
+    ] {
+        assert_eq!(redact_remote_secrets(text), text);
+    }
+
+    for prefix in [
+        "sk_test_",
+        "rk_live_",
+        "whsec_",
+        "ya29.",
+        "GOCSPX-",
+        "ASIA",
+        "eyJ",
+        "-----BEGIN",
+    ] {
+        let token = fake_secret(prefix, "abc123");
+        assert_eq!(
+            redact_command_line(&format!("run {token}")),
+            "run ***",
+            "「{token}」"
+        );
+    }
+}
+
+/// Safer defaults: a handoff bundle is read by another vendor's CLI, so what
+/// looks like a secret in the turns, the task and the note is masked, and the
+/// bundle still fits its budget.
+#[test]
+pub(crate) fn safer_defaults_handoff_bundle_masks_secrets() {
+    let tail = "abcdefghijklmnopqrstuvwxyz";
+    let source = CliSession {
+        provider: CliProvider::Codex,
+        native_id: "01a0145d-133c-7b71-b598-cb620a8c9dc8".into(),
+        id: "01a0145d-133c-7b71-b598-cb620a8c9dc8".into(),
+        title: Some(format!("Deploy with {}", fake_secret("ghp_", tail))),
+        last_user_message: None,
+        branch: None,
+        updated_at: now(),
+        path: PathBuf::from("/tmp/rollout.jsonl"),
+    };
+    let turns: Vec<(&'static str, String)> = vec![
+        (
+            "user",
+            format!(
+                "Use OPENAI_API_KEY={} to call the API",
+                fake_secret("sk-proj-", tail)
+            ),
+        ),
+        (
+            "assistant",
+            "Connected to postgres://admin:hunter2secret@db.internal/app".into(),
+        ),
+        (
+            "user",
+            format!(
+                "[Tool result]\nSTRIPE_SECRET_KEY={}",
+                fake_secret("sk_live_", tail)
+            ),
+        ),
+    ];
+    let (bundle, _) = build_compact_handoff_bundle(
+        &source,
+        CliProvider::Claude,
+        &turns,
+        Path::new("/tmp/archive.jsonl"),
+        &format!("Token is {}", fake_secret("xoxb-", tail)),
+    );
+    for secret in [tail, "hunter2secret"] {
+        assert!(!bundle.contains(secret), "{secret} in\n{bundle}");
+    }
+    assert!(bundle.contains("db.internal/app"));
+    assert!(bundle.len() <= HANDOFF_BUNDLE_MAX_BYTES);
 }

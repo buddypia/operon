@@ -74,6 +74,25 @@ impl OperonApp {
         &mut self,
         path: PathBuf,
     ) -> Result<RegisteredProject, ProjectAddition> {
+        self.register_project_folder_from(path, false)
+    }
+
+    /// `register_project_folder`, for a folder a paired phone named. A new
+    /// project is recorded in `Store::remote_added_projects` in the same write
+    /// that adds it, so there is no moment it exists without the mark. A
+    /// folder that was already a project keeps whatever it had.
+    pub(crate) fn register_project_folder_from_remote(
+        &mut self,
+        path: PathBuf,
+    ) -> Result<RegisteredProject, ProjectAddition> {
+        self.register_project_folder_from(path, true)
+    }
+
+    fn register_project_folder_from(
+        &mut self,
+        path: PathBuf,
+        from_remote: bool,
+    ) -> Result<RegisteredProject, ProjectAddition> {
         if !path.is_dir() {
             self.notice = Some(tr("既存のフォルダを選んでください。").into());
             return Err(ProjectAddition::Declined);
@@ -95,6 +114,9 @@ impl OperonApp {
         let previous_store = self.store.clone();
         let project_id = project.id;
         self.store.projects.push(project);
+        if from_remote {
+            self.store.remote_added_projects.push(project_id);
+        }
         if !self.persist() {
             self.store = previous_store;
             return Err(ProjectAddition::NotSaved);

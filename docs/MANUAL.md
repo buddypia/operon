@@ -368,6 +368,9 @@ not survive a restart.
 
 **Auto-approve the folder-trust prompt on first launch** (same section) answers
 only the CLI's "do you trust this folder" question; it approves nothing else.
+It is off on a new install, because trusting a folder lets a cloned
+repository's own hooks, environment and MCP servers run. Even when it is on, a
+project that a paired phone added is never trusted automatically.
 
 ### Notifications
 

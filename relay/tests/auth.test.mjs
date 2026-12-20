@@ -118,8 +118,48 @@ function extractCookiePair(setCookieHeader) {
   return setCookieHeader.split(";")[0];
 }
 
-test("1. Open mode preserves OSS behavior and adds security headers to assets", async () => {
-  const harness = createWorkerTestHarness({});
+test("0. No owner secrets fails closed: 503 everywhere, 403 on /ws/host", async () => {
+  const harness = createWorkerTestHarness({ RELAY_DEPLOY_TOKEN: "deploy-token" });
+  const rootRes = await harness.fetch(new Request("https://relay.test/"));
+  assert.equal(rootRes.status, 503);
+  assert.ok(!(await rootRes.text()).includes("dashboard"));
+
+  const statusRes = await harness.fetch(new Request("https://relay.test/api/auth/status"));
+  assert.equal(statusRes.status, 200);
+  assert.deepEqual(await statusRes.json(), {
+    authRequired: true,
+    authenticated: false,
+    locked: false,
+    misconfigured: true,
+  });
+
+  const health = await harness.fetch(new Request("https://relay.test/api/health"));
+  assert.equal(health.status, 503);
+
+  const host = await harness.fetch(
+    new Request(`https://relay.test/ws/host/${"ab".repeat(32)}`, {
+      headers: { Upgrade: "websocket", "X-Operon-Relay-Token": "deploy-token" },
+    }),
+  );
+  assert.equal(host.status, 403);
+
+  const client = await harness.fetch(
+    new Request(`https://relay.test/ws/client/${"ab".repeat(32)}`, {
+      headers: { Upgrade: "websocket" },
+    }),
+  );
+  assert.equal(client.status, 503);
+
+  // Anything but the literal opt-in stays closed.
+  for (const value of ["", "1", "yes", "false"]) {
+    const other = createWorkerTestHarness({ SITE_AUTH_ALLOW_OPEN: value });
+    const res = await other.fetch(new Request("https://relay.test/"));
+    assert.equal(res.status, 503, `SITE_AUTH_ALLOW_OPEN=${JSON.stringify(value)}`);
+  }
+});
+
+test("1. Open mode (explicit local opt-in) preserves OSS behavior and adds security headers to assets", async () => {
+  const harness = createWorkerTestHarness({ SITE_AUTH_ALLOW_OPEN: "true" });
   const rootRes = await harness.fetch(new Request("https://relay.test/"));
   assert.equal(rootRes.status, 200);
   assert.equal(await rootRes.text(), "<html>dashboard</html>");
