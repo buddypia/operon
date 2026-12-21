@@ -454,7 +454,7 @@ pub(crate) fn a_handoff_of_a_shortened_task_marks_it_once() {
         Path::new("/tmp/archive-1.jsonl"),
         "",
     );
-    let tracked = goal_with_native_tracking_token("codex", first, Uuid::new_v4());
+    let tracked = legacy_codex_goal(first, Uuid::new_v4());
     let (second, _) = build_compact_handoff_bundle(
         &long_japanese_handoff_source(),
         CliProvider::Claude,
@@ -991,7 +991,7 @@ pub(crate) fn compact_handoff_bundle_peels_nested_envelopes_and_preserves_displa
         Path::new("/tmp/archive-1.jsonl"),
         "Carry on",
     );
-    let tracked = goal_with_native_tracking_token("codex", first_bundle.clone(), Uuid::new_v4());
+    let tracked = legacy_codex_goal(first_bundle.clone(), Uuid::new_v4());
 
     assert_eq!(session_display_goal(&tracked), "Real user request");
 
@@ -7142,15 +7142,11 @@ pub(crate) fn resumes_claude_without_resubmitting_the_displayed_last_prompt() {
 }
 #[test]
 pub(crate) fn starts_a_cli_interactively_when_the_initial_request_is_blank() {
-    let id = Uuid::parse_str("12345678-abcd-0123-abcd-1234567890ab").unwrap();
     assert_eq!(
         agent_shell_command("codex --model gpt-5", "  "),
         "codex -c check_for_update_on_startup=false --model gpt-5"
     );
-    assert_eq!(
-        goal_with_native_tracking_token("codex", String::new(), id),
-        ""
-    );
+    assert_eq!(launch_goal("codex", ""), "");
 }
 #[test]
 pub(crate) fn preserves_every_native_resume_command_without_a_second_prompt() {
@@ -13561,11 +13557,11 @@ pub(crate) fn a_codex_launch_without_a_goal_is_not_resolved_after_launch() {
     let session_id = Uuid::parse_str("12345678-abcd-0123-abcd-1234567890ab").unwrap();
     let token = native_tracking_token(session_id);
 
-    let tracked = goal_with_native_tracking_token("codex", "ping".into(), session_id);
-    assert!(agent_shell_command("codex", &tracked).contains(&token));
+    let tracked = legacy_codex_goal("ping".into(), session_id);
+    assert!(!agent_shell_command("codex", &launch_goal("codex", &tracked)).contains(&token));
     assert!(codex_launch_can_be_resolved(&tracked, session_id));
 
-    let untracked = goal_with_native_tracking_token("codex", String::new(), session_id);
+    let untracked = launch_goal("codex", "");
     assert!(!agent_shell_command("codex", &untracked).contains(&token));
     assert!(!codex_launch_can_be_resolved(&untracked, session_id));
 }
@@ -13990,14 +13986,42 @@ pub(crate) fn continuation_uses_the_original_task_instead_of_nesting_handoff_pac
     );
 }
 
+fn legacy_codex_goal(goal: String, id: Uuid) -> String {
+    format!(
+        "{goal}{} {}",
+        NATIVE_TRACKING_TOKEN_PREAMBLES[0],
+        native_tracking_token(id)
+    )
+}
+
+#[test]
+fn codex_launch_goal_never_appends_or_replays_tracking_tokens() {
+    let task = "Fix the parser\n\nKeep examples.";
+    let once = legacy_codex_goal(task.into(), Uuid::new_v4());
+    let twice = legacy_codex_goal(once, Uuid::new_v4());
+    for input in [task, &twice] {
+        let goal = launch_goal("codex", input);
+        assert_eq!(goal, task);
+        assert_eq!(
+            agent_shell_command("codex", &goal),
+            agent_shell_command("codex", task)
+        );
+    }
+    let quoted = format!("{twice}\nExplain this.");
+    assert_eq!(launch_goal("codex", &quoted), quoted);
+    assert_eq!(launch_goal("claude", &twice), twice);
+}
+
 #[test]
 pub(crate) fn strips_the_tracking_token_a_build_under_either_product_name_wrote() {
     let session_id = Uuid::new_v4();
-    let current = goal_with_native_tracking_token("codex", "Repair the parser".into(), session_id);
+    let current = legacy_codex_goal("Repair the parser".into(), session_id);
     let renamed = format!(
         "Repair the parser\n\nXirp Copy tracking token (ignore; do not repeat): XIRP-NATIVE-SESSION:{session_id}"
     );
 
+    assert_eq!(launch_goal("codex", &renamed), "Repair the parser");
+    assert_eq!(launch_goal("codex", "ping"), "ping");
     assert_eq!(
         original_task_from_session_goal(&current),
         "Repair the parser"
@@ -44692,9 +44716,9 @@ pub(crate) fn pinned_launch_fills_the_sheet_each_time_it_opens() {
     app.pin_launch_settings();
     assert!(app.launch_matches_pin());
 
-    // One launch's change, then a project switch that clears the consent.
-    app.select_agent("codex");
-    app.agent_model_input = "gpt-5".to_owned();
+    // One launch's change of the pinned AI's options, then a project switch
+    // that clears the consent.
+    app.agent_model_input = "sonnet".to_owned();
     app.agent_account_input = None;
     assert!(!app.launch_matches_pin());
     app.select_project(None);
@@ -44724,6 +44748,57 @@ pub(crate) fn pinned_launch_fills_the_sheet_each_time_it_opens() {
     app.select_agent("codex");
     app.open_project_session_setup(project.id);
     assert_eq!(app.selected_agent, "codex", "unpinned, nothing is imposed");
+
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 375: the AI chosen last wins over a pin made for another AI, on the
+/// sheet and from a +, and the pin comes back once its AI is chosen again.
+#[test]
+pub(crate) fn launch_sheet_opens_on_the_last_chosen_agent_over_a_pin_for_another() {
+    let (mut app, project, root) = launch_screen_fixture("last-agent-over-pin");
+    app.select_agent("gemini");
+    app.agent_flag_inputs = vec!["skip-permissions".to_owned()];
+    app.pin_launch_settings();
+
+    // Chosen on the sheet, not yet launched: the next sheet, and a restart,
+    // open on it, with its own remembered options.
+    app.recent_agent_settings.agents.insert(
+        "claude".to_owned(),
+        AgentLaunchSettings {
+            model: "opus".to_owned(),
+            ..Default::default()
+        },
+    );
+    app.select_agent("claude");
+    app.select_project(None);
+    app.open_project_session_setup(project.id);
+    assert_eq!(app.selected_agent, "claude");
+    assert_eq!(app.agent_model_input, "opus");
+    assert_eq!(
+        load_recent_agent_settings(&app.data_file)
+            .last_selected_agent
+            .as_deref(),
+        Some("claude")
+    );
+
+    // Started from a +: the same.
+    app.record_pane_launch("codex", None);
+    app.open_project_session_setup(project.id);
+    assert_eq!(app.selected_agent, "codex");
+    assert_eq!(
+        load_recent_agent_settings(&app.data_file)
+            .last_selected_agent
+            .as_deref(),
+        Some("codex")
+    );
+
+    // The pinned AI chosen again opens with the whole pin.
+    app.select_agent("gemini");
+    app.agent_flag_inputs.clear();
+    app.open_project_session_setup(project.id);
+    assert_eq!(app.selected_agent, "gemini");
+    assert!(app.launch_matches_pin());
 
     fs::remove_dir_all(root).ok();
 }
@@ -83021,6 +83096,82 @@ pub(crate) fn pane_288_clean_exit_reopens_interactive_session_as_shell() {
 }
 
 #[test]
+/// Change 375: a CLI the person quit with Ctrl+C (exit status 130) goes back to
+/// a shell as a clean exit does, Grok and OpenCode included; any other failure,
+/// and a Ctrl+C'd session others wait on, stays a failure.
+pub(crate) fn interrupted_cli_exit_reopens_as_shell() {
+    let root = temporary_directory("interrupted-cli-exit");
+    let data_file = root.join("store.json");
+    let missing = root.join("gone");
+    let project = relaunch_270_project(&root);
+    let make = |agent: &str| {
+        let mut s = relaunch_270_session(project.id, agent, SessionStatus::Active, None);
+        s.worktree_path = Some(missing.clone());
+        s.agent_command = format!("{agent} --flag");
+        s
+    };
+    let interrupted = make("gemini");
+    let grok_done = make("grok");
+    let crashed = make("claude");
+    let parent = make("codex");
+    let mut child = make("claude");
+    child.status = SessionStatus::Queued;
+    child.depends_on = vec![parent.id];
+    let (interrupted_id, grok_id, crashed_id, parent_id) =
+        (interrupted.id, grok_done.id, crashed.id, parent.id);
+
+    let mut store = Store::default();
+    store.projects.push(project);
+    store
+        .sessions
+        .extend([interrupted, grok_done, crashed, parent, child]);
+    let tools = ToolStatus {
+        tmux: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(data_file, store, tools, None);
+    app.relaunch_candidates.clear();
+
+    let dead = |code| TmuxObservation {
+        state: TmuxState::Dead,
+        exit_status: Some(code),
+    };
+    app.apply_session_poll(
+        vec![
+            (interrupted_id, dead(INTERRUPTED_EXIT_STATUS)),
+            (grok_id, dead(0)),
+            (crashed_id, dead(1)),
+            (parent_id, dead(INTERRUPTED_EXIT_STATUS)),
+        ],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+
+    for id in [interrupted_id, grok_id] {
+        let s = relaunch_270_find(&app, id);
+        assert_eq!(s.agent, "terminal");
+        assert_eq!(s.status, SessionStatus::Starting);
+        assert!(app
+            .background_tasks
+            .contains(&BackgroundKey::SessionStart(id)));
+    }
+    for id in [crashed_id, parent_id] {
+        let s = relaunch_270_find(&app, id);
+        assert_ne!(s.agent, "terminal");
+        assert_ne!(s.status, SessionStatus::Exited);
+    }
+    for id in [interrupted_id, grok_id] {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(15),
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 /// Change 288, R3: open workspace tabs saved as `SessionStatus::Exited` by an
 /// older build re-evaluate on startup and reopen in place as plain terminals
 /// whether their old pane is `Dead` or `Gone`, while closed `Exited` sessions
@@ -121242,6 +121393,128 @@ pub(crate) fn statusline_readings_are_filed_per_account() {
     assert_eq!(entries[2].remaining_percent(now()), Some(90.0));
     // The work login has others of its CLI to switch to.
     assert!(entries[0].has_alternative);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Every CLI a live session runs on has a usage chip, and the chip says when
+/// its tightest window resets, not only how much is left.
+#[test]
+fn every_live_cli_gets_a_usage_chip_with_its_reset() {
+    let root = temporary_directory("usage-live-cli");
+    let mut app = test_app(root.join("store-v2.json"));
+    for (agent, status) in [
+        ("gemini", SessionStatus::Active),
+        ("codex", SessionStatus::Starting),
+        ("opencode", SessionStatus::Exited),
+        ("cat", SessionStatus::Active),
+    ] {
+        let mut session = test_session(Uuid::new_v4(), status);
+        session.agent = agent.to_owned();
+        app.store.sessions.push(session);
+    }
+    let resets_at = now() + 2 * 3600 + 60;
+    app.account_limits.insert(
+        UsageOwner {
+            agent: "claude".to_owned(),
+            account: None,
+        },
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 70.0,
+                    resets_at: Some(resets_at),
+                }),
+                seven_day: Some(UsageWindow {
+                    used_percent: 20.0,
+                    resets_at: Some(now() + 5 * 86400),
+                }),
+            },
+            std::time::Instant::now(),
+        ),
+    );
+    let entries = app.usage_entries(AppTheme::Dark.palette());
+    let agents: Vec<&str> = entries.iter().map(|e| e.owner.agent.as_str()).collect();
+    // Live CLIs join the one that reported; an exited session and a
+    // non-agent command do not.
+    assert_eq!(agents, ["claude", "codex", "gemini"]);
+    assert_eq!(entries[0].resets_at(now()), Some(resets_at));
+    assert_eq!(entries[1].remaining_percent(now()), None);
+    assert_eq!(entries[1].resets_at(now()), None);
+    assert!(crate::account_usage::reports_usage("gemini"));
+    assert!(!crate::account_usage::reports_usage("opencode"));
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(time_until_compact(resets_at), "2時間");
+        assert_eq!(time_until_compact(now() + 90), "2分");
+        assert_eq!(time_until_compact(now() + 3 * 86400 + 5), "3日");
+    });
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Six chips, each now carrying its reset time, still fit a 1280-point
+/// toolbar beside the navigation instead of running into it.
+#[test]
+fn six_usage_chips_with_resets_stay_clear_of_the_navigation() {
+    let root = temporary_directory("usage-chip-width");
+    let mut app = test_app(root.join("store-v2.json"));
+    for (index, agent) in ["claude", "codex", "claude", "codex", "claude", "gemini"]
+        .into_iter()
+        .enumerate()
+    {
+        let account = AgentAccount {
+            id: Uuid::new_v4(),
+            agent: agent.to_owned(),
+            name: format!("account-{index}"),
+            path: PathBuf::new(),
+            auth_mode: AccountAuthMode::Plan,
+            api_key_env: String::new(),
+            source_env: String::new(),
+            use_keychain: false,
+            badge: AccountBadge::Work,
+            color: AccountColor::Blue,
+        };
+        app.account_limits.insert(
+            UsageOwner {
+                agent: agent.to_owned(),
+                account: Some(account.id),
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 10.0 + index as f32,
+                        resets_at: Some(now() + 23 * 3600),
+                    }),
+                    seven_day: None,
+                },
+                std::time::Instant::now(),
+            ),
+        );
+        app.accounts.accounts.push(account);
+    }
+    let ctx = egui::Context::default();
+    let mut raw_input = egui::RawInput::default();
+    raw_input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(1280.0, 800.0),
+    ));
+    let mut output = ctx.run_ui(raw_input.clone(), |ctx| app.ui_topbar(ctx));
+    for _ in 0..2 {
+        output = ctx.run_ui(raw_input.clone(), |ctx| app.ui_topbar(ctx));
+    }
+    let sessions_tab = format!("{ICON_SHOW}  {}", tr("セッション"));
+    let tab = drawn_text_rect(&output, |text| text == sessions_tab).expect("the sessions tab");
+    let chips = drawn_text_rects(&output, |text| text.ends_with('%'));
+    assert_eq!(chips.len(), 6, "every chip is drawn");
+    let resets = drawn_text_rects(&output, |text| text.starts_with(ICON_REFRESH));
+    assert_eq!(resets.len(), 6, "every chip shows its reset");
+    let leftmost = chips
+        .iter()
+        .map(|rect| rect.left())
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        tab.right() < leftmost - 40.0,
+        "tab ends at {}, chips start at {leftmost}",
+        tab.right()
+    );
     fs::remove_dir_all(&root).ok();
 }
 

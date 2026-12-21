@@ -982,11 +982,7 @@ pub(crate) fn recover_managed_claude_session_in(
 /// the two clocks are the same machine's, so only a small allowance is needed.
 pub(crate) const MANAGED_SESSION_CLOCK_SKEW_SECONDS: u64 = 5;
 
-/// Codex names its own conversation, so a managed launch is correlated by the
-/// tracking token carried in its first prompt. A terminal started without a
-/// goal sends no prompt at all, so that resolver can never match it and the
-/// record keeps no conversation ID. The conversation itself is still on disk,
-/// so recover it the same way a legacy Claude terminal is recovered: by when
+/// When no hook reported the Codex conversation ID, recover it by when
 /// the conversation *began*, which is the only property that ties a transcript
 /// to the terminal that created it. File modification time cannot rank
 /// candidates, because a live conversation keeps being written while an

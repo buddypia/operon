@@ -295,7 +295,7 @@ impl OperonApp {
         let id = Uuid::new_v4();
         let (agent_command, native_session_id) =
             command_with_managed_native_session_id(start.agent, start.command.clone(), id);
-        let goal = goal_with_native_tracking_token(start.agent, String::new(), id);
+        let goal = String::new();
         let name = self.next_session_name(start.project.id);
         let previous_store = self.store.clone();
         self.store.sessions.push(Session {
@@ -359,16 +359,7 @@ impl OperonApp {
         match self.workspace_agent_launch_with_model(place, agent, model_override) {
             Err(reason) => self.notice = Some(reason),
             Ok(PaneAgentLaunch::Start(start)) => {
-                if let Some(model) = model_override {
-                    let prev = self.recent_agent_settings.clone();
-                    record_recent_model(&mut self.recent_agent_settings, agent, model);
-                    if prev != self.recent_agent_settings {
-                        let _ = save_recent_agent_settings(
-                            &self.data_file,
-                            &self.recent_agent_settings,
-                        );
-                    }
-                }
+                self.record_pane_launch(start.agent, model_override);
                 if let Some(id) = self.open_workspace_agent_session(place.group(), &start) {
                     self.start_session(id);
                 }
@@ -381,13 +372,7 @@ impl OperonApp {
                 // Switched by hand, not through `select_agent`: that records
                 // the form into the remembered options and writes the file,
                 // and this path only reads them.
-                if self.selected_agent != agent {
-                    self.selected_agent = agent.to_owned();
-                    self.apply_agent_launch_settings(agent);
-                    self.acknowledged_launch = None;
-                    self.resume_conversation_input.clear();
-                    self.agent_account_input = None;
-                }
+                self.follow_launched_agent(agent);
                 if let Some(model) = model_override {
                     self.agent_model_input = model.trim().to_owned();
                 }
@@ -399,6 +384,35 @@ impl OperonApp {
                     self.session_path_input = path_input;
                 }
             }
+        }
+    }
+
+    /// What a checked + launch of `agent` leaves behind before it starts: the
+    /// model chosen in its row, and `agent` as the AI last chosen, on disk and
+    /// on the sheet's form, so the next 新しいセッション opens on it (change
+    /// 375).
+    pub(crate) fn record_pane_launch(&mut self, agent: &str, model_override: Option<&str>) {
+        let prev = self.recent_agent_settings.clone();
+        if let Some(model) = model_override {
+            record_recent_model(&mut self.recent_agent_settings, agent, model);
+        }
+        self.recent_agent_settings.last_selected_agent = Some(agent.to_owned());
+        if prev != self.recent_agent_settings {
+            let _ = save_recent_agent_settings(&self.data_file, &self.recent_agent_settings);
+        }
+        self.follow_launched_agent(agent);
+    }
+
+    /// Puts `agent` on the launch sheet's form with its remembered options,
+    /// by hand rather than through `select_agent`, which would record the
+    /// form as it stands into the remembered options of the AI it held.
+    fn follow_launched_agent(&mut self, agent: &str) {
+        if self.selected_agent != agent {
+            self.selected_agent = agent.to_owned();
+            self.apply_agent_launch_settings(agent);
+            self.acknowledged_launch = None;
+            self.resume_conversation_input.clear();
+            self.agent_account_input = None;
         }
     }
 

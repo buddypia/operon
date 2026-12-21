@@ -372,6 +372,17 @@ pub(crate) fn time_until(timestamp: u64) -> String {
     }
 }
 
+/// `time_until` cut to fit a toolbar chip: `15分`, `2時間`, `3日`.
+pub(crate) fn time_until_compact(timestamp: u64) -> String {
+    let seconds = timestamp.saturating_sub(now());
+    match seconds {
+        0 => tr("まもなく").into(),
+        1..=3599 => tf!("{p0}分", p0 = seconds.div_ceil(60)),
+        3600..=86399 => tf!("{p0}時間", p0 = seconds / 3600),
+        _ => tf!("{p0}日", p0 = seconds / 86400),
+    }
+}
+
 pub(crate) fn open_in_external_editor(
     path: &Path,
     editor: crate::models::ExternalEditor,

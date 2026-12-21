@@ -1,5 +1,7 @@
 //! Per-account plan usage in the toolbar: one small chip per login, showing
-//! the CLI, the account badge, and how much of its tightest window is left.
+//! the CLI, the account badge, how much of its tightest window is left, and
+//! when that window resets. Every CLI a live session runs on has a chip, even
+//! before it has reported anything.
 //! The tooltip carries what is worth knowing about the plan: its name, every
 //! window with its reset, extra usage or credits, and for API keys that the
 //! bill has no plan ceiling.
@@ -13,7 +15,7 @@ use crate::*;
 const PLAN_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const PLAN_POLL_INTERVAL_UNFOCUSED: Duration = Duration::from_secs(300);
 /// Chips beyond this collapse into a `+N` so the toolbar keeps its room.
-const MAX_USAGE_CHIPS: usize = 4;
+const MAX_USAGE_CHIPS: usize = 6;
 /// Remaining share at or under which a chip turns red.
 const USAGE_DANGER_REMAINING: f32 = 10.0;
 
@@ -41,6 +43,13 @@ impl UsageEntry {
         let (limits, _) = self.limits.as_ref()?;
         let (_, window) = tightest_window(limits, now)?;
         Some((100.0 - effective_used(window, now)).clamp(0.0, 100.0))
+    }
+
+    /// When the tightest window resets, if that is still ahead.
+    pub(crate) fn resets_at(&self, now: u64) -> Option<u64> {
+        let (limits, _) = self.limits.as_ref()?;
+        let (_, window) = tightest_window(limits, now)?;
+        window.resets_at.filter(|at| *at > now)
     }
 
     fn is_stale(&self) -> bool {
@@ -169,12 +178,30 @@ impl OperonApp {
                 api_cost: api_cost.filter(|cost| *cost > 0.0),
             });
         }
+        // A CLI a live session runs on without a registered account is the
+        // machine's own login, shown even before it reports anything.
+        let live_machine = self
+            .store
+            .sessions
+            .iter()
+            .filter(|session| {
+                matches!(
+                    session.status,
+                    SessionStatus::Starting | SessionStatus::Active
+                ) && agent_icon_asset(&session.agent).is_some()
+                    && self.accounts.account_of_session(session.id).is_none()
+            })
+            .map(|session| UsageOwner {
+                agent: session.agent.clone(),
+                account: None,
+            });
         let mut machine: Vec<UsageOwner> = self
             .account_limits
             .keys()
             .chain(self.plan_facts.keys())
             .filter(|owner| owner.account.is_none())
             .cloned()
+            .chain(live_machine)
             .collect();
         machine.sort();
         machine.dedup();
@@ -236,6 +263,12 @@ fn agent_label(agent: &str) -> &str {
     }
 }
 
+/// CLIs that tell Operon how much of their plan is left: Claude Code and
+/// Antigravity through the status line, Codex through its rollout logs.
+pub(crate) fn reports_usage(agent: &str) -> bool {
+    matches!(agent, "claude" | "gemini" | "codex")
+}
+
 fn usage_entry_title(entry: &UsageEntry) -> String {
     format!("{} · {}", agent_label(&entry.owner.agent), entry.name)
 }
@@ -253,7 +286,7 @@ fn remaining_ink(palette: &Palette, remaining: f32, stale: bool) -> Color32 {
     }
 }
 
-/// `[CLI icon][badge] ▰▱ 38%` — one hover target, painted in one rect so the
+/// `[CLI icon][badge] ▰▱ 38% ↻2時間` — one hover target, painted in one rect so the
 /// right-to-left toolbar cannot reorder its parts.
 fn usage_chip(
     ui: &mut egui::Ui,
@@ -286,9 +319,19 @@ fn usage_chip(
     let badge =
         ui.painter()
             .layout_no_wrap(entry.badge_icon.to_owned(), font.clone(), entry.accent);
-    let label = ui.painter().layout_no_wrap(text, font, ink);
+    let label = ui.painter().layout_no_wrap(text, font.clone(), ink);
+    let reset = entry.resets_at(current).map(|resets_at| {
+        ui.painter().layout_no_wrap(
+            format!("{ICON_REFRESH}{}", time_until_compact(resets_at)),
+            font,
+            palette.text_faint,
+        )
+    });
     let texture = agent_icon_texture(ui.ctx(), &entry.owner.agent);
     let mut width = PAD + badge.size().x + GAP + label.size().x + PAD;
+    if let Some(reset) = &reset {
+        width += GAP + reset.size().x;
+    }
     if texture.is_some() {
         width += ICON + GAP;
     }
@@ -336,7 +379,16 @@ fn usage_chip(
         painter.rect_filled(filled, egui::CornerRadius::same(2), ink);
         x += BAR.x + GAP;
     }
+    let label_width = label.size().x;
     painter.galley(egui::pos2(x, cy - label.size().y / 2.0), label, ink);
+    if let Some(reset) = reset {
+        x += label_width + GAP;
+        painter.galley(
+            egui::pos2(x, cy - reset.size().y / 2.0),
+            reset,
+            palette.text_faint,
+        );
+    }
     response
 }
 
@@ -409,6 +461,13 @@ fn usage_tooltip(ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry, curre
                 .color(palette.warning),
             );
         }
+    } else if !reports_usage(&entry.owner.agent) {
+        ui.label(
+            RichText::new(tr(
+                "この CLI は残り使用量とリセット時刻を報告しないため、表示できません。",
+            ))
+            .color(palette.text_muted),
+        );
     } else if !entry.is_api {
         ui.label(
             RichText::new(tr(
