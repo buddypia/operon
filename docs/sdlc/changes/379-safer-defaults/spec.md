@@ -1,7 +1,7 @@
 # Spec: the defaults that decide what runs unasked are the safe ones
 
 - **Intent**: `./intent.md`
-- **Status**: proposed
+- **Status**: approved
 
 ## Requirements
 

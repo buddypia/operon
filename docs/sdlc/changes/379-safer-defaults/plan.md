@@ -1,7 +1,7 @@
 # Plan: the defaults that decide what runs unasked are the safe ones
 
 - **Spec**: `./spec.md`
-- **Status**: proposed
+- **Status**: approved
 
 ## Files that change
 

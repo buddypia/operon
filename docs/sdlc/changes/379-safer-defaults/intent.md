@@ -1,6 +1,6 @@
 # Intent: the defaults that decide what runs unasked are the safe ones
 
-- **Status**: proposed
+- **Status**: approved
 - **Opened**: 2026-12-20
 
 The person asked for a security review's findings on this repository to be

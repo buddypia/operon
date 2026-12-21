@@ -2,14 +2,14 @@
 #
 # Written from a cloud session that could not build the crate: the Rust suite
 # and the mutation sweep run in CI on the branch head (scripts/run-obligations.sh).
-# The store is a paused surface, so the intent, spec and plan wait for the
-# person's approval, which they record in approvals.log. Renumbered from 375,
+# The store is a paused surface: the person approved the intent, spec and plan
+# on 2026-12-21 (approvals.log). Renumbered from 375,
 # which main took for another change while this one was open.
 
 state:
   route: "security"
   stage: "test"
-  status: "awaiting-user"
+  status: "reviewing"
   attempts: "1 2"
   questions: "1 7"
   autonomy: "paused"
@@ -19,7 +19,7 @@ state:
   features: "settings status-detection history-handoff local-data project-list worktrees"
   remaining: "pending"
 
-resume: "The person records their approval of intent, spec and plan in approvals.log; then confirm CI re-ran every obligation green on the branch head."
+resume: "Confirm CI re-ran every obligation green on the branch head, then leave the merge to the person; the PR stays a draft until they ask."
 
 contract:
   three-gates: "machine pending cargo fmt --check and clippy run in CI; the cloud session could only run rustfmt on the changed files"
