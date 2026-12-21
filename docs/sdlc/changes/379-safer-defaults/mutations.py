@@ -1,4 +1,4 @@
-"""Change 375's mutation sweep: each mutation undoes one of the safer defaults
+"""Change 379's mutation sweep: each mutation undoes one of the safer defaults
 and must turn its test red. None needs tmux.
 """
 
@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[4]
 RUN_SECONDS = 1800
 TESTS = [
     "safer_defaults_",
-    "model_check_375_",
+    "model_check_379_",
 ]
 CHECKS = [
     [

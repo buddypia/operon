@@ -121993,16 +121993,16 @@ pub(crate) fn safer_defaults_handoff_bundle_masks_secrets() {
     assert!(bundle.len() <= HANDOFF_BUNDLE_MAX_BYTES);
 }
 
-/// Change 375 (store surface, formal-model): every sequence of up to three
-/// steps — a phone adding either of two folders, the Mac adding either, the
-/// auto-approval switch flipped, Operon relaunched from what it saved — leaves
-/// the folder-trust question answered automatically for exactly the projects
+/// Change 379 (store surface, formal-model): every state reachable by a phone
+/// adding either of two folders, the Mac adding either, the auto-approval
+/// switch flipped and Operon relaunched from what it saved has the
+/// folder-trust question answered automatically for exactly the projects
 /// first added at the Mac, and only while the switch is on. The mark a phone
-/// leaves survives every save and relaunch, and a later add at the Mac does
-/// not wash it out.
+/// leaves is on disk after every write, survives relaunches, and a later add
+/// at the Mac does not wash it out.
 #[test]
-pub(crate) fn model_check_375_auto_trust_only_for_projects_first_added_at_the_mac() {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) fn model_check_379_auto_trust_only_for_projects_first_added_at_the_mac() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     enum Origin {
         Mac,
         Phone,
@@ -122014,6 +122014,133 @@ pub(crate) fn model_check_375_auto_trust_only_for_projects_first_added_at_the_ma
         Toggle,
         Relaunch,
     }
+    // The store as the app holds it (`memory`) and as it was last written
+    // (`disk`, `None` before the first write), with the random project ids and
+    // the clock renamed so that equal stores are equal states; and what the
+    // person did: whether the switch is on and which side added each folder
+    // first.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    struct State {
+        memory: String,
+        disk: Option<String>,
+        auto: bool,
+        origin: [Option<Origin>; 2],
+    }
+    let root = temporary_directory("model-379-auto-trust");
+    let folders = [root.join("a"), root.join("b")];
+    for folder in &folders {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let canonical: Vec<PathBuf> = folders.iter().map(|f| f.canonicalize().unwrap()).collect();
+    let data_file = root.join("store.json");
+    let normalize = |store: &Store| -> String {
+        let mut store = store.clone();
+        let mut renamed = Vec::new();
+        for project in &mut store.projects {
+            if let Some(index) = canonical.iter().position(|path| *path == project.path) {
+                let id = Uuid::from_u128(index as u128 + 1);
+                renamed.push((project.id, id));
+                project.id = id;
+                project.added_at = 0;
+            }
+        }
+        store.remote_added_projects = store
+            .remote_added_projects
+            .iter()
+            .filter_map(|old| {
+                renamed
+                    .iter()
+                    .find(|(from, _)| from == old)
+                    .map(|(_, to)| *to)
+            })
+            .collect();
+        serde_json::to_string(&store).unwrap()
+    };
+    let read = |text: &str| -> Store { serde_json::from_str(text).unwrap() };
+    let step = |state: &State, event: &Event| -> Option<State> {
+        match &state.disk {
+            Some(text) => fs::write(&data_file, text).unwrap(),
+            None => {
+                let _ = fs::remove_file(&data_file);
+            }
+        }
+        let mut app = OperonApp::from_state(
+            data_file.clone(),
+            read(&state.memory),
+            ToolStatus::default(),
+            None,
+        );
+        let mut next = state.clone();
+        match *event {
+            Event::PhoneAdds(i) => {
+                app.register_project_folder_from_remote(folders[i].clone())
+                    .ok()?;
+                if next.origin[i].is_none() {
+                    next.origin[i] = Some(Origin::Phone);
+                }
+            }
+            Event::MacAdds(i) => {
+                app.register_project_folder(folders[i].clone()).ok()?;
+                if next.origin[i].is_none() {
+                    next.origin[i] = Some(Origin::Mac);
+                }
+            }
+            Event::Toggle => {
+                next.auto = !next.auto;
+                app.store.auto_approve_workspace_prompts = next.auto;
+                assert!(app.persist());
+            }
+            Event::Relaunch => {
+                // `step` wrote `state.disk` back before it began.
+                let saved = if data_file.exists() {
+                    load_store(&data_file).unwrap()
+                } else {
+                    Store::default()
+                };
+                app = OperonApp::from_state(data_file.clone(), saved, ToolStatus::default(), None);
+            }
+        }
+        next.memory = normalize(&app.store);
+        next.disk = data_file
+            .exists()
+            .then(|| normalize(&load_store(&data_file).unwrap()));
+        Some(next)
+    };
+    let invariant = |state: &State| -> std::result::Result<(), String> {
+        let store = read(&state.memory);
+        if store.auto_approve_workspace_prompts != state.auto {
+            return Err("the switch is not what the person left it".into());
+        }
+        let remote_roots = remote_added_project_paths(&store);
+        for (i, path) in canonical.iter().enumerate() {
+            let project = store.projects.iter().find(|p| p.path == *path);
+            match (state.origin[i], project) {
+                (None, None) => {}
+                (None, Some(_)) => return Err(format!("folder {i} registered unasked")),
+                (Some(_), None) => return Err(format!("folder {i} lost")),
+                (Some(first), Some(project)) => {
+                    let trusted = store.auto_approve_workspace_prompts
+                        && !launches_in_remote_added_project(&remote_roots, &project.path);
+                    if trusted != (state.auto && first == Origin::Mac) {
+                        return Err(format!("folder {i} trusted: {trusted}"));
+                    }
+                }
+            }
+        }
+        if let Some(disk) = &state.disk {
+            if read(disk).remote_added_projects != store.remote_added_projects {
+                return Err("the phone's marks on disk differ from memory".into());
+            }
+        }
+        Ok(())
+    };
+    let initial = State {
+        memory: normalize(&Store::default()),
+        disk: None,
+        auto: false,
+        origin: [None, None],
+    };
+    assert!(!Store::default().auto_approve_workspace_prompts);
     let events = [
         Event::PhoneAdds(0),
         Event::PhoneAdds(1),
@@ -122022,96 +122149,11 @@ pub(crate) fn model_check_375_auto_trust_only_for_projects_first_added_at_the_ma
         Event::Toggle,
         Event::Relaunch,
     ];
-    let mut sequences: Vec<Vec<Event>> = vec![Vec::new()];
-    let mut frontier: Vec<Vec<Event>> = vec![Vec::new()];
-    for _ in 0..3 {
-        let mut next = Vec::new();
-        for sequence in &frontier {
-            for event in events {
-                let mut longer = sequence.clone();
-                longer.push(event);
-                next.push(longer);
-            }
-        }
-        sequences.extend(next.iter().cloned());
-        frontier = next;
-    }
-    assert_eq!(sequences.len(), 1 + 6 + 36 + 216);
-
-    // Nothing written yet reads as a fresh store, as a first launch does.
-    let saved = |data_file: &Path| {
-        if data_file.exists() {
-            load_store(data_file).unwrap()
-        } else {
-            Store::default()
-        }
-    };
-    let root = temporary_directory("model-375-auto-trust");
-    for (run, sequence) in sequences.iter().enumerate() {
-        let run_root = root.join(run.to_string());
-        let folders = [run_root.join("a"), run_root.join("b")];
-        for folder in &folders {
-            fs::create_dir_all(folder).unwrap();
-        }
-        let data_file = run_root.join("store.json");
-        let mut app = test_app(data_file.clone());
-        let mut auto = app.store.auto_approve_workspace_prompts;
-        assert!(!auto, "a fresh store starts with the switch off");
-        let mut origin: [Option<Origin>; 2] = [None, None];
-        for event in sequence {
-            match *event {
-                Event::PhoneAdds(i) => {
-                    assert!(app
-                        .register_project_folder_from_remote(folders[i].clone())
-                        .is_ok());
-                    if origin[i].is_none() {
-                        origin[i] = Some(Origin::Phone);
-                    }
-                }
-                Event::MacAdds(i) => {
-                    assert!(app.register_project_folder(folders[i].clone()).is_ok());
-                    if origin[i].is_none() {
-                        origin[i] = Some(Origin::Mac);
-                    }
-                }
-                Event::Toggle => {
-                    auto = !auto;
-                    app.store.auto_approve_workspace_prompts = auto;
-                    assert!(app.persist());
-                }
-                Event::Relaunch => {
-                    app = OperonApp::from_state(
-                        data_file.clone(),
-                        saved(&data_file),
-                        ToolStatus::default(),
-                        None,
-                    );
-                }
-            }
-            let remote_roots = remote_added_project_paths(&app.store);
-            for (i, folder) in folders.iter().enumerate() {
-                let canonical = folder.canonicalize().unwrap();
-                let registered = app.store.projects.iter().find(|p| p.path == canonical);
-                match origin[i] {
-                    None => assert!(registered.is_none(), "{sequence:?}"),
-                    Some(first) => {
-                        let project = registered.unwrap_or_else(|| panic!("{sequence:?}"));
-                        let trusted = app.store.auto_approve_workspace_prompts
-                            && !launches_in_remote_added_project(&remote_roots, &project.path);
-                        assert_eq!(
-                            trusted,
-                            auto && first == Origin::Mac,
-                            "folder {i} after {sequence:?}"
-                        );
-                    }
-                }
-            }
-            let on_disk = saved(&data_file);
-            assert_eq!(
-                on_disk.remote_added_projects, app.store.remote_added_projects,
-                "{sequence:?}"
-            );
-        }
-    }
+    let coverage = exhaustive_check(initial, &events, step, invariant, 20_000);
+    assert!(
+        coverage.states >= 30,
+        "到達した状態が {} しかありません",
+        coverage.states
+    );
     fs::remove_dir_all(root).ok();
 }
