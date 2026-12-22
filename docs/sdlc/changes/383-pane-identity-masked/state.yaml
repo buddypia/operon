@@ -1,0 +1,49 @@
+# The state of change 383. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+#
+# #60, found by change 363: a tmux server keeps the environment of whatever
+# started it as its global one, and `set-environment -u -t <session>` lets that
+# value through to the next process. A server started from inside another
+# Operon pane (a person's `tmux` in a development install's pane starting the
+# default server, say) holds that pane's OPERON_SESSION and launch token, and a
+# session started or reopened without an identity of its own reported hook
+# events as that pane. Measured on tmux 3.8a: `-u` gave <outer>, `-r` gave <>,
+# and an account folder the person exported reached the pane under `-u`.
+#
+# The pane identity a session is not given is now hidden in all three ways a
+# session gets a process: a dead pane reopened (`-r`), an agent launched (`-r`
+# before the placeholder hands over, in one tmux), and a fresh plain terminal
+# (unset in the shell, its first process). Account variables keep `-u`, so one
+# a person exports still works.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "reviewing"
+  attempts: "1 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "none"
+  remaining: "none"
+
+resume: "Push fix/383-pane-identity-masked, open the PR, wait for CI, and merge per the repository policy; package from main afterwards."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; the pane_, tmux, plain_terminal, relaunch, launch and account tests (197) pass with four threads except launch_stored_session_does_not_block_on_workspace_trust_polling and model_check_pane_303, which fail the same way on main at load average 30-40 and pass alone; CI runs the whole suite"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 with main's three breaches (largest_module_lines diagnose, modules and approval_escapes warn); this change adds no module, unsafe block or approval escape"
+  release-binary: "machine passed yes: src/tmux.rs changes what a launch runs, so /Applications/Operon.app goes stale and is repackaged from main with bash scripts/package-macos.sh"
+  failing-test-first: "machine passed on main pane_identity_383_a_server_started_in_another_pane_lends_no_identity fails (mutations a-reopen-, an-agent-, a-fresh-terminal-lets-the-global-identity-through restore main's behaviour on one path each, and each fails it; the -u probe on tmux 3.8a printed <outer>)"
+  guards-verified-by-mutation: "machine passed 4 of 4 caught: python3 docs/sdlc/changes/383-pane-identity-masked/mutations.py"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

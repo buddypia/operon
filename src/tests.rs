@@ -84129,23 +84129,25 @@ pub(crate) fn pane_288_f5_dead_pane_respawn_unsets_removed_hook_and_account_vars
         sample_name,
         &[(CLAUDE_ACCOUNT_ENV, "/tmp/new-acct".to_owned())],
     );
-    for removed in [
-        HOOK_SESSION_ENV,
-        HOOK_LAUNCH_ENV,
-        HOOK_ENDPOINT_ENV,
-        HOOK_SOCKET_ENV,
-        HOOK_EXECUTABLE_ENV,
-        CODEX_ACCOUNT_ENV,
+    // The pane identity is hidden (`-r`, change 383); an account variable is
+    // unset, so one a person exports still reaches the pane.
+    for (removal, removed) in [
+        ("-r", HOOK_SESSION_ENV),
+        ("-r", HOOK_LAUNCH_ENV),
+        ("-r", HOOK_ENDPOINT_ENV),
+        ("-r", HOOK_SOCKET_ENV),
+        ("-r", HOOK_EXECUTABLE_ENV),
+        ("-u", CODEX_ACCOUNT_ENV),
     ] {
         assert!(
             env_steps.contains(&TmuxStep {
-                args: ["set-environment", "-u", "-t", sample_name, removed]
+                args: ["set-environment", removal, "-t", sample_name, removed]
                     .into_iter()
                     .map(std::ffi::OsString::from)
                     .collect(),
                 required: true,
             }),
-            "missing `set-environment -u` for removed managed var {removed}"
+            "missing `set-environment {removal}` for removed managed var {removed}"
         );
     }
     assert!(
@@ -121665,5 +121667,108 @@ fn closing_a_file_returns_to_the_tab_it_was_opened_from() {
     assert_eq!(app.workspace.groups[0].tabs, vec![second_tab.clone()]);
     assert_eq!(app.workspace.active(), Some(&second_tab));
 
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 383 (#60): a tmux server started from inside another Operon pane
+/// keeps that pane's identity in its global environment. A session reopened,
+/// started as an agent, or opened as a fresh terminal without an identity of
+/// its own reports nothing as that pane, while an account folder the person
+/// exported still reaches it. Run on a server of the test's own, since the
+/// suite's is shared by every test running beside this one.
+#[test]
+pub(crate) fn pane_identity_383_a_server_started_in_another_pane_lends_no_identity() {
+    if !tool_available("tmux") {
+        return;
+    }
+    struct Server(std::process::Child, String);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = tmux_command().args(["-L", &self.1, "kill-server"]).output();
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    // Named as the suite names a run's server, after a process that is alive
+    // for as long as the test, so a run that dies here leaves nothing for long.
+    let holder = Command::new("sleep").arg("120").spawn().unwrap();
+    let socket = format!("operon_suite_{}", holder.id());
+    let server = Server(holder, socket.clone());
+    // `tmux_command`, pointed at this server: tmux takes the last `-L` it is
+    // given, and the global environment check below proves which server
+    // answered. Not through `sh`, whose start alone has taken seconds here.
+    let tmux = |arguments: &[std::ffi::OsString], outer: bool| {
+        let mut command = tmux_command();
+        command
+            .args(["-L", &server.1, "-f", "/dev/null"])
+            .args(arguments);
+        if outer {
+            command
+                .env(HOOK_SESSION_ENV, "operon-outer")
+                .env(HOOK_LAUNCH_ENV, "outer-token")
+                .env(CLAUDE_ACCOUNT_ENV, "/person/own");
+        }
+        // Generous: on a loaded machine one start of a program has taken
+        // several seconds (#69), and this asks for a dozen.
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(30)).unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let words = |text: &[&str]| {
+        text.iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>()
+    };
+    tmux(
+        &words(&["new-session", "-d", "-s", "held", "sleep 120"]),
+        true,
+    );
+    assert_eq!(
+        tmux(&words(&["show-environment", "-g", HOOK_SESSION_ENV]), false).trim(),
+        format!("{HOOK_SESSION_ENV}=operon-outer"),
+        "サーバーのグローバル環境に外側のペインの識別がありません"
+    );
+
+    let root = temporary_directory("pane-identity-383");
+    let probe = |name: &str| {
+        format!(
+            "printf '<%s><%s><%s>' \"${HOOK_SESSION_ENV}\" \"${HOOK_LAUNCH_ENV}\" \"${CLAUDE_ACCOUNT_ENV}\" > '{}'; sleep 60",
+            root.join(name).display()
+        )
+    };
+    for (name, steps) in [
+        ("reopen", tmux_session_environment_steps("reopen", &[])),
+        ("agent", agent_session_unset_steps("agent", &[], &[])),
+    ] {
+        tmux(
+            &words(&["new-session", "-d", "-s", name, "sleep 120"]),
+            false,
+        );
+        for step in steps {
+            tmux(&step.args, false);
+        }
+        tmux(
+            &words(&["respawn-pane", "-k", "-t", name, &probe(name)]),
+            false,
+        );
+    }
+    let fresh = plain_terminal_command(&[]).replace("exec \"$SHELL\" -l", &probe("fresh"));
+    tmux(&words(&["new-session", "-d", "-s", "fresh", &fresh]), false);
+
+    for name in ["reopen", "agent", "fresh"] {
+        let path = root.join(name);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // The redirect makes the file before `printf` writes to it.
+        while fs::read_to_string(&path).unwrap_or_default().is_empty() && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            "<><></person/own>",
+            "{name}: 別のペインの識別が漏れたか、本人の account フォルダが消えました"
+        );
+    }
+    drop(server);
     fs::remove_dir_all(&root).ok();
 }
