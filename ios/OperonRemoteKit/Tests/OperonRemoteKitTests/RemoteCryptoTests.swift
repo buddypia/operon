@@ -191,7 +191,7 @@ final class RemoteCryptoTests: XCTestCase {
         let pc = Data(repeating: 0x12, count: 32).base64UrlEncodedString()
         let payload = PairingPayload(
             v: 1,
-            relay: "https://operon-remote-relay.shoridevel.workers.dev",
+            relay: "https://relay.example.workers.dev",
             ch: ch,
             hp: hp,
             pc: pc,
@@ -199,7 +199,7 @@ final class RemoteCryptoTests: XCTestCase {
         )
         let encoded = try JSONEncoder().encode(payload).base64UrlEncodedString()
         let parsed = try RemoteCrypto.parsePairingUri(
-            "https://operon-remote-relay.shoridevel.workers.dev/#pair=\(encoded)"
+            "https://relay.example.workers.dev/#pair=\(encoded)"
         )
         XCTAssertEqual(parsed, payload)
 
