@@ -1,0 +1,48 @@
+# The state of change 380. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+#
+# Two backlog items on the paused gate-configuration surface, both approved by
+# the person on 2026-12-22 (approvals.log):
+#
+# 1. #68: `claim NUMBER` from a linked working copy (`move_here`) could have two
+#    winners. It counted every claim it first read as the main copy's, so a copy
+#    that read after a rival had posted, but before the rival withdrew main's
+#    claim, left the rival out of the contenders, won beside it, and withdrew
+#    the rival's claim with main's. Contenders are now every claim not under the
+#    main copy's name, so a rival already posted is ahead and the late copy
+#    loses without withdrawing anything but its own claim.
+# 2. #61: scripts/suite-tmux.sh and .cargo/config.toml, which every `cargo test`
+#    a gate runs goes through since change 363, join the gate-configuration row.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "reviewing"
+  attempts: "1 3"
+  questions: "2 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "none"
+  remaining: "none"
+
+resume: "Push fix/380-backlog-claim-and-gate-runner, open the PR, wait for CI, and merge per the repository policy; nothing to package."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; all 34 backlog_ tests and both new tests pass; the full suite at load average 28 (4.2 s per /bin/sh spawn) failed 19 timing and tmux tests, 17 pass rerun alone and the 2 left (chal2_b6 50 concurrent spawns in 10 s, login_shell_path_327 5 s) time out on spawn latency in code this change does not touch; CI runs the whole suite"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9414 is diagnose (read-only), as on main, modules and approval_escapes are warn and main's; this change adds no module, unsafe block or approval escape"
+  release-binary: "machine passed no: only scripts/backlog.py, docs/sdlc/risk.yaml, src/tests.rs and this directory change, so /Applications/Operon.app does not go stale"
+  failing-test-first: "machine passed on main backlog_380_a_late_move_here_loses_to_a_rival_already_posted fails: the late copy exits 0 with 「#1 の着手をこの作業ツリーに移しました」 beside rival-a's claim"
+  guards-verified-by-mutation: "machine passed 3 of 3 caught: python3 docs/sdlc/changes/380-backlog-claim-and-gate-runner/mutations.py"
+  approval: "human passed the person chose 「修正する (Recommended)」 for #68 and 「追加する (Recommended)」 for #61 on 2026-12-22 (approvals.log)"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"
