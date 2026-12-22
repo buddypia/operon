@@ -761,6 +761,52 @@ pub(crate) fn prepare_tmux_for_retry(name: &str) -> UiResult<()> {
     }
 }
 
+/// Whether a stored session's launch finds `executable`. In the application,
+/// wherever the PATH says.
+///
+/// The test build finds a bare name the system also holds, or one first found
+/// in a folder a test put on the command path itself, never one first found in
+/// a folder of the PATH it inherited (change 382, #67): there an installed, signed-in agent CLI would
+/// be handed the test's prompt, permission prompts off, in the test's folder.
+/// CI has no agent CLI, so a launch there already stopped here; a machine
+/// with one installed now stops the same way.
+fn launch_may_run(executable: &str) -> bool {
+    #[cfg(test)]
+    if !executable.contains('/') {
+        return suite_may_run(
+            executable,
+            current_command_path().as_deref(),
+            std::env::var_os("PATH").as_deref(),
+        );
+    }
+    tool_available(executable)
+}
+
+/// Whether `path` holds `executable`, and either the system holds it too — a
+/// person's wrapper named `sh` ahead of `/bin/sh` is still a shell — or the
+/// first folder holding it is one `inherited` does not list.
+#[cfg(test)]
+pub(crate) fn suite_may_run(
+    executable: &str,
+    path: Option<&std::ffi::OsStr>,
+    inherited: Option<&std::ffi::OsStr>,
+) -> bool {
+    const SYSTEM: [&str; 4] = ["/bin", "/usr/bin", "/sbin", "/usr/sbin"];
+    let inherited = inherited
+        .map(|paths| std::env::split_paths(paths).collect::<Vec<_>>())
+        .unwrap_or_default();
+    path.and_then(|paths| {
+        std::env::split_paths(paths)
+            .find(|directory| is_executable_file(&directory.join(executable)))
+    })
+    .is_some_and(|found| {
+        SYSTEM
+            .iter()
+            .any(|system| is_executable_file(&Path::new(system).join(executable)))
+            || !inherited.contains(&found)
+    })
+}
+
 pub(crate) fn launch_stored_session(
     session: &Session,
     project_path: &Path,
@@ -805,7 +851,7 @@ pub(crate) fn launch_stored_session(
         }
         let command = stored_launch_command(session, project_path)?;
         let executable = command.split_whitespace().next().unwrap_or_default();
-        if !tool_available(executable) {
+        if !launch_may_run(executable) {
             return Err(tf!(
                 "'{executable}' が PATH 上に見つかりません。",
                 executable = executable
