@@ -74,7 +74,7 @@
       "git\\s+fetch(?:\\s+(?:-q|--quiet|-p|--prune))*(?:\\s+origin)?\\s*$",
       "osascript[ \\t]+-e[ \\t]+tell application \"Operon\" to quit[ \\t]*$",
       "open[ \\t]+/Applications/Operon\\.app[ \\t]*$",
-      "bash\\s+scripts/(?:package-macos|replace-macos-bundle|check-installed-build|check-readiness|check-bands|harness-metrics|run-evals|check-review|pipeline-indicators|ci-verified|check-transcript-vocabulary|check-approvals)\\.sh",
+      "bash\\s+scripts/(?:package-macos|replace-macos-bundle|check-installed-build|check-readiness|check-bands|harness-metrics|check-review|pipeline-indicators|ci-verified|check-transcript-vocabulary|check-approvals)\\.sh",
       "git\\s+ls-remote(?:\\s+(?:-q|--quiet|-h|--heads|-t|--tags|--refs|-b|--branches))*\\s+origin(?:[ \\t]+(?!-)[\\w./*\\[\\]-]+)*[ \\t]*$",
       "git\\s+pull(?:\\s+(?:-q|--quiet))*\\s+--ff-only(?:\\s+(?:-q|--quiet))*(?:\\s+origin(?:\\s+main)?)?\\s*$",
       "rg(?![\\s\\S]*\\s(?:--(?:pre|hostname-bin|search-zip)|-[a-zA-Z]*z))",

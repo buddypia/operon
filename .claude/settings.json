@@ -156,8 +156,7 @@
       "Bash(cargo clippy:*)",
       "Bash(cargo build:*)",
       "Bash(bash scripts/harness-metrics.sh:*)",
-      "Bash(bash scripts/check-bands.sh:*)",
-      "Bash(bash scripts/run-evals.sh --list)"
+      "Bash(bash scripts/check-bands.sh:*)"
     ]
   },
   "outputStyle": "Concise",
