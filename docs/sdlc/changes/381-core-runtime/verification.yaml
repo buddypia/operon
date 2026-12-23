@@ -2,7 +2,7 @@
 # the rest of the tests. The tests that talk to a tmux server return at once
 # where there is no tmux. I1 undoes the parts of the change in turn; the parts
 # only a tmux server can tell apart are undone where there is a tmux.
-digest: "43ebdca9f27b7688"
+digest: "9ae71b1be11cc646"
 
 obligations:
   - R1 empirical-test :: cargo test --locked runtime_381_the_connection_answers_as_a_child_does
