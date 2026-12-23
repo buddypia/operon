@@ -31,6 +31,8 @@ export GIT_NO_REPLACE_OBJECTS=1
 export GIT_GRAFT_FILE=/dev/null
 # The graft deprecation hint git 2.56 prints on every call; scripts/check-review.sh.
 export GIT_ADVICE=0
+# Read before the `cd` below: a relative path to this file would not survive it.
+hooks_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 payload=$(cat)
 command=$(printf '%s' "$payload" | jq -r '.tool_input.command // .tool_input.CommandLine // .toolCall.args.CommandLine // .toolCall.args.command // empty')
@@ -160,112 +162,12 @@ git merge-base --is-ancestor main "$sha" ||
 tree CI never ran. Merge main into $branch in its worktree, push it, wait for CI
 (bash scripts/wait-ci.sh), then merge."
 
-touched_changes=$(git diff --no-renames --name-only main "$sha" -- 'docs/sdlc/changes/' 2>/dev/null |
-  sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p' | sort -u)
-routes_blob=$(git show "$sha:docs/sdlc/routes.yaml" 2>/dev/null || cat "$root/docs/sdlc/routes.yaml" 2>/dev/null || true)
-for change_dir in $touched_changes; do
-  [ -n "$(git ls-tree --name-only "$sha" "docs/sdlc/changes/$change_dir/" 2>/dev/null)" ] || continue
-  changed_state="docs/sdlc/changes/$change_dir/state.yaml"
-  state_blob=$(git show "$sha:$changed_state" 2>/dev/null) ||
-    block "$changed_state is missing on $branch" \
-"Every change directory under docs/sdlc/changes/ must carry a state.yaml file."
-  state_status=$(printf '%s\n' "$state_blob" | sed -n 's/^  status: "\(.*\)"$/\1/p' | head -1)
-  case "$state_status" in
-    archived) ;;
-    done)
-      pending_contract=$(printf '%s\n' "$state_blob" | awk '
-        /^contract:/ { inside = 1; next }
-        inside && /^[a-z]/ { inside = 0 }
-        inside && /"machine pending / { print $1 }')
-      if [ -n "$pending_contract" ]; then
-        block "$changed_state is \`done\` with a \`machine pending\` contract on $branch" \
-"Run each pending contract command and record \`machine passed\` (or \`machine waived <reason>\`)
-in $changed_state on $branch before merging."
-      fi
-      state_screen=$(printf '%s\n' "$state_blob" | sed -n 's/^  screen: "\(.*\)"$/\1/p' | head -1)
-      if [ "$state_screen" = pending ]; then
-        block "$changed_state is \`done\` with \`screen: \"pending\"\` on $branch" \
-"Settle screen approval (\`approved\` or \`n/a\`) in $changed_state on $branch before merging."
-      fi
-      state_route=$(printf '%s\n' "$state_blob" | sed -n 's/^  route: "\(.*\)"$/\1/p' | head -1)
-      state_readiness=$(printf '%s\n' "$state_blob" | sed -n 's/^  readiness: "\(.*\)"$/\1/p' | head -1)
-      route_stages=""
-      if [ -n "$routes_blob" ] && [ -n "$state_route" ]; then
-        route_stages=$(printf '%s\n' "$routes_blob" | sed -n "s/^  $state_route: \"\([^ ]*\).*\"$/\1/p" | head -1)
-      fi
-      case ",${route_stages:-design}," in
-        *,design,*)
-          case "$state_readiness" in
-            go | conditional) ;;
-            *)
-              block "$changed_state is \`done\` with \`readiness: \"$state_readiness\"\` on $branch" \
-"Route \`$state_route\` includes the design stage; pass scripts/check-readiness.sh and record \`readiness: \"go\"\` (or \`\"conditional\"\`) in $changed_state on $branch before merging."
-              ;;
-          esac
-          ;;
-      esac
-      change_number=$(printf '%s' "$change_dir" | sed -n 's/^\([0-9][0-9]*\)-.*/\1/p')
-      if [ -n "$change_number" ] && [ "$((10#$change_number))" -ge 346 ]; then
-        state_remaining=$(printf '%s\n' "$state_blob" | sed -n 's/^  remaining: "\(.*\)"$/\1/p' | head -1)
-        case "$state_remaining" in
-          none | filed) ;;
-          *)
-            block "$changed_state is \`done\` with \`remaining: \"${state_remaining:-missing}\"\` on $branch" \
-"Record whether follow-up work was filed to the backlog (\`remaining: \"filed\"\` or \`\"none\"\`) in $changed_state on $branch before merging."
-            ;;
-        esac
-      fi
-      ;;
-    *)
-      block "$changed_state has status \`$state_status\` on $branch" \
-"A change that lands on main must record its terminal status (\`done\` or \`archived\`)
-in $changed_state on $branch before merging — main itself refuses direct edits."
-      ;;
-  esac
-done
-
-# And every other record on the branch, by status alone. The loop above reads
-# the directories this branch touched, so a record that reached main open some
-# other way — thirty arrived in the squashed import of 2026-10-05 — was never
-# read again, and sat at `reviewing` for weeks while guards learned to skip it
-# (sdlc 202). Every state.yaml is listed first, so one whose status cannot be
-# read is open rather than absent; then the first `  status:` line of each,
-# which is the state block's, ahead of the closed set in `sets:`. A git that
-# fails here refuses: an unread list would pass as an empty one.
-record_files=$(git ls-tree -r --name-only "$sha" -- docs/sdlc/changes) ||
-  block "the records on $branch could not be listed" "git ls-tree failed on ${sha:0:12}."
-record_statuses=$(git grep -n -E '^  status: "' "$sha" -- 'docs/sdlc/changes/*/state.yaml')
-[ "$?" -le 1 ] ||
-  block "the records on $branch could not be read" "git grep failed on ${sha:0:12}."
-open_records=$(
-  {
-    printf '%s\n' "$record_files" | grep -E '^docs/sdlc/changes/[^/]+/state\.yaml$' | sed 's/^/file:/'
-    printf '%s\n' "$record_statuses" | sed "s/^$sha://"
-  } | awk '
-    /^file:/ { path = substr($0, 6); order[++n] = path; next }
-    {
-      path = $0; sub(/:.*/, "", path)
-      if (path in status) next
-      value = $0; sub(/^[^:]*:[0-9]+:  status: "/, "", value); sub(/".*/, "", value)
-      status[path] = value
-    }
-    END {
-      for (i = 1; i <= n; i++) {
-        path = order[i]
-        value = (path in status) ? status[path] : "no readable status"
-        if (value == "done" || value == "archived") continue
-        dir = path; sub(/^docs\/sdlc\/changes\//, "", dir); sub(/\/state\.yaml$/, "", dir)
-        print "  " dir " (" value ")"
-      }
-    }')
-if [ -n "$open_records" ]; then
-  block "records on $branch that never closed" \
-"$open_records
-Each of these is on $branch without a terminal status, and this branch did not
-touch it. Read each against the code, then record \`done\` in its state.yaml on
-$branch, or \`archived\` if it was abandoned or superseded — one commit per
-change directory — before merging."
-fi
+# Every record this branch touches is closed. One rule with the pull requests
+# GitHub merges, which never reach this hook: CI asks the same script. A record
+# left open on main by an earlier landing is not this branch's to answer for
+# (change 386; until then one open record anywhere refused every merge here).
+refusal=$(bash "$hooks_dir/../../scripts/check-records.sh" "$sha" main "$branch") ||
+  block "$(printf '%s\n' "$refusal" | head -n 1)" "$(printf '%s\n' "$refusal" | tail -n +2)"
 
 verdict=$(bash "$root/scripts/ci-verified.sh" "$sha" 2>&1)
 status=$?
