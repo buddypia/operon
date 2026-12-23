@@ -6195,7 +6195,7 @@ Opus 5 (1M context)  ⚡xhigh  🌿 master  📁 operon-prob…
     // so the answer is found by sitting indented after something else.
     let antigravity = "\
   ▄▀▀▄        Antigravity CLI 1.1.19
- ▀▀▀▀▀▀       shori1123@gmail.com (Google AI Ultra)
+ ▀▀▀▀▀▀       person1@example.com (Google AI Ultra)
    ▄▀▀    ▀▀▄     /tmp/operon-probe
 
 ────────────────────────────────────────────────────────────
@@ -6234,7 +6234,7 @@ ctx:3% used/97% left | left:1M/1M | idle | Gemini 3.7 Flash (High)";
 pub(crate) fn quotes_nothing_from_a_screen_where_nobody_has_spoken() {
     let antigravity = "\
   ▄▀▀▄        Antigravity CLI 1.1.19
- ▀▀▀▀▀▀       shori1123@gmail.com (Google AI Ultra)
+ ▀▀▀▀▀▀       person1@example.com (Google AI Ultra)
    ▄▀▀    ▀▀▄     /tmp/operon-probe
 
 ────────────────────────────────────────────────────────────

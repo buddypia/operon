@@ -24,7 +24,7 @@
 state:
   route: "refactor"
   stage: "test"
-  status: "awaiting-user"
+  status: "done"
   attempts: "1 2"
   questions: "0 7"
   autonomy: "paused"
@@ -32,17 +32,17 @@ state:
   readiness: "go"
   screen: "n/a"
   features: "none"
-  remaining: "pending"
+  remaining: "none"
 
-resume: "Get the person's approval for this gate-configuration change, then record done once CI is green."
+resume: "Lands through PR #98; nothing is left to do."
 
 contract:
-  three-gates: "machine pending cargo fmt --check is clean; clippy and the suite have not run, the machine this was written on has no crate registry"
+  three-gates: "machine passed fmt, clippy, the suite and the landing check passed in CI on 3f51832 (PR #98)"
   bands: "machine passed bash scripts/check-bands.sh exits 0"
   release-binary: "machine passed no: only hooks, scripts, src/tests.rs and this directory change"
   same-answers: "machine passed node scripts/test-bash-hooks.mjs, and the same with --against a checkout of main 2f7668f: 54 commands, 29 denials, no difference"
   guards-verified-by-mutation: "machine passed 6 of 6 caught on Linux: python3 docs/sdlc/changes/385-one-process-for-bash-guards/mutations.py"
-  approval: "human pending gate-configuration is a paused surface: the person approves this change"
+  approval: "human passed Jun, 2026-12-24, answering the list of open changes that named this pull request (#98) and said it touches the paused gate configuration: '다 진행해줘'"
 
 sets:
   status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
