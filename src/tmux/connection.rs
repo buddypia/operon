@@ -44,6 +44,9 @@ const REOPEN_PAUSE_MAX: Duration = Duration::from_secs(16);
 /// managed terminal, which this must never be listed, stopped or resized as.
 const HIDDEN_SESSION_PREFIX: &str = "_operon_";
 
+/// The option that marks the one pane of that session which belongs there.
+const OWN_PANE: &str = "@operon_own";
+
 /// Commands that only read, so asking again after a lost connection changes
 /// nothing. Their answers can hold anything a pane can.
 const READING_COMMANDS: [&str; 8] = [
@@ -161,9 +164,18 @@ fn shared_connection() -> Option<&'static Arc<TmuxConnection>> {
 
 /// A connection that opens itself in the background, is given up when tmux goes
 /// away, and is opened again when next asked for.
-#[derive(Default)]
 pub(crate) struct TmuxConnection {
     slot: Mutex<Slot>,
+    /// Whether a session of this name is a person's, to send somebody on to who
+    /// has come to the connection's own. The tests share one server and name
+    /// their own.
+    is_a_persons: fn(&str) -> bool,
+}
+
+impl Default for TmuxConnection {
+    fn default() -> Self {
+        Self::sending_on_to(|name| !name.starts_with(HIDDEN_SESSION_PREFIX))
+    }
 }
 
 #[derive(Default)]
@@ -183,6 +195,13 @@ impl Slot {
 }
 
 impl TmuxConnection {
+    pub(crate) fn sending_on_to(is_a_persons: fn(&str) -> bool) -> Self {
+        Self {
+            slot: Mutex::default(),
+            is_a_persons,
+        }
+    }
+
     /// The answer to `command`, or `None` when a child has to be started for
     /// it: there is no connection, or the connection was lost while it was
     /// being asked something that is safe to ask twice.
@@ -233,7 +252,7 @@ impl TmuxConnection {
 
     /// Opens a channel and keeps it for the next question.
     pub(crate) fn open(&self) -> bool {
-        let opened = Channel::open();
+        let opened = Channel::open(self.is_a_persons);
         let mut slot = self.slot();
         slot.opening = false;
         match opened {
@@ -481,71 +500,85 @@ struct Channel {
     queue: Arc<Mutex<Queue>>,
     client: Arc<Mutex<StreamingChild>>,
     token: String,
+    /// The connection's own session.
+    session: String,
 }
 
-/// The hooks that move what is opened in the connection's own session to the one
-/// of the person's that was used last, as current there as it was here.
+/// Whether a line of the connection may mean that a person's client has come to
+/// its own session, which `arrived` ends the line with, or that a window or a
+/// pane has been opened there. A pane can show such a line too, and all that
+/// costs is a look.
+fn tells_of_a_stray(line: &[u8], arrived: &[u8]) -> bool {
+    line.starts_with(b"%window-add ")
+        || line.starts_with(b"%layout-change ")
+        || (line.starts_with(b"%client-session-changed ") && line.ends_with(arrived))
+}
+
+/// The person's session that a client is sent on to from the connection's own,
+/// `hidden`. `by_use` holds the id and the name of each, the one used last
+/// first.
 ///
-/// tmux takes the session used last for a command typed outside it that names
-/// none, and that is the connection's until the person is back in one of
-/// theirs. What stayed there would end with the connection.
-fn stray_hooks() -> [(&'static str, String); 2] {
-    let home = last_used_session();
-    [
-        (
-            "after-new-window",
-            "move-window #{?window_active,,-d} -s #{window_id}",
-        ),
-        (
-            "after-split-window",
-            "join-pane #{?pane_active,,-d} -s #{pane_id}",
-        ),
-    ]
-    .map(|(opened, moved)| (opened, format!("run-shell -C '{moved} -t {home}:'")))
+/// The hidden one is among those that tmux looks for its next and its previous
+/// session in, so whoever comes from beside it is taken on in the same
+/// direction. Whoever picked it from further away is taken back, and whoever
+/// comes from no session, as by an `attach` that names none, is taken to the
+/// one used last.
+pub(crate) fn session_to_send_on_to<'a>(
+    hidden: &str,
+    by_use: &'a [(String, String)],
+    came_from: &str,
+) -> Option<&'a str> {
+    let used_last = by_use.first()?;
+    let Some(left) = by_use.iter().find(|(_, name)| name == came_from) else {
+        return Some(&used_last.0);
+    };
+    let mut by_name: Vec<_> = by_use.iter().collect();
+    by_name.sort_by(|one, other| one.1.cmp(&other.1));
+    let after = by_name.partition_point(|(_, name)| name.as_str() < hidden);
+    let next = by_name[after % by_name.len()];
+    let previous = by_name[(after + by_name.len() - 1) % by_name.len()];
+    let on = if left == next {
+        previous
+    } else if left == previous {
+        next
+    } else {
+        left
+    };
+    Some(&on.0)
 }
 
-/// The id of the person's session that was used last, as a tmux format: every
-/// session by its last activity, ours passed over, and of those ids the first.
-/// Empty when there is none.
-fn last_used_session() -> String {
-    format!(
-        "#{{s/ .*//:#{{S/t:#{{?#{{m:{HIDDEN_SESSION_PREFIX}*,#{{session_name}}}},,#{{session_id}} }}}}}}"
-    )
-}
+/// How often what is in the connection's own session is looked at until it is
+/// gone, and how long after one look the next one comes. tmux gives up on
+/// anything it is in the middle of printing after 100 ms, which on a busy
+/// machine happens.
+const LOOKS_FOR_STRAYS: usize = 50;
+const PAUSE_BETWEEN_LOOKS: Duration = Duration::from_millis(100);
 
-/// What becomes of a client that lands in the connection's own `session`, which
-/// has nothing to show a person.
+/// Sends on whatever comes to the connection's own session, for as long as the
+/// connection lasts.
 ///
-/// It is one of the sessions that the next and the previous one are looked for
-/// among, so whoever comes from beside it is taken on in the same direction.
-/// Whoever picked it from further away is taken back, whoever comes from no
-/// session, as by an `attach` that names none, is taken to the one used last,
-/// and is let go when the person has none left.
-fn arrival_hook(session: &str) -> String {
-    let home = last_used_session();
-    // The person's sessions by name with ours marked in its place, twice over,
-    // since the first comes after the last.
-    let ring = format!(
-        "#{{S/n:#{{?#{{==:#{{session_name}},{session}}},H ,#{{?#{{m:{HIDDEN_SESSION_PREFIX}*,#{{session_name}}}},,#{{session_id}} }}}}}}"
-    );
-    let ring = format!("{ring}{ring}");
-    let next = format!("#{{s/ .*//:#{{s/^[^H]*H //:{ring}}}}}");
-    let previous = format!("#{{s/^.* //:#{{s/ H [^H]*$//:{ring}}}}}");
-    // A hook runs for the client used last, which need not be the one that came:
-    // that one is only known by its name.
-    let came = "#{==:#{client_name},#{hook_client}}";
-    let is_a_persons = format!("#{{L:#{{?{came},#{{?#{{client_control_mode}},,1}},}}}}");
-    let left = format!("#{{L:#{{?{came},#{{client_last_session}},}}}}");
-    let came_from = format!("#{{S:#{{?#{{==:#{{session_name}},{left}}},#{{session_id}},}}}}");
-    // Not `#{?…}` on the name: a session called "0", as tmux names its first,
-    // would be none.
-    let from = |beside: &str| format!("#{{==:{beside},{came_from}}}");
-    let (from_next, from_previous) = (from(&next), from(&previous));
-    let back = format!("#{{?{from_next},{previous},#{{?{from_previous},{next},{came_from}}}}}");
-    let on = format!("#{{?#{{==:{came_from},}},{home},{back}}}");
-    format!(
-        "if-shell -F '{is_a_persons}' {{ if-shell -F '{home}' {{ run-shell -C 'switch-client -c #{{hook_client}} -t {on}' }} {{ run-shell -C 'detach-client -t #{{hook_client}}' }} }}"
-    )
+/// Not a hook of that session, which tmux would run by itself: which session to
+/// go to is one long format there, 22 ms of work with 200 sessions and ten
+/// clients, and with a busy machine tmux stopped in the middle of it and left
+/// one client in three looking at nothing.
+fn send_strays_on(
+    channel: &std::sync::Weak<Channel>,
+    signs: &Receiver<()>,
+    is_a_persons: fn(&str) -> bool,
+) {
+    while signs.recv().is_ok() {
+        for _ in 0..LOOKS_FOR_STRAYS {
+            while signs.try_recv().is_ok() {}
+            let Some(channel) = channel.upgrade() else {
+                return;
+            };
+            if channel.send_on(is_a_persons) == Some(0) {
+                break;
+            }
+            drop(channel);
+            thread::sleep(PAUSE_BETWEEN_LOOKS);
+        }
+    }
 }
 
 /// What has been asked and not answered, in the order it was sent.
@@ -613,8 +646,9 @@ impl Channel {
     ///
     /// `no-output` keeps every program's output off this connection, and
     /// `ignore-size` keeps it from having a say in how large a window is.
-    ///
-    fn open() -> Result<Arc<Self>> {
+    /// `is_a_persons` tells from its name whether a session is one to send
+    /// somebody on to who has come to the connection's own.
+    fn open(is_a_persons: fn(&str) -> bool) -> Result<Arc<Self>> {
         if !server_takes_control_clients()? {
             return Err(anyhow!("this tmux server is left without control clients"));
         }
@@ -630,11 +664,7 @@ impl Channel {
         // Two words, so tmux starts `cat` itself and not a shell to start it.
         command.args(["/bin/cat", "-", ";", "set-option", "-t", &session]);
         command.args(["destroy-unattached", "on"]);
-        command.args([";", "set-hook", "-t", &session, "client-session-changed"]);
-        command.arg(arrival_hook(&session));
-        for (opened, moved) in stray_hooks() {
-            command.args([";", "set-hook", "-t", &session, opened, &moved]);
-        }
+        command.args([";", "set-option", "-p", "-t", &session, OWN_PANE, "1"]);
         let mut client = spawn_piped_streaming(&mut command)?;
         let (Some(mut input), Some(output)) = (client.take_stdin(), client.take_stdout()) else {
             return Err(anyhow!(tr("コマンドの標準出力の取得")));
@@ -659,8 +689,16 @@ impl Channel {
         });
         let reading = Arc::clone(&queue);
         let reaped = Arc::clone(&client);
+        let (sign, signs) = mpsc::channel();
+        let arrived = format!(" {session}").into_bytes();
         thread::spawn(move || {
-            read_answers(BufReader::with_capacity(64 * 1024, output), &reading);
+            let output = BufReader::with_capacity(64 * 1024, output);
+            read_answers(output, &reading, |line| {
+                if tells_of_a_stray(line, &arrived) {
+                    let _ = sign.send(());
+                }
+            });
+            drop(sign);
             close_queue(&reading);
             end_client(&reaped);
         });
@@ -669,7 +707,10 @@ impl Channel {
             queue,
             client,
             token: format!("answered-{}", Uuid::new_v4().simple()),
+            session,
         });
+        let looked_after = Arc::downgrade(&channel);
+        thread::spawn(move || send_strays_on(&looked_after, &signs, is_a_persons));
         let hello = TmuxRequest {
             lines: vec![RequestLine {
                 text: b"display-message -p ready".to_vec(),
@@ -685,6 +726,105 @@ impl Channel {
 
     fn is_open(&self) -> bool {
         lock_queue(&self.queue).lines.is_some()
+    }
+
+    /// Sends on what is in the connection's own session and is not the
+    /// connection's, and says how much there was. `None` when tmux did not say.
+    fn send_on(&self, is_a_persons: fn(&str) -> bool) -> Option<usize> {
+        let here = format!("={}:", self.session);
+        let mut clients = self.listed(
+            &["list-clients", "-t", &here],
+            ["client_control_mode", "client_last_session", "client_name"],
+        )?;
+        clients.retain(|[control, ..]| control != "1");
+        let mut panes = self.listed(
+            &["list-panes", "-s", "-t", &here],
+            [
+                OWN_PANE,
+                "window_id",
+                "window_active",
+                "pane_active",
+                "pane_id",
+            ],
+        )?;
+        let own_window = panes
+            .iter()
+            .find(|[own, ..]| own == "1")
+            .map(|[_, window, ..]| window.clone());
+        panes.retain(|[own, ..]| own != "1");
+        let beside_ours = |window: &String| own_window.as_ref() == Some(window);
+        // A window of its own goes on whole.
+        panes.dedup_by(|[_, one, ..], [_, other, ..]| one == other && !beside_ours(one));
+        if clients.is_empty() && panes.is_empty() {
+            return Some(0);
+        }
+        let by_use: Vec<_> = self
+            .listed(
+                &["list-sessions", "-O", "activity"],
+                ["session_id", "session_name"],
+            )?
+            .into_iter()
+            .filter(|[_, name]| is_a_persons(name))
+            .map(|[id, name]| (id, name))
+            .collect();
+        for [_, came_from, client] in &clients {
+            match session_to_send_on_to(&self.session, &by_use, came_from) {
+                Some(on) => self.tell(&["switch-client", "-c", client, "-t", on])?,
+                None => self.tell(&["detach-client", "-t", client])?,
+            };
+        }
+        // What was opened stays while there is nowhere to take it.
+        let Some((used_last, _)) = by_use.first() else {
+            return Some(clients.len());
+        };
+        // As current there as it was here.
+        let home = format!("{used_last}:");
+        for [_, window, is_current, is_active, pane] in &panes {
+            let (moved, id, stays_current) = if beside_ours(window) {
+                ("join-pane", pane, is_active)
+            } else {
+                ("move-window", window, is_current)
+            };
+            let mut command = vec![moved, "-s", id, "-t", &home];
+            if stays_current != "1" {
+                command.push("-d");
+            }
+            self.tell(&command)?;
+        }
+        Some(clients.len() + panes.len())
+    }
+
+    /// Runs one command. `None` when tmux did not answer.
+    fn tell(&self, arguments: &[&str]) -> Option<Output> {
+        let mut command = tmux_command();
+        command.args(arguments);
+        let request = TmuxRequest::from_command(&command)?;
+        match self.ask(&request, TMUX_PATIENCE, COMMAND_OUTPUT_MAX_BYTES, 1024) {
+            Asked::Answered(answer) => Some(answer.output),
+            _ => None,
+        }
+    }
+
+    /// The `fields` of everything `command` lists, or `None` when it failed. The
+    /// last of them is one that is never empty: without it tmux gave the line up
+    /// half way.
+    fn listed<const FIELDS: usize>(
+        &self,
+        command: &[&str],
+        fields: [&str; FIELDS],
+    ) -> Option<Vec<[String; FIELDS]>> {
+        let format = fields.map(|field| format!("#{{{field}}}")).join("\t");
+        let listing = self
+            .tell(&[command, &["-F", &format]].concat())
+            .filter(|listing| listing.status.success())?;
+        let listing = String::from_utf8_lossy(&listing.stdout);
+        let read = |line: &str| {
+            let fields: Vec<_> = line.split('\t').map(str::to_owned).collect();
+            <[String; FIELDS]>::try_from(fields)
+                .ok()
+                .filter(|fields| !fields[FIELDS - 1].is_empty())
+        };
+        listing.lines().map(read).collect()
     }
 
     fn ask(
@@ -789,7 +929,8 @@ fn end_client(client: &Mutex<StreamingChild>) {
 
 /// Hands each line of `output` to the oldest question that has not been
 /// answered. Lines nobody asked for are notifications.
-fn read_answers(mut output: impl BufRead, queue: &Mutex<Queue>) {
+/// `notice` sees every line.
+fn read_answers(mut output: impl BufRead, queue: &Mutex<Queue>, notice: impl Fn(&[u8])) {
     let mut line = Vec::new();
     let mut current: Option<Pending> = None;
     loop {
@@ -801,6 +942,7 @@ fn read_answers(mut output: impl BufRead, queue: &Mutex<Queue>) {
         if line.last() == Some(&b'\n') {
             line.pop();
         }
+        notice(&line);
         if current.is_none() {
             current = lock_queue(queue).pending.pop_front();
         }

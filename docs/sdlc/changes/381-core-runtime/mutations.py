@@ -3,7 +3,7 @@ runtime and must turn its test red.
 
 The tests that talk to a tmux server return at once where there is no tmux, as
 on the CI runner, and nothing they guard could be caught there. Their mutations
-run only where tmux is on the PATH, and with them the three that the runner has no
+run only where tmux is on the PATH, and with them the six that the runner has no
 time left for.
 """
 
@@ -26,6 +26,7 @@ TESTS = [
     "text_input_381_",
 ]
 APP = ROOT / "src/app.rs"
+TMUX = ROOT / "src/tmux.rs"
 CONNECTION = ROOT / "src/tmux/connection.rs"
 OBSERVER = ROOT / "src/tmux/observer.rs"
 ENGINE = ROOT / "src/terminal/engine.rs"
@@ -92,6 +93,9 @@ if shutil.which("tmux"):
         "runtime_381_a_lost_connection_types_nothing_twice",
         "runtime_381_nobody_stays_in_the_connections_session",
         "runtime_381_what_opens_in_the_connections_session_moves_on",
+        "runtime_381_where_a_client_is_sent_on_to",
+        "runtime_381_a_line_cut_short_says_nothing",
+        "runtime_381_a_poll_without_an_answer_changes_nothing",
         "runtime_381_a_paste_outlives_its_pane",
         "runtime_381_quitting_does_not_wait_for_stuck_input",
         "runtime_381_quitting_waits_for_input_on_its_way",
@@ -151,18 +155,33 @@ if shutil.which("tmux"):
         ),
         "a-person-with-nowhere-to-go-stays": (
             CONNECTION,
-            "{{ run-shell -C 'detach-client -t #{{hook_client}}' }}",
-            "''",
+            "                None => self.tell(&[\"detach-client\", \"-t\", client])?,\n",
+            "                None => self.tell(&[\"list-clients\"])?,\n",
         ),
-        "whoever-was-used-last-is-moved": (
+        "nobody-is-sent-on": (
             CONNECTION,
-            "'switch-client -c #{{hook_client}} -t {on}'",
-            "'switch-client -t {on}'",
+            "        clients.retain(|[control, ..]| control != \"1\");\n",
+            "        clients.retain(|[control, ..]| control == \"2\");\n",
+        ),
+        "whoever-steps-on-is-turned-back": (
+            CONNECTION,
+            "    let on = if left == next {\n        previous\n",
+            "    let on = if left == next {\n        next\n",
         ),
         "a-stray-window-ends-with-the-connection": (
             CONNECTION,
-            "    .map(|(opened, moved)| (opened, format!(\"run-shell -C '{moved} -t {home}:'\")))\n",
-            "    .map(|(opened, moved)| (opened, format!(\"run-shell -C '' '{moved} -t {home}:'\")))\n",
+            "        panes.retain(|[own, ..]| own != \"1\");\n",
+            "        panes.clear();\n",
+        ),
+        "a-line-cut-short-is-a-session-gone": (
+            TMUX,
+            "                failed: Some(TmuxState::Unknown),\n            };\n        };\n",
+            "                failed: None,\n            };\n        };\n",
+        ),
+        "a-poll-without-an-answer-is-an-answer": (
+            OBSERVER,
+            "    if panes.is_no_answer() {\n",
+            "    if panes.is_no_answer() && sessions.is_empty() {\n",
         ),
         "a-paste-is-cut-with-its-pane": (
             MANAGER,

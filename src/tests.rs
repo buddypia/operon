@@ -15085,7 +15085,12 @@ fn tmux_381(arguments: &[&str]) -> Command {
 
 /// `None` from a server that is too old to be given a control client.
 fn connection_381() -> Option<Arc<TmuxConnection>> {
-    let connection = Arc::new(TmuxConnection::default());
+    connection_sending_on_to_381(|_| false)
+}
+
+/// A connection for which the sessions named so are the person's.
+fn connection_sending_on_to_381(is_a_persons: fn(&str) -> bool) -> Option<Arc<TmuxConnection>> {
+    let connection = Arc::new(TmuxConnection::sending_on_to(is_a_persons));
     let mut takes_them = None;
     within_381(PATIENCE_381, || {
         takes_them = server_takes_control_clients().ok();
@@ -16104,6 +16109,152 @@ pub(crate) fn runtime_381_any_prefix_is_a_key() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// Whoever comes to the connection's own session goes on in the direction they
+/// came in, back to where they picked it from, or to the session used last.
+#[test]
+pub(crate) fn runtime_381_where_a_client_is_sent_on_to() {
+    // By name: "0", "B", the connection's own, "a", "z". Used last: "z".
+    let sessions = [("$4", "z"), ("$1", "0"), ("$3", "a"), ("$2", "B")]
+        .map(|(id, name)| (id.to_owned(), name.to_owned()));
+    let on = |among: &[(String, String)], came_from: &str| {
+        session_to_send_on_to("_operon_7_0", among, came_from).map(str::to_owned)
+    };
+    for (came_from, to) in [
+        ("B", "$3"),
+        ("a", "$2"),
+        ("0", "$1"),
+        ("z", "$4"),
+        ("", "$4"),
+        ("gone", "$4"),
+        ("_operon_8_0", "$4"),
+    ] {
+        assert_eq!(on(&sessions, came_from).as_deref(), Some(to), "{came_from}");
+    }
+    // The first comes after the last.
+    for (among, came_from, to) in [
+        (&sessions[..2], "0", "$4"),
+        (&sessions[..2], "z", "$1"),
+        (&sessions[1..2], "0", "$1"),
+        (&sessions[1..2], "", "$1"),
+        (&sessions[1..4], "a", "$2"),
+        (&sessions[1..4], "0", "$1"),
+    ] {
+        assert_eq!(on(among, came_from).as_deref(), Some(to), "{came_from}");
+    }
+    assert_eq!(on(&[], "B"), None);
+}
+
+/// tmux prints what it has of a line it has spent too long on. That is no word
+/// about the session on it, nor about one whose line may be missing its name.
+#[test]
+pub(crate) fn runtime_381_a_line_cut_short_says_nothing() {
+    let whole = "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\toperon-one\n";
+    let fields: Vec<_> = whole.trim_end().split('\t').collect();
+    let state =
+        |listing: &str, name: &str| tmux_panes_result(true, listing, "").observation(name).state;
+    assert_eq!(state(whole, "operon-one"), TmuxState::Alive);
+    assert_eq!(state(whole, "operon-two"), TmuxState::Gone);
+    // tmux stops in front of a field.
+    for printed in 0..fields.len() {
+        let cut = fields[..printed].join("\t") + if printed == 0 { "" } else { "\t" };
+        for listing in [format!("{whole}{cut}\n"), format!("{cut}\n{whole}")] {
+            for name in ["operon-one", "operon-two"] {
+                assert_eq!(state(&listing, name), TmuxState::Unknown, "{listing:?}");
+            }
+        }
+    }
+}
+
+/// A poll that tmux did not answer in full takes nothing away: the quotes, the
+/// turns being followed and the last readings are those of the poll before it,
+/// so a turn that ends across it is still announced.
+#[test]
+pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
+    let root = temporary_directory("unanswered-381");
+    let mut app = test_app(root.join("store-v2.json"));
+    let session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    let (id, tmux_name) = (session.id, session.tmux_name.clone());
+    app.store.sessions.push(session);
+    let polled = [PolledSession {
+        id,
+        tmux_name: tmux_name.clone(),
+        agent: "claude".into(),
+        from_terminal: false,
+        transcript: None,
+        working: true,
+    }];
+    let shown = [ShownTerminal {
+        id,
+        tmux_name: tmux_name.clone(),
+        known: None,
+        streamed: true,
+    }];
+    let quote = ConversationPreview {
+        request: Some("한국어 日本語 English".into()),
+        ..ConversationPreview::default()
+    };
+    let now = now();
+    let mark = PaneMark {
+        last_output: Some(now - 5),
+        shape: "%1:1:80x24:0:0,0:0 ".into(),
+    };
+    let observer = SessionObserver::default();
+    observer.remember_for_test(
+        id,
+        SessionReading {
+            agent: "claude".into(),
+            mark: mark.clone(),
+            at: now,
+            screen: Some(ScreenReading {
+                activity: AgentActivity::Working,
+                preview: quote.clone(),
+                hash: 7,
+            }),
+            cli: None,
+            process: None,
+        },
+        TerminalCapture {
+            output: "마지막 화면".into(),
+            cursor: None,
+        },
+    );
+    let line = format!(
+        "1\t0\t\t\t{}\t{}\t{tmux_name}\n",
+        now - 5,
+        mark.shape.trim_end()
+    );
+    let mut poll = |listing: (bool, &str, &str)| {
+        let panes = tmux_panes_result(listing.0, listing.1, listing.2);
+        let result = poll_against(&panes, &observer, &polled, &shown, AppTheme::Dark);
+        app.background_tasks.insert(BackgroundKey::SessionPoll);
+        app.background_sender.send(result).unwrap();
+        app.process_background_results();
+        assert!(!app.background_tasks.contains(&BackgroundKey::SessionPoll));
+        assert_eq!(app.store.sessions[0].status, SessionStatus::Active);
+        assert_eq!(app.session_previews.get(&id), Some(&quote), "{listing:?}");
+        assert_eq!(
+            app.session_activity_for(id),
+            Some(AgentActivity::Working),
+            "{listing:?}"
+        );
+        assert!(observer.keeps_last_screen(id), "{listing:?}");
+    };
+    poll((true, &line, ""));
+    let cut = format!("{line}1\t0\t\t\n");
+    for unanswered in [(true, cut.as_str(), ""), (false, "", "permission denied")] {
+        for _ in 0..3 {
+            poll(unanswered);
+        }
+    }
+    // Neither was read again: there is no such session to read.
+    poll((true, &line, ""));
+    let ended = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    assert!(ended.is_empty(), "one reading is not yet an end");
+    let ended = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    assert_eq!(ended.len(), 1, "the end of the turn was not announced");
+    fs::remove_dir_all(&root).ok();
+}
+
 /// The connection's own session has nothing to show, so a person's client that
 /// lands on it — `tmux attach`, or the next one after the last of theirs — is
 /// taken on to one of theirs, and let go when there is none.
@@ -16114,16 +16265,17 @@ pub(crate) fn runtime_381_nobody_stays_in_the_connections_session() {
     if !tool_available("tmux") {
         return;
     }
-    // tmux calls its first session "0", which its formats take for no.
-    let mut sessions = [
-        Session381::named("0".to_owned(), "exec sleep 600"),
-        Session381::running("exec sleep 600"),
-        Session381::running("exec sleep 600"),
-    ];
-    sessions.sort_by(|one, other| one.0.cmp(&other.0));
+    // By name the hidden one is between the first and the others. Every test
+    // makes sessions on this server, and these alone are the person's.
+    let named = |name: &str| {
+        let name = format!("{name}-arrival-381-{}", Uuid::new_v4().simple());
+        Session381::named(name, "exec sleep 600")
+    };
+    let sessions = ["A", "b", "c"].map(named);
     let [before, after, further] = &sessions;
     let at = |session: &Session381| format!("={}:", session.0);
-    let Some(connection) = connection_381() else {
+    let theirs = |name: &str| name.contains("-arrival-381-");
+    let Some(connection) = connection_sending_on_to_381(theirs) else {
         return;
     };
     let answer = |arguments: &[&str]| {
@@ -16135,21 +16287,6 @@ pub(crate) fn runtime_381_nobody_stays_in_the_connections_session() {
     };
     let hidden = answer(&["display-message", "-p", "#{client_session}"]).unwrap();
     assert!(hidden.starts_with("_operon_"), "{hidden}");
-    let mine = |is_mine: bool| {
-        for session in &sessions {
-            let theirs = if is_mine { hidden.as_str() } else { "" };
-            answer(&["set-option", "-t", &at(session), "@theirs", theirs]).unwrap();
-        }
-    };
-    mine(true);
-    // Every test makes sessions on this server: pass over those.
-    let passed_over = "#{m:_operon_*,#{session_name}}";
-    let not_theirs = format!("#{{!=:#{{@theirs}},{hidden}}}");
-    let arrival = "client-session-changed";
-    let set = answer(&["show-options", "-Hqv", "-t", &hidden, arrival]).unwrap();
-    assert!(set.contains(passed_over), "{set:?}");
-    let narrowed = set.replace(passed_over, &not_theirs);
-    answer(&["set-hook", "-t", &hidden, arrival, &narrowed]).unwrap();
 
     let attach = |session: &str| {
         let person = spawn_pty_streaming(&mut tmux_381(&["attach-session", "-t", session]), 80, 24);
@@ -16164,10 +16301,16 @@ pub(crate) fn runtime_381_nobody_stays_in_the_connections_session() {
         });
         (person, left)
     };
-    let (_person, left) = attach(&hidden);
     let clients_of = |session: &Session381| {
         answer(&["list-clients", "-t", &at(session), "-F", "#{client_name}"]).unwrap_or_default()
     };
+    // Somebody else's client is not the one to move, and is the one used last.
+    let elsewhere = Session381::running("exec sleep 600");
+    let (_other, _) = attach(&elsewhere.0);
+    assert!(within_381(PATIENCE_381, || !clients_of(&elsewhere).is_empty()));
+    let other = clients_of(&elsewhere);
+
+    let (_person, left) = attach(&hidden);
     assert!(
         within_381(PATIENCE_381, || sessions
             .iter()
@@ -16179,15 +16322,6 @@ pub(crate) fn runtime_381_nobody_stays_in_the_connections_session() {
         .map(&clients_of)
         .find(|name| !name.is_empty())
         .unwrap();
-    // Somebody else's client is the one used last, and a session nobody is in
-    // the newest: neither says who came.
-    let elsewhere = Session381::running("exec sleep 600");
-    let (_other, _) = attach(&elsewhere.0);
-    assert!(within_381(PATIENCE_381, || !clients_of(&elsewhere).is_empty()));
-    let other = clients_of(&elsewhere);
-    // By name the hidden one is between the first two. Whoever steps onto it
-    // from one goes on to the other, and whoever picked it from the third is
-    // back there.
     for (from, to) in [
         (before, after),
         (after, before),
@@ -16196,10 +16330,7 @@ pub(crate) fn runtime_381_nobody_stays_in_the_connections_session() {
     ] {
         answer(&["switch-client", "-c", &client, "-t", &at(from)]).unwrap();
         assert!(within_381(PATIENCE_381, || clients_of(from) == client));
-        let newest = Session381(format!("newest-381-{}", Uuid::new_v4().simple()));
-        let steps = ["switch-client", "-c", &client, "-t", &hidden, ";"];
-        let made = ["new-session", "-d", "-s", &newest.0, "exec sleep 600"];
-        answer(&[&steps[..], &made[..]].concat()).unwrap();
+        answer(&["switch-client", "-c", &client, "-t", &hidden]).unwrap();
         assert!(
             within_381(PATIENCE_381, || clients_of(to) == client),
             "from {}: {:?}",
@@ -16211,7 +16342,7 @@ pub(crate) fn runtime_381_nobody_stays_in_the_connections_session() {
     assert!(!left.load(Ordering::Acquire));
 
     // Nobody can stay with nowhere to go.
-    mine(false);
+    drop(sessions);
     let (_person, left) = attach(&hidden);
     assert!(
         within_381(PATIENCE_381, || left.load(Ordering::Acquire)),
@@ -16627,8 +16758,13 @@ pub(crate) fn runtime_381_what_opens_in_the_connections_session_moves_on() {
     if !tool_available("tmux") {
         return;
     }
-    let person = Session381::running("exec sleep 600");
-    let Some(connection) = connection_381() else {
+    let named = |name: &str| {
+        let name = format!("{name}-opened-381-{}", Uuid::new_v4().simple());
+        Session381::named(name, "exec sleep 600")
+    };
+    let person = named("person");
+    let theirs = |name: &str| name.contains("-opened-381-");
+    let Some(connection) = connection_sending_on_to_381(theirs) else {
         return;
     };
     let answer = |arguments: &[&str]| {
@@ -16640,20 +16776,7 @@ pub(crate) fn runtime_381_what_opens_in_the_connections_session_moves_on() {
     };
     let hidden = answer(&["display-message", "-p", "#{client_session}"]).unwrap();
     // The one used last, and the one after it once that is closed.
-    let later = Session381::running("exec sleep 600");
-    for session in [&person, &later] {
-        answer(&["set-option", "-t", &session.0, "@theirs", &hidden]).unwrap();
-    }
-    // Every test makes sessions on this server, so the one used last may be
-    // anybody's: the hooks are the connection's own, told to pass over those.
-    let passed_over = "#{m:_operon_*,#{session_name}}";
-    let not_theirs = format!("#{{!=:#{{@theirs}},{hidden}}}");
-    for opened in ["after-new-window", "after-split-window"] {
-        let set = answer(&["show-options", "-Hqv", "-t", &hidden, opened]).unwrap();
-        assert_eq!(set.matches(passed_over).count(), 1, "{opened}: {set:?}");
-        let narrowed = set.replace(passed_over, &not_theirs);
-        answer(&["set-hook", "-t", &hidden, opened, &narrowed]).unwrap();
-    }
+    let later = named("later");
     let programs = |session: &str| {
         let listed = answer(&[
             "list-panes",
@@ -16681,6 +16804,25 @@ pub(crate) fn runtime_381_what_opens_in_the_connections_session_moves_on() {
     drop(later);
     opened_in(&person, &["new-window"], "sleep 603");
     opened_in(&person, &["split-window", "-d"], "sleep 604");
+    // A window that was split at once goes on as it is.
+    let target = format!("{hidden}:");
+    let mut both = tmux_381(&["new-window", "-t", &target, "sleep 605", ";"]);
+    both.args(["split-window", "-t", &target, "sleep 606"]);
+    run_command_with_timeout(&mut both, PATIENCE_381).unwrap();
+    let window_of = |program: &str| {
+        let listed = answer(&[
+            "list-panes",
+            "-s",
+            "-t",
+            &person.0,
+            "-F",
+            "#{window_id} #{pane_start_command}",
+        ])?;
+        let line = listed.lines().find(|line| line.contains(program))?;
+        line.split_once(' ').map(|(window, _)| window.to_owned())
+    };
+    assert!(within_381(PATIENCE_381, || window_of("sleep 606").is_some()));
+    assert_eq!(window_of("sleep 605"), window_of("sleep 606"));
     assert_eq!(programs(&hidden).lines().count(), 1);
 }
 

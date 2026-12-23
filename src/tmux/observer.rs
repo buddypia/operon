@@ -278,6 +278,23 @@ impl SessionObserver {
         self.last_screens().contains_key(&id)
     }
 
+    /// As a poll that read `id` and kept its screen leaves it.
+    #[cfg(test)]
+    pub(crate) fn remember_for_test(
+        &self,
+        id: Uuid,
+        reading: SessionReading,
+        capture: TerminalCapture,
+    ) {
+        let last = LastScreen {
+            mark: reading.mark.clone(),
+            at: reading.at,
+            capture,
+        };
+        self.last_screens().insert(id, last);
+        self.lock().insert(id, reading);
+    }
+
     fn last_screens(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, LastScreen>> {
         self.last_screens
             .lock()
@@ -325,8 +342,21 @@ pub(crate) fn poll_sessions(
     theme: AppTheme,
 ) -> BackgroundResult {
     // One listing answers for every session's liveness, device and last output.
-    let panes = tmux_panes();
-    let readings = observer.observe(sessions, &panes);
+    poll_against(&tmux_panes(), observer, sessions, shown, theme)
+}
+
+/// One poll against a listing already taken.
+pub(crate) fn poll_against(
+    panes: &TmuxPanes,
+    observer: &SessionObserver,
+    sessions: &[PolledSession],
+    shown: &[ShownTerminal],
+    theme: AppTheme,
+) -> BackgroundResult {
+    if panes.is_no_answer() {
+        return BackgroundResult::SessionPollUnanswered;
+    }
+    let readings = observer.observe(sessions, panes);
     let mut output: Vec<(Uuid, UiResult<TerminalCapture>)> = Vec::new();
     let mut laid_out = Vec::new();
     for terminal in shown {
@@ -338,7 +368,7 @@ pub(crate) fn poll_sessions(
         output.push((terminal.id, capture));
         laid_out.extend(rows.map(|rows| (terminal.id, rows)));
     }
-    for (id, capture) in observer.keep_last_screens(shown, &panes) {
+    for (id, capture) in observer.keep_last_screens(shown, panes) {
         if output
             .iter()
             .any(|(read, result)| *read == id && result.is_ok())

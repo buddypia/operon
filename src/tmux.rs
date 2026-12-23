@@ -230,8 +230,17 @@ pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> Tm
     let mut sessions: HashMap<String, SessionPanes> = HashMap::new();
     for line in stdout.lines() {
         let fields: Vec<&str> = line.trim_end_matches('\r').splitn(7, '\t').collect();
-        let [active, dead, status, device, last_output, shape, name] = fields[..] else {
-            continue;
+        // tmux gives up on a line it has spent 100 ms on, as it does on a busy
+        // machine, and prints what it has. Passed over, the session on it would
+        // read as gone and a running agent be started again (change 381).
+        let whole = <[&str; 7]>::try_from(fields).ok();
+        let Some([active, dead, status, device, last_output, shape, name]) =
+            whole.filter(|[.., name]| !name.is_empty())
+        else {
+            return TmuxPanes {
+                sessions: HashMap::new(),
+                failed: Some(TmuxState::Unknown),
+            };
         };
         if active != "1" {
             continue;
@@ -252,6 +261,13 @@ pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> Tm
 }
 
 impl TmuxPanes {
+    /// Whether tmux could not be asked, or did not finish. What is known of
+    /// every session then stands until the next poll (change 381): dropping it
+    /// would lose the end of a turn that falls between the two.
+    pub(crate) fn is_no_answer(&self) -> bool {
+        self.failed == Some(TmuxState::Unknown)
+    }
+
     /// What `tmux_observation(name)` reads, without a process of its own. The
     /// name is matched exactly: tmux's own `-t` falls back to a window of that
     /// name or a session it begins.
@@ -606,12 +622,8 @@ pub(crate) fn tmux_terminal_is_idle(name: &str) -> bool {
         return false;
     }
     let listing = String::from_utf8_lossy(&output.stdout);
-    if listing
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count()
-        != 1
-    {
+    // An empty line is a pane too, one tmux did not finish telling about.
+    if listing.lines().count() != 1 {
         return false;
     }
     pane_device(&listing)

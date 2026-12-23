@@ -314,6 +314,8 @@ pub(crate) enum BackgroundResult {
         output: Vec<(Uuid, UiResult<TerminalCapture>)>,
         laid_out: Vec<(Uuid, terminal_output::LaidOutTerminal)>,
     },
+    /// tmux gave the poll no listing to go by.
+    SessionPollUnanswered,
     CliSessions {
         project_id: Uuid,
         scan: CliSessionScan,
@@ -2161,6 +2163,9 @@ impl OperonApp {
                     self.background_tasks
                         .remove(&BackgroundKey::Rules(project_id));
                     self.rule_cache.insert(project_id, scan);
+                }
+                BackgroundResult::SessionPollUnanswered => {
+                    self.background_tasks.remove(&BackgroundKey::SessionPoll);
                 }
                 BackgroundResult::SessionPoll {
                     readings,
