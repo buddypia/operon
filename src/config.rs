@@ -556,6 +556,10 @@ pub(crate) const COLUMN_DRAG_EDGE: f32 = 32.0;
 /// How far the session column scrolls per frame while a drag is held at its
 /// edge.
 pub(crate) const COLUMN_DRAG_SCROLL_STEP: f32 = 12.0;
+/// The least room the session page's column keeps below its last row, so a
+/// full one still has a place to drop below the last project or group, and
+/// for the empty space's menu (change 384).
+pub(crate) const COLUMN_TAIL_H: f32 = 24.0;
 /// How tall a note is in the review pane, in multiples of one monospace line.
 /// The pane's rows are no longer all one height, and this is the other one.
 pub(crate) const DIFF_COMMENT_ROW_LINES: f32 = 5.0;

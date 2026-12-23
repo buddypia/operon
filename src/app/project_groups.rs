@@ -692,7 +692,14 @@ impl OperonApp {
         let stroke = egui::Stroke::new(2.0_f32, palette.accent);
         match mark {
             Some(DropMark::Line(y)) => {
-                ui.painter().hline(view.x_range(), y, stroke);
+                // Set in as the members are: below a group's last member,
+                // its last place and the one after the group are one height.
+                let indent = match drop {
+                    ColumnDrop::Group { .. } => PROJECT_GROUP_INDENT,
+                    ColumnDrop::Top { .. } => 0.0,
+                };
+                let span = egui::Rangef::new(view.left() + indent, view.right());
+                ui.painter().hline(span, y, stroke);
             }
             Some(DropMark::Outline(rect)) => {
                 ui.painter()

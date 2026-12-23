@@ -4841,6 +4841,7 @@ impl OperonApp {
         };
         self.open_project_detail(project_id);
         self.project_tab = ProjectTab::Overview;
+        self.show_added_project(project_id);
         self.notice = Some(tr("プロジェクトを追加しました。").into());
         ProjectAddition::Added
     }
@@ -4930,7 +4931,7 @@ impl OperonApp {
         let was_empty = registered_projects(&previous_store.projects)
             .next()
             .is_none();
-        let mut imported = 0;
+        let (mut imported, mut first) = (0, None);
         for path in repositories {
             let path = path.canonicalize().unwrap_or(path);
             if self
@@ -4952,17 +4953,22 @@ impl OperonApp {
                         .map(ToOwned::to_owned)
                 })
                 .unwrap_or_else(|| "Project".into());
+            let id = Uuid::new_v4();
             self.store.projects.push(Project {
-                id: Uuid::new_v4(),
+                id,
                 path,
                 name,
                 added_at: now(),
             });
+            first.get_or_insert(id);
             imported += 1;
         }
         if imported > 0 && !self.persist() {
             self.store = previous_store;
             return;
+        }
+        if let Some(first) = first {
+            self.show_added_project(first);
         }
         self.workspace_scan_input.clear();
         if was_empty {

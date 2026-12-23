@@ -75,6 +75,15 @@ pub(crate) fn turns_in(path: &Path, provider: CliProvider) -> Vec<(&'static str,
     read_transcript_conversation_turns(path, provider).unwrap()
 }
 
+/// Ends the tmux session of every session `app` holds (change 382, #59). A
+/// launch the test waited for leaves its terminal running on the run's server,
+/// and the test that asked for it is the one to end it.
+pub(crate) fn end_app_sessions(app: &OperonApp) {
+    for session in &app.store.sessions {
+        kill_tmux_session(&session.tmux_name);
+    }
+}
+
 pub(crate) fn wait_for_background_task(
     app: &mut OperonApp,
     key: &BackgroundKey,
@@ -66094,6 +66103,7 @@ pub(crate) fn launch_opens_terminal_screen_immediately_without_progress_modal() 
         &BackgroundKey::SessionStart(retry_session_id),
         Duration::from_secs(5),
     );
+    end_app_sessions(&app);
     let _ = fs::remove_dir_all(temp);
 }
 
@@ -86645,23 +86655,25 @@ pub(crate) fn pane_288_f5_dead_pane_respawn_unsets_removed_hook_and_account_vars
         sample_name,
         &[(CLAUDE_ACCOUNT_ENV, "/tmp/new-acct".to_owned())],
     );
-    for removed in [
-        HOOK_SESSION_ENV,
-        HOOK_LAUNCH_ENV,
-        HOOK_ENDPOINT_ENV,
-        HOOK_SOCKET_ENV,
-        HOOK_EXECUTABLE_ENV,
-        CODEX_ACCOUNT_ENV,
+    // The pane identity is hidden (`-r`, change 383); an account variable is
+    // unset, so one a person exports still reaches the pane.
+    for (removal, removed) in [
+        ("-r", HOOK_SESSION_ENV),
+        ("-r", HOOK_LAUNCH_ENV),
+        ("-r", HOOK_ENDPOINT_ENV),
+        ("-r", HOOK_SOCKET_ENV),
+        ("-r", HOOK_EXECUTABLE_ENV),
+        ("-u", CODEX_ACCOUNT_ENV),
     ] {
         assert!(
             env_steps.contains(&TmuxStep {
-                args: ["set-environment", "-u", "-t", sample_name, removed]
+                args: ["set-environment", removal, "-t", sample_name, removed]
                     .into_iter()
                     .map(std::ffi::OsString::from)
                     .collect(),
                 required: true,
             }),
-            "missing `set-environment -u` for removed managed var {removed}"
+            "missing `set-environment {removal}` for removed managed var {removed}"
         );
     }
     assert!(
@@ -93183,6 +93195,7 @@ pub(crate) fn pane_303_f1_lost_and_exited_tabs_on_load_stay_unspent_when_relaunc
             Duration::from_secs(15),
         );
     }
+    end_app_sessions(&app);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -94609,6 +94622,7 @@ pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
         &BackgroundKey::SessionStart(custom_id),
         Duration::from_secs(15),
     );
+    end_app_sessions(&app);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -111560,6 +111574,67 @@ pub(crate) fn backlog_346_concurrent_move_here_has_exactly_one_winner() {
     discard_worktree_fixture(&root);
 }
 
+/// Change 380 (#68): a working copy that reads the claims after a rival's
+/// `move_here` posted, but before the rival withdrew main's claim, sees main's
+/// claim and the rival's together. The rival's claim is a contender, not part
+/// of what is being moved, so the late copy loses — before, it counted every
+/// claim it first read as main's and won beside the rival.
+#[test]
+pub(crate) fn backlog_380_a_late_move_here_loses_to_a_rival_already_posted() {
+    let root = backlog_fixture("backlog-380-late-move");
+    let repository = backlog_repository(&root);
+    let item = backlog_add(&root, "遅れて読んだ移し合い", "problem", [8, 8, 8]);
+    let number = item.to_string();
+    let (code, out, err) = backlog_run_in(&root, &repository, &[], &["claim", &number]);
+    assert_eq!(code, 0, "{out}{err}");
+    let late = backlog_working_copy(&repository, "late-b");
+    // The rival posted its claim and has not yet withdrawn main's.
+    backlog_hold(&root, item, "rival-a", 0);
+
+    let (code, out, err) = backlog_run_in(&root, &late, &[], &["claim", &number]);
+    assert_eq!(
+        code, 3,
+        "先に投稿した作業ツリーがあるのに移管に勝っています: {out}{err}"
+    );
+    assert!(err.contains("rival-a"), "{err}");
+    let holders = backlog_holders(&root, item);
+    assert!(
+        !holders.iter().any(|holder| holder == "late-b"),
+        "負けた作業ツリーの着手が残っています: {holders:?}"
+    );
+    assert!(
+        holders.iter().any(|holder| holder == "rival-a"),
+        "{holders:?}"
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Change 380 (#61): the runner every test binary goes through, and the file
+/// that names it, are what the gates run, so editing them is the paused
+/// gate-configuration surface. The runner named in .cargo/config.toml is read
+/// rather than retyped, so a rename that leaves risk.yaml behind fails here.
+#[test]
+pub(crate) fn gate_runner_380_the_suite_runner_is_gate_configuration() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let config = fs::read_to_string(root.join(".cargo/config.toml")).unwrap();
+    let runner = config
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("runner = "))
+        .expect(".cargo/config.toml に runner がありません")
+        .trim_matches('"');
+    let risk = fs::read_to_string(root.join("docs/sdlc/risk.yaml")).unwrap();
+    let gate = risk
+        .lines()
+        .find(|line| line.trim_start().starts_with("gate-configuration:"))
+        .expect("docs/sdlc/risk.yaml に gate-configuration の行がありません");
+    for path in [runner, ".cargo/config.toml"] {
+        assert!(
+            gate.split([',', ' ', '"']).any(|p| p == path),
+            "テストの実行器 {path} が gate-configuration に入っていません"
+        );
+    }
+}
+
 /// Change 346 (#6): on a multi-commit branch, `scripts/check-review.sh` warns
 /// with the cumulative merge-base digest when a commit records only the single
 /// commit's digest, accepts the cumulative branch digest directly (so landing
@@ -125286,4 +125361,500 @@ fn closing_a_file_returns_to_the_tab_it_was_opened_from() {
     assert_eq!(app.workspace.active(), Some(&second_tab));
 
     fs::remove_dir_all(&root).ok();
+}
+
+/// Change 383 (#60): a tmux server started from inside another Operon pane
+/// keeps that pane's identity in its global environment. A session reopened,
+/// started as an agent, or opened as a fresh terminal without an identity of
+/// its own reports nothing as that pane, while an account folder the person
+/// exported still reaches it. Run on a server of the test's own, since the
+/// suite's is shared by every test running beside this one.
+#[test]
+pub(crate) fn pane_identity_383_a_server_started_in_another_pane_lends_no_identity() {
+    if !tool_available("tmux") {
+        return;
+    }
+    struct Server(std::process::Child, String);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = tmux_command().args(["-L", &self.1, "kill-server"]).output();
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    // Named as the suite names a run's server, after a process that is alive
+    // for as long as the test, so a run that dies here leaves nothing for long.
+    let holder = Command::new("sleep").arg("120").spawn().unwrap();
+    let socket = format!("operon_suite_{}", holder.id());
+    let server = Server(holder, socket.clone());
+    // `tmux_command`, pointed at this server: tmux takes the last `-L` it is
+    // given, and the global environment check below proves which server
+    // answered. Not through `sh`, whose start alone has taken seconds here.
+    let tmux = |arguments: &[std::ffi::OsString], outer: bool| {
+        let mut command = tmux_command();
+        command
+            .args(["-L", &server.1, "-f", "/dev/null"])
+            .args(arguments);
+        if outer {
+            command
+                .env(HOOK_SESSION_ENV, "operon-outer")
+                .env(HOOK_LAUNCH_ENV, "outer-token")
+                .env(CLAUDE_ACCOUNT_ENV, "/person/own");
+        }
+        // Generous: on a loaded machine one start of a program has taken
+        // several seconds (#69), and this asks for a dozen.
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(30)).unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let words = |text: &[&str]| {
+        text.iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>()
+    };
+    tmux(
+        &words(&["new-session", "-d", "-s", "held", "sleep 120"]),
+        true,
+    );
+    assert_eq!(
+        tmux(&words(&["show-environment", "-g", HOOK_SESSION_ENV]), false).trim(),
+        format!("{HOOK_SESSION_ENV}=operon-outer"),
+        "サーバーのグローバル環境に外側のペインの識別がありません"
+    );
+
+    let root = temporary_directory("pane-identity-383");
+    let probe = |name: &str| {
+        format!(
+            "printf '<%s><%s><%s>' \"${HOOK_SESSION_ENV}\" \"${HOOK_LAUNCH_ENV}\" \"${CLAUDE_ACCOUNT_ENV}\" > '{}'; sleep 60",
+            root.join(name).display()
+        )
+    };
+    for (name, steps) in [
+        ("reopen", tmux_session_environment_steps("reopen", &[])),
+        ("agent", agent_session_unset_steps("agent", &[], &[])),
+    ] {
+        tmux(
+            &words(&["new-session", "-d", "-s", name, "sleep 120"]),
+            false,
+        );
+        for step in steps {
+            tmux(&step.args, false);
+        }
+        tmux(
+            &words(&["respawn-pane", "-k", "-t", name, &probe(name)]),
+            false,
+        );
+    }
+    let fresh = plain_terminal_command(&[]).replace("exec \"$SHELL\" -l", &probe("fresh"));
+    tmux(&words(&["new-session", "-d", "-s", "fresh", &fresh]), false);
+
+    for name in ["reopen", "agent", "fresh"] {
+        let path = root.join(name);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // The redirect makes the file before `printf` writes to it.
+        while fs::read_to_string(&path).unwrap_or_default().is_empty() && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            "<><></person/own>",
+            "{name}: 別のペインの識別が漏れたか、本人の account フォルダが消えました"
+        );
+    }
+    drop(server);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 382 (#67): the test build's launch finds a bare name the system also
+/// holds, or one first found in a folder a test put on the command path — never
+/// one first found in a folder of the PATH the suite inherited, where an
+/// installed agent CLI lives.
+#[test]
+pub(crate) fn suite_382_a_launch_never_finds_a_cli_the_suite_inherited() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temporary_directory("suite-382-inherited");
+    let installed = root.join("installed");
+    let owned = root.join("owned");
+    for folder in [&installed, &owned] {
+        fs::create_dir_all(folder).unwrap();
+        let agent = folder.join("agent-cli");
+        fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A person's wrapper named for a system command, ahead of it on the PATH.
+    let wrapper = installed.join("sh");
+    fs::write(&wrapper, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let join = |folders: &[&Path]| std::env::join_paths(folders).unwrap();
+    let inherited = join(&[&installed, Path::new("/usr/bin"), Path::new("/bin")]);
+
+    assert!(
+        !suite_may_run(
+            "agent-cli",
+            Some(&join(&[&installed, Path::new("/bin")])),
+            Some(&inherited)
+        ),
+        "継承した PATH にある CLI をテストが起動できます"
+    );
+    assert!(
+        suite_may_run(
+            "agent-cli",
+            Some(&join(&[&owned, &installed])),
+            Some(&inherited)
+        ),
+        "テストが置いた代役を起動できません"
+    );
+    assert!(
+        suite_may_run("sh", Some(&inherited), Some(&inherited)),
+        "システムにもあるコマンドを、手前の同名のラッパーのせいで起動できません"
+    );
+    assert!(!suite_may_run(
+        "no-such-cli",
+        Some(&inherited),
+        Some(&inherited)
+    ));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 382 (#59, #67): the tests that launched a real agent CLI, or left a
+/// terminal on the run's server, run alone on a server of their own and leave
+/// nothing on it. Needs a real tmux; CI has none.
+#[test]
+pub(crate) fn suite_382_the_launch_tests_leave_no_session_and_run_no_cli() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let _one_at_a_time = suite_tmux_363_one_at_a_time();
+    let binary = std::env::current_exe().unwrap();
+    let tests = [
+        "tests::launch_session_persists_recent_settings_and_clears_goal",
+        "tests::a_resume_id_launch_records_the_conversation_it_reopens",
+        "tests::pane_303_adopted_or_untracked_cli_recovers_conversation_on_crash_and_resume",
+        "tests::pane_303_f1_lost_and_exited_tabs_on_load_stay_unspent_when_relaunch_persist_fails",
+        "tests::cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation",
+        "tests::launch_opens_terminal_screen_immediately_without_progress_modal",
+    ];
+    let script = "\"$0\" --exact --test-threads=1 \"$@\" >/dev/null 2>&1; status=$?; \
+                  tmux -L \"$OPERON_SUITE_TMUX_SOCKET\" list-panes -a \
+                  -F '#{session_name} #{pane_start_command}' 2>/dev/null; exit $status";
+    let mut run = suite_tmux_363_script(&["sh", "-c", script, binary.to_str().unwrap()]);
+    run.args(tests);
+    let output = run_command_with_timeout(&mut run, Duration::from_secs(600)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let left = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        left.trim().is_empty(),
+        "テストが tmux セッションを残しています:\n{left}"
+    );
+}
+
+// ── Change 384: a drag lands last, and an added project is on screen ────────
+
+/// Change 181's column on the session page, with enough empty projects,
+/// `z00` to `z39`, to run past the bottom of the window.
+#[cfg(test)]
+fn column_384_full(label: &str) -> ArrangedColumn {
+    let mut column = ArrangedColumn::new(label);
+    let root = column.data_file.parent().unwrap().to_path_buf();
+    for n in 0..40 {
+        let name = format!("z{n:02}");
+        column.app.store.projects.push(Project {
+            id: Uuid::new_v4(),
+            path: root.join(&name),
+            name,
+            added_at: 0,
+        });
+    }
+    for session in &mut column.app.store.sessions {
+        session.status = SessionStatus::Active;
+    }
+    column.app.page = Page::Sessions;
+    column.app.session_library_open = false;
+    column.app.show_session_inspector = false;
+    column
+}
+
+/// Takes hold of `name` in the column and holds it at `to` until the column
+/// has scrolled as far as it goes; the last frame.
+#[cfg(test)]
+fn column_384_hold(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    name: &str,
+    to: egui::Pos2,
+) -> egui::FullOutput {
+    let output = sidebar_302_settled(app, ctx);
+    let from = column_rect(&output, name).expect("the handle").center();
+    sidebar_302_frame(
+        app,
+        ctx,
+        vec![
+            egui::Event::PointerMoved(from),
+            column_181_button(from, true),
+        ],
+    );
+    for step in 1..=4 {
+        let pos = from + (to - from) * (step as f32 / 4.0);
+        sidebar_302_frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    for _ in 0..120 {
+        sidebar_302_frame(app, ctx, Vec::new());
+    }
+    sidebar_302_frame(app, ctx, Vec::new())
+}
+
+/// The drop lines the column shows, as (left end, height): one its clip cuts
+/// off is not shown.
+#[cfg(test)]
+fn column_384_lines(output: &egui::FullOutput, accent: Color32) -> Vec<(f32, f32)> {
+    let right = column_right(output);
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::LineSegment { points, stroke }
+                if stroke.color == accent
+                    && stroke.width == 2.0
+                    && points[0].y == points[1].y
+                    && points[0].x < right
+                    && clipped.clip_rect.y_range().contains(points[0].y - 1.0)
+                    && clipped.clip_rect.y_range().contains(points[0].y + 1.0) =>
+            {
+                Some((points[0].x, points[0].y))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A project held past the bottom of a full column is marked, and lands,
+/// last; below a group that ends the column it stays out of the group, and
+/// on the group's last member it goes in, by a line set in as members are.
+#[test]
+pub(crate) fn column_384_a_project_lands_last_in_a_full_column() {
+    let mut column = column_384_full("column-384-project");
+    let app = &mut column.app;
+    let accent = app.store.theme.palette().accent;
+    let ctx = egui::Context::default();
+    let below = egui::pos2(60.0, 835.0);
+    let release = |at: egui::Pos2| vec![column_181_button(at, false)];
+
+    let held = column_384_hold(app, &ctx, "alpha", below);
+    let last = column_rect(&held, "z39").expect("scrolled to the end");
+    let lines = column_384_lines(&held, accent);
+    assert_eq!(lines.len(), 1, "the last place is marked: {lines:?}");
+    assert!(lines[0].1 > last.bottom(), "below the last project");
+    sidebar_302_frame(app, &ctx, release(below));
+    assert_eq!(
+        app.project_column_tree().last(),
+        Some(&ColumnItem::Project(column.alpha))
+    );
+
+    // A group that ends the column.
+    let member = app.store.projects.iter().find(|p| p.name == "z39");
+    let member = member.unwrap().id;
+    let group = app.create_named_project_group("仕事".into());
+    let into = ColumnDrop::Group {
+        group,
+        before: None,
+    };
+    assert!(app.apply_column_drop(member, into));
+    assert!(app.apply_column_drop(group, ColumnDrop::Top { before: None }));
+    let ctx = egui::Context::default();
+    let held = column_384_hold(app, &ctx, "beta", below);
+    let outside = column_384_lines(&held, accent);
+    assert_eq!(outside.len(), 1, "below the group is marked: {outside:?}");
+    let last = column_rect(&held, "z39").expect("the group's member");
+
+    // The member's lower half: the group's last place.
+    let inside = egui::pos2(below.x, last.center().y + 4.0);
+    let held = sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(inside)]);
+    let lines = column_384_lines(&held, accent);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].0,
+        outside[0].0 + PROJECT_GROUP_INDENT,
+        "a line set in says the project joins the group"
+    );
+
+    sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(below)]);
+    sidebar_302_frame(app, &ctx, release(below));
+    let tree = app.project_column_tree();
+    assert_eq!(tree.last(), Some(&ColumnItem::Project(column.beta)));
+    assert_eq!(
+        tree[tree.len() - 2],
+        ColumnItem::Group {
+            id: group,
+            members: vec![member]
+        },
+        "beta did not join the group"
+    );
+}
+
+/// A group and a session held past the bottom land last too, the session
+/// among its own project's.
+#[test]
+pub(crate) fn column_384_a_group_and_a_session_land_last_in_a_full_column() {
+    let mut column = column_384_full("column-384-session");
+    let app = &mut column.app;
+    let accent = app.store.theme.palette().accent;
+    let below = egui::pos2(60.0, 835.0);
+    let group = app.create_named_project_group("仕事".into());
+    let ctx = egui::Context::default();
+    let held = column_384_hold(app, &ctx, "仕事", below);
+    assert_eq!(column_384_lines(&held, accent).len(), 1);
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    let ends_with = app.project_column_tree().last().map(ColumnItem::id);
+    assert_eq!(ends_with, Some(group));
+
+    // alpha last and open: its rows end the column.
+    assert!(app.apply_column_drop(column.alpha, ColumnDrop::Top { before: None }));
+    app.reveal_in_column(crate::app::session_crumb::CrumbStep::Project(column.alpha));
+    let ctx = egui::Context::default();
+    for _ in 0..60 {
+        sidebar_302_frame(app, &ctx, Vec::new());
+    }
+    let rows = |app: &OperonApp| {
+        app.project_tab_sessions(column.alpha)
+            .iter()
+            .map(|session| session.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(app), [column.first, column.second, column.third]);
+    let held = column_384_hold(app, &ctx, "一番目", below);
+    let lines = column_384_lines(&held, accent);
+    let last = column_rect(&held, "三番目").expect("the last row");
+    assert_eq!(lines.len(), 1, "the last place is marked: {lines:?}");
+    assert!(lines[0].1 > last.bottom());
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    assert_eq!(rows(app), [column.second, column.third, column.first]);
+}
+
+/// A full column scrolled to its end keeps room below its last row: a right
+/// click there offers what the + does.
+#[test]
+pub(crate) fn column_384_a_full_column_keeps_room_below_its_last_row() {
+    let mut column = column_384_full("column-384-room");
+    let app = &mut column.app;
+    let ctx = egui::Context::default();
+    let below = egui::pos2(60.0, 835.0);
+    column_384_hold(app, &ctx, "alpha", below);
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    let output = sidebar_302_settled(app, &ctx);
+    let last = column_rect(&output, "alpha").expect("the last project");
+    let at = egui::pos2(60.0, last.bottom() + 20.0);
+    sidebar_302_click(app, &ctx, at, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(app, &ctx, Vec::new());
+    for choice in COLUMN_ADD_CHOICES {
+        assert_eq!(menu_331_entry(&menu, choice.label()).0, choice.icon());
+    }
+}
+
+/// The history list's projects: a release past its bottom is the last place,
+/// and one beside it is none.
+#[test]
+pub(crate) fn column_384_the_history_list_takes_a_project_last() {
+    let mut column = ArrangedColumn::new("column-384-history");
+    let context = egui::Context::default();
+    let height = 700.0;
+    for (to, moved) in [
+        (egui::pos2(400.0, height + 20.0), false),
+        (egui::pos2(60.0, height + 20.0), true),
+    ] {
+        let texts = column_181_settled(&mut column.app, &context, height);
+        let from = column_181_grip(&texts, "alpha");
+        column_181_drag(&mut column.app, &context, height, from, to);
+        let ends_with = column.app.project_column_tree().last().map(ColumnItem::id);
+        assert_eq!(ends_with == Some(column.alpha), moved, "released at {to:?}");
+    }
+}
+
+/// A project just added is on screen whatever the column was showing: a
+/// filter that would leave it out is cleared, and the column scrolls to it.
+#[test]
+pub(crate) fn column_384_an_added_project_is_on_screen() {
+    type Add = fn(&mut OperonApp, PathBuf);
+    let ways: [(&str, Add); 4] = [
+        ("the column", |app, path| {
+            app.apply_column_project_folder(Some(path));
+        }),
+        ("a drop", |app, path| {
+            assert!(app.add_project_path(path));
+        }),
+        ("the launch sheet", |app, path| {
+            app.apply_launch_project_folder(Some(path));
+            app.launch_sheet_open = false;
+        }),
+        ("a scan", |app, path| {
+            let workspace = path.parent().unwrap().to_path_buf();
+            app.finish_workspace_import(workspace, vec![path], false);
+        }),
+    ];
+    for (way, add) in ways {
+        for filtered in [false, true] {
+            let mut column = column_384_full("column-384-added");
+            let app = &mut column.app;
+            let path = column.data_file.parent().unwrap().join("added");
+            fs::create_dir_all(&path).unwrap();
+            let ctx = egui::Context::default();
+            sidebar_302_settled(app, &ctx);
+            let over = egui::pos2(60.0, 400.0);
+            for _ in 0..30 {
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::default(),
+                };
+                sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(over), wheel]);
+            }
+            // The wheel's own glide ends first: it outranks a scroll asked for.
+            for _ in 0..60 {
+                sidebar_302_frame(app, &ctx, Vec::new());
+            }
+            let output = sidebar_302_settled(app, &ctx);
+            assert!(column_rect(&output, "z39").is_some(), "scrolled to the end");
+            if filtered {
+                app.toggle_agent_filter(session_agent_filter_index("grok"));
+            }
+
+            add(app, path);
+            for _ in 0..60 {
+                sidebar_302_frame(app, &ctx, Vec::new());
+            }
+            let output = sidebar_302_settled(app, &ctx);
+            let shown = column_rect(&output, "added");
+            assert!(
+                shown.is_some_and(|rect| rect.top() > 0.0 && rect.bottom() < 820.0),
+                "added from {way}, filtered: {filtered}: {shown:?}"
+            );
+            assert!(!app.has_session_filters());
+        }
+    }
+}
+
+/// A filter the added project's sessions match is left on: a registered
+/// folder opened again is listed by it already.
+#[test]
+pub(crate) fn column_384_a_filter_that_lists_the_project_stays() {
+    let mut column = column_384_full("column-384-filter");
+    let app = &mut column.app;
+    let path = column.data_file.parent().unwrap().join("alpha");
+    let path = path.canonicalize().unwrap();
+    for project in &mut app.store.projects {
+        if project.id == column.alpha {
+            project.path = path.clone();
+        }
+    }
+    let ctx = egui::Context::default();
+    sidebar_302_settled(app, &ctx);
+    app.toggle_agent_filter(session_agent_filter_index("codex"));
+    app.apply_column_project_folder(Some(path.clone()));
+    assert!(app.has_session_filters(), "alpha's Codex rows match");
+    app.clear_session_filters();
+    app.toggle_agent_filter(session_agent_filter_index("grok"));
+    app.apply_column_project_folder(Some(path));
+    assert!(!app.has_session_filters(), "nothing of alpha's matches");
 }

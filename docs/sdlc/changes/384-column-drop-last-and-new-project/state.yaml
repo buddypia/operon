@@ -1,0 +1,49 @@
+# Change 384: two reports from one person about the left column (2026-12-23).
+#
+# 1. 「左ペインのプロジェクトとかセッションを最後にD&Dして配置することができない」
+#    In a column that fills its height, the line for the last place was drawn
+#    just outside the column's clip (y=814 against a bottom of 813, measured),
+#    and a drag past the bottom was read as nowhere, so neither the mark nor the
+#    drop was there. Below a group that ends the column there was no place at
+#    all: every height was still inside the group's block.
+#
+#    The fix: a drag level with the column but past its top or bottom counts as
+#    at that edge (column_drag_pos), on the session page's column and on the
+#    history list; the column always keeps COLUMN_TAIL_H below its last row; and
+#    a line among a group's members is set in, because the group's last place
+#    and the one after the group are drawn at one height.
+#
+# 2. 「左ペインでプロジェクトを新規作成しても左ペインでセッションを生成しない限り
+#    プロジェクトが表示されない」
+#    While a status or agent filter is on, a project with no matching session is
+#    left out of the column, which is every new project. Without a filter it
+#    joined at the top, out of view in a column scrolled down.
+#
+#    The fix: adding a project clears a filter that would leave it out and
+#    scrolls the column to it (show_added_project), from the column, a drop, the
+#    launch sheet and a workspace scan. This replaces the spec's 「While a filter
+#    is on it is listed only if it matches」. Whether the person had a filter on
+#    was not asked; both causes were reproduced in tests. A project added from a
+#    paired phone leaves the Mac's filter as it is.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "1 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "session-column project-list"
+  remaining: "none"
+
+resume: "Landed on the person's instruction (2026-12-23, 「PRまで進めてコミットPRマージして」); package from main with bash scripts/package-macos.sh when the person asks."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; all 6 column_384_ tests pass; CI passed the whole suite and every obligation on 7b22a70, before main (change 382) was taken in; here, at load average 107 to 263, two full runs failed 18 and 9 timing, tmux and process tests, and the 4 that kept failing (an_agent_starts_only, backlog_346_recheck_tools, chal2_b6, the_mutation_sweep_template) fail the same way on the binary from before this change, where starting /bin/sh took 5 s"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9420 is diagnose (read-only) and already over that tier on main at 9414; modules and approval_escapes are warn and main's"
+  release-binary: "machine passed yes: src/app.rs, src/app, src/config.rs and src/ui are release sources, so the installed application goes stale; package from main with bash scripts/package-macos.sh after landing"
+  failing-test-first: "machine passed before the fix the first five column_384_ tests all failed, for the reasons above"
+  guards-verified-by-mutation: "machine passed 7 of 7 caught: python3 docs/sdlc/changes/384-column-drop-last-and-new-project/mutations.py; the first sweep missed no-room-below-the-last-row, which column_384_a_full_column_keeps_room_below_its_last_row now catches"
