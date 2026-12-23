@@ -108961,6 +108961,67 @@ pub(crate) fn backlog_346_concurrent_move_here_has_exactly_one_winner() {
     discard_worktree_fixture(&root);
 }
 
+/// Change 380 (#68): a working copy that reads the claims after a rival's
+/// `move_here` posted, but before the rival withdrew main's claim, sees main's
+/// claim and the rival's together. The rival's claim is a contender, not part
+/// of what is being moved, so the late copy loses — before, it counted every
+/// claim it first read as main's and won beside the rival.
+#[test]
+pub(crate) fn backlog_380_a_late_move_here_loses_to_a_rival_already_posted() {
+    let root = backlog_fixture("backlog-380-late-move");
+    let repository = backlog_repository(&root);
+    let item = backlog_add(&root, "遅れて読んだ移し合い", "problem", [8, 8, 8]);
+    let number = item.to_string();
+    let (code, out, err) = backlog_run_in(&root, &repository, &[], &["claim", &number]);
+    assert_eq!(code, 0, "{out}{err}");
+    let late = backlog_working_copy(&repository, "late-b");
+    // The rival posted its claim and has not yet withdrawn main's.
+    backlog_hold(&root, item, "rival-a", 0);
+
+    let (code, out, err) = backlog_run_in(&root, &late, &[], &["claim", &number]);
+    assert_eq!(
+        code, 3,
+        "先に投稿した作業ツリーがあるのに移管に勝っています: {out}{err}"
+    );
+    assert!(err.contains("rival-a"), "{err}");
+    let holders = backlog_holders(&root, item);
+    assert!(
+        !holders.iter().any(|holder| holder == "late-b"),
+        "負けた作業ツリーの着手が残っています: {holders:?}"
+    );
+    assert!(
+        holders.iter().any(|holder| holder == "rival-a"),
+        "{holders:?}"
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Change 380 (#61): the runner every test binary goes through, and the file
+/// that names it, are what the gates run, so editing them is the paused
+/// gate-configuration surface. The runner named in .cargo/config.toml is read
+/// rather than retyped, so a rename that leaves risk.yaml behind fails here.
+#[test]
+pub(crate) fn gate_runner_380_the_suite_runner_is_gate_configuration() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let config = fs::read_to_string(root.join(".cargo/config.toml")).unwrap();
+    let runner = config
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("runner = "))
+        .expect(".cargo/config.toml に runner がありません")
+        .trim_matches('"');
+    let risk = fs::read_to_string(root.join("docs/sdlc/risk.yaml")).unwrap();
+    let gate = risk
+        .lines()
+        .find(|line| line.trim_start().starts_with("gate-configuration:"))
+        .expect("docs/sdlc/risk.yaml に gate-configuration の行がありません");
+    for path in [runner, ".cargo/config.toml"] {
+        assert!(
+            gate.split([',', ' ', '"']).any(|p| p == path),
+            "テストの実行器 {path} が gate-configuration に入っていません"
+        );
+    }
+}
+
 /// Change 346 (#6): on a multi-commit branch, `scripts/check-review.sh` warns
 /// with the cumulative merge-base digest when a commit records only the single
 /// commit's digest, accepts the cumulative branch digest directly (so landing

@@ -1,0 +1,14 @@
+# The evidence for change 380. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1 failed on main: a working copy that read the claims after a rival posted
+# won the move beside it and withdrew the rival's claim. R2 is the existing race
+# and rival test the fix must keep, R3 pins #61's classification, and I1 mutates
+# each claim in turn.
+digest: "f474add1e47b7e4a"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked backlog_380_a_late_move_here_loses_to_a_rival_already_posted
+  - R2 empirical-test :: cargo test --locked backlog_346_concurrent_move_here_has_exactly_one_winner
+  - R3 empirical-test :: cargo test --locked gate_runner_380_the_suite_runner_is_gate_configuration
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/380-backlog-claim-and-gate-runner/mutations.py
