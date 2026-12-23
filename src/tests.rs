@@ -16541,6 +16541,334 @@ pub(crate) fn runtime_381_a_hook_starts_the_shell_itself() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// Claude Code gives a hook's command to `/bin/sh`, unless the entry has `args`:
+/// then it starts the script itself, whatever its path holds, and the script
+/// learns its event from the argument. So does the copy it hands over to, which
+/// may be an older one that knows the environment alone.
+#[test]
+pub(crate) fn runtime_381_claude_starts_the_hook_itself() {
+    let root = temporary_directory("hook args 381");
+    let data_file = root.join("store-v2.json");
+    let claude_root = claude_config_root(&root.join("home"));
+    fs::create_dir_all(&claude_root).unwrap();
+    let socket = hook_socket_path(&data_file);
+    let (_listener, events) = HookListener::bind(&socket, None).unwrap();
+    write_hook_runtime(&data_file, &socket, &[CliProvider::Claude]).unwrap();
+    let handler_of = |event: &str| {
+        let settings = read_json(&claude_settings_in(&claude_root));
+        let groups = settings["hooks"][event].as_array().unwrap().clone();
+        assert_eq!(groups.len(), 1, "{event}: {groups:?}");
+        groups[0]["hooks"][0].clone()
+    };
+    install_claude_hooks(&data_file, &claude_root, false).unwrap();
+    let script = hook_script_path(&data_file, CliProvider::Claude);
+    for (event, _) in hook_events(CliProvider::Claude) {
+        let handler = handler_of(event);
+        assert_eq!(handler["command"], script.display().to_string());
+        assert_eq!(handler["args"], serde_json::json!([event]));
+    }
+
+    let post = |endpoint: PathBuf| {
+        let handler = handler_of("Stop");
+        let mut command = Command::new(handler["command"].as_str().unwrap());
+        command.arg(handler["args"][0].as_str().unwrap());
+        command.env_remove(HOOK_EVENT_ENV);
+        let pane = HookEnvironment {
+            session: "pane-381".to_owned(),
+            launch_token: "tok".to_owned(),
+            endpoint,
+            socket: socket.clone(),
+            executable: None,
+        };
+        command.envs(pane.variables());
+        let payload = root.join("payload.json");
+        fs::write(&payload, r#"{"session_id":"conv-1"}"#).unwrap();
+        command.stdin(fs::File::open(&payload).unwrap());
+        run_command_with_timeout(&mut command, PATIENCE_381).unwrap()
+    };
+    let output = post(hook_endpoint_path(&data_file));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    let event = events.recv_timeout(PATIENCE_381).unwrap();
+    assert_eq!((&*event.event, &*event.session), ("Stop", "pane-381"));
+
+    let other = root.join("another install").join("store-v2.json");
+    let older = hook_script_path(&other, CliProvider::Claude);
+    fs::create_dir_all(older.parent().unwrap()).unwrap();
+    fs::write(&older, format!("printf %s \"${HOOK_EVENT_ENV}\"\n")).unwrap();
+    fs::set_permissions(&older, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = post(hook_endpoint_path(&other));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Stop");
+
+    // An older Claude Code found at a later start gets the shell's form back.
+    install_claude_hooks_with_mode(
+        &data_file,
+        &claude_root,
+        false,
+        StatusLineMode::Off,
+        false,
+        false,
+    )
+    .unwrap();
+    for (event, _) in hook_events(CliProvider::Claude) {
+        let handler = handler_of(event);
+        let shell = hook_managed_command(&script, CliProvider::Claude, event);
+        assert_eq!(handler["command"], shell);
+        assert_eq!(handler.get("args"), None);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// An agent starts the scripts by their path at any moment, also while Operon
+/// writes them again: there is no moment at which one of them cannot be started.
+#[test]
+pub(crate) fn runtime_381_a_script_can_be_started_while_it_is_written_again() {
+    let root = temporary_directory("rewrite 381");
+    let data_file = root.join("store-v2.json");
+    let socket = root.join("hook.sock");
+    let providers = [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini];
+    let write = || write_hook_runtime(&data_file, &socket, &providers).unwrap();
+    write();
+    let scripts = providers
+        .iter()
+        .map(|provider| hook_script_path(&data_file, *provider))
+        .chain([
+            statusline_script_path(&data_file),
+            antigravity_statusline_script_path(&data_file),
+        ])
+        .collect::<Vec<_>>();
+    let done = AtomicBool::new(false);
+    let refused = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut refused = HashSet::new();
+            while !done.load(Ordering::Acquire) {
+                refused.extend(scripts.iter().filter(|script| !is_executable_file(script)));
+            }
+            refused
+        });
+        for _ in 0..30 {
+            write();
+        }
+        done.store(true, Ordering::Release);
+        watcher.join().unwrap()
+    });
+    assert!(refused.is_empty(), "could not be started: {refused:?}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The usage reader's command is a line for a shell, and the data directory's
+/// path has a space in it, or whatever else the person's folder is called. An
+/// entry an older build wrote bare never ran; the next start puts it right and
+/// keeps what the person added to it. A line of the person's own with the reader
+/// in it stays as they wrote it.
+#[test]
+pub(crate) fn runtime_381_a_bare_usage_reader_is_put_right() {
+    let root = temporary_directory("usage reader's 381");
+    let data_file = root.join("store-v2.json");
+    let home = root.join("home");
+    let claude_root = claude_config_root(&home);
+    fs::create_dir_all(&claude_root).unwrap();
+    let antigravity = antigravity_settings_path(&home);
+    fs::create_dir_all(antigravity.parent().unwrap()).unwrap();
+    let run = |settings: &Path| {
+        let line = read_json(settings)["statusLine"]["command"].clone();
+        let mut command = Command::new("/bin/bash");
+        command.args(["--posix", "-c", line.as_str().unwrap()]);
+        command.env_remove(HOOK_ENDPOINT_ENV);
+        command.stdin(std::process::Stdio::null());
+        run_command_with_timeout(&mut command, PATIENCE_381).unwrap()
+    };
+    for mode in [
+        StatusLineMode::TelemetrySilent,
+        StatusLineMode::OperonDisplay,
+        StatusLineMode::WrapExisting,
+    ] {
+        for (settings, script) in [
+            (
+                claude_settings_in(&claude_root),
+                statusline_script_path(&data_file),
+            ),
+            (
+                antigravity.clone(),
+                antigravity_statusline_script_path(&data_file),
+            ),
+        ] {
+            let install = |remove_only: bool| {
+                if settings == antigravity {
+                    install_antigravity_hooks_with_mode(&data_file, &home, remove_only, mode)
+                } else {
+                    install_claude_hooks_with_mode(
+                        &data_file,
+                        &claude_root,
+                        remove_only,
+                        mode,
+                        true,
+                        true,
+                    )
+                }
+                .unwrap()
+            };
+            let entry = |command: &str| {
+                let entry = serde_json::json!({
+                    "statusLine": { "type": "command", "command": command, "padding": 2 }
+                });
+                fs::write(&settings, entry.to_string()).unwrap();
+                entry["statusLine"].clone()
+            };
+            let slot = || read_json(&settings)["statusLine"].clone();
+            entry(&script.display().to_string());
+            assert_eq!(
+                install(false),
+                StatusLineInstallState::Installed,
+                "{mode:?}"
+            );
+            let written = slot();
+            assert_eq!(written["command"], statusline_command(&script), "{mode:?}");
+            assert_eq!(written["padding"], 2, "{mode:?}");
+            let output = run(&settings);
+            assert!(output.status.success(), "{mode:?}: {output:?}");
+            // The path is quoted, and still known for Operon's own.
+            assert_eq!(
+                install(false),
+                StatusLineInstallState::Installed,
+                "{mode:?}"
+            );
+            assert_eq!(slot(), written, "{mode:?}");
+            install(true);
+            assert_eq!(slot(), serde_json::Value::Null, "{mode:?}");
+
+            let own = entry(&format!("tee /dev/null | {}", statusline_command(&script)));
+            fs::write(&script, "").unwrap();
+            for remove_only in [false, true] {
+                install(remove_only);
+                assert_eq!(slot(), own, "{mode:?}, {remove_only}");
+            }
+            // The reader in it says what the mode has it say.
+            let says = match mode {
+                StatusLineMode::WrapExisting => StatusLineMode::TelemetrySilent,
+                mode => mode,
+            };
+            let reader = if settings == antigravity {
+                antigravity_statusline_script_for(says, None)
+            } else {
+                statusline_script_for(says, None)
+            };
+            assert_eq!(fs::read_to_string(&script).unwrap(), reader, "{mode:?}");
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Every Claude Code on the person's path reads the one settings file, so the
+/// oldest of them decides, and the decision reaches the file of every account.
+#[test]
+pub(crate) fn runtime_381_the_oldest_claude_on_the_path_decides() {
+    let root = temporary_directory("claudes-381");
+    let home = root.join("home");
+    let work = root.join("claude-work");
+    fs::create_dir_all(claude_config_root(&home)).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let mut accounts = AgentAccounts::default();
+    register_account(&mut accounts, "claude", "仕事", &work).unwrap();
+    let data_file = root.join("data").join("store-v2.json");
+    let folder = |version: &str| {
+        let folder = root.join("Caskroom").join(version);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("claude"), "").unwrap();
+        fs::set_permissions(folder.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        folder
+    };
+    let (new, old) = (folder("2.1.357"), folder("2.1.100"));
+    let empty = root.join("empty");
+    let tools = ToolStatus {
+        git: true,
+        tmux: true,
+        codex: false,
+        claude: true,
+        antigravity: false,
+        opencode: false,
+        grok: false,
+        gh: false,
+    };
+    for (path, takes_args) in [
+        (vec![&empty, &new], true),
+        (vec![&new, &old], false),
+        (vec![&empty], false),
+    ] {
+        let path = std::env::join_paths(path).unwrap();
+        apply_hooks_with_settings(
+            &data_file,
+            &home,
+            &root.join("hook.sock"),
+            &tools,
+            &HookSettings {
+                enabled: true,
+                ..HookSettings::default()
+            },
+            &accounts,
+            Some(&path),
+        );
+        for directory in [&claude_config_root(&home), &work] {
+            let settings = read_json(&claude_settings_in(directory));
+            let handler = &settings["hooks"]["Stop"][0]["hooks"][0];
+            assert_eq!(
+                handler.get("args").is_some(),
+                takes_args,
+                "{path:?}: {handler}"
+            );
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A Claude Code before 2.1.139 gives `command` to a shell and drops `args`, so
+/// the entry has them only for one that is known to be newer. It is not started
+/// to be asked: a CLI that needs seconds to start would be taken for none.
+#[test]
+pub(crate) fn runtime_381_only_a_claude_known_to_take_args_gets_them() {
+    let root = temporary_directory("claude-version-381");
+    let program = |path: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "").unwrap();
+        path
+    };
+    for (path, takes) in [
+        ("share/claude/versions/2.1.139", true),
+        ("share/claude/versions/2.1.138", false),
+        ("share/claude/versions/2.10.0", true),
+        ("share/claude/versions/1.9.999", false),
+        ("Caskroom/claude-code/2.1.357/claude", true),
+        ("Caskroom/claude-code/2.0.9/claude", false),
+        // The version of something else.
+        ("node/22.3.0/bin/claude", false),
+        ("shims/claude", false),
+    ] {
+        assert_eq!(claude_takes_hook_args(&program(path)), takes, "{path}");
+    }
+    let npm = "node/22.3.0/lib/node_modules/@anthropic-ai/claude-code";
+    let installed = program(&format!("{npm}/bin/claude.exe"));
+    for (package, takes) in [
+        (
+            r#"{"name":"@anthropic-ai/claude-code","version":"2.1.357"}"#,
+            true,
+        ),
+        (
+            r#"{"name":"@anthropic-ai/claude-code","version":"2.1.9"}"#,
+            false,
+        ),
+        (r#"{"name":"someone-elses","version":"9.9.9"}"#, false),
+    ] {
+        fs::write(root.join(npm).join("package.json"), package).unwrap();
+        assert_eq!(claude_takes_hook_args(&installed), takes, "{package}");
+    }
+    let link = root.join("claude");
+    std::os::unix::fs::symlink(root.join("share/claude/versions/2.1.139"), &link).unwrap();
+    assert!(claude_takes_hook_args(&link));
+    assert!(!claude_takes_hook_args(Path::new("operon-no-such-claude")));
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Ctrl with a mark is the control code with no letter, also in a pane drawn
 /// from captured text. With Option the mark arrives as text, so naming the key
 /// too would type it twice.
@@ -38780,8 +39108,9 @@ pub(crate) fn the_installed_usage_reader_posts_a_reading_end_to_end() {
     assert_eq!(settings["statusLine"]["type"].as_str(), Some("command"));
 
     let post = |payload: &str, stamp: &Path| {
-        let mut child = Command::new("/bin/sh");
-        child.arg(&command);
+        // As Claude Code runs it: a line for a shell, not a file's name.
+        let mut child = Command::new("/bin/bash");
+        child.args(["--posix", "-c", &command]);
         for (key, value) in &environment {
             child.env(key, value);
         }
@@ -41971,7 +42300,8 @@ pub(crate) fn the_usage_reader_reaches_every_account_and_survives_a_toggle() {
             .map(str::to_owned)
     };
     let own = home.join(".claude");
-    let ours = Some(statusline_script_path(&data_file).display().to_string());
+    let reader = statusline_script_path(&data_file);
+    let ours = Some(statusline_command(&reader));
 
     let installs = apply(true);
     assert_eq!(
@@ -124180,6 +124510,7 @@ pub(crate) fn statusline_wrap_existing_preserves_user_output_forwards_telemetry_
         false,
         StatusLineMode::WrapExisting,
         true,
+        true,
     )
     .unwrap();
     assert_eq!(
@@ -124228,6 +124559,7 @@ pub(crate) fn statusline_wrap_existing_preserves_user_output_forwards_telemetry_
         &claude_root,
         true,
         StatusLineMode::WrapExisting,
+        true,
         true,
     )
     .unwrap();

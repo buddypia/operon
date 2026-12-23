@@ -3,8 +3,8 @@ runtime and must turn its test red.
 
 The tests that talk to a tmux server return at once where there is no tmux, as
 on the CI runner, and nothing they guard could be caught there. Their mutations
-run only where tmux is on the PATH, and with them the six that the runner has no
-time left for.
+run only where tmux is on the PATH, and with them those that the runner has no time
+left for.
 """
 
 import shutil
@@ -36,6 +36,7 @@ INPUT = ROOT / "src/text_input.rs"
 PANE = ROOT / "src/ui/terminal.rs"
 RELAUNCH = ROOT / "src/app/relaunch.rs"
 OUTPUT = ROOT / "src/app/terminal_output.rs"
+HOOKS = ROOT / "src/tmux/hooks.rs"
 MUTATIONS = {
     "an-old-server-is-connected-to": (
         CONNECTION,
@@ -101,11 +102,16 @@ if shutil.which("tmux"):
         "runtime_381_quitting_waits_for_input_on_its_way",
         "runtime_381_typing_keeps_its_order_from_pane_to_pane",
         "runtime_381_no_text_is_too_long_for_tmux",
+        "runtime_381_a_bare_usage_reader_is_put_right",
+        "runtime_381_a_script_can_be_started_while_it_is_written_again",
         "runtime_381_a_hung_session_is_ended_off_the_frame",
         "runtime_381_a_paste_at_once_is_one_paste",
         "runtime_381_any_prefix_is_a_key",
+        "runtime_381_claude_starts_the_hook_itself",
+        "runtime_381_only_a_claude_known_to_take_args_gets_them",
         "runtime_381_every_key_reaches_the_program",
         "runtime_381_the_find_bar_follows_a_scrolled_pane_at_its_limit",
+        "runtime_381_the_oldest_claude_on_the_path_decides",
     ]
     MUTATIONS |= {
         "the-find-bar-takes-no-room": (
@@ -227,6 +233,56 @@ if shutil.which("tmux"):
             ENGINE,
             "        egui::Key::Escape => Some(encode_csi_u(27, egui::Modifiers::NONE)),\n",
             "        egui::Key::Escape => Some(vec![0x1b]),\n",
+        ),
+        "claude-starts-a-shell-for-the-hook": (
+            HOOKS,
+            "            let command = if takes_args {\n",
+            "            let command = if takes_args && event.is_empty() {\n",
+        ),
+        "the-event-stays-with-the-first-script": (
+            HOOKS,
+            "  export {HOOK_EVENT_ENV}=\"$1\"\n",
+            "  {HOOK_EVENT_ENV}=\"$1\"\n",
+        ),
+        "an-old-claude-is-given-args": (
+            HOOKS,
+            "    version.is_some_and(|version| version >= CLAUDE_HOOK_ARGS_SINCE)\n",
+            "    version.is_none_or(|version| version >= CLAUDE_HOOK_ARGS_SINCE)\n",
+        ),
+        "one-new-claude-is-enough": (
+            HOOKS,
+            "    found.peek().is_some() && found.all(|program| claude_takes_hook_args(&program))\n",
+            "    found.peek().is_some() && found.any(|program| claude_takes_hook_args(&program))\n",
+        ),
+        "a-persons-line-is-taken-for-an-old-entry": (
+            HOOKS,
+            "        Some(command) if command == statusline_command(script) => StatusLineSlot::Ours,\n",
+            "        Some(command) if command.contains(&statusline_command(script)) => StatusLineSlot::Ours,\n",
+        ),
+        "a-quoted-reader-is-somebody-elses": (
+            HOOKS,
+            "        Some(command) if command == statusline_command(script) => StatusLineSlot::Ours,\n",
+            "",
+        ),
+        "a-bare-usage-reader-stays-bare": (
+            HOOKS,
+            "        settings[\"statusLine\"][\"command\"] = statusline_command(script).into();\n",
+            "        settings[\"statusLine\"][\"command\"] = script.display().to_string().into();\n",
+        ),
+        "a-script-lands-before-it-can-be-started": (
+            HOOKS,
+            "        |file| {\n"
+            "            file.set_permissions(fs::Permissions::from_mode(0o755))?;\n"
+            "            file.sync_all()\n"
+            "        },\n"
+            "        |directory| directory.sync_all(),\n"
+            "    )?\n"
+            "    .accept_best_effort_dir_sync();\n",
+            "        |file| file.sync_all(),\n"
+            "        |directory| directory.sync_all(),\n"
+            "    )?\n"
+            "    .accept_best_effort_dir_sync();\n"
+            "    fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;\n",
         ),
         "a-match-stays-where-the-text-was": (
             OUTPUT,

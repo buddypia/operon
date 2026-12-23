@@ -4414,8 +4414,16 @@ impl OperonApp {
         let accounts = self.accounts.clone();
         let desired = self.hook_settings.clone();
         self.spawn_background(BackgroundKey::HookApply, move || {
-            let (installs, _) =
-                apply_hooks_with_settings(&data_file, &home, &socket, &tools, &desired, &accounts);
+            let command_path = current_command_path();
+            let (installs, _) = apply_hooks_with_settings(
+                &data_file,
+                &home,
+                &socket,
+                &tools,
+                &desired,
+                &accounts,
+                command_path.as_deref(),
+            );
             BackgroundResult::HooksApplied { installs }
         });
     }
