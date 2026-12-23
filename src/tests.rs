@@ -121728,3 +121728,313 @@ fn closing_a_file_returns_to_the_tab_it_was_opened_from() {
 
     fs::remove_dir_all(&root).ok();
 }
+
+// ── Change 384: a drag lands last, and an added project is on screen ────────
+
+/// Change 181's column on the session page, with enough empty projects,
+/// `z00` to `z39`, to run past the bottom of the window.
+#[cfg(test)]
+fn column_384_full(label: &str) -> ArrangedColumn {
+    let mut column = ArrangedColumn::new(label);
+    let root = column.data_file.parent().unwrap().to_path_buf();
+    for n in 0..40 {
+        let name = format!("z{n:02}");
+        column.app.store.projects.push(Project {
+            id: Uuid::new_v4(),
+            path: root.join(&name),
+            name,
+            added_at: 0,
+        });
+    }
+    for session in &mut column.app.store.sessions {
+        session.status = SessionStatus::Active;
+    }
+    column.app.page = Page::Sessions;
+    column.app.session_library_open = false;
+    column.app.show_session_inspector = false;
+    column
+}
+
+/// Takes hold of `name` in the column and holds it at `to` until the column
+/// has scrolled as far as it goes; the last frame.
+#[cfg(test)]
+fn column_384_hold(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    name: &str,
+    to: egui::Pos2,
+) -> egui::FullOutput {
+    let output = sidebar_302_settled(app, ctx);
+    let from = column_rect(&output, name).expect("the handle").center();
+    sidebar_302_frame(
+        app,
+        ctx,
+        vec![
+            egui::Event::PointerMoved(from),
+            column_181_button(from, true),
+        ],
+    );
+    for step in 1..=4 {
+        let pos = from + (to - from) * (step as f32 / 4.0);
+        sidebar_302_frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    for _ in 0..120 {
+        sidebar_302_frame(app, ctx, Vec::new());
+    }
+    sidebar_302_frame(app, ctx, Vec::new())
+}
+
+/// The drop lines the column shows, as (left end, height): one its clip cuts
+/// off is not shown.
+#[cfg(test)]
+fn column_384_lines(output: &egui::FullOutput, accent: Color32) -> Vec<(f32, f32)> {
+    let right = column_right(output);
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::LineSegment { points, stroke }
+                if stroke.color == accent
+                    && stroke.width == 2.0
+                    && points[0].y == points[1].y
+                    && points[0].x < right
+                    && clipped.clip_rect.y_range().contains(points[0].y - 1.0)
+                    && clipped.clip_rect.y_range().contains(points[0].y + 1.0) =>
+            {
+                Some((points[0].x, points[0].y))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A project held past the bottom of a full column is marked, and lands,
+/// last; below a group that ends the column it stays out of the group, and
+/// on the group's last member it goes in, by a line set in as members are.
+#[test]
+pub(crate) fn column_384_a_project_lands_last_in_a_full_column() {
+    let mut column = column_384_full("column-384-project");
+    let app = &mut column.app;
+    let accent = app.store.theme.palette().accent;
+    let ctx = egui::Context::default();
+    let below = egui::pos2(60.0, 835.0);
+    let release = |at: egui::Pos2| vec![column_181_button(at, false)];
+
+    let held = column_384_hold(app, &ctx, "alpha", below);
+    let last = column_rect(&held, "z39").expect("scrolled to the end");
+    let lines = column_384_lines(&held, accent);
+    assert_eq!(lines.len(), 1, "the last place is marked: {lines:?}");
+    assert!(lines[0].1 > last.bottom(), "below the last project");
+    sidebar_302_frame(app, &ctx, release(below));
+    assert_eq!(
+        app.project_column_tree().last(),
+        Some(&ColumnItem::Project(column.alpha))
+    );
+
+    // A group that ends the column.
+    let member = app.store.projects.iter().find(|p| p.name == "z39");
+    let member = member.unwrap().id;
+    let group = app.create_named_project_group("仕事".into());
+    let into = ColumnDrop::Group {
+        group,
+        before: None,
+    };
+    assert!(app.apply_column_drop(member, into));
+    assert!(app.apply_column_drop(group, ColumnDrop::Top { before: None }));
+    let ctx = egui::Context::default();
+    let held = column_384_hold(app, &ctx, "beta", below);
+    let outside = column_384_lines(&held, accent);
+    assert_eq!(outside.len(), 1, "below the group is marked: {outside:?}");
+    let last = column_rect(&held, "z39").expect("the group's member");
+
+    // The member's lower half: the group's last place.
+    let inside = egui::pos2(below.x, last.center().y + 4.0);
+    let held = sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(inside)]);
+    let lines = column_384_lines(&held, accent);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].0,
+        outside[0].0 + PROJECT_GROUP_INDENT,
+        "a line set in says the project joins the group"
+    );
+
+    sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(below)]);
+    sidebar_302_frame(app, &ctx, release(below));
+    let tree = app.project_column_tree();
+    assert_eq!(tree.last(), Some(&ColumnItem::Project(column.beta)));
+    assert_eq!(
+        tree[tree.len() - 2],
+        ColumnItem::Group {
+            id: group,
+            members: vec![member]
+        },
+        "beta did not join the group"
+    );
+}
+
+/// A group and a session held past the bottom land last too, the session
+/// among its own project's.
+#[test]
+pub(crate) fn column_384_a_group_and_a_session_land_last_in_a_full_column() {
+    let mut column = column_384_full("column-384-session");
+    let app = &mut column.app;
+    let accent = app.store.theme.palette().accent;
+    let below = egui::pos2(60.0, 835.0);
+    let group = app.create_named_project_group("仕事".into());
+    let ctx = egui::Context::default();
+    let held = column_384_hold(app, &ctx, "仕事", below);
+    assert_eq!(column_384_lines(&held, accent).len(), 1);
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    let ends_with = app.project_column_tree().last().map(ColumnItem::id);
+    assert_eq!(ends_with, Some(group));
+
+    // alpha last and open: its rows end the column.
+    assert!(app.apply_column_drop(column.alpha, ColumnDrop::Top { before: None }));
+    app.reveal_in_column(crate::app::session_crumb::CrumbStep::Project(column.alpha));
+    let ctx = egui::Context::default();
+    for _ in 0..60 {
+        sidebar_302_frame(app, &ctx, Vec::new());
+    }
+    let rows = |app: &OperonApp| {
+        app.project_tab_sessions(column.alpha)
+            .iter()
+            .map(|session| session.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(app), [column.first, column.second, column.third]);
+    let held = column_384_hold(app, &ctx, "一番目", below);
+    let lines = column_384_lines(&held, accent);
+    let last = column_rect(&held, "三番目").expect("the last row");
+    assert_eq!(lines.len(), 1, "the last place is marked: {lines:?}");
+    assert!(lines[0].1 > last.bottom());
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    assert_eq!(rows(app), [column.second, column.third, column.first]);
+}
+
+/// A full column scrolled to its end keeps room below its last row: a right
+/// click there offers what the + does.
+#[test]
+pub(crate) fn column_384_a_full_column_keeps_room_below_its_last_row() {
+    let mut column = column_384_full("column-384-room");
+    let app = &mut column.app;
+    let ctx = egui::Context::default();
+    let below = egui::pos2(60.0, 835.0);
+    column_384_hold(app, &ctx, "alpha", below);
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    let output = sidebar_302_settled(app, &ctx);
+    let last = column_rect(&output, "alpha").expect("the last project");
+    let at = egui::pos2(60.0, last.bottom() + 20.0);
+    sidebar_302_click(app, &ctx, at, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(app, &ctx, Vec::new());
+    for choice in COLUMN_ADD_CHOICES {
+        assert_eq!(menu_331_entry(&menu, choice.label()).0, choice.icon());
+    }
+}
+
+/// The history list's projects: a release past its bottom is the last place,
+/// and one beside it is none.
+#[test]
+pub(crate) fn column_384_the_history_list_takes_a_project_last() {
+    let mut column = ArrangedColumn::new("column-384-history");
+    let context = egui::Context::default();
+    let height = 700.0;
+    for (to, moved) in [
+        (egui::pos2(400.0, height + 20.0), false),
+        (egui::pos2(60.0, height + 20.0), true),
+    ] {
+        let texts = column_181_settled(&mut column.app, &context, height);
+        let from = column_181_grip(&texts, "alpha");
+        column_181_drag(&mut column.app, &context, height, from, to);
+        let ends_with = column.app.project_column_tree().last().map(ColumnItem::id);
+        assert_eq!(ends_with == Some(column.alpha), moved, "released at {to:?}");
+    }
+}
+
+/// A project just added is on screen whatever the column was showing: a
+/// filter that would leave it out is cleared, and the column scrolls to it.
+#[test]
+pub(crate) fn column_384_an_added_project_is_on_screen() {
+    type Add = fn(&mut OperonApp, PathBuf);
+    let ways: [(&str, Add); 4] = [
+        ("the column", |app, path| {
+            app.apply_column_project_folder(Some(path));
+        }),
+        ("a drop", |app, path| {
+            assert!(app.add_project_path(path));
+        }),
+        ("the launch sheet", |app, path| {
+            app.apply_launch_project_folder(Some(path));
+            app.launch_sheet_open = false;
+        }),
+        ("a scan", |app, path| {
+            let workspace = path.parent().unwrap().to_path_buf();
+            app.finish_workspace_import(workspace, vec![path], false);
+        }),
+    ];
+    for (way, add) in ways {
+        for filtered in [false, true] {
+            let mut column = column_384_full("column-384-added");
+            let app = &mut column.app;
+            let path = column.data_file.parent().unwrap().join("added");
+            fs::create_dir_all(&path).unwrap();
+            let ctx = egui::Context::default();
+            sidebar_302_settled(app, &ctx);
+            let over = egui::pos2(60.0, 400.0);
+            for _ in 0..30 {
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::default(),
+                };
+                sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(over), wheel]);
+            }
+            // The wheel's own glide ends first: it outranks a scroll asked for.
+            for _ in 0..60 {
+                sidebar_302_frame(app, &ctx, Vec::new());
+            }
+            let output = sidebar_302_settled(app, &ctx);
+            assert!(column_rect(&output, "z39").is_some(), "scrolled to the end");
+            if filtered {
+                app.toggle_agent_filter(session_agent_filter_index("grok"));
+            }
+
+            add(app, path);
+            for _ in 0..60 {
+                sidebar_302_frame(app, &ctx, Vec::new());
+            }
+            let output = sidebar_302_settled(app, &ctx);
+            let shown = column_rect(&output, "added");
+            assert!(
+                shown.is_some_and(|rect| rect.top() > 0.0 && rect.bottom() < 820.0),
+                "added from {way}, filtered: {filtered}: {shown:?}"
+            );
+            assert!(!app.has_session_filters());
+        }
+    }
+}
+
+/// A filter the added project's sessions match is left on: a registered
+/// folder opened again is listed by it already.
+#[test]
+pub(crate) fn column_384_a_filter_that_lists_the_project_stays() {
+    let mut column = column_384_full("column-384-filter");
+    let app = &mut column.app;
+    let path = column.data_file.parent().unwrap().join("alpha");
+    let path = path.canonicalize().unwrap();
+    for project in &mut app.store.projects {
+        if project.id == column.alpha {
+            project.path = path.clone();
+        }
+    }
+    let ctx = egui::Context::default();
+    sidebar_302_settled(app, &ctx);
+    app.toggle_agent_filter(session_agent_filter_index("codex"));
+    app.apply_column_project_folder(Some(path.clone()));
+    assert!(app.has_session_filters(), "alpha's Codex rows match");
+    app.clear_session_filters();
+    app.toggle_agent_filter(session_agent_filter_index("grok"));
+    app.apply_column_project_folder(Some(path));
+    assert!(!app.has_session_filters(), "nothing of alpha's matches");
+}

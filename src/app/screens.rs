@@ -5916,7 +5916,7 @@ impl OperonApp {
                 ui.add_space(SPACE_SM);
             }
             if let Some(drag) = column_drag.filter(|drag| matches!(drag, ColumnDrag::Project(_))) {
-                let inside = pointer.filter(|pointer| view.contains(*pointer));
+                let inside = pointer.and_then(|pointer| column_drag_pos(pointer, view));
                 let slot = project_targets.slot(drag.moved(), inside);
                 self.ui_column_drop(ui, drag, &project_targets, slot, view.x_range(), SPACE_SM, false);
             }
@@ -8069,20 +8069,20 @@ impl OperonApp {
                     }
                 }
                 // The rest of the column, below every row, offers what the +
-                // does (change 319); the rows keep their own menus.
-                let rest = ui.available_rect_before_wrap();
-                if rest.height() > 0.0 {
-                    ui.allocate_rect(rest, egui::Sense::click())
-                        .context_menu(|ui| {
-                            if let Some(choice) = Self::ui_column_add_items(ui, palette) {
-                                column_add = Some(choice);
-                            }
-                        });
-                }
+                // does (change 319); the rows keep their own menus. A full
+                // column keeps some too, to drop below its last row.
+                let mut rest = ui.available_rect_before_wrap();
+                rest.max.y = rest.max.y.max(rest.min.y + COLUMN_TAIL_H);
+                ui.allocate_rect(rest, egui::Sense::click())
+                    .context_menu(|ui| {
+                        if let Some(choice) = Self::ui_column_add_items(ui, palette) {
+                            column_add = Some(choice);
+                        }
+                    });
                 // Over another project the drop is a move, not a reorder.
                 if let Some(drag) = drag.filter(|_| !over_other) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                    let pos = pointer.filter(|pos| view.contains(*pos));
+                    let pos = pointer.and_then(|pos| column_drag_pos(pos, view));
                     self.ui_project_column_drop(ui, drag, pos, (&targets, &session_targets), view);
                 }
             });

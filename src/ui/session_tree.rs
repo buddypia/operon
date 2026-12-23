@@ -378,6 +378,17 @@ pub(crate) fn drop_slot(y: f32, rects: &[egui::Rect]) -> usize {
         .unwrap_or(rects.len())
 }
 
+/// Where a drag held at `pointer` is over a column shown in `view`: level
+/// with it, and past its top or bottom, where the column scrolls, at that
+/// edge — so a release below the last row lands last (change 384). Beside the
+/// column is nowhere.
+pub(crate) fn column_drag_pos(pointer: egui::Pos2, view: egui::Rect) -> Option<egui::Pos2> {
+    view.x_range().contains(pointer.x).then(|| {
+        // Not `clamp`, which panics on a view squeezed to nothing.
+        egui::pos2(pointer.x, pointer.y.min(view.bottom()).max(view.top()))
+    })
+}
+
 /// The height of the line that marks `slot` among `rects`: halfway across
 /// the gap between two rows, or `gap / 2` outside the first or the last.
 pub(crate) fn slot_line_y(rects: &[egui::Rect], slot: usize, gap: f32) -> Option<f32> {

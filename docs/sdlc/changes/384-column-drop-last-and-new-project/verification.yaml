@@ -1,0 +1,14 @@
+# Change 384's evidence. F1 to F3: a project, a group and a session land last in
+# a full column, and in the history list. F4: an added project is on screen,
+# filtered or scrolled. I1: a filter that lists it stays. I2: a full column keeps
+# room below its last row. I3 undoes each part in turn.
+digest: "433d42d86368d5c6"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked column_384_a_project_lands_last_in_a_full_column
+  - F2 empirical-test :: cargo test --locked column_384_a_group_and_a_session_land_last_in_a_full_column
+  - F3 empirical-test :: cargo test --locked column_384_the_history_list_takes_a_project_last
+  - F4 empirical-test :: cargo test --locked column_384_an_added_project_is_on_screen
+  - I1 empirical-test :: cargo test --locked column_384_a_filter_that_lists_the_project_stays
+  - I2 empirical-test :: cargo test --locked column_384_a_full_column_keeps_room_below_its_last_row
+  - I3 empirical-mutation :: python3 docs/sdlc/changes/384-column-drop-last-and-new-project/mutations.py
