@@ -698,6 +698,30 @@ pub(crate) fn native_session_path_for_project(
     }
 }
 
+/// Rollout files for known Codex conversation ids. Each filename ends in its
+/// id, so nothing is opened and nothing is guessed. The newest wins.
+pub(crate) fn codex_rollout_paths_in(
+    sessions_root: &Path,
+    ids: &HashSet<&str>,
+) -> HashMap<String, PathBuf> {
+    let mut found = HashMap::new();
+    let recent = recent_jsonl_files_from_roots(
+        &[(String::new(), sessions_root.to_path_buf(), 5)],
+        usize::MAX,
+        FILE_SCAN_VISIT_LIMIT,
+    );
+    for (_, path) in recent.candidates {
+        let id = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(codex_session_id);
+        if let Some(id) = id.filter(|id| ids.contains(id.as_str())) {
+            found.entry(id).or_insert(path);
+        }
+    }
+    found
+}
+
 /// The readiness of a local transcript for native session resumption.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TranscriptResumeReadiness {

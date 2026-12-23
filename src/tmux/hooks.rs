@@ -192,6 +192,14 @@ pub(crate) fn hook_stdout_answer(provider: CliProvider, event: &str) -> Option<&
     }
 }
 
+/// The shell every generated script runs in, named so that starting it costs one
+/// start. On macOS `/bin/sh` is a launcher that starts the shell
+/// `/private/var/select/sh` names, bash 3.2 in POSIX mode, and an agent waits
+/// for its prompt, stop and permission hooks. On the machine change 381 was
+/// measured on, the launcher took 818–1112 ms (median) and this 58–92 ms; the
+/// shell and its mode are the same.
+const HOOK_SHELL: &str = "/bin/bash --posix";
+
 /// The first thing each generated script does: when the pane was started by
 /// another install, run that install's copy instead (change 362).
 ///
@@ -209,7 +217,7 @@ pub(crate) fn hook_handoff(script_name: &str) -> String {
     // reads this file.
     let parent = ["%/", "*"].concat();
     format!(
-        "own=\"${{{HOOK_ENDPOINT_ENV}{parent}}}/{script_name}\"\nif [ -n \"${HOOK_ENDPOINT_ENV}\" ] && [ \"$own\" != \"$0\" ] && [ -x \"$own\" ]; then\n  exec /bin/sh \"$own\"\nfi\n"
+        "own=\"${{{HOOK_ENDPOINT_ENV}{parent}}}/{script_name}\"\nif [ -n \"${HOOK_ENDPOINT_ENV}\" ] && [ \"$own\" != \"$0\" ] && [ -x \"$own\" ]; then\n  exec {HOOK_SHELL} \"$own\"\nfi\n"
     )
 }
 
@@ -274,7 +282,7 @@ esac
     };
     let handoff = hook_handoff(&hook_script_name(provider));
     format!(
-        r#"#!/bin/sh
+        r#"#!{HOOK_SHELL}
 # Operon agent status hook — generated file, rewritten on every launch.
 # Reports this pane's agent state to the Operon that started it. Never fails,
 # never blocks: every path exits 0 and the post is capped at 1.5 seconds.
@@ -347,7 +355,7 @@ pub(crate) fn hook_managed_command(script: &Path, provider: CliProvider, event: 
         None => "{ command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :".to_owned(),
     };
     format!(
-        "if [ -x '{script}' ]; then {HOOK_EVENT_ENV}='{event}' /bin/sh '{script}'; else {fallback}; fi"
+        "if [ -x '{script}' ]; then {HOOK_EVENT_ENV}='{event}' {HOOK_SHELL} '{script}'; else {fallback}; fi"
     )
 }
 
@@ -3824,7 +3832,7 @@ pub(crate) fn statusline_script_for(mode: StatusLineMode, wrapped_command: Optio
         (StatusLineMode::OperonDisplay, _) => posix_statusline_display_block(false),
         (StatusLineMode::WrapExisting, Some(cmd)) if !cmd.is_empty() => {
             let quoted = shell_single_quote(cmd);
-            format!("printf '%s' \"$payload\" | /bin/sh -c {quoted}\n")
+            format!("printf '%s' \"$payload\" | {HOOK_SHELL} -c {quoted}\n")
         }
         _ => String::new(),
     };
@@ -3834,7 +3842,7 @@ pub(crate) fn statusline_script_for(mode: StatusLineMode, wrapped_command: Optio
         "--connect-timeout 0.5 --max-time 1.5"
     };
     format!(
-        r#"#!/bin/sh
+        r#"#!{HOOK_SHELL}
 # Operon usage reader — generated file, rewritten on every launch.
 # Reads the rate limits and worktree context Claude Code already reports and
 # forwards them to the Operon that started this pane. Never fails, never blocks.
@@ -3914,7 +3922,7 @@ pub(crate) fn antigravity_statusline_script_for(
         (StatusLineMode::OperonDisplay, _) => posix_statusline_display_block(true),
         (StatusLineMode::WrapExisting, Some(cmd)) if !cmd.is_empty() => {
             let quoted = shell_single_quote(cmd);
-            format!("printf '%s' \"$payload\" | /bin/sh -c {quoted}\n")
+            format!("printf '%s' \"$payload\" | {HOOK_SHELL} -c {quoted}\n")
         }
         _ => String::new(),
     };
@@ -3924,7 +3932,7 @@ pub(crate) fn antigravity_statusline_script_for(
         "--connect-timeout 0.5 --max-time 1.5"
     };
     format!(
-        r#"#!/bin/sh
+        r#"#!{HOOK_SHELL}
 # Operon Antigravity statusLine reader — generated file, rewritten on launch.
 # Reads quota, context, and cwd reported by Antigravity CLI and forwards them
 # to the Operon that started this pane. Never fails, never blocks.

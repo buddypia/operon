@@ -11,7 +11,11 @@ use alacritty_terminal::vte::ansi::{
     NamedPrivateMode, PrivateMode, Processor, Rgb, ScpCharPath, ScpUpdateMode, StandardCharset,
     TabulationClearMode,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+
+/// Tells engines apart for a renderer that retains what it drew.
+static NEXT_ENGINE_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug)]
 struct TermGridSize {
@@ -373,6 +377,12 @@ impl<L: EventListener> Handler for TmuxAttachFilter<'_, L> {
     }
 }
 
+/// How many rows may scroll off a live screen between two readings of tmux's
+/// history before the difference has to be read as a whole.
+const UNSYNCED_HISTORY_LINES: usize = 1_000;
+/// Enough rows in a row to know a place in the history by.
+const LANDMARK_LINES: usize = 24;
+
 /// Core VT terminal state machine wrapping `alacritty_terminal::Term` and
 /// `vte::ansi::Processor`.
 pub(crate) struct TerminalEngine {
@@ -382,6 +392,20 @@ pub(crate) struct TerminalEngine {
     suppress_outer_alt_screen: bool,
     size: (u16, u16),
     pinned: Option<PinnedSelection>,
+    id: u64,
+    generation: u64,
+    history_limit: usize,
+    /// Where the history last agreed with tmux's own, until something that
+    /// moves rows some other way makes it unknown.
+    synced_history: Option<SyncedHistory>,
+    follows_caret: bool,
+}
+
+/// How many rows of history there were when both sides held the same ones.
+#[derive(Clone, Copy)]
+struct SyncedHistory {
+    theirs: usize,
+    ours: usize,
 }
 
 /// A Shift+drag selection: kept through the program's redraws, which would
@@ -418,7 +442,34 @@ impl TerminalEngine {
             suppress_outer_alt_screen,
             size: (cols, rows),
             pinned: None,
+            id: NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
+            generation: 0,
+            history_limit: scrollback,
+            synced_history: None,
+            follows_caret: false,
         }
+    }
+
+    /// The engine of a pane tmux streams to. It has room for more history than
+    /// it keeps: a grid at its limit drops a row for every one it gains, and
+    /// from then on its size no longer tells how many it gained.
+    pub(crate) fn new_live(cols: u16, rows: u16) -> Self {
+        Self::new(
+            cols,
+            rows,
+            TERMINAL_SCROLLBACK_LINES + UNSYNCED_HISTORY_LINES,
+            true,
+        )
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Changes whenever the visible cells may have. Selection is not content:
+    /// it is drawn over the rows.
+    pub(crate) fn content_generation(&self) -> u64 {
+        self.generation
     }
 
     pub(crate) fn feed(&mut self, bytes: &[u8]) {
@@ -433,6 +484,7 @@ impl TerminalEngine {
         } else {
             self.processor.advance(&mut self.term, bytes);
         }
+        self.generation += 1;
         self.keep_pinned_selection();
     }
 
@@ -452,34 +504,18 @@ impl TerminalEngine {
         self.listener.take_effects()
     }
 
-    /// Seeds pre-attach tmux scrollback into `alacritty_terminal`'s history
-    /// buffer immediately above row `0` with no blank gap.
-    pub(crate) fn seed_scrollback(&mut self, history_ansi: &str) {
-        let mut lines: Vec<&str> = history_ansi
-            .split('\n')
-            .map(|line| line.strip_suffix('\r').unwrap_or(line))
-            .collect();
-        while lines.last().is_some_and(|line| line.is_empty()) {
-            lines.pop();
-        }
-        if lines.is_empty() {
-            return;
-        }
-        for (idx, line) in lines.iter().enumerate() {
-            if idx > 0 {
-                self.feed(b"\r\n");
-            }
-            if !line.is_empty() {
-                self.feed(line.as_bytes());
-            }
-        }
-        let used_rows = (self.term.grid().cursor.point.line.0.max(0) as usize + 1)
-            .min(usize::from(self.size.1));
-        if used_rows > 0 {
-            let cmd = format!("\x1b[{used_rows}S\x1b[H\x1b[0m");
-            self.feed(cmd.as_bytes());
-        }
-        let _ = self.take_side_effects();
+    /// Goes to the next line of what `capture-pane -e` printed. A colour stays
+    /// on from one line to the next there until another is named, but a row
+    /// that scrolls into view is filled with the background that is on, and the
+    /// captured row had none of it past its last character.
+    fn end_captured_line(&mut self) {
+        let template = &mut self.term.grid_mut().cursor.template;
+        let background = std::mem::replace(
+            &mut template.bg,
+            Color::Named(alacritty_terminal::vte::ansi::NamedColor::Background),
+        );
+        self.feed(b"\r\n");
+        self.term.grid_mut().cursor.template.bg = background;
     }
 
     /// Feeds a static ANSI snapshot (for finished/inactive panes) and scrolls
@@ -494,7 +530,7 @@ impl TerminalEngine {
         }
         for (idx, line) in lines.iter().enumerate() {
             if idx > 0 {
-                self.feed(b"\r\n");
+                self.end_captured_line();
             }
             if !line.is_empty() {
                 self.feed(line.as_bytes());
@@ -511,11 +547,15 @@ impl TerminalEngine {
             return;
         }
         self.size = (cols, rows);
+        // A new width wraps history anew and a new height trades rows with the
+        // screen, here and in tmux, each in its own way.
+        self.synced_history = None;
         let dims = TermGridSize {
             cols: usize::from(cols),
             rows: usize::from(rows),
         };
         self.term.resize(dims);
+        self.generation += 1;
         // A resize that dropped the selection reflowed it: nothing to restore.
         match (&self.term.selection, self.pinned.as_mut()) {
             (Some(selection), Some(pinned)) => pinned.selection = selection.clone(),
@@ -528,64 +568,219 @@ impl TerminalEngine {
         self.size
     }
 
-    pub(crate) fn apply_parsed_scrollback(
-        &mut self,
-        cols: u16,
-        rows: u16,
-        history_rows_newest_first: Vec<Row<Cell>>,
-    ) -> bool {
-        if self.size != (cols, rows) {
+    /// Has the next sync replace the whole history.
+    pub(crate) fn forget_history_sync(&mut self) {
+        self.synced_history = None;
+    }
+
+    /// How many rows tmux's history held when this one last agreed with it, and
+    /// how many have scrolled off this screen since. `None` when that cannot be
+    /// told, and the history has to be replaced as a whole.
+    pub(crate) fn history_since_sync(&self) -> Option<(usize, usize)> {
+        let synced = self.synced_history?;
+        let size = self.history_size();
+        if size >= self.history_limit {
+            return None;
+        }
+        Some((synced.theirs, size.checked_sub(synced.ours)?))
+    }
+
+    /// Brings the history to what tmux holds when it holds `theirs` rows.
+    ///
+    /// `newest_first` is the end of tmux's history: every row it gained since
+    /// the last sync and some it already had, which must be the ones held here.
+    /// They replace whatever scrolled off this screen in the meantime, which is
+    /// a drawing of the same rows and not always all of them: tmux skips what
+    /// nobody could have read. `false` when the ends do not meet.
+    pub(crate) fn extend_history(&mut self, theirs: usize, newest_first: Vec<Row<Cell>>) -> bool {
+        let Some((before, collected)) = self.history_since_sync() else {
+            return false;
+        };
+        let columns = self.columns();
+        let Some(gained) = theirs
+            .checked_sub(before)
+            .filter(|gained| *gained <= newest_first.len().min(self.history_kept()))
+        else {
+            return false;
+        };
+        let held = self.history_size() - collected;
+        let known = &newest_first[gained..];
+        let meets = known.len() <= held
+            && (!known.is_empty() || before == 0)
+            && newest_first.iter().all(|row| row.len() == columns)
+            && known.iter().enumerate().all(|(index, row)| {
+                same_cells(row, &self.term.grid()[history_line(collected + index)])
+            });
+        if !meets {
             return false;
         }
-        let old_history = self.history_size();
-        let saved_display_offset = self.display_offset();
-        let saved_cursor = self.term.grid().cursor.clone();
-        let saved_saved_cursor = self.term.grid().saved_cursor.clone();
-        let viewport_rows: Vec<Row<Cell>> = (0..i32::from(rows))
-            .map(|r| self.term.grid()[Line(r)].clone())
-            .collect();
-
-        let applied = {
-            let grid = self.term.grid_mut();
-            grid.clear_history();
-            let wanted = history_rows_newest_first
-                .len()
-                .min(TERMINAL_SCROLLBACK_LINES);
-            while grid.history_size() < wanted {
-                let before = grid.history_size();
-                let step = (wanted - before).min(usize::from(rows));
-                if step == 0 {
-                    break;
-                }
-                grid.scroll_up::<Color>(&(Line(0)..Line(i32::from(rows))), step);
-                if grid.history_size() == before {
-                    break;
-                }
-            }
-            let applied = grid.history_size().min(history_rows_newest_first.len());
-            for (idx, row) in history_rows_newest_first
-                .into_iter()
-                .take(applied)
-                .enumerate()
-            {
-                grid[Line(-((idx + 1) as i32))] = row;
-            }
-            for (idx, row) in viewport_rows.into_iter().enumerate() {
-                grid[Line(idx as i32)] = row;
-            }
-            grid.cursor = saved_cursor;
-            grid.saved_cursor = saved_saved_cursor;
-            applied
-        };
-
-        if applied < old_history {
-            self.clear_selection();
-        }
-        if saved_display_offset != 0 {
-            let delta = applied.saturating_sub(old_history);
-            self.scroll_to_offset((saved_display_offset + delta).min(applied));
-        }
+        self.move_history(collected, gained);
+        self.write_history(newest_first.into_iter().take(gained));
+        self.finish_history(theirs);
         true
+    }
+
+    /// Replaces the whole history with `newest_first`, read when tmux held
+    /// `theirs` rows and this grid was `size`. The screen and the cursor stay,
+    /// and so does what is scrolled to and what is selected: how many rows went
+    /// by does not tell where that is now, since tmux draws not all of them and
+    /// drops the oldest many at a time, so its text is looked for.
+    pub(crate) fn replace_history(
+        &mut self,
+        size: (u16, u16),
+        theirs: usize,
+        newest_first: Vec<Row<Cell>>,
+    ) -> bool {
+        if self.size != size {
+            return false;
+        }
+        // With no more rows than tmux has, the ones too many are the oldest: a
+        // flood ran past what is kept, and what is being read is still there.
+        if self.history_size() <= theirs {
+            self.trim_history();
+        }
+        let wanted = newest_first.len().min(self.history_kept());
+        let held = self.history_size();
+        let read = self.display_offset().checked_sub(1);
+        let read = read.and_then(|line| self.moved_by(line, &newest_first[..wanted]));
+        let offset = read.map(|by| self.display_offset().saturating_add_signed(by));
+        let selected = self.selection_moved_by(&newest_first[..wanted]);
+        let selection = self.term.selection.take();
+        let pinned = self.pinned.take();
+
+        self.move_history(held.saturating_sub(wanted), wanted.saturating_sub(held));
+        self.write_history(newest_first.into_iter().take(wanted));
+        if let Some(offset) = offset {
+            self.scroll_to_offset(offset);
+        }
+        if let Some(by) = selected {
+            self.term.selection = selection;
+            self.pinned = pinned;
+            self.rotate_selections(&(Line(i32::MIN / 2)..Line(0)), by as i32);
+        }
+        self.finish_history(theirs);
+        true
+    }
+
+    /// How much further back the text at `index` of the history is in
+    /// `newest_first`. `None` when it is not there.
+    fn moved_by(&self, index: usize, newest_first: &[Row<Cell>]) -> Option<isize> {
+        let held = self.history_size();
+        let from = index.min(held.saturating_sub(LANDMARK_LINES));
+        let landmark = from..held.min(from + LANDMARK_LINES);
+        let is_at = |at: usize| {
+            landmark.clone().zip(at..).all(|(ours, theirs)| {
+                newest_first
+                    .get(theirs)
+                    .is_some_and(|row| same_text(row, &self.term.grid()[history_line(ours)]))
+            })
+        };
+        // Whatever is there more than once is most likely where the counts put
+        // it.
+        let expected = (from + newest_first.len()).saturating_sub(held);
+        (0..newest_first.len())
+            .flat_map(|away| [expected.checked_sub(away), Some(expected + away)])
+            .flatten()
+            .find(|at| is_at(*at))
+            .map(|at| at as isize - from as isize)
+    }
+
+    /// `moved_by` for both ends of the selection. `None` when it would no
+    /// longer cover the same text.
+    fn selection_moved_by(&self, newest_first: &[Row<Cell>]) -> Option<isize> {
+        let pinned = self.pinned.as_ref().map(|pinned| &pinned.selection);
+        let selection = self.term.selection.as_ref().or(pinned);
+        let Some(range) = selection.and_then(|selection| selection.to_range(&self.term)) else {
+            return Some(0);
+        };
+        let mut moves = [range.start.line, range.end.line]
+            .into_iter()
+            .filter(|line| *line < Line(0))
+            .map(|line| self.moved_by((-line.0 - 1) as usize, newest_first));
+        let by = moves.next().unwrap_or(Some(0));
+        by.filter(|_| moves.all(|other| other == by))
+    }
+
+    fn history_kept(&self) -> usize {
+        self.history_limit.min(TERMINAL_SCROLLBACK_LINES)
+    }
+
+    /// Takes the newest `removed` rows out of history and opens `added` in
+    /// their place. The older rows move by the difference, and with them a
+    /// selection and the view; the screen does not.
+    fn move_history(&mut self, removed: usize, added: usize) {
+        let grown = added as i32 - removed as i32;
+        if grown == 0 {
+            return;
+        }
+        let limit = self.history_limit;
+        let offset = self.display_offset();
+        let grid = self.term.grid_mut();
+        if grown > 0 {
+            // Scrolling a region of no rows at the top moves history and
+            // nothing else.
+            grid.scroll_up::<Color>(&(Line(0)..Line(0)), grown as usize);
+        } else {
+            let gone = removed - added;
+            let left = grid.history_size() - gone;
+            let mut spare = Row::new(grid.columns());
+            for index in added..left {
+                std::mem::swap(&mut spare, &mut grid[history_line(index + gone)]);
+                std::mem::swap(&mut spare, &mut grid[history_line(index)]);
+            }
+            grid.update_history(left);
+            grid.update_history(limit);
+            if offset != 0 {
+                self.scroll_to_offset(offset.saturating_sub(gone).max(1));
+            }
+        }
+        self.rotate_selections(&(Line(i32::MIN / 2)..Line(-(removed as i32))), grown);
+    }
+
+    /// Moves what is selected in `lines` back by `rows`.
+    fn rotate_selections(&mut self, lines: &std::ops::Range<Line>, rows: i32) {
+        let moved = |selection: Selection, term: &Term<OperonTermListener>| {
+            selection.rotate(term.grid(), lines, rows)
+        };
+        self.term.selection = self
+            .term
+            .selection
+            .take()
+            .and_then(|selection| moved(selection, &self.term));
+        self.pinned = self.pinned.take().and_then(|pinned| {
+            Some(PinnedSelection {
+                selection: moved(pinned.selection, &self.term)?,
+                text: pinned.text,
+            })
+        });
+    }
+
+    fn write_history(&mut self, newest_first: impl Iterator<Item = Row<Cell>>) {
+        let grid = self.term.grid_mut();
+        for (index, row) in newest_first.enumerate() {
+            grid[history_line(index)] = row;
+        }
+    }
+
+    /// Lets go of the oldest rows past the ones that are kept.
+    fn trim_history(&mut self) {
+        let kept = self.history_kept();
+        if self.history_size() > kept {
+            let limit = self.history_limit;
+            let grid = self.term.grid_mut();
+            grid.update_history(kept);
+            grid.update_history(limit);
+        }
+    }
+
+    fn finish_history(&mut self, theirs: usize) {
+        // The rows were written straight into the grid, past `feed`.
+        self.generation += 1;
+        self.trim_history();
+        self.synced_history = Some(SyncedHistory {
+            theirs,
+            ours: self.history_size(),
+        });
     }
 
     pub(crate) fn mode(&self) -> TermMode {
@@ -688,7 +883,15 @@ impl TerminalEngine {
         if delta == 0 {
             return;
         }
-        self.term.scroll_display(Scroll::Delta(delta));
+        self.scroll_display(Scroll::Delta(delta));
+    }
+
+    fn scroll_display(&mut self, scroll: Scroll) {
+        let before = self.display_offset();
+        self.term.scroll_display(scroll);
+        if self.display_offset() != before {
+            self.generation += 1;
+        }
     }
 
     pub(crate) fn scroll_to_offset(&mut self, target_offset: usize) {
@@ -699,18 +902,26 @@ impl TerminalEngine {
         }
         let delta = clamped as isize - current as isize;
         let delta = delta.clamp(i32::MIN as isize, i32::MAX as isize) as i32;
-        self.term.scroll_display(Scroll::Delta(delta));
+        self.scroll_display(Scroll::Delta(delta));
     }
 
     pub(crate) fn scroll_to_bottom(&mut self) {
+        self.follows_caret = true;
         if self.display_offset() != 0 {
-            self.term.scroll_display(Scroll::Bottom);
+            self.scroll_display(Scroll::Bottom);
         }
+    }
+
+    /// Whether the person went to the last line, as typing does, since they last
+    /// went to a line of their own choice.
+    pub(crate) fn follows_caret(&self) -> bool {
+        self.follows_caret
     }
 
     /// Scrolls so 0-based `line_idx` (counting from the oldest scrollback row)
     /// appears roughly one-third down the viewport.
     pub(crate) fn scroll_to_absolute_line(&mut self, line_idx: usize) {
+        self.follows_caret = false;
         let history = self.history_size() as isize;
         let screen = self.screen_lines() as isize;
         let grid_line = line_idx as isize - history;
@@ -746,6 +957,11 @@ impl TerminalEngine {
             out.pop();
         }
         out
+    }
+
+    /// The cells of one row of the viewport, `viewport_row < screen_lines()`.
+    pub(crate) fn visible_row(&self, viewport_row: usize) -> &Row<Cell> {
+        &self.term.grid()[Line(viewport_row as i32 - self.display_offset() as i32)]
     }
 
     pub(crate) fn visible_row_text(&self, viewport_row: usize) -> String {
@@ -832,81 +1048,72 @@ impl TerminalEngine {
     }
 }
 
-/// Parses `tmux capture-pane` ANSI scrollback into grid rows ordered newest-first
-/// (`Line(-1)` first through `Line(-history_size)` last) outside the live engine lock.
-pub(crate) fn parse_scrollback_rows(
-    history_ansi: &str,
-    cols: u16,
-    rows: u16,
-    scrollback: usize,
-) -> Vec<Row<Cell>> {
-    let mut temp = TerminalEngine::new(cols, rows, scrollback, true);
-    temp.seed_scrollback(history_ansi);
-    (1..=temp.history_size())
-        .map(|offset| temp.term.grid()[Line(-(offset as i32))].clone())
+/// The row `index` rows above the newest one in history.
+fn history_line(index: usize) -> Line {
+    Line(-(index as i32) - 1)
+}
+
+/// Whether two rows read the same, whichever of the two ways to print them tmux
+/// took: in a capture a tab is one, on a screen it is spaces.
+fn same_text(one: &Row<Cell>, other: &Row<Cell>) -> bool {
+    let shown = |cell: &Cell| if cell.c == '\t' { ' ' } else { cell.c };
+    one.len() == other.len()
+        && one
+            .into_iter()
+            .zip(other)
+            .all(|(one, other)| shown(one) == shown(other))
+}
+
+/// Whether two rows show the same thing. A hyperlink is left out: each reading
+/// numbers the ones without a name anew.
+fn same_cells(one: &Row<Cell>, other: &Row<Cell>) -> bool {
+    one.len() == other.len()
+        && one.into_iter().zip(other).all(|(one, other)| {
+            one.c == other.c
+                && one.fg == other.fg
+                && one.bg == other.bg
+                && one.flags == other.flags
+                && one.zerowidth() == other.zerowidth()
+        })
+}
+
+/// Reads what `tmux capture-pane -e` printed of its history into one grid row
+/// per line, newest first, away from the live engine's lock.
+pub(crate) fn parse_history_rows(history_ansi: &str, cols: u16) -> Vec<Row<Cell>> {
+    let Some(history) = history_ansi.strip_suffix('\n') else {
+        return Vec::new();
+    };
+    // On a screen of one row, ending a line is what puts it into history.
+    let lines = history.split('\n').count();
+    let mut engine = TerminalEngine::new(cols, 1, lines, true);
+    for line in history.split('\n') {
+        engine.feed(line.as_bytes());
+        engine.end_captured_line();
+    }
+    let columns = engine.columns();
+    let read = engine.history_size();
+    let grid = engine.term.grid_mut();
+    (0..read)
+        .map(|index| std::mem::replace(&mut grid[history_line(index)], Row::new(columns)))
         .collect()
 }
 
 pub(crate) fn terminal_search_matches_plain(lines: &[String], query: &str) -> Vec<TerminalMatch> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let needle_bytes = query.as_bytes();
-    let needle_len = needle_bytes.len();
-    let needle_columns = terminal_display_columns(query);
-    let b0 = needle_bytes[0];
-    let b0_lower = b0.to_ascii_lowercase();
-    let is_ascii_alpha = b0.is_ascii_alphabetic();
-    let mut matches = Vec::new();
+    search_terminal_lines(lines.iter().map(String::as_str), query)
+}
 
-    for (index, line) in lines.iter().enumerate() {
-        let line_bytes = line.as_bytes();
-        if line_bytes.len() < needle_len {
-            continue;
-        }
-        let max_start = line_bytes.len() - needle_len;
-        let mut pos = 0usize;
-        let mut col_cursor = 0usize;
-        let mut col_at_cursor = 0usize;
-
-        while pos <= max_start {
-            let found_rel = if is_ascii_alpha {
-                line_bytes[pos..=max_start]
-                    .iter()
-                    .position(|&b| (b | 0x20) == b0_lower)
-            } else {
-                line_bytes[pos..=max_start].iter().position(|&b| b == b0)
-            };
-            let Some(rel) = found_rel else {
-                break;
-            };
-            let cand = pos + rel;
-            if line_bytes[cand..cand + needle_len].eq_ignore_ascii_case(needle_bytes) {
-                if cand > col_cursor {
-                    col_at_cursor += terminal_display_columns(&line[col_cursor..cand]);
-                }
-                matches.push(TerminalMatch {
-                    line: index,
-                    column: col_at_cursor,
-                    columns: needle_columns,
-                });
-                if matches.len() >= TERMINAL_SEARCH_MAX_MATCHES {
-                    return matches;
-                }
-                col_at_cursor += needle_columns;
-                pos = cand + needle_len;
-                col_cursor = pos;
-            } else {
-                pos = cand + 1;
-            }
-        }
-    }
-    matches
+/// What a person puts into a live pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Typed {
+    Keys(Vec<u8>),
+    /// Encoded when it is written: right after a pane opened, how its program
+    /// wants a paste is not known yet.
+    Paste(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TerminalVtFrameInput {
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) typed: Vec<Typed>,
     pub(crate) preedit_update: TerminalPreeditUpdate,
     pub(crate) copy_requested: bool,
 }
@@ -976,7 +1183,16 @@ fn encode_control_byte(key: egui::Key) -> Option<u8> {
         egui::Key::OpenBracket => Some(0x1b),
         egui::Key::Backslash => Some(0x1c),
         egui::Key::CloseBracket => Some(0x1d),
-        egui::Key::Minus => Some(0x1f),
+        egui::Key::Minus | egui::Key::Slash => Some(0x1f),
+        // The digits stand in for the control codes with no letter, as on a
+        // VT220.
+        egui::Key::Num2 => Some(0x00),
+        egui::Key::Num3 => Some(0x1b),
+        egui::Key::Num4 => Some(0x1c),
+        egui::Key::Num5 => Some(0x1d),
+        egui::Key::Num6 => Some(0x1e),
+        egui::Key::Num7 => Some(0x1f),
+        egui::Key::Num8 => Some(0x7f),
         _ => None,
     }
 }
@@ -1043,6 +1259,12 @@ fn encode_alt_ascii(key: egui::Key, shift: bool) -> Option<u8> {
 
 /// Encodes an `egui` key press + modifiers into VT/xterm raw bytes respecting
 /// `TermMode::APP_CURSOR` and Change 264 (`Shift+Enter` -> `\n`).
+///
+/// The reader is always a tmux client, which turns each key into what the
+/// program in the pane asked for. A key that is a prefix of others is written
+/// in the form that is not: after a bare ESC tmux waits for the rest of a
+/// sequence, for half a second when the terminal did not answer all it asked,
+/// and reads whatever follows as Meta (change 381).
 pub(crate) fn encode_terminal_key_bytes(
     key: egui::Key,
     modifiers: egui::Modifiers,
@@ -1056,6 +1278,9 @@ pub(crate) fn encode_terminal_key_bytes(
     }
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
     match key {
+        // ⌥Enter is a newline chord in agent CLIs, not a submit.
+        egui::Key::Enter if modifiers.alt => Some(vec![0x1b, b'\r']),
+        egui::Key::Enter if modifiers.ctrl => Some(encode_csi_u(13, modifiers)),
         egui::Key::Enter => Some(vec![b'\r']),
         egui::Key::Backspace => Some(if modifiers.alt {
             vec![0x1b, 0x7f]
@@ -1064,10 +1289,14 @@ pub(crate) fn encode_terminal_key_bytes(
         }),
         egui::Key::Tab => Some(if modifiers.shift {
             b"\x1b[Z".to_vec()
+        } else if modifiers.alt {
+            vec![0x1b, b'\t']
         } else {
             vec![b'\t']
         }),
-        egui::Key::Escape => Some(vec![0x1b]),
+        // tmux drops Ctrl+Esc and doubles Alt+Esc for a program that did not
+        // ask for extended keys, so a held modifier is left out, as before.
+        egui::Key::Escape => Some(encode_csi_u(27, egui::Modifiers::NONE)),
         egui::Key::ArrowUp => Some(encode_arrow_or_home_end(b'A', modifiers, app_cursor)),
         egui::Key::ArrowDown => Some(encode_arrow_or_home_end(b'B', modifiers, app_cursor)),
         egui::Key::ArrowRight => Some(encode_arrow_or_home_end(b'C', modifiers, app_cursor)),
@@ -1092,11 +1321,11 @@ pub(crate) fn encode_terminal_key_bytes(
         egui::Key::F12 => Some(encode_tilde_key(24, modifiers)),
         _ => {
             if modifiers.ctrl {
-                let byte = encode_control_byte(key)?;
-                return Some(if modifiers.alt {
-                    vec![0x1b, byte]
-                } else {
-                    vec![byte]
+                return Some(match encode_control_byte(key)? {
+                    byte if modifiers.alt => vec![0x1b, byte],
+                    // Ctrl+[ and Ctrl+3 are Esc by another name.
+                    0x1b => encode_csi_u(27, egui::Modifiers::NONE),
+                    byte => vec![byte],
                 });
             }
             if modifiers.alt {
@@ -1108,6 +1337,11 @@ pub(crate) fn encode_terminal_key_bytes(
     }
 }
 
+/// The form that names a key by its code point and leaves nothing to guess.
+fn encode_csi_u(code: u8, modifiers: egui::Modifiers) -> Vec<u8> {
+    format!("\x1b[{code};{}u", xterm_modifier_param(modifiers)).into_bytes()
+}
+
 fn encode_f1_to_f4(suffix: u8, modifiers: egui::Modifiers) -> Vec<u8> {
     let param = xterm_modifier_param(modifiers);
     if param == 1 {
@@ -1115,6 +1349,26 @@ fn encode_f1_to_f4(suffix: u8, modifiers: egui::Modifiers) -> Vec<u8> {
     } else {
         format!("\x1b[1;{param}{}", suffix as char).into_bytes()
     }
+}
+
+const PASTE_END: &str = "\x1b[201~";
+
+/// Pasted text with no end-of-paste sequence in it, in either form of CSI. One
+/// pass that looks back at what it has kept, so removing one sequence cannot
+/// join the pieces of another.
+pub(crate) fn strip_paste_end(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        out.push(character);
+        if character == '~' {
+            for end in [PASTE_END, "\u{9b}201~"] {
+                if out.ends_with(end) {
+                    out.truncate(out.len() - end.len());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Encodes pasted text for the PTY, honoring `TermMode::BRACKETED_PASTE` and
@@ -1125,98 +1379,85 @@ pub(crate) fn encode_terminal_paste_bytes(text: &str, mode: TermMode) -> Vec<u8>
     }
     let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        let sanitized = normalized.replace("\x1b[201~", "");
+        let sanitized = strip_paste_end(&normalized);
         let mut out = Vec::with_capacity(sanitized.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
         out.extend_from_slice(sanitized.as_bytes());
-        out.extend_from_slice(b"\x1b[201~");
+        out.extend_from_slice(PASTE_END.as_bytes());
         out
     } else {
         normalized.into_bytes()
     }
 }
 
+/// What a tmux prefix key sends, by the name tmux gives it. `None` for one no
+/// program reads as typed, such as a function key.
+pub(crate) fn tmux_prefix_bytes(name: &str) -> Option<Vec<u8>> {
+    if let Some(key) = name.strip_prefix("M-") {
+        let mut bytes = vec![0x1b];
+        bytes.extend(tmux_prefix_bytes(key)?);
+        return Some(bytes);
+    }
+    if let Some(key) = name.strip_prefix("C-") {
+        return match key.as_bytes() {
+            b"Space" => Some(vec![0]),
+            [b'/'] => Some(vec![0x1f]),
+            [letter @ (b'@'..=b'_' | b'a'..=b'z')] => Some(vec![letter & 0x1f]),
+            _ => None,
+        };
+    }
+    if name == "Space" {
+        return Some(b" ".to_vec());
+    }
+    let mut characters = name.chars();
+    let only = characters.next().filter(|_| characters.next().is_none())?;
+    Some(only.to_string().into_bytes())
+}
+
 /// Collects VT input bytes, IME preedit updates, and copy requests from the
-/// current `egui` frame while preserving Change 014's exact IME Enter tracking.
+/// current `egui` frame (see `terminal_strokes`).
+///
+/// `prefixes` are the keys the tmux client between here and the program keeps
+/// for itself, each with what has it pass the key on.
 pub(crate) fn terminal_vt_events(
     ctx: &egui::Context,
     is_preediting: bool,
     mode: TermMode,
+    prefixes: &[(Vec<u8>, Vec<u8>)],
 ) -> TerminalVtFrameInput {
+    let type_key = |bytes: &mut Vec<u8>, typed: &[u8]| {
+        let prefix = prefixes.iter().find(|(prefix, _)| prefix == typed);
+        bytes.extend_from_slice(prefix.map_or(typed, |(_, passed_on)| passed_on));
+    };
     ctx.input(|input| {
-        let mut enters_the_ime_owns = crate::text_input::enters_the_ime_owns(&input.events);
-
-        let mut preedit_update = TerminalPreeditUpdate::Unchanged;
-        for event in &input.events {
-            match event {
-                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-                    if text.is_empty() {
-                        preedit_update = TerminalPreeditUpdate::Clear;
-                    } else {
-                        preedit_update = TerminalPreeditUpdate::Set(text.clone());
-                    }
-                }
-                egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
-                    preedit_update = TerminalPreeditUpdate::Clear;
-                }
-                _ => {}
-            }
-        }
-
-        let in_preedit = match &preedit_update {
-            TerminalPreeditUpdate::Set(_) => true,
-            TerminalPreeditUpdate::Clear => false,
-            TerminalPreeditUpdate::Unchanged => is_preediting,
-        };
-
+        let (strokes, preedit_update) = terminal_strokes(&input.events, is_preediting);
+        let mut typed = Vec::new();
         let mut bytes = Vec::new();
         let mut copy_requested = false;
-        for event in &input.events {
-            match event {
-                egui::Event::Copy => {
-                    copy_requested = true;
-                }
-                egui::Event::Text(text) if !text.is_empty() => {
-                    bytes.extend_from_slice(text.as_bytes());
-                }
-                egui::Event::Paste(text) if !text.is_empty() => {
-                    bytes.extend_from_slice(&encode_terminal_paste_bytes(text, mode));
-                }
-                egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty() => {
-                    bytes.extend_from_slice(text.as_bytes());
-                }
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => {
-                    if enters_the_ime_owns > 0 && *key == egui::Key::Enter {
-                        enters_the_ime_owns -= 1;
-                        continue;
-                    }
-                    if in_preedit {
-                        match key {
-                            egui::Key::Backspace
-                            | egui::Key::ArrowDown
-                            | egui::Key::ArrowUp
-                            | egui::Key::ArrowLeft
-                            | egui::Key::ArrowRight
-                            | egui::Key::Escape
-                            | egui::Key::Enter => continue,
-                            _ => {}
-                        }
-                    }
-                    if let Some(encoded) = encode_terminal_key_bytes(*key, *modifiers, mode) {
-                        bytes.extend_from_slice(&encoded);
+        for stroke in strokes {
+            match stroke {
+                TerminalStroke::Copy => copy_requested = true,
+                TerminalStroke::Text(text) => {
+                    let mut buffer = [0; 4];
+                    for character in text.chars() {
+                        type_key(&mut bytes, character.encode_utf8(&mut buffer).as_bytes());
                     }
                 }
-                _ => {}
+                TerminalStroke::Paste(text) => {
+                    typed.push(Typed::Keys(std::mem::take(&mut bytes)));
+                    typed.push(Typed::Paste(text.to_owned()));
+                }
+                TerminalStroke::Key(key, modifiers) => {
+                    if let Some(encoded) = encode_terminal_key_bytes(key, modifiers, mode) {
+                        type_key(&mut bytes, &encoded);
+                    }
+                }
             }
         }
-
+        typed.push(Typed::Keys(bytes));
+        typed.retain(|typed| *typed != Typed::Keys(Vec::new()));
         TerminalVtFrameInput {
-            bytes,
+            typed,
             preedit_update,
             copy_requested,
         }

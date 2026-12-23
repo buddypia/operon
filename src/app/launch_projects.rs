@@ -155,7 +155,7 @@ impl OperonApp {
             return;
         };
         if let Some(text) = terminal_drop_text(dropped.iter().map(|file| file.path())) {
-            self.queue_terminal_input(session_id, vec![TerminalInput::Paste(text)]);
+            self.paste_into_terminal(session_id, &text);
         }
     }
 

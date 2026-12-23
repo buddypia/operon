@@ -1,0 +1,36 @@
+# Change 381: Operon asks tmux over a connection it keeps, not over a process
+# per question; reads again only what changed; writes a pane's input from a
+# thread of the pane's own; and lays out only the terminal rows that changed.
+#
+# What a cold session should know:
+#   - Before tmux 3.7 there is no connection; child processes answer instead.
+#   - The first syllable of a Korean word can still arrive taken apart
+#     (ㅎㅏㄴ for 한) with the macOS input method. It is older than this change
+#     and its fix is in src/sys.rs, a paused surface, so it waits for the
+#     person's word and a change of its own.
+#   - On the machine this was written on, starting a process can take seconds
+#     (50 /bin/sh at once: up to 15 s), so timing tests fail there under load
+#     and pass alone.
+
+state:
+  route: "modify"
+  stage: "test"
+  status: "reviewing"
+  attempts: "1 3"
+  questions: "1 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "status-detection terminal-pane"
+  remaining: "pending"
+
+resume: "Take origin/main in, run the suite and the sweep again, then PR, CI and merge; the one question asked (may src/sys.rs be edited for the Korean first syllable) has no answer yet and nothing here depends on it."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; every runtime_381_, text_input_381_ and terminal_381_ test passes, 16 runs of the runtime_381_ tests 4 at a time without a failure; the full suite at load average 130 to 210 gave 1953 passed and 22 failed: 5 asked for the records this commit adds, 17 were timing and process tests that all pass rerun alone"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 with 3 warnings"
+  release-binary: "machine passed yes: src is a release source, so the installed application goes stale; cargo build --release --locked is clean; package from main with bash scripts/package-macos.sh when the person asks"
+  measured: "machine passed old against new, idle window: 12 sessions with 4 writing, application CPU 1.84 to 0.78 %, children CPU 6.2 to 2.4 %, processes 8.1 to 0.64 a second, wakeups 142 to 20 a second; 40 with 8 writing, 2.66 to 0.84 %, 9.4 to 3.2 %, 13.1 to 0.65, 283 to 21; measured before the last changes to time limits and quitting"
+  typing: "machine passed Korean, Japanese and English typed with the real macOS input methods into a pane, the palette and the new session's prompt arrive as typed, on an earlier build of this change, but for the first Korean syllable named above"
+  guards-verified-by-mutation: "machine passed python3 docs/sdlc/changes/381-core-runtime/mutations.py: 30 of 30 caught, then the 2 added since and the 1 changed one by one"

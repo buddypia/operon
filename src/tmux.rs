@@ -1,10 +1,14 @@
 use crate::prelude::*;
 use crate::*;
 
+pub(crate) mod connection;
 pub(crate) mod control;
 pub(crate) mod hooks;
+pub(crate) mod observer;
+pub(crate) use connection::*;
 pub(crate) use control::*;
 pub(crate) use hooks::*;
+pub(crate) use observer::*;
 
 /// Every tmux this crate runs starts here, so this is the one place the test
 /// build can be kept off the server a person's sessions live on (sdlc 098):
@@ -17,7 +21,7 @@ pub(crate) use hooks::*;
 /// (change 362): on the default one it would list the stable install's
 /// sessions as unregistered, and stop or resize them by name.
 pub(crate) fn tmux_command() -> Command {
-    let mut command = Command::new("tmux");
+    let mut command = on_command_path(Command::new("tmux"));
     command.current_dir("/");
     command.env_remove("TMUX").env_remove("TMUX_PANE");
     forget_pane_identity(&mut command);
@@ -32,10 +36,7 @@ pub(crate) fn tmux_command() -> Command {
             command.env_remove(key);
         }
     }
-    if let Some(socket) = tmux_socket() {
-        command.args(["-L", &socket]);
-    }
-    command.arg("-u");
+    command.args(tmux_global_arguments());
     if std::env::var_os("LANG").is_none() {
         command.env("LANG", "ja_JP.UTF-8");
     }
@@ -105,7 +106,7 @@ pub(crate) fn tmux_observation(name: &str) -> TmuxObservation {
         "-F",
         "#{pane_dead}\t#{pane_dead_status}",
     ]);
-    let output = run_command_with_timeout(&mut command, Duration::from_secs(5));
+    let output = run_tmux(&mut command, Duration::from_secs(5));
     match output {
         Ok(output) if output.status.success() => {
             parse_tmux_observation(&String::from_utf8_lossy(&output.stdout))
@@ -164,8 +165,9 @@ fn parse_tmux_observation_lines<'a>(lines: impl IntoIterator<Item = &'a str>) ->
 
 /// `list-panes -a` fields, the session name last so a name holding a tab
 /// stays whole.
-const TMUX_PANES_FORMAT: &str =
-    "#{window_active}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_tty}\t#{session_name}";
+pub(crate) const TMUX_PANES_FORMAT: &str = "#{window_active}\t#{pane_dead}\t#{pane_dead_status}\t\
+     #{pane_tty}\t#{window_activity}\t#{pane_id}:#{pane_active}:#{pane_width}x#{pane_height}:\
+     #{history_size}:#{cursor_x},#{cursor_y}:#{alternate_on}\t#{session_name}";
 
 /// Every session's panes, read with one `tmux list-panes -a` (change 344).
 /// The session poll used to run `list-panes -t <name>` for each session every
@@ -173,17 +175,36 @@ const TMUX_PANES_FORMAT: &str =
 /// forty-odd processes and twice as many reader threads a tick. One listing
 /// answers for all of them.
 pub(crate) struct TmuxPanes {
-    /// Each session's panes in its current window (`pane_dead\tpane_dead_status`
-    /// lines), plus the first pane's terminal device.
-    sessions: HashMap<String, (Vec<String>, String)>,
+    sessions: HashMap<String, SessionPanes>,
     /// What every session reads as when the listing itself failed.
     failed: Option<TmuxState>,
+}
+
+/// The panes of one session's current window.
+#[derive(Default)]
+struct SessionPanes {
+    /// `pane_dead\tpane_dead_status` of each.
+    dead: Vec<String>,
+    /// The first pane's terminal device.
+    device: String,
+    mark: PaneMark,
+}
+
+/// Everything the listing says that moves when a window's screen does (change
+/// 381). Two equal marks, the later one asked for after the second of
+/// `last_output` was over, are the same screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PaneMark {
+    /// The second anything in the window last wrote, by tmux's clock.
+    pub(crate) last_output: Option<u64>,
+    /// Each pane's size, history, cursor and screen.
+    pub(crate) shape: String,
 }
 
 pub(crate) fn tmux_panes() -> TmuxPanes {
     let mut command = tmux_command();
     command.args(["list-panes", "-a", "-F", TMUX_PANES_FORMAT]);
-    match run_command_with_timeout(&mut command, Duration::from_secs(5)) {
+    match run_tmux(&mut command, Duration::from_secs(5)) {
         Ok(output) => tmux_panes_result(
             output.status.success(),
             &String::from_utf8_lossy(&output.stdout),
@@ -206,25 +227,23 @@ pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> Tm
             failed: Some(tmux_error_state(stderr)),
         };
     }
-    let mut sessions: HashMap<String, (Vec<String>, String)> = HashMap::new();
+    let mut sessions: HashMap<String, SessionPanes> = HashMap::new();
     for line in stdout.lines() {
-        let mut fields = line.trim_end_matches('\r').splitn(5, '\t');
-        let (Some(active), Some(dead), Some(status), Some(device), Some(name)) = (
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-        ) else {
+        let fields: Vec<&str> = line.trim_end_matches('\r').splitn(7, '\t').collect();
+        let [active, dead, status, device, last_output, shape, name] = fields[..] else {
             continue;
         };
         if active != "1" {
             continue;
         }
-        let entry = sessions
-            .entry(name.to_owned())
-            .or_insert_with(|| (Vec::new(), device.to_owned()));
-        entry.0.push(format!("{dead}\t{status}"));
+        let entry = sessions.entry(name.to_owned()).or_default();
+        if entry.dead.is_empty() {
+            entry.device = device.to_owned();
+            entry.mark.last_output = last_output.parse().ok();
+        }
+        entry.dead.push(format!("{dead}\t{status}"));
+        entry.mark.shape.push_str(shape);
+        entry.mark.shape.push(' ');
     }
     TmuxPanes {
         sessions,
@@ -244,7 +263,7 @@ impl TmuxPanes {
             };
         }
         match self.sessions.get(name) {
-            Some((panes, _)) => parse_tmux_observation_lines(panes.iter().map(String::as_str)),
+            Some(panes) => parse_tmux_observation_lines(panes.dead.iter().map(String::as_str)),
             None => TmuxObservation {
                 state: TmuxState::Gone,
                 exit_status: None,
@@ -255,8 +274,16 @@ impl TmuxPanes {
     /// The terminal device of the session's first pane, as `pane_device`
     /// reads it.
     pub(crate) fn device(&self, name: &str) -> Option<&str> {
-        let (_, device) = self.sessions.get(name)?;
-        pane_device(device)
+        pane_device(&self.sessions.get(name)?.device)
+    }
+
+    /// What to compare a later listing with to tell whether the session's
+    /// screen may have changed.
+    pub(crate) fn mark(&self, name: &str) -> PaneMark {
+        self.sessions
+            .get(name)
+            .map(|panes| panes.mark.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -325,20 +352,48 @@ pub(crate) fn foreground_cli_on(device: &str) -> Option<CliProvider> {
     parse_foreground_cli_from_extended(&listing)
 }
 
-/// Parses both the foreground CLI and foreground process health from one
-/// `pane_device_processes` listing.
-pub(crate) fn inspect_pane_device(
-    device: &str,
-    read_cli: bool,
-) -> (Option<CliProvider>, Option<PaneProcessHealth>) {
-    let Some(listing) = pane_device_processes(device) else {
-        return (None, None);
-    };
-    let cli = read_cli
-        .then(|| parse_foreground_cli_from_extended(&listing))
-        .flatten();
-    let health = parse_pane_process_health(&listing);
-    (cli, health)
+/// `pane_device_processes` for several devices, from one `ps` (change 381).
+/// One device that has just gone away fails the whole listing, so those are
+/// left out, and should one go while `ps` starts, each is asked for alone.
+pub(crate) fn devices_processes(devices: &[&str]) -> HashMap<String, String> {
+    let devices: Vec<&str> = devices
+        .iter()
+        .copied()
+        .filter(|device| Path::new("/dev").join(device).exists())
+        .collect();
+    if devices.is_empty() {
+        return HashMap::new();
+    }
+    let mut processes = Command::new("/bin/ps");
+    processes.args([
+        "-t",
+        &devices.join(","),
+        "-o",
+        "tty=,pid=,ppid=,pgid=,tpgid=,stat=,time=,comm=",
+    ]);
+    match run_command_with_timeout(&mut processes, Duration::from_secs(5)) {
+        Ok(output) if output.status.success() => {
+            split_by_device(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => devices
+            .iter()
+            .filter_map(|device| Some(((*device).to_owned(), pane_device_processes(device)?)))
+            .collect(),
+    }
+}
+
+/// Each device's rows of a `ps` listing whose first column names the device,
+/// as `pane_device_processes` prints them.
+pub(crate) fn split_by_device(listing: &str) -> HashMap<String, String> {
+    let mut devices: HashMap<String, String> = HashMap::new();
+    for line in listing.lines() {
+        if let Some((device, row)) = line.trim_start().split_once(char::is_whitespace) {
+            let rows = devices.entry(device.to_owned()).or_default();
+            rows.push_str(row);
+            rows.push('\n');
+        }
+    }
+    devices
 }
 
 /// Parses macOS `ps -o time=` strings (`M:SS.CC`, `H:MM:SS`, `D-HH:MM:SS`, or
@@ -519,7 +574,7 @@ fn tmux_terminal_has_a_foreign_client(name: &str) -> bool {
         "-F",
         "#{client_pid} #{client_tty}",
     ]);
-    let Ok(output) = run_command_with_timeout(&mut clients, Duration::from_secs(5)) else {
+    let Ok(output) = run_tmux(&mut clients, Duration::from_secs(5)) else {
         return true;
     };
     if !output.status.success() {
@@ -544,7 +599,7 @@ fn tmux_terminal_has_a_foreign_client(name: &str) -> bool {
 pub(crate) fn tmux_terminal_is_idle(name: &str) -> bool {
     let mut panes = tmux_command();
     panes.args(["list-panes", "-s", "-t", name, "-F", "#{pane_tty}"]);
-    let Ok(output) = run_command_with_timeout(&mut panes, Duration::from_secs(5)) else {
+    let Ok(output) = run_tmux(&mut panes, Duration::from_secs(5)) else {
         return false;
     };
     if !output.status.success() {
@@ -927,7 +982,7 @@ pub(crate) fn start_tmux_agent_session_with_unset(
         // `cat` blocks on the pane's own tty forever and writes nothing, so it
         // neither races the configuration below nor leaves output behind.
         .arg("/bin/cat");
-    let created = run_command_with_timeout(&mut tmux, Duration::from_secs(5))?;
+    let created = run_command_with_timeout(&mut tmux, TMUX_PATIENCE)?;
     if !created.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&created.stderr).to_string()));
     }
@@ -961,7 +1016,7 @@ pub(crate) fn start_tmux_agent_session_with_unset(
 fn retire_tmux_placeholder(name: &str) -> Result<()> {
     let mut tmux = tmux_command();
     tmux.args(["send-keys", "-t", name, "C-d"]);
-    let sent = run_command_with_timeout(&mut tmux, Duration::from_secs(5))?;
+    let sent = run_tmux(&mut tmux, TMUX_PATIENCE)?;
     if !sent.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&sent.stderr).to_string()));
     }
@@ -998,7 +1053,7 @@ fn clear_retired_placeholder(name: &str) {
         "-t",
         name,
     ]);
-    let _ = run_command_with_timeout(&mut tmux, Duration::from_secs(5));
+    let _ = run_tmux(&mut tmux, Duration::from_secs(5));
 }
 
 /// Replaces whatever the pane is running with `command`, keeping the window and
@@ -1008,7 +1063,12 @@ pub(crate) fn respawn_tmux_pane(name: &str, cwd: &Path, command: &str) -> Result
     tmux.args(["respawn-pane", "-k", "-t", name, "-c"])
         .arg(cwd)
         .arg(tmux_pane_command(cwd, command));
-    let respawned = run_command_with_timeout(&mut tmux, Duration::from_secs(5))?;
+    let respawned = complete_output(run_tmux_child(
+        &mut tmux,
+        TMUX_PATIENCE,
+        COMMAND_OUTPUT_MAX_BYTES,
+        COMMAND_ERROR_MAX_BYTES,
+    )?)?;
     if !respawned.status.success() {
         return Err(anyhow!(
             String::from_utf8_lossy(&respawned.stderr).to_string()
@@ -1051,7 +1111,7 @@ pub(crate) fn start_empty_tmux_session(
                 .flat_map(|(key, value)| ["-e".to_owned(), format!("{key}={value}")]),
         )
         .arg(tmux_pane_command(cwd, PLAIN_TERMINAL_COMMAND));
-    let created = run_command_with_timeout(&mut command, Duration::from_secs(5))?;
+    let created = run_command_with_timeout(&mut command, TMUX_PATIENCE)?;
     if !created.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&created.stderr).to_string()));
     }
@@ -1099,7 +1159,7 @@ fn run_tmux_steps(steps: &[TmuxStep]) -> Result<()> {
     for step in steps {
         let mut command = tmux_command();
         command.args(&step.args);
-        let result = run_command_with_timeout(&mut command, Duration::from_secs(5));
+        let result = run_tmux(&mut command, TMUX_PATIENCE);
         if step.required {
             let output = result?;
             if !output.status.success() {
@@ -1255,7 +1315,7 @@ pub(crate) fn configure_tmux_session(name: &str) -> Result<()> {
 pub(crate) fn kill_tmux_session(name: &str) {
     let mut command = tmux_command();
     command.args(["kill-session", "-t", name]);
-    let _ = run_command_with_timeout(&mut command, Duration::from_secs(5));
+    let _ = run_command_with_timeout(&mut command, TMUX_PATIENCE);
 }
 
 pub(crate) fn list_operon_tmux_sessions() -> Result<Vec<OrphanedTmuxSession>> {
@@ -1265,7 +1325,7 @@ pub(crate) fn list_operon_tmux_sessions() -> Result<Vec<OrphanedTmuxSession>> {
         "-F",
         "#{session_name}\t#{session_created}\t#{pane_current_path}",
     ]);
-    let output = run_command_with_timeout(&mut command, Duration::from_secs(5))?;
+    let output = run_tmux(&mut command, Duration::from_secs(5))?;
     tmux_session_listing_result(
         output.status.success(),
         &String::from_utf8_lossy(&output.stdout),
@@ -1412,7 +1472,7 @@ pub(crate) fn tmux_capture_with_cursor(name: &str) -> Result<TerminalCapture> {
         name,
         &marker_arg,
     ]);
-    let output = run_command_with_timeout(&mut command, Duration::from_secs(5))?;
+    let output = run_tmux(&mut command, Duration::from_secs(5))?;
     if !output.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&output.stderr).to_string()));
     }
@@ -1524,6 +1584,9 @@ pub(crate) fn tmux_output_watcher_args(name: &str) -> Result<[&str; 5]> {
 
 pub(crate) fn tmux_spawn_output_watcher(name: &str) -> Result<StreamingChild> {
     let args = tmux_output_watcher_args(name)?;
+    if !may_add_control_client() {
+        return Err(anyhow!("this tmux server is left without control clients"));
+    }
     let mut command = tmux_command();
     command.args(args);
     spawn_piped_streaming(&mut command)
@@ -1578,7 +1641,7 @@ pub(crate) fn tmux_cursor_position(name: &str) -> Result<(u16, u16)> {
 pub(crate) fn tmux_capture_visible_screen(name: &str) -> Result<String> {
     let mut command = tmux_command();
     command.args(["capture-pane", "-e", "-p", "-t", name]);
-    let output = run_command_with_timeout(&mut command, Duration::from_secs(5))?;
+    let output = run_tmux(&mut command, Duration::from_secs(5))?;
     if !output.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&output.stderr).to_string()));
     }
@@ -1591,7 +1654,7 @@ pub(crate) fn tmux_capture_screen(name: &str) -> Result<String> {
     // read as a running turn and the session would never report finishing.
     let mut command = tmux_command();
     command.args(["capture-pane", "-p", "-t", name]);
-    let output = run_command_with_timeout(&mut command, Duration::from_secs(20))?;
+    let output = run_tmux(&mut command, Duration::from_secs(20))?;
     if !output.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&output.stderr).to_string()));
     }
@@ -2322,6 +2385,16 @@ pub(crate) fn tmux_send_input_arguments(name: &str, input: &[TerminalInput]) -> 
 }
 
 pub(crate) fn tmux_send_input(name: &str, input: &[TerminalInput]) -> Result<()> {
+    tmux_send_input_within(name, input, Duration::from_secs(10))
+}
+
+/// `tmux_send_input` for a caller that nobody waits for: what is given up on
+/// has to be typed again.
+pub(crate) fn tmux_send_input_within(
+    name: &str,
+    input: &[TerminalInput],
+    patience: Duration,
+) -> Result<()> {
     if input.is_empty() {
         return Ok(());
     }
@@ -2330,7 +2403,7 @@ pub(crate) fn tmux_send_input(name: &str, input: &[TerminalInput]) -> Result<()>
     // Enter, and control chords exactly as if the pane were attached.
     let mut command = tmux_command();
     command.args(tmux_send_input_arguments(name, input));
-    let submitted = run_command_with_timeout(&mut command, Duration::from_secs(5))?;
+    let submitted = run_tmux(&mut command, patience)?;
     if submitted.status.success() {
         Ok(())
     } else {
@@ -2354,7 +2427,7 @@ pub(crate) fn tmux_resize(name: &str, (columns, rows): (u16, u16)) -> Result<()>
         "-y",
         &rows.to_string(),
     ]);
-    let resized = run_command_with_timeout(&mut command, Duration::from_secs(5))?;
+    let resized = run_tmux(&mut command, Duration::from_secs(5))?;
     if resized.status.success() {
         Ok(())
     } else {

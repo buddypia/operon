@@ -5326,36 +5326,24 @@ impl OperonApp {
                 }
             }
             if pinning && !self.attention_order.is_empty() {
-                let pinned_sessions: Vec<Session> = matching_indices
-                    .iter()
-                    .map(|&idx| self.store.sessions[idx].clone())
-                    .collect();
-                shown += self.ui_pinned_sessions(ui, &pinned_sessions);
+                shown += self.ui_pinned_sessions(ui, &matching_indices);
             }
+            let mut column = self.column_rows_by_project(&matching_indices, pinning);
+            // A copy, because the row menus outlive borrows of `self` that
+            // the rows take mutably. At most one entry per destination.
+            let handoff_launches = self.recent_agent_settings.handoff.clone();
             let mut project_targets = ColumnTargets::default();
             for (project_id, proj_idx) in project_indices {
-                // Sessions of this project drawn in the pinned section above:
-                // still the project's, so they count in its header and keep
-                // it from claiming it has none.
-                let mut pinned_here = 0;
-                let mut project_sessions = matching_indices
-                    .iter()
-                    .map(|&idx| &self.store.sessions[idx])
-                    .filter(|session| session.project_id == project_id)
-                    .filter(|session| self.session_matches_filters(session))
-                    .filter(|session| {
-                        let pinned = pinning && self.attention_since.contains_key(&session.id);
-                        pinned_here += usize::from(pinned);
-                        !pinned
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                sort_column_sessions(&mut project_sessions, &self.session_arrangement);
-                shown += project_sessions.len();
+                // `pinned_here` are drawn in the section above: still the
+                // project's, so they count in its header and keep it from
+                // claiming it has none.
+                let ColumnRows { rows, pinned: pinned_here } =
+                    column.remove(&project_id).unwrap_or_default();
+                shown += rows.len();
                 // A project with nothing to show contributes nothing: not its
                 // name, not its path, not its empty line. Four lines each, and
                 // the whole point of the filter is the length of this column.
-                if filtering && project_sessions.is_empty() && pinned_here == 0 {
+                if filtering && rows.is_empty() && pinned_here == 0 {
                     continue;
                 }
                 // The rows a session dragged in this project can land among.
@@ -5382,7 +5370,7 @@ impl OperonApp {
                             self.open_project_session_setup(project_id);
                         }
                         ui.label(
-                            RichText::new(tf!("{p0} 件", p0 = project_sessions.len() + pinned_here))
+                            RichText::new(tf!("{p0} 件", p0 = rows.len() + pinned_here))
                                 .small()
                                 .weak(),
                         );
@@ -5417,7 +5405,7 @@ impl OperonApp {
                         });
                     });
                 });
-                if project_sessions.is_empty() {
+                if rows.is_empty() {
                     if !needle.is_empty() && pinned_here == 0 {
                         ui.label(RichText::new(tr("一致するセッションはありません。")).small().weak());
                     }
@@ -5428,10 +5416,7 @@ impl OperonApp {
                 let is_importing = self.background_tasks.iter().any(|key| {
                     matches!(key, BackgroundKey::FullHistoryImport(_))
                 });
-                // A copy, because the row menus outlive borrows of `self` that
-                // the rows take mutably. At most one entry per destination.
-                let handoff_launches = self.recent_agent_settings.handoff.clone();
-                for (index, candidate) in project_sessions.into_iter().enumerate() {
+                for (index, (at, id)) in rows.into_iter().enumerate() {
                     // A hairline between two sessions, none around them: the
                     // card is the edge of the group.
                     if index > 0 {
@@ -5447,6 +5432,17 @@ impl OperonApp {
                         );
                         ui.add_space(SPACE_XS);
                     }
+                    if let Some(rect) = self.skip_unseen_session_row(ui, id) {
+                        if dragging_here {
+                            session_targets.push(id, rect);
+                        }
+                        continue;
+                    }
+                    // Only a row in sight is copied: its actions take `self`
+                    // mutably and may move the store under the list.
+                    let Some(candidate) = self.session_at(at, id).cloned() else {
+                        continue;
+                    };
                     let is_selected = self.selected_session == Some(candidate.id);
                     let is_unread = self.is_session_unread(candidate.id);
                     let cancellation_pending = self.cancellation_pending(candidate.id);
@@ -5655,15 +5651,8 @@ impl OperonApp {
                                         editor.request_focus();
                                         self.rename_needs_focus = false;
                                     }
-                                    let cancelled = ui
-                                        .input(|input| input.key_pressed(egui::Key::Escape));
-                                    if cancelled {
-                                        rename_finished = Some(false);
-                                    } else if editor.lost_focus() {
-                                        // Committing on blur as well as on Enter
-                                        // keeps a typed name from being lost by
-                                        // clicking away from the editor.
-                                        rename_finished = Some(true);
+                                    if let Some(save) = rename_decision(ui, &editor) {
+                                        rename_finished = Some(save);
                                     }
                                 } else {
                                     let title = ui
@@ -5828,6 +5817,7 @@ impl OperonApp {
                     if dragging_here {
                         session_targets.push(candidate.id, session_card.response.rect);
                     }
+                    remember_session_row_height(ui, id, session_card.response.rect.height());
                     if session_card.response.drag_started() {
                         self.column_drag = Some(ColumnDrag::Session {
                             project: project_id,
@@ -6319,7 +6309,9 @@ impl OperonApp {
                     }
 
                     self.request_initial_pane_output_if_needed(session);
-                    let pane = egui::vec2(terminal_w, terminal_height);
+                    let find_bar = self.terminal_find_bar_height(ui, session_id);
+                    let shown_height = terminal_height - find_bar;
+                    let pane = egui::vec2(terminal_w, shown_height);
                     self.forward_terminal_wheel(ui, session_id, cursor, pane, cell);
 
                     let fallback_holder = if self.terminal_layouts.contains_key(&session_id)
@@ -6385,7 +6377,7 @@ impl OperonApp {
                             .show(ui, |ui| {
                                 let viewport = egui::vec2(
                                     ui.available_width(),
-                                    (terminal_height - 18.0).max(1.0),
+                                    (shown_height - 18.0).max(1.0),
                                 );
                                 ui.set_min_size(viewport);
                                 match lines {
@@ -6443,10 +6435,10 @@ impl OperonApp {
                     // A size still settling is sent from a later frame; wake
                     // for it, or a window left still would keep the old grid
                     // until something else repaints.
-                    if let Some(wait) = self.request_terminal_resize(
-                        session_id,
-                        terminal_grid_size(terminal_rect.size(), cell),
-                    ) {
+                    let whole = terminal_rect.size() + egui::vec2(0.0, find_bar);
+                    if let Some(wait) =
+                        self.request_terminal_resize(session_id, terminal_grid_size(whole, cell))
+                    {
                         ui.ctx().request_repaint_after(wait);
                     }
                     if focused {
@@ -6526,15 +6518,12 @@ impl OperonApp {
                     )
                     .intersect(padded);
                     let anchor = caret.unwrap_or(fallback);
-                    // A composition belongs to the pane that holds the keyboard,
-                    // and to no frame after it lets go. Leaving the pane ends the
-                    // composition, but the IME says so in a frame this pane no
-                    // longer reads input in; kept, the half-typed text stayed on
-                    // screen and, on return, read as "still composing" — which
-                    // swallows Backspace with nothing left to clear it (change 153).
-                    if !terminal_response.has_focus() || terminal_response.gained_focus() {
-                        self.terminal_preedits.remove(&session_id);
-                    }
+                    let was_preediting = sync_terminal_preedit(
+                        ui.ctx(),
+                        terminal_id,
+                        &mut self.terminal_preedits,
+                        session_id,
+                    );
                     let preedit = self
                         .terminal_preedits
                         .get(&session_id)
@@ -6546,7 +6535,7 @@ impl OperonApp {
                         // so the candidate window and the underlay agree even
                         // when the caret row was scrolled out of the pane.
                         if !preedit.is_empty() {
-                            draw_terminal_preedit(ui, anchor, &preedit, palette);
+                            draw_terminal_preedit(ui, padded, anchor, &preedit, palette);
                         } else if let Some(caret) = caret {
                             // Only a caret in a row this frame drew gets a box:
                             // the rows report nothing when the cursor's row was
@@ -6574,6 +6563,9 @@ impl OperonApp {
                         // `rect` is where egui-winit puts the candidate window:
                         // on the caret the rows report it inside the
                         // viewport, clamped inside the pane otherwise.
+                        crate::text_input::claim_pane(terminal_id, session_id);
+                        let anchor =
+                            terminal_preedit_anchor(ui.ctx(), padded, anchor, cell, &preedit);
                         ui.ctx().output_mut(|output| {
                             output.ime = Some(egui::output::IMEOutput {
                                 // 0.31 had no purpose and egui-winit asked for
@@ -6596,17 +6588,9 @@ impl OperonApp {
                                 },
                             );
                         });
-                        let is_preediting = !preedit.is_empty();
-                        let (inputs, preedit_update) =
-                            terminal_input_events(ui.ctx(), is_preediting);
-                        match preedit_update {
-                            TerminalPreeditUpdate::Set(text) => {
-                                self.terminal_preedits.insert(session_id, text);
-                            }
-                            TerminalPreeditUpdate::Clear => {
-                                self.terminal_preedits.remove(&session_id);
-                            }
-                            TerminalPreeditUpdate::Unchanged => {}
+                        let (inputs, _) = terminal_input_events(ui.ctx(), was_preediting);
+                        if !inputs.is_empty() {
+                            self.show_newest_terminal_line(session_id);
                         }
                         self.queue_terminal_input(session_id, inputs);
                     }
@@ -6630,9 +6614,7 @@ impl OperonApp {
                         .on_hover_text(tr("ターミナルの最新行へ移動"))
                         .clicked()
                     {
-                        let total_lines = self.terminal_total_lines(session_id);
-                        let search = self.terminal_search.entry(session_id).or_default();
-                        search.scroll_to = Some(total_lines.saturating_sub(1));
+                        self.show_newest_terminal_line(session_id);
                         ui.ctx().request_repaint();
                     }
                 },
