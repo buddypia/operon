@@ -1,0 +1,9 @@
+# The evidence for change 387. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1 has not run yet: written where the crate does not build. I1 has.
+digest: "07348254248e40a7"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked harness_387_allowlists_name_only_scripts_that_exist
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/387-eval-runner-without-evals/mutations.py

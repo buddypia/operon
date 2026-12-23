@@ -35,6 +35,10 @@ export GIT_ADVICE=0
 hooks_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 payload=$(cat)
+# This runs on every Bash call, and a merge needs the word `git`: a payload that
+# does not hold it ends here, before the first fork (change 385). JSON may spell
+# a letter as an escape, so one that holds a `\u00..` escape goes on.
+case "$payload" in *git* | *'\u00'*) ;; *) exit 0 ;; esac
 command=$(printf '%s' "$payload" | jq -r '.tool_input.command // .tool_input.CommandLine // .toolCall.args.CommandLine // .toolCall.args.command // empty')
 running_in=$(printf '%s' "$payload" | jq -r '.tool_input.Cwd // .toolCall.args.Cwd // .cwd // .session.cwd // .workspacePaths[0] // empty')
 

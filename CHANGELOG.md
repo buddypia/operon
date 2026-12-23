@@ -15,9 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opt-in end-to-end encrypted mobile remote access and self-hostable Cloudflare Workers relay (change 350): outbound-only `wss://...:443` host bridge (`src/remote/`), 3-flight mutual P-256 ECDH + ECDSA + HKDF-SHA256 + AES-256-GCM E2EE handshake, 3 permission tiers (`ReadOnly`, `ChatAndApprove`, `FullControl`), 300s single-use `#pair=` QR pairing, Kill Switch, per-device revocation, redacted JSONL audit trail, Settings → リモート接続 UI & topbar pill, zero-knowledge SQLite-backed Durable Object relay + strict-CSP mobile PWA with zero-payload VAPID wakeup (`relay/` via `cf` CLI), and open protocol specification with deterministic cross-language vectors (`docs/REMOTE_PROTOCOL.md`).
 - OpenCode (`opencode`) and Grok Build (`grok`) as built-in agents (change 356): official icons and palette tokens, sidebar filter slots, Arena runs, and handoff destinations. Grok Build launches with `--model`, `--effort`, `--permission-mode` or `--always-approve`, gets its conversation ID up front (`--session-id`), resumes with `--resume`, and reports its state through lifecycle hooks in `~/.grok/hooks/operon-status.json`. OpenCode takes its first request through `--prompt`, gets an ID in its own `ses_` shape (`-s`), resumes with `--session` once its database holds the conversation, and is read off the screen. Neither is a handoff source or appears in the runtime meter, because neither keeps a local transcript file.
 - A zero-network per-session runtime meter (context fullness %, prompt cache hit %, estimated API cost) and a 7-day cross-agent efficiency card on Home comparing Codex CLI and Claude Code (change 333).
-
-### Removed
-- Freehand (`freehand`), added in change 333 and never released, is no longer a built-in agent (change 356).
 - Knowledge: per-project notes distilled from conversations with Claude Code, Codex, and Antigravity, ranked on-device with EmbeddingGemma 2 (at most 30 summary calls a day), shown as a list or a map, marked verified or unconfirmed, replaced when a later conversation proves one wrong, briefed to Claude Code and Codex at session start, and searchable with `Operon knowledge search`.
 - Cross-CLI Handoff bundle: a conversation moves to another CLI (or forks within the same one) as a compact bundle of the first request, recent turns, and the last 3 tool results, with a model and reasoning effort per destination; an unchanged conversation reuses its snapshot, and unused archives are deleted after seven days.
 - Ports in the session header are split by folder (this working folder, elsewhere in the project), and a server can be stopped from its row after a confirmation.
@@ -28,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text files between 128 KiB and 8 MiB open read-only in a virtualised, highlighted viewer.
 - Standardized open-source repository documentation and metadata (`CHANGELOG.md`).
 - Extended `.gitignore` to cover macOS metadata (`._*`, `.Spotlight-V100`, `.Trashes`), editor configurations (`.idea/`, `.vscode/`, `*.swp`), and Rust tooling artifacts (`*.rs.bk`, `*.profraw`, `*.profdata`).
+
+### Removed
+- Freehand (`freehand`), added in change 333 and never released, is no longer a built-in agent (change 356).
 
 ### Changed
 - The mouse wheel over a full-screen CLI (Claude Code, or any program on the alternate screen) scrolls that CLI's own history, as in a native terminal (change 355): the wheel goes to it as mouse reports in the encoding it asked for, or as ↑/↓, instead of moving Operon's view of a screen that had no history to show. Shells and other normal-screen output still scroll in the pane as before.
