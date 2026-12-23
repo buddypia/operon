@@ -55,6 +55,10 @@ const fn tiered_rates(
 const MODEL_PRICING: &[(&str, ModelRates)] = &[
     // OpenAI
     (
+        "gpt-6.3-astra",
+        tiered_rates(8.0, 0.40, 10.0, 40.0, 272_000, (16.0, 0.80, 20.0, 60.0)),
+    ),
+    (
         "gpt-6.2-astra",
         tiered_rates(8.0, 0.40, 10.0, 40.0, 272_000, (16.0, 0.80, 20.0, 60.0)),
     ),
@@ -102,12 +106,14 @@ const MODEL_PRICING: &[(&str, ModelRates)] = &[
     ("claude-fable-5-2", flat_rates(8.0, 0.20, 10.0, 40.0)),
     ("claude-fable-5-1", flat_rates(10.0, 0.25, 12.50, 50.0)),
     ("claude-fable-5", flat_rates(10.0, 1.0, 12.50, 50.0)),
+    ("claude-opus-5-6", flat_rates(4.0, 0.20, 5.0, 20.0)),
     ("claude-opus-5-5", flat_rates(4.0, 0.20, 5.0, 20.0)),
     ("claude-opus-5", flat_rates(5.0, 0.50, 6.25, 25.0)),
     ("claude-opus-4-8", flat_rates(5.0, 0.50, 6.25, 25.0)),
     ("claude-opus-4-7", flat_rates(5.0, 0.50, 6.25, 25.0)),
     ("claude-opus-4-6", flat_rates(5.0, 0.50, 6.25, 25.0)),
     ("claude-opus-4-5", flat_rates(5.0, 0.50, 6.25, 25.0)),
+    ("claude-sonnet-5-6", flat_rates(2.0, 0.10, 2.50, 10.0)),
     ("claude-sonnet-5-5", flat_rates(2.0, 0.10, 2.50, 10.0)),
     ("claude-sonnet-5", flat_rates(2.0, 0.20, 2.50, 10.0)),
     ("claude-sonnet-4-6", flat_rates(3.0, 0.30, 3.75, 15.0)),
@@ -161,6 +167,7 @@ const MODEL_PRICING: &[(&str, ModelRates)] = &[
 ];
 
 const MODEL_CONTEXT_WINDOWS: &[(&str, u64)] = &[
+    ("gpt-6.3-astra", 1_050_000),
     ("gpt-6.2-astra", 1_050_000),
     ("gpt-6.2-sol", 1_050_000),
     ("gpt-6.1-terra", 1_050_000),
@@ -178,12 +185,14 @@ const MODEL_CONTEXT_WINDOWS: &[(&str, u64)] = &[
     ("claude-fable-5-2", 1_000_000),
     ("claude-fable-5-1", 1_000_000),
     ("claude-fable-5", 1_000_000),
+    ("claude-opus-5-6", 1_000_000),
     ("claude-opus-5-5", 1_000_000),
     ("claude-opus-5", 1_000_000),
     ("claude-opus-4-8", 1_000_000),
     ("claude-opus-4-7", 1_000_000),
     ("claude-opus-4-6", 1_000_000),
     ("claude-opus-4-5", 200_000),
+    ("claude-sonnet-5-6", 1_000_000),
     ("claude-sonnet-5-5", 1_000_000),
     ("claude-sonnet-5", 1_000_000),
     ("claude-sonnet-4-6", 1_000_000),
