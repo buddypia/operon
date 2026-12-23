@@ -6,7 +6,7 @@
 # fresh terminal on it; it needs a real tmux and returns early on CI. R2 pins
 # the step list (`-r` for the identity, `-u` for an account) without one. R3 is
 # the launch tests the batched step must keep. I1 mutates each claim in turn.
-digest: "c5c99868e75616c1"
+digest: "1ba11420bcbbe2a9"
 
 obligations:
   - R1 empirical-test :: cargo test --locked pane_identity_383_a_server_started_in_another_pane_lends_no_identity
