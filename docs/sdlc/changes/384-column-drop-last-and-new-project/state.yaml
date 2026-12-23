@@ -42,7 +42,7 @@ state:
 resume: "Landed on the person's instruction (2026-12-23, 「PRまで進めてコミットPRマージして」); package from main with bash scripts/package-macos.sh when the person asks."
 
 contract:
-  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; all 6 column_384_ tests pass; the full suite at load average 186 to 263 failed 18 timing, tmux and process tests, each of which passed when rerun; CI runs the whole suite"
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; all 6 column_384_ tests pass; CI passed the whole suite and every obligation on 7b22a70, before main (change 382) was taken in; here, at load average 107 to 263, two full runs failed 18 and 9 timing, tmux and process tests, and the 4 that kept failing (an_agent_starts_only, backlog_346_recheck_tools, chal2_b6, the_mutation_sweep_template) fail the same way on the binary from before this change, where starting /bin/sh took 5 s"
   bands: "machine passed bash scripts/check-bands.sh exits 0: largest_module_lines 9420 is diagnose (read-only) and already over that tier on main at 9414; modules and approval_escapes are warn and main's"
   release-binary: "machine passed yes: src/app.rs, src/app, src/config.rs and src/ui are release sources, so the installed application goes stale; package from main with bash scripts/package-macos.sh after landing"
   failing-test-first: "machine passed before the fix the first five column_384_ tests all failed, for the reasons above"

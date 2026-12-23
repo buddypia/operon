@@ -2,7 +2,7 @@
 # a full column, and in the history list. F4: an added project is on screen,
 # filtered or scrolled. I1: a filter that lists it stays. I2: a full column keeps
 # room below its last row. I3 undoes each part in turn.
-digest: "433d42d86368d5c6"
+digest: "63fda81336709124"
 
 obligations:
   - F1 empirical-test :: cargo test --locked column_384_a_project_lands_last_in_a_full_column
