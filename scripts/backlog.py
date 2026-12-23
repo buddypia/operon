@@ -561,19 +561,23 @@ def move_here(item, claims, as_json):
     """Hold the item under this working copy's name instead of the main copy's.
 
     Verifies after posting that this working copy's claim is the earliest among
-    new contenders before removing the main copy's claim; if another working
+    the contenders before removing the main copy's claim; if another working
     copy won the race, removes our own comment and refuses with exit 3.
+
+    A contender is every claim not under the main copy's name, including one
+    already there when `claims` was read: a rival that posted before that read
+    but had not yet withdrawn main's claim is still ahead of us (change 380).
     """
     number = item["number"]
     by = who()
-    old_ids = {held["id"] for held in claims}
+    main = claims[0]["by"]
     mine = gh("POST", "issues/%d/comments" % number, {"body": claim_body(by)})
     try:
         after = claims_on(number)
     except Refused:
         withdraw(mine["id"])
         raise
-    contenders = [held for held in after if held["id"] not in old_ids]
+    contenders = [held for held in after if held["by"] != main]
     if not contenders or contenders[0]["id"] != mine["id"]:
         withdraw(mine["id"])
         holder = contenders[0]["by"] if contenders else (after[0]["by"] if after else "不明")

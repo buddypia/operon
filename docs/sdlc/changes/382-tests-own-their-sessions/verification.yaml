@@ -1,0 +1,15 @@
+# The evidence for change 382. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1 pins the rule the test build's launch follows. R2 runs the six tests that
+# launched a CLI or left a terminal, alone on a server of their own, and lists
+# what is left; it needs a real tmux and returns early on CI, where no agent
+# CLI is installed. R3 is the existing tests the rule must keep. I1 mutates
+# each claim in turn.
+digest: "2d872e024b243127"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked suite_382_a_launch_never_finds_a_cli_the_suite_inherited
+  - R2 empirical-test :: cargo test --locked suite_382_the_launch_tests_leave_no_session_and_run_no_cli
+  - R3 empirical-test :: cargo test --locked pane_303
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/382-tests-own-their-sessions/mutations.py

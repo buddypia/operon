@@ -75,6 +75,15 @@ pub(crate) fn turns_in(path: &Path, provider: CliProvider) -> Vec<(&'static str,
     read_transcript_conversation_turns(path, provider).unwrap()
 }
 
+/// Ends the tmux session of every session `app` holds (change 382, #59). A
+/// launch the test waited for leaves its terminal running on the run's server,
+/// and the test that asked for it is the one to end it.
+pub(crate) fn end_app_sessions(app: &OperonApp) {
+    for session in &app.store.sessions {
+        kill_tmux_session(&session.tmux_name);
+    }
+}
+
 pub(crate) fn wait_for_background_task(
     app: &mut OperonApp,
     key: &BackgroundKey,
@@ -63601,6 +63610,7 @@ pub(crate) fn launch_opens_terminal_screen_immediately_without_progress_modal() 
         &BackgroundKey::SessionStart(retry_session_id),
         Duration::from_secs(5),
     );
+    end_app_sessions(&app);
     let _ = fs::remove_dir_all(temp);
 }
 
@@ -90609,6 +90619,7 @@ pub(crate) fn pane_303_f1_lost_and_exited_tabs_on_load_stay_unspent_when_relaunc
             Duration::from_secs(15),
         );
     }
+    end_app_sessions(&app);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -92035,6 +92046,7 @@ pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
         &BackgroundKey::SessionStart(custom_id),
         Duration::from_secs(15),
     );
+    end_app_sessions(&app);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -108951,6 +108963,67 @@ pub(crate) fn backlog_346_concurrent_move_here_has_exactly_one_winner() {
     discard_worktree_fixture(&root);
 }
 
+/// Change 380 (#68): a working copy that reads the claims after a rival's
+/// `move_here` posted, but before the rival withdrew main's claim, sees main's
+/// claim and the rival's together. The rival's claim is a contender, not part
+/// of what is being moved, so the late copy loses — before, it counted every
+/// claim it first read as main's and won beside the rival.
+#[test]
+pub(crate) fn backlog_380_a_late_move_here_loses_to_a_rival_already_posted() {
+    let root = backlog_fixture("backlog-380-late-move");
+    let repository = backlog_repository(&root);
+    let item = backlog_add(&root, "遅れて読んだ移し合い", "problem", [8, 8, 8]);
+    let number = item.to_string();
+    let (code, out, err) = backlog_run_in(&root, &repository, &[], &["claim", &number]);
+    assert_eq!(code, 0, "{out}{err}");
+    let late = backlog_working_copy(&repository, "late-b");
+    // The rival posted its claim and has not yet withdrawn main's.
+    backlog_hold(&root, item, "rival-a", 0);
+
+    let (code, out, err) = backlog_run_in(&root, &late, &[], &["claim", &number]);
+    assert_eq!(
+        code, 3,
+        "先に投稿した作業ツリーがあるのに移管に勝っています: {out}{err}"
+    );
+    assert!(err.contains("rival-a"), "{err}");
+    let holders = backlog_holders(&root, item);
+    assert!(
+        !holders.iter().any(|holder| holder == "late-b"),
+        "負けた作業ツリーの着手が残っています: {holders:?}"
+    );
+    assert!(
+        holders.iter().any(|holder| holder == "rival-a"),
+        "{holders:?}"
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Change 380 (#61): the runner every test binary goes through, and the file
+/// that names it, are what the gates run, so editing them is the paused
+/// gate-configuration surface. The runner named in .cargo/config.toml is read
+/// rather than retyped, so a rename that leaves risk.yaml behind fails here.
+#[test]
+pub(crate) fn gate_runner_380_the_suite_runner_is_gate_configuration() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let config = fs::read_to_string(root.join(".cargo/config.toml")).unwrap();
+    let runner = config
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("runner = "))
+        .expect(".cargo/config.toml に runner がありません")
+        .trim_matches('"');
+    let risk = fs::read_to_string(root.join("docs/sdlc/risk.yaml")).unwrap();
+    let gate = risk
+        .lines()
+        .find(|line| line.trim_start().starts_with("gate-configuration:"))
+        .expect("docs/sdlc/risk.yaml に gate-configuration の行がありません");
+    for path in [runner, ".cargo/config.toml"] {
+        assert!(
+            gate.split([',', ' ', '"']).any(|p| p == path),
+            "テストの実行器 {path} が gate-configuration に入っていません"
+        );
+    }
+}
+
 /// Change 346 (#6): on a multi-commit branch, `scripts/check-review.sh` warns
 /// with the cumulative merge-base digest when a commit records only the single
 /// commit's digest, accepts the cumulative branch digest directly (so landing
@@ -121771,4 +121844,87 @@ pub(crate) fn pane_identity_383_a_server_started_in_another_pane_lends_no_identi
     }
     drop(server);
     fs::remove_dir_all(&root).ok();
+}
+
+/// Change 382 (#67): the test build's launch finds a bare name the system also
+/// holds, or one first found in a folder a test put on the command path — never
+/// one first found in a folder of the PATH the suite inherited, where an
+/// installed agent CLI lives.
+#[test]
+pub(crate) fn suite_382_a_launch_never_finds_a_cli_the_suite_inherited() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temporary_directory("suite-382-inherited");
+    let installed = root.join("installed");
+    let owned = root.join("owned");
+    for folder in [&installed, &owned] {
+        fs::create_dir_all(folder).unwrap();
+        let agent = folder.join("agent-cli");
+        fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A person's wrapper named for a system command, ahead of it on the PATH.
+    let wrapper = installed.join("sh");
+    fs::write(&wrapper, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let join = |folders: &[&Path]| std::env::join_paths(folders).unwrap();
+    let inherited = join(&[&installed, Path::new("/usr/bin"), Path::new("/bin")]);
+
+    assert!(
+        !suite_may_run(
+            "agent-cli",
+            Some(&join(&[&installed, Path::new("/bin")])),
+            Some(&inherited)
+        ),
+        "継承した PATH にある CLI をテストが起動できます"
+    );
+    assert!(
+        suite_may_run(
+            "agent-cli",
+            Some(&join(&[&owned, &installed])),
+            Some(&inherited)
+        ),
+        "テストが置いた代役を起動できません"
+    );
+    assert!(
+        suite_may_run("sh", Some(&inherited), Some(&inherited)),
+        "システムにもあるコマンドを、手前の同名のラッパーのせいで起動できません"
+    );
+    assert!(!suite_may_run(
+        "no-such-cli",
+        Some(&inherited),
+        Some(&inherited)
+    ));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 382 (#59, #67): the tests that launched a real agent CLI, or left a
+/// terminal on the run's server, run alone on a server of their own and leave
+/// nothing on it. Needs a real tmux; CI has none.
+#[test]
+pub(crate) fn suite_382_the_launch_tests_leave_no_session_and_run_no_cli() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let _one_at_a_time = suite_tmux_363_one_at_a_time();
+    let binary = std::env::current_exe().unwrap();
+    let tests = [
+        "tests::launch_session_persists_recent_settings_and_clears_goal",
+        "tests::a_resume_id_launch_records_the_conversation_it_reopens",
+        "tests::pane_303_adopted_or_untracked_cli_recovers_conversation_on_crash_and_resume",
+        "tests::pane_303_f1_lost_and_exited_tabs_on_load_stay_unspent_when_relaunch_persist_fails",
+        "tests::cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation",
+        "tests::launch_opens_terminal_screen_immediately_without_progress_modal",
+    ];
+    let script = "\"$0\" --exact --test-threads=1 \"$@\" >/dev/null 2>&1; status=$?; \
+                  tmux -L \"$OPERON_SUITE_TMUX_SOCKET\" list-panes -a \
+                  -F '#{session_name} #{pane_start_command}' 2>/dev/null; exit $status";
+    let mut run = suite_tmux_363_script(&["sh", "-c", script, binary.to_str().unwrap()]);
+    run.args(tests);
+    let output = run_command_with_timeout(&mut run, Duration::from_secs(600)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let left = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        left.trim().is_empty(),
+        "テストが tmux セッションを残しています:\n{left}"
+    );
 }
