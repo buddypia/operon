@@ -977,10 +977,7 @@ pub(crate) fn start_tmux_agent_session_with_unset(
     if !created.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&created.stderr).to_string()));
     }
-    let unset_steps = unset_environment
-        .iter()
-        .map(|key| TmuxStep::required(["set-environment", "-u", "-t", name, key]))
-        .collect::<Vec<_>>();
+    let unset_steps = agent_session_unset_steps(name, environment, unset_environment);
     if let Err(error) = configure_tmux_session(name)
         .and_then(|()| {
             if unset_steps.is_empty() {
@@ -996,6 +993,27 @@ pub(crate) fn start_tmux_agent_session_with_unset(
         return Err(error);
     }
     Ok(())
+}
+
+/// What an agent session is cleared of before its placeholder hands the pane to
+/// the agent: the variables its account unsets, and the pane identity it was not
+/// given (change 383). One tmux, its commands joined by `;`: a launch with hooks
+/// off leaves out all five identity variables, and five more processes on the
+/// launch path cost seconds on a loaded machine.
+pub(crate) fn agent_session_unset_steps(
+    name: &str,
+    environment: &[(&'static str, String)],
+    unset_environment: &[&'static str],
+) -> Vec<TmuxStep> {
+    let commands = unset_environment
+        .iter()
+        .map(|key| ["set-environment", "-u", "-t", name, key])
+        .chain(identity_left_out(environment).map(|key| ["set-environment", "-r", "-t", name, key]))
+        .collect::<Vec<_>>();
+    if commands.is_empty() {
+        return Vec::new();
+    }
+    vec![TmuxStep::required(commands.join(&";"))]
 }
 
 /// Lets the placeholder `cat` exit before the agent is forked. `respawn-pane -k`
@@ -1082,6 +1100,18 @@ pub(crate) fn tmux_pane_command(cwd: &Path, command: &str) -> String {
 /// the pane to its `default-shell`.
 const PLAIN_TERMINAL_COMMAND: &str = "exec \"$SHELL\" -l";
 
+/// The login shell a fresh plain terminal runs. The shell is the session's
+/// first process, started before any `set-environment` could reach it, so the
+/// pane identity it was not given is unset in the shell itself (change 383).
+pub(crate) fn plain_terminal_command(environment: &[(&'static str, String)]) -> String {
+    let left_out = identity_left_out(environment).collect::<Vec<_>>();
+    if left_out.is_empty() {
+        PLAIN_TERMINAL_COMMAND.to_owned()
+    } else {
+        format!("unset {}; {PLAIN_TERMINAL_COMMAND}", left_out.join(" "))
+    }
+}
+
 pub(crate) fn start_empty_tmux_session(
     name: &str,
     cwd: &Path,
@@ -1096,7 +1126,7 @@ pub(crate) fn start_empty_tmux_session(
                 .iter()
                 .flat_map(|(key, value)| ["-e".to_owned(), format!("{key}={value}")]),
         )
-        .arg(tmux_pane_command(cwd, PLAIN_TERMINAL_COMMAND));
+        .arg(tmux_pane_command(cwd, &plain_terminal_command(environment)));
     let created = run_command_with_timeout(&mut command, Duration::from_secs(5))?;
     if !created.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&created.stderr).to_string()));
@@ -1256,6 +1286,20 @@ pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 11] = [
     OPENCODE_STATE_ENV,
 ];
 
+/// The pane identity `environment` does not give a session (change 383, #60).
+/// A server's global environment is that of whatever started it: started from
+/// inside another Operon pane, it holds that pane's identity, which nobody sets
+/// on purpose, and a session started or reopened without its own would report
+/// hook events as that pane. Hidden with `set-environment -r`, or unset in a
+/// process started before that can run.
+pub(crate) fn identity_left_out<'a>(
+    environment: &'a [(&'static str, String)],
+) -> impl Iterator<Item = &'static str> + 'a {
+    PANE_IDENTITY_ENV_KEYS
+        .into_iter()
+        .filter(|identity| !environment.iter().any(|(key, _)| key == identity))
+}
+
 pub(crate) fn tmux_session_environment_steps(
     name: &str,
     environment: &[(&'static str, String)],
@@ -1263,9 +1307,18 @@ pub(crate) fn tmux_session_environment_steps(
     let mut steps = Vec::new();
     for managed in MANAGED_TMUX_ENV_KEYS {
         if !environment.iter().any(|(key, _)| *key == managed) {
+            // `-u` drops the session's value and lets the server's global one
+            // through. The pane identity is hidden instead (`identity_left_out`);
+            // an account variable a person exports is theirs, and `-u` keeps it
+            // reaching the pane.
+            let removal = if PANE_IDENTITY_ENV_KEYS.contains(&managed) {
+                "-r"
+            } else {
+                "-u"
+            };
             steps.push(TmuxStep::required([
                 "set-environment",
-                "-u",
+                removal,
                 "-t",
                 name,
                 managed,

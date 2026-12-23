@@ -1,0 +1,15 @@
+# The evidence for change 383. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1 starts a tmux server of its own from a client carrying another pane's
+# identity and a person's account folder, then reopens, launches and opens a
+# fresh terminal on it; it needs a real tmux and returns early on CI. R2 pins
+# the step list (`-r` for the identity, `-u` for an account) without one. R3 is
+# the launch tests the batched step must keep. I1 mutates each claim in turn.
+digest: "1ba11420bcbbe2a9"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked pane_identity_383_a_server_started_in_another_pane_lends_no_identity
+  - R2 empirical-test :: cargo test --locked pane_288_f5_dead_pane_respawn_unsets_removed_hook_and_account_vars
+  - R3 empirical-test :: cargo test --locked an_agent_starts
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/383-pane-identity-masked/mutations.py
