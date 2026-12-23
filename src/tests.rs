@@ -82260,15 +82260,17 @@ fn the_background_window_wakes_for_the_nearest_deadline() {
     app.scheduled_auto_restore.insert(Uuid::new_v4(), now);
     assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL_UNFOCUSED);
 
-    // A frame that was too soon for the agent snapshot comes back for it.
-    let ago = Duration::from_millis(400);
-    app.agent_snapshot_checked = Some(now - ago);
-    assert_eq!(
-        app.next_wake(false, now),
-        Duration::from_secs(AGENTS_SNAPSHOT_CHECK_SECONDS) - ago
-    );
-    app.agent_snapshot_checked = Some(now);
+    // The frame that looked at the agent snapshot leaves nothing. One that was
+    // too soon for it comes back, however little time has passed.
+    app.track_agent_snapshot(now);
     assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL_UNFOCUSED);
+    let soon = Duration::from_millis(50);
+    app.track_agent_snapshot(now + soon);
+    assert_eq!(
+        app.next_wake(false, now + soon),
+        Duration::from_secs(AGENTS_SNAPSHOT_CHECK_SECONDS) - soon
+    );
+    app.finish_agent_snapshot();
 
     app.store_retry_pending = true;
     assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL);

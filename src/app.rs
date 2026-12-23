@@ -831,6 +831,8 @@ pub(crate) struct OperonApp {
     pub(crate) dock_badge_shown: usize,
     /// When `track_agent_snapshot` last looked (change 309).
     pub(crate) agent_snapshot_checked: Option<Instant>,
+    /// A frame came too soon after that check, so what it changed waits.
+    pub(crate) agent_snapshot_held: bool,
     /// The snapshot content last handed to the writer, without its time.
     pub(crate) agent_snapshot_written: Option<String>,
     pub(crate) agent_snapshot_writer: Option<agent_snapshot::AgentSnapshotWriter>,
@@ -1487,6 +1489,7 @@ impl OperonApp {
             working_since_epoch: HashMap::new(),
             dock_badge_shown: 0,
             agent_snapshot_checked: None,
+            agent_snapshot_held: false,
             agent_snapshot_written: None,
             agent_snapshot_writer: None,
             remote_settings,

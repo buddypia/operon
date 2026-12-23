@@ -18,13 +18,14 @@
 | `src/exec.rs` | tmux and git by path, streams with piped input, a terminal's client ended at once, how much of a terminal's input is unread |
 | `src/meter.rs`, `src/app/meter_view.rs`, `src/cli.rs` | Read on from where the last reading stopped; the branch when its hint changed, a turn ended or the last look is 30 s old |
 | `src/git.rs` | A rollback point's number comes from the refs, so none replaces an earlier one |
-| `src/app.rs`, `src/app/screens.rs`, `src/app/session_order.rs`, `src/app/launch_projects.rs`, `src/app/terminal_output.rs`, `src/app/waiting_reply.rs`, `src/app/working_time.rs` | Wake when something is due; list rows in view only, and the waiting ones without a search for each; the find bar inside its pane; a drop or a paste after what is half typed |
+| `src/app.rs`, `src/app/screens.rs`, `src/app/session_order.rs`, `src/app/agent_snapshot.rs`, `src/app/launch_projects.rs`, `src/app/terminal_output.rs`, `src/app/waiting_reply.rs`, `src/app/working_time.rs` | Wake when something is due; list rows in view only, and the waiting ones without a search for each; the find bar inside its pane; a drop or a paste after what is half typed |
 | `src/app/relaunch.rs` | The terminal of a hung CLI is ended in the background, then the session is restored |
 | `src/app/project_groups.rs`, `src/app/project_rename.rs` | An Escape that ends a conversion ends nothing else |
 | `src/remote.rs`, `src/remote/ui.rs` | The phone is told what changed at most every 250 ms, and of the answer to its own request at once |
 | `src/i18n_tables.rs` | One message in Korean and English |
 | `src/tests.rs` | The tests named in the spec, and the ones there that had to follow the code |
-| `CHANGELOG.md`, `docs/features/domains.yaml`, `docs/features/index.yaml`, `docs/features/status-detection/spec.md`, `docs/features/terminal-pane/spec.md` | The behaviour, and the two new modules in the map |
+| `CHANGELOG.md`, `docs/features/domains.yaml`, `docs/features/index.yaml` | The behaviour, and the two new modules in the map |
+| `docs/features/status-detection/spec.md`, `docs/features/terminal-pane/spec.md`, `docs/features/app-shell/spec.md`, `docs/features/session-column/spec.md`, `docs/features/needs-you/spec.md`, `docs/features/session-lifecycle/spec.md`, `docs/features/worktrees/spec.md`, `docs/features/settings/spec.md`, `docs/features/project-list/spec.md` | What each feature does now |
 
 ## Order of work
 

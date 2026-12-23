@@ -71,12 +71,14 @@ impl OperonApp {
             wake = wake.min(until(*at));
         }
         // A frame that came too soon for the agent snapshot leaves its change
-        // to the next one.
-        let check = Duration::from_secs(AGENTS_SNAPSHOT_CHECK_SECONDS);
-        if let Some(at) = self.agent_snapshot_checked {
-            if until(at + check) > Duration::ZERO && now > at + NEXT_WAKE_FLOOR {
-                wake = wake.min(until(at + check));
-            }
+        // to the next one, or to the end of a drag.
+        if let Some(at) = self
+            .agent_snapshot_checked
+            .filter(|_| self.agent_snapshot_held && !self.is_any_drag_active())
+        {
+            wake = wake.min(until(
+                at + Duration::from_secs(AGENTS_SNAPSHOT_CHECK_SECONDS),
+            ));
         }
         wake.max(NEXT_WAKE_FLOOR)
     }
