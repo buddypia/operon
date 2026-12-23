@@ -42721,7 +42721,7 @@ fn node_steered_at(root: &Path, git_dir: &Path, work_tree: &Path) -> Command {
 const NODE_HOOK_TEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Change 387. The trunk allowlist and the permission list went on naming
-/// `scripts/run-evals.sh` for a suite whose prompts were gone. A name on either
+/// scripts/run-evals.sh for a suite whose prompts were gone. A name on either
 /// list is a command a session may be told to run, so the script has to exist.
 #[test]
 pub(crate) fn harness_387_allowlists_name_only_scripts_that_exist() {
