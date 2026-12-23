@@ -19,7 +19,7 @@
 state:
   route: "bugfix"
   stage: "test"
-  status: "reviewing"
+  status: "done"
   attempts: "1 3"
   questions: "0 7"
   autonomy: "supervised"
@@ -29,7 +29,7 @@ state:
   features: "none"
   remaining: "none"
 
-resume: "Push fix/383-pane-identity-masked, open the PR, wait for CI, and merge per the repository policy; package from main afterwards."
+resume: "Landed through PR #95 on the person's merge approval (2026-12-23, 「承認」); package from main afterwards."
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; the pane_, tmux, plain_terminal, relaunch, launch and account tests (197) pass with four threads except launch_stored_session_does_not_block_on_workspace_trust_polling and model_check_pane_303, which fail the same way on main at load average 30-40 and pass alone; CI runs the whole suite"
