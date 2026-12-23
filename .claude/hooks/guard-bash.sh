@@ -18,6 +18,21 @@ set -uo pipefail
 command=$(cat | jq -r '.tool_input.command // empty')
 [ -z "$command" ] && exit 0
 
+# Most calls name nothing this guard decides, and answering them took some
+# twenty forks each (change 385). Every decision below needs one of the words in
+# the first `case`, or `push` once quotes and backslashes fall away. A line
+# joined by a backslash, or a long command (bash 3.2 takes seconds to rewrite
+# one), goes the whole way.
+if [ "${#command}" -le 4000 ]; then
+  case "$command" in
+    *git* | *'gh release'* | *replace-macos-bundle.sh* | *.operon-package.lockfile* | */Applications/Operon.app* | *\\$'\n'*) ;;
+    *)
+      bare=${command//[\\\"\']/}
+      case "$bare" in *push*) ;; *) exit 0 ;; esac
+      ;;
+  esac
+fi
+
 decide() {
   jq -n --arg decision "$1" --arg reason "$2" '{
     hookSpecificOutput: {
