@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The find bar of a terminal is drawn inside its pane again, where it had been cut off, and opening it no longer changes the terminal's size, so the program does not draw its screen again (change 381).
 - The meter counts a transcript of more than 16 MB to its end (change 381).
 - The window no longer stops for up to five seconds when a CLI that hangs is restored and tmux is slow to answer (change 381).
+- A turn that ended while tmux was too slow to answer is announced all the same, and its session keeps its quote (change 381).
 - A rollback point taken after Operon was relaunched gets a number of its own and no longer replaces an earlier one (change 381).
 - Running the test suite no longer removes Operon's hook registrations from the settings of Claude Code, Codex, Antigravity and Grok Build on the Mac it runs on (change 362). Two tests drew a whole frame, which started the hook install against the real home folder with no CLI found, so every entry was removed until the app was next started.
 - A build started from inside an Operon session no longer hands that session's `OPERON_SESSION`, launch token and hook socket to the tmux server it starts (change 362). A server keeps the environment of whatever started it as every pane's default, so a pane opened without those variables — hooks off, or a plain shell respawned on a dead pane — reported as the session the build had been started in.

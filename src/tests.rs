@@ -15021,7 +15021,9 @@ impl Session381 {
 
     fn named(name: String, command: &str) -> Self {
         let mut start = tmux_381(&["new-session", "-d", "-s", &name, "-x", "80", "-y", "24"]);
-        start.args(["/bin/sh", "-c", command]);
+        // Not `/bin/sh`: it took up to 37 seconds to start on a machine where
+        // the bash it stands for took a fifth of one.
+        start.args(["/bin/bash", "--posix", "-c", command]);
         let started = run_command_with_timeout(&mut start, PATIENCE_381).unwrap();
         assert!(started.status.success(), "{started:?}");
         Self(name)
@@ -15592,12 +15594,21 @@ pub(crate) fn runtime_381_the_last_screen_outlives_its_session() {
             known: None,
             streamed,
         }];
-        match poll_sessions(&observer, &[], &shown, AppTheme::Dark) {
-            BackgroundResult::SessionPoll {
-                output, laid_out, ..
-            } => (output, laid_out.len()),
-            _ => unreachable!(),
-        }
+        let mut found = None;
+        assert!(
+            within_381(PATIENCE_381, || {
+                // A busy machine may take longer than a poll waits.
+                if let BackgroundResult::SessionPoll {
+                    output, laid_out, ..
+                } = poll_sessions(&observer, &[], &shown, AppTheme::Dark)
+                {
+                    found = Some((output, laid_out.len()));
+                }
+                found.is_some()
+            }),
+            "tmux answered no poll"
+        );
+        found.unwrap()
     };
     assert!(within_381(PATIENCE_381, || {
         assert!(poll(true).0.is_empty(), "the stream shows it");

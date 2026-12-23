@@ -8,9 +8,9 @@
 #     (ㅎㅏㄴ for 한) with the macOS input method. It is older than this change
 #     and its fix is in src/sys.rs, a paused surface, so it waits for the
 #     person's word and a change of its own.
-#   - On the machine this was written on, starting a process can take seconds
-#     (50 /bin/sh at once: up to 15 s), so timing tests fail there under load
-#     and pass alone.
+#   - On the machine this was written on, /bin/sh takes seconds to start (up to
+#     37), and /bin/bash a fifth of one, so tests that start /bin/sh against a
+#     time limit fail there under load and pass alone.
 
 state:
   route: "modify"
