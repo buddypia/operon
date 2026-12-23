@@ -18,7 +18,7 @@
 state:
   route: "bugfix"
   stage: "test"
-  status: "reviewing"
+  status: "done"
   attempts: "1 3"
   questions: "0 7"
   autonomy: "supervised"
@@ -28,7 +28,7 @@ state:
   features: "none"
   remaining: "none"
 
-resume: "Push fix/382-tests-own-their-sessions, open the PR, wait for CI, and merge per the repository policy; package from main afterwards."
+resume: "Landed through PR #94 on the person's merge approval (2026-12-23, 「承認」); package from main afterwards."
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; the full suite at load average 68 failed 22 timing and tmux tests: launch_stored_session_does_not_block_on_workspace_trust_polling was this change (a person's ~/.local/bin/sh ahead of /bin/sh; the rule now admits a name the system also holds) and passes, the rest pass rerun with two threads except the_trunk_allowlist (node timed out at 180 s) and ports_262 renamed, which passes three times alone; CI runs the whole suite"
