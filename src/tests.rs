@@ -24739,6 +24739,7 @@ pub(crate) fn every_judging_script_reads_the_real_objects() {
         "scripts/check-review.sh",
         ".claude/hooks/gate-stop.sh",
         ".claude/hooks/gate-merge.sh",
+        "scripts/check-records.sh",
         ".claude/hooks/guard-stage.sh",
         "scripts/pipeline-indicators.sh",
     ] {
@@ -43136,8 +43137,10 @@ pub(crate) fn the_stop_notice_names_this_repositorys_landing() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}", both_streams(&output));
     for wanted in [
-        "git merge --no-ff --no-edit feature/unlanded".to_owned(),
         "git push -u origin feature/unlanded".to_owned(),
+        // Change 386: landings are pull requests, merged as a merge commit.
+        "gh pr create --base main --head feature/unlanded".to_owned(),
+        "gh pr merge feature/unlanded --merge".to_owned(),
         format!(
             "cleanup-worktree --worktree \"{}\"",
             unlanded.to_str().unwrap()
@@ -55007,6 +55010,7 @@ pub(crate) fn guard_stage_hook_enforces_readiness_on_worktree_change_not_change_
 /// (even if state.yaml itself was already committed on main and not modified on
 /// the branch), or when status is `done` with an unpassed readiness/screen gate
 /// or `machine pending` contract, across both Claude Code and Antigravity payloads.
+/// The rule itself is scripts/check-records.sh, which CI asks too (change 386).
 #[test]
 pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -55137,7 +55141,7 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     // Codex (change 211): the command .codex/hooks.json registers, run as
     // Codex runs it, with Codex's payload and no CLAUDE_PROJECT_DIR. It names
     // the gate in the main checkout of the repository it runs in, so the gate
-    // is placed there, where git does not see it.
+    // and the script it asks are placed there, where git does not see them.
     let (codex_command, _, _) = codex_merge_gates(&manifest)
         .into_iter()
         .flatten()
@@ -55145,13 +55149,19 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
         .expect("Codex のシェル呼び出しで gate-merge.sh が動きません");
     fs::create_dir_all(repo.join(".claude/hooks")).unwrap();
     fs::copy(&hook, repo.join(".claude/hooks/gate-merge.sh")).unwrap();
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    fs::copy(
+        manifest.join("scripts/check-records.sh"),
+        repo.join("scripts/check-records.sh"),
+    )
+    .unwrap();
     fs::create_dir_all(repo.join(".git/info")).unwrap();
     fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open(repo.join(".git/info/exclude"))
         .unwrap()
-        .write_all(b"/.claude/\n")
+        .write_all(b"/.claude/\n/scripts/\n")
         .unwrap();
     let mut codex = Command::new("/bin/sh");
     forget_inherited_repository(&mut codex)
@@ -55296,69 +55306,38 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
         "expected refusal naming 998-preexisting/state.yaml and status `reviewing`, got: {stderr4}"
     );
 
-    // Change 202: untouched, 998-preexisting is still open on main, and a
-    // record nobody touches is read too — thirty sat open for weeks because
-    // only touched directories were.
-    let commit_all = |message: &str| {
-        run_git(&repo, &["add", "-A"]);
-        run_git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Operon test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-q",
-                "-m",
-                message,
-            ],
-        );
-    };
+    // Change 386: untouched, 998-preexisting and 997-unquoted are still open on
+    // main, and that is not this branch's to answer for. Change 202 refused
+    // here, and once pull requests merged on GitHub left seven records open, it
+    // would have refused every merge. The gate goes on to ask CI; the fixture
+    // has none and no worktree for the branch, so it refuses for that reason.
     run_git(&repo, &["checkout", "-q", "fix/unclosed"]);
     fs::remove_file(repo.join("docs/sdlc/changes/998-preexisting/notes.md")).unwrap();
-    commit_all("leave 998-preexisting as main has it");
+    run_git(&repo, &["add", "-A"]);
+    run_git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Operon test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "leave 998-preexisting as main has it",
+        ],
+    );
     run_git(&repo, &["checkout", "-q", "main"]);
-    let (code5, stderr5) = invoke_merge(claude_payload.clone());
+    let (code5, stderr5) = invoke_merge(claude_payload);
     assert_eq!(
         code5,
         Some(2),
-        "branch が触れていない未完了の記録でも merge を止めるはずです: {stderr5}"
+        "CI のない fixture では merge は止まるはずです: {stderr5}"
     );
     assert!(
-        stderr5.contains("records on fix/unclosed that never closed")
-            && stderr5.contains("998-preexisting (reviewing)")
-            && stderr5.contains("997-unquoted (no readable status)"),
-        "止めた理由に未完了の記録と、状態を読めない記録の名前がありません: {stderr5}"
-    );
-
-    // Archived on the branch, nothing is left open and the gate goes on to ask
-    // CI. The closed set below repeats `  status:`; the state block's is read.
-    run_git(&repo, &["checkout", "-q", "fix/unclosed"]);
-    fs::write(
-        repo.join("docs/sdlc/changes/998-preexisting/state.yaml"),
-        "state:\n  route: \"bugfix\"\n  stage: \"test\"\n  status: \"archived\"\n  screen: \"n/a\"\n\nsets:\n  status: \"planning ready in-progress reviewing done awaiting-user blocked failed archived\"\n",
-    )
-    .unwrap();
-    fs::write(
-        repo.join("docs/sdlc/changes/997-unquoted/state.yaml"),
-        "state:\n  route: \"bugfix\"\n  status: \"done\"\n  remaining: \"none\"\n",
-    )
-    .unwrap();
-    commit_all("archive 998-preexisting, quote 997-unquoted");
-    run_git(&repo, &["checkout", "-q", "main"]);
-    let (code6, stderr6) = invoke_merge(claude_payload);
-    // The fixture has no CI and no worktree for the branch, so the gate still
-    // refuses — for that reason, and not for a record.
-    assert_eq!(
-        code6,
-        Some(2),
-        "CI のない fixture では merge は止まるはずです: {stderr6}"
-    );
-    assert!(
-        !stderr6.contains("never closed")
-            && stderr6.contains("CI could not be asked, and fix/unclosed has no worktree"),
-        "すべての記録が閉じたあとは CI の確認まで進むはずです: {stderr6}"
+        !stderr5.contains("998-preexisting")
+            && stderr5.contains("CI could not be asked, and fix/unclosed has no worktree"),
+        "branch が触れていない記録は merge を止めず、CI の確認まで進むはずです: {stderr5}"
     );
 
     let _ = fs::remove_dir_all(&repo);
@@ -71124,6 +71103,26 @@ pub(crate) fn review_gate_judges_history_before_the_method_table_by_verdicts() {
         "旧方式の表示ではありません:\n{output}"
     );
     fs::remove_dir_all(fixture).unwrap();
+}
+
+/// Change 386. What a branch must close, and what CI may leave out of a re-run,
+/// is decided in shell: the script asks check-records.sh, gate-merge.sh and
+/// run-obligations.sh about a repository of its own and fails on a wrong answer.
+#[test]
+pub(crate) fn landing_386_records_close_and_evidence_is_run_once() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut command = Command::new("bash");
+    forget_inherited_repository(&mut command)
+        .arg(root.join("scripts/test-landing-gates.sh"))
+        .current_dir(&root)
+        .env("TMPDIR", temporary_root());
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(300))
+        .expect("scripts/test-landing-gates.sh が時間内に終わりませんでした");
+    assert!(
+        output.status.success(),
+        "着地の検査が期待と違う答えを出しました: {}",
+        both_streams(&output)
+    );
 }
 
 #[test]
@@ -108710,6 +108709,7 @@ pub(crate) fn backlog_346_remaining_work_gate_blocks_done_without_record() {
         "docs/sdlc/review-rounds.yaml",
         "docs/sdlc/verification-methods.yaml",
         "scripts/check-review.sh",
+        "scripts/check-records.sh",
         ".claude/hooks/gate-merge.sh",
     ] {
         fs::copy(manifest.join(rel), root.join(rel)).unwrap();
