@@ -29,7 +29,7 @@
 state:
   route: "bugfix"
   stage: "test"
-  status: "awaiting-user"
+  status: "reviewing"
   attempts: "1 3"
   questions: "0 7"
   autonomy: "paused"
@@ -39,7 +39,7 @@ state:
   features: "none"
   remaining: "pending"
 
-resume: "Get the person's approval of items 3 and 4 above, then record done once CI is green."
+resume: "Items 3 and 4 are approved. Record three-gates and done once CI is green, then land through PR #99."
 
 contract:
   three-gates: "machine pending cargo fmt --check is clean; clippy and the suite have not run, the machine this was written on has no crate registry"
@@ -47,7 +47,7 @@ contract:
   release-binary: "machine passed no: only hooks, scripts, policy, src/tests.rs and this directory change"
   landing-gates: "machine passed bash scripts/test-landing-gates.sh on Linux: 46 checks, all as wanted"
   guards-verified-by-mutation: "machine passed 10 of 10 caught on Linux: python3 docs/sdlc/changes/386-landing-through-pull-requests/mutations.py"
-  approval: "human pending gate-configuration is a paused surface and two items loosen a gate"
+  approval: "human passed Jun, 2026-12-24, answering the list of open changes that named this pull request (#99) and said it loosens two checks: '다 진행해줘'"
 
 sets:
   status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
