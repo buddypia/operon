@@ -42,6 +42,11 @@ set -uo pipefail
 # directory the tool reports it will run the command in. `cat | jq` consumed the
 # payload and left the second unreadable.
 payload=$(cat)
+# This runs on every Bash call, and nothing below can fire without the word
+# `git`: a payload that does not hold it ends here, before the first fork
+# (change 385). JSON may spell a letter as an escape, so one that holds a
+# `\u00..` escape goes on.
+case "$payload" in *git* | *'\u00'*) ;; *) exit 0 ;; esac
 command=$(printf '%s' "$payload" | jq -r '.tool_input.command // empty')
 # Read with backslash continuations joined and heredoc bodies removed: a commit
 # message that names `core.hooksPath` because that is what the commit does, or
