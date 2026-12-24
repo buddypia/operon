@@ -475,6 +475,38 @@ unsafe extern "C" fn text_input_key_down(
     text_input::request_repaint();
 }
 
+/// `kTSMDocumentSupportDocumentAccessPropertyTag`: AppKit marks the document of
+/// every input context with it, and to the Korean input method it says that text
+/// already typed can be read back and replaced. A terminal has no such text, so
+/// the mark is taken off: with it, the first syllable after switching to Korean
+/// arrived as the letters it is made of (ㅎㅏㄴ).
+const TSM_DOCUMENT_ACCESS: u32 = u32::from_be_bytes(*b"dapy");
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn TSMGetActiveDocument() -> *mut c_void;
+    fn TSMRemoveDocumentProperty(document: *mut c_void, tag: u32) -> i32;
+}
+
+/// Takes that mark off the document of `view`'s input context.
+///
+/// # Safety
+/// `view` answers `inputContext`, and what it answers with is nil or answers
+/// `activate`. In the application, main thread only.
+pub(crate) unsafe fn withdraw_document_access(view: *mut c_void) {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let context = msg_send_0(view, sel_registerName(c"inputContext".as_ptr()));
+    if context.is_null() {
+        return;
+    }
+    // The document is made by the first `activate` and marked then, once.
+    msg_send_0(context, sel_registerName(c"activate".as_ptr()));
+    let document = TSMGetActiveDocument();
+    if !document.is_null() {
+        TSMRemoveDocumentProperty(document, TSM_DOCUMENT_ACCESS);
+    }
+}
+
 /// `keyUp:`.
 unsafe extern "C" fn text_input_key_up(
     _view: *mut c_void,
@@ -580,12 +612,13 @@ unsafe fn install_text_input_impl() -> bool {
     }
     let marks = sel_registerName(c"setMarkedText:selectedRange:replacementRange:".as_ptr());
     let mut class = std::ptr::null_mut();
+    let mut view = std::ptr::null_mut();
     for index in 0..count(windows, sel_registerName(c"count".as_ptr())) {
         let window = object_at(windows, sel_registerName(c"objectAtIndex:".as_ptr()), index);
-        let view = msg_send_0(window, sel_registerName(c"contentView".as_ptr()));
-        if view.is_null()
+        let content = msg_send_0(window, sel_registerName(c"contentView".as_ptr()));
+        if content.is_null()
             || !responds(
-                view,
+                content,
                 sel_registerName(c"respondsToSelector:".as_ptr()),
                 marks,
             )
@@ -595,12 +628,13 @@ unsafe fn install_text_input_impl() -> bool {
         // winit's own class, by name, wherever it sits above the view's:
         // AccessKit puts a subclass of its own on the instance, and an
         // AppKit class must never be written to.
-        let mut candidate = object_getClass(view);
+        let mut candidate = object_getClass(content);
         while !candidate.is_null() && CStr::from_ptr(class_getName(candidate)) != c"WinitView" {
             candidate = class_getSuperclass(candidate);
         }
         if !candidate.is_null() {
             class = candidate;
+            view = content;
             break;
         }
     }
@@ -641,6 +675,7 @@ unsafe fn install_text_input_impl() -> bool {
     for (selector, implementation, types) in replacements {
         class_replaceMethod(class, selector, implementation, types);
     }
+    withdraw_document_access(view);
     true
 }
 

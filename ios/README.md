@@ -3,7 +3,7 @@
 Mac版 Operon と Zero-Knowledge E2EE（P-256 ECDH / ECDSA + HKDF-SHA256 + AES-256-GCM）で接続するネイティブ SwiftUI iPhone アプリです。
 
 ## 主な機能
-- **ネイティブQRスキャナー**: Mac側の「ペアリング開始」で表示される `#pair=...` QRコードをカメラで即スキャン。
+- **ネイティブQRスキャナー**: Mac側の「ペアリング QR を表示」で表示される `#pair=...` QRコードをカメラで即スキャン。
 - **オーナーログイン対応**: `X-Operon-Client: native` でサインインし、`Authorization: Bearer` セッショントークンと P-256 デバイス署名鍵を iOS Keychain (`AfterFirstUnlockThisDeviceOnly`) に安全保存。
 - **Face ID / パスコードロック**: アプリ復帰時の生体認証ロックをトグルで有効化可能。
 - **グループ → プロジェクト → セッション**: Mac のセッション列と同じ順で移動。フル操作ではグループ作成・プロジェクト追加・新しいセッション（ターミナル／各エージェント）の開始も可能。
@@ -15,7 +15,7 @@ Mac版 Operon と Zero-Knowledge E2EE（P-256 ECDH / ECDSA + HKDF-SHA256 + AES-2
 1. Xcode で `ios/OperonRemote.xcodeproj` を開きます。
 2. 左ペインの `OperonRemote` → **Signing & Capabilities** → **Team** でご自身の Apple ID を選択します（無料の個人用 Apple ID でも実機インストール可能です）。
 3. iPhone を USB または Wi-Fi で接続し、上部の実行先デバイスに自分の iPhone を選んで **▶ (Run)** を押します。
-4. Mac側 [Operon](../README.md) の **設定 → リモート接続** でリレーURL（例: `https://operon-remote-relay.<subdomain>.workers.dev`）と `RELAY_DEPLOY_TOKEN` を設定し、**ペアリング開始** を押して iPhone アプリから QRコードをスキャンします。
+4. Mac側 [Operon](../README.md) の **設定 → リモート接続** でリレーURL（例: `https://operon-remote-relay.<subdomain>.workers.dev`）とデプロイトークン（`RELAY_DEPLOY_TOKEN` と同じ値）を保存し、**ペアリング QR を表示** を押して iPhone アプリから QRコードをスキャンします。
 
 ## 起動しても真っ黒なままのとき
 終了したアプリをデバッガ（`debugserver`）がつかんだままになると、iOS は次の起動を始められず、ログも出ないまま画面が真っ黒になります。Xcode の Run は、起動の前と終了の後に `scripts/ios-clear-stuck.py` でこれを自動で片付けます。記録は `~/Library/Logs/operon-ios-clear-stuck.log` に残り、片付かないときは「iPhone を再起動してください」と通知します。手で実行するには次のようにします。
