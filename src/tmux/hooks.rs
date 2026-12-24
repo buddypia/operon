@@ -476,6 +476,8 @@ pub(crate) struct HookSettings {
     pub(crate) auto_rename_tab_on_worktree: bool,
     #[serde(default = "default_true")]
     pub(crate) auto_sync_worktree_path: bool,
+    #[serde(default)]
+    pub(crate) inherit_tab_folder: bool,
     #[serde(default = "default_true")]
     pub(crate) shorten_branch_tab_name: bool,
     #[serde(default)]
@@ -490,6 +492,7 @@ impl Default for HookSettings {
             setup_completed: false,
             auto_rename_tab_on_worktree: true,
             auto_sync_worktree_path: true,
+            inherit_tab_folder: false,
             shorten_branch_tab_name: true,
             statusline_mode: StatusLineMode::TelemetrySilent,
         }
