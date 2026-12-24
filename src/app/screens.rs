@@ -2050,25 +2050,12 @@ impl OperonApp {
                     && self.arena_mode_enabled
                     && self.arena_agents.len() < 2
                 {
-                    self.arena_agents = [
-                        CliProvider::Claude,
-                        CliProvider::Codex,
-                        CliProvider::Gemini,
-                        CliProvider::OpenCode,
-                        CliProvider::Grok,
-                    ]
-                    .into_iter()
-                    .filter(|p| self.tools.agent_available(p.agent()))
-                    .collect();
+                    self.arena_agents = arena_candidates()
+                        .filter(|p| self.tools.agent_available(p.agent()))
+                        .collect();
                 }
                 if self.arena_mode_enabled {
-                    for provider in [
-                        CliProvider::Claude,
-                        CliProvider::Codex,
-                        CliProvider::Gemini,
-                        CliProvider::OpenCode,
-                        CliProvider::Grok,
-                    ] {
+                    for provider in arena_candidates() {
                         let available = self.tools.agent_available(provider.agent());
                         let mut selected = available && self.arena_agents.contains(&provider);
                         if ui

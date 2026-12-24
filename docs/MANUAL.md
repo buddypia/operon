@@ -183,8 +183,9 @@ Press **New session** (⌘N) from any page. A sheet opens over the current page:
    another session).
 
 **Run multiple agents in parallel (compare in separate worktrees)** gives the
-same request to two or three of Claude Code, Codex, and Antigravity at once, each
-in a new worktree and branch of its own, so you can compare what they did.
+same request to two or more of Claude Code, Codex, Antigravity, OpenCode, and
+Grok Build at once, each in a new worktree and branch of its own, so you can
+compare what they did.
 
 Press **<Agent> を起動 ⌘↩** (Start <Agent>, ⌘↩) to launch. **ターミナルだけ開く**
 (Open a terminal only) starts a plain `tmux` shell with no agent. **Esc** or ✕
@@ -418,7 +419,7 @@ exits. macOS asks for permission the first time you turn it on.
   quoted values with spaces are shown as they are.
 - The toolbar shows the remaining quota of each account as a small chip: the
   percentage left in its tightest window and the time until that window resets.
-  Hover for every window. At most six chips are drawn; the rest become **+N**. A
+  Hover for every window. As many chips are drawn as fit, six at most; the rest become **+N**. A
   chip turns amber at 20% left and red at 10%. Operon makes no request for it: it
   reads what Claude Code, Codex, and Antigravity already write on this Mac.
   OpenCode and Grok Build report nothing and show **—**.

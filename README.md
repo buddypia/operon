@@ -27,9 +27,9 @@ English, Japanese, and Korean.
   opens the longest-waiting one with `⌘J`.
 - **Work survives.** Quit Operon and the agents keep running. After a crash or a
   Mac restart, each open tab comes back with its saved conversation.
-- **Agents work in parallel without colliding.** Give one request to two or three
-  of Claude Code, Codex, and Antigravity, each in its own git worktree and branch,
-  then compare the results and merge the one you want.
+- **Agents work in parallel without colliding.** Give one request to two or more
+  of Claude Code, Codex, Antigravity, OpenCode, and Grok Build, each in its own git
+  worktree and branch, then compare the results and merge the one you want.
 - **You review before anything ships.** Stage or discard single hunks, leave notes
   on lines and send them back in one message, then commit, push, and open the
   pull request. Operon has no force push.
