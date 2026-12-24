@@ -132721,3 +132721,95 @@ pub(crate) fn overlap_393_side_panel_tabs_keep_clear_of_the_buttons() {
         });
     }
 }
+
+/// The guides sent a person to a 「ペアリング開始」 button and a "Relay deploy
+/// token" field Operon does not have. Each label they name is one the remote
+/// settings page draws in that guide's language.
+#[test]
+pub(crate) fn docs_394_the_guides_name_the_remote_controls_operon_draws() {
+    use crate::i18n::Language;
+    let token = "デプロイトークン（任意）";
+    let pairing = "ペアリング QR を表示";
+    for (guide, language, labels) in [
+        ("docs/MANUAL.ja.md", Language::Ja, &[token, pairing][..]),
+        ("docs/MANUAL.md", Language::En, &[token, pairing]),
+        ("docs/MANUAL.ko.md", Language::Ko, &[token, pairing]),
+        ("relay/README.md", Language::En, &[token]),
+        ("ios/README.md", Language::Ja, &[pairing]),
+        (
+            "ios/OperonRemoteApp/Views/PairingView.swift",
+            Language::Ja,
+            &[pairing],
+        ),
+    ] {
+        let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(guide)).unwrap();
+        crate::i18n::with_test_language(language, || {
+            let root = temporary_directory("docs-394-remote");
+            let mut app = test_app(root.join("store.json"));
+            let palette = AppTheme::Dark.palette();
+            let context = egui::Context::default();
+            let mut output = None;
+            for _ in 0..2 {
+                output = Some(context.run_ui(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| app.ui_settings_remote(ui, &palette));
+                }));
+            }
+            let drawn = painted_texts(output.as_ref().unwrap());
+            for label in labels.iter().map(|label| tr(label)) {
+                assert!(drawn.iter().any(|text| text == label), "{label}: {drawn:?}");
+                assert!(
+                    text.contains(&format!("**{label}**")),
+                    "{guide} does not name **{label}**"
+                );
+            }
+            fs::remove_dir_all(&root).ok();
+        });
+    }
+}
+
+/// The manuals said packaging runs the test suite. It has only with `--full`
+/// since change 128, so a person took an untested bundle for a tested one.
+#[test]
+pub(crate) fn docs_394_the_manuals_say_which_gates_packaging_runs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = fs::read_to_string(root.join("scripts/package-macos.sh")).unwrap();
+    let mut always = Vec::new();
+    let mut only_full = Vec::new();
+    let mut in_full = false;
+    for line in script.lines() {
+        match line.trim() {
+            "if [[ \"$full_mode\" -eq 1 ]]; then" => in_full = true,
+            "fi" => in_full = false,
+            gate if gate.starts_with("cargo ") && !gate.starts_with("cargo build") => {
+                let gate = gate.trim_end_matches(" 9>&-");
+                if in_full {
+                    only_full.push(gate);
+                } else {
+                    always.push(gate);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(only_full, ["cargo test --locked"]);
+    assert_eq!(always.len(), 2, "{always:?}");
+    for manual in ["docs/MANUAL.md", "docs/MANUAL.ja.md", "docs/MANUAL.ko.md"] {
+        let text = fs::read_to_string(root.join(manual)).unwrap();
+        let section = text
+            .split_once("```sh\nbash scripts/package-macos.sh\n```\n")
+            .and_then(|(_, rest)| rest.split_once("\n### "))
+            .unwrap_or_else(|| panic!("{manual} has no packaging section"))
+            .0;
+        let (before, after) = section
+            .split_once("`--full`")
+            .unwrap_or_else(|| panic!("{manual} does not name --full"));
+        for gate in &always {
+            assert!(before.contains(&format!("`{gate}`")), "{manual}: {gate}");
+        }
+        for gate in &only_full {
+            assert!(!before.contains(gate), "{manual}: {gate} without --full");
+            assert!(after.contains(&format!("`{gate}`")), "{manual}: {gate}");
+        }
+    }
+}

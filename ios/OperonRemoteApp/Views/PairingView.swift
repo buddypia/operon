@@ -16,7 +16,7 @@ struct PairingView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(OperonPalette.success)
                     }
-                    Text("Mac側の Operon で **設定 → リモート接続** を開き、ペアリング開始を押して表示されたQRコードを読み取るか、リンクを貼り付けてください。")
+                    Text("Mac側の Operon で **設定 → リモート接続** を開き、**ペアリング QR を表示** を押して表示されたQRコードを読み取るか、リンクを貼り付けてください。")
                         .font(.subheadline)
                         .foregroundStyle(OperonPalette.textMuted)
                 }
