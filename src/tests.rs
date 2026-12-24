@@ -129885,8 +129885,6 @@ pub(crate) fn text_input_381_a_paste_is_bracketed_and_cannot_end_itself() {
     );
 }
 
-/// One Esc rule for every rename editor: a conversion's Esc is not the
-/// rename's.
 // --- change 391: the first Korean syllable after a switch arrives whole -------
 
 /// `kTSMDocumentSupportDocumentAccessPropertyTag`, as `TextServices.h` has it.
@@ -130039,6 +130037,8 @@ pub(crate) fn text_input_391_the_document_says_its_text_cannot_be_read_back() {
     );
 }
 
+/// One Esc rule for every rename editor: a conversion's Esc is not the
+/// rename's.
 #[test]
 pub(crate) fn text_input_381_a_conversions_esc_never_cancels_a_rename() {
     for conversion in [true, false] {

@@ -27,7 +27,7 @@
 # document as AppKit's does, to the function the window's view goes through, and
 # reads the mark back. That the Korean input method then types a whole syllable
 # is what the runs in state.yaml show; no test drives an input method.
-digest: "bcf6dd39d8dfe3e4"
+digest: "35374fd1292230ab"
 
 obligations:
   - F1 empirical-test :: cargo test --locked text_input_391_the_document_says_its_text_cannot_be_read_back
