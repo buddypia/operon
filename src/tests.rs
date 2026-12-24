@@ -14872,6 +14872,18 @@ pub(crate) fn retry_preparation_preserves_live_tmux_and_removes_dead_tmux() {
     prepare_tmux_for_retry(&gone_name).unwrap();
 }
 
+/// `active, dead, status, device, name` rows with the two fields the pane
+/// listing carries in between, on a pane that never changes.
+fn pane_listing_381(rows: &str) -> String {
+    rows.lines()
+        .map(|row| {
+            let mut fields: Vec<&str> = row.splitn(5, '\t').collect();
+            fields.insert(4, "1700000000\t%1:1:80x24:0:0,0:0");
+            fields.join("\t") + "\n"
+        })
+        .collect()
+}
+
 /// Change 344. The session poll reads every session's liveness and terminal
 /// device from one `tmux list-panes -a`, as `tmux_observation` reads one
 /// session, instead of asking tmux once or twice per session.
@@ -14882,7 +14894,7 @@ pub(crate) fn poll_344_one_listing_reads_every_session() {
                    0\t0\t\t/dev/ttys005\toperon-two\n\
                    1\t1\t0\t/dev/ttys006\toperon-two\n\
                    1\t0\t\t/dev/ttys007\tname\twith a tab\n";
-    let panes = tmux_panes_result(true, listing, "");
+    let panes = tmux_panes_result(true, &pane_listing_381(listing), "");
     let seen = |name: &str| panes.observation(name);
     assert_eq!(
         seen("operon-alive"),
@@ -14932,18 +14944,24 @@ pub(crate) fn poll_344_one_listing_reads_every_session() {
     );
 
     // The poll asks this listing, not tmux per session.
-    let app =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app.rs")).unwrap();
-    let poll = app
+    let source = |path: &str| {
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
+    };
+    let app = source("src/app.rs");
+    let request = app
         .split("pub(crate) fn request_session_poll(")
         .nth(1)
         .and_then(|rest| rest.split("\n    pub(crate) fn ").next())
         .expect("request_session_poll がありません");
-    assert_eq!(poll.matches("tmux_panes()").count(), 1);
-    assert!(
-        !poll.contains("tmux_observation(") && !poll.contains("tmux_foreground_cli("),
-        "セッションの poll がセッションごとに tmux を呼んでいます"
-    );
+    assert_eq!(request.matches("poll_sessions(").count(), 1);
+    let observer = source("src/tmux/observer.rs");
+    assert_eq!(observer.matches("tmux_panes()").count(), 1);
+    for poll in [request, observer.as_str()] {
+        assert!(
+            !poll.contains("tmux_observation(") && !poll.contains("tmux_foreground_cli("),
+            "セッションの poll がセッションごとに tmux を呼んでいます"
+        );
+    }
 }
 
 /// Change 344, against a real tmux: the listing reads a live, a dead and a
@@ -14977,6 +14995,2732 @@ pub(crate) fn poll_344_the_listing_agrees_with_tmux_per_session() {
     assert_eq!(panes.device(&live), pane_device(&listing));
     kill_tmux_session(&live);
     kill_tmux_session(&dead);
+}
+/// A tmux session a test owns.
+struct Session381(String);
+
+/// Starting a shell takes seconds on a busy machine, and says nothing about
+/// what is tested.
+const PATIENCE_381: Duration = Duration::from_secs(90);
+
+impl Session381 {
+    /// A program that keeps every byte it reads in `record`, as it came.
+    fn reading(record: &Path) -> Self {
+        let session = Self::running(&format!(
+            "stty raw -echo; printf READY; exec cat > '{}'",
+            record.display()
+        ));
+        session.wait_for("READY");
+        session
+    }
+
+    fn running(command: &str) -> Self {
+        let name = format!("operon-test-381-{}", Uuid::new_v4().simple());
+        Self::named(name, command)
+    }
+
+    fn named(name: String, command: &str) -> Self {
+        let mut start = tmux_381(&["new-session", "-d", "-s", &name, "-x", "80", "-y", "24"]);
+        // Not `/bin/sh`: it took up to 37 seconds to start on a machine where
+        // the bash it stands for took a fifth of one.
+        start.args(["/bin/bash", "--posix", "-c", command]);
+        let started = run_command_with_timeout(&mut start, PATIENCE_381).unwrap();
+        assert!(started.status.success(), "{started:?}");
+        Self(name)
+    }
+
+    fn screen(&self) -> String {
+        tmux_capture_with_cursor(&self.0).map_or_else(|_| String::new(), |shown| shown.output)
+    }
+
+    fn wait_for(&self, text: &str) {
+        assert!(
+            within_381(PATIENCE_381, || self.screen().contains(text)),
+            "{text:?} never came: {:?}",
+            self.screen()
+        );
+    }
+}
+
+impl Drop for Session381 {
+    fn drop(&mut self) {
+        kill_tmux_session(&self.0);
+    }
+}
+
+fn within_381(limit: Duration, mut is_so: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    while !is_so() {
+        if Instant::now() > until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// The next number of a sequence that is the same on every run.
+fn random_381(state: &mut u64) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 11) as usize
+}
+
+/// The listing, once tmux has answered for all of `sessions`.
+fn panes_381(sessions: &[Session381]) -> TmuxPanes {
+    let mut panes = tmux_panes();
+    assert!(within_381(PATIENCE_381, || {
+        panes = tmux_panes();
+        sessions
+            .iter()
+            .all(|session| panes.device(&session.0).is_some())
+    }));
+    panes
+}
+
+fn tmux_381(arguments: &[&str]) -> Command {
+    let mut command = tmux_command();
+    command.args(arguments);
+    command
+}
+
+/// `None` from a server that is too old to be given a control client.
+fn connection_381() -> Option<Arc<TmuxConnection>> {
+    connection_sending_on_to_381(|_| false)
+}
+
+/// A connection for which the sessions named so are the person's.
+fn connection_sending_on_to_381(is_a_persons: fn(&str) -> bool) -> Option<Arc<TmuxConnection>> {
+    let connection = Arc::new(TmuxConnection::sending_on_to(is_a_persons));
+    let mut takes_them = None;
+    within_381(PATIENCE_381, || {
+        takes_them = server_takes_control_clients().ok();
+        takes_them.is_some()
+    });
+    if !takes_them.expect("a version") {
+        assert!(!connection.open());
+        assert!(tmux_spawn_output_watcher("operon-381").is_err());
+        return None;
+    }
+    assert!(
+        within_381(PATIENCE_381, || connection.open()),
+        "no connection to a running server"
+    );
+    Some(connection)
+}
+
+/// Before 3.7 a control client that comes or goes at the wrong moment takes
+/// the server down, and every session with it.
+#[test]
+pub(crate) fn runtime_381_an_old_server_gets_no_control_client() {
+    for version in ["3.7", "3.7a", "3.8a", "3.10", "4.0", "next-3.8", "3.8a\n"] {
+        assert!(takes_control_clients(version), "{version}");
+    }
+    for version in [
+        "3.6b", "3.6", "3.2a", "2.9", "next-3.7", "3.7-rc", "master", "",
+    ] {
+        assert!(!takes_control_clients(version), "{version}");
+    }
+}
+
+/// Change 381. One connection answers what a child answered, also for a pane
+/// that shows the protocol's own lines.
+#[test]
+pub(crate) fn runtime_381_the_connection_answers_as_a_child_does() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("connection");
+    let fake = root.join("fake.txt");
+    fs::write(
+        &fake,
+        "%begin 1 2 1\nnot an answer\n%end 1 2 1\n%error 1 2 1\n%exit\n\
+         operon-0-1\n한국어 日本語 English\n\x1b[1;31mred\x1b[0m\n",
+    )
+    .unwrap();
+    let session = Session381::running(&format!("cat '{}'; exec sleep 600", fake.display()));
+    session.wait_for("English");
+    let name = session.0.as_str();
+    let Some(connection) = connection_381() else {
+        return;
+    };
+    let limit = PATIENCE_381;
+    // Named, or it is the prefix of whichever session was used last.
+    let unset = format!("set-option -u -t {name} prefix");
+    let questions: [&[&str]; 10] = [
+        &["capture-pane", "-p", "-e", "-t", name],
+        &[
+            "display-message",
+            "-p",
+            "-t",
+            name,
+            "#{session_name} $HOME ~ \"q\" \\ '",
+        ],
+        &["has-session", "-t", name],
+        &["has-session", "-t", "operon-nobody"],
+        &["capture-pane", "-p", "-t", "operon-nobody"],
+        &["show-options", "-t", name, "status"],
+        &[
+            "display-message",
+            "-p",
+            "-t",
+            name,
+            "one",
+            ";",
+            "capture-pane",
+            "-p",
+            "-t",
+            name,
+        ],
+        &["list-panes", "-t", name, "-F", "#{pane_tty}\t#{pane_dead}"],
+        &["set-option", "-t", name, "prefix", "None"],
+        &[
+            "if-shell",
+            "-F",
+            "-t",
+            name,
+            "#{==:#{prefix},None}",
+            unset.as_str(),
+            ";",
+            "display-message",
+            "-p",
+            "-t",
+            name,
+            "#{prefix} #{prefix2}",
+        ],
+    ];
+    for question in questions {
+        let child = run_command_with_timeout(&mut tmux_381(question), limit).unwrap();
+        let answer = connection
+            .run(&tmux_381(question), limit, 1 << 20, 1 << 16)
+            .expect("the connection is open")
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert_eq!(
+            answer.output.status.success(),
+            child.status.success(),
+            "{question:?}"
+        );
+        assert_eq!(
+            text(&answer.output.stdout),
+            text(&child.stdout),
+            "{question:?}"
+        );
+        assert_eq!(
+            text(&answer.output.stderr),
+            text(&child.stderr),
+            "{question:?}"
+        );
+    }
+    let short = connection
+        .run(&tmux_381(questions[0]), limit, 20, 100)
+        .unwrap()
+        .unwrap();
+    assert!(short.stdout_truncated && short.output.stdout.len() <= 20);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Every character a person can type or paste reaches tmux as itself: the
+/// connection speaks tmux's command language, where many of them mean something.
+#[test]
+pub(crate) fn runtime_381_no_character_means_anything_to_the_connection() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let session = Session381::running("sleep 600");
+    let Some(connection) = connection_381() else {
+        return;
+    };
+    let limit = PATIENCE_381;
+    let pieces = [
+        "~",
+        "$HOME",
+        "${x}",
+        ";",
+        "\\;",
+        "\\",
+        "\"",
+        "'",
+        "#{session_name}",
+        "#(date)",
+        "%end 1 2 1",
+        "\n",
+        "\r",
+        "\t",
+        "\x1b[A",
+        "\x7f",
+        "\x01",
+        " ",
+        "  ",
+        "-l",
+        "--",
+        "{",
+        "}",
+        "한글",
+        "ㅎㅏㄴ",
+        "日本語",
+        "が",
+        "é",
+        "👨‍👩‍👧",
+        "a",
+        "Z",
+        "0",
+        "|",
+        "&",
+        "*",
+        "?",
+        "`id`",
+        "!",
+        "=",
+        "\u{a0}",
+    ];
+    let buffer = format!("operon-381-{}", Uuid::new_v4().simple());
+    let mut state = 0x381_u64;
+    for round in 0..150 {
+        let text: String = (0..1 + random_381(&mut state) % 12)
+            .map(|_| pieces[random_381(&mut state) % pieces.len()])
+            .collect();
+        // As `tmux_send_text` writes it: a final `;` ends a command.
+        let argument = match text.strip_suffix(';') {
+            Some(head) => format!("{head}\\;"),
+            None => text.clone(),
+        };
+        let stored = connection
+            .run(
+                &tmux_381(&["set-buffer", "-b", &buffer, "--", &argument]),
+                limit,
+                1024,
+                1024,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            stored.output.status.success(),
+            "round {round}: {text:?} {stored:?}"
+        );
+        let read =
+            run_command_with_timeout(&mut tmux_381(&["save-buffer", "-b", &buffer, "-"]), limit)
+                .unwrap();
+        assert_eq!(String::from_utf8_lossy(&read.stdout), text, "round {round}");
+    }
+    let _ = run_command_with_timeout(&mut tmux_381(&["delete-buffer", "-b", &buffer]), limit);
+    drop(session);
+}
+
+/// Typed text arrives in order and never twice, though the connection is taken
+/// away in the middle, and a new one is opened for what comes after.
+#[test]
+pub(crate) fn runtime_381_a_lost_connection_types_nothing_twice() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("lost-connection");
+    let record = root.join("typed");
+    let session = Session381::reading(&record);
+    let Some(connection) = connection_381() else {
+        return;
+    };
+    let limit = PATIENCE_381;
+    let hidden = |connection: &Arc<TmuxConnection>| {
+        let answer = connection
+            .run(
+                &tmux_381(&["display-message", "-p", "#{client_session}"]),
+                limit,
+                1024,
+                1024,
+            )?
+            .ok()?;
+        Some(
+            String::from_utf8_lossy(&answer.output.stdout)
+                .trim()
+                .to_owned(),
+        )
+    };
+    let own = hidden(&connection).unwrap();
+    assert!(own.starts_with("_operon_"), "{own}");
+    // Typed, and gone before it could say so.
+    let last_words = [
+        "send-keys",
+        "-t",
+        &session.0,
+        "-l",
+        "<once>",
+        ";",
+        "kill-session",
+        "-t",
+        &own,
+        ";",
+        "run-shell",
+        "sleep 2",
+    ];
+    let answer = connection.run(&tmux_381(&last_words), limit, 1024, 1024);
+    let Some(Err(unsure)) = answer else {
+        panic!("asked to type it again");
+    };
+    // It is for the person to look: neither sent nor lost would be true.
+    let unsure = unsure.to_string();
+    assert!(
+        unsure.contains("操作が届いたか確認できませんでした"),
+        "{unsure}"
+    );
+    assert!(within_381(limit, || connection.open()));
+    let own = hidden(&connection).unwrap();
+    let mut unsure = Vec::new();
+    for index in 0..120 {
+        if index == 40 {
+            kill_tmux_session(&own);
+        }
+        let text = format!("<{index}가あ>");
+        let mut typed = tmux_381(&["send-keys", "-t", &session.0, "-l", "--", &text]);
+        match connection.run(&typed, limit, 1024, 1024) {
+            Some(Ok(answer)) => assert!(answer.output.status.success()),
+            Some(Err(_)) => unsure.push(index),
+            None => {
+                run_command_with_timeout(&mut typed, limit).unwrap();
+            }
+        }
+    }
+    let last = "<119가あ>";
+    let read = || fs::read_to_string(&record).unwrap_or_default();
+    assert!(within_381(limit, || read().ends_with(last)), "{}", read());
+    let typed = read();
+    assert_eq!(typed.matches("<once>").count(), 1);
+    let arrived: Vec<usize> = typed
+        .split(['<', '>'])
+        .filter_map(|piece| piece.strip_suffix("가あ")?.parse().ok())
+        .collect();
+    assert!(arrived.is_sorted_by(|one, next| one < next), "{arrived:?}");
+    assert!(unsure.len() <= 1, "{unsure:?}");
+    for index in 0..120 {
+        assert!(
+            arrived.contains(&index) || unsure.contains(&index),
+            "{index} was lost"
+        );
+    }
+    assert!(
+        within_381(PATIENCE_381, || hidden(&connection)
+            .is_some_and(|name| name != own)),
+        "the connection did not come back"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A command that never answers costs its caller the time it allowed, and the
+/// next caller nothing.
+#[test]
+pub(crate) fn runtime_381_a_silent_server_is_given_up_on() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let session = Session381::running("sleep 600");
+    let Some(connection) = connection_381() else {
+        return;
+    };
+    let asked = Instant::now();
+    let answer = connection.run(
+        &tmux_381(&["run-shell", "sleep 8"]),
+        Duration::from_millis(300),
+        1024,
+        1024,
+    );
+    assert!(answer.unwrap().is_err());
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        asked.elapsed()
+    );
+    let question = tmux_381(&["has-session", "-t", &session.0]);
+    let asked = Instant::now();
+    assert!(connection
+        .run(&question, Duration::from_secs(5), 1024, 1024)
+        .is_none());
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "a child answers meanwhile"
+    );
+    assert!(within_381(PATIENCE_381, || connection
+        .run(&question, Duration::from_secs(5), 1024, 1024)
+        .is_some_and(
+            |answer| answer.is_ok_and(|answer| answer.output.status.success())
+        )));
+}
+
+fn polled_381(id: Uuid, session: &Session381) -> PolledSession {
+    PolledSession {
+        id,
+        tmux_name: session.0.clone(),
+        agent: "claude".into(),
+        from_terminal: false,
+        transcript: None,
+        working: false,
+    }
+}
+
+/// A session in which nothing happened is not read again, and one in which
+/// something did is, at the next poll.
+#[test]
+pub(crate) fn runtime_381_a_quiet_session_is_not_read_again() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("quiet");
+    let gate = root.join("gate");
+    let command = |line: &str| {
+        format!(
+            "echo first; while [ ! -e '{}' ]; do sleep 0.1; done; echo {line}; exec sleep 600",
+            gate.display()
+        )
+    };
+    let sessions = [
+        Session381::running(&command("second")),
+        Session381::running("echo first; exec sleep 600"),
+    ];
+    for session in &sessions {
+        session.wait_for("first");
+    }
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let polled = [
+        polled_381(ids[0], &sessions[0]),
+        polled_381(ids[1], &sessions[1]),
+    ];
+    let observer = SessionObserver::default();
+    let poll = || observer.observe(&polled, &panes_381(&sessions));
+    let asked = Instant::now();
+    let mut read = 0;
+    assert!(within_381(PATIENCE_381, || {
+        read += poll().screens_read;
+        read >= 2
+    }));
+    // The second in which a session last wrote has to be over.
+    let mut quiet = poll();
+    assert!(within_381(PATIENCE_381, || {
+        quiet = poll();
+        quiet.screens_read == 0
+            && quiet
+                .states
+                .iter()
+                .all(|(_, seen)| seen.state == TmuxState::Alive)
+    }));
+    assert_eq!(
+        quiet.activities.len(),
+        2,
+        "a remembered answer is an answer"
+    );
+    assert_eq!(quiet.hang_samples.len(), 2);
+
+    fs::write(&gate, "").unwrap();
+    sessions[0].wait_for("second");
+    let mut after = poll();
+    // A machine this slow has let the readings grow old.
+    let in_time = asked.elapsed() < Duration::from_secs(25);
+    assert!(
+        after.screens_read <= 1 || !in_time,
+        "only the one that wrote"
+    );
+    let hash = |found: &SessionReadings, id: Uuid| {
+        let sample = found.hang_samples.iter().find(|(of, _)| *of == id);
+        sample.map(|(_, sample)| sample.screen_hash)
+    };
+    assert!(within_381(PATIENCE_381, || {
+        let changed = hash(&after, ids[0]) != hash(&quiet, ids[0]);
+        if !changed {
+            after = poll();
+        }
+        changed
+    }));
+    assert_eq!(hash(&after, ids[1]), hash(&quiet, ids[1]));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn runtime_381_when_a_reading_stands() {
+    let mark = |last_output| PaneMark {
+        last_output,
+        shape: "%1:1:80x24:0:0,0:0".into(),
+    };
+    let reading = SessionReading {
+        agent: "claude".into(),
+        mark: mark(Some(100)),
+        at: 102,
+        screen: None,
+        cli: None,
+        process: None,
+    };
+    assert!(reading.stands("claude", &mark(Some(100)), 103));
+    assert!(
+        !reading.stands("codex", &mark(Some(100)), 103),
+        "another CLI"
+    );
+    assert!(
+        !reading.stands("claude", &mark(Some(101)), 103),
+        "new output"
+    );
+    assert!(!reading.stands("claude", &mark(Some(100)), 132), "too old");
+    assert!(
+        !reading.stands("claude", &mark(Some(100)), 50),
+        "the clock was set back"
+    );
+    let same_second = SessionReading {
+        at: 100,
+        ..reading.clone()
+    };
+    assert!(!same_second.stands("claude", &mark(Some(100)), 103));
+    let undated = SessionReading {
+        mark: mark(None),
+        ..reading.clone()
+    };
+    assert!(!undated.stands("claude", &mark(None), 103));
+    let mut moved = mark(Some(100));
+    moved.shape = "%1:1:80x24:0:4,0:0".into();
+    assert!(!reading.stands("claude", &moved, 103), "the cursor moved");
+}
+
+/// What a streamed terminal showed is still there to show once its session is
+/// gone and tmux has nothing left to capture.
+#[test]
+pub(crate) fn runtime_381_the_last_screen_outlives_its_session() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let session = Session381::running("echo 마지막 화면 最後の画面; exec sleep 600");
+    session.wait_for("最後の画面");
+    let id = Uuid::new_v4();
+    let observer = SessionObserver::default();
+    let poll = |streamed| {
+        let shown = [ShownTerminal {
+            id,
+            tmux_name: session.0.clone(),
+            known: None,
+            streamed,
+        }];
+        let mut found = None;
+        assert!(
+            within_381(PATIENCE_381, || {
+                // A busy machine may take longer than a poll waits.
+                if let BackgroundResult::SessionPoll {
+                    output, laid_out, ..
+                } = poll_sessions(&observer, &[], &shown, AppTheme::Dark)
+                {
+                    found = Some((output, laid_out.len()));
+                }
+                found.is_some()
+            }),
+            "tmux answered no poll"
+        );
+        found.unwrap()
+    };
+    assert!(within_381(PATIENCE_381, || {
+        assert!(poll(true).0.is_empty(), "the stream shows it");
+        observer.keeps_last_screen(id)
+    }));
+    kill_tmux_session(&session.0);
+    let (output, laid_out) = poll(false);
+    let kept = output
+        .iter()
+        .filter_map(|(of, result)| result.as_ref().ok().filter(|_| *of == id))
+        .collect::<Vec<_>>();
+    assert_eq!(kept.len(), 1);
+    assert!(
+        kept[0].output.contains("마지막 화면 最後の画面"),
+        "{:?}",
+        kept[0].output
+    );
+    assert_eq!(laid_out, 1);
+    assert!(observer.take_last_screen(id).is_none(), "handed over once");
+}
+
+/// One `ps` reads every terminal, and one that is gone spoils no other.
+#[test]
+pub(crate) fn runtime_381_one_ps_reads_every_terminal() {
+    let split = split_by_device("ttys001  10 1 10 10 S+ 0:00.01 claude\n  ttys002  20 1 20 20 S 0:00.01 zsh\nttys001 11 10 10 10 S+ 0:00.00 node\n");
+    assert_eq!(split.len(), 2);
+    assert_eq!(split["ttys001"].lines().count(), 2);
+    assert!(split["ttys002"].contains("zsh"));
+    if !tool_available("tmux") {
+        return;
+    }
+    let sessions = [
+        Session381::running("echo READY; exec sleep 611"),
+        Session381::running("echo READY; exec sleep 612"),
+    ];
+    for session in &sessions {
+        session.wait_for("READY");
+    }
+    let panes = panes_381(&sessions);
+    let mut devices: Vec<&str> = sessions
+        .iter()
+        .filter_map(|session| panes.device(&session.0))
+        .collect();
+    assert_eq!(devices.len(), 2);
+    devices.push("ttys99999");
+    assert!(within_381(PATIENCE_381, || {
+        let read = devices_processes(&devices);
+        read.values().filter(|rows| rows.contains("sleep")).count() == 2
+    }));
+    let read = devices_processes(&devices);
+    for device in &devices[..2] {
+        assert_eq!(
+            read[*device].lines().count(),
+            pane_device_processes(device).unwrap().lines().count()
+        );
+    }
+    assert!(!read.contains_key("ttys99999"));
+}
+
+#[test]
+pub(crate) fn runtime_381_what_tmux_says_about_a_pane() {
+    let state = parse_pane_state("120,80,1,0,1\n").unwrap();
+    assert_eq!((state.history, state.width), (120, 80));
+    assert!(state.mouse.alternate && !state.mouse.tracking && state.mouse.sgr);
+    for broken in ["", "120,80,1,0", "120,80,1,0,1,2", "x,80,1,0,1"] {
+        assert!(parse_pane_state(broken).is_none(), "{broken:?}");
+    }
+    let bytes = |name: &str| tmux_prefix_bytes(name);
+    assert_eq!(bytes("C-b"), Some(vec![2]));
+    assert_eq!(bytes("C-A"), Some(vec![1]));
+    assert_eq!(bytes("C-Space"), Some(vec![0]));
+    assert_eq!(bytes("C-]"), Some(vec![0x1d]));
+    assert_eq!(bytes("`"), Some(b"`".to_vec()));
+    assert_eq!(bytes("M-a"), Some(b"\x1ba".to_vec()));
+    assert_eq!(bytes("Space"), Some(b" ".to_vec()));
+    assert_eq!(bytes("F1"), None);
+    assert_eq!(bytes("C-F1"), None);
+
+    let bound = "bind-key    -T prefix C-b   send-prefix -t other\n\
+                 bind-key    -T prefix F2    send-prefix\n\
+                 bind-key    -T prefix b     display-message \"send-prefix\"\n\
+                 bind-key    -T prefix \\$    send-prefix\n\
+                 bind-key -r -T prefix C-q   send-prefix -2\n";
+    assert_eq!(key_bound_to("send-prefix", bound), Some(b"$".to_vec()));
+    assert_eq!(key_bound_to("send-prefix -2", bound), Some(vec![0x11]));
+    assert_eq!(key_bound_to("send-prefix", ""), None);
+}
+
+/// Rows tmux prints for its history, newest first, as the engine takes them.
+fn history_381(rows: &[String], last: usize, cols: u16) -> Vec<Row381> {
+    let from = rows.len().saturating_sub(last);
+    let text: String = rows[from..].iter().map(|row| format!("{row}\n")).collect();
+    parse_history_rows(&text, cols)
+}
+
+type Row381 = alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Cell>;
+
+/// Change 381. Only the new end of a pane's history is read. However much of it
+/// the stream had already drawn, the result is tmux's history, and what is
+/// scrolled to and what is selected stay on the same text.
+#[test]
+pub(crate) fn runtime_381_history_grows_as_tmux_grew_it() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    const COLS: u16 = 24;
+    const SCREEN: usize = 4;
+    let rows_of = |engine: &TerminalEngine| -> Vec<String> {
+        (1..=engine.history_size())
+            .rev()
+            .map(|above| engine.row_plain_text(Line(-(above as i32))))
+            .collect()
+    };
+    let mut state = 0x3810_u64;
+    let mut engine = TerminalEngine::new_live(COLS, SCREEN as u16);
+    let mut history: Vec<String> = (0..40).map(|row| format!("old {row} 가あ")).collect();
+    assert!(engine.replace_history(
+        (COLS, SCREEN as u16),
+        history.len(),
+        history_381(&history, 5000, COLS)
+    ));
+    assert_eq!(rows_of(&engine), history);
+
+    engine.scroll_to_offset(10);
+    engine.start_selection(
+        Point::new(Line(-30), Column(0)),
+        Side::Left,
+        SelectionType::Simple,
+    );
+    engine.update_selection(Point::new(Line(-30), Column(5)), Side::Right);
+    let selected = engine.selected_text();
+    assert_eq!(selected.as_deref(), Some("old 10"));
+    let top =
+        |engine: &TerminalEngine| engine.row_plain_text(Line(-(engine.display_offset() as i32)));
+    let shown = top(&engine);
+    assert_eq!(shown, "old 30 가あ");
+
+    for round in 0..60 {
+        let gained = random_381(&mut state) % 9;
+        let mut drawn = String::new();
+        for row in 0..gained {
+            history.push(format!("new {round}.{row} 한국"));
+            // tmux skips what nobody could have read.
+            if random_381(&mut state) % 3 > 0 {
+                drawn.push_str(&format!("new {round}.{row} 한국\r\n"));
+            }
+        }
+        engine.feed(b"\x1b[4;1H");
+        engine.feed(drawn.as_bytes());
+        engine.feed(b"\x1b[1;1Hscreen\x1b[4;1H");
+        let screen = (0..SCREEN as i32)
+            .map(|row| engine.row_plain_text(Line(row)))
+            .collect::<Vec<_>>();
+        let before = engine.content_generation();
+        assert!(
+            engine.extend_history(history.len(), history_381(&history, gained + 24, COLS)),
+            "round {round}"
+        );
+        assert_ne!(
+            engine.content_generation(),
+            before,
+            "the view is drawn again"
+        );
+        assert_eq!(rows_of(&engine), history, "round {round}");
+        assert_eq!(selected, engine.selected_text(), "round {round}");
+        assert_eq!(top(&engine), shown, "round {round}");
+        let after = (0..SCREEN as i32)
+            .map(|row| engine.row_plain_text(Line(row)))
+            .collect::<Vec<_>>();
+        assert_eq!(after, screen, "the screen is the stream's");
+        assert_eq!(engine.history_since_sync(), Some((history.len(), 0)));
+    }
+
+    // Ends that do not meet change nothing.
+    let mut cleared = history.clone();
+    let len = cleared.len();
+    cleared[len - 3] = "someone else".into();
+    cleared.push("after".into());
+    assert!(!engine.extend_history(cleared.len(), history_381(&cleared, 25, COLS)));
+    assert!(
+        !engine.extend_history(3, history_381(&history[..3], 24, COLS)),
+        "cleared"
+    );
+    assert_eq!(rows_of(&engine), history);
+    assert!(engine.replace_history((COLS, 4), 3, history_381(&history[..3], 5000, COLS)));
+    assert_eq!(rows_of(&engine), history[..3]);
+    // Another width is another history.
+    engine.resize(COLS + 4, 4);
+    assert_eq!(engine.history_since_sync(), None);
+    assert!(!engine.replace_history((COLS, 4), 3, history_381(&history[..3], 5000, COLS)));
+}
+
+/// The history stops growing at its limit and still follows tmux's.
+#[test]
+pub(crate) fn runtime_381_history_keeps_its_limit() {
+    use alacritty_terminal::index::Line;
+    let mut engine = TerminalEngine::new_live(20, 2);
+    let mut history: Vec<String> = (0..TERMINAL_SCROLLBACK_LINES + 30)
+        .map(|row| format!("r{row}"))
+        .collect();
+    assert!(engine.replace_history(
+        (20, 2),
+        history.len(),
+        history_381(&history, TERMINAL_SCROLLBACK_LINES, 20)
+    ));
+    assert_eq!(engine.history_size(), TERMINAL_SCROLLBACK_LINES);
+    for round in 0..3 {
+        let lines: Vec<String> = (0..700).map(|row| format!("n{round}.{row}")).collect();
+        engine.feed(b"\x1b[2;1H");
+        engine.feed((lines.join("\r\n") + "\r\n").as_bytes());
+        history.extend(lines);
+        assert!(engine.extend_history(history.len(), history_381(&history, 724, 20)));
+        assert_eq!(engine.history_size(), TERMINAL_SCROLLBACK_LINES);
+        assert_eq!(engine.row_plain_text(Line(-1)), history[history.len() - 1]);
+        let oldest = &history[history.len() - TERMINAL_SCROLLBACK_LINES];
+        assert_eq!(
+            engine.row_plain_text(Line(-(TERMINAL_SCROLLBACK_LINES as i32))),
+            *oldest
+        );
+    }
+    // A flood past the spare rows cannot be counted, and says so.
+    let flood: String = (0..1_500).map(|row| format!("f{row}\r\n")).collect();
+    engine.feed(flood.as_bytes());
+    assert_eq!(engine.history_since_sync(), None);
+}
+
+fn attached_381(session: &Session381, size: (u16, u16)) -> (PtyTerminalManager, Uuid) {
+    let id = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    assert!(within_381(PATIENCE_381, || manager
+        .attach_live_sync_for_test(id, &session.0, size)
+        .is_ok()));
+    assert!(within_381(PATIENCE_381, || manager
+        .plain_text(id)
+        .is_some_and(|text| !text.trim().is_empty())));
+    (manager, id)
+}
+
+/// A pane's history after a flood is tmux's own, row for row.
+#[test]
+pub(crate) fn runtime_381_a_flooded_pane_ends_with_tmuxs_history() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("flood");
+    let gate = root.join("gate");
+    let session = Session381::running(&format!(
+        "echo READY; n=0; while :; do if [ -e '{0}' ]; then rm '{0}'; n=$((n+1)); \
+         /usr/bin/seq -f \"$n 한국어 日本語 %g\" 1 900; echo DONE$n; fi; sleep 0.05; done",
+        gate.display()
+    ));
+    session.wait_for("READY");
+    let (mut manager, id) = attached_381(&session, (60, 12));
+    for round in 1..=3 {
+        fs::write(&gate, "").unwrap();
+        session.wait_for(&format!("DONE{round}"));
+        let expected = || {
+            let output = run_command_with_timeout(
+                &mut tmux_381(&["capture-pane", "-p", "-t", &session.0, "-S", "-5000"]),
+                PATIENCE_381,
+            )
+            .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.trim_end()
+                .lines()
+                .map(|line| line.trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let expected = expected();
+        assert!(expected.len() > 900 * round);
+        let same = within_381(PATIENCE_381, || {
+            manager.maybe_sync_history(id, false);
+            thread::sleep(Duration::from_millis(30));
+            manager
+                .plain_lines(id)
+                .is_some_and(|lines| lines == expected)
+        });
+        let lines = manager.plain_lines(id).unwrap();
+        let first = lines
+            .iter()
+            .zip(&expected)
+            .position(|(one, other)| one != other);
+        let from = first.unwrap_or(0).saturating_sub(3);
+        assert!(
+            same,
+            "round {round}: {} of {} rows, first difference {first:?}\n{:?}\n{:?}",
+            lines.len(),
+            expected.len(),
+            &lines[from..],
+            &expected[from..]
+        );
+    }
+    manager.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 381. What is typed into a live pane is what its program reads: Esc at
+/// once and as nothing but Esc, the tmux prefix like any other key, and three
+/// languages in the order they were typed.
+#[test]
+pub(crate) fn runtime_381_every_key_reaches_the_program() {
+    use alacritty_terminal::term::TermMode;
+
+    if !tool_available("tmux") {
+        return;
+    }
+    let _owns = TextInput367Owns::new();
+    let root = temporary_directory("keys");
+    let record = root.join("typed");
+    let session = Session381::reading(&record);
+    let (mut manager, id) = attached_381(&session, (80, 24));
+    let read = || fs::read(&record).unwrap_or_default();
+    let key = |key| text_input_367_press(key, egui::Modifiers::NONE);
+    let chord = |key, modifiers| text_input_367_press(key, modifiers);
+    let commit = |text: &str| egui::Event::Ime(egui::ImeEvent::Commit(text.into()));
+    let type_in = |manager: &mut PtyTerminalManager, events: Vec<egui::Event>, expected: &[u8]| {
+        let before = read().len();
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| input.events = events.clone());
+        let typed = terminal_vt_events(&ctx, false, TermMode::empty(), manager.prefixes(id));
+        assert!(manager.type_all(id, typed.typed));
+        let sent = Instant::now();
+        within_381(Duration::from_secs(5), || {
+            read().len() >= before + expected.len()
+        });
+        let took = sent.elapsed();
+        let arrived = read()[before..].to_vec();
+        assert_eq!(
+            String::from_utf8_lossy(&arrived),
+            String::from_utf8_lossy(expected),
+            "{events:?}"
+        );
+        took
+    };
+    // The client asks the terminal about itself first, and until then holds
+    // input back.
+    let until = Instant::now() + PATIENCE_381;
+    while type_in(&mut manager, vec![egui::Event::Text("x".into())], b"x")
+        > Duration::from_millis(100)
+    {
+        assert!(Instant::now() < until);
+    }
+    let none = egui::Modifiers::NONE;
+    let ctrl = egui::Modifiers::CTRL;
+    let alt = egui::Modifiers::ALT;
+    // Ctrl+[ is Esc by another name, and as quick.
+    for escape in [key(egui::Key::Escape), chord(egui::Key::OpenBracket, ctrl)] {
+        let quickest = (0..10)
+            .map(|_| type_in(&mut manager, vec![escape.clone()], b"\x1b"))
+            .min()
+            .unwrap();
+        assert!(
+            quickest < Duration::from_millis(200),
+            "{escape:?} took {quickest:?}"
+        );
+    }
+    let cases: Vec<(Vec<egui::Event>, &[u8])> = vec![
+        (
+            vec![key(egui::Key::Escape), egui::Event::Text("j".into())],
+            b"\x1bj",
+        ),
+        (
+            vec![key(egui::Key::Escape), commit("한")],
+            "\x1b한".as_bytes(),
+        ),
+        (vec![chord(egui::Key::B, ctrl)], b"\x02"),
+        (vec![egui::Event::Text("x".into())], b"x"),
+        (
+            vec![
+                commit("한국어"),
+                chord(egui::Key::B, ctrl),
+                commit("日本語"),
+            ],
+            "한국어\x02日本語".as_bytes(),
+        ),
+        (
+            vec![
+                chord(egui::Key::B, ctrl),
+                chord(egui::Key::B, ctrl),
+                egui::Event::Text("d".into()),
+            ],
+            b"\x02\x02d",
+        ),
+        (vec![chord(egui::Key::Enter, ctrl)], b"\r"),
+        (vec![chord(egui::Key::Enter, alt)], b"\x1b\r"),
+        (vec![chord(egui::Key::Tab, alt)], b"\x1b\t"),
+        (vec![chord(egui::Key::Escape, alt)], b"\x1b"),
+        (vec![chord(egui::Key::Escape, ctrl)], b"\x1b"),
+        (
+            vec![chord(egui::Key::Escape, egui::Modifiers::SHIFT)],
+            b"\x1b",
+        ),
+        (
+            vec![chord(egui::Key::Num3, ctrl), egui::Event::Text("k".into())],
+            b"\x1bk",
+        ),
+        (vec![chord(egui::Key::Slash, ctrl)], b"\x1f"),
+        (vec![chord(egui::Key::Num6, ctrl)], b"\x1e"),
+        (vec![chord(egui::Key::Space, ctrl)], b"\0"),
+        (vec![chord(egui::Key::B, alt)], b"\x1bb"),
+        (
+            vec![
+                chord(egui::Key::ArrowUp, none),
+                commit("가"),
+                key(egui::Key::Backspace),
+            ],
+            "\x1b[A가\x7f".as_bytes(),
+        ),
+        (
+            vec![
+                egui::Event::Text("English ".into()),
+                commit("にほんご"),
+                key(egui::Key::Enter),
+            ],
+            "English にほんご\r".as_bytes(),
+        ),
+    ];
+    for (events, expected) in cases {
+        type_in(&mut manager, events, expected);
+    }
+    assert!(manager.has_live(id), "no key was a tmux command");
+    manager.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A person's own prefix is passed on too, whichever key they gave
+/// `send-prefix`. One that tmux has no way to pass on is taken off the session
+/// rather than swallowing the key, and is back once the pane is let go of.
+#[test]
+pub(crate) fn runtime_381_any_prefix_is_a_key() {
+    use alacritty_terminal::term::TermMode;
+
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("prefix");
+    let run = |arguments: &[&str]| {
+        let output = run_command_with_timeout(&mut tmux_381(arguments), PATIENCE_381).unwrap();
+        assert!(output.status.success(), "{arguments:?} {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    // Holds the server, and the keys bound on it, between the sessions below.
+    let _server = Session381::running("exec sleep 600");
+    // tmux itself binds `send-prefix` to Ctrl+B, and nothing to the second.
+    run(&["bind-key", "-T", "prefix", "C-q", "send-prefix", "-2"]);
+    // The prefixes of the session, how many are passed on, and what is left of
+    // the session's own option while the pane is shown and after it.
+    let cases = [
+        (["C-b", "None"], 1, "C-b", "C-b"),
+        (["`", "None"], 1, "`", "`"),
+        (["C-]", "None"], 1, "C-]", "C-]"),
+        (["C-a", "C-b"], 2, "C-a", "C-a"),
+        (["F12", "C-q"], 1, "None", "F12"),
+        // Off by the person's own choice.
+        (["None", "None"], 0, "None", "None"),
+        // As an Operon that did not end in order left them.
+        (["None inherited", "None"], 1, "", ""),
+        (["None F12", "None C-q"], 1, "None", "F12"),
+    ];
+    for (index, (prefixes, passed_on, shown, after)) in cases.into_iter().enumerate() {
+        let record = root.join(format!("typed-{index}"));
+        let session = Session381::reading(&record);
+        for (option, key) in ["prefix", "prefix2"].into_iter().zip(prefixes) {
+            let (key, was) = key.split_once(' ').unwrap_or((key, ""));
+            run(&["set-option", "-t", &session.0, option, key]);
+            if !was.is_empty() {
+                run(&[
+                    "set-option",
+                    "-t",
+                    &session.0,
+                    &format!("@operon_{option}"),
+                    was,
+                ]);
+            }
+        }
+        let own = || run(&["show-options", "-v", "-t", &session.0, "prefix"]);
+        let (mut manager, id) = attached_381(&session, (80, 24));
+        assert_eq!(manager.prefixes(id).len(), passed_on, "{prefixes:?}");
+        assert_eq!(own(), shown, "{prefixes:?}");
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| {
+            input.events = [
+                egui::Key::A,
+                egui::Key::B,
+                egui::Key::Q,
+                egui::Key::CloseBracket,
+            ]
+            .map(|key| text_input_367_press(key, egui::Modifiers::CTRL))
+            .to_vec();
+            input.events.push(egui::Event::Text("a`b`한。".into()));
+        });
+        let typed = terminal_vt_events(&ctx, false, TermMode::empty(), manager.prefixes(id));
+        assert!(manager.type_all(id, typed.typed));
+        let read = || fs::read_to_string(&record).unwrap_or_default();
+        assert!(
+            within_381(PATIENCE_381, || read().ends_with('。')),
+            "{prefixes:?}: {:?}",
+            read()
+        );
+        assert_eq!(read(), "\x01\x02\x11\x1da`b`한。", "{prefixes:?}");
+        manager.shutdown_all();
+        assert_eq!(own(), after, "{prefixes:?}");
+        let remembered = run(&["show-options", "-t", &session.0]);
+        assert!(
+            !remembered.contains("@operon_"),
+            "{prefixes:?}: {remembered}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Whoever comes to the connection's own session goes on in the direction they
+/// came in, back to where they picked it from, or to the session used last.
+#[test]
+pub(crate) fn runtime_381_where_a_client_is_sent_on_to() {
+    // By name: "0", "B", the connection's own, "a", "z". Used last: "z".
+    let sessions = [("$4", "z"), ("$1", "0"), ("$3", "a"), ("$2", "B")]
+        .map(|(id, name)| (id.to_owned(), name.to_owned()));
+    let on = |among: &[(String, String)], came_from: &str| {
+        session_to_send_on_to("_operon_7_0", among, came_from).map(str::to_owned)
+    };
+    for (came_from, to) in [
+        ("B", "$3"),
+        ("a", "$2"),
+        ("0", "$1"),
+        ("z", "$4"),
+        ("", "$4"),
+        ("gone", "$4"),
+        ("_operon_8_0", "$4"),
+    ] {
+        assert_eq!(on(&sessions, came_from).as_deref(), Some(to), "{came_from}");
+    }
+    // The first comes after the last.
+    for (among, came_from, to) in [
+        (&sessions[..2], "0", "$4"),
+        (&sessions[..2], "z", "$1"),
+        (&sessions[1..2], "0", "$1"),
+        (&sessions[1..2], "", "$1"),
+        (&sessions[1..4], "a", "$2"),
+        (&sessions[1..4], "0", "$1"),
+    ] {
+        assert_eq!(on(among, came_from).as_deref(), Some(to), "{came_from}");
+    }
+    assert_eq!(on(&[], "B"), None);
+}
+
+/// tmux prints what it has of a line it has spent too long on. That is no word
+/// about the session on it, nor about one whose line may be missing its name.
+#[test]
+pub(crate) fn runtime_381_a_line_cut_short_says_nothing() {
+    let whole = "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\toperon-one\n";
+    let fields: Vec<_> = whole.trim_end().split('\t').collect();
+    let state =
+        |listing: &str, name: &str| tmux_panes_result(true, listing, "").observation(name).state;
+    assert_eq!(state(whole, "operon-one"), TmuxState::Alive);
+    assert_eq!(state(whole, "operon-two"), TmuxState::Gone);
+    // tmux stops in front of a field.
+    for printed in 0..fields.len() {
+        let cut = fields[..printed].join("\t") + if printed == 0 { "" } else { "\t" };
+        for listing in [format!("{whole}{cut}\n"), format!("{cut}\n{whole}")] {
+            for name in ["operon-one", "operon-two"] {
+                assert_eq!(state(&listing, name), TmuxState::Unknown, "{listing:?}");
+            }
+        }
+    }
+}
+
+/// A poll that tmux did not answer in full takes nothing away: the quotes, the
+/// turns being followed and the last readings are those of the poll before it,
+/// so a turn that ends across it is still announced.
+#[test]
+pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
+    let root = temporary_directory("unanswered-381");
+    let mut app = test_app(root.join("store-v2.json"));
+    let session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    let (id, tmux_name) = (session.id, session.tmux_name.clone());
+    app.store.sessions.push(session);
+    let polled = [PolledSession {
+        id,
+        tmux_name: tmux_name.clone(),
+        agent: "claude".into(),
+        from_terminal: false,
+        transcript: None,
+        working: true,
+    }];
+    let shown = [ShownTerminal {
+        id,
+        tmux_name: tmux_name.clone(),
+        known: None,
+        streamed: true,
+    }];
+    let quote = ConversationPreview {
+        request: Some("한국어 日本語 English".into()),
+        ..ConversationPreview::default()
+    };
+    let now = now();
+    let mark = PaneMark {
+        last_output: Some(now - 5),
+        shape: "%1:1:80x24:0:0,0:0 ".into(),
+    };
+    let observer = SessionObserver::default();
+    observer.remember_for_test(
+        id,
+        SessionReading {
+            agent: "claude".into(),
+            mark: mark.clone(),
+            at: now,
+            screen: Some(ScreenReading {
+                activity: AgentActivity::Working,
+                preview: quote.clone(),
+                hash: 7,
+            }),
+            cli: None,
+            process: None,
+        },
+        TerminalCapture {
+            output: "마지막 화면".into(),
+            cursor: None,
+        },
+    );
+    let line = format!(
+        "1\t0\t\t\t{}\t{}\t{tmux_name}\n",
+        now - 5,
+        mark.shape.trim_end()
+    );
+    let mut poll = |listing: (bool, &str, &str)| {
+        let panes = tmux_panes_result(listing.0, listing.1, listing.2);
+        let result = poll_against(&panes, &observer, &polled, &shown, AppTheme::Dark);
+        app.background_tasks.insert(BackgroundKey::SessionPoll);
+        app.background_sender.send(result).unwrap();
+        app.process_background_results();
+        assert!(!app.background_tasks.contains(&BackgroundKey::SessionPoll));
+        assert_eq!(app.store.sessions[0].status, SessionStatus::Active);
+        assert_eq!(app.session_previews.get(&id), Some(&quote), "{listing:?}");
+        assert_eq!(
+            app.session_activity_for(id),
+            Some(AgentActivity::Working),
+            "{listing:?}"
+        );
+        assert!(observer.keeps_last_screen(id), "{listing:?}");
+    };
+    poll((true, &line, ""));
+    let cut = format!("{line}1\t0\t\t\n");
+    for unanswered in [(true, cut.as_str(), ""), (false, "", "permission denied")] {
+        for _ in 0..3 {
+            poll(unanswered);
+        }
+    }
+    // Neither was read again: there is no such session to read.
+    poll((true, &line, ""));
+    let ended = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    assert!(ended.is_empty(), "one reading is not yet an end");
+    let ended = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    assert_eq!(ended.len(), 1, "the end of the turn was not announced");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The connection's own session has nothing to show, so a person's client that
+/// lands on it — `tmux attach`, or the next one after the last of theirs — is
+/// taken on to one of theirs, and let go when there is none.
+#[test]
+pub(crate) fn runtime_381_nobody_stays_in_the_connections_session() {
+    use std::io::Read as _;
+
+    if !tool_available("tmux") {
+        return;
+    }
+    // By name the hidden one is between the first and the others. Every test
+    // makes sessions on this server, and these alone are the person's.
+    let named = |name: &str| {
+        let name = format!("{name}-arrival-381-{}", Uuid::new_v4().simple());
+        Session381::named(name, "exec sleep 600")
+    };
+    let sessions = ["A", "b", "c"].map(named);
+    let [before, after, further] = &sessions;
+    let at = |session: &Session381| format!("={}:", session.0);
+    let theirs = |name: &str| name.contains("-arrival-381-");
+    let Some(connection) = connection_sending_on_to_381(theirs) else {
+        return;
+    };
+    let answer = |arguments: &[&str]| {
+        let output = connection
+            .run(&tmux_381(arguments), PATIENCE_381, 64 * 1024, 1024)?
+            .ok()?
+            .output;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let hidden = answer(&["display-message", "-p", "#{client_session}"]).unwrap();
+    assert!(hidden.starts_with("_operon_"), "{hidden}");
+
+    let attach = |session: &str| {
+        let person = spawn_pty_streaming(&mut tmux_381(&["attach-session", "-t", session]), 80, 24);
+        let person = person.unwrap();
+        let mut screen = person.clone_master().unwrap();
+        let left = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&left);
+        thread::spawn(move || {
+            let mut drawn = [0_u8; 4096];
+            while matches!(screen.read(&mut drawn), Ok(read) if read > 0) {}
+            seen.store(true, Ordering::Release);
+        });
+        (person, left)
+    };
+    let clients_of = |session: &Session381| {
+        answer(&["list-clients", "-t", &at(session), "-F", "#{client_name}"]).unwrap_or_default()
+    };
+    // Somebody else's client is not the one to move, and is the one used last.
+    let elsewhere = Session381::running("exec sleep 600");
+    let (_other, _) = attach(&elsewhere.0);
+    assert!(within_381(PATIENCE_381, || !clients_of(&elsewhere).is_empty()));
+    let other = clients_of(&elsewhere);
+
+    let (_person, left) = attach(&hidden);
+    assert!(
+        within_381(PATIENCE_381, || sessions
+            .iter()
+            .any(|session| !clients_of(session).is_empty())),
+        "a person's client was not taken to a session of theirs"
+    );
+    let client = sessions
+        .iter()
+        .map(&clients_of)
+        .find(|name| !name.is_empty())
+        .unwrap();
+    for (from, to) in [
+        (before, after),
+        (after, before),
+        (further, further),
+        (before, after),
+    ] {
+        answer(&["switch-client", "-c", &client, "-t", &at(from)]).unwrap();
+        assert!(within_381(PATIENCE_381, || clients_of(from) == client));
+        answer(&["switch-client", "-c", &client, "-t", &hidden]).unwrap();
+        assert!(
+            within_381(PATIENCE_381, || clients_of(to) == client),
+            "from {}: {:?}",
+            from.0,
+            answer(&["list-clients", "-F", "#{client_name} #{client_session}"])
+        );
+        assert_eq!(clients_of(&elsewhere), other);
+    }
+    assert!(!left.load(Ordering::Acquire));
+
+    // Nobody can stay with nowhere to go.
+    drop(sessions);
+    let (_person, left) = attach(&hidden);
+    assert!(
+        within_381(PATIENCE_381, || left.load(Ordering::Acquire)),
+        "a person's client stayed in {hidden}"
+    );
+    let still = answer(&["display-message", "-p", "#{client_session}"]);
+    assert_eq!(still.as_deref(), Some(hidden.as_str()));
+}
+
+/// A turn can change the branch without a word of it in any hint, so the last
+/// hint of a turn is resolved however recent the one before it was.
+#[test]
+pub(crate) fn runtime_381_the_end_of_a_turn_looks_at_the_branch_again() {
+    let hint = HookWorkspaceHint {
+        cwd: Some(PathBuf::from("/repo")),
+        ..HookWorkspaceHint::default()
+    };
+    let root = temporary_directory("turn-381");
+    let mut app = test_app(root.join("store-v2.json"));
+    let session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    let (id, name) = (session.id, session.tmux_name.clone());
+    app.store.sessions.push(session);
+    let mut memo = meter_view::WorkspaceSyncMemo::default();
+    memo.record(&hint, Instant::now());
+    app.meter_jobs.workspace_syncs.insert(id, memo);
+    // A job in flight keeps what arrives, so nothing runs here.
+    app.background_tasks
+        .insert(BackgroundKey::SessionWorkspaceSync(id));
+    for (event, looked_at) in [("PostToolUse", false), ("Stop", true)] {
+        let mut told = hook_event(CliProvider::Claude, event, serde_json::json!({}));
+        told.session = name.clone();
+        told.cwd = Some("/repo".into());
+        app.apply_hook_event(told);
+        let pending = app.meter_jobs.workspace_syncs[&id].pending.is_some();
+        assert_eq!(pending, looked_at, "{event}");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Input of any size arrives whole and in order, a program that reads nothing
+/// holds up nobody, and typing brings a scrolled pane back to its last line.
+#[test]
+pub(crate) fn runtime_381_input_is_queued_in_order_and_never_waits() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("queued");
+    let record = root.join("typed");
+    let session = Session381::reading(&record);
+    let (mut manager, id) = attached_381(&session, (80, 24));
+    let mut expected = String::new();
+    for index in 0..400 {
+        let piece = if index % 50 == 0 {
+            format!("[{index} {}]", "긴 붙여넣기 長い貼り付け ".repeat(120))
+        } else {
+            format!("[{index}가]")
+        };
+        expected.push_str(&piece);
+        assert!(manager.type_bytes(id, piece.as_bytes()));
+        if index % 50 == 1 {
+            assert!(manager.paste_text(id, "두 줄\n二行\n"));
+            expected.push_str("두 줄\r二行\r");
+        }
+    }
+    let read = || fs::read_to_string(&record).unwrap_or_default();
+    assert!(within_381(PATIENCE_381, || read().len() >= expected.len()));
+    assert!(read() == expected, "text was reordered or lost");
+
+    let deaf = Session381::running("stty raw -echo; echo DEAF; exec sleep 600");
+    deaf.wait_for("DEAF");
+    let deaf_id = Uuid::new_v4();
+    assert!(within_381(PATIENCE_381, || manager
+        .attach_live_sync_for_test(deaf_id, &deaf.0, (80, 24))
+        .is_ok()));
+    let asked = Instant::now();
+    for _ in 0..64 {
+        assert!(manager.type_bytes(deaf_id, &[b'z'; 64 * 1024]));
+    }
+    assert!(manager.type_bytes(id, "끝".as_bytes()));
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert!(within_381(PATIENCE_381, || read().ends_with('끝')));
+
+    let rows: String = (0..50).map(|row| format!("h{row}\n")).collect();
+    manager.with_engine(id, |engine| {
+        assert!(engine.replace_history((80, 24), 50, parse_history_rows(&rows, 80)));
+        engine.scroll_to_offset(20);
+        assert_eq!(engine.display_offset(), 20);
+    });
+    manager.type_bytes(id, "ㅎ".as_bytes());
+    let offset = manager.with_engine(id, |engine| engine.display_offset());
+    assert_eq!(offset, Some(0));
+    let asked = Instant::now();
+    manager.shutdown_all();
+    // tmux still takes some of it, which takes its time on a busy machine.
+    assert!(asked.elapsed() < PATIENCE_381, "{:?}", asked.elapsed());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Two captures that end together ask for the same number. The one that is
+/// late takes the next, and neither replaces the other.
+#[test]
+pub(crate) fn runtime_381_rollback_points_made_side_by_side_are_all_kept() {
+    const TOGETHER: usize = 4;
+    let root = temporary_directory("side-by-side");
+    let git = |args: &[&str]| {
+        assert!(git_command(&root).args(args).status().unwrap().success());
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "user.name", "Operon test"]);
+    git(&["commit", "--allow-empty", "-m", "start"]);
+    let session_id = Uuid::new_v4();
+    let start = std::sync::Barrier::new(TOGETHER);
+    let made: Vec<Checkpoint> = thread::scope(|scope| {
+        let captures: Vec<_> = (0..TOGETHER)
+            .map(|index| {
+                let (root, start) = (&root, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    git_create_checkpoint(root, session_id, &format!("依頼 {index}")).unwrap()
+                })
+            })
+            .collect();
+        captures
+            .into_iter()
+            .map(|capture| capture.join().unwrap())
+            .collect()
+    });
+    let kept = git_list_checkpoints(&root, session_id).unwrap();
+    let numbers: Vec<usize> = kept.iter().map(|point| point.turn_index).collect();
+    assert_eq!(numbers, (1..=TOGETHER).collect::<Vec<_>>());
+    for point in &made {
+        let same = |other: &&Checkpoint| other.turn_index == point.turn_index;
+        assert_eq!(
+            kept.iter().find(same).map(|other| &other.commit),
+            Some(&point.commit)
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A bare program name is found before the child is made: std looks it up in
+/// the child otherwise, and for that it forks, which stops every thread.
+#[test]
+pub(crate) fn runtime_381_programs_are_named_by_their_path() {
+    let path = std::ffi::OsStr::new("relative:/nowhere:/bin:/usr/bin");
+    let found = |name: &str| on_path(Command::new(name), path).get_program().to_owned();
+    assert_eq!(found("sh"), "/bin/sh");
+    assert_eq!(found("/usr/bin/true"), "/usr/bin/true");
+    assert_eq!(found("operon-no-such-program"), "operon-no-such-program");
+}
+
+/// An agent waits for its prompt, stop and permission hooks, and `/bin/sh` on
+/// macOS is two starts: the launcher, then the shell it finds.
+#[test]
+pub(crate) fn runtime_381_a_hook_starts_the_shell_itself() {
+    let root = temporary_directory("hook-shell-381");
+    let written = [
+        hook_script(CliProvider::Claude),
+        hook_script(CliProvider::Codex),
+        hook_script(CliProvider::Gemini),
+        hook_script(CliProvider::Grok),
+        statusline_script_for(StatusLineMode::WrapExisting, Some("cat")),
+        antigravity_statusline_script_for(StatusLineMode::WrapExisting, Some("cat")),
+        hook_managed_command(Path::new("/x/hook.sh"), CliProvider::Codex, "Stop"),
+    ];
+    for text in &written {
+        assert!(!text.contains("/bin/sh"), "{text}");
+    }
+    // The first line names a shell with an argument, and the kernel reads it.
+    let script = root.join("claude-hook.sh");
+    fs::write(&script, &written[0]).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = Command::new(&script);
+    command
+        .env(HOOK_EVENT_ENV, "Stop")
+        .env_remove(HOOK_SOCKET_ENV);
+    command.stdin(std::process::Stdio::null());
+    let output = run_command_with_timeout(&mut command, PATIENCE_381).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Claude Code gives a hook's command to `/bin/sh`, unless the entry has `args`:
+/// then it starts the script itself, whatever its path holds, and the script
+/// learns its event from the argument. So does the copy it hands over to, which
+/// may be an older one that knows the environment alone.
+#[test]
+pub(crate) fn runtime_381_claude_starts_the_hook_itself() {
+    let root = temporary_directory("hook args 381");
+    let data_file = root.join("store-v2.json");
+    let claude_root = claude_config_root(&root.join("home"));
+    fs::create_dir_all(&claude_root).unwrap();
+    let socket = hook_socket_path(&data_file);
+    let (_listener, events) = HookListener::bind(&socket, None).unwrap();
+    write_hook_runtime(&data_file, &socket, &[CliProvider::Claude]).unwrap();
+    let handler_of = |event: &str| {
+        let settings = read_json(&claude_settings_in(&claude_root));
+        let groups = settings["hooks"][event].as_array().unwrap().clone();
+        assert_eq!(groups.len(), 1, "{event}: {groups:?}");
+        groups[0]["hooks"][0].clone()
+    };
+    install_claude_hooks(&data_file, &claude_root, false).unwrap();
+    let script = hook_script_path(&data_file, CliProvider::Claude);
+    for (event, _) in hook_events(CliProvider::Claude) {
+        let handler = handler_of(event);
+        assert_eq!(handler["command"], script.display().to_string());
+        assert_eq!(handler["args"], serde_json::json!([event]));
+    }
+
+    let post = |endpoint: PathBuf| {
+        let handler = handler_of("Stop");
+        let mut command = Command::new(handler["command"].as_str().unwrap());
+        command.arg(handler["args"][0].as_str().unwrap());
+        command.env_remove(HOOK_EVENT_ENV);
+        let pane = HookEnvironment {
+            session: "pane-381".to_owned(),
+            launch_token: "tok".to_owned(),
+            endpoint,
+            socket: socket.clone(),
+            executable: None,
+        };
+        command.envs(pane.variables());
+        let payload = root.join("payload.json");
+        fs::write(&payload, r#"{"session_id":"conv-1"}"#).unwrap();
+        command.stdin(fs::File::open(&payload).unwrap());
+        run_command_with_timeout(&mut command, PATIENCE_381).unwrap()
+    };
+    let output = post(hook_endpoint_path(&data_file));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    let event = events.recv_timeout(PATIENCE_381).unwrap();
+    assert_eq!((&*event.event, &*event.session), ("Stop", "pane-381"));
+
+    let other = root.join("another install").join("store-v2.json");
+    let older = hook_script_path(&other, CliProvider::Claude);
+    fs::create_dir_all(older.parent().unwrap()).unwrap();
+    fs::write(&older, format!("printf %s \"${HOOK_EVENT_ENV}\"\n")).unwrap();
+    fs::set_permissions(&older, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = post(hook_endpoint_path(&other));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Stop");
+
+    // An older Claude Code found at a later start gets the shell's form back.
+    install_claude_hooks_with_mode(
+        &data_file,
+        &claude_root,
+        false,
+        StatusLineMode::Off,
+        false,
+        false,
+    )
+    .unwrap();
+    for (event, _) in hook_events(CliProvider::Claude) {
+        let handler = handler_of(event);
+        let shell = hook_managed_command(&script, CliProvider::Claude, event);
+        assert_eq!(handler["command"], shell);
+        assert_eq!(handler.get("args"), None);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// An agent starts the scripts by their path at any moment, also while Operon
+/// writes them again: there is no moment at which one of them cannot be started.
+#[test]
+pub(crate) fn runtime_381_a_script_can_be_started_while_it_is_written_again() {
+    let root = temporary_directory("rewrite 381");
+    let data_file = root.join("store-v2.json");
+    let socket = root.join("hook.sock");
+    let providers = [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini];
+    let write = || write_hook_runtime(&data_file, &socket, &providers).unwrap();
+    write();
+    let scripts = providers
+        .iter()
+        .map(|provider| hook_script_path(&data_file, *provider))
+        .chain([
+            statusline_script_path(&data_file),
+            antigravity_statusline_script_path(&data_file),
+        ])
+        .collect::<Vec<_>>();
+    let done = AtomicBool::new(false);
+    let refused = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut refused = HashSet::new();
+            while !done.load(Ordering::Acquire) {
+                refused.extend(scripts.iter().filter(|script| !is_executable_file(script)));
+            }
+            refused
+        });
+        for _ in 0..30 {
+            write();
+        }
+        done.store(true, Ordering::Release);
+        watcher.join().unwrap()
+    });
+    assert!(refused.is_empty(), "could not be started: {refused:?}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The usage reader's command is a line for a shell, and the data directory's
+/// path has a space in it, or whatever else the person's folder is called. An
+/// entry an older build wrote bare never ran; the next start puts it right and
+/// keeps what the person added to it. A line of the person's own with the reader
+/// in it stays as they wrote it.
+#[test]
+pub(crate) fn runtime_381_a_bare_usage_reader_is_put_right() {
+    let root = temporary_directory("usage reader's 381");
+    let data_file = root.join("store-v2.json");
+    let home = root.join("home");
+    let claude_root = claude_config_root(&home);
+    fs::create_dir_all(&claude_root).unwrap();
+    let antigravity = antigravity_settings_path(&home);
+    fs::create_dir_all(antigravity.parent().unwrap()).unwrap();
+    let run = |settings: &Path| {
+        let line = read_json(settings)["statusLine"]["command"].clone();
+        let mut command = Command::new("/bin/bash");
+        command.args(["--posix", "-c", line.as_str().unwrap()]);
+        command.env_remove(HOOK_ENDPOINT_ENV);
+        command.stdin(std::process::Stdio::null());
+        run_command_with_timeout(&mut command, PATIENCE_381).unwrap()
+    };
+    for mode in [
+        StatusLineMode::TelemetrySilent,
+        StatusLineMode::OperonDisplay,
+        StatusLineMode::WrapExisting,
+    ] {
+        for (settings, script) in [
+            (
+                claude_settings_in(&claude_root),
+                statusline_script_path(&data_file),
+            ),
+            (
+                antigravity.clone(),
+                antigravity_statusline_script_path(&data_file),
+            ),
+        ] {
+            let install = |remove_only: bool| {
+                if settings == antigravity {
+                    install_antigravity_hooks_with_mode(&data_file, &home, remove_only, mode)
+                } else {
+                    install_claude_hooks_with_mode(
+                        &data_file,
+                        &claude_root,
+                        remove_only,
+                        mode,
+                        true,
+                        true,
+                    )
+                }
+                .unwrap()
+            };
+            let entry = |command: &str| {
+                let entry = serde_json::json!({
+                    "statusLine": { "type": "command", "command": command, "padding": 2 }
+                });
+                fs::write(&settings, entry.to_string()).unwrap();
+                entry["statusLine"].clone()
+            };
+            let slot = || read_json(&settings)["statusLine"].clone();
+            entry(&script.display().to_string());
+            assert_eq!(
+                install(false),
+                StatusLineInstallState::Installed,
+                "{mode:?}"
+            );
+            let written = slot();
+            assert_eq!(written["command"], statusline_command(&script), "{mode:?}");
+            assert_eq!(written["padding"], 2, "{mode:?}");
+            let output = run(&settings);
+            assert!(output.status.success(), "{mode:?}: {output:?}");
+            // The path is quoted, and still known for Operon's own.
+            assert_eq!(
+                install(false),
+                StatusLineInstallState::Installed,
+                "{mode:?}"
+            );
+            assert_eq!(slot(), written, "{mode:?}");
+            install(true);
+            assert_eq!(slot(), serde_json::Value::Null, "{mode:?}");
+
+            let own = entry(&format!("tee /dev/null | {}", statusline_command(&script)));
+            fs::write(&script, "").unwrap();
+            for remove_only in [false, true] {
+                install(remove_only);
+                assert_eq!(slot(), own, "{mode:?}, {remove_only}");
+            }
+            // The reader in it says what the mode has it say.
+            let says = match mode {
+                StatusLineMode::WrapExisting => StatusLineMode::TelemetrySilent,
+                mode => mode,
+            };
+            let reader = if settings == antigravity {
+                antigravity_statusline_script_for(says, None)
+            } else {
+                statusline_script_for(says, None)
+            };
+            assert_eq!(fs::read_to_string(&script).unwrap(), reader, "{mode:?}");
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Every Claude Code on the person's path reads the one settings file, so the
+/// oldest of them decides, and the decision reaches the file of every account.
+#[test]
+pub(crate) fn runtime_381_the_oldest_claude_on_the_path_decides() {
+    let root = temporary_directory("claudes-381");
+    let home = root.join("home");
+    let work = root.join("claude-work");
+    fs::create_dir_all(claude_config_root(&home)).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let mut accounts = AgentAccounts::default();
+    register_account(&mut accounts, "claude", "仕事", &work).unwrap();
+    let data_file = root.join("data").join("store-v2.json");
+    let folder = |version: &str| {
+        let folder = root.join("Caskroom").join(version);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("claude"), "").unwrap();
+        fs::set_permissions(folder.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        folder
+    };
+    let (new, old) = (folder("2.1.357"), folder("2.1.100"));
+    let empty = root.join("empty");
+    let tools = ToolStatus {
+        git: true,
+        tmux: true,
+        codex: false,
+        claude: true,
+        antigravity: false,
+        opencode: false,
+        grok: false,
+        gh: false,
+    };
+    for (path, takes_args) in [
+        (vec![&empty, &new], true),
+        (vec![&new, &old], false),
+        (vec![&empty], false),
+    ] {
+        let path = std::env::join_paths(path).unwrap();
+        apply_hooks_with_settings(
+            &data_file,
+            &home,
+            &root.join("hook.sock"),
+            &tools,
+            &HookSettings {
+                enabled: true,
+                ..HookSettings::default()
+            },
+            &accounts,
+            Some(&path),
+        );
+        for directory in [&claude_config_root(&home), &work] {
+            let settings = read_json(&claude_settings_in(directory));
+            let handler = &settings["hooks"]["Stop"][0]["hooks"][0];
+            assert_eq!(
+                handler.get("args").is_some(),
+                takes_args,
+                "{path:?}: {handler}"
+            );
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A Claude Code before 2.1.139 gives `command` to a shell and drops `args`, so
+/// the entry has them only for one that is known to be newer. It is not started
+/// to be asked: a CLI that needs seconds to start would be taken for none.
+#[test]
+pub(crate) fn runtime_381_only_a_claude_known_to_take_args_gets_them() {
+    let root = temporary_directory("claude-version-381");
+    let program = |path: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "").unwrap();
+        path
+    };
+    for (path, takes) in [
+        ("share/claude/versions/2.1.139", true),
+        ("share/claude/versions/2.1.138", false),
+        ("share/claude/versions/2.10.0", true),
+        ("share/claude/versions/1.9.999", false),
+        ("Caskroom/claude-code/2.1.357/claude", true),
+        ("Caskroom/claude-code/2.0.9/claude", false),
+        // The version of something else.
+        ("node/22.3.0/bin/claude", false),
+        ("shims/claude", false),
+    ] {
+        assert_eq!(claude_takes_hook_args(&program(path)), takes, "{path}");
+    }
+    let npm = "node/22.3.0/lib/node_modules/@anthropic-ai/claude-code";
+    let installed = program(&format!("{npm}/bin/claude.exe"));
+    for (package, takes) in [
+        (
+            r#"{"name":"@anthropic-ai/claude-code","version":"2.1.357"}"#,
+            true,
+        ),
+        (
+            r#"{"name":"@anthropic-ai/claude-code","version":"2.1.9"}"#,
+            false,
+        ),
+        (r#"{"name":"someone-elses","version":"9.9.9"}"#, false),
+    ] {
+        fs::write(root.join(npm).join("package.json"), package).unwrap();
+        assert_eq!(claude_takes_hook_args(&installed), takes, "{package}");
+    }
+    let link = root.join("claude");
+    std::os::unix::fs::symlink(root.join("share/claude/versions/2.1.139"), &link).unwrap();
+    assert!(claude_takes_hook_args(&link));
+    assert!(!claude_takes_hook_args(Path::new("operon-no-such-claude")));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Ctrl with a mark is the control code with no letter, also in a pane drawn
+/// from captured text. With Option the mark arrives as text, so naming the key
+/// too would type it twice.
+#[test]
+pub(crate) fn runtime_381_ctrl_with_a_mark_has_a_name_tmux_knows() {
+    use egui::{Key, Modifiers};
+    for (key, name) in [
+        (Key::OpenBracket, "C-["),
+        (Key::Backslash, "C-\\"),
+        (Key::CloseBracket, "C-]"),
+        (Key::Slash, "C-/"),
+        (Key::Minus, "C-/"),
+    ] {
+        assert_eq!(
+            terminal_key_binding(key, Modifiers::CTRL).as_deref(),
+            Some(name)
+        );
+        assert_eq!(terminal_key_binding(key, Modifiers::ALT), None);
+        assert_eq!(terminal_key_binding(key, Modifiers::NONE), None);
+    }
+}
+
+/// Typing answers on the last line, so a pane scrolled away goes back to it.
+#[test]
+pub(crate) fn runtime_381_typing_shows_the_end_of_captured_text() {
+    let (root, mut app, session) = ime_pane_fixture("typing-381");
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let _ = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    app.terminal_focus_request = Some(session.id);
+    let _ = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    let tall: String = (0..200).map(|row| format!("line-{row:03}\n")).collect();
+    app.set_session_output(session.id, tall, None);
+    app.terminal_search.entry(session.id).or_default().scroll_to = Some(0);
+    let _ = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    let shows = |out: &egui::FullOutput, row: &str| {
+        !drawn_text_rects(out, |text| text.contains(row)).is_empty()
+    };
+    let away = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    assert!(shows(&away, "line-000") && !shows(&away, "line-199"));
+
+    let typed = vec![egui::Event::Text("한".into())];
+    let _ = ime_pane_pass(&ctx, &mut app, &session, typed);
+    let first = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    let back = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    assert!(shows(&back, "line-199") && !shows(&back, "line-000"));
+    // Never past the end, not even for the frame before egui clamps it.
+    let last = |out: &egui::FullOutput| drawn_text_rects(out, |text| text.contains("line-199"));
+    assert_eq!(last(&first), last(&back));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// ⌘F took the keyboard into a field drawn below the pane, where nobody could
+/// see it: the terminal had already filled the height.
+#[test]
+pub(crate) fn runtime_381_the_find_bar_is_inside_the_pane() {
+    for status in [SessionStatus::Active, SessionStatus::Exited] {
+        for width in [900.0, 340.0] {
+            let (root, mut app, mut session) = ime_pane_fixture("find-bar-381");
+            session.status = status.clone();
+            app.store.sessions[0].status = status.clone();
+            let ctx = egui::Context::default();
+            configure_macos_fonts(&ctx, TerminalFont::default());
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+            let draw = |app: &mut OperonApp| {
+                let input = egui::RawInput {
+                    screen_rect: Some(window),
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| app.ui_terminal_panel(ui, &session));
+                })
+            };
+            let _ = draw(&mut app);
+            let search = app.terminal_search.entry(session.id).or_default();
+            search.open = true;
+            search.needs_focus = true;
+            let _ = draw(&mut app);
+            let shown = draw(&mut app);
+            let field = ctx.memory(|memory| memory.focused()).unwrap();
+            let field = ctx.read_response(field).unwrap().rect;
+            assert!(window.contains_rect(field), "{status:?} {width} {field:?}");
+            let close = drawn_text_rects(&shown, |text| text == ICON_CLOSE);
+            assert!(
+                close
+                    .iter()
+                    .any(|at| window.contains_rect(*at) && at.center().y > field.top()),
+                "{status:?} {width} {close:?}"
+            );
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+}
+
+/// The find bar covers the end of a pane and changes nothing else about it: a
+/// new size has the program draw its screen again, and a finished pane lose
+/// what was scrolled to and selected in it.
+#[test]
+pub(crate) fn runtime_381_the_find_bar_leaves_the_grid_alone() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let rows: String = (0..200).map(|row| format!("row{row}\n")).collect();
+    for status in [SessionStatus::Active, SessionStatus::Exited] {
+        let (root, mut app, mut session) = ime_pane_fixture("find-size-381");
+        let id = session.id;
+        session.status = status.clone();
+        app.store.sessions[0].status = status.clone();
+        app.set_session_output(id, rows.clone(), None);
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let draw = |app: &mut OperonApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.ui_terminal_panel(ui, &session));
+            })
+        };
+        let look = |app: &mut OperonApp| {
+            let grid = app.pty_terminals.with_engine(id, |engine| {
+                (
+                    engine.grid_dimensions(),
+                    engine.display_offset(),
+                    engine.selected_text(),
+                )
+            });
+            (app.terminal_resize_requested.get(&id).copied(), grid)
+        };
+        let _ = draw(&mut app);
+        app.pty_terminals.with_engine(id, |engine| {
+            engine.scroll_to_offset(50);
+            engine.start_selection(
+                Point::new(Line(-40), Column(0)),
+                Side::Left,
+                SelectionType::Simple,
+            );
+            engine.update_selection(Point::new(Line(-40), Column(5)), Side::Right);
+        });
+        let _ = draw(&mut app);
+        let before = look(&mut app);
+        assert_eq!(before.1.is_some(), status == SessionStatus::Exited);
+        app.terminal_search.entry(id).or_default().open = true;
+        for _ in 0..3 {
+            let _ = draw(&mut app);
+        }
+        assert_eq!(look(&mut app), before, "{status:?}");
+
+        // Nothing scrolled back: the last row is above the bar, not under it.
+        app.pty_terminals
+            .with_engine(id, TerminalEngine::scroll_to_bottom);
+        let shown = draw(&mut app);
+        let last = drawn_text_rects(&shown, |text| text.contains("row199"));
+        let close = drawn_text_rects(&shown, |text| text == ICON_CLOSE);
+        let (Some(last), Some(bar)) = (last.last(), close.last()) else {
+            panic!("{status:?}: {last:?} {close:?}");
+        };
+        assert!(last.bottom() <= bar.top(), "{status:?}: {last:?} {bar:?}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    // The top rows come into sight where nothing further back is left to scroll
+    // to, and where the match is among them.
+    let mut engine = TerminalEngine::new(20, 10, 100, false);
+    engine.feed_static_snapshot(&(0..50).map(|row| format!("r{row}\n")).collect::<String>());
+    let palette = AppTheme::default().palette();
+    let nothing_found = usize::MAX;
+    let behind = |engine: &TerminalEngine, line: usize| {
+        let matches = [TerminalMatch {
+            line,
+            column: 0,
+            columns: 1,
+        }];
+        let search = TerminalSearchOverlay {
+            matches: &matches,
+            current: (line != nothing_found).then_some(0),
+            scroll_to: None,
+            palette: &palette,
+        };
+        rows_behind_find_bar(engine, &search, 160.0, 20.0)
+    };
+    let top = engine.history_size();
+    let found = [0, top, top + 1, top + 2];
+    engine.scroll_to_absolute_line(top + 5);
+    assert_eq!(
+        found.map(|line| behind(&engine, line)),
+        [40.0, 0.0, 20.0, 40.0]
+    );
+    // Typing goes to the caret, which is on the last row.
+    engine.scroll_to_bottom();
+    assert_eq!(found.map(|line| behind(&engine, line)), [40.0; 4]);
+    engine.scroll_to_offset(3);
+    assert_eq!(
+        [top - 3, top - 1].map(|line| behind(&engine, line)),
+        [0.0, 40.0]
+    );
+    engine.scroll_to_offset(top);
+    assert_eq!(behind(&engine, 5), 0.0);
+
+    // A caret on the first rows is what a new shell shows, and after a clear.
+    // A match up there does not keep a program that draws its own cursor from
+    // showing where one types.
+    let mut engine = TerminalEngine::new(20, 10, 100, false);
+    for (typed, hidden) in [
+        ("$ ", 0.0),
+        ("\r\n$ ", 20.0),
+        ("\r\n\n\n$ ", 40.0),
+        ("\x1b[H", 0.0),
+        ("\x1b[?25l", 40.0),
+    ] {
+        engine.feed(typed.as_bytes());
+        assert_eq!(behind(&engine, nothing_found), hidden, "{typed:?}");
+    }
+    engine.scroll_to_bottom();
+    assert_eq!(behind(&engine, 0), 40.0);
+}
+
+/// tmux takes the session used last for a command that names none, and a new
+/// connection's is that one. What a person opens from outside tmux belongs in
+/// their own session, not in one that ends with the app.
+#[test]
+pub(crate) fn runtime_381_what_opens_in_the_connections_session_moves_on() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let named = |name: &str| {
+        let name = format!("{name}-opened-381-{}", Uuid::new_v4().simple());
+        Session381::named(name, "exec sleep 600")
+    };
+    let person = named("person");
+    let theirs = |name: &str| name.contains("-opened-381-");
+    let Some(connection) = connection_sending_on_to_381(theirs) else {
+        return;
+    };
+    let answer = |arguments: &[&str]| {
+        let output = connection
+            .run(&tmux_381(arguments), PATIENCE_381, 64 * 1024, 1024)?
+            .ok()?
+            .output;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let hidden = answer(&["display-message", "-p", "#{client_session}"]).unwrap();
+    // The one used last, and the one after it once that is closed.
+    let later = named("later");
+    let programs = |session: &str| {
+        let listed = answer(&[
+            "list-panes",
+            "-s",
+            "-t",
+            session,
+            "-F",
+            "#{pane_start_command}",
+        ]);
+        listed.unwrap_or_default()
+    };
+    let opened_in = |session: &Session381, opened: &[&str], program: &str| {
+        let target = format!("{hidden}:");
+        let mut arguments = opened.to_vec();
+        arguments.extend(["-t", &target, program]);
+        run_command_with_timeout(&mut tmux_381(&arguments), PATIENCE_381).unwrap();
+        assert!(
+            within_381(PATIENCE_381, || programs(&session.0).contains(program)),
+            "{program} stayed: {:?}",
+            programs(&hidden)
+        );
+    };
+    opened_in(&later, &["new-window", "-d"], "sleep 601");
+    opened_in(&later, &["split-window"], "sleep 602");
+    drop(later);
+    opened_in(&person, &["new-window"], "sleep 603");
+    opened_in(&person, &["split-window", "-d"], "sleep 604");
+    // A window that was split at once goes on as it is.
+    let target = format!("{hidden}:");
+    let mut both = tmux_381(&["new-window", "-t", &target, "sleep 605", ";"]);
+    both.args(["split-window", "-t", &target, "sleep 606"]);
+    run_command_with_timeout(&mut both, PATIENCE_381).unwrap();
+    let window_of = |program: &str| {
+        let listed = answer(&[
+            "list-panes",
+            "-s",
+            "-t",
+            &person.0,
+            "-F",
+            "#{window_id} #{pane_start_command}",
+        ])?;
+        let line = listed.lines().find(|line| line.contains(program))?;
+        line.split_once(' ').map(|(window, _)| window.to_owned())
+    };
+    assert!(within_381(PATIENCE_381, || window_of("sleep 606").is_some()));
+    assert_eq!(window_of("sleep 605"), window_of("sleep 606"));
+    assert_eq!(programs(&hidden).lines().count(), 1);
+}
+
+/// What was typed or pasted before a pane is let go of still reaches its
+/// program, all of it: half a paste leaves the program waiting for its end.
+#[test]
+pub(crate) fn runtime_381_a_paste_outlives_its_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("outlives");
+    let pasted = "긴 붙여넣기 長い貼り付け paste ".repeat(40_000);
+    let closed = format!("<{pasted}>끝\r");
+    for ending in ["let go", "quit", "let go, then quit", "shown again"] {
+        let record = root.join(ending);
+        let session = Session381::reading(&record);
+        let (mut manager, id) = attached_381(&session, (80, 24));
+        assert!(manager.type_bytes(id, format!("<{pasted}>").as_bytes()));
+        assert!(manager.type_bytes(id, "끝\r".as_bytes()));
+        let mut whole = closed.clone();
+        if ending != "quit" {
+            manager.detach(id);
+        }
+        if ending.ends_with("quit") {
+            // The process ends right after this, and whatever is still being
+            // written with it.
+            manager.shutdown_all();
+            let mut clients = tmux_381(&["list-clients", "-t", &session.0]);
+            let clients = run_command_with_timeout(&mut clients, PATIENCE_381).unwrap();
+            assert_eq!(String::from_utf8_lossy(&clients.stdout), "", "{ending}");
+        }
+        if ending == "shown again" {
+            let visible = [(id, session.0.clone(), (80, 24))];
+            assert!(within_381(PATIENCE_381, || {
+                manager.sync_visible(&visible, None);
+                manager.has_live(id)
+            }));
+            // Before the client has its terminal ready, too.
+            let next = "다음\x03次\r";
+            assert!(manager.type_bytes(id, next.as_bytes()));
+            whole.push_str(next);
+        }
+        let read = || fs::metadata(&record).map_or(0, |file| file.len() as usize);
+        within_381(PATIENCE_381, || read() >= whole.len());
+        let typed = fs::read_to_string(&record).unwrap_or_default();
+        assert_eq!(typed.len(), whole.len(), "{ending}");
+        let differs = typed
+            .bytes()
+            .zip(whole.bytes())
+            .position(|(one, other)| one != other);
+        assert_eq!(
+            differs,
+            None,
+            "{ending}: {:?}",
+            String::from_utf8_lossy(&typed.as_bytes()[typed.len() - 40..])
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Quitting waits for input for as long as it is getting there, however long that
+/// takes in all: here it first has to wait for what was typed before the pane.
+#[test]
+pub(crate) fn runtime_381_quitting_waits_for_input_on_its_way() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("moving-381");
+    let record = root.join("typed");
+    let session = Session381::reading(&record);
+    let mut manager = PtyTerminalManager::default();
+    let id = Uuid::new_v4();
+    let before = manager.sending_around(id);
+    let visible = [(id, session.0.clone(), (80, 24))];
+    assert!(within_381(PATIENCE_381, || {
+        manager.sync_visible(&visible, None);
+        manager.has_live(id)
+    }));
+    // More than tmux takes in the three seconds that are left of the ten.
+    let typed = "긴 붙여넣기 長い貼り付け paste ".repeat(270_000);
+    assert!(manager.type_bytes(id, typed.as_bytes()));
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(7));
+        drop(before);
+    });
+    manager.shutdown_all();
+    let mut clients = tmux_381(&["list-clients", "-t", &session.0]);
+    let clients = run_command_with_timeout(&mut clients, PATIENCE_381).unwrap();
+    assert_eq!(String::from_utf8_lossy(&clients.stdout), "");
+    let read = || fs::metadata(&record).map_or(0, |file| file.len() as usize);
+    within_381(PATIENCE_381, || read() >= typed.len());
+    assert!(fs::read_to_string(&record).unwrap_or_default() == typed);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// And not for ever for input that does not get there.
+#[test]
+pub(crate) fn runtime_381_quitting_does_not_wait_for_stuck_input() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("stuck-381");
+    let session = Session381::reading(&root.join("typed"));
+    let mut manager = PtyTerminalManager::default();
+    let id = Uuid::new_v4();
+    let stuck = manager.sending_around(id);
+    let visible = [(id, session.0.clone(), (80, 24))];
+    assert!(within_381(PATIENCE_381, || {
+        manager.sync_visible(&visible, None);
+        manager.has_live(id)
+    }));
+    assert!(manager.type_bytes(id, "아직".as_bytes()));
+    let quit = Instant::now();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(25));
+        drop(stuck);
+    });
+    manager.shutdown_all();
+    let waited = quit.elapsed();
+    assert!(waited < Duration::from_secs(20), "{waited:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// tmux drops a character whose rest is not there within its `escape-time`, so
+/// whatever is there to be read ends where a character and a key end.
+#[test]
+pub(crate) fn runtime_381_no_character_is_read_in_two() {
+    use std::io::Read as _;
+
+    let pasted = "긴 붙여넣기 長い貼り付け paste ".repeat(400);
+    let mut typed = format!("\x1b[200~{pasted}\x1b[201~").into_bytes();
+    typed.extend("넣\x1b[27;5;13~".repeat(2_000).bytes());
+    let whole = typed.len();
+    // Not text at all, and written all the same.
+    typed.extend([0x80; 3_000]);
+
+    let ends = rustix_openpty::openpty(None, None).unwrap();
+    let mut raw = rustix_openpty::rustix::termios::tcgetattr(&ends.user).unwrap();
+    raw.make_raw();
+    let now = rustix_openpty::rustix::termios::OptionalActions::Now;
+    rustix_openpty::rustix::termios::tcsetattr(&ends.user, now, &raw).unwrap();
+    let mut terminal = fs::File::from(ends.controller);
+    let mut program = fs::File::from(ends.user);
+    let expected = typed.clone();
+    let reader = thread::spawn(move || {
+        let mut read = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        while read.len() < expected.len() {
+            // Busy with something else, until there is more than fits.
+            thread::sleep(Duration::from_micros(500));
+            let more = program.read(&mut buffer).unwrap();
+            read.extend_from_slice(&buffer[..more]);
+            if read.len() <= whole {
+                let more = std::str::from_utf8(&buffer[..more]);
+                let more = more.expect("no part of a character");
+                let last = more.rfind('\x1b').map_or("~", |at| &more[at..]);
+                assert!(last.contains('~'), "a part of a key: {last:?}");
+            }
+        }
+        assert!(read == expected);
+    });
+    let mut parts = 0;
+    write_whole(&mut terminal, &typed, || false, || parts += 1).unwrap();
+    reader.join().unwrap();
+    assert!(parts < typed.len() / 400, "{parts}");
+    // Nobody reads any more: the client is gone.
+    assert!(write_whole(&mut terminal, &typed, || true, || ()).is_err());
+}
+
+/// How a program wants a paste is known from what it draws. One made in the
+/// moment its pane opens is one paste all the same, not a Return for each line.
+#[test]
+pub(crate) fn runtime_381_a_paste_at_once_is_one_paste() {
+    use alacritty_terminal::term::TermMode;
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("at-once-381");
+    let text = "한 줄\n二行目\nthird";
+    let lines = text.replace('\n', "\r");
+    for (index, (asks, expected)) in [
+        ("\\033[?2004h", format!("가\x1b[200~{lines}\x1b[201~나")),
+        ("", format!("가{lines}나")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record = root.join(index.to_string());
+        // A screen that takes tmux more than one write to draw.
+        let session = Session381::running(&format!(
+            "stty raw -echo; printf '{asks}{}READY'; exec cat > '{}'",
+            "화면 가득 ".repeat(160),
+            record.display()
+        ));
+        session.wait_for("READY");
+        let read = || fs::read_to_string(&record).unwrap_or_default();
+        let mut manager = PtyTerminalManager::default();
+        let mut whole = String::new();
+        for _ in 0..6 {
+            // As ⌘V in the first frame a pane is live in, and as a drop.
+            let ctx = egui::Context::default();
+            ctx.input_mut(|input| {
+                input.events = vec![
+                    egui::Event::Text("가".into()),
+                    egui::Event::Paste(text.into()),
+                    egui::Event::Text("나".into()),
+                ];
+            });
+            let typed = terminal_vt_events(&ctx, false, TermMode::empty(), &[]);
+            let id = Uuid::new_v4();
+            manager.sync_visible(&[(id, session.0.clone(), (80, 24))], None);
+            assert!(within_381(PATIENCE_381, || {
+                manager.sync_visible(&[(id, session.0.clone(), (80, 24))], None);
+                manager.has_live(id)
+            }));
+            assert!(manager.type_all(id, typed.typed));
+            whole.push_str(&expected);
+            manager.detach(id);
+        }
+        within_381(PATIENCE_381, || !manager.is_letting_go(&session.0));
+        manager.shutdown_all();
+        within_381(PATIENCE_381, || read().len() >= whole.len());
+        assert_eq!(read(), whole);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// tmux takes 16 KB of arguments and refuses more. A long paste and a long
+/// first prompt are that, sooner in Korean and Japanese than in English.
+#[test]
+pub(crate) fn runtime_381_no_text_is_too_long_for_tmux() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("long-381");
+    // Twice what goes, as arguments, and no more: tmux types a character at a
+    // time, which a build with the address sanitizer takes long over.
+    let long = "긴 글 長い文 long ~ \"$HOME\" #{pid} \\n '; \n\t".repeat(700);
+    let long = format!("~{long};");
+    assert!(long.len() > 32 * 1024);
+    let written = |record: &Path, expected: &str| {
+        let read = || fs::read_to_string(record).unwrap_or_default();
+        within_381(PATIENCE_381, || read().len() >= expected.len());
+        assert!(read() == expected, "{} bytes", read().len());
+    };
+
+    let typed = root.join("typed");
+    let session = Session381::reading(&typed);
+    let input = [
+        TerminalInput::Text(long.clone()),
+        TerminalInput::Key("Tab".into()),
+        TerminalInput::Paste(long.replace('\n', " ")),
+        TerminalInput::Bytes(b"!".to_vec()),
+    ];
+    tmux_send_input_within(&session.0, &input, PATIENCE_381).unwrap();
+    let expected = format!("{long}\t{}!", long.replace('\n', " "));
+    written(&typed, &expected);
+    // Nor is it too many: tmux refuses more than a thousand arguments as well.
+    let many = vec![TerminalInput::Text("많".into()); 200];
+    let arguments = tmux_send_input_arguments(&session.0, &many);
+    assert!(arguments.len() > 1_000);
+    assert!(arguments.iter().map(|one| one.len() + 1).sum::<usize>() < 16_000);
+    tmux_send_input_within(&session.0, &many, PATIENCE_381).unwrap();
+    written(&typed, &format!("{expected}{}", "많".repeat(many.len())));
+    // The other way there says what went wrong as the first one does.
+    let nobody =
+        tmux_send_input_within("operon-test-381-nobody", &input, PATIENCE_381).unwrap_err();
+    assert!(nobody.to_string().contains("can't find"), "{nobody}");
+
+    let prompted = root.join("prompted");
+    let agent = Session381(format!("operon-test-381-{}", Uuid::new_v4().simple()));
+    let command = format!(
+        "printf %s {} > {}; exec sleep 600",
+        shell_quote(&long),
+        shell_quote(&prompted.to_string_lossy())
+    );
+    // On a busy machine tmux may not have started in the time a start has.
+    let mut started = Ok(());
+    within_381(PATIENCE_381, || {
+        kill_tmux_session(&agent.0);
+        started = start_tmux_agent_session(&agent.0, &root, &command, &[]);
+        started.is_ok()
+    });
+    started.unwrap();
+    written(&prompted, &long);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A session whose CLI hangs has its terminal ended before it is restored. The
+/// frame that finds it hung does not wait for that, what is seen of it meanwhile
+/// decides nothing, and a session the person stopped meanwhile stays stopped.
+#[test]
+pub(crate) fn runtime_381_a_hung_session_is_ended_off_the_frame() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("hung-381");
+    let hung = Session381::running("exec sleep 600");
+    let mut app = test_app(root.join("store-v2.json"));
+    app.tools.tmux = true;
+    let project = relaunch_270_project(&root);
+    let mut session = relaunch_270_session(project.id, "claude", SessionStatus::Active, None);
+    session.tmux_name = hung.0.clone();
+    let (id, name) = (session.id, session.name.clone());
+    app.store.projects.push(project);
+    app.store.sessions.push(session);
+
+    let now = Instant::now();
+    let stopped = HangSample {
+        screen_hash: 7,
+        process: Some(PaneProcessHealth {
+            state: PaneProcessState::Stopped,
+            total_cpu_centis: 10,
+            has_active_child: false,
+        }),
+        transcript_stamp: None,
+    };
+    for _ in 0..HANG_OS_FREEZE_CONFIRMATIONS {
+        assert!(!app.hung_session_ending(id));
+        app.apply_hang_observations(vec![(id, stopped)], now);
+    }
+    assert!(app.hung_session_ending(id), "{:?}", app.notice);
+    let gone = TmuxObservation {
+        state: TmuxState::Gone,
+        exit_status: None,
+    };
+    app.apply_session_poll(vec![(id, gone)], Vec::new(), Vec::new(), Vec::new());
+    assert_eq!(app.store.sessions[0].status, SessionStatus::Active);
+    app.reconcile_observed_tmux_gone(id, now);
+    assert_eq!(app.store.sessions[0].status, SessionStatus::Active);
+
+    assert!(within_381(PATIENCE_381, || {
+        app.process_background_results();
+        !app.hung_session_ending(id)
+    }));
+    assert_eq!(app.store.sessions[0].status, SessionStatus::Lost);
+    let asked =
+        run_command_with_timeout(&mut tmux_381(&["has-session", "-t", &hung.0]), PATIENCE_381)
+            .unwrap();
+    let said = String::from_utf8_lossy(&asked.stderr);
+    assert_eq!(tmux_error_state(&said), TmuxState::Gone, "{asked:?}");
+
+    app.store.sessions[0].status = SessionStatus::Cancelled;
+    app.restore_hung_sessions(vec![(id, name)], now);
+    assert_eq!(app.store.sessions[0].status, SessionStatus::Cancelled);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Until a session's pane is there, what is typed goes to tmux around it. It
+/// arrives in the order it was typed all the same: after what the last pane is
+/// still writing, and before what the next one is given.
+#[test]
+pub(crate) fn runtime_381_typing_keeps_its_order_from_pane_to_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("order-381");
+    let record = root.join("typed");
+    let running = Session381::reading(&record);
+    let mut app = test_app(root.join("store-v2.json"));
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.tmux_name = running.0.clone();
+    let id = session.id;
+    app.store.sessions.push(session);
+    let visible = [(id, running.0.clone(), (80, 24))];
+    let pasted = "긴 붙여넣기 長い貼り付け paste ".repeat(4_000);
+    let mut expected = String::new();
+    for round in 0..4 {
+        let mut turn = 0;
+        assert!(within_381(PATIENCE_381, || {
+            turn += 1;
+            app.process_background_results();
+            if turn % 8 == 1 {
+                let around = format!("[{round}-{turn} 옆길]");
+                app.queue_terminal_input(id, vec![TerminalInput::Text(around.clone())]);
+                expected.push_str(&around);
+            }
+            // As a frame does it.
+            app.drain_ready_terminals();
+            app.pty_terminals.sync_visible(&visible, None);
+            app.pty_terminals.has_live(id)
+        }));
+        let typed = format!("({round} {pasted} 창)");
+        assert!(app.pty_terminals.type_bytes(id, typed.as_bytes()));
+        expected.push_str(&typed);
+        app.pty_terminals.detach(id);
+    }
+    app.pty_terminals.shutdown_all();
+    let read = || fs::read_to_string(&record).unwrap_or_default();
+    within_381(PATIENCE_381, || read().len() >= expected.len());
+    let typed = read();
+    let differs = typed
+        .bytes()
+        .zip(expected.bytes())
+        .position(|(one, other)| one != other);
+    let around = |text: &str| {
+        let from = differs.unwrap_or_default().saturating_sub(40);
+        String::from_utf8_lossy(&text.as_bytes()[from..text.len().min(from + 80)]).into_owned()
+    };
+    let said = &app.notice;
+    assert_eq!(
+        differs,
+        None,
+        "{:?} for {:?}: {said:?}",
+        around(&typed),
+        around(&expected)
+    );
+    assert_eq!(typed.len(), expected.len(), "{said:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A flood past the rows that are kept drops the oldest of them. What is being
+/// read, and what is selected, is still there.
+#[test]
+pub(crate) fn runtime_381_a_flood_leaves_the_reader_where_they_were() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new_live(20, 4);
+    let mut history: Vec<String> = (0..TERMINAL_SCROLLBACK_LINES)
+        .map(|row| format!("r{row}"))
+        .collect();
+    let size = (20, 4);
+    assert!(engine.replace_history(size, history.len(), history_381(&history, 5000, 20)));
+    engine.scroll_to_offset(100);
+    engine.start_selection(
+        Point::new(Line(-90), Column(0)),
+        Side::Left,
+        SelectionType::Simple,
+    );
+    engine.update_selection(Point::new(Line(-90), Column(4)), Side::Right);
+    let top =
+        |engine: &TerminalEngine| engine.row_plain_text(Line(-(engine.display_offset() as i32)));
+    let (shown, selected) = (top(&engine), engine.selected_text());
+    assert_eq!(
+        (shown.as_str(), selected.as_deref()),
+        ("r4900", Some("r4910"))
+    );
+
+    let flood: Vec<String> = (0..3_000).map(|row| format!("f{row}")).collect();
+    engine.feed(b"\x1b[4;1H");
+    engine.feed((flood.join("\r\n") + "\r\n").as_bytes());
+    // The empty screen went first, and the last rows drawn are still on it.
+    history.extend(vec![String::new(); 3]);
+    history.extend(flood);
+    assert_eq!(engine.history_since_sync(), None, "too many to count");
+    let above = history.len() - 3;
+    assert!(engine.replace_history(size, above, history_381(&history[..above], 5000, 20)));
+    assert_eq!(engine.history_size(), TERMINAL_SCROLLBACK_LINES);
+    assert_eq!(top(&engine), shown);
+    assert_eq!(engine.selected_text(), selected);
+
+    // tmux does not draw what nobody could have read: here the first 700 rows
+    // of 800. And at its own limit it drops the oldest tenth at once, so it can
+    // hold fewer rows than before though the text went on.
+    for (theirs, printed, skipped) in [(TERMINAL_SCROLLBACK_LINES + 900, 800, 700), (4_600, 300, 0)]
+    {
+        let more: Vec<String> = (0..printed).map(|row| format!("m{theirs}-{row}")).collect();
+        engine.feed(b"\x1b[4;1H");
+        engine.feed((more[skipped..].join("\r\n") + "\r\n").as_bytes());
+        history.extend(more);
+        let above = history.len() - 3;
+        let rows = history_381(&history[..above], theirs.min(TERMINAL_SCROLLBACK_LINES), 20);
+        assert!(engine.replace_history(size, theirs, rows));
+        assert_eq!(top(&engine), shown, "{theirs}");
+        assert_eq!(engine.selected_text(), selected, "{theirs}");
+    }
+    // What is gone is not selected any more, whatever is in its place.
+    let other: Vec<String> = (0..5_000).map(|row| format!("o{row}")).collect();
+    assert!(engine.replace_history(size, 5_000, history_381(&other, 5_000, 20)));
+    assert_eq!(engine.selected_text(), None);
+
+    // Of rows that come over and over, the ones that were read stay in view.
+    let repeated = |row: usize| format!("p{}", row % 40);
+    let mut engine = TerminalEngine::new_live(20, 4);
+    let mut history: Vec<String> = (0..TERMINAL_SCROLLBACK_LINES).map(repeated).collect();
+    assert!(engine.replace_history(size, history.len(), history_381(&history, 5_000, 20)));
+    engine.scroll_to_offset(100);
+    let flood: Vec<String> = (0..3_000).map(repeated).collect();
+    engine.feed(b"\x1b[4;1H");
+    engine.feed((flood.join("\r\n") + "\r\n").as_bytes());
+    history.extend(vec![String::new(); 3]);
+    history.extend(flood);
+    let read = engine.display_offset();
+    let above = history.len() - 3;
+    assert!(engine.replace_history(size, above, history_381(&history[..above], 5_000, 20)));
+    assert_eq!(engine.display_offset(), read);
+}
+
+/// tmux names a colour once and leaves it on over the lines that follow. The
+/// rest of a row is in it only when the row was.
+#[test]
+pub(crate) fn runtime_381_a_colour_stops_at_the_end_of_its_row() {
+    use alacritty_terminal::index::Column;
+    use alacritty_terminal::vte::ansi::{Color, NamedColor};
+
+    let text = "\x1b[42mgreen   \n\n\nstill green\x1b[49m \nplain\n";
+    let mut rows = parse_history_rows(text, 12);
+    rows.reverse();
+    let green = |row: usize| {
+        (0..12)
+            .filter(|column| rows[row][Column(*column)].bg == Color::Named(NamedColor::Green))
+            .count()
+    };
+    assert_eq!((0..5).map(green).collect::<Vec<_>>(), [8, 0, 0, 11, 0]);
+
+    let mut finished = TerminalEngine::new(12, 2, 100, false);
+    finished.feed_static_snapshot("\x1b[42mgreen\n\n\n\nstill green");
+    let painted = |engine: &TerminalEngine| {
+        let cells = engine.renderable_content().display_iter;
+        cells
+            .filter(|cell| cell.bg == Color::Named(NamedColor::Green))
+            .count()
+    };
+    assert_eq!(painted(&finished), "still green".len());
+    finished.scroll_to_offset(3);
+    assert_eq!(painted(&finished), "green".len());
+}
+
+/// Scrolled back at the history's limit, the rows on screen stay the same while
+/// every line number moves. An open find bar counts again all the same.
+#[test]
+pub(crate) fn runtime_381_the_find_bar_follows_a_scrolled_pane_at_its_limit() {
+    let root = temporary_directory("find-limit");
+    let (mut app, ctx, session_id) = app_with_open_find_bar(&root, &[]);
+    app.pty_terminals
+        .ensure_static(session_id, 1, "start", (40, 4));
+    let mut history: Vec<String> = (0..TERMINAL_SCROLLBACK_LINES)
+        .map(|row| format!("r{row}"))
+        .collect();
+    history[4_800] = "needle".into();
+    let fill = |app: &mut OperonApp, history: &[String]| {
+        app.pty_terminals.with_engine(session_id, |engine| {
+            let rows = history_381(history, 5000, 40);
+            assert!(engine.replace_history((40, 4), history.len(), rows));
+        });
+    };
+    fill(&mut app, &history);
+    app.pty_terminals
+        .with_engine(session_id, |engine| engine.scroll_to_offset(200));
+    app.terminal_search.entry(session_id).or_default().query = "needle".into();
+    let at = |app: &mut OperonApp, time: f64| {
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.follow_terminal_search(ui.ctx(), session_id));
+        let search = &app.terminal_search[&session_id];
+        search.matches.iter().map(|m| m.line).collect::<Vec<_>>()
+    };
+    assert_eq!(at(&mut app, 10.0), [4_800]);
+    history.extend((0..10).map(|row| format!("more {row}")));
+    app.pty_terminals.with_engine(session_id, |engine| {
+        engine.feed(b"\x1b[4;1H");
+        engine.feed((history[5_000..].join("\r\n") + "\r\n").as_bytes());
+    });
+    fill(&mut app, &history);
+    assert_eq!(at(&mut app, 10.7), [4_790]);
+    fs::remove_dir_all(&root).ok();
 }
 #[test]
 pub(crate) fn terminal_cleanup_accepts_a_concurrent_disappearance_but_not_a_live_failure() {
@@ -17077,7 +19821,7 @@ pub(crate) fn test_checkpoints_create_list_restore_diff() {
         .unwrap()
         .success());
 
-    let cp1 = git_create_checkpoint(&root, session_id, 1, "Turn 1 edit").unwrap();
+    let cp1 = git_create_checkpoint(&root, session_id, "Turn 1 edit").unwrap();
     assert_eq!(cp1.turn_index, 1);
     assert_eq!(cp1.summary, "Turn 1 edit");
 
@@ -17098,6 +19842,54 @@ pub(crate) fn test_checkpoints_create_list_restore_diff() {
     assert_eq!(fs::read_to_string(&file_path).unwrap(), "version 2\n");
 
     fs::remove_dir_all(root).unwrap();
+}
+
+/// Checkpoint refs were numbered from the in-memory prompt list, which is empty
+/// after a relaunch and stops growing at 500, so a later prompt moved the ref an
+/// earlier rollback point was saved under.
+#[test]
+pub(crate) fn a_relaunched_app_never_moves_an_existing_checkpoint_ref() {
+    let root = temporary_directory("checkpoint-relaunch");
+    let git = |args: &[&str]| {
+        assert!(git_command(&root).args(args).status().unwrap().success());
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "user.name", "Operon test"]);
+    fs::write(root.join("app.txt"), "v1\n").unwrap();
+    git(&["add", "app.txt"]);
+    git(&["commit", "-m", "v1"]);
+
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.worktree_path = Some(root.clone());
+    let session_id = session.id;
+
+    let mut seen: Vec<Checkpoint> = Vec::new();
+    for (launch, content) in ["v2\n", "v3\n", "v4\n"].into_iter().enumerate() {
+        fs::write(root.join("app.txt"), content).unwrap();
+        let mut app = test_app(root.join("store.json"));
+        app.store.sessions.push(session.clone());
+        app.record_prompt_turn(session_id, format!("prompt {launch}"));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app
+            .background_tasks
+            .iter()
+            .any(|key| matches!(key, BackgroundKey::CheckpointCapture(..)))
+        {
+            assert!(Instant::now() < deadline, "the checkpoint never finished");
+            thread::sleep(Duration::from_millis(20));
+            app.process_background_results();
+        }
+        let refs = git_list_checkpoints(&root, session_id).unwrap();
+        assert_eq!(refs.len(), launch + 1, "each launch adds one checkpoint");
+        for (before, after) in seen.iter().zip(&refs) {
+            assert_eq!(before.commit, after.commit, "an existing ref moved");
+            assert_eq!(before.turn_index, after.turn_index);
+        }
+        assert_eq!(refs[launch].turn_index, launch + 1);
+        seen = refs;
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -17253,7 +20045,7 @@ pub(crate) fn test_adversarial_security_and_resilience_invariants() {
     // 4. Test checkpoints with UNSTAGED working tree edits
     let session_id = Uuid::new_v4();
     fs::write(linked.join("unstaged.txt"), "unstaged content\n").unwrap();
-    let cp = git_create_checkpoint(&linked, session_id, 1, "Unstaged checkpoint").unwrap();
+    let cp = git_create_checkpoint(&linked, session_id, "Unstaged checkpoint").unwrap();
     assert_eq!(cp.turn_index, 1);
 
     // Staging area in worktree should still be clean (not staged into user's index)
@@ -37517,8 +40309,8 @@ pub(crate) fn every_managed_hook_script_is_valid_shell_that_cannot_fail() {
         let root = temporary_directory("hook-script");
         let path = root.join(hook_script_name(provider));
         fs::write(&path, &script).unwrap();
-        let mut command = Command::new("/bin/sh");
-        command.arg("-n").arg(&path);
+        let mut command = Command::new("/bin/bash");
+        command.args(["--posix", "-n"]).arg(&path);
         let checked = run_command_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
         assert!(
             checked.status.success(),
@@ -41525,8 +44317,9 @@ pub(crate) fn the_installed_usage_reader_posts_a_reading_end_to_end() {
     assert_eq!(settings["statusLine"]["type"].as_str(), Some("command"));
 
     let post = |payload: &str, stamp: &Path| {
-        let mut child = Command::new("/bin/sh");
-        child.arg(&command);
+        // As Claude Code runs it: a line for a shell, not a file's name.
+        let mut child = Command::new("/bin/bash");
+        child.args(["--posix", "-c", &command]);
         for (key, value) in &environment {
             child.env(key, value);
         }
@@ -44716,7 +47509,8 @@ pub(crate) fn the_usage_reader_reaches_every_account_and_survives_a_toggle() {
             .map(str::to_owned)
     };
     let own = home.join(".claude");
-    let ours = Some(statusline_script_path(&data_file).display().to_string());
+    let reader = statusline_script_path(&data_file);
+    let ours = Some(statusline_command(&reader));
 
     let installs = apply(true);
     assert_eq!(
@@ -47306,6 +50100,115 @@ pub(crate) fn a_conversion_does_not_survive_a_trip_to_another_screen() {
         None,
         "the composition from before the trip came back with the keyboard"
     );
+}
+
+/// Half a word typed into a pane is sent to that pane when the keyboard
+/// leaves it, shown in the frame it was typed, and dropped with its session.
+#[test]
+pub(crate) fn text_input_381_a_pane_is_sent_what_was_typed_in_it() {
+    let (root, mut app, session) = ime_pane_fixture("ime-owner");
+    let pane = egui::Id::unique(("terminal-pane", session.id));
+    let context = egui::Context::default();
+    text_input::watch_composition(&context);
+    text_input::with(|input| *input = text_input::TextInput::default());
+    let _ = ime_pane_pass(&context, &mut app, &session, Vec::new());
+    app.terminal_focus_request = Some(session.id);
+    let _ = ime_pane_pass(&context, &mut app, &session, Vec::new());
+    let _ = ime_pane_pass(&context, &mut app, &session, Vec::new());
+
+    let compose = || {
+        text_input::with(|input| {
+            input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+            input.set_marked_text("한", (1, 0));
+            input.end_press();
+            input.take_events()
+        })
+        .unwrap()
+    };
+    let shown = ime_pane_pass(&context, &mut app, &session, compose());
+    let painted = shown.shapes.iter().any(
+        |clipped| matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "한"),
+    );
+    assert!(
+        painted,
+        "the pre-edit of this frame is painted in this frame"
+    );
+
+    context.memory_mut(|memory| memory.surrender_focus(pane));
+    let _ = ime_pane_pass(&context, &mut app, &session, Vec::new());
+    app.send_abandoned_compositions();
+    let queued = app
+        .terminal_input_queue
+        .get(&session.id)
+        .is_some_and(|queue| {
+            queue
+                .iter()
+                .any(|input| *input == TerminalInput::Text("한".into()))
+        });
+    let in_flight = app
+        .background_tasks
+        .contains(&BackgroundKey::TerminalInput(session.id));
+    assert!(queued || in_flight, "the syllable is sent to its pane");
+    assert_eq!(app.terminal_preedits.get(&session.id), None);
+
+    // Closed while composing: there is nowhere to send it, and no other pane
+    // gets it.
+    app.store.sessions.clear();
+    app.terminal_input_queue.clear();
+    text_input::with(|input| {
+        input.set_owner(Some(text_input_381_pane("gone", session.id)), false);
+    });
+    compose();
+    text_input::with(|input| input.set_owner(None, false));
+    app.send_abandoned_compositions();
+    assert!(app.terminal_input_queue.is_empty());
+    text_input::with(|input| *input = text_input::TextInput::default());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Wide characters take two cells, a long pre-edit wraps and stays on the
+/// grid, and the candidate window follows the clause being converted.
+#[test]
+pub(crate) fn text_input_381_the_preedit_is_laid_out_on_the_grid() {
+    let cell = egui::vec2(8.0, 16.0);
+    let grid = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(80.0, 48.0));
+    let caret_at = |column: f32, row: f32| {
+        egui::Rect::from_min_size(grid.min + egui::vec2(column * 8.0, row * 16.0), cell)
+    };
+    let places = |caret, text: &str, clause| {
+        terminal_preedit_layout(grid, caret, cell, text, clause)
+            .into_iter()
+            .map(|cluster| {
+                let at = cluster.rect.min - grid.min;
+                (
+                    (at.x / 8.0) as usize,
+                    (at.y / 16.0) as usize,
+                    cluster.text,
+                    cluster.active,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let owned = |list: &[(usize, usize, &str, bool)]| {
+        list.iter()
+            .map(|&(column, row, text, active)| (column, row, text.to_owned(), active))
+            .collect::<Vec<_>>()
+    };
+    // Ten columns, caret in the eighth: に fits, ほ wraps whole.
+    assert_eq!(
+        places(caret_at(7.0, 0.0), "にほa", 1..2),
+        owned(&[(7, 0, "に", false), (0, 1, "ほ", true), (2, 1, "a", false)])
+    );
+    // On the last row the block moves up instead of leaving the grid.
+    assert_eq!(
+        places(caret_at(8.0, 2.0), "にほ", 0..0),
+        owned(&[(8, 1, "に", false), (0, 2, "ほ", false)])
+    );
+    let ctx = egui::Context::default();
+    let anchor = terminal_preedit_anchor(&ctx, grid, caret_at(2.0, 0.0), cell, "にほ");
+    assert_eq!(anchor, caret_at(2.0, 0.0));
+    let laid = terminal_preedit_layout(grid, caret_at(2.0, 0.0), cell, "にほ", 1..2);
+    assert_eq!(laid[1].rect.min, caret_at(4.0, 0.0).min);
 }
 
 /// The pane takes the IME the way a text field does — through egui's platform
@@ -65346,6 +68249,53 @@ impl ArrangedColumn {
 }
 
 /// One frame of the session column alone, 300px wide.
+/// The list cloned every session on file and laid out every row each frame,
+/// however few were in sight.
+#[test]
+fn the_session_list_builds_only_the_rows_in_sight() {
+    let root = temporary_directory("session-list-culled");
+    let mut app = test_app(root.join("store.json"));
+    let project_id = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: project_id,
+        name: "culled".into(),
+        path: root.clone(),
+        added_at: 0,
+    });
+    for index in 0..200 {
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Exited);
+        session.project_id = project_id;
+        session.name = format!("row-{index:03}");
+        session.created_at = 1_000 - index;
+        app.store.sessions.push(session);
+    }
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    let built = |app: &mut OperonApp| {
+        let output = column_181_output(app, &context, 600.0, Vec::new());
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.value()
+                    .or(node.label())
+                    .is_some_and(|text| text.starts_with("row-"))
+            })
+            .count()
+    };
+    assert_eq!(
+        built(&mut app),
+        200,
+        "heights are learnt on the first frame"
+    );
+    let second = built(&mut app);
+    assert!(
+        (1..40).contains(&second),
+        "{second} rows were built for a 600pt view"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[cfg(test)]
 fn column_181_output(
     app: &mut OperonApp,
@@ -66242,6 +69192,32 @@ pub(crate) fn esc_closes_the_find_bar_into_the_pane_but_not_mid_conversion() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// A live pane's output never passes through the app, so the open bar notices
+/// it by itself, at most twice a second.
+#[test]
+pub(crate) fn terminal_381_the_find_bar_follows_a_panes_output() {
+    let root = temporary_directory("find-bar-live");
+    let (mut app, ctx, session_id) = app_with_open_find_bar(&root, &[]);
+    app.pty_terminals
+        .ensure_static(session_id, 1, "error 1", (40, 8));
+    app.terminal_search.entry(session_id).or_default().query = "error".into();
+    let at = |app: &mut OperonApp, time: f64| {
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.follow_terminal_search(ui.ctx(), session_id));
+        app.terminal_search[&session_id].matches.len()
+    };
+    assert_eq!(at(&mut app, 10.0), 1);
+    app.pty_terminals.with_engine(session_id, |engine| {
+        engine.feed(b"\r\nerror 2");
+    });
+    assert_eq!(at(&mut app, 10.1), 1, "throttled");
+    assert_eq!(at(&mut app, 10.7), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 205 (A6): the matches are counted again when the bar reopens. While
 /// it is closed a new buffer is not searched, so ⌘F showed the old count.
 #[test]
@@ -66574,7 +69550,7 @@ pub(crate) fn a_checkpoint_diff_is_copied_from_a_background_thread() {
     session.worktree_path = Some(root.clone());
     let session_id = session.id;
     fs::write(&file_path, "version 2\n").unwrap();
-    let checkpoint = git_create_checkpoint(&root, session_id, 1, "turn").unwrap();
+    let checkpoint = git_create_checkpoint(&root, session_id, "turn").unwrap();
     fs::write(&file_path, "version 3\n").unwrap();
 
     let mut app = test_app(root.join("store.json"));
@@ -85092,13 +88068,12 @@ pub(crate) fn a_terminal_takes_the_kind_of_the_cli_seen_running_in_it() {
         app.background_tasks.insert(BackgroundKey::SessionPoll);
         app.background_sender
             .send(BackgroundResult::SessionPoll {
-                states: Vec::new(),
-                activities: Vec::new(),
-                previews: Vec::new(),
+                readings: SessionReadings {
+                    clis,
+                    ..SessionReadings::default()
+                },
                 output: Vec::new(),
                 laid_out: Vec::new(),
-                clis,
-                hang_samples: Vec::new(),
             })
             .unwrap();
         app.process_background_results();
@@ -85357,6 +88332,39 @@ fn poll_275_pending_store_retry_keeps_its_cadence_in_the_background() {
         !app.store_retry_pending,
         "背面のウィンドウで、保存待ちの再試行が 2 秒の周期から外れました"
     );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Behind another window the loop woke every two seconds whatever was due.
+#[test]
+fn the_background_window_wakes_for_the_nearest_deadline() {
+    let (root, mut app, now) = poll_275_app("next-wake", Duration::ZERO);
+    assert_eq!(app.next_wake(true, now), SESSION_POLL_INTERVAL);
+    assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL_UNFOCUSED);
+
+    let restore = Duration::from_secs(3);
+    app.scheduled_auto_restore
+        .insert(Uuid::new_v4(), now + restore);
+    assert_eq!(app.next_wake(false, now), restore);
+    // One already due is held back by a running launch, not by the clock.
+    app.scheduled_auto_restore.clear();
+    app.scheduled_auto_restore.insert(Uuid::new_v4(), now);
+    assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL_UNFOCUSED);
+
+    // The frame that looked at the agent snapshot leaves nothing. One that was
+    // too soon for it comes back, however little time has passed.
+    app.track_agent_snapshot(now);
+    assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL_UNFOCUSED);
+    let soon = Duration::from_millis(50);
+    app.track_agent_snapshot(now + soon);
+    assert_eq!(
+        app.next_wake(false, now + soon),
+        Duration::from_secs(AGENTS_SNAPSHOT_CHECK_SECONDS) - soon
+    );
+    app.finish_agent_snapshot();
+
+    app.store_retry_pending = true;
+    assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -85621,16 +88629,12 @@ fn terminal_276_a_stash_does_not_outlive_its_result() {
     let other = Uuid::new_v4();
     app.background_sender
         .send(BackgroundResult::SessionPoll {
-            states: Vec::new(),
-            activities: Vec::new(),
-            previews: Vec::new(),
+            readings: SessionReadings::default(),
             output: vec![(session, Err("gone".into()))],
             laid_out: vec![
                 (session, terminal_276_sentinel(theme, "two")),
                 (other, terminal_276_sentinel(theme, "two")),
             ],
-            clis: Vec::new(),
-            hang_samples: Vec::new(),
         })
         .unwrap();
     app.process_background_results();
@@ -85681,9 +88685,7 @@ fn terminal_276_random_sequences_match_the_oracle() {
                     } else {
                         app.background_sender
                             .send(BackgroundResult::SessionPoll {
-                                states: vec![],
-                                activities: vec![],
-                                previews: vec![],
+                                readings: SessionReadings::default(),
                                 output: vec![(
                                     session,
                                     Ok(TerminalCapture {
@@ -85692,8 +88694,6 @@ fn terminal_276_random_sequences_match_the_oracle() {
                                     }),
                                 )],
                                 laid_out: vec![(session, laid)],
-                                clis: vec![],
-                                hang_samples: vec![],
                             })
                             .unwrap();
                         app.process_background_results();
@@ -86164,7 +89164,8 @@ fn reply_279_frame(
             egui::Panel::left("reply-279-rows")
                 .exact_size(300.0)
                 .show(ctx, |ui| {
-                    app.ui_pinned_sessions(ui, &sessions);
+                    let all: Vec<usize> = (0..sessions.len()).collect();
+                    app.ui_pinned_sessions(ui, &all);
                 });
             egui::CentralPanel::default().show(ctx, |ui| {
                 if let Some(session) = sessions.iter().find(|session| Some(session.id) == pane) {
@@ -93591,6 +96592,51 @@ pub(crate) fn cursor_290_wide_and_four_byte_glyphs_span_two_cells() {
     );
 }
 
+#[test]
+pub(crate) fn terminal_381_character_widths_are_the_grids() {
+    let mut engine = TerminalEngine::new(20, 2, 0, false);
+    for character in "a한ㅎあ日✅❌⚡⭐🌡\u{1161}\u{11AB}\u{D7B0}\u{AD}\u{FE0F}é¥∫　".chars()
+    {
+        engine.feed(format!("\x1b[2J\x1b[H.{character}").as_bytes());
+        assert_eq!(
+            terminal_character_columns(character),
+            engine.renderable_content().cursor.point.column.0 - 1,
+            "U+{:04X}",
+            character as u32
+        );
+    }
+}
+
+/// macOS file names are decomposed. They draw and search as syllables, and
+/// copy keeps the bytes.
+#[test]
+pub(crate) fn terminal_381_decomposed_hangul_is_drawn_and_found() {
+    let nfd = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.md";
+    assert_eq!(compose_hangul(nfd), "한글.md");
+    assert_eq!(compose_hangul("하\u{11AB} a\u{1161}"), "한 a\u{1161}");
+
+    let mut drawn = LayoutJob::default();
+    append_terminal_job_text(&mut drawn, nfd, TextFormat::default());
+    assert_eq!(drawn.text, "한글.md");
+
+    let kept = terminal_test_lines(&[nfd]);
+    assert_eq!(terminal_plain_text(&kept), nfd);
+    for query in ["글", "\u{1100}\u{1173}\u{11AF}"] {
+        for line in [nfd, "한글.md"] {
+            let found = terminal_search_matches_plain(&[line.to_owned()], query);
+            assert_eq!(
+                found
+                    .iter()
+                    .map(|m| (m.column, m.columns))
+                    .collect::<Vec<_>>(),
+                [(2, 2)],
+                "{query:?} in {line:?}"
+            );
+        }
+        assert_eq!(terminal_search_matches(&kept, query).len(), 1);
+    }
+}
+
 /// Change 290, requirement 1 / invariant I1 (`formal-model`).
 ///
 /// Invariant (stated independently of `terminal_character_columns`): over every
@@ -95734,6 +98780,21 @@ pub(crate) fn pane_303_adopted_or_untracked_cli_recovers_conversation_on_crash_a
     );
 
     fs::remove_dir_all(&root).ok();
+}
+
+/// Every hook event carries the session id, so a copy of the whole store per
+/// event grows with every session and project on file.
+#[test]
+pub(crate) fn a_repeated_hook_reading_copies_no_store() {
+    let source = include_str!("app.rs");
+    let start = source.find("fn adopt_native_identity").unwrap();
+    let body = &source[start..start + source[start..].find("fn adopt_terminal_cli").unwrap()];
+    let unchanged_return = body.find("}) else {\n            return;").unwrap();
+    let copy = body.find("self.store.clone()").unwrap();
+    assert!(
+        unchanged_return < copy,
+        "the store is copied before asking whether anything changed"
+    );
 }
 
 #[test]
@@ -99471,6 +102532,41 @@ fn agents_309_snapshot_names_each_live_session_with_its_state() {
     assert_eq!(path.file_name().unwrap(), AGENTS_SNAPSHOT_FILE);
     fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     assert_eq!(read_agent_snapshot(&path), Some(snapshot));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The bridge serialised every session on every frame.
+#[test]
+fn remote_state_is_built_a_few_times_a_second_and_the_last_change_still_goes() {
+    let (root, mut app, first, _) = broadcast_282_app("remote-publish-throttle");
+    let settings = RemoteSettings {
+        enabled: true,
+        relay_url: "ws://127.0.0.1:9".into(),
+        ..Default::default()
+    };
+    app.remote_bridge = Some(RemoteBridgeHandle::start(
+        root.join("store.json"),
+        load_or_create_host_identity(&app.data_file).unwrap(),
+        settings,
+        app.agent_snapshot(0),
+    ));
+    let start = Instant::now();
+    app.publish_remote_state(start);
+    let sent = app.remote_published.snapshot.clone();
+    assert!(sent.is_some());
+    working_278_settle(&mut app, first, AgentActivity::Working);
+    app.publish_remote_state(start + REMOTE_PUBLISH_INTERVAL / 2);
+    assert_eq!(
+        app.remote_published.snapshot, sent,
+        "a frame inside the interval built the snapshot"
+    );
+    assert_eq!(app.remote_published.at, Some(start));
+    app.publish_remote_state(start + REMOTE_PUBLISH_INTERVAL);
+    assert_ne!(
+        app.remote_published.snapshot, sent,
+        "the change made inside the interval was never sent"
+    );
+    app.shutdown_remote_bridge();
     fs::remove_dir_all(&root).ok();
 }
 
@@ -115541,6 +118637,9 @@ pub(crate) fn backlog_346_recheck_tools_reloads_login_shell_path_without_restart
         .expect("exec.rs must resolve executable on refreshed runtime PATH");
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "live-path-ok");
+    // The programs asked for most are looked up here, not by the child.
+    assert!(Path::new(git_command(&scratch).get_program()).is_absolute());
+    assert!(!tool_available("tmux") || Path::new(tmux_command().get_program()).is_absolute());
 
     // A failing shell probe returns a notice and falls back cleanly without panicking.
     let err_notice = refresh_command_path_with(&started, &[], || Err("timeout".into()));
@@ -116430,7 +119529,7 @@ pub(crate) fn perf_exec_tmux_git_fonts() {
             ));
         }
     }
-    let panes = tmux_panes_result(true, &stdout, "");
+    let panes = tmux_panes_result(true, &pane_listing_381(&stdout), "");
     let t1 = Instant::now();
     for i in 0..1_000 {
         let obs = black_box(panes.observation(&format!("operon-s{:02}", i % 20)));
@@ -117358,7 +120457,7 @@ pub(crate) fn chal2_b6_tmux_panes_and_extended_ps_edge_cases() {
 1\t1\t7\t/dev/ttys010\tdead-empty-and-seven\n\
 1\t1\t3\t/dev/ttys011\tdead-two-nonzero\n\
 1\t1\t5\t/dev/ttys012\tdead-two-nonzero\n";
-    let panes = tmux_panes_result(true, listing, "");
+    let panes = tmux_panes_result(true, &pane_listing_381(listing), "");
     assert_eq!(
         panes.observation("mix-dead-then-alive"),
         TmuxObservation {
@@ -121194,6 +124293,60 @@ fn dropped_file_is_pasted_into_the_terminal_in_front() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// What is half typed in a pane goes in before what is dropped on it.
+#[test]
+fn text_input_381_a_drop_follows_what_is_half_typed() {
+    let (root, mut app, _first, second) = reply_279_app("drop-composing");
+    let image = root.join("shot.png");
+    fs::write(&image, b"png").unwrap();
+    text_input::with(|input| {
+        input.set_owner(Some(text_input_381_pane("drop", second)), false);
+        input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+        input.set_marked_text("녕", (0, 0));
+        input.end_press();
+        input.take_events();
+    });
+    app.route_dropped_files(vec![dropped_file(image)], Some(second));
+    let queued = reply_279_queued(&app, second);
+    assert!(
+        matches!(queued.as_slice(), [TerminalInput::Text(half), TerminalInput::Paste(_)] if half == "녕"),
+        "{queued:?}"
+    );
+    text_input::with(|input| {
+        assert_eq!(input.marked_utf16_len(), 0);
+        assert!(input.take_discard());
+        // In a text field it is in nobody's way, and stays.
+        let field = egui::Id::unique("a field beside the pane");
+        input.set_owner(
+            Some(text_input::Owner {
+                widget: field,
+                pane: None,
+            }),
+            false,
+        );
+        input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+        input.set_marked_text("にほん", (0, 0));
+        input.end_press();
+        input.take_events();
+    });
+    app.route_dropped_files(vec![dropped_file(root.join("shot.png"))], Some(second));
+    text_input::with(|input| {
+        assert_eq!(input.marked_utf16_len(), 3);
+        assert!(!input.take_discard());
+        input.set_owner(None, false);
+    });
+    fs::remove_dir_all(&root).ok();
+}
+
+/// 英数 and かな switch the input source. AppKit reports a space for them.
+#[test]
+fn text_input_381_the_eisu_and_kana_keys_type_nothing() {
+    for (key, types) in [(0x66, None), (0x68, None), (0x31, Some(" "))] {
+        let stroke = text_input_367_stroke(key, " ", 0);
+        assert_eq!(stroke.text.as_deref(), types, "{key:#x}");
+    }
+}
+
 /// Change 357, exhaustively. Every printable ASCII character and tab, in a
 /// path, comes back from a real `/bin/sh` as itself once escaped; and in every
 /// state of the folder picker, the launch sheet and the pane in front, a drop
@@ -121687,7 +124840,7 @@ pub(crate) fn terminal_359_vt_engine_parses_truecolor_wide_chars_and_scrollback(
 pub(crate) fn terminal_359_seed_scrollback_stitches_without_gap_for_short_and_long_history() {
     // Short history (< screen rows): 3 lines in a 10-row viewport.
     let mut short_engine = TerminalEngine::new(40, 10, 200, true);
-    short_engine.seed_scrollback("H0\nH1\nH2\n");
+    assert!(short_engine.replace_history((40, 10), 3, parse_history_rows("H0\nH1\nH2\n", 40)));
     short_engine.feed(b"LIVE_ROW_0");
     assert_eq!(
         short_engine.plain_lines(),
@@ -121698,7 +124851,7 @@ pub(crate) fn terminal_359_seed_scrollback_stitches_without_gap_for_short_and_lo
     // Long history (> screen rows): 25 lines in a 10-row viewport.
     let mut long_engine = TerminalEngine::new(40, 10, 200, true);
     let history: String = (0..25).map(|i| format!("H{i}\n")).collect();
-    long_engine.seed_scrollback(&history);
+    assert!(long_engine.replace_history((40, 10), 25, parse_history_rows(&history, 40)));
     long_engine.feed(b"LIVE_ROW_0");
     let mut expected: Vec<String> = (0..25).map(|i| format!("H{i}")).collect();
     expected.push("LIVE_ROW_0".to_owned());
@@ -121714,7 +124867,7 @@ pub(crate) fn terminal_359_outer_alt_screen_suppressed_keeps_scrollback() {
     use alacritty_terminal::term::TermMode;
 
     let mut engine = TerminalEngine::new(80, 10, 500, true);
-    engine.seed_scrollback("HIST_0\nHIST_1\n");
+    assert!(engine.replace_history((80, 10), 2, parse_history_rows("HIST_0\nHIST_1\n", 80)));
     // Simulate tmux attach-session emitting outer alt-screen modes.
     engine.feed(b"\x1b[?1049h\x1b[?47h\x1b[?1047hATTACHED_LINE");
     assert!(
@@ -121847,9 +125000,9 @@ pub(crate) fn terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppre
         i.events.clear();
         i.events.push(egui::Event::Copy);
     });
-    let copy_frame = terminal_vt_events(&ctx, false, TermMode::empty());
+    let copy_frame = terminal_vt_events(&ctx, false, TermMode::empty(), &[]);
     assert!(copy_frame.copy_requested);
-    assert!(copy_frame.bytes.is_empty());
+    assert!(copy_frame.typed.is_empty());
 
     // 2. IME commit + same-frame Enter must send committed UTF-8 and swallow Enter.
     ctx.input_mut(|i| {
@@ -121864,8 +125017,8 @@ pub(crate) fn terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppre
             modifiers: egui::Modifiers::NONE,
         });
     });
-    let commit_frame = terminal_vt_events(&ctx, true, TermMode::empty());
-    assert_eq!(commit_frame.bytes, "日本語".as_bytes());
+    let commit_frame = terminal_vt_events(&ctx, true, TermMode::empty(), &[]);
+    assert_eq!(commit_frame.typed, [Typed::Keys("日本語".into())]);
     assert_eq!(commit_frame.preedit_update, TerminalPreeditUpdate::Clear);
 
     // 3. Active preedit must suppress Backspace from reaching the PTY.
@@ -121883,8 +125036,8 @@ pub(crate) fn terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppre
             modifiers: egui::Modifiers::NONE,
         });
     });
-    let preedit_frame = terminal_vt_events(&ctx, false, TermMode::empty());
-    assert!(preedit_frame.bytes.is_empty());
+    let preedit_frame = terminal_vt_events(&ctx, false, TermMode::empty(), &[]);
+    assert!(preedit_frame.typed.is_empty());
     assert_eq!(
         preedit_frame.preedit_update,
         TerminalPreeditUpdate::Set("にほ".into())
@@ -121958,7 +125111,7 @@ pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_wit
     let mut manager = PtyTerminalManager::default();
     let snapshot = "\x1b[32mbuild ok\x1b[0m\nfinished token: deadbeef\n日本語ログ\n";
 
-    manager.ensure_static(session_id, snapshot, (40, 8));
+    manager.ensure_static(session_id, 1, snapshot, (40, 8));
     assert!(!manager.has_live(session_id));
 
     // Simple drag selection across columns in a finished snapshot.
@@ -121975,8 +125128,8 @@ pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_wit
         Some("deadbeef")
     );
 
-    // Calling ensure_static with identical fingerprint + dimensions preserves selection.
-    manager.ensure_static(session_id, snapshot, (40, 8));
+    // Calling ensure_static with identical revision + dimensions preserves selection.
+    manager.ensure_static(session_id, 1, snapshot, (40, 8));
     assert_eq!(
         manager.selected_text(session_id).as_deref(),
         Some("deadbeef")
@@ -122012,6 +125165,7 @@ pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_wit
                         ui,
                         engine,
                         egui::vec2(320.0, 140.0),
+                        0.0,
                         cell,
                         true,
                         false,
@@ -122049,12 +125203,12 @@ pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer
     fn collect_shapes(
         shape: &egui::epaint::Shape,
         bg_fill: Color32,
-        texts: &mut Vec<(String, f32)>,
+        texts: &mut Vec<(String, egui::Pos2)>,
         bg_rects: &mut Vec<egui::Rect>,
     ) {
         match shape {
             egui::epaint::Shape::Text(text) => {
-                texts.push((text.galley.text().to_owned(), text.pos.y));
+                texts.push((text.galley.text().to_owned(), text.pos));
             }
             egui::epaint::Shape::Rect(rect) if rect.fill == bg_fill => {
                 bg_rects.push(rect.rect);
@@ -122090,6 +125244,7 @@ pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer
                 ui,
                 &engine,
                 egui::vec2(600.0, 140.0),
+                0.0,
                 cell,
                 true,
                 true,
@@ -122122,13 +125277,36 @@ pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer
         collect_shapes(&clipped.shape, row0_bg, &mut texts, &mut bg_rects);
     }
 
+    // Each row starts its runs where the grid has them: ASCII whole, every
+    // other glyph on its own column, and no filler for a wide cell's spacer.
+    for (row, expected) in [
+        (0.0, &[(0, "> 1000"), (6, "개"), (8, "의"), (11, "컨")][..]),
+        (
+            1.0,
+            &[
+                (0, "foo("),
+                (4, "한"),
+                (6, "글"),
+                (8, ")+bar!"),
+                (15, "✅"),
+                (17, "끝"),
+            ][..],
+        ),
+    ] {
+        for &(column, run) in expected {
+            let x = grid_rect.left() + column as f32 * cell_size.x;
+            let y = grid_rect.top() + row * cell_size.y;
+            assert!(
+                texts
+                    .iter()
+                    .any(|(t, pos)| t == run && (*pos - egui::pos2(x, y)).length() <= 1.0),
+                "{run:?} must start at column {column} of row {row}; painted texts: {texts:?}"
+            );
+        }
+    }
     assert!(
-        texts.iter().any(|(t, _)| t == "> 1000개의 컨텐츠를 만들어"),
-        "wide chars on colored background must not emit spacer spaces; painted texts: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|(t, _)| t == "foo(한글)+bar! ✅끝"),
-        "mixed ASCII/Hangul/symbol/emoji row must paint without spacer gaps; painted texts: {texts:?}"
+        texts.iter().all(|(t, _)| !t.contains("개 ")),
+        "wide chars must not emit spacer spaces; painted texts: {texts:?}"
     );
     assert!(
         bg_rects
@@ -122146,6 +125324,220 @@ pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer
         "caret_anchor ({:?}) must stay at row 1 col 19 ({expected_x}, {expected_y})",
         anchor.min
     );
+}
+
+/// Paints `engine` once through the live grid renderer, with the pointer at
+/// `hover` if given.
+fn terminal_grid_frame(
+    ctx: &egui::Context,
+    engine: &TerminalEngine,
+    cache: &mut TerminalGridRenderCache,
+    preedit: &str,
+    matches: &[TerminalMatch],
+    hover: Option<egui::Pos2>,
+) -> (TerminalGridPaintResult, egui::Vec2, egui::FullOutput) {
+    let palette = AppTheme::default().palette();
+    let resolved = HashMap::new();
+    let mut painted = None;
+    let input = egui::RawInput {
+        events: hover.map(egui::Event::PointerMoved).into_iter().collect(),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let cell = terminal_cell_size(ui);
+            let mut unresolved = Vec::new();
+            let paint = paint_terminal_grid(
+                ui,
+                engine,
+                egui::vec2(600.0, 200.0),
+                0.0,
+                cell,
+                true,
+                true,
+                preedit,
+                TerminalSearchOverlay {
+                    matches,
+                    current: None,
+                    scroll_to: None,
+                    palette,
+                },
+                &mut TerminalLinkOverlay {
+                    resolved: &resolved,
+                    unresolved: &mut unresolved,
+                    palette,
+                    raw_output: None,
+                },
+                AppTheme::default(),
+                cache,
+                palette,
+            );
+            painted = Some((paint, cell));
+        });
+    });
+    let (paint, cell) = painted.expect("the pane paints");
+    (paint, cell, output)
+}
+
+fn terminal_grid_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    ctx
+}
+
+#[test]
+pub(crate) fn terminal_grid_rebuilds_only_the_rows_that_changed() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(40, 6, 100, false);
+    engine.feed("one\r\ntwo\r\n한글\r\nfour\r\nfive\r\nsix".as_bytes());
+    let frame = |engine: &TerminalEngine, cache: &mut TerminalGridRenderCache, preedit: &str| {
+        let before = cache.rows_built();
+        let found = [TerminalMatch {
+            line: 0,
+            column: 0,
+            columns: 3,
+        }];
+        let _ = terminal_grid_frame(&ctx, engine, cache, preedit, &found, None);
+        cache.rows_built() - before
+    };
+
+    assert_eq!(frame(&engine, &mut cache, ""), 6, "first frame");
+    assert_eq!(frame(&engine, &mut cache, ""), 0, "unchanged frame");
+    engine.start_selection(
+        Point::new(Line(1), Column(0)),
+        Side::Left,
+        SelectionType::Lines,
+    );
+    assert_eq!(frame(&engine, &mut cache, "ㅎ"), 0, "overlays");
+    engine.feed(b"\x1b[1;1H");
+    assert_eq!(frame(&engine, &mut cache, ""), 0, "cursor movement");
+    engine.feed(b"\x1b[2;1Htwice");
+    assert_eq!(frame(&engine, &mut cache, ""), 1, "one-line change");
+    engine.feed(b"\x1b[6;1H\r\nseven");
+    assert_eq!(frame(&engine, &mut cache, ""), 1, "one-line scroll");
+    engine.scroll_lines(1);
+    assert_eq!(
+        frame(&engine, &mut cache, ""),
+        1,
+        "one line back into history"
+    );
+    engine.scroll_to_bottom();
+    assert_eq!(frame(&engine, &mut cache, ""), 1, "back to the bottom");
+    engine.resize(30, 6);
+    assert_eq!(frame(&engine, &mut cache, ""), 6, "new width");
+}
+
+#[test]
+pub(crate) fn terminal_grid_rebuilds_when_the_font_atlas_or_pixel_density_changes() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(40, 3, 10, false);
+    engine.feed("abc\r\n日本語\r\n한글".as_bytes());
+    let mut frame = || {
+        let before = cache.rows_built();
+        let _ = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+        cache.rows_built() - before
+    };
+    assert_eq!(frame(), 3);
+    assert_eq!(frame(), 0);
+    configure_macos_fonts(&ctx, TerminalFont::SarasaMonoK);
+    assert_eq!(frame(), 3, "another terminal font");
+    assert_eq!(frame(), 0);
+    ctx.set_pixels_per_point(2.0);
+    assert_eq!(frame(), 3, "another pixel density");
+    assert_eq!(frame(), 0);
+}
+
+#[test]
+pub(crate) fn terminal_grid_cache_evicts_only_the_least_recently_painted_pane() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let engines: Vec<TerminalEngine> = (0..=GRID_CACHE_MAX_PANES)
+        .map(|index| {
+            let mut engine = TerminalEngine::new(10, 2, 10, false);
+            engine.feed(format!("pane {index}").as_bytes());
+            engine
+        })
+        .collect();
+    for engine in &engines {
+        let _ = terminal_grid_frame(&ctx, engine, &mut cache, "", &[], None);
+    }
+    assert!(!cache.holds(&engines[0]));
+    assert!(engines[1..].iter().all(|engine| cache.holds(engine)));
+}
+
+#[test]
+pub(crate) fn terminal_grid_keeps_every_glyph_on_its_column() {
+    use alacritty_terminal::index::Line;
+
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(40, 2, 10, false);
+    // Hangul, Japanese, emoji, box drawing, a Nerd Font icon, a tab, and NFD
+    // Hangul as macOS names files, each with ASCII after it.
+    engine.feed("한a日b🎉c─d\u{f07b}e\tf\r\n\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}g".as_bytes());
+    let (paint, cell, output) = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    let (_, texts) = cursor_290_shapes(&output);
+    for (row, column, text) in [
+        (0, 0, "한"),
+        (0, 2, "a"),
+        (0, 3, "日"),
+        (0, 5, "b"),
+        (0, 6, "🎉"),
+        (0, 8, "c"),
+        (0, 9, "─"),
+        (0, 10, "d"),
+        (0, 11, "\u{f07b}"),
+        // The tab draws as the blanks it stands for.
+        (0, 12, "e   f"),
+        (1, 0, "한"),
+        (1, 2, "그"),
+        (1, 4, "g"),
+    ] {
+        let expected =
+            paint.grid_rect.min + egui::vec2(column as f32 * cell.x, row as f32 * cell.y);
+        assert!(
+            texts
+                .iter()
+                .any(|(_, shape)| shape.galley.text() == text
+                    && (shape.pos - expected).length() <= 1.0),
+            "{text:?} belongs at row {row}, column {column}"
+        );
+    }
+    assert_eq!(
+        engine.row_plain_text(Line(1)),
+        "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}g",
+        "composing is for drawing only; copy keeps the bytes"
+    );
+}
+
+#[test]
+pub(crate) fn terminal_grid_opens_osc8_links_read_from_the_cells() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(60, 2, 10, true);
+    engine.feed(
+        "see \x1b]8;;https://example.com/a\x1b\\文書\x1b]8;;\x1b\\ now\r\n\x1b]8;;file:///etc/hosts\x07label\x1b]8;;\x07"
+            .as_bytes(),
+    );
+    let (paint, cell, _) = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    let origin = paint.grid_rect.min;
+    let mut target_at = |row: f32, column: f32| {
+        let pos = origin + egui::vec2((column + 0.5) * cell.x, (row + 0.5) * cell.y);
+        terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], Some(pos))
+            .0
+            .hovered_target
+    };
+    let url = Some(TerminalTargetKind::Url("https://example.com/a".to_owned()));
+    assert_eq!(target_at(0.0, 4.0), url);
+    assert_eq!(target_at(0.0, 7.0), url, "the spacer of the last wide char");
+    assert_eq!(target_at(0.0, 2.0), None);
+    assert_eq!(target_at(0.0, 9.0), None);
+    assert_eq!(target_at(1.0, 1.0), None, "only web links open");
 }
 
 #[test]
@@ -122512,7 +125904,7 @@ pub(crate) fn prompt_timeline_jumps_vt_terminal_pane_to_recorded_turn_line() {
 
         let early: String = (0..10).map(|i| format!("early-{i}\n")).collect();
         app.pty_terminals
-            .ensure_static(session_id, &early, (80, 12));
+            .ensure_static(session_id, 1, &early, (80, 12));
         assert!(app.terminal_layouts.is_empty());
 
         app.record_prompt_turn(session_id, "同じプロンプト".into());
@@ -122521,7 +125913,8 @@ pub(crate) fn prompt_timeline_jumps_vt_terminal_pane_to_recorded_turn_line() {
         assert_eq!(turns[0].line, 10);
 
         let full: String = (0..120).map(|i| format!("line-{i}\n")).collect();
-        app.pty_terminals.ensure_static(session_id, &full, (80, 12));
+        app.pty_terminals
+            .ensure_static(session_id, 2, &full, (80, 12));
         app.record_prompt_turn(session_id, "同じプロンプト".into());
         let turns = app.session_prompt_turns.get(&session_id).unwrap();
         assert_eq!(turns.len(), 2);
@@ -122650,7 +126043,8 @@ pub(crate) fn terminal_latest_button_scrolls_vt_pane_to_bottom_even_with_slight_
         app.select_session(session_id);
 
         let full: String = (0..120).map(|i| format!("row-{i}\n")).collect();
-        app.pty_terminals.ensure_static(session_id, &full, (80, 12));
+        app.pty_terminals
+            .ensure_static(session_id, 1, &full, (80, 12));
         app.pty_terminals
             .with_engine(session_id, |engine| engine.scroll_to_absolute_line(5));
         assert!(
@@ -122770,10 +126164,10 @@ pub(crate) fn terminal_engine_apply_parsed_scrollback_preserves_viewport_and_off
     assert_eq!(engine.display_offset(), 0);
 
     let history_ansi: String = (0..30).map(|i| format!("H-{i}\n")).collect();
-    let parsed = parse_scrollback_rows(&history_ansi, 40, 6, 200);
+    let parsed = parse_history_rows(&history_ansi, 40);
     assert_eq!(parsed.len(), 30);
 
-    assert!(engine.apply_parsed_scrollback(40, 6, parsed.clone()));
+    assert!(engine.replace_history((40, 6), 30, parsed.clone()));
     assert_eq!(engine.history_size(), 30);
     assert_eq!(engine.display_offset(), 0);
     for row in 0..6 {
@@ -122785,9 +126179,9 @@ pub(crate) fn terminal_engine_apply_parsed_scrollback_preserves_viewport_and_off
     engine.scroll_to_offset(5);
     assert_eq!(engine.display_offset(), 5);
     let longer_history: String = (0..40).map(|i| format!("H-{i}\n")).collect();
-    let longer_parsed = parse_scrollback_rows(&longer_history, 40, 6, 200);
+    let longer_parsed = parse_history_rows(&longer_history, 40);
     assert_eq!(longer_parsed.len(), 40);
-    assert!(engine.apply_parsed_scrollback(40, 6, longer_parsed));
+    assert!(engine.replace_history((40, 6), 40, longer_parsed));
     assert_eq!(engine.history_size(), 40);
     assert_eq!(engine.display_offset(), 15);
     engine.scroll_to_bottom();
@@ -122796,7 +126190,7 @@ pub(crate) fn terminal_engine_apply_parsed_scrollback_preserves_viewport_and_off
     }
 
     // Mismatched dimensions must return false without mutating.
-    assert!(!engine.apply_parsed_scrollback(80, 6, parsed));
+    assert!(!engine.replace_history((80, 6), 30, parsed));
     assert_eq!(engine.history_size(), 40);
 }
 
@@ -125659,10 +129053,17 @@ fn text_input_367_typed(events: &[egui::Event]) -> String {
         .collect()
 }
 
+fn text_input_367_field() -> text_input::Owner {
+    text_input::Owner {
+        widget: egui::Id::unique("field"),
+        pane: None,
+    }
+}
+
 /// A field composing 「한」, as three presses of the Korean input method leave it.
 fn text_input_367_composing(marked: &str) -> text_input::TextInput {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
     input.set_marked_text(marked, (marked.encode_utf16().count(), 0));
     input.end_press();
@@ -125690,7 +129091,14 @@ fn text_input_367_vt_bytes(events: Vec<egui::Event>, is_preediting: bool) -> Vec
     use alacritty_terminal::term::TermMode;
     let ctx = egui::Context::default();
     ctx.input_mut(|input| input.events = events);
-    terminal_vt_events(&ctx, is_preediting, TermMode::empty()).bytes
+    match terminal_vt_events(&ctx, is_preediting, TermMode::empty(), &[])
+        .typed
+        .as_slice()
+    {
+        [] => Vec::new(),
+        [Typed::Keys(bytes)] => bytes.clone(),
+        typed => panic!("only keys were typed: {typed:?}"),
+    }
 }
 
 #[test]
@@ -125739,7 +129147,7 @@ pub(crate) fn text_input_367_punctuation_after_a_korean_syllable_is_typed() {
 #[test]
 pub(crate) fn text_input_367_a_space_with_nothing_composing_is_one_space() {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     // Mark, insert, unmark: what the Korean input method does with a space
     // when no syllable is open.
     input.begin_press(
@@ -125826,7 +129234,7 @@ pub(crate) fn text_input_367_a_key_the_input_method_hands_back_is_the_applicatio
 #[test]
 pub(crate) fn text_input_367_plain_typing_reads_as_key_then_text() {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
 
     input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
     input.insert_text("a");
@@ -125920,7 +129328,7 @@ pub(crate) fn text_input_367_clipboard_chords_are_their_own_events() {
     assert_eq!(input.take_events(), vec![egui::Event::Cut]);
 
     // A field: the input method hands ⌘V back, and it is still a paste.
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     input.begin_press(paste(), Some("pasted".into()));
     input.do_command();
     input.end_press();
@@ -126027,14 +129435,12 @@ pub(crate) fn text_input_367_without_a_field_a_key_is_a_key() {
     // The field goes away mid-composition: the pre-edit is cleared here, and
     // the input method is told once to drop its copy.
     let mut leaving = text_input_367_composing("한");
-    leaving.set_ime_allowed(false);
-    assert_eq!(
-        leaving.take_events(),
-        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
-            text: String::new(),
-            active_range_chars: None,
-        })]
+    leaving.set_owner(None, false);
+    assert!(
+        leaving.take_events().is_empty(),
+        "the field already holds its pre-edit: typing it again would double it"
     );
+    assert!(leaving.take_abandoned().is_empty());
     assert_eq!(leaving.marked_utf16_len(), 0);
     assert!(leaving.take_discard());
     assert!(!leaving.take_discard());
@@ -126044,7 +129450,7 @@ pub(crate) fn text_input_367_without_a_field_a_key_is_a_key() {
 #[test]
 pub(crate) fn text_input_367_marked_text_is_reported_in_characters() {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
     // 「😀」 is two UTF-16 units and one character: AppKit's offset 3 is the
     // second character's end.
@@ -126077,7 +129483,7 @@ pub(crate) fn text_input_367_marked_text_is_reported_in_characters() {
 #[test]
 pub(crate) fn text_input_367_text_with_no_key_behind_it_is_typed() {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     // The emoji picker and dictation insert with no key down.
     input.insert_text("😀");
     assert_eq!(input.take_events(), vec![egui::Event::Text("😀".into())]);
@@ -126089,6 +129495,424 @@ pub(crate) fn text_input_367_text_with_no_key_behind_it_is_typed() {
     assert_eq!(marked.marked_utf16_len(), 0);
     marked.unmark_text();
     assert!(marked.take_events().is_empty());
+}
+
+fn text_input_381_pane(label: &str, session_id: Uuid) -> text_input::Owner {
+    text_input::Owner {
+        widget: egui::Id::unique(label),
+        pane: Some(session_id),
+    }
+}
+
+/// A composition ends where it was typed: a pane is sent the text, a field
+/// already holds it, and nothing reaches the newcomer.
+#[test]
+pub(crate) fn text_input_381_a_composition_moves_to_no_other_target() {
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let pane_a = text_input_381_pane("pane-a", first);
+    let pane_b = text_input_381_pane("pane-b", second);
+    let field = text_input_367_field();
+    let other = text_input::Owner {
+        widget: egui::Id::unique("other"),
+        pane: None,
+    };
+    // Korean 2-set and Japanese romaji, mid-composition.
+    for marked in ["한", "にほん"] {
+        for (from, to) in [
+            (pane_a, Some(pane_b)),
+            (pane_a, Some(field)),
+            (pane_a, None),
+            (field, Some(pane_b)),
+            (field, Some(other)),
+            (field, None),
+        ] {
+            let mut input = text_input::TextInput::default();
+            input.set_owner(Some(from), false);
+            input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+            input.set_marked_text(marked, (0, 0));
+            input.end_press();
+            input.take_events();
+
+            input.set_owner(to, false);
+            assert!(
+                input.take_events().is_empty(),
+                "{from:?} to {to:?}: nothing may be typed at the new target"
+            );
+            let expected = from
+                .pane
+                .map(|session_id| vec![(session_id, marked.to_owned())])
+                .unwrap_or_default();
+            assert_eq!(input.take_abandoned(), expected, "{from:?} to {to:?}");
+            assert_eq!(input.marked_utf16_len(), 0);
+            assert!(input.take_discard(), "the input method must drop its copy");
+
+            // What the input method still says about it is not typed again.
+            input.set_marked_text(marked, (0, 0));
+            input.insert_text(marked);
+            assert!(input.take_events().is_empty());
+        }
+    }
+
+    // A caret moved by hand inside the same field ends it too.
+    let mut input = text_input_367_composing("한");
+    input.set_owner(Some(field), false);
+    assert_eq!(input.marked_utf16_len(), 1, "the same field keeps it");
+    input.set_owner(Some(field), true);
+    assert_eq!(input.marked_utf16_len(), 0);
+    assert!(input.take_abandoned().is_empty());
+    assert!(input.take_discard());
+    // The next key starts afresh, and may type the same syllable.
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+    input.insert_text("한");
+    input.end_press();
+    assert_eq!(text_input_367_typed(&input.take_events()), "한");
+}
+
+/// A ⌘ chord ends the composition first and gets a frame of its own, so a
+/// late frame cannot hand earlier keys to the target the chord moves to.
+#[test]
+pub(crate) fn text_input_381_a_command_chord_commits_and_gets_its_own_frame() {
+    let keymap = Keymap::defaults();
+    let command = TEXT_INPUT_367_COMMAND;
+    let typed = |input: &mut text_input::TextInput, text: &str| {
+        input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, text, 0), None);
+        input.insert_text(text);
+        input.end_press();
+    };
+    let j = || text_input_367_stroke(0x26, "j", command);
+
+    // The input method hands ⌘J back, or swallows it: the same either way.
+    for hands_back in [true, false] {
+        let mut input = text_input_367_composing("한");
+        input.begin_press(j(), None);
+        if hands_back {
+            input.do_command();
+        }
+        input.end_press();
+        input.release(&j());
+        typed(&mut input, "x");
+
+        assert_eq!(
+            input.take_frame(&keymap),
+            vec![text_input_367_commit("한")],
+            "what was composed goes to where it was typed"
+        );
+        let chord = input.take_frame(&keymap);
+        assert!(
+            matches!(
+                chord.as_slice(),
+                [egui::Event::Key {
+                    key: egui::Key::J,
+                    pressed: true,
+                    ..
+                }]
+            ),
+            "{chord:?}"
+        );
+        let rest = input.take_frame(&keymap);
+        assert!(
+            matches!(rest.first(), Some(egui::Event::Key { pressed: false, .. })),
+            "the release arrives: {rest:?}"
+        );
+        assert_eq!(text_input_367_typed(&rest), "x");
+        assert!(input.take_frame(&keymap).is_empty());
+        assert!(input.take_discard());
+    }
+
+    // ⌘V while composing: the syllable, then the paste.
+    let mut input = text_input_367_composing("にほん");
+    let paste = text_input_367_stroke(TEXT_INPUT_367_KEY_V, "v", command);
+    input.begin_press(paste, Some("貼".into()));
+    input.do_command();
+    input.end_press();
+    assert_eq!(
+        input.take_frame(&keymap),
+        vec![
+            text_input_367_commit("にほん"),
+            egui::Event::Paste("貼".into())
+        ]
+    );
+
+    // Events held back keep a composition typed after the chord where it is.
+    let mut input = text_input::TextInput::default();
+    input.set_owner(Some(text_input_381_pane("a", Uuid::new_v4())), false);
+    input.begin_press(j(), None);
+    input.do_command();
+    input.end_press();
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+    input.set_marked_text("ㅁ", (1, 0));
+    input.end_press();
+    input.take_frame(&keymap);
+    input.set_owner(Some(text_input_381_pane("b", Uuid::new_v4())), false);
+    assert_eq!(input.marked_utf16_len(), 1);
+    assert!(input.take_abandoned().is_empty());
+}
+
+/// The owner is published by egui's own pass: a click into the composing
+/// field interrupts, Space "clicking" it does not.
+#[test]
+pub(crate) fn text_input_381_the_owner_follows_the_pass() {
+    let ctx = egui::Context::default();
+    text_input::watch_composition(&ctx);
+    text_input::with(|input| *input = text_input::TextInput::default());
+    let mut buffers = [String::new(), String::new()];
+    let rects = std::cell::RefCell::new([egui::Rect::NOTHING; 2]);
+    let mut pass = |events: Vec<egui::Event>| {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                for (index, buffer) in buffers.iter_mut().enumerate() {
+                    rects.borrow_mut()[index] = ui.text_edit_singleline(buffer).rect;
+                }
+            },
+        );
+    };
+    let marked = || text_input::with(|input| input.marked_utf16_len()).unwrap();
+    let compose = || {
+        text_input::with(|input| {
+            input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+            input.set_marked_text("ㅁ", (1, 0));
+            input.end_press();
+            input.take_events();
+        });
+    };
+    let click = |at: egui::Pos2| {
+        [true, false]
+            .map(|pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .to_vec()
+    };
+
+    pass(Vec::new());
+    let first = rects.borrow()[0].center();
+    let second = rects.borrow()[1].center();
+    pass(click(first));
+    pass(Vec::new());
+    assert!(text_input::with(|input| input.ime_allowed()).unwrap());
+
+    compose();
+    pass(vec![key_press(egui::Key::Space, egui::Modifiers::NONE)]);
+    assert_eq!(marked(), 1, "Space moved no caret");
+    pass(click(first));
+    assert_eq!(marked(), 0, "a caret click ends the composition");
+
+    compose();
+    pass(Vec::new());
+    assert_eq!(marked(), 1);
+    pass(click(second));
+    pass(Vec::new());
+    assert_eq!(marked(), 0, "the other field takes over");
+    assert!(text_input::with(text_input::TextInput::take_abandoned)
+        .unwrap()
+        .is_empty());
+    text_input::with(|input| *input = text_input::TextInput::default());
+}
+
+/// A busy frame holds several keystrokes. Each is judged where it happened.
+#[test]
+pub(crate) fn text_input_381_real_keys_beside_a_composition_are_not_lost() {
+    let preedit = |text: &str| {
+        egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: text.into(),
+            active_range_chars: None,
+        })
+    };
+    let press = |key| text_input_367_press(key, egui::Modifiers::NONE);
+    let _owns = TextInput367Owns::new();
+    // Korean: Enter commits and passes, then the next syllable begins.
+    let events = vec![
+        text_input_367_commit("한"),
+        press(egui::Key::Enter),
+        preedit("ㄱ"),
+    ];
+    assert_eq!(
+        text_input_367_vt_bytes(events.clone(), true),
+        "한\r".as_bytes()
+    );
+    let ctx = egui::Context::default();
+    ctx.input_mut(|input| input.events = events);
+    assert_eq!(
+        terminal_input_events(&ctx, true).0,
+        vec![
+            TerminalInput::Text("한".into()),
+            TerminalInput::Key("Enter".into())
+        ]
+    );
+    for (key, bytes) in [
+        (egui::Key::Backspace, b"\x7f".to_vec()),
+        (egui::Key::ArrowLeft, b"\x1b[D".to_vec()),
+        (egui::Key::Escape, b"\x1b[27;1u".to_vec()),
+    ] {
+        assert_eq!(
+            text_input_367_vt_bytes(vec![press(key), preedit("ㅎ")], false),
+            bytes,
+            "{key:?} then a new syllable"
+        );
+    }
+    drop(_owns);
+    // Read by winit, an editing key before the composition starts is real.
+    assert_eq!(
+        text_input_367_vt_bytes(vec![press(egui::Key::Enter), preedit("に")], false),
+        b"\r"
+    );
+    assert!(
+        text_input_367_vt_bytes(vec![preedit("に"), press(egui::Key::Enter)], false).is_empty()
+    );
+}
+
+/// One Option chord sends one thing, on both encoders.
+#[test]
+pub(crate) fn text_input_381_an_option_chord_sends_one_thing() {
+    const OPTION: u64 = 1 << 19;
+    // ABC: ⌥B composes ∫, ⌥L on a German layout "@", ⌥¥ on JIS a backslash.
+    let typed = |key_code: u16, characters: &str, unmodified: &str, flags: u64| {
+        let mut input = text_input::TextInput::default();
+        input.set_owner(Some(text_input_367_field()), false);
+        input.begin_press(
+            text_input::KeyStroke::from_appkit(key_code, characters, unmodified, flags),
+            None,
+        );
+        input.insert_text(characters);
+        input.end_press();
+        input.take_events()
+    };
+    let cases: [(u16, &str, &str, u64, &[u8], Option<&str>); 6] = [
+        (0x0b, "∫", "b", OPTION, b"\x1bb", Some("M-b")),
+        (
+            0x0b,
+            "ı",
+            "B",
+            OPTION | TEXT_INPUT_367_SHIFT,
+            b"\x1bB",
+            Some("M-b"),
+        ),
+        // Dvorak: the layout's letter, not the US position's.
+        (0x2d, "∫", "b", OPTION, b"\x1bb", Some("M-b")),
+        (0x25, "@", "l", OPTION, b"@", None),
+        (0x5d, "\\", "¥", OPTION, b"\\", None),
+        (0x17, "[", "5", OPTION, b"[", None),
+    ];
+    for (key_code, characters, unmodified, flags, bytes, tmux) in cases {
+        let events = typed(key_code, characters, unmodified, flags);
+        assert_eq!(
+            text_input_367_vt_bytes(events.clone(), false),
+            bytes,
+            "{characters}"
+        );
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| input.events = events);
+        let expected = match tmux {
+            Some(name) => TerminalInput::Key(name.into()),
+            None => TerminalInput::Text(characters.into()),
+        };
+        assert_eq!(
+            terminal_input_events(&ctx, false).0,
+            vec![expected],
+            "{characters}"
+        );
+    }
+
+    // Keys that type nothing stay chords.
+    let alt = |key| text_input_367_press(key, egui::Modifiers::ALT);
+    for (key, bytes) in [
+        (egui::Key::ArrowLeft, b"\x1b[1;3D".as_slice()),
+        (egui::Key::Backspace, b"\x1b\x7f"),
+        (egui::Key::Enter, b"\x1b\r"),
+    ] {
+        assert_eq!(text_input_367_vt_bytes(vec![alt(key)], false), bytes);
+    }
+
+    // ⌥E is a dead key: it composes, and E completes é.
+    let mut input = text_input::TextInput::default();
+    input.set_owner(Some(text_input_367_field()), false);
+    input.begin_press(
+        text_input::KeyStroke::from_appkit(0x0e, "", "e", OPTION),
+        None,
+    );
+    input.set_marked_text("´", (1, 0));
+    input.end_press();
+    assert!(text_input_367_vt_bytes(input.take_events(), false).is_empty());
+    input.begin_press(text_input_367_stroke(0x0e, "e", 0), None);
+    input.insert_text("é");
+    input.end_press();
+    assert_eq!(
+        text_input_367_vt_bytes(input.take_events(), true),
+        "é".as_bytes()
+    );
+
+    // 英数 and かな switch the source and type nothing.
+    for key_code in [0x66, 0x68] {
+        let stroke = text_input_367_stroke(key_code, " ", 0);
+        assert_eq!((stroke.key, stroke.text), (None, None));
+    }
+}
+
+#[test]
+pub(crate) fn text_input_381_a_paste_is_bracketed_and_cannot_end_itself() {
+    use alacritty_terminal::term::TermMode;
+    for hostile in [
+        "a\x1b[201~b",
+        "a\x1b[20\x1b[201~1~b",
+        "a\x1b[2\x1b[20\u{9b}201~1~01~b",
+        "a\u{9b}201~b",
+    ] {
+        assert_eq!(
+            encode_terminal_paste_bytes(hostile, TermMode::BRACKETED_PASTE),
+            b"\x1b[200~ab\x1b[201~",
+            "{hostile:?}"
+        );
+    }
+    // The tmux pane pastes as a paste, not as typed lines.
+    let ctx = egui::Context::default();
+    ctx.input_mut(|input| {
+        input.events = vec![egui::Event::Paste("一\n二\x1b[201~".into())];
+    });
+    assert_eq!(
+        terminal_input_events(&ctx, false).0,
+        vec![TerminalInput::Paste("一\n二".into())]
+    );
+}
+
+/// One Esc rule for every rename editor: a conversion's Esc is not the
+/// rename's.
+#[test]
+pub(crate) fn text_input_381_a_conversions_esc_never_cancels_a_rename() {
+    for conversion in [true, false] {
+        let ctx = egui::Context::default();
+        let mut name = String::from("group");
+        let mut focus = true;
+        let mut pass = |events: Vec<egui::Event>| {
+            let mut decision = None;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| decision = group_name_editor(ui, &mut name, &mut focus, 120.0),
+            );
+            decision
+        };
+        pass(Vec::new());
+        pass(Vec::new());
+        let escape = key_press(egui::Key::Escape, egui::Modifiers::NONE);
+        let events = if conversion {
+            vec![text_input_367_commit("한"), escape]
+        } else {
+            vec![escape]
+        };
+        assert_eq!(pass(events), (!conversion).then_some(false));
+    }
 }
 
 /// The words of an open menu, top to bottom (change 370).
@@ -126413,6 +130237,7 @@ pub(crate) fn statusline_wrap_existing_preserves_user_output_forwards_telemetry_
         false,
         StatusLineMode::WrapExisting,
         true,
+        true,
     )
     .unwrap();
     assert_eq!(
@@ -126461,6 +130286,7 @@ pub(crate) fn statusline_wrap_existing_preserves_user_output_forwards_telemetry_
         &claude_root,
         true,
         StatusLineMode::WrapExisting,
+        true,
         true,
     )
     .unwrap();
@@ -126776,6 +130602,62 @@ pub(crate) fn branch_and_worktree_auto_rename_respects_manual_names_and_mainline
 }
 
 #[test]
+pub(crate) fn a_repeated_workspace_hint_is_resolved_once_until_it_is_stale() {
+    let hint = |cwd: &str, command: Option<&str>| HookWorkspaceHint {
+        cwd: Some(PathBuf::from(cwd)),
+        command: command.map(str::to_owned),
+        mentions_worktree: command.is_some_and(|command| command.contains("worktree")),
+        ..HookWorkspaceHint::default()
+    };
+    let at = Instant::now();
+    let mut memo = meter_view::WorkspaceSyncMemo::default();
+    let idle = hint("/repo", None);
+    assert!(memo.needs_sync(&idle, at));
+    memo.record(&idle, at);
+
+    assert!(!memo.needs_sync(&idle, at + Duration::from_secs(1)));
+    assert!(!memo.needs_sync(&hint("/repo", Some("git status")), at));
+    assert!(memo.needs_sync(&idle, at + meter_view::WORKSPACE_SYNC_TTL));
+    assert!(memo.needs_sync(&hint("/repo/sub", None), at));
+    assert!(memo.needs_sync(&hint("/repo", Some("git switch topic")), at));
+    let added = hint("/repo", Some("git worktree add ../x"));
+    assert!(memo.needs_sync(&added, at));
+    memo.record(&added, at);
+    assert!(!memo.needs_sync(&idle, at));
+    assert!(!memo.needs_sync(&added, at));
+}
+
+#[test]
+pub(crate) fn a_workspace_hint_arriving_during_a_sync_is_not_lost() {
+    let root = temporary_directory("hint-pending");
+    let mut app = test_app(root.join("store-v2.json"));
+    let session_id = Uuid::new_v4();
+    let hint = |cwd: &str| HookWorkspaceHint {
+        cwd: Some(PathBuf::from(cwd)),
+        ..HookWorkspaceHint::default()
+    };
+    app.background_tasks
+        .insert(BackgroundKey::SessionWorkspaceSync(session_id));
+    let pending = |app: &OperonApp| {
+        app.meter_jobs.workspace_syncs[&session_id]
+            .pending
+            .as_ref()
+            .and_then(|hint| hint.cwd.clone())
+    };
+    app.request_session_workspace_sync(session_id, hint("/one"));
+    app.request_session_workspace_sync(session_id, hint("/two"));
+    assert_eq!(pending(&app), Some(PathBuf::from("/two")));
+
+    // The running job's result hands the newest hint back to be resolved.
+    app.background_tasks.clear();
+    app.finish_session_workspace_sync(session_id, None, None, true, false);
+    assert_eq!(pending(&app), None);
+    let memo = &app.meter_jobs.workspace_syncs[&session_id];
+    assert!(!memo.needs_sync(&hint("/two"), Instant::now()));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 pub(crate) fn settings_agents_shows_hooks_setup_explanation_and_actions() {
     let root = temporary_directory("settings-hooks-setup-ui");
     let mut app = test_app(root.join("store-v2.json"));
@@ -126960,6 +130842,231 @@ pub(crate) fn model_check_369_session_auto_named_and_hook_settings_round_trip() 
         64,
     );
     assert!(coverage.states >= 4);
+}
+
+fn claude_usage_line(message: &str, input: u64, output: u64) -> String {
+    format!(
+        "{{\"type\":\"assistant\",\"requestId\":\"r-{message}\",\"message\":{{\"id\":\"{message}\",\"model\":\"claude-opus-5-5\",\"usage\":{{\"input_tokens\":{input},\"cache_read_input_tokens\":100,\"output_tokens\":{output}}}}}}}\n"
+    )
+}
+
+fn codex_usage_line(input: u64, output: u64) -> String {
+    format!(
+        "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{input},\"output_tokens\":{output}}},\"last_token_usage\":{{\"input_tokens\":{output}}}}}}}}}\n"
+    )
+}
+
+/// Empty Codex and Claude stores with one directory each for transcripts.
+fn meter_stores(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root = temporary_directory(label);
+    let codex = root.join("sessions/2026/12/22");
+    let claude = root.join("projects/-work");
+    fs::create_dir_all(&codex).unwrap();
+    fs::create_dir_all(&claude).unwrap();
+    (root, codex, claude)
+}
+
+fn meter_target(provider: CliProvider, path: &Path) -> MeterTarget {
+    MeterTarget {
+        session_id: Uuid::new_v4(),
+        provider,
+        explicit_path: Some(path.to_path_buf()),
+        native_id: None,
+        workspace: PathBuf::from("/work"),
+    }
+}
+
+fn refresh_meters(
+    index: &mut MeterIndex,
+    root: &Path,
+    targets: &[MeterTarget],
+    at: Instant,
+    summary_budget: u64,
+) -> MeterSnapshot {
+    index.refresh(
+        targets,
+        &MeterScan {
+            codex_sessions: &root.join("sessions"),
+            claude_projects: &root.join("projects"),
+            now_secs: now(),
+            now: at,
+            summary_budget,
+        },
+    )
+}
+
+fn append_to(path: &Path, text: &str) {
+    let mut file = OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+#[test]
+pub(crate) fn meter_appends_total_the_same_as_a_full_parse() {
+    let (root, codex_dir, claude_dir) = meter_stores("meter-append");
+    let claude = claude_dir.join("a.jsonl");
+    let codex = codex_dir.join("b.jsonl");
+    let targets = [
+        meter_target(CliProvider::Claude, &claude),
+        meter_target(CliProvider::Codex, &codex),
+    ];
+    let second = claude_usage_line("m2", 20, 2);
+    let (head, tail) = second.split_at(second.len() / 2);
+    fs::write(&claude, claude_usage_line("m1", 10, 1) + head).unwrap();
+    fs::write(
+        &codex,
+        "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6-sol\"}}\n".to_owned()
+            + &codex_usage_line(1_000, 10),
+    )
+    .unwrap();
+
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let first = refresh_meters(&mut index, &root, &targets, at, u64::MAX);
+    // The half-written record waits for its newline.
+    assert_eq!(first.by_session[&targets[0].session_id].calls, 1);
+
+    // The rest of it, then a repeat of the first response.
+    append_to(&claude, tail);
+    append_to(&claude, &claude_usage_line("m1", 10, 1));
+    append_to(&codex, &codex_usage_line(3_000, 30));
+    let grown = refresh_meters(&mut index, &root, &targets, at, u64::MAX);
+    let full = refresh_meters(&mut MeterIndex::default(), &root, &targets, at, u64::MAX);
+    assert_eq!(grown, full);
+
+    let meter = &grown.by_session[&targets[0].session_id];
+    assert_eq!(
+        (meter.calls, meter.input_tokens, meter.output_tokens),
+        (2, 230, 3)
+    );
+    let meter = &grown.by_session[&targets[1].session_id];
+    assert_eq!(
+        (meter.calls, meter.input_tokens, meter.output_tokens),
+        (2, 3_000, 30)
+    );
+    assert_eq!(meter.last_context_tokens, 30);
+    assert_eq!(meter.model.as_deref(), Some("gpt-6-sol"));
+    assert_eq!(grown.summary.rows.len(), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn meter_does_not_read_an_unchanged_transcript() {
+    let (root, _, claude_dir) = meter_stores("meter-unchanged");
+    let path = claude_dir.join("a.jsonl");
+    let targets = [meter_target(CliProvider::Claude, &path)];
+    fs::write(&path, claude_usage_line("m1", 10, 1)).unwrap();
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let first = refresh_meters(&mut index, &root, &targets, at, u64::MAX);
+
+    // Same file, length and time but other bytes: reading it would show.
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+    file.write_all(claude_usage_line("m9", 90, 9).as_bytes())
+        .unwrap();
+    file.set_modified(modified).unwrap();
+    assert_eq!(
+        refresh_meters(&mut index, &root, &targets, at, u64::MAX),
+        first
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn meter_starts_over_when_a_transcript_shrinks_or_is_replaced() {
+    let (root, _, claude_dir) = meter_stores("meter-replaced");
+    let path = claude_dir.join("a.jsonl");
+    let targets = [meter_target(CliProvider::Claude, &path)];
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let mut totals = || {
+        let snapshot = refresh_meters(&mut index, &root, &targets, at, u64::MAX);
+        let meter = &snapshot.by_session[&targets[0].session_id];
+        (meter.calls, meter.input_tokens)
+    };
+    fs::write(
+        &path,
+        claude_usage_line("m1", 10, 1) + &claude_usage_line("m2", 20, 2),
+    )
+    .unwrap();
+    assert_eq!(totals(), (2, 230));
+
+    fs::write(&path, claude_usage_line("m3", 30, 3)).unwrap();
+    assert_eq!(totals(), (1, 130));
+
+    let replacement = claude_dir.join("next");
+    fs::write(
+        &replacement,
+        claude_usage_line("m4", 40, 4) + &claude_usage_line("m5", 50, 5),
+    )
+    .unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    assert_eq!(totals(), (2, 290));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn meter_summary_catches_up_within_its_byte_budget() {
+    let (root, _, claude_dir) = meter_stores("meter-budget");
+    let own = claude_dir.join("own.jsonl");
+    fs::write(&own, claude_usage_line("m1", 10, 1)).unwrap();
+    for name in ["x", "y"] {
+        fs::write(
+            claude_dir.join(format!("{name}.jsonl")),
+            claude_usage_line("m1", 10, 1) + &claude_usage_line("m2", 20, 2),
+        )
+        .unwrap();
+    }
+    let targets = [meter_target(CliProvider::Claude, &own)];
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    // One byte of budget reads one line: the session's own file is not charged.
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let snapshot = refresh_meters(&mut index, &root, &targets, at, 1);
+            assert_eq!(snapshot.by_session[&targets[0].session_id].calls, 1);
+            snapshot.summary.rows[0].calls
+        })
+        .collect();
+    assert_eq!(calls, [2, 3, 4, 5, 5]);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn meter_remembers_codex_rollouts_found_and_missed() {
+    let (root, codex_dir, _) = meter_stores("meter-rollouts");
+    let id = "01a2b3c4-1111-2222-3333-444455556666";
+    let mut target = meter_target(CliProvider::Codex, &codex_dir);
+    target.explicit_path = None;
+    target.native_id = Some(id.to_owned());
+    let targets = [target];
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let mut found = |seconds: u64| {
+        let at = at + Duration::from_secs(seconds);
+        refresh_meters(&mut index, &root, &targets, at, 0)
+            .by_session
+            .contains_key(&targets[0].session_id)
+    };
+    assert!(!found(0));
+
+    // Another conversation's rollout is never taken for this one.
+    fs::write(
+        codex_dir.join("rollout-2026-12-22T00-00-00-99999999-1111-2222-3333-444455556666.jsonl"),
+        codex_usage_line(5, 5),
+    )
+    .unwrap();
+    let rollout = codex_dir.join(format!("rollout-2026-12-22T00-00-00-{id}.jsonl"));
+    fs::write(&rollout, codex_usage_line(7, 7)).unwrap();
+    // The miss is remembered for a while, then asked again.
+    assert!(!found(10));
+    assert!(found(60));
+    assert!(found(61));
+
+    // A remembered file that has gone is looked for again.
+    fs::rename(&rollout, root.join(rollout.file_name().unwrap())).unwrap();
+    assert!(!found(62));
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
