@@ -132568,3 +132568,187 @@ pub(crate) fn overlap_393_side_panel_tabs_keep_clear_of_the_buttons() {
         });
     }
 }
+
+/// `scripts/ios-clear-stuck.py` with an iPhone that answers from files. Each
+/// list of processes is read once and the last one stays, as `gone` does after
+/// a process was stopped.
+struct StuckIphone395 {
+    root: PathBuf,
+}
+
+impl StuckIphone395 {
+    const APP: &'static str =
+        "file:///private/var/containers/Bundle/Application/A0/OperonRemote.app/OperonRemote";
+    const OTHER_APP: &'static str =
+        "file:///private/var/containers/Bundle/Application/20/Runner.app/Runner";
+    const DEBUGSERVER: &'static str = "file:///usr/libexec/debugserver";
+
+    /// `lists` holds what is on the iPhone at each question, `None` being a
+    /// process without an executable.
+    fn new(label: &str, lists: &[&[(u32, Option<&str>)]], gone: &[(u32, Option<&str>)]) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temporary_directory(label);
+        let answer = |processes: &[(u32, Option<&str>)]| {
+            let listed: Vec<_> = [(1, Some("file:///sbin/launchd"))]
+                .iter()
+                .chain(processes)
+                .map(|(number, executable)| match executable {
+                    Some(path) => {
+                        serde_json::json!({"processIdentifier": number, "executable": path})
+                    }
+                    None => serde_json::json!({"processIdentifier": number}),
+                })
+                .collect();
+            serde_json::json!({"result": {"runningProcesses": listed}}).to_string()
+        };
+        for (index, processes) in lists.iter().enumerate() {
+            fs::write(root.join(format!("list-{index}")), answer(processes)).unwrap();
+        }
+        fs::write(root.join("gone"), answer(gone)).unwrap();
+        fs::write(
+            root.join("devices"),
+            r#"{"result":{"devices":[
+                {"hardwareProperties":{"udid":"SIM","reality":"simulated","platform":"iOS"},"connectionProperties":{"tunnelState":"connected"}},
+                {"hardwareProperties":{"udid":"WATCH","reality":"physical","platform":"watchOS"},"connectionProperties":{"tunnelState":"connected"}},
+                {"hardwareProperties":{"udid":"AWAY","reality":"physical","platform":"iOS"},"connectionProperties":{"tunnelState":"disconnected"}},
+                {"hardwareProperties":{"udid":"PHONE","reality":"physical","platform":"iOS"},"connectionProperties":{"tunnelState":"connected"}}]}}"#,
+        )
+        .unwrap();
+        let xcrun = root.join("xcrun");
+        fs::write(
+            &xcrun,
+            "#!/bin/bash\n\
+             here=$(dirname \"$0\"); echo \"$*\" >>\"$here/asked\"\n\
+             case \"$*\" in\n\
+               *'list devices'*) exec cat \"$here/devices\" ;;\n\
+               *'process terminate'*) rm -f \"$here\"/list-*; mv \"$here/gone\" \"$here/list-0\" ;;\n\
+               *'info processes'*)\n\
+                 lists=(\"$here\"/list-*); cat \"${lists[0]}\"\n\
+                 [ ${#lists[@]} -gt 1 ] && rm \"${lists[0]}\"; exit 0 ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&xcrun, fs::Permissions::from_mode(0o755)).unwrap();
+        Self { root }
+    }
+
+    /// Its exit status, what it said, and everything it asked of the iPhone.
+    fn clear(&self, environment: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let mut command = Command::new("/usr/bin/python3");
+        command
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/ios-clear-stuck.py"))
+            .env("PATH", format!("{}:/usr/bin:/bin", self.root.display()))
+            .env_remove("PLATFORM_NAME")
+            .env_remove("TARGET_DEVICE_IDENTIFIER")
+            .envs(environment.iter().copied());
+        let ran = run_command_with_timeout(&mut command, Duration::from_secs(120))
+            .expect("scripts/ios-clear-stuck.py が時間内に終わりませんでした");
+        let asked = fs::read_to_string(self.root.join("asked")).unwrap_or_default();
+        (ran.status.code(), both_streams(&ran), asked)
+    }
+}
+
+impl Drop for StuckIphone395 {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Change 395. The list the iPhone gave on 2026-12-24, when an app that had
+/// ended was held for an hour and every launch was a black screen: the
+/// debugserver that holds it is stopped, and no other.
+#[test]
+fn ios_395_the_debugserver_that_holds_an_ended_app_is_stopped() {
+    let stuck: &[_] = &[
+        (79159, Some(StuckIphone395::OTHER_APP)),
+        (80279, None),
+        (80283, Some(StuckIphone395::DEBUGSERVER)),
+        (80461, Some(StuckIphone395::OTHER_APP)),
+        (80463, Some(StuckIphone395::DEBUGSERVER)),
+    ];
+    let gone: &[_] = &[(80461, Some(StuckIphone395::OTHER_APP))];
+    let iphone = StuckIphone395::new("ios-stuck", &[stuck], gone);
+    let (status, said, asked) = iphone.clear(&[]);
+    assert_eq!(status, Some(0), "{said}");
+    let stopped: Vec<_> = asked
+        .lines()
+        .filter(|line| line.contains("terminate"))
+        .collect();
+    assert_eq!(stopped.len(), 1, "{asked}");
+    assert!(
+        stopped[0].contains("--device PHONE --pid 80283 --kill"),
+        "{asked}"
+    );
+    assert!(!asked.contains("SIM") && !asked.contains("WATCH") && !asked.contains("AWAY"));
+}
+
+/// Change 395. A debugging session that works is never ended: not one that
+/// runs, not one on its way out, and not another app's.
+#[test]
+fn ios_395_nothing_else_is_ever_stopped() {
+    let running: &[_] = &[
+        (80747, Some(StuckIphone395::APP)),
+        (80753, Some(StuckIphone395::DEBUGSERVER)),
+    ];
+    let ending: &[_] = &[(80747, None), (80753, Some(StuckIphone395::DEBUGSERVER))];
+    let not_ours: &[_] = &[
+        (80747, None),
+        (80750, Some(StuckIphone395::OTHER_APP)),
+        (80753, Some(StuckIphone395::DEBUGSERVER)),
+    ];
+    for (case, lists, expected) in [
+        ("running", &[running][..], 0),
+        ("ending", &[ending, &[]][..], 0),
+        ("another app's", &[not_ours][..], 1),
+    ] {
+        let iphone = StuckIphone395::new("ios-not-stuck", lists, &[]);
+        let (status, said, asked) = iphone.clear(&[("TARGET_DEVICE_IDENTIFIER", "XCODE")]);
+        assert_eq!(status, Some(expected), "{case}: {said}");
+        assert!(!asked.contains("terminate"), "{case}: {asked}");
+        assert!(
+            asked.contains("--device XCODE") && !asked.contains("list devices"),
+            "{case}: only the iPhone Xcode runs on is asked: {asked}"
+        );
+        assert_eq!(said.contains("再起動してください"), expected == 1, "{said}");
+    }
+    // A run on the simulator has no iPhone to ask.
+    let iphone = StuckIphone395::new("ios-simulator", &[ending], &[]);
+    let (status, _, asked) = iphone.clear(&[("PLATFORM_NAME", "iphonesimulator")]);
+    assert_eq!((status, asked.as_str()), (Some(0), ""));
+}
+
+/// Change 395. Nobody has to remember the script: Xcode runs it before each
+/// launch and after each run, in the project as in the file it is made from.
+#[test]
+fn ios_395_xcode_clears_a_stuck_app_around_every_run() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scheme = fs::read_to_string(
+        root.join("ios/OperonRemote.xcodeproj/xcshareddata/xcschemes/OperonRemote.xcscheme"),
+    )
+    .unwrap();
+    let launch = scheme
+        .split_once("<LaunchAction")
+        .and_then(|(_, rest)| rest.split_once("</LaunchAction>"))
+        .expect("the scheme has no LaunchAction")
+        .0;
+    for when in ["PreActions", "PostActions"] {
+        let actions = launch
+            .split_once(&format!("<{when}>"))
+            .and_then(|(_, rest)| rest.split_once(&format!("</{when}>")))
+            .unwrap_or_else(|| panic!("the Run action has no {when}"))
+            .0;
+        assert!(
+            actions.contains("$SRCROOT/../scripts/ios-clear-stuck.py")
+                // Without the target there is no $SRCROOT.
+                && actions.contains("<EnvironmentBuildable>"),
+            "{when}: {actions}"
+        );
+    }
+    let spec = fs::read_to_string(root.join("ios/project.yml")).unwrap();
+    assert!(
+        spec.contains("preActions: &clear-stuck")
+            && spec.contains("postActions: *clear-stuck")
+            && spec.contains("$SRCROOT/../scripts/ios-clear-stuck.py"),
+        "xcodegen would drop it from the project"
+    );
+}

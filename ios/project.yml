@@ -30,3 +30,12 @@ schemes:
     build:
       targets:
         OperonRemote: all
+    # An app that ended but is still held by a debugserver keeps iOS from starting
+    # it again: a black screen, no log (change 395). Cleared before each launch,
+    # and after each run ends.
+    run:
+      preActions: &clear-stuck
+        - name: Clear a stuck run
+          settingsTarget: OperonRemote
+          script: /usr/bin/python3 "$SRCROOT/../scripts/ios-clear-stuck.py" --notify >>"$HOME/Library/Logs/operon-ios-clear-stuck.log" 2>&1
+      postActions: *clear-stuck
