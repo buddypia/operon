@@ -1,0 +1,50 @@
+# The state of change 390. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+#
+# Reported by the person (2026-12-24): the relay screen shows "AES-GCM
+# verification or sequence check failed; dropping peer", and the iPhone lists no
+# projects. Two causes, neither of them the other's.
+#
+# 1. The error is old. audit.jsonl holds one refused frame, 2026-12-20 16:07:07,
+#    before the ordered sender of 74258ad (16:28 that day), and none since. The
+#    audit card drew no time, so it read as happening now. It draws one now.
+# 2. The snapshot was never sent. 380 sessions (260 lost, 58 failed) made about
+#    70 kB of JSON, a frame of about 93 kB against a limit of 65,536, both
+#    computed from this Mac's agents.json. send_encrypted_event dropped the
+#    error. docs/REMOTE_PROTOCOL.md already promised MAX_SNAPSHOT_BYTES = 48,000;
+#    nothing implemented it.
+#
+# Fixed on the host only, so the phone needs no new build. Compressing or
+# splitting the snapshot would keep every session and need one.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "1 3"
+  questions: "1 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "settings"
+  remaining: "none"
+
+resume: "Lands through a pull request once CI passes, on the person's instruction (2026-12-24, 「進めて」); package from main afterwards."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; cargo test --locked 1922 passed, 0 failed, 6 ignored on 417e5b6; on 140741b the 27 remote_ tests pass and CI runs the whole suite before the merge"
+  bands: "machine passed bash scripts/check-bands.sh reports main's three breaches (largest_module_lines, modules and approval_escapes, all warn); this change adds no module, unsafe block or approval escape"
+  release-binary: "machine passed yes: src/remote/ is a release source, so the installed application goes stale; package from main with bash scripts/package-macos.sh after landing"
+  phone-lists-projects: "human waived not seen before landing: the paired iPhone can only show it once the rebuilt application runs"
+  guards-verified-by-mutation: "machine passed 6 of 6 caught: python3 docs/sdlc/changes/390-remote-snapshot-dropped/mutations.py"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

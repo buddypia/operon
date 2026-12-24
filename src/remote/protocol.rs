@@ -7,6 +7,9 @@ use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
 use std::collections::BTreeMap;
 
 pub(crate) const REMOTE_MAX_FRAME_BYTES: usize = 65_536;
+/// The most a snapshot may hold before encryption: Base64 grows it by a third,
+/// and what no longer fits `REMOTE_MAX_FRAME_BYTES` is not sent at all.
+pub(crate) const REMOTE_MAX_SNAPSHOT_BYTES: usize = 48_000;
 pub(crate) const REMOTE_MAX_PROMPT_BYTES: usize = 16_384;
 pub(crate) const REMOTE_MAX_RAW_BYTES: usize = 4_096;
 pub(crate) const REMOTE_MAX_TAIL_LINES: usize = 400;

@@ -198,7 +198,7 @@ Sent plaintext ONLY between authenticated Host WS (`/ws/host/:ch`) and its `Chan
 - `control.push_notify`: `{ t: "control.push_notify", kind: "approval" | "error" | "completed" }` (triggers empty zero-payload VAPID Web Push tickles, cooldown `15s`)
 
 ### Decrypted Host → Client Messages (`dir: "h2c"`)
-- `snapshot`: `{ kind: "snapshot", mode, hostName, sessions, selectedSessionId?, terminal?: { sessionId, text, cols, rows, waitingReason? } }`
+- `snapshot`: `{ kind: "snapshot", mode, hostName, sessions, selectedSessionId?, terminal?: { sessionId, text, cols, rows, waitingReason? } }`. Its JSON stays within `MAX_SNAPSHOT_BYTES` so that the encrypted frame passes the relay's limit. Projects and groups are always complete; when the sessions do not all fit, the host leaves out ended ones (`lost`, `failed`) before running ones, archived before open, and oldest first.
 - `terminal_delta`: `{ kind: "terminal_delta", sessionId, text, cols, rows, waitingReason? }`
 - `ack`: `{ kind: "ack", id, ok, message? }`
 - `mode_changed`: `{ kind: "mode_changed", mode }`
