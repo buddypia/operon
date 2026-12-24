@@ -33327,10 +33327,11 @@ pub(crate) fn an_unsafe_early_in_a_long_diff_is_seen_by_a_grep_that_stops_there(
     fs::set_permissions(&grep, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let long = "// a line that adds nothing\n".repeat(20_000);
+    let raw = "fn raw() { unsafe {} }\n";
     for (first, broken, wanted) in [
         ("fn sound() {}\n", "", Some(0)),
-        ("fn raw() { unsafe {} }\n", "", Some(1)),
-        ("fn raw() { unsafe {} }\n", "yes", Some(2)),
+        (raw, "", Some(1)),
+        (raw, "yes", Some(2)),
     ] {
         f.write("src/app.rs", &format!("{first}{long}"));
         f.git(&["add", "-A"]);
@@ -129881,6 +129882,158 @@ pub(crate) fn text_input_381_a_paste_is_bracketed_and_cannot_end_itself() {
     assert_eq!(
         terminal_input_events(&ctx, false).0,
         vec![TerminalInput::Paste("一\n二".into())]
+    );
+}
+
+// --- change 391: the first Korean syllable after a switch arrives whole -------
+
+/// `kTSMDocumentSupportDocumentAccessPropertyTag`, as `TextServices.h` has it.
+const TEXT_INPUT_391_ACCESS: u32 = 0x6461_7079;
+
+type TextInput391Object = *mut std::ffi::c_void;
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn NewTSMDocument(
+        count: i16,
+        types: *const u32,
+        document: *mut TextInput391Object,
+        refcon: isize,
+    ) -> i32;
+    fn ActivateTSMDocument(document: TextInput391Object) -> i32;
+    fn DeactivateTSMDocument(document: TextInput391Object) -> i32;
+    fn DeleteTSMDocument(document: TextInput391Object) -> i32;
+    fn TSMSetDocumentProperty(
+        document: TextInput391Object,
+        tag: u32,
+        size: u32,
+        data: *const std::ffi::c_void,
+    ) -> i32;
+    fn TSMGetDocumentProperty(
+        document: TextInput391Object,
+        tag: u32,
+        size: u32,
+        actual: *mut u32,
+        data: *mut std::ffi::c_void,
+    ) -> i32;
+}
+
+#[link(name = "objc")]
+extern "C" {
+    fn objc_getClass(name: *const std::ffi::c_char) -> TextInput391Object;
+    fn sel_registerName(name: *const std::ffi::c_char) -> TextInput391Object;
+    fn objc_allocateClassPair(
+        superclass: TextInput391Object,
+        name: *const std::ffi::c_char,
+        extra: usize,
+    ) -> TextInput391Object;
+    fn objc_registerClassPair(class: TextInput391Object);
+    fn class_addMethod(
+        class: TextInput391Object,
+        selector: TextInput391Object,
+        implementation: *const std::ffi::c_void,
+        types: *const std::ffi::c_char,
+    ) -> bool;
+    fn class_createInstance(class: TextInput391Object, extra: usize) -> TextInput391Object;
+    fn object_dispose(object: TextInput391Object) -> TextInput391Object;
+}
+
+/// The document the view below made, 0 before its first `activate`.
+static TEXT_INPUT_391_DOCUMENT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn text_input_391_context(
+    view: TextInput391Object,
+    _: TextInput391Object,
+) -> TextInput391Object {
+    view
+}
+
+/// What AppKit's input context does on its first `activate`: makes the text
+/// document, marks it as one whose text can be read back, and makes it active.
+unsafe extern "C" fn text_input_391_activate(_: TextInput391Object, _: TextInput391Object) {
+    let kind = u32::from_be_bytes(*b"udoc");
+    let yes: u32 = 1;
+    let mut document = std::ptr::null_mut();
+    assert_eq!(NewTSMDocument(1, &kind, &mut document, 0), 0);
+    let data = std::ptr::from_ref(&yes).cast();
+    assert_eq!(
+        TSMSetDocumentProperty(document, TEXT_INPUT_391_ACCESS, 4, data),
+        0
+    );
+    assert_eq!(ActivateTSMDocument(document), 0);
+    TEXT_INPUT_391_DOCUMENT.store(document as usize, Ordering::SeqCst);
+}
+
+/// A window's view is asked for its input context, the context is woken so that
+/// the text document exists, and the mark macOS puts on that document is gone.
+/// With it the Korean input method types the first syllable as letters (ㅎㅏㄴ).
+#[test]
+pub(crate) fn text_input_391_the_document_says_its_text_cannot_be_read_back() {
+    // SAFETY: the class is made here, once, under a name of its own, and its two
+    // methods take what `objc_msgSend` passes them. The document is this test's
+    // and is deleted at its end; no other test touches the text services.
+    let left = unsafe {
+        let class = objc_allocateClassPair(
+            objc_getClass(c"NSObject".as_ptr()),
+            c"OperonTextInput391View".as_ptr(),
+            0,
+        );
+        assert!(!class.is_null());
+        for (name, implementation, types) in [
+            (
+                c"inputContext",
+                text_input_391_context as *const std::ffi::c_void,
+                c"@@:",
+            ),
+            (
+                c"activate",
+                text_input_391_activate as *const std::ffi::c_void,
+                c"v@:",
+            ),
+        ] {
+            let selector = sel_registerName(name.as_ptr());
+            assert!(class_addMethod(
+                class,
+                selector,
+                implementation,
+                types.as_ptr()
+            ));
+        }
+        objc_registerClassPair(class);
+        let view = class_createInstance(class, 0);
+        sys::withdraw_document_access(view);
+        let document = TEXT_INPUT_391_DOCUMENT.load(Ordering::SeqCst) as TextInput391Object;
+        assert!(!document.is_null(), "the context was not activated");
+        let (mut value, mut size) = (0_u32, 0_u32);
+        let left = TSMGetDocumentProperty(
+            document,
+            TEXT_INPUT_391_ACCESS,
+            4,
+            &mut size,
+            std::ptr::from_mut(&mut value).cast(),
+        );
+        DeactivateTSMDocument(document);
+        DeleteTSMDocument(document);
+        object_dispose(view);
+        left
+    };
+    // `tsmDocPropertyNotFoundErr`.
+    assert_eq!(left, -2528, "the document still says its text can be read");
+
+    // The window's own view gets it once the eight methods are in place.
+    let source = include_str!("sys.rs");
+    let install = source
+        .split_once("unsafe fn install_text_input_impl() -> bool {")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("the function that installs the keyboard");
+    let (_, after) = install
+        .split_once("class_replaceMethod(class, selector, implementation, types);")
+        .expect("the methods are replaced");
+    assert!(
+        after.contains("\n    withdraw_document_access(view);\n"),
+        "the window's document keeps its mark"
     );
 }
 
