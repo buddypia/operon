@@ -1,0 +1,11 @@
+# Change 393's evidence. F1 and F2: every agent the sheet offers for a parallel
+# run is started. F3: the usage chips keep clear of the page tabs. F4: the side
+# panel's tabs keep clear of its two buttons. I1 undoes each part in turn.
+digest: "868d4306de1de348"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked overlap_393_every_agent_on_the_sheet_joins_a_parallel_run
+  - F2 empirical-test :: cargo test --locked overlap_393_opencode_and_grok_start_in_parallel
+  - F3 empirical-test :: cargo test --locked overlap_393_usage_chips_keep_clear_of_the_tabs
+  - F4 empirical-test :: cargo test --locked overlap_393_side_panel_tabs_keep_clear_of_the_buttons
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/393-arena-agents-and-tab-overlap/mutations.py

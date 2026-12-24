@@ -616,18 +616,20 @@ pub(crate) fn extract_recent_terminal_error(scrollback: &str) -> Option<String> 
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// The agents a parallel run can be made of: every one a session can start
+/// with. The sheet ticks and the launch runs this one list, so an agent on
+/// offer is never left out of the run (change 393).
+pub(crate) fn arena_candidates() -> impl Iterator<Item = crate::CliProvider> {
+    crate::launch_menu::WORKSPACE_LAUNCH_CHOICES
+        .into_iter()
+        .filter_map(crate::cli_provider_for_agent)
+}
+
 /// Canonical deduplicated list of providers for parallel arena launch (empty if < 2).
 pub(crate) fn parallel_arena_agents(selected: &[crate::CliProvider]) -> Vec<crate::CliProvider> {
-    let mut out = Vec::new();
-    for candidate in [
-        crate::CliProvider::Claude,
-        crate::CliProvider::Codex,
-        crate::CliProvider::Gemini,
-    ] {
-        if selected.contains(&candidate) {
-            out.push(candidate);
-        }
-    }
+    let out: Vec<_> = arena_candidates()
+        .filter(|candidate| selected.contains(candidate))
+        .collect();
     if out.len() < 2 {
         Vec::new()
     } else {

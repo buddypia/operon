@@ -2,7 +2,7 @@
 # token as Operon draws them. F2: the manuals say which gates packaging runs. I1
 # breaks each side of both in turn. The `cf` commands are held by
 # relay/tests/docs.test.mjs, which CI runs with the relay's own tests.
-digest: "a45bdf525cef7be8"
+digest: "05fc86bc15c796f5"
 
 obligations:
   - F1 empirical-test :: cargo test --locked docs_394_the_guides_name_the_remote_controls_operon_draws

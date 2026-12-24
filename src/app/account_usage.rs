@@ -14,7 +14,8 @@ use crate::*;
 /// How often to re-read plan files while the window is focused / not.
 const PLAN_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const PLAN_POLL_INTERVAL_UNFOCUSED: Duration = Duration::from_secs(300);
-/// Chips beyond this collapse into a `+N` so the toolbar keeps its room.
+/// Chips beyond this, or beyond the room the toolbar has left, collapse into a
+/// `+N`.
 const MAX_USAGE_CHIPS: usize = 6;
 /// Remaining share at or under which a chip turns red.
 const USAGE_DANGER_REMAINING: f32 = 10.0;
@@ -233,22 +234,46 @@ impl OperonApp {
             return None;
         }
         let current = now();
-        let (shown, hidden) = entries.split_at(entries.len().min(MAX_USAGE_CHIPS));
+        // Laid out before any is placed: a right-to-left row does not stop at
+        // the navigation on its left, it runs over it (change 393).
+        let mut chips: Vec<(&UsageEntry, UsageChip)> = entries
+            .iter()
+            .take(MAX_USAGE_CHIPS)
+            .map(|entry| (entry, UsageChip::new(ui, palette, entry, current)))
+            .collect();
+        let more = |hidden: usize| {
+            (hidden > 0).then(|| {
+                ui.painter().layout_no_wrap(
+                    format!("+{hidden}"),
+                    FontId::proportional(11.5),
+                    palette.text_muted,
+                )
+            })
+        };
+        let room = ui.available_width() - SPACE_SM;
+        while more(entries.len() - chips.len())
+            .map(|galley| galley.size().x)
+            .into_iter()
+            .chain(chips.iter().map(|(_, chip)| chip.width))
+            .map(|width| width + SPACE_XS)
+            .sum::<f32>()
+            > room
+        {
+            // Not even the count fits: the strip gives way to the navigation.
+            chips.pop()?;
+        }
+        let hidden = &entries[chips.len()..];
+        let more = more(hidden.len());
         let inner = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_XS;
             // The row lays out right to left; reversing keeps the reading
             // order the same as the account list.
-            if !hidden.is_empty() {
+            if let Some(more) = more {
                 let names: Vec<String> = hidden.iter().map(usage_entry_title).collect();
-                ui.label(
-                    RichText::new(format!("+{}", hidden.len()))
-                        .size(11.5)
-                        .color(palette.text_muted),
-                )
-                .on_hover_text(names.join("\n"));
+                ui.label(more).on_hover_text(names.join("\n"));
             }
-            for entry in shown.iter().rev() {
-                usage_chip(ui, palette, entry, current)
+            for (entry, chip) in chips.into_iter().rev() {
+                chip.show(ui, palette, entry)
                     .on_hover_ui(|ui| usage_tooltip(ui, palette, entry, current));
             }
         });
@@ -287,109 +312,144 @@ fn remaining_ink(palette: &Palette, remaining: f32, stale: bool) -> Color32 {
 }
 
 /// `[CLI icon][badge] ▰▱ 38% ↻2時間` — one hover target, painted in one rect so the
-/// right-to-left toolbar cannot reorder its parts.
-fn usage_chip(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    entry: &UsageEntry,
-    current: u64,
-) -> egui::Response {
+/// right-to-left toolbar cannot reorder its parts. Laid out apart from being
+/// drawn, so the strip knows how many fit before it places one.
+struct UsageChip {
+    remaining: Option<f32>,
+    ink: Color32,
+    texture: Option<egui::TextureHandle>,
+    badge: std::sync::Arc<egui::Galley>,
+    label: std::sync::Arc<egui::Galley>,
+    reset: Option<std::sync::Arc<egui::Galley>>,
+    width: f32,
+}
+
+impl UsageChip {
     const ICON: f32 = 13.0;
     const BAR: egui::Vec2 = egui::vec2(16.0, 4.0);
     const PAD: f32 = 5.0;
     const GAP: f32 = 3.0;
-    let remaining = entry.remaining_percent(current);
-    let stale = entry.is_stale();
-    let font = FontId::proportional(11.5);
-    let (text, ink) = match remaining {
-        Some(remaining) => (
-            format!("{}%", remaining.round()),
-            remaining_ink(palette, remaining, stale),
-        ),
-        None if entry.is_api => ("API".to_owned(), palette.text_muted),
-        None => (
-            entry
-                .facts
-                .as_ref()
-                .and_then(|facts| facts.plan.clone())
-                .unwrap_or_else(|| "—".to_owned()),
-            palette.text_faint,
-        ),
-    };
-    let badge =
-        ui.painter()
-            .layout_no_wrap(entry.badge_icon.to_owned(), font.clone(), entry.accent);
-    let label = ui.painter().layout_no_wrap(text, font.clone(), ink);
-    let reset = entry.resets_at(current).map(|resets_at| {
-        ui.painter().layout_no_wrap(
-            format!("{ICON_REFRESH}{}", time_until_compact(resets_at)),
-            font,
-            palette.text_faint,
-        )
-    });
-    let texture = agent_icon_texture(ui.ctx(), &entry.owner.agent);
-    let mut width = PAD + badge.size().x + GAP + label.size().x + PAD;
-    if let Some(reset) = &reset {
-        width += GAP + reset.size().x;
-    }
-    if texture.is_some() {
-        width += ICON + GAP;
-    }
-    if remaining.is_some() {
-        width += BAR.x + GAP;
-    }
-    let height = 20.0;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-    let painter = ui.painter();
-    let fill = if response.hovered() {
-        palette.control_hovered
-    } else {
-        entry.accent.gamma_multiply(0.08)
-    };
-    painter.rect(
-        rect,
-        egui::CornerRadius::same(5),
-        fill,
-        egui::Stroke::new(1.0, entry.accent.gamma_multiply(0.3)),
-        egui::StrokeKind::Inside,
-    );
-    let mut x = rect.left() + PAD;
-    let cy = rect.center().y;
-    if let Some(texture) = texture {
-        let icon =
-            egui::Rect::from_center_size(egui::pos2(x + ICON / 2.0, cy), egui::vec2(ICON, ICON));
-        egui::Image::new((texture.id(), icon.size())).paint_at(ui, icon);
-        x += ICON + GAP;
-    }
-    let badge_width = badge.size().x;
-    painter.galley(
-        egui::pos2(x, cy - badge.size().y / 2.0),
-        badge,
-        entry.accent,
-    );
-    x += badge_width + GAP;
-    if let Some(remaining) = remaining {
-        let track = egui::Rect::from_min_size(egui::pos2(x, cy - BAR.y / 2.0), BAR);
-        painter.rect_filled(track, egui::CornerRadius::same(2), palette.border);
-        let filled =
-            egui::Rect::from_min_size(track.min, egui::vec2(BAR.x * remaining / 100.0, BAR.y));
-        painter.rect_filled(filled, egui::CornerRadius::same(2), ink);
-        x += BAR.x + GAP;
-    }
-    let label_width = label.size().x;
-    painter.galley(egui::pos2(x, cy - label.size().y / 2.0), label, ink);
-    if let Some(reset) = reset {
-        x += label_width + GAP;
-        painter.galley(
-            egui::pos2(x, cy - reset.size().y / 2.0),
+
+    fn new(ui: &egui::Ui, palette: &Palette, entry: &UsageEntry, current: u64) -> Self {
+        let remaining = entry.remaining_percent(current);
+        let stale = entry.is_stale();
+        let font = FontId::proportional(11.5);
+        let (text, ink) = match remaining {
+            Some(remaining) => (
+                format!("{}%", remaining.round()),
+                remaining_ink(palette, remaining, stale),
+            ),
+            None if entry.is_api => ("API".to_owned(), palette.text_muted),
+            None => (
+                entry
+                    .facts
+                    .as_ref()
+                    .and_then(|facts| facts.plan.clone())
+                    .unwrap_or_else(|| "—".to_owned()),
+                palette.text_faint,
+            ),
+        };
+        let badge =
+            ui.painter()
+                .layout_no_wrap(entry.badge_icon.to_owned(), font.clone(), entry.accent);
+        let label = ui.painter().layout_no_wrap(text, font.clone(), ink);
+        let reset = entry.resets_at(current).map(|resets_at| {
+            ui.painter().layout_no_wrap(
+                format!("{ICON_REFRESH}{}", time_until_compact(resets_at)),
+                font,
+                palette.text_faint,
+            )
+        });
+        let texture = agent_icon_texture(ui.ctx(), &entry.owner.agent);
+        let mut width = Self::PAD + badge.size().x + Self::GAP + label.size().x + Self::PAD;
+        if let Some(reset) = &reset {
+            width += Self::GAP + reset.size().x;
+        }
+        if texture.is_some() {
+            width += Self::ICON + Self::GAP;
+        }
+        if remaining.is_some() {
+            width += Self::BAR.x + Self::GAP;
+        }
+        Self {
+            remaining,
+            ink,
+            texture,
+            badge,
+            label,
             reset,
-            palette.text_faint,
-        );
+            width,
+        }
     }
-    response
+
+    fn show(self, ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry) -> egui::Response {
+        let Self {
+            remaining,
+            ink,
+            texture,
+            badge,
+            label,
+            reset,
+            width,
+        } = self;
+        let height = 20.0;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
+        let painter = ui.painter();
+        let fill = if response.hovered() {
+            palette.control_hovered
+        } else {
+            entry.accent.gamma_multiply(0.08)
+        };
+        painter.rect(
+            rect,
+            egui::CornerRadius::same(5),
+            fill,
+            egui::Stroke::new(1.0, entry.accent.gamma_multiply(0.3)),
+            egui::StrokeKind::Inside,
+        );
+        let mut x = rect.left() + Self::PAD;
+        let cy = rect.center().y;
+        if let Some(texture) = texture {
+            let icon = egui::Rect::from_center_size(
+                egui::pos2(x + Self::ICON / 2.0, cy),
+                egui::vec2(Self::ICON, Self::ICON),
+            );
+            egui::Image::new((texture.id(), icon.size())).paint_at(ui, icon);
+            x += Self::ICON + Self::GAP;
+        }
+        let badge_width = badge.size().x;
+        painter.galley(
+            egui::pos2(x, cy - badge.size().y / 2.0),
+            badge,
+            entry.accent,
+        );
+        x += badge_width + Self::GAP;
+        if let Some(remaining) = remaining {
+            let track = egui::Rect::from_min_size(egui::pos2(x, cy - Self::BAR.y / 2.0), Self::BAR);
+            painter.rect_filled(track, egui::CornerRadius::same(2), palette.border);
+            let filled = egui::Rect::from_min_size(
+                track.min,
+                egui::vec2(Self::BAR.x * remaining / 100.0, Self::BAR.y),
+            );
+            painter.rect_filled(filled, egui::CornerRadius::same(2), ink);
+            x += Self::BAR.x + Self::GAP;
+        }
+        let label_width = label.size().x;
+        painter.galley(egui::pos2(x, cy - label.size().y / 2.0), label, ink);
+        if let Some(reset) = reset {
+            x += label_width + Self::GAP;
+            painter.galley(
+                egui::pos2(x, cy - reset.size().y / 2.0),
+                reset,
+                palette.text_faint,
+            );
+        }
+        response
+    }
 }
 
 /// Everything worth knowing about one login's plan, one fact a line.
