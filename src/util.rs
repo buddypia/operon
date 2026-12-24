@@ -357,22 +357,7 @@ pub(crate) fn relative_time(timestamp: u64) -> String {
 
 /// How long until a moment in the future, said the way a person would.
 ///
-/// Relative rather than a wall clock on purpose. A wall clock needs the local
-/// offset, and this crate has neither a date library — a dependency is a paused
-/// surface — nor a reason to reach `localtime_r` through `unsafe`. "In two
-/// hours" is also the answer to the question actually being asked, which is
-/// whether to keep working or to stop.
-pub(crate) fn time_until(timestamp: u64) -> String {
-    let seconds = timestamp.saturating_sub(now());
-    match seconds {
-        0 => tr("まもなく").into(),
-        1..=3599 => tf!("あと {p0} 分", p0 = seconds.div_ceil(60)),
-        3600..=86399 => tf!("あと {p0} 時間", p0 = seconds / 3600),
-        _ => tf!("あと {p0} 日", p0 = seconds / 86400),
-    }
-}
-
-/// `time_until` cut to fit a toolbar chip: `15分`, `2時間`, `3日`.
+/// `time_until_detailed_from` cut to fit a toolbar chip: `15分`, `2時間`, `3日`.
 pub(crate) fn time_until_compact(timestamp: u64) -> String {
     let seconds = timestamp.saturating_sub(now());
     match seconds {
@@ -381,6 +366,162 @@ pub(crate) fn time_until_compact(timestamp: u64) -> String {
         3600..=86399 => tf!("{p0}時間", p0 = seconds / 3600),
         _ => tf!("{p0}日", p0 = seconds / 86400),
     }
+}
+
+/// Relative rather than a wall clock on purpose. A wall clock needs the local
+/// offset, and this crate has neither a date library — a dependency is a paused
+/// surface — nor a reason to reach `localtime_r` through `unsafe`. "In two
+/// hours" is also the answer to the question actually being asked, which is
+/// whether to keep working or to stop. Includes seconds under a minute, minutes
+/// under a day, and hours under a week for the usage popover and tooltips.
+pub(crate) fn time_until_detailed_from(timestamp: u64, current: u64) -> String {
+    let seconds = timestamp.saturating_sub(current);
+    match seconds {
+        0 => tr("まもなく").into(),
+        1..=59 => tf!("あと {p0} 秒", p0 = seconds),
+        60..=3599 => tf!("あと {p0} 分", p0 = seconds.div_ceil(60)),
+        3600..=86399 => {
+            let hours = seconds / 3600;
+            let mins = (seconds % 3600) / 60;
+            if mins > 0 {
+                tf!("あと {p0} 時間 {p1} 分", p0 = hours, p1 = mins)
+            } else {
+                tf!("あと {p0} 時間", p0 = hours)
+            }
+        }
+        _ => {
+            let days = seconds / 86400;
+            let hours = (seconds % 86400) / 3600;
+            if hours > 0 {
+                tf!("あと {p0} 日 {p1} 時間", p0 = days, p1 = hours)
+            } else {
+                tf!("あと {p0} 日", p0 = days)
+            }
+        }
+    }
+}
+
+/// Parse an ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM|±HHMM)`)
+/// into Unix epoch seconds without external date crates or `unsafe`.
+pub(crate) fn parse_iso8601_epoch(text: &str) -> Option<u64> {
+    let s = text.trim();
+    let bytes = s.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    if bytes[10] != b'T' && bytes[10] != b't' && bytes[10] != b' ' {
+        return None;
+    }
+    let digits = |start: usize, len: usize| -> Option<i64> {
+        let slice = bytes.get(start..start + len)?;
+        if !slice.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let mut val = 0i64;
+        for &b in slice {
+            val = val * 10 + i64::from(b - b'0');
+        }
+        Some(val)
+    };
+    let year = digits(0, 4)?;
+    let month = digits(5, 2)?;
+    let day = digits(8, 2)?;
+    let hour = digits(11, 2)?;
+    let minute = digits(14, 2)?;
+    let second = digits(17, 2)?;
+    if !(1..=12).contains(&month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
+        return None;
+    }
+    let mut rest = bytes.get(19..)?;
+    if rest.first() == Some(&b'.') {
+        rest = &rest[1..];
+        let frac_len = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if frac_len == 0 {
+            return None;
+        }
+        rest = &rest[frac_len..];
+    }
+    let offset_secs: i64 = match rest {
+        [b'Z'] | [b'z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] | [sign @ (b'+' | b'-'), h1, h2, m1, m2]
+            if h1.is_ascii_digit()
+                && h2.is_ascii_digit()
+                && m1.is_ascii_digit()
+                && m2.is_ascii_digit() =>
+        {
+            let oh = i64::from(h1 - b'0') * 10 + i64::from(h2 - b'0');
+            let om = i64::from(m1 - b'0') * 10 + i64::from(m2 - b'0');
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let mag = oh * 3600 + om * 60;
+            if *sign == b'+' {
+                mag
+            } else {
+                -mag
+            }
+        }
+        _ => return None,
+    };
+    let days = days_from_civil(year, month, day);
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?
+        .checked_sub(offset_secs)?;
+    u64::try_from(secs).ok()
+}
+
+/// Howard Hinnant's civil-from-days inverse: days since 1970-01-01.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = month;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Parse a reset timestamp from JSON: accepts positive epoch seconds (number or
+/// numeric string) or ISO-8601 strings. Zero is treated as absent (`None`).
+pub(crate) fn parse_reset_timestamp(value: &serde_json::Value) -> Option<u64> {
+    if let Some(secs) = value.as_u64() {
+        return (secs > 0).then_some(secs);
+    }
+    if let Some(secs) = value.as_f64() {
+        if secs.is_finite() && secs >= 1.0 && secs < u64::MAX as f64 {
+            return Some(secs as u64);
+        }
+        return None;
+    }
+    let text = value.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = text.parse::<u64>() {
+        return (secs > 0).then_some(secs);
+    }
+    parse_iso8601_epoch(text)
 }
 
 pub(crate) fn open_in_external_editor(

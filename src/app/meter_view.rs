@@ -58,6 +58,10 @@ impl MeterJobs {
             memo.at = None;
         }
     }
+
+    pub(crate) fn force_refresh(&mut self) {
+        self.last_poll = None;
+    }
 }
 
 impl WorkspaceSyncMemo {
