@@ -100,6 +100,7 @@ npx cf workers secrets update operon-remote-relay --secret VAPID_SUBJECT
 
 ```sh
 cd relay
+npm run dev         # Local dev server (cf dev → Vite + workerd) at http://localhost:5173
 npm run typecheck   # TypeScript strict check
 npm test            # Node built-in test runner: E2EE test vectors + ChannelRelay DO integration tests
 npm run build       # TypeScript emit + .cloudflare/output/v1 asset & manifest bundle
