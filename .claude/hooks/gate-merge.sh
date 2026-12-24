@@ -32,8 +32,6 @@ export GIT_NO_REPLACE_OBJECTS=1
 export GIT_GRAFT_FILE=/dev/null
 # The graft deprecation hint git 2.56 prints on every call; scripts/check-review.sh.
 export GIT_ADVICE=0
-# Read before the `cd` below: a relative path to this file would not survive it.
-hooks_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 # This runs before every Bash call, and nearly none of them is a merge, so a
 # payload that cannot hold one leaves here, before a process is started: each
@@ -48,6 +46,8 @@ case $payload in
   *merge[![:alnum:]_-]* | *\\u*) ;;
   *) exit 0 ;;
 esac
+# Read before the `cd` below: a relative path to this file would not survive it.
+hooks_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 command=$(printf '%s' "$payload" | jq -r '.tool_input.command // .tool_input.CommandLine // .toolCall.args.CommandLine // .toolCall.args.command // empty')
 running_in=$(printf '%s' "$payload" | jq -r '.tool_input.Cwd // .toolCall.args.Cwd // .cwd // .session.cwd // .workspacePaths[0] // empty')
 

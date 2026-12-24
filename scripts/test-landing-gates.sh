@@ -91,11 +91,12 @@ contract:
 branch pending-contract 1 'a `machine pending` contract'
 state 391-remaining done
 branch no-remaining 1 '`remaining: "missing"`'
-state 391-screen done "$closed" && sed -i.bak 's/"n\/a"/"pending"/' docs/sdlc/changes/391-screen/state.yaml &&
-  rm docs/sdlc/changes/391-screen/state.yaml.bak
+records=docs/sdlc/changes
+state 391-screen done "$closed" && sed -i.bak 's/"n\/a"/"pending"/' $records/391-screen/state.yaml &&
+  rm $records/391-screen/state.yaml.bak
 branch pending-screen 1 '`screen: "pending"`'
-state 391-feature done "$closed" && sed -i.bak 's/bugfix/feature/' docs/sdlc/changes/391-feature/state.yaml &&
-  rm docs/sdlc/changes/391-feature/state.yaml.bak
+state 391-feature done "$closed" && sed -i.bak 's/bugfix/feature/' $records/391-feature/state.yaml &&
+  rm $records/391-feature/state.yaml.bak
 branch no-readiness 1 'with `readiness: ""`'
 echo note >docs/sdlc/changes/390-left-open/notes.md
 branch touches-an-open-record 1 '390-left-open/state.yaml has status `reviewing`'
