@@ -18,7 +18,7 @@
 state:
   route: "modify"
   stage: "test"
-  status: "reviewing"
+  status: "done"
   attempts: "1 3"
   questions: "1 7"
   autonomy: "supervised"
@@ -26,9 +26,9 @@ state:
   readiness: "go"
   screen: "n/a"
   features: "status-detection terminal-pane app-shell session-column needs-you session-lifecycle worktrees settings project-list"
-  remaining: "pending"
+  remaining: "filed"
 
-resume: "PR, CI and merge; main (380, 382, 383, 384) is taken in; the one question asked (may src/sys.rs be edited for the Korean first syllable) has no answer yet and nothing here depends on it."
+resume: "Landed through PR #97 on the person's merge approval (2026-12-24, 「승인」); package from main afterwards. The Korean first syllable is filed to the backlog and waits for the person's word on src/sys.rs."
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; after the hooks began to start without a shell the full suite, run whole at load average 35 to 100, gave 1949 passed, 43 failed and 6 ignored; rerun one by one 40 of the 43 pass and 3 ran out of their own time limits again at load average 316 (chal2_b6_exec_concurrency_truncation_cancel_and_non_utf8, the_eval_runner_enforces_deadlines_without_gnu_timeout, the_mutation_sweep_template_ends_a_run_that_will_not_finish), in code this change does not touch; what review asked for after that is in src/tmux/hooks.rs and its tests, and the hook and usage reader tests pass over it, but the suite was not run whole again here; CI ran it whole on 1fe6913 and passed, with every obligation of verification.yaml"
