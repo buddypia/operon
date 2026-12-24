@@ -1,0 +1,14 @@
+# Change 398's evidence: accurate live-updating AI plan usage, Antigravity
+# multi-pool and zero-reset handling, multi-rollout Codex reading, cache
+# persistence, 5h/24h/7d token breakdowns, and interactive usage detail popover.
+digest: "61256ab34613276c"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked plan_usage_iso8601_and_detailed_countdown
+  - F2 empirical-test :: cargo test --locked plan_usage_antigravity_zero_reset_and_multi_pool_do_not_clobber_gemini
+  - F3 empirical-test :: cargo test --locked plan_usage_statusline_posts_immediately_when_rate_limits_or_quota_change
+  - F4 empirical-test :: cargo test --locked plan_usage_codex_scans_multiple_recent_rollouts_and_event_timestamp
+  - F5 empirical-test :: cargo test --locked plan_usage_cache_round_trips_and_merge_keeps_existing_facts
+  - F6 empirical-test :: cargo test --locked plan_usage_meter_tracks_5h_24h_7d_token_windows_without_codex_double_count
+  - F7 empirical-test :: cargo test --locked plan_usage_popover_opens_on_chip_click_and_wraps_user_statusline
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/398-plan-usage-refresh-detail/mutations.py

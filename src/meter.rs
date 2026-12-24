@@ -484,11 +484,60 @@ pub(crate) struct HarnessEfficiencySummary {
     pub(crate) rows: Vec<HarnessStatsRow>,
 }
 
+/// Token and estimated API-cost totals aggregated over a rolling time window.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct TokenWindowTotals {
+    pub(crate) calls: u64,
+    pub(crate) input_tokens: u64,
+    pub(crate) cached_tokens: u64,
+    pub(crate) cache_write_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) cost_usd: f64,
+}
+
+impl TokenWindowTotals {
+    pub(crate) fn cache_hit_percent(&self) -> Option<u8> {
+        if self.input_tokens == 0 {
+            return None;
+        }
+        let pct = self
+            .cached_tokens
+            .saturating_mul(100)
+            .checked_div(self.input_tokens)?;
+        Some(pct.min(100) as u8)
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.calls = self.calls.saturating_add(other.calls);
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.cached_tokens = self.cached_tokens.saturating_add(other.cached_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(other.cache_write_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cost_usd += other.cost_usd;
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.calls == 0 && self.input_tokens == 0 && self.output_tokens == 0
+    }
+}
+
+/// Rolling 5h / 24h / 7d local token usage for one CLI provider.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ProviderTokenBreakdown {
+    pub(crate) last_5h: TokenWindowTotals,
+    pub(crate) last_24h: TokenWindowTotals,
+    pub(crate) last_7d: TokenWindowTotals,
+    pub(crate) latest_activity_at: Option<u64>,
+}
+
 /// Snapshot returned by the background meter refresh worker.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct MeterSnapshot {
     pub(crate) by_session: HashMap<Uuid, SessionMeter>,
     pub(crate) summary: HarnessEfficiencySummary,
+    pub(crate) by_provider: HashMap<CliProvider, ProviderTokenBreakdown>,
 }
 
 /// Bytes the 7-day summary may read in one refresh. A first launch can find
@@ -506,9 +555,33 @@ struct Tally {
     cost: f64,
     unpriced: bool,
     saw_usage: bool,
+    /// Per-hour token buckets (epoch / 3600) for 5h / 24h / 7d breakdowns.
+    hourly: HashMap<u64, TokenWindowTotals>,
+    latest_ts: Option<u64>,
+    /// Previous Codex cumulative tuple so duplicate heartbeats are not double-counted.
+    last_codex_totals: Option<(u64, u64, u64, u64)>,
 }
 
 impl Tally {
+    fn record_hour(
+        &mut self,
+        ts: u64,
+        inp: u64,
+        cached: u64,
+        cache_write: u64,
+        out: u64,
+        cost: f64,
+    ) {
+        self.latest_ts = Some(self.latest_ts.map_or(ts, |prev| prev.max(ts)));
+        let bucket = self.hourly.entry(ts / 3600).or_default();
+        bucket.calls = bucket.calls.saturating_add(1);
+        bucket.input_tokens = bucket.input_tokens.saturating_add(inp);
+        bucket.cached_tokens = bucket.cached_tokens.saturating_add(cached);
+        bucket.cache_write_tokens = bucket.cache_write_tokens.saturating_add(cache_write);
+        bucket.output_tokens = bucket.output_tokens.saturating_add(out);
+        bucket.cost_usd += cost;
+    }
+
     /// Codex: model from `turn_context`, cumulative `total_token_usage` and
     /// latest `last_token_usage` from `event_msg/token_count`.
     fn absorb_codex(&mut self, line: &str) {
@@ -544,6 +617,7 @@ impl Tally {
                 {
                     meter.context_window = Some(win);
                 }
+                let mut total_changed = false;
                 if let Some(total) = info.get("total_token_usage") {
                     self.saw_usage = true;
                     for (name, slot) in [
@@ -556,13 +630,46 @@ impl Tally {
                             *slot = count;
                         }
                     }
+                    let cur = (
+                        meter.input_tokens,
+                        meter.cached_tokens,
+                        meter.cache_write_tokens,
+                        meter.output_tokens,
+                    );
+                    if self.last_codex_totals != Some(cur) {
+                        total_changed = true;
+                        self.last_codex_totals = Some(cur);
+                    }
                 }
-                if let Some(inp) = info
-                    .get("last_token_usage")
-                    .and_then(|last| last.get("input_tokens"))
+                let last = info.get("last_token_usage");
+                let last_inp = last
+                    .and_then(|l| l.get("input_tokens"))
                     .and_then(serde_json::Value::as_u64)
-                {
-                    meter.last_context_tokens = inp;
+                    .unwrap_or(0);
+                if last_inp > 0 {
+                    meter.last_context_tokens = last_inp;
+                }
+                if total_changed {
+                    let ts = value
+                        .get("timestamp")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(parse_iso8601_epoch);
+                    if let (Some(ts), Some(last)) = (ts, last) {
+                        let count = |name: &str| {
+                            last.get(name)
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0)
+                        };
+                        let cached = count("cached_input_tokens");
+                        let cache_write = count("cache_write_input_tokens");
+                        let out = count("output_tokens");
+                        let step_cost = meter
+                            .model
+                            .as_deref()
+                            .and_then(|m| estimate_cost_usd(m, last_inp, cached, cache_write, out))
+                            .unwrap_or(0.0);
+                        self.record_hour(ts, last_inp, cached, cache_write, out, step_cost);
+                    }
                 }
             }
             _ => {}
@@ -610,13 +717,17 @@ impl Tally {
         let step_input = count("input_tokens")
             .saturating_add(cache_read)
             .saturating_add(cache_write);
+        let mut step_cost = 0.0;
         let meter = &mut self.meter;
         if let Some(m) = msg.get("model").and_then(serde_json::Value::as_str) {
             if !m.trim().is_empty() {
                 meter.model = Some(m.to_owned());
             }
             match estimate_cost_usd(m, step_input, cache_read, cache_write, out) {
-                Some(step_cost) => self.cost += step_cost,
+                Some(cost) => {
+                    step_cost = cost;
+                    self.cost += cost;
+                }
                 None => self.unpriced = true,
             }
         } else {
@@ -630,6 +741,13 @@ impl Tally {
         meter.output_tokens = meter.output_tokens.saturating_add(out);
         if step_input > 0 {
             meter.last_context_tokens = step_input;
+        }
+        if let Some(ts) = value
+            .get("timestamp")
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_iso8601_epoch)
+        {
+            self.record_hour(ts, step_input, cache_read, cache_write, out, step_cost);
         }
     }
 
@@ -796,11 +914,12 @@ impl MeterIndex {
             }
             live.insert(path);
         }
-        let summary = self.collect_harness_efficiency(scan, &mut live);
+        let (summary, by_provider) = self.collect_harness_efficiency(scan, &mut live);
         self.files.retain(|path, _| live.contains(path));
         MeterSnapshot {
             by_session,
             summary,
+            by_provider,
         }
     }
 
@@ -875,13 +994,20 @@ impl MeterIndex {
         &mut self,
         scan: &MeterScan,
         live: &mut HashSet<PathBuf>,
-    ) -> HarnessEfficiencySummary {
+    ) -> (
+        HarnessEfficiencySummary,
+        HashMap<CliProvider, ProviderTokenBreakdown>,
+    ) {
         let window_days = METER_STATS_WINDOW_DAYS;
         let since_secs = scan
             .now_secs
             .saturating_sub(window_days.saturating_mul(86_400));
+        let hour_5h = scan.now_secs.saturating_sub(5 * 3600) / 3600;
+        let hour_24h = scan.now_secs.saturating_sub(24 * 3600) / 3600;
+        let hour_7d = since_secs / 3600;
         let mut budget = scan.summary_budget;
         let mut rows = Vec::new();
+        let mut by_provider = HashMap::new();
         for (provider, root, depth) in [
             (CliProvider::Codex, scan.codex_sessions, 4),
             (CliProvider::Claude, scan.claude_projects, 2),
@@ -892,20 +1018,48 @@ impl MeterIndex {
                 FILE_SCAN_VISIT_LIMIT,
             );
             let mut row = HarnessStatsRow::new(provider);
+            let mut breakdown = ProviderTokenBreakdown::default();
             for (_, path) in recent.candidates {
                 if let Some(reading) =
                     self.read_session_meter(provider, &path, since_secs, &mut budget)
                 {
                     row.absorb(&reading);
+                    if let Some(file) = self.files.get_mut(&path) {
+                        file.tally.hourly.retain(|&hour, _| hour >= hour_7d);
+                        for (&hour, totals) in &file.tally.hourly {
+                            if hour >= hour_5h {
+                                breakdown.last_5h.add(totals);
+                            }
+                            if hour >= hour_24h {
+                                breakdown.last_24h.add(totals);
+                            }
+                            breakdown.last_7d.add(totals);
+                        }
+                        if let Some(ts) = file.tally.latest_ts {
+                            breakdown.latest_activity_at =
+                                Some(breakdown.latest_activity_at.map_or(ts, |prev| prev.max(ts)));
+                        }
+                    }
                 }
                 live.insert(path);
             }
             if row.sessions > 0 {
+                if breakdown.last_7d.is_empty() {
+                    breakdown.last_7d = TokenWindowTotals {
+                        calls: row.calls,
+                        input_tokens: row.input_tokens,
+                        cached_tokens: row.cached_tokens,
+                        cache_write_tokens: row.cache_write_tokens,
+                        output_tokens: row.output_tokens,
+                        cost_usd: row.cost_usd,
+                    };
+                }
+                by_provider.insert(provider, breakdown);
                 rows.push(row);
             }
         }
         rows.sort_by_key(|row| Reverse(row.input_tokens));
-        HarnessEfficiencySummary { window_days, rows }
+        (HarnessEfficiencySummary { window_days, rows }, by_provider)
     }
 }
 
