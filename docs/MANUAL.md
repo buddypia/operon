@@ -845,7 +845,8 @@ recovery → tmux をスキャン** lists them; **セッションを引き継ぐ
 session) re-attaches one to a registered project.
 
 **Attach from a real terminal** — Sessions are on your default `tmux` server:
-`tmux ls`, then `tmux attach -t operon-xxxxxxxx`.
+`tmux ls`, then `tmux attach -t operon-xxxxxxxx`. A `_operon_<pid>_<n>` entry is
+the app's own connection to `tmux`, listed while its window is open; leave it alone.
 
 **A keybindings file is ignored** — The notice names the problem (invalid JSON,
 unknown action, duplicate chord). Fix it, or delete the file to return to the
