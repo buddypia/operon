@@ -817,7 +817,7 @@ impl OperonApp {
         });
     }
 
-    fn ui_settings_remote_audit_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+    pub(crate) fn ui_settings_remote_audit_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         card_frame(palette).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -855,6 +855,12 @@ impl OperonApp {
                     meta_separator(ui, palette);
                     ui.label(
                         RichText::new(&entry.device_name)
+                            .small()
+                            .color(palette.text_muted),
+                    );
+                    meta_separator(ui, palette);
+                    ui.label(
+                        RichText::new(relative_time(entry.timestamp))
                             .small()
                             .color(palette.text_muted),
                     );

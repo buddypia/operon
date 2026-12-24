@@ -126379,3 +126379,171 @@ pub(crate) fn relay_389_npm_run_dev_has_the_dev_server_cf_needs() {
         "relay/README.md does not say how to run the relay locally"
     );
 }
+
+/// Sends `event` through the bridge's own sender over a real socket and reads
+/// it back as the client would. `None` when nothing was sent; then the error
+/// the host kept is returned instead.
+fn remote_390_deliver(
+    event: &crate::remote::protocol::RemoteEvent,
+) -> (Option<crate::remote::protocol::RemoteEvent>, Option<String>) {
+    use crate::remote::crypto::{E2eeSession, EncryptedEnvelope};
+    use crate::remote::protocol::{RelayFrame, REMOTE_MAX_FRAME_BYTES};
+    use tungstenite::{protocol::Role, stream::MaybeTlsStream, Message, WebSocket};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host_stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (relay_stream, _) = listener.accept().unwrap();
+    let (channel, h2c, c2h) = ("c".repeat(64), [1u8; 32], [2u8; 32]);
+    let mut client = E2eeSession::new_client(channel.clone(), h2c, c2h, 0);
+    let relay = thread::spawn(move || {
+        let mut ws = WebSocket::from_raw_socket(relay_stream, Role::Server, None);
+        let Ok(Message::Text(text)) = ws.read() else {
+            return None;
+        };
+        assert!(text.len() <= REMOTE_MAX_FRAME_BYTES, "{} bytes", text.len());
+        let Ok(RelayFrame::PeerFrame { frame, .. }) = serde_json::from_str(&text) else {
+            panic!("not a peer frame");
+        };
+        let env: EncryptedEnvelope = serde_json::from_value(frame).unwrap();
+        Some(client.decrypt_json(&env).unwrap())
+    });
+    let mut last_error = None;
+    let mut session = E2eeSession::new_host(channel, h2c, c2h, 0);
+    let mut ws = WebSocket::from_raw_socket(MaybeTlsStream::Plain(host_stream), Role::Client, None);
+    crate::remote::bridge::send_encrypted_event(
+        &mut ws,
+        &mut last_error,
+        &Uuid::new_v4().to_string(),
+        &mut session,
+        event,
+    );
+    drop(ws);
+    (relay.join().unwrap(), last_error)
+}
+
+/// Hundreds of ended sessions made a snapshot the relay's frame limit refused,
+/// so the phone said it was connected and listed no project at all.
+#[test]
+pub(crate) fn remote_390_a_crowded_workspace_still_reaches_the_phone() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+    let project = Uuid::new_v4();
+    let entry = |index: usize, state: &str| AgentEntry {
+        id: Uuid::new_v4(),
+        project_id: project,
+        name: format!("リレー画面の調査 {index}"),
+        agent: "claude".to_owned(),
+        branch: Some("main".to_owned()),
+        folder: PathBuf::from("/tmp"),
+        tmux_name: format!("operon-{index}"),
+        state: state.to_owned(),
+        working_since: None,
+        context_percent: None,
+    };
+    // The store appends, so the oldest session is first: here it still runs.
+    let states = ["idle", "working"].into_iter().chain((2..600).map(|index| {
+        if index % 5 == 0 {
+            "failed"
+        } else {
+            "lost"
+        }
+    }));
+    let snapshot = AgentSnapshot {
+        written_at: 0,
+        projects: vec![AgentProject {
+            id: project,
+            name: "operon".to_owned(),
+            path: PathBuf::from("/tmp"),
+        }],
+        sessions: states
+            .enumerate()
+            .map(|(index, state)| entry(index, state))
+            .collect(),
+    };
+    let all: Vec<Uuid> = snapshot.sessions.iter().map(|session| session.id).collect();
+    let layout = RemoteLayout {
+        groups: vec![RemoteGroupEntry {
+            id: Uuid::new_v4(),
+            name: "Work".to_owned(),
+            projects: vec![project],
+        }],
+        project_order: vec![project],
+        archived_sessions: vec![all[1], all[599]],
+        ..RemoteLayout::default()
+    };
+    let mode = RemotePermissionMode::FullControl;
+    let (received, error) = remote_390_deliver(&snapshot_event(None, mode, &snapshot, &layout));
+    assert_eq!(error, None);
+    let Some(RemoteEvent::Snapshot {
+        projects,
+        sessions,
+        groups,
+        ..
+    }) = received
+    else {
+        panic!("the phone got no snapshot");
+    };
+    assert_eq!(projects.len(), 1);
+    assert_eq!(groups, layout.groups);
+    let kept: Vec<Uuid> = sessions.iter().map(|session| session.id).collect();
+    assert!(kept.len() > 100, "only {} sessions were kept", kept.len());
+    // Both running sessions, the archived one included, then the newest ended
+    // ones up to the archived last, all still in the store's order.
+    let mut expected = all[..2].to_vec();
+    expected.extend(&all[599 - (kept.len() - 2)..599]);
+    assert_eq!(kept, expected);
+
+    // A workspace that fits is sent whole.
+    let small = AgentSnapshot {
+        sessions: snapshot.sessions[..100].to_vec(),
+        ..snapshot
+    };
+    let (received, _) = remote_390_deliver(&snapshot_event(None, mode, &small, &layout));
+    assert!(matches!(
+        received,
+        Some(RemoteEvent::Snapshot { sessions, .. }) if sessions.len() == 100
+    ));
+}
+
+#[test]
+pub(crate) fn remote_390_an_event_too_big_to_send_is_reported() {
+    let (received, error) = remote_390_deliver(&crate::remote::protocol::RemoteEvent::Revoked {
+        reason: "x".repeat(60_000),
+    });
+    assert!(received.is_none());
+    assert_eq!(
+        error.as_deref(),
+        Some("outgoing relay frame exceeds size limit")
+    );
+}
+
+/// The log listed a refused frame from days ago with nothing to tell it from
+/// one refused just now.
+#[test]
+pub(crate) fn remote_390_the_audit_log_says_when_each_entry_happened() {
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-390-audit");
+        let mut app = test_app(root.join("store.json"));
+        app.remote_audit_entries = vec![AuditEntry {
+            timestamp: crate::now() - 4 * 86_400 - 60,
+            client_id: "phone".to_owned(),
+            device_name: "iPhone".to_owned(),
+            action: "decrypt_frame".to_owned(),
+            target_session: None,
+            allowed: false,
+            detail: "dropping peer".to_owned(),
+        }];
+        let palette = AppTheme::Dark.palette();
+        let context = egui::Context::default();
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(context.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| app.ui_settings_remote_audit_card(ui, &palette));
+            }));
+        }
+        let texts = painted_texts(output.as_ref().unwrap());
+        assert!(texts.iter().any(|text| text == "4日前"), "{texts:?}");
+        fs::remove_dir_all(&root).ok();
+    });
+}
