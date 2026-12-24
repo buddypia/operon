@@ -3686,7 +3686,7 @@ pub(crate) fn hooked_turn_ended_on_screen(
 }
 
 /// One of Claude's usage windows, as its status line reports it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct UsageWindow {
     /// How much of the window is spent, 0 to 100.
     pub(crate) used_percent: f32,
@@ -3694,11 +3694,24 @@ pub(crate) struct UsageWindow {
     pub(crate) resets_at: Option<u64>,
 }
 
-/// What Claude Code has said about the account's limits.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One named quota bucket (e.g. Antigravity's `gemini-5h`, `gemini-weekly`, `3p-weekly`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QuotaBucket {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    pub(crate) pool: Option<String>,
+    pub(crate) window: UsageWindow,
+}
+
+/// What a CLI has said about the account's limits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RateLimits {
     pub(crate) five_hour: Option<UsageWindow>,
     pub(crate) seven_day: Option<UsageWindow>,
+    #[serde(default)]
+    pub(crate) buckets: Vec<QuotaBucket>,
+    #[serde(default)]
+    pub(crate) plan_tier: Option<String>,
 }
 
 /// Read the limits out of a status-line payload.
@@ -3720,6 +3733,8 @@ pub(crate) fn parse_rate_limits(payload: &serde_json::Value) -> Option<RateLimit
             return Some(RateLimits {
                 five_hour,
                 seven_day,
+                buckets: Vec::new(),
+                plan_tier: None,
             });
         }
     }
@@ -3727,53 +3742,130 @@ pub(crate) fn parse_rate_limits(payload: &serde_json::Value) -> Option<RateLimit
 }
 
 /// Read Antigravity CLI's `quota` map into `RateLimits`.
-/// Each bucket reports `remaining_fraction` (0.0..=1.0) and optional
-/// `reset_in_seconds` / `reset_time`.
+/// Each bucket reports `remaining_fraction` (0.0..=1.0) or `used_percentage`,
+/// plus optional `reset_in_seconds` (`> 0`) / `reset_time` (epoch or ISO-8601).
 pub(crate) fn parse_antigravity_quota(payload: &serde_json::Value) -> Option<RateLimits> {
     let quota = payload.get("quota")?.as_object()?;
-    let mut five_hour: Option<UsageWindow> = None;
-    let mut seven_day: Option<UsageWindow> = None;
-    let mut unnamed: Vec<UsageWindow> = Vec::new();
     let current = now();
+    let plan_tier = payload
+        .get("plan_tier")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .map(str::to_owned);
+
+    let mut buckets: Vec<QuotaBucket> = Vec::new();
+    let mut primary_five: Option<UsageWindow> = None;
+    let mut primary_seven: Option<UsageWindow> = None;
+    let mut primary_other: Vec<UsageWindow> = Vec::new();
+    let mut fallback_five: Option<UsageWindow> = None;
+    let mut fallback_seven: Option<UsageWindow> = None;
+    let mut fallback_other: Vec<UsageWindow> = Vec::new();
+
     for (bucket_name, bucket) in quota {
         if bucket.get("disabled").and_then(serde_json::Value::as_bool) == Some(true) {
             continue;
         }
-        let Some(remaining) = bucket
+        let used_percent = if let Some(remaining) = bucket
             .get("remaining_fraction")
             .and_then(serde_json::Value::as_f64)
-        else {
+        {
+            ((1.0 - remaining) * 100.0).clamp(0.0, 100.0) as f32
+        } else if let Some(used) = bucket
+            .get("used_percentage")
+            .and_then(serde_json::Value::as_f64)
+        {
+            used.clamp(0.0, 100.0) as f32
+        } else {
             continue;
         };
-        let used_percent = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0) as f32;
+        // Antigravity sends `reset_in_seconds: 0` when no countdown is active;
+        // turning 0 into `Some(now)` would mark the bucket as already reset.
         let resets_at = bucket
             .get("reset_in_seconds")
             .and_then(serde_json::Value::as_u64)
+            .filter(|secs| *secs > 0)
             .map(|secs| current.saturating_add(secs))
-            .or_else(|| {
-                bucket.get("reset_time").and_then(|value| {
-                    value
-                        .as_u64()
-                        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-                })
-            });
+            .or_else(|| bucket.get("reset_time").and_then(parse_reset_timestamp));
         let window = UsageWindow {
             used_percent,
             resets_at,
         };
-        let key = bucket_name.to_ascii_lowercase();
-        if key.contains("5h") || key.contains("five") || key.contains("hour") {
-            if five_hour.is_none_or(|prev| window.used_percent > prev.used_percent) {
-                five_hour = Some(window);
+        let key_lower = bucket_name.to_ascii_lowercase();
+        let is_3p = key_lower.starts_with("3p-");
+        let pool = Some(if is_3p { "Claude/GPT" } else { "Gemini" }.to_owned());
+        let label = match key_lower.as_str() {
+            "gemini-5h" | "3p-5h" | "five-hour" | "five_hour" => "5h".to_owned(),
+            "gemini-weekly" | "3p-weekly" | "seven-day" | "seven_day" => "7d".to_owned(),
+            _ => {
+                if let Some(rest) = bucket_name.strip_prefix("gemini-") {
+                    rest.to_owned()
+                } else if let Some(rest) = bucket_name.strip_prefix("3p-") {
+                    rest.to_owned()
+                } else {
+                    bucket_name.clone()
+                }
             }
-        } else if key.contains("7d") || key.contains("week") || key.contains("seven") {
-            if seven_day.is_none_or(|prev| window.used_percent > prev.used_percent) {
-                seven_day = Some(window);
+        };
+        buckets.push(QuotaBucket {
+            key: bucket_name.clone(),
+            label,
+            pool,
+            window,
+        });
+        let is_five =
+            key_lower.contains("5h") || key_lower.contains("five") || key_lower.contains("hour");
+        let is_seven =
+            key_lower.contains("7d") || key_lower.contains("week") || key_lower.contains("seven");
+        if is_3p {
+            if is_five {
+                if fallback_five.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                    fallback_five = Some(window);
+                }
+            } else if is_seven {
+                if fallback_seven.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                    fallback_seven = Some(window);
+                }
+            } else {
+                fallback_other.push(window);
+            }
+        } else if is_five {
+            if primary_five.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                primary_five = Some(window);
+            }
+        } else if is_seven {
+            if primary_seven.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                primary_seven = Some(window);
             }
         } else {
-            unnamed.push(window);
+            primary_other.push(window);
         }
     }
+    if buckets.is_empty() {
+        return None;
+    }
+    fn bucket_rank(b: &QuotaBucket) -> (u8, u8, &str) {
+        let pool_rank = if b.pool.as_deref() == Some("Claude/GPT") {
+            1u8
+        } else {
+            0u8
+        };
+        let slot_rank = match b.label.as_str() {
+            "5h" => 0u8,
+            "7d" => 1u8,
+            _ => 2u8,
+        };
+        (pool_rank, slot_rank, b.key.as_str())
+    }
+    buckets.sort_by(|a, b| bucket_rank(a).cmp(&bucket_rank(b)));
+
+    let has_primary =
+        primary_five.is_some() || primary_seven.is_some() || !primary_other.is_empty();
+    let (mut five_hour, mut seven_day, mut unnamed) = if has_primary {
+        (primary_five, primary_seven, primary_other)
+    } else {
+        (fallback_five, fallback_seven, fallback_other)
+    };
     if five_hour.is_none() && seven_day.is_none() {
         unnamed.sort_by(|a, b| b.used_percent.total_cmp(&a.used_percent));
         five_hour = unnamed.first().copied();
@@ -3785,6 +3877,8 @@ pub(crate) fn parse_antigravity_quota(payload: &serde_json::Value) -> Option<Rat
     Some(RateLimits {
         five_hour,
         seven_day,
+        buckets,
+        plan_tier,
     })
 }
 
@@ -3794,12 +3888,8 @@ fn parse_usage_window(window: Option<&serde_json::Value>) -> Option<UsageWindow>
         .get("used_percentage")
         .or_else(|| window.get("utilization"))
         .and_then(serde_json::Value::as_f64)?;
-    // `resets_at` is epoch seconds today and was a string in older versions.
-    let resets_at = window.get("resets_at").and_then(|value| {
-        value
-            .as_u64()
-            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-    });
+    // Accept epoch seconds (number or numeric string) and ISO-8601 strings.
+    let resets_at = window.get("resets_at").and_then(parse_reset_timestamp);
     Some(UsageWindow {
         used_percent: used.clamp(0.0, 100.0) as f32,
         resets_at,
@@ -3990,6 +4080,24 @@ if [ "$should_post" -eq 1 ]; then
         printf '%s\n' "$wt_sig" > "$wt_stamp" 2>/dev/null || :
       fi
     fi
+    # Bypass the throttle whenever rate_limits changes so plan updates arrive promptly.
+    rl_sig=''
+    case "$payload" in
+      *'"rate_limits"'*)
+        rl_sec=${{payload#*\"rate_limits\":}}
+        rl_sig=${{rl_sec%%\}}\}}*}}
+        ;;
+    esac
+    rl_stamp="${{TMPDIR:-/tmp}}/operon-statusline-${HOOK_SESSION_ENV}.rl"
+    rl_changed=0
+    if [ -n "$rl_sig" ]; then
+      old_rl=''
+      [ -r "$rl_stamp" ] && read -r old_rl < "$rl_stamp" 2>/dev/null
+      if [ "$rl_sig" != "$old_rl" ]; then
+        rl_changed=1
+        printf '%s\n' "$rl_sig" > "$rl_stamp" 2>/dev/null || :
+      fi
+    fi
     # The clock comes out of the payload, so the throttle spawns nothing.
     now=${{payload#*\"total_duration_ms\":}}
     if [ "$now" = "$payload" ]; then
@@ -4005,7 +4113,7 @@ if [ "$should_post" -eq 1 ]; then
       case "$last" in ''|*[!0-9]*) last=0 ;; esac
     fi
     do_post=1
-    if [ "$wt_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ "$now" -ge "$last" ] && [ $((now - last)) -lt {STATUSLINE_MIN_POST_INTERVAL_MS} ]; then
+    if [ "$wt_changed" -eq 0 ] && [ "$rl_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ "$now" -ge "$last" ] && [ $((now - last)) -lt {STATUSLINE_MIN_POST_INTERVAL_MS} ]; then
       do_post=0
     fi
     if [ "$do_post" -eq 1 ]; then
@@ -4075,6 +4183,24 @@ if [ "$should_post" -eq 1 ]; then
         printf '%s\n' "$cwd_sig" > "$cwd_stamp" 2>/dev/null || :
       fi
     fi
+    # Bypass the throttle whenever quota changes so plan updates arrive promptly.
+    q_sig=''
+    case "$payload" in
+      *'"quota"'*)
+        q_sec=${{payload#*\"quota\":}}
+        q_sig=${{q_sec%%\}}\}}*}}
+        ;;
+    esac
+    q_stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}.q"
+    q_changed=0
+    if [ -n "$q_sig" ]; then
+      old_q=''
+      [ -r "$q_stamp" ] && read -r old_q < "$q_stamp" 2>/dev/null
+      if [ "$q_sig" != "$old_q" ]; then
+        q_changed=1
+        printf '%s\n' "$q_sig" > "$q_stamp" 2>/dev/null || :
+      fi
+    fi
     stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}"
     now=$(command -p date +%s 2>/dev/null || date +%s 2>/dev/null || printf '0')
     case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -4084,7 +4210,7 @@ if [ "$should_post" -eq 1 ]; then
       case "$last" in ''|*[!0-9]*) last=0 ;; esac
     fi
     do_post=1
-    if [ "$cwd_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ $((now - last)) -lt 15 ]; then
+    if [ "$cwd_changed" -eq 0 ] && [ "$q_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ $((now - last)) -lt 15 ]; then
       do_post=0
     fi
     if [ "$do_post" -eq 1 ]; then

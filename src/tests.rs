@@ -44358,10 +44358,12 @@ pub(crate) fn the_installed_usage_reader_posts_a_reading_end_to_end() {
     assert_eq!(limits.five_hour.unwrap().used_percent, 62.0);
     assert_eq!(limits.seven_day.unwrap().used_percent, 18.0);
 
-    // A second post one second later is inside the throttle and is dropped, so
-    // a status line ticking three times a second is not three posts a second.
+    // A second post one second later with unchanged rate_limits is inside the
+    // throttle and is dropped, so a status line ticking three times a second
+    // is not three posts a second (changed rate_limits bypass the throttle; see
+    // plan_usage_statusline_posts_immediately_when_rate_limits_or_quota_change).
     let second = post(
-        r#"{"total_duration_ms":2000,"rate_limits":{"five_hour":{"used_percentage":63}}}"#,
+        r#"{"total_duration_ms":2000,"rate_limits":{"five_hour":{"used_percentage":62,"resets_at":1757000000},"seven_day":{"used_percentage":18}}}"#,
         &stamps,
     );
     assert!(second.status.success());
@@ -55465,7 +55467,6 @@ pub(crate) fn test_titlebar_controls_and_traffic_lights_do_not_drag_or_maximize(
     assert!(!cmds_nav.contains(&egui::ViewportCommand::StartDrag));
 
     // 3. Rate limits display when present: dragging or double clicking on it
-    let now = std::time::Instant::now();
     app.account_limits.insert(
         crate::UsageOwner {
             agent: "claude".to_owned(),
@@ -55478,8 +55479,9 @@ pub(crate) fn test_titlebar_controls_and_traffic_lights_do_not_drag_or_maximize(
                     resets_at: Some(crate::now() + 3600),
                 }),
                 seven_day: None,
+                ..crate::RateLimits::default()
             },
-            now,
+            crate::now(),
         ),
     );
 
@@ -55925,7 +55927,6 @@ pub(crate) fn test_titlebar_adversarial_all_controls_immunity() {
     );
 
     // 6. Rate limits double click immunity
-    let now = std::time::Instant::now();
     app.account_limits.insert(
         crate::UsageOwner {
             agent: "claude".to_owned(),
@@ -55938,8 +55939,9 @@ pub(crate) fn test_titlebar_adversarial_all_controls_immunity() {
                     resets_at: None,
                 }),
                 seven_day: None,
+                ..crate::RateLimits::default()
             },
-            now,
+            crate::now(),
         ),
     );
     let with_limits = render_frame(&mut app, 15.0, vec![]);
@@ -56255,7 +56257,6 @@ pub(crate) fn test_titlebar_adversarial_comprehensive_matrix() {
     );
 
     // 5. Multi-window rate limits (both 5h and 7d active)
-    let now = std::time::Instant::now();
     app.account_limits.insert(
         crate::UsageOwner {
             agent: "claude".to_owned(),
@@ -56271,8 +56272,9 @@ pub(crate) fn test_titlebar_adversarial_comprehensive_matrix() {
                     used_percent: 30.0,
                     resets_at: Some(crate::now() + 86400),
                 }),
+                ..crate::RateLimits::default()
             },
-            now,
+            crate::now(),
         ),
     );
     let with_limits = render_frame(&mut app, 12.0, 1280.0, vec![]);
@@ -131505,7 +131507,13 @@ pub(crate) fn plan_facts_come_from_each_login_directory() {
     assert_eq!(facts.len(), 2);
     let codex_facts = &facts[&owner("codex", Some(account))];
     assert_eq!(
-        codex_facts.limits.unwrap().five_hour.unwrap().used_percent,
+        codex_facts
+            .limits
+            .as_ref()
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent,
         40.0
     );
     assert_eq!(codex_facts.plan.as_deref(), Some("Pro"));
@@ -131529,6 +131537,7 @@ pub(crate) fn usage_left_follows_the_tightest_unexpired_window() {
             used_percent: 30.0,
             resets_at: Some(current + 60),
         }),
+        ..RateLimits::default()
     };
     assert_eq!(effective_used(limits.five_hour.unwrap(), current), 0.0);
     let (slot, window) = tightest_window(&limits, current).unwrap();
@@ -131646,8 +131655,9 @@ fn every_live_cli_gets_a_usage_chip_with_its_reset() {
                     used_percent: 20.0,
                     resets_at: Some(now() + 5 * 86400),
                 }),
+                ..RateLimits::default()
             },
-            std::time::Instant::now(),
+            now(),
         ),
     );
     let entries = app.usage_entries(AppTheme::Dark.palette());
@@ -131702,8 +131712,9 @@ fn six_usage_chips_with_resets_stay_clear_of_the_navigation() {
                         resets_at: Some(now() + 23 * 3600),
                     }),
                     seven_day: None,
+                    ..RateLimits::default()
                 },
-                std::time::Instant::now(),
+                now(),
             ),
         );
         app.accounts.accounts.push(account);
@@ -132673,8 +132684,9 @@ fn crowded_toolbar_393(width: f32) -> (f32, Vec<egui::Rect>, Vec<(String, egui::
                         resets_at: Some(now() + 23 * 3600),
                     }),
                     seven_day: None,
+                    ..RateLimits::default()
                 },
-                std::time::Instant::now(),
+                now(),
             ),
         );
         app.accounts.accounts.push(account);
@@ -132969,4 +132981,561 @@ pub(crate) fn docs_394_the_manuals_say_which_gates_packaging_runs() {
             assert!(after.contains(&format!("`{gate}`")), "{manual}: {gate}");
         }
     }
+}
+
+#[test]
+fn plan_usage_iso8601_and_detailed_countdown() {
+    // 2026-12-24T11:00:00Z
+    let base = parse_iso8601_epoch("2026-12-24T11:00:00Z").expect("UTC ISO-8601");
+    assert_eq!(
+        parse_iso8601_epoch("2026-12-24T11:00:00.123Z"),
+        Some(base),
+        "fractional seconds ignored"
+    );
+    assert_eq!(
+        parse_iso8601_epoch("2026-12-24T20:00:00+09:00"),
+        Some(base),
+        "positive offset converted to UTC"
+    );
+    assert_eq!(
+        parse_iso8601_epoch("2026-12-24T06:00:00-05:00"),
+        Some(base),
+        "negative offset converted to UTC"
+    );
+    assert_eq!(parse_iso8601_epoch("not-a-date"), None);
+    assert_eq!(parse_iso8601_epoch("2026-02-30T00:00:00Z"), None);
+    assert_eq!(parse_reset_timestamp(&serde_json::json!(0)), None);
+    assert_eq!(parse_reset_timestamp(&serde_json::json!("0")), None);
+    assert_eq!(
+        parse_reset_timestamp(&serde_json::json!("2026-12-24T11:00:00Z")),
+        Some(base)
+    );
+    assert_eq!(
+        parse_reset_timestamp(&serde_json::json!(1_798_000_000_u64)),
+        Some(1_798_000_000)
+    );
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(time_until_detailed_from(base, base), "まもなく");
+        assert_eq!(time_until_detailed_from(base + 42, base), "あと 42 秒");
+        assert_eq!(time_until_detailed_from(base + 125, base), "あと 3 分");
+        assert_eq!(
+            time_until_detailed_from(base + 2 * 3600 + 17 * 60, base),
+            "あと 2 時間 17 分"
+        );
+        assert_eq!(
+            time_until_detailed_from(base + 2 * 3600, base),
+            "あと 2 時間"
+        );
+        assert_eq!(
+            time_until_detailed_from(base + 3 * 86400 + 5 * 3600, base),
+            "あと 3 日 5 時間"
+        );
+    });
+    // Claude status-line ISO-8601 resets_at parses instead of dropping to None.
+    let claude = parse_rate_limits(&serde_json::json!({
+        "rate_limits": {
+            "five_hour": { "used_percentage": 33.0, "resets_at": "2026-12-24T11:00:00Z" }
+        }
+    }))
+    .expect("claude limits");
+    assert_eq!(claude.five_hour.unwrap().resets_at, Some(base));
+}
+
+#[test]
+fn plan_usage_antigravity_zero_reset_and_multi_pool_do_not_clobber_gemini() {
+    let payload = serde_json::json!({
+        "plan_tier": "Ultra",
+        "quota": {
+            "3p-5h": { "remaining_fraction": 1.0, "reset_in_seconds": 13213, "disabled": true },
+            "3p-weekly": { "remaining_fraction": 0.0, "reset_in_seconds": 422697 },
+            "gemini-5h": { "remaining_fraction": 0.8067, "reset_in_seconds": 0 },
+            "gemini-weekly": { "remaining_fraction": 0.4208, "reset_in_seconds": 486790 }
+        }
+    });
+    let limits = parse_antigravity_quota(&payload).expect("antigravity quota");
+    assert_eq!(limits.plan_tier.as_deref(), Some("Ultra"));
+    let five = limits.five_hour.expect("gemini-5h window");
+    assert!(
+        (five.used_percent - 19.33).abs() < 0.2,
+        "got {}",
+        five.used_percent
+    );
+    assert_eq!(
+        five.resets_at, None,
+        "reset_in_seconds: 0 must not expire the bucket"
+    );
+    assert_eq!(effective_used(five, now()), five.used_percent);
+    let seven = limits.seven_day.expect("gemini-weekly window");
+    assert!(
+        (seven.used_percent - 57.92).abs() < 0.2,
+        "3p-weekly must not clobber gemini-weekly, got {}",
+        seven.used_percent
+    );
+    assert!(seven.resets_at.is_some());
+    let keys: Vec<&str> = limits.buckets.iter().map(|b| b.key.as_str()).collect();
+    assert_eq!(keys, ["gemini-5h", "gemini-weekly", "3p-weekly"]);
+    assert_eq!(limits.buckets[0].pool.as_deref(), Some("Gemini"));
+    assert_eq!(limits.buckets[2].pool.as_deref(), Some("Claude/GPT"));
+}
+
+#[test]
+fn plan_usage_statusline_posts_immediately_when_rate_limits_or_quota_change() {
+    let claude = statusline_script_for(StatusLineMode::TelemetrySilent, None);
+    let agy = antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None);
+    assert!(claude.contains("rl_changed"));
+    assert!(agy.contains("q_changed"));
+
+    let root = temporary_directory("statusline-bypass");
+    for (name, script) in [("claude.sh", &claude), ("agy.sh", &agy)] {
+        let path = root.join(name);
+        fs::write(&path, script.as_bytes()).unwrap();
+        let status = Command::new("/bin/sh")
+            .arg("-n")
+            .arg(&path)
+            .status()
+            .expect("sh -n");
+        assert!(status.success(), "{name} failed sh -n");
+    }
+
+    // End-to-end: two Claude payloads 1s apart with changed rate_limits both post.
+    let data_file = root.join("store-v2.json");
+    let endpoint = hook_endpoint_path(&data_file);
+    let socket = root.join("hook.sock");
+    let (listener, rx) = HookListener::bind(&socket, None).expect("bind hook listener");
+    let script_path = root.join("claude.sh");
+    let session = "operon-bypass-test";
+    let token = "tok-bypass";
+    for (dur, used) in [(1000_u64, 12_u64), (2000_u64, 19_u64)] {
+        let payload = serde_json::json!({
+            "total_duration_ms": dur,
+            "rate_limits": { "five_hour": { "used_percentage": used, "resets_at": 1_900_000_000_u64 } }
+        })
+        .to_string();
+        let mut child = Command::new("/bin/bash")
+            .args(["--posix", script_path.to_str().unwrap()])
+            .env(HOOK_SESSION_ENV, session)
+            .env(HOOK_LAUNCH_ENV, token)
+            .env(HOOK_ENDPOINT_ENV, &endpoint)
+            .env(HOOK_SOCKET_ENV, &socket)
+            .env("TMPDIR", &root)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("run claude statusline");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+    let mut received = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while received.len() < 2 && std::time::Instant::now() < deadline {
+        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+            received.push(ev);
+        }
+    }
+    assert_eq!(
+        received.len(),
+        2,
+        "changed rate_limits must bypass throttle"
+    );
+    let second = parse_rate_limits(&received[1].payload).unwrap();
+    assert_eq!(second.five_hour.unwrap().used_percent, 19.0);
+    drop(listener);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_codex_scans_multiple_recent_rollouts_and_event_timestamp() {
+    let root = temporary_directory("codex-multi-rollout");
+    let codex = root.join("codex");
+    let prev_day = codex.join("sessions/2026/12/23");
+    let today = codex.join("sessions/2026/12/24");
+    fs::create_dir_all(&prev_day).unwrap();
+    fs::create_dir_all(&today).unwrap();
+
+    let with_window = serde_json::json!({
+        "timestamp": "2026-12-23T18:30:00Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "limit_id": "codex",
+                "primary": { "used_percent": 44.0, "resets_at": 1_900_000_000_u64 },
+                "plan_type": "plus"
+            }
+        }
+    })
+    .to_string();
+    let empty_today = serde_json::json!({
+        "timestamp": "2026-12-24T11:00:00Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "limit_id": "codex",
+                "primary": null,
+                "secondary": null,
+                "plan_type": "plus"
+            }
+        }
+    })
+    .to_string();
+    fs::write(
+        prev_day.join("rollout-prev.jsonl"),
+        format!("{with_window}\n"),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(
+        today.join("rollout-empty.jsonl"),
+        format!("{empty_today}\n"),
+    )
+    .unwrap();
+
+    let owner = UsageOwner {
+        agent: "codex".to_owned(),
+        account: None,
+    };
+    let facts = collect_plan_facts(&[PlanTarget {
+        owner: owner.clone(),
+        dir: codex,
+    }]);
+    let codex_facts = facts.get(&owner).expect("codex facts");
+    assert_eq!(
+        codex_facts
+            .limits
+            .as_ref()
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent,
+        44.0
+    );
+    assert_eq!(
+        codex_facts.read_at,
+        parse_iso8601_epoch("2026-12-23T18:30:00Z")
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_cache_round_trips_and_merge_keeps_existing_facts() {
+    let root = temporary_directory("plan-usage-cache");
+    let data_file = root.join("store-v2.json");
+    let owner = UsageOwner {
+        agent: "gemini".to_owned(),
+        account: None,
+    };
+    let limits = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 25.0,
+            resets_at: Some(1_900_000_000),
+        }),
+        seven_day: None,
+        buckets: vec![QuotaBucket {
+            key: "gemini-5h".to_owned(),
+            label: "5h".to_owned(),
+            pool: Some("Gemini".to_owned()),
+            window: UsageWindow {
+                used_percent: 25.0,
+                resets_at: Some(1_900_000_000),
+            },
+        }],
+        plan_tier: Some("Ultra".to_owned()),
+    };
+    let mut map = HashMap::new();
+    map.insert(owner.clone(), (limits.clone(), 1_800_000_000));
+    save_plan_usage_cache(&data_file, &map);
+    let loaded = load_plan_usage_cache(&data_file);
+    assert_eq!(loaded.get(&owner), Some(&(limits, 1_800_000_000)));
+
+    let mut app = test_app(data_file);
+    let codex_owner = UsageOwner {
+        agent: "codex".to_owned(),
+        account: None,
+    };
+    let mut initial = HashMap::new();
+    initial.insert(
+        codex_owner.clone(),
+        PlanFacts {
+            plan: Some("Plus".to_owned()),
+            limits: Some(RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 55.0,
+                    resets_at: Some(1_900_000_000),
+                }),
+                ..RateLimits::default()
+            }),
+            read_at: Some(1000),
+            ..PlanFacts::default()
+        },
+    );
+    app.merge_plan_facts(initial);
+    // Partial update without limits keeps the previously known limits and plan.
+    let mut partial = HashMap::new();
+    partial.insert(
+        codex_owner.clone(),
+        PlanFacts {
+            credits: Some(CodexCredits::Available),
+            read_at: Some(1100),
+            ..PlanFacts::default()
+        },
+    );
+    app.merge_plan_facts(partial);
+    let merged = app.plan_facts.get(&codex_owner).unwrap();
+    assert_eq!(merged.plan.as_deref(), Some("Plus"));
+    assert_eq!(merged.credits, Some(CodexCredits::Available));
+    assert_eq!(
+        merged
+            .limits
+            .as_ref()
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent,
+        55.0
+    );
+    assert!(app.last_plan_refreshed_at.is_some());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_meter_tracks_5h_24h_7d_token_windows_without_codex_double_count() {
+    let root = temporary_directory("meter-token-windows");
+    let codex_sessions = root.join("codex");
+    let claude_projects = root.join("claude/proj");
+    fs::create_dir_all(&codex_sessions).unwrap();
+    fs::create_dir_all(&claude_projects).unwrap();
+
+    let now_secs = parse_iso8601_epoch("2026-12-24T12:00:00Z").unwrap();
+    // Codex: turn_context + two token_count events where the second repeats total_token_usage.
+    let codex_lines = [
+        serde_json::json!({
+            "timestamp": "2026-12-24T11:00:00Z",
+            "type": "turn_context",
+            "payload": { "model": "gpt-6.1-sol" }
+        })
+        .to_string(),
+        serde_json::json!({
+            "timestamp": "2026-12-24T11:05:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": { "input_tokens": 1000, "cached_input_tokens": 200, "cache_write_input_tokens": 0, "output_tokens": 100 },
+                    "last_token_usage": { "input_tokens": 1000, "cached_input_tokens": 200, "cache_write_input_tokens": 0, "output_tokens": 100 }
+                }
+            }
+        })
+        .to_string(),
+        serde_json::json!({
+            "timestamp": "2026-12-24T11:06:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": { "input_tokens": 1000, "cached_input_tokens": 200, "cache_write_input_tokens": 0, "output_tokens": 100 },
+                    "last_token_usage": { "input_tokens": 1000, "cached_input_tokens": 200, "cache_write_input_tokens": 0, "output_tokens": 100 }
+                }
+            }
+        })
+        .to_string(),
+    ];
+    fs::write(
+        codex_sessions.join("r.jsonl"),
+        codex_lines.join("\n") + "\n",
+    )
+    .unwrap();
+
+    // Claude: one recent (1h ago) and one older (12h ago).
+    let claude_lines = [
+        serde_json::json!({
+            "timestamp": "2026-12-24T11:00:00Z",
+            "type": "assistant",
+            "requestId": "req-1",
+            "message": { "id": "m-1", "model": "claude-sonnet-4-6", "usage": { "input_tokens": 100, "cache_read_input_tokens": 400, "cache_creation_input_tokens": 0, "output_tokens": 50 } }
+        })
+        .to_string(),
+        serde_json::json!({
+            "timestamp": "2026-12-24T00:00:00Z",
+            "type": "assistant",
+            "requestId": "req-2",
+            "message": { "id": "m-2", "model": "claude-sonnet-4-6", "usage": { "input_tokens": 200, "cache_read_input_tokens": 800, "cache_creation_input_tokens": 0, "output_tokens": 80 } }
+        })
+        .to_string(),
+    ];
+    fs::write(
+        claude_projects.join("s.jsonl"),
+        claude_lines.join("\n") + "\n",
+    )
+    .unwrap();
+
+    let mut index = MeterIndex::default();
+    let snap = index.refresh(
+        &[],
+        &MeterScan {
+            codex_sessions: &codex_sessions,
+            claude_projects: &root.join("claude"),
+            now_secs,
+            now: std::time::Instant::now(),
+            summary_budget: u64::MAX,
+        },
+    );
+    let codex = snap
+        .by_provider
+        .get(&CliProvider::Codex)
+        .expect("codex breakdown");
+    assert_eq!(
+        codex.last_5h.input_tokens, 1000,
+        "duplicate heartbeat must not double count"
+    );
+    assert_eq!(codex.last_5h.output_tokens, 100);
+    let claude = snap
+        .by_provider
+        .get(&CliProvider::Claude)
+        .expect("claude breakdown");
+    assert_eq!(claude.last_5h.input_tokens, 500);
+    assert_eq!(claude.last_24h.input_tokens, 1500);
+    assert_eq!(claude.last_7d.input_tokens, 1500);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_popover_opens_on_chip_click_and_wraps_user_statusline() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("usage-popover");
+        let mut app = test_app(root.join("store-v2.json"));
+        app.hooks_enabled = true;
+        app.hook_settings.statusline_mode = StatusLineMode::TelemetrySilent;
+        app.hook_installs.push(HookInstall {
+            provider: CliProvider::Claude,
+            state: HookInstallState::Installed,
+            statusline_state: StatusLineInstallState::UserOwned("~/.claude/statusline.sh".into()),
+            missing_accounts: Vec::new(),
+        });
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.agent = "claude".to_owned();
+        app.store.sessions.push(session);
+        app.meter.by_provider.insert(
+            CliProvider::Claude,
+            ProviderTokenBreakdown {
+                last_5h: TokenWindowTotals {
+                    calls: 3,
+                    input_tokens: 12_000,
+                    cached_tokens: 9_000,
+                    cache_write_tokens: 0,
+                    output_tokens: 1_500,
+                    cost_usd: 0.42,
+                },
+                last_24h: TokenWindowTotals {
+                    calls: 10,
+                    input_tokens: 50_000,
+                    cached_tokens: 35_000,
+                    cache_write_tokens: 0,
+                    output_tokens: 5_000,
+                    cost_usd: 1.80,
+                },
+                last_7d: TokenWindowTotals {
+                    calls: 40,
+                    input_tokens: 200_000,
+                    cached_tokens: 150_000,
+                    cache_write_tokens: 0,
+                    output_tokens: 20_000,
+                    cost_usd: 7.20,
+                },
+                latest_activity_at: Some(now()),
+            },
+        );
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        let mut raw_input = egui::RawInput::default();
+        raw_input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 820.0),
+        ));
+        let mut output = ctx.run_ui(raw_input.clone(), |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        for _ in 0..2 {
+            output = ctx.run_ui(raw_input.clone(), |ui| {
+                app.ui_topbar(ui);
+                app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+            });
+        }
+        let chip_rect = app.usage_strip_rect.expect("usage strip drawn");
+        let click_pos = chip_rect.center();
+        let mut press = raw_input.clone();
+        press.events = vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run_ui(press, |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        let mut release = raw_input.clone();
+        release.events = vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let output_open = ctx.run_ui(release, |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        assert!(app.usage_popover_open, "clicking chip opens popover");
+        let pop_out = ctx.run_ui(raw_input.clone(), |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        let _ = (output, output_open);
+        assert!(drawn_text_rect(&pop_out, |t| t.contains("AI プラン・使用量")).is_some());
+        assert!(drawn_text_rect(&pop_out, |t| t.contains("直近 5 時間")).is_some());
+        let wrap_rect = drawn_text_rect(&pop_out, |t| {
+            t.contains("既存 StatusLine をラップして自動取得を有効化")
+        })
+        .expect("wrap button shown")
+        .center();
+        let mut wp = raw_input.clone();
+        wp.events = vec![
+            egui::Event::PointerMoved(wrap_rect),
+            egui::Event::PointerButton {
+                pos: wrap_rect,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run_ui(wp, |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        let mut wr = raw_input.clone();
+        wr.events = vec![egui::Event::PointerButton {
+            pos: wrap_rect,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let _ = ctx.run_ui(wr, |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        assert_eq!(
+            app.hook_settings.statusline_mode,
+            StatusLineMode::WrapExisting
+        );
+        fs::remove_dir_all(&root).ok();
+    });
 }

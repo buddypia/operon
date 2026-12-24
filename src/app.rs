@@ -174,6 +174,7 @@ pub(crate) enum BackgroundKey {
     /// Reading local session logs for live token/cost telemetry (change 333).
     MeterRefresh,
     PlanUsageRefresh,
+    PlanUsageCacheSave,
     /// A click's text for one agent's pane (change 342).
     AgentSend(Uuid),
     /// Stopping the unused sessions the person confirmed (change 392).
@@ -431,6 +432,7 @@ pub(crate) enum BackgroundResult {
     },
     MeterRefreshed(MeterSnapshot),
     PlanUsageRefreshed(HashMap<UsageOwner, PlanFacts>),
+    PlanUsageCacheSaved,
     OrphanedTmuxSessions(UiResult<Vec<OrphanedTmuxSession>>),
     OrphanAdopted {
         orphan: OrphanedTmuxSession,
@@ -931,15 +933,15 @@ pub(crate) struct OperonApp {
     /// Looking through one session's scrollback. Per session, and not
     /// persisted: a search is a question being asked right now.
     pub(crate) terminal_search: HashMap<Uuid, TerminalSearch>,
-    /// What each account's CLI last said about its limits through the status
-    /// line, and when it said it. Keyed by account so two logins of one CLI
-    /// never overwrite each other. Not persisted: a percentage is true for
-    /// minutes, and one read from a previous run would be drawn as current.
-    pub(crate) account_limits: HashMap<UsageOwner, (RateLimits, Instant)>,
-    /// What each login's files say about its plan (name, credits, Codex
-    /// windows), refreshed on a background worker.
+    /// What each account's CLI last said about its limits (epoch seconds),
+    /// cached on disk so restarts keep recent readings visible.
+    pub(crate) account_limits: HashMap<UsageOwner, (RateLimits, u64)>,
     pub(crate) plan_facts: HashMap<UsageOwner, PlanFacts>,
     pub(crate) last_plan_poll: Option<Instant>,
+    pub(crate) last_plan_refreshed_at: Option<u64>,
+    pub(crate) usage_popover_open: bool,
+    pub(crate) usage_popover_focus: Option<UsageOwner>,
+    pub(crate) usage_strip_rect: Option<egui::Rect>,
     /// Where a path seen in output actually is, once. `None` means it was
     /// looked for and is not a file, which is as worth remembering as a hit:
     /// output repeats itself, and the answer does not change while a session
@@ -1335,6 +1337,7 @@ impl OperonApp {
         let remote_settings = load_remote_settings(&data_file);
         let remote_audit_entries = read_recent_audit_entries(&data_file, 20);
         let remote_relay_url_draft = remote_settings.relay_url.clone();
+        let account_limits = load_plan_usage_cache(&data_file);
         let mut app = Self {
             _instance_locks: Vec::new(),
             store,
@@ -1538,9 +1541,13 @@ impl OperonApp {
             ports_generation: 0,
             pending_port_stop: None,
             terminal_search: HashMap::new(),
-            account_limits: HashMap::new(),
+            account_limits,
             plan_facts: HashMap::new(),
             last_plan_poll: None,
+            last_plan_refreshed_at: None,
+            usage_popover_open: false,
+            usage_popover_focus: None,
+            usage_strip_rect: None,
             resolved_paths: HashMap::new(),
             resolved_paths_generation: 0,
             touched_files_cache: None,
@@ -2983,7 +2990,11 @@ impl OperonApp {
                 BackgroundResult::PlanUsageRefreshed(facts) => {
                     self.background_tasks
                         .remove(&BackgroundKey::PlanUsageRefresh);
-                    self.plan_facts = facts;
+                    self.merge_plan_facts(facts);
+                }
+                BackgroundResult::PlanUsageCacheSaved => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::PlanUsageCacheSave);
                 }
                 BackgroundResult::OrphanedTmuxSessions(result) => {
                     self.background_tasks.remove(&BackgroundKey::RecoveryScan);
@@ -4488,19 +4499,7 @@ impl OperonApp {
         // it is not gated on a launch token — a pane that outlived this process
         // still knows the true numbers.
         if event.event == STATUSLINE_EVENT {
-            if let Some(limits) = parse_rate_limits(&event.payload) {
-                let account = self
-                    .store
-                    .sessions
-                    .iter()
-                    .find(|session| session.tmux_name == event.session)
-                    .and_then(|session| self.accounts.account_of_session(session.id));
-                let owner = UsageOwner {
-                    agent: event.source.agent().to_owned(),
-                    account,
-                };
-                self.account_limits.insert(owner, (limits, Instant::now()));
-            }
+            self.record_statusline_limits(&event);
             if let Some(hint) = extract_hook_workspace_hint(&event) {
                 if let Some(session_id) = self
                     .store
@@ -4544,8 +4543,11 @@ impl OperonApp {
         if let Some(hint) = workspace_hint {
             if event.event == "Stop" {
                 self.meter_jobs.recheck_workspace(session_id);
+                self.last_plan_poll = None;
             }
             self.request_session_workspace_sync(session_id, hint);
+        } else if event.event == "Stop" {
+            self.last_plan_poll = None;
         }
         let Some(reading) = normalise_hook_event(&event) else {
             return;
@@ -7407,6 +7409,9 @@ impl eframe::App for OperonApp {
         self.handle_app_shortcuts(ctx);
         if self.command_palette_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.close_command_palette();
+        } else if self.usage_popover_open && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            self.usage_popover_open = false;
         }
         // The pane drawn last frame; this frame's panes name it again.
         let terminal_drop_target = self.terminal_drop_target.take();
@@ -7453,6 +7458,7 @@ impl eframe::App for OperonApp {
             );
         }
         self.ui_brief_notice_toast(ctx, palette);
+        self.ui_account_usage_popover(ctx, palette);
         self.ui_command_palette(ctx);
         self.ui_launch_sheet(ctx);
         self.ui_folder_picker(ctx);
