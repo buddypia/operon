@@ -17,10 +17,74 @@ use std::io::{Seek, SeekFrom};
 
 /// Whose limits a reading is: one CLI under one account, `None` being the
 /// machine's own login.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct UsageOwner {
     pub(crate) agent: String,
     pub(crate) account: Option<Uuid>,
+}
+
+/// Filename beside the store holding the last known status-line limits so
+/// restarting Operon keeps showing recent readings until the next turn.
+pub(crate) const PLAN_USAGE_CACHE_FILE_NAME: &str = "plan-usage-cache.json";
+const PLAN_USAGE_CACHE_MAX_BYTES: u64 = 256 * 1024;
+const CODEX_RECENT_DAY_DIRS: usize = 7;
+const CODEX_RECENT_ROLLOUTS: usize = 16;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PlanUsageCacheEntry {
+    owner: UsageOwner,
+    limits: RateLimits,
+    recorded_at: u64,
+}
+
+pub(crate) fn plan_usage_cache_path(data_file: &Path) -> PathBuf {
+    data_file
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(PLAN_USAGE_CACHE_FILE_NAME)
+}
+
+pub(crate) fn load_plan_usage_cache(data_file: &Path) -> HashMap<UsageOwner, (RateLimits, u64)> {
+    let path = plan_usage_cache_path(data_file);
+    let Ok(file) = fs::File::open(&path) else {
+        return HashMap::new();
+    };
+    let mut text = String::new();
+    if file
+        .take(PLAN_USAGE_CACHE_MAX_BYTES)
+        .read_to_string(&mut text)
+        .is_err()
+    {
+        return HashMap::new();
+    }
+    let Ok(entries) = serde_json::from_str::<Vec<PlanUsageCacheEntry>>(&text) else {
+        return HashMap::new();
+    };
+    entries
+        .into_iter()
+        .map(|entry| (entry.owner, (entry.limits, entry.recorded_at)))
+        .collect()
+}
+
+pub(crate) fn save_plan_usage_cache(
+    data_file: &Path,
+    limits: &HashMap<UsageOwner, (RateLimits, u64)>,
+) {
+    let entries: Vec<PlanUsageCacheEntry> = limits
+        .iter()
+        .map(|(owner, (rate_limits, recorded_at))| PlanUsageCacheEntry {
+            owner: owner.clone(),
+            limits: rate_limits.clone(),
+            recorded_at: *recorded_at,
+        })
+        .collect();
+    let Ok(encoded) = serde_json::to_vec(&entries) else {
+        return;
+    };
+    let path = plan_usage_cache_path(data_file);
+    if let Ok(outcome) = write_file_atomically(&path, &encoded) {
+        outcome.accept_best_effort_dir_sync();
+    }
 }
 
 /// Codex's prepaid credit state, as its rollout reports it.
@@ -133,36 +197,74 @@ pub(crate) fn parse_claude_profile(value: &serde_json::Value) -> PlanFacts {
 const CODEX_TAIL_BYTES: u64 = 512 * 1024;
 
 fn read_codex_plan(dir: &Path) -> Option<PlanFacts> {
-    let path = newest_codex_rollout(&dir.join("sessions"))?;
-    let mut file = fs::File::open(&path).ok()?;
+    let rollouts = recent_codex_rollouts(&dir.join("sessions"), CODEX_RECENT_ROLLOUTS);
+    let mut best_facts: Option<PlanFacts> = None;
+    for (modified, path) in rollouts {
+        let fallback_written = modified
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let Some(facts) = read_codex_rollout_facts(&path, fallback_written) else {
+            continue;
+        };
+        if facts.limits.is_some() {
+            // Prefer the freshest rollout that actually carries percentage windows.
+            return Some(facts);
+        }
+        if best_facts.is_none() {
+            best_facts = Some(facts);
+        }
+    }
+    best_facts
+}
+
+fn read_codex_rollout_facts(path: &Path, fallback_written: u64) -> Option<PlanFacts> {
+    let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let written = file
-        .metadata()
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_secs();
     let start = len.saturating_sub(CODEX_TAIL_BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
     file.take(CODEX_TAIL_BYTES).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    text.lines()
-        .rev()
-        .filter(|line| line.contains("\"rate_limits\""))
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|event| {
-            let payload = event.get("payload")?;
-            (payload.get("type")?.as_str()? == "token_count")
-                .then(|| parse_codex_rate_limits(payload.get("rate_limits")?, written))?
-        })
+    let mut best_without_limits: Option<PlanFacts> = None;
+    for line in text.lines().rev() {
+        if !line.contains("\"rate_limits\"") {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(payload) = event.get("payload") else {
+            continue;
+        };
+        if payload.get("type").and_then(serde_json::Value::as_str) != Some("token_count") {
+            continue;
+        }
+        let written = event
+            .get("timestamp")
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_iso8601_epoch)
+            .unwrap_or(fallback_written);
+        let Some(limits_json) = payload.get("rate_limits") else {
+            continue;
+        };
+        let Some(facts) = parse_codex_rate_limits(limits_json, written) else {
+            continue;
+        };
+        if facts.limits.is_some() {
+            return Some(facts);
+        }
+        if best_without_limits.is_none() {
+            best_without_limits = Some(facts);
+        }
+    }
+    best_without_limits
 }
 
-/// The newest rollout file under `sessions/YYYY/MM/DD/`, looking only at the
-/// latest day directory that holds one.
-fn newest_codex_rollout(sessions: &Path) -> Option<PathBuf> {
+/// Up to `limit` newest rollout files across the most recent day directories
+/// under `sessions/YYYY/MM/DD/`, sorted by modification time descending.
+fn recent_codex_rollouts(sessions: &Path, limit: usize) -> Vec<(SystemTime, PathBuf)> {
     fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
@@ -175,27 +277,29 @@ fn newest_codex_rollout(sessions: &Path) -> Option<PathBuf> {
         dirs.reverse();
         dirs
     }
-    for year in sorted_dirs(sessions) {
+    let mut found: Vec<(SystemTime, PathBuf)> = Vec::new();
+    let mut days_checked = 0usize;
+    'outer: for year in sorted_dirs(sessions) {
         for month in sorted_dirs(&year) {
             for day in sorted_dirs(&month) {
-                let newest = fs::read_dir(&day)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-                    .filter_map(|path| {
-                        let modified = fs::metadata(&path).ok()?.modified().ok()?;
-                        Some((modified, path))
-                    })
-                    .max_by_key(|(modified, _)| *modified);
-                if let Some((_, path)) = newest {
-                    return Some(path);
+                days_checked += 1;
+                for entry in fs::read_dir(&day).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "jsonl") {
+                        if let Ok(modified) = fs::metadata(&path).and_then(|m| m.modified()) {
+                            found.push((modified, path));
+                        }
+                    }
+                }
+                if days_checked >= CODEX_RECENT_DAY_DIRS && !found.is_empty() {
+                    break 'outer;
                 }
             }
         }
     }
-    None
+    found.sort_by_key(|(modified, _)| Reverse(*modified));
+    found.truncate(limit);
+    found
 }
 
 /// Read a Codex `rate_limits` object. `written` (epoch seconds) anchors the
@@ -220,11 +324,12 @@ pub(crate) fn parse_codex_rate_limits(
             .and_then(serde_json::Value::as_f64)?;
         let resets_at = window
             .get("resets_at")
-            .and_then(serde_json::Value::as_u64)
+            .and_then(parse_reset_timestamp)
             .or_else(|| {
                 window
                     .get("resets_in_seconds")
                     .and_then(serde_json::Value::as_u64)
+                    .filter(|secs| *secs > 0)
                     .map(|secs| written.saturating_add(secs))
             });
         Some(UsageWindow {
@@ -237,6 +342,8 @@ pub(crate) fn parse_codex_rate_limits(
     let rate_limits = (five_hour.is_some() || seven_day.is_some()).then_some(RateLimits {
         five_hour,
         seven_day,
+        buckets: Vec::new(),
+        plan_tier: None,
     });
     let credits = limits.get("credits").and_then(|credits| {
         if credits
