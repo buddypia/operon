@@ -59,9 +59,9 @@ cargo run --release
 bash scripts/package-macos.sh
 ```
 
-スクリプトは最初に `cargo fmt --check`・`cargo test --locked`・
-`cargo clippy --locked -- -D warnings` を実行し、続いて依存関係を固定した状態で
-ビルドして `dist/Operon.app` を作ります。`/Applications` には触れないため、
+スクリプトは最初に `cargo fmt --check` と `cargo clippy --locked -- -D warnings` を実行し、続いて
+依存関係を固定した状態でビルドして `dist/Operon.app` を作ります。`--full` を付けると
+`cargo test --locked` も先に実行します。`/Applications` には触れないため、
 必要なら bundle を自分でコピーしてください。
 
 この bundle は **ad-hoc 署名** です。ビルドした Mac では動きますが、Developer ID での
@@ -637,7 +637,7 @@ Operon knowledge search "query" [--limit N] [--json]
 自分でデプロイしたリレー（[リレーのガイド](../relay/README.md)）を通して、[iPhone アプリ](../ios/README.md)か
 モバイル Web アプリからセッションを操作できます。
 
-1. **リレー URL** を入力して保存します。
+1. **リレー URL** を入力して保存します。リレーにオーナーのログインを設定した場合は、**デプロイトークン（任意）** も必要です。
 2. **操作権限** を **読み取り専用**・**対話と承認**・**フル操作** から選びます。
 3. **ペアリング QR を表示** を押し、スマートフォンで読み取ります。コードは 1 回だけ使え、300 秒で期限が切れます。
 

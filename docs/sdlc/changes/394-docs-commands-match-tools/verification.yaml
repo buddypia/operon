@@ -1,0 +1,10 @@
+# Change 394's evidence. F1: the guides name the pairing button and the deploy
+# token as Operon draws them. F2: the manuals say which gates packaging runs. I1
+# breaks each side of both in turn. The `cf` commands are held by
+# relay/tests/docs.test.mjs, which CI runs with the relay's own tests.
+digest: "05fc86bc15c796f5"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked docs_394_the_guides_name_the_remote_controls_operon_draws
+  - F2 empirical-test :: cargo test --locked docs_394_the_manuals_say_which_gates_packaging_runs
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/394-docs-commands-match-tools/mutations.py

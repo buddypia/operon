@@ -60,9 +60,9 @@ cargo run --release
 bash scripts/package-macos.sh
 ```
 
-스크립트는 먼저 `cargo fmt --check`, `cargo test --locked`,
-`cargo clippy --locked -- -D warnings`를 실행한 다음, 의존성을 고정한 상태로 빌드해
-`dist/Operon.app`을 만듭니다. `/Applications`는 건드리지 않으므로 필요하면 번들을 직접 복사하세요.
+스크립트는 먼저 `cargo fmt --check`와 `cargo clippy --locked -- -D warnings`를 실행한 다음,
+의존성을 고정한 상태로 빌드해 `dist/Operon.app`을 만듭니다. `--full`을 붙이면
+`cargo test --locked`도 먼저 실행합니다. `/Applications`는 건드리지 않으므로 필요하면 번들을 직접 복사하세요.
 
 이 번들은 **ad-hoc 서명**입니다. 빌드한 Mac에서는 실행되지만 Developer ID로 서명되거나 공증
 (notarization)되지 않았습니다. 다른 Mac에서는 Gatekeeper가 처음에 실행을 거부합니다.
@@ -629,7 +629,7 @@ Operon knowledge search "query" [--limit N] [--json]
 릴레이([릴레이 안내](../relay/README.md))를 거쳐 [iPhone 앱](../ios/README.md)이나 모바일 웹 앱에서 세션을 조작할 수
 있습니다.
 
-1. **릴레이 URL**을 입력하고 저장합니다.
+1. **릴레이 URL**을 입력하고 저장합니다. 릴레이에 소유자 로그인을 설정했다면 **배포 토큰(선택 사항)** 값도 필요합니다.
 2. **권한 모드**를 **읽기 전용**, **대화 및 승인**, **전체 제어** 중에서 고릅니다.
 3. **페어링 QR 표시**를 누르고 휴대전화로 읽습니다. 코드는 한 번만 쓸 수 있고 300초 뒤 만료됩니다.
 
