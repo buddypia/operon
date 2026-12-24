@@ -1,0 +1,8 @@
+# Change 389's evidence. F1: the relay declares, locks and configures the one dev
+# server `cf dev` needs, and its README says how to start it. I1 undoes each part
+# in turn.
+digest: "c147d4d19f094b5e"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked relay_389_npm_run_dev_has_the_dev_server_cf_needs
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/389-relay-dev-server/mutations.py

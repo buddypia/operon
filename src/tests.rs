@@ -127965,3 +127965,37 @@ pub(crate) fn column_384_a_filter_that_lists_the_project_stays() {
     app.apply_column_project_folder(Some(path));
     assert!(!app.has_session_filters(), "nothing of alpha's matches");
 }
+
+/// `cf dev` runs whichever dev server the project declares and ships none
+/// itself, so the relay's `npm run dev` stopped with "No Cloudflare dev server
+/// is installed". It refuses two as well, so Wrangler may not join the plugin.
+#[test]
+pub(crate) fn relay_389_npm_run_dev_has_the_dev_server_cf_needs() {
+    let relay = Path::new(env!("CARGO_MANIFEST_DIR")).join("relay");
+    let read = |file: &str| fs::read_to_string(relay.join(file)).unwrap_or_default();
+    let manifest: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap();
+    let lock: serde_json::Value = serde_json::from_str(&read("package-lock.json")).unwrap();
+    assert_eq!(manifest["scripts"]["dev"], "cf dev");
+    for package in ["@cloudflare/vite-plugin", "vite"] {
+        let declared = &manifest["devDependencies"][package];
+        assert!(declared.is_string(), "relay/package.json lacks {package}");
+        assert_eq!(
+            &lock["packages"][""]["devDependencies"][package], declared,
+            "relay/package-lock.json is behind package.json on {package}"
+        );
+    }
+    for group in ["dependencies", "devDependencies"] {
+        assert!(
+            manifest[group].get("wrangler").is_none(),
+            "cf dev refuses a project with two dev servers"
+        );
+    }
+    assert!(
+        read("vite.config.ts").contains("plugins: [cloudflare()]"),
+        "without the plugin Vite serves the pages and never runs the Worker"
+    );
+    assert!(
+        read("README.md").contains("npm run dev         # Local dev server"),
+        "relay/README.md does not say how to run the relay locally"
+    );
+}
