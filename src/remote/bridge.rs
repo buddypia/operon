@@ -1,4 +1,4 @@
-use crate::remote::agent_view::{extract_agent_digest, redact_remote_secrets};
+use crate::remote::agent_view::{approval_inputs, extract_agent_digest, redact_remote_secrets};
 use crate::remote::config::*;
 use crate::remote::crypto::*;
 use crate::remote::protocol::*;
@@ -925,12 +925,56 @@ fn handle_peer_frame(
                     let _ = append_audit_entry(&rt.data_file, &entry);
                     let _ = event_tx.send(BridgeEvent::AuditLogged(entry));
                 }
+            } else {
+                let (event, entry) =
+                    refuse_unreadable_command(&plaintext, &peer.client_id, &peer.device_name);
+                send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &event);
+                rt.record_audit(event_tx, entry);
             }
             rt.peers
                 .insert(peer_id.to_owned(), PeerState::Established(peer));
         }
         None => {}
     }
+}
+
+/// The answer to a command this host cannot read, and its audit entry. Dropping
+/// it in silence is how every choice made on a phone went missing with nothing
+/// to see on either side (change 396). Only the command's type is logged: the
+/// rest may hold what the person typed.
+pub(crate) fn refuse_unreadable_command(
+    plaintext: &[u8],
+    client_id: &Uuid,
+    device_name: &str,
+) -> (RemoteEvent, AuditEntry) {
+    let command: serde_json::Value = serde_json::from_slice(plaintext).unwrap_or_default();
+    let field = |name: &str| command[name].as_str().unwrap_or_default();
+    let kind: String = field("type")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect();
+    (
+        RemoteEvent::CommandResult {
+            request_id: field("request_id").to_owned(),
+            ok: false,
+            code: Some("UNREADABLE_COMMAND".to_owned()),
+            message: Some(
+                tr("Mac の Operon がこの操作を読み取れませんでした。Mac と iPhone の両方を最新版にしてください")
+                    .to_owned(),
+            ),
+            created_id: None,
+        },
+        AuditEntry {
+            timestamp: crate::now(),
+            client_id: client_id.to_string(),
+            device_name: device_name.to_owned(),
+            action: "unreadable_command".to_owned(),
+            target_session: None,
+            allowed: false,
+            detail: format!("Could not read a command of type {kind:?}"),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1198,7 +1242,14 @@ pub(crate) fn execute_remote_command_with_redaction(
                     device_name,
                 );
             };
-            let result = target_host.send_input(&entry.tmux_name, &action.to_terminal_inputs());
+            // Read again now: the screen the client chose from may be gone.
+            let result = target_host
+                .capture_with_cursor(&entry.tmux_name)
+                .and_then(|screen| {
+                    approval_inputs(&screen.output, &entry.state, *action)
+                        .map_err(|reason| anyhow!(reason))
+                })
+                .and_then(|inputs| target_host.send_input(&entry.tmux_name, &inputs));
             command_outcome_with_audit(
                 request_id,
                 *session_id,

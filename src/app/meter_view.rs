@@ -797,7 +797,12 @@ impl OperonApp {
             ui.separator();
             ui.add_space(SPACE_XS);
             ui.label(RichText::new(tr("Worktree・ブランチ連動")).strong());
-            let mut prefs_changed = false;
+            let mut prefs_changed = ui
+                .checkbox(
+                    &mut self.hook_settings.inherit_tab_folder,
+                    tr("新しいタブをプロジェクト直下ではなく現在のセッションのフォルダで開く"),
+                )
+                .changed();
             if ui
                 .checkbox(
                     &mut self.hook_settings.auto_rename_tab_on_worktree,

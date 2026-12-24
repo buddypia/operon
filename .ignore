@@ -1,0 +1,7 @@
+# Read by ripgrep and the searches built on it, not by git. The records of
+# finished changes are four fifths of the tracked files, and a search for how
+# something works today returned mostly how it used to be. They stay in the
+# repository: open one by its number (`ls docs/sdlc/changes | grep ^295`), or
+# search them all with `rg --no-ignore`.
+/docs/sdlc/changes/[0-2][0-9][0-9]-*/
+/docs/sdlc/changes/3[0-5][0-9]-*/

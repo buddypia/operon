@@ -3,7 +3,7 @@
 state:
   route: "bugfix"
   stage: "test"
-  status: "reviewing"
+  status: "done"
   attempts: "1 3"
   questions: "0 7"
   autonomy: "supervised"
@@ -13,9 +13,9 @@ state:
   features: "new-session agents-cli"
   remaining: "none"
 
-resume: "Check the full suite and launch proof in CI before merge."
+resume: "Landed through PR #89, whose head c4bff16 passed CI; nothing is left to do."
 
 contract:
-  three-gates: "machine pending fmt, clippy and 11 targeted tests passed locally. Full suite pending CI after correcting this record."
+  three-gates: "machine passed fmt, clippy and 11 targeted tests passed locally; the full suite passed in CI on c4bff16 (PR #89)"
   release-binary: "machine passed release source changed, rebuild Operon after landing."
   guards-verified-by-mutation: "machine passed The focused test rejected a single peel and a prompt with an appended marker."
