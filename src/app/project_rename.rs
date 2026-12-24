@@ -44,25 +44,32 @@ pub(crate) fn workspace_inline_name_editor(
         *needs_focus = false;
         return None;
     }
-    let ime_event = ui.input(|i| {
-        i.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Ime(egui::ImeEvent::Preedit { .. } | egui::ImeEvent::Commit(_))
-            )
-        })
+    rename_decision(ui, &editor)
+}
+
+/// The one rule every rename editor ends by: `Some(true)` saves, `Some(false)`
+/// cancels. Leaving the field saves, so a typed name is not lost to a click.
+/// An Esc beside the input method's own events ends a conversion, not the
+/// rename, and the field asks for the keyboard egui took back.
+pub(crate) fn rename_decision(ui: &egui::Ui, editor: &egui::Response) -> Option<bool> {
+    let (escape, ime) = ui.input(|input| {
+        (
+            input.key_pressed(egui::Key::Escape),
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Ime(egui::ImeEvent::Preedit { .. } | egui::ImeEvent::Commit(_))
+                )
+            }),
+        )
     });
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if ime_event {
-            editor.request_focus();
-            None
-        } else {
-            Some(false)
-        }
-    } else if editor.lost_focus() {
-        Some(true)
-    } else {
+    if escape && ime {
+        editor.request_focus();
         None
+    } else if escape {
+        Some(false)
+    } else {
+        editor.lost_focus().then_some(true)
     }
 }
 

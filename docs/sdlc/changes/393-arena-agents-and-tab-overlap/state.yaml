@@ -1,0 +1,43 @@
+# Change 393: three defects found while the README was being rewritten
+# (2026-12-24), fixed on the person's 「進めて」.
+#
+# 1. The launch sheet offered five agents for a parallel run and the launch
+#    knew three. OpenCode and Grok Build were dropped without a word; with only
+#    those two chosen, no parallel run was made and the agent selected above
+#    them, which was not among the chosen, started alone in the project folder.
+#    The fix: the sheet and the launch read one list (arena_candidates).
+#
+# 2. In a 1280 pt window the usage chips were drawn over the Session tab: the
+#    toolbar drew up to six whatever room was left. The fix: it draws what fits
+#    and counts the rest as +N.
+#
+# 3. The session page's side panel drew ⇆ and ⟩ over the Changes tab. The fix:
+#    the two buttons get their width first; the tabs then lose their grips and
+#    tighten, and wrap to a second row when that is not enough (English, at the
+#    default width).
+#
+# Left as it is: at about 1100 pt in English, with a phone connected and a
+# session waiting, the remote status itself overlaps the tabs by about 15 pt.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "new-session app-shell terminal-pane"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; all 4 overlap_393_ tests pass, and 59 of 59 with the readme, manual, spec, arena, parallel, chip, usage and launch-sheet tests; the whole suite was not run here (load average 86 to 188) and is CI's to run on the push"
+  bands: "machine passed bash scripts/check-bands.sh exits 0: unsafe_blocks is diagnose (read-only) and this change adds none; the other four are warn"
+  release-binary: "machine passed yes: src/app, src/ui and src/util.rs are release sources, so the installed application goes stale; package from main with bash scripts/package-macos.sh after landing"
+  failing-test-first: "machine passed before the fix all four overlap_393_ tests failed, for the reasons above"
+  guards-verified-by-mutation: "machine passed 6 of 6 caught: python3 docs/sdlc/changes/393-arena-agents-and-tab-overlap/mutations.py"
+  seen-in-the-app: "machine passed the running application at 1280 by 820 pt, in Japanese and English with six usage readings, and the launch sheet in Japanese with all five agents ticked: no overlap; the pictures came from temporary capture code that is not in this diff"

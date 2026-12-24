@@ -1,7 +1,7 @@
 # The evidence for change 386. The template, with every field's meaning, is
 # docs/sdlc/templates/verification.yaml.
 #
-# R1 asks the landing gates and CI's choices about a repository of its own. R2
+# R1 asks the landing gates about a repository of its own. R2
 # is the merge gate's older test, on the rule where it now lives. R3 is the Stop
 # notice. I1 breaks each rule in turn; it runs the shell script directly, so it
 # compiles nothing.
@@ -9,7 +9,7 @@
 digest: "9bf760b0286b720c"
 
 obligations:
-  - R1 empirical-test :: cargo test --locked landing_386_records_close_and_evidence_is_run_once
+  - R1 empirical-test :: cargo test --locked landing_386_a_branch_closes_its_own_records
   - R2 empirical-test :: cargo test --locked merge_gate_refuses_branch_with_in_flight_state_yaml
   - R3 empirical-test :: cargo test --locked the_stop_notice_names_this_repositorys_landing
   - I1 empirical-mutation :: python3 docs/sdlc/changes/386-landing-through-pull-requests/mutations.py

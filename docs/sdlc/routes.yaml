@@ -1,11 +1,7 @@
-# Work-type routes. Stage 0 of the pipeline in docs/sdlc/README.md — the table
-# that decides which of the six stages a request must pass through before it is
-# allowed to be done.
+# Work-type routes: the stages a kind of request passes through before it is
+# done, and the ceiling on its attempts. `python3 scripts/change.py new` opens a
+# record from a row here.
 #
-# The kind of request decides the mandatory stages,
-# the ceiling on attempts, and whether a person has to sign it off.
-#
-# `.claude/skills/sdlc/SKILL.md` reads this file and must name every route in it.
 # `every_route_the_pipeline_offers_names_stages_that_exist` in src/tests.rs fails
 # when a route names a stage the pipeline does not have, loses its ceiling, or
 # points at a document that is not there — a route into nothing reads, from the
@@ -19,22 +15,13 @@
 #
 #   stages    comma-separated, in order, from: plan design build test deploy maintain
 #   attempts  how many times the closing gate may be failed before the session
-#             stops and writes handoff.md from docs/sdlc/templates/handoff.md
+#             stops and hands the change to a person, in its handoff.md
 #   gate      the check that closes the route
 #   requires  a document that must be satisfied on top of the gate, or `-`
-#   review    (history before change 242, whose method table now decides what
-#             evidence a route needs: docs/sdlc/verification-methods.yaml.
-#             Kept as five values because main's judge reads exactly five.)
-#             which reviewers must return a verdict on the diff before it merges:
-#             full  = both definitions in .claude/agents/
-#             craft = rust-reviewer
-#             none  = the deterministic checks alone
-#             scripts/check-review.sh widens this by the surfaces the diff
-#             actually touches; a route may ask for more, never for less.
-#
-# This column used to say `yes`/`no` for whether a person read the diff, and
-# change 035 replaced that with the reviewer set, because a change nobody got to
-# and a change that was approved left the repository in the same state.
+#   review    full, craft or none. It named the reviewers that had to sign until
+#             change 242; what evidence a route owes is in
+#             docs/sdlc/verification-methods.yaml now. scripts/check-review.sh
+#             still refuses a row without one of the three words.
 #
 # The ceilings are deliberately small. An agent that has failed the same gate
 # three times is not one attempt away; it is missing something, and the handoff
@@ -48,9 +35,9 @@
 # a route row as five positional values and passes over anything else, so a
 # sixth value does not extend this table, it empties it — and a route readable
 # on neither side of a diff is exit 2 for every commit carrying code. Change 064
-# added a sixth column and change 066 took it back out; lesson 039 is the
-# account. `every_route_row_is_the_width_the_gate_that_judges_commits_reads`
-# says so before the commit is attempted rather than after.
+# added a sixth column and change 066 took it back out.
+# `every_route_row_is_the_width_the_gate_that_judges_commits_reads` says so
+# before the commit is attempted rather than after.
 #
 # The review-round ceiling that column was carrying lives in
 # `docs/sdlc/review-rounds.yaml`, keyed by the same route names. A file the
@@ -58,7 +45,7 @@
 # cannot.
 
 routes:
-  # Adds behaviour a user can see. The full pipeline, and both reviewers.
+  # Adds behaviour a user can see. The full pipeline.
   feature: "plan,design,build,test,deploy 3 .claude/hooks/gate-commit.sh - full"
 
   # Changes behaviour that already exists. No deploy stage of its own: it ships
@@ -70,8 +57,8 @@ routes:
   # is the ceremony that gets pipelines abandoned.
   bugfix: "build,test 3 .claude/hooks/gate-commit.sh - craft"
 
-  # Behaviour must be provably unchanged, which is what the reviewer is for: a
-  # refactor whose tests changed is not a refactor.
+  # Behaviour must be provably unchanged: a refactor whose tests changed is not a
+  # refactor.
   refactor: "build,test 2 .claude/hooks/gate-commit.sh - craft"
 
   # A shorter ceiling on purpose. Two failed attempts at a security fix is a
@@ -84,5 +71,5 @@ routes:
   docs: "build 2 .claude/hooks/gate-commit.sh - none"
 
   # Very small internal changes (<=2 files, <=20 LOC), typo fixes, or single-test
-  # adjustments. Gated by deterministic tests; review subagents waived.
+  # adjustments. Gated by deterministic tests.
   trivial: "build,test 1 .claude/hooks/gate-commit.sh - none"

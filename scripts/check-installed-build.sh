@@ -54,8 +54,7 @@ packager="$repo_root/scripts/package-macos.sh"
 release_sources=(src Cargo.toml Cargo.lock ':(exclude)src/tests.rs')
 
 # The stamp key is read out of the packager rather than spelled again here. The
-# packager writes it; this script only has to find it. `.claude/rules/identifiers.md`
-# applied to a pair of shell scripts.
+# packager writes it; this script only has to find it.
 #
 # Guarded by a readability test rather than left to `set -e`. Measured against
 # the version before this guard: with the packager missing, `sed` printed its own

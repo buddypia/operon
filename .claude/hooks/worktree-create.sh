@@ -12,8 +12,8 @@
 #
 # The tree is detached at the HEAD of the directory the session is in, so a
 # verifier spawned from a change's worktree has that change checked out, and
-# no branch is created that would need deleting. `target/` is seeded from the
-# main checkout as `make wt.new` does. Claude Code does not run WorktreeRemove
+# no branch is created that would need deleting. `target/` is seeded by
+# scripts/seed-target.sh, as in `make wt.new`. Claude Code does not run WorktreeRemove
 # for a subagent's tree; the landing cleanup sweeps them
 # (sweepAgentWorktrees in .claude/scripts/create-pr/ops.mjs).
 #

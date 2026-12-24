@@ -36,6 +36,49 @@ impl std::fmt::Display for CommandCancelled {
 
 impl std::error::Error for CommandCancelled {}
 
+/// `fresh`, a command nothing has been set on yet, naming its program by the
+/// absolute path the runtime `PATH` finds it at (change 381).
+///
+/// `std` starts a child with `posix_spawn` only while it can leave the lookup
+/// to the caller: a child given a `PATH` of its own and a bare program name is
+/// started with `fork`, and for as long as a `fork` takes every other thread's
+/// allocator waits. Once `apply_runtime_command_path` has a `PATH` to hand on,
+/// that was every tmux and git this crate ran — a fifth of the main thread's
+/// time with a handful of sessions open. A program that is not on the path
+/// stays as it was and fails as it did.
+pub(crate) fn on_command_path(fresh: Command) -> Command {
+    match current_command_path_override() {
+        Some(path) => on_path(fresh, &path),
+        None => fresh,
+    }
+}
+
+pub(crate) fn on_path(fresh: Command, path: &std::ffi::OsStr) -> Command {
+    let program = Path::new(fresh.get_program());
+    if program.components().count() != 1 {
+        return fresh;
+    }
+    std::env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(program))
+        .find(|candidate| {
+            fs::metadata(candidate)
+                .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+        })
+        .map_or(fresh, Command::new)
+}
+
+fn apply_runtime_command_path(command: &mut Command) {
+    let caller_set_path = command
+        .get_envs()
+        .any(|(key, _)| key == std::ffi::OsStr::new("PATH"));
+    if !caller_set_path {
+        if let Some(path) = current_command_path_override() {
+            command.env("PATH", path);
+        }
+    }
+}
+
 /// `run_command_with_output_limit`, plus a flag another thread sets to kill the
 /// child: the model download's 「中止」 and app exit (change 157). The poll
 /// below never sleeps past 25 ms, so the child dies within that of the flag.
@@ -48,17 +91,6 @@ impl std::error::Error for CommandCancelled {}
 /// for as long as the grandchild lived. The child leads a process group of its
 /// own, so a kill reaches what it started; and the output is read only until a
 /// deadline, so a holder that left the group cannot keep the call either.
-fn apply_runtime_command_path(command: &mut Command) {
-    let caller_set_path = command
-        .get_envs()
-        .any(|(key, _)| key == std::ffi::OsStr::new("PATH"));
-    if !caller_set_path {
-        if let Some(path) = current_command_path_override() {
-            command.env("PATH", path);
-        }
-    }
-}
-
 pub(crate) fn run_command_cancellable(
     command: &mut Command,
     timeout: Duration,
@@ -197,12 +229,17 @@ pub(crate) fn run_command_cancellable(
 }
 
 pub(crate) fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Result<Output> {
-    let limited = run_command_with_output_limit(
+    complete_output(run_command_with_output_limit(
         command,
         timeout,
         COMMAND_OUTPUT_MAX_BYTES,
         COMMAND_ERROR_MAX_BYTES,
-    )?;
+    )?)
+}
+
+/// What a caller that did not name a limit is given: output past the safety
+/// limit is an error rather than a silently shorter answer.
+pub(crate) fn complete_output(limited: LimitedCommandOutput) -> Result<Output> {
     if limited.stdout_truncated {
         return Err(anyhow!(tf!(
             "コマンド出力が安全上限の {p0} KiB を超えました",
@@ -495,6 +532,10 @@ impl StreamingChild {
         self.stdout.take()
     }
 
+    pub(crate) fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
+        self.stdin.take()
+    }
+
     pub(crate) fn shutdown(&mut self) {
         let _ = self.stdin.take();
         let Some(mut child) = self.child.take() else {
@@ -558,29 +599,14 @@ pub(crate) struct PtyChild {
 }
 
 impl PtyChild {
-    /// Clones the PTY master descriptor into a `std::fs::File` for the
-    /// background reader loop.
-    pub(crate) fn clone_reader(&self) -> Result<std::fs::File> {
+    /// The PTY master as a descriptor of its own: one for the thread that reads
+    /// the client's output, one for the thread that writes its input.
+    pub(crate) fn clone_master(&self) -> Result<std::fs::File> {
         let master = self
             .master
             .as_ref()
             .ok_or_else(|| anyhow!("PTY master already closed"))?;
         master.try_clone().context("failed to clone PTY master fd")
-    }
-
-    /// Writes all `bytes` to the PTY master.
-    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
-        use std::io::Write;
-
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let master = self
-            .master
-            .as_mut()
-            .ok_or_else(|| anyhow!("PTY master already closed"))?;
-        master.write_all(bytes)?;
-        Ok(())
     }
 
     /// Updates the kernel PTY window size (`TIOCSWINSZ`).
@@ -598,31 +624,24 @@ impl PtyChild {
         rustix_openpty::rustix::termios::tcsetwinsize(master, ws).map_err(anyhow::Error::from)
     }
 
-    /// Closes the PTY master (sending SIGHUP so `tmux attach-session` detaches
-    /// cleanly without killing the session) and reaps the child within 50ms.
+    /// Ends the attached client and reaps it. The session goes on: a tmux
+    /// client is only a view of one. The client is killed rather than hung up
+    /// on, because the reading and writing threads hold the same master and
+    /// closing this descriptor hangs up nothing (change 381: every detach used
+    /// to wait 50 ms for a hang-up that could not come, on the UI thread).
     pub(crate) fn shutdown(&mut self) {
         let _ = self.master.take();
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        let deadline = Instant::now() + Duration::from_millis(50);
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
-                Ok(None) => {
-                    let now = Instant::now();
-                    if now < deadline {
-                        let pause = thread::sleep;
-                        pause(Duration::from_millis(2).min(deadline - now));
-                    } else {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return;
-                    }
-                }
-            }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
+}
+
+/// How much of what was written to a PTY master is still waiting to be read on
+/// the other side. Nothing waits where there is no other side any more.
+pub(crate) fn unread_input(master: &std::fs::File) -> usize {
+    rustix_openpty::rustix::io::ioctl_fionread(master).unwrap_or(0) as usize
 }
 
 impl Drop for PtyChild {

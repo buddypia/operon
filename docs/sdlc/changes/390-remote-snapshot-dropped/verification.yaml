@@ -1,0 +1,11 @@
+# Change 390's evidence. F1: a snapshot too big for one relay frame still reaches
+# the client, with every project and the running sessions. F2: an event that was
+# not sent leaves its error for Settings. F3: the audit log says when. I1 undoes
+# each in turn.
+digest: "b025be6f9686ec46"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked remote_390_a_crowded_workspace_still_reaches_the_phone
+  - F2 empirical-test :: cargo test --locked remote_390_an_event_too_big_to_send_is_reported
+  - F3 empirical-test :: cargo test --locked remote_390_the_audit_log_says_when_each_entry_happened
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/390-remote-snapshot-dropped/mutations.py

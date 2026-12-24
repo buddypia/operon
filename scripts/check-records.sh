@@ -10,12 +10,9 @@
 # route has a design stage, and its remaining work filed. This rule lived in
 # .claude/hooks/gate-merge.sh, which sees only a `git merge` typed on this
 # machine. Since 2026-12-08 most landings are pull requests merged on GitHub, and
-# seven records reached main at `reviewing`. So both ask here: the hook for a
-# local merge, and the `checks` job of .github/workflows/ci.yml for a branch.
-#
-# A branch stays red there until its record is closed, which is the point: a
-# green branch is one that may be merged. The `test` job still says whether the
-# code holds while the record is open.
+# seven records reached main at `reviewing`. So the hook
+# asks here for a local merge, and the landing steps of
+# .claude/config/worktree-policy.json name it before a pull request is opened.
 #
 #   exit 0  every record the branch touches is closed, or it touches none
 #   exit 1  one is not: its name on the first line, what to do on the next

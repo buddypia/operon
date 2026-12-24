@@ -667,7 +667,8 @@ impl OperonApp {
     /// poll (change 346, #10). A confirmed hung session that has a recoverable
     /// conversation is terminated and restored through the existing auto-restore
     /// cooldown/streak machinery; an unrecoverable hung session is warned about
-    /// without being killed.
+    /// without being killed. Its terminal ends off the frame (change 381): a
+    /// tmux that is slow to answer held every frame for up to five seconds.
     pub(crate) fn apply_hang_observations(
         &mut self,
         samples: Vec<(Uuid, HangSample)>,
@@ -682,6 +683,7 @@ impl OperonApp {
 
         for (id, sample) in samples {
             if self.session_launch_running(id)
+                || self.hung_session_ending(id)
                 || self.cancellation_pending(id)
                 || self.setup_sessions.contains(&id)
             {
@@ -734,28 +736,21 @@ impl OperonApp {
         }
 
         if !to_restore.is_empty() {
-            let mut restore_batch = Vec::with_capacity(to_restore.len());
+            let mut ids = Vec::with_capacity(to_restore.len());
+            let mut ending = Vec::with_capacity(to_restore.len());
+            let mut tmux_names = Vec::with_capacity(to_restore.len());
             for (id, name, tmux_name) in to_restore {
                 self.hang_trackers.remove(&id);
-                kill_tmux_session(&tmux_name);
-                if let Some(session) = self.store.sessions.iter_mut().find(|s| s.id == id) {
-                    session.status = SessionStatus::Lost;
+                ids.push(id);
+                ending.push((id, name));
+                tmux_names.push(tmux_name);
+            }
+            self.spawn_background(BackgroundKey::HungSessionsEnd(ids), move || {
+                for name in &tmux_names {
+                    kill_tmux_session(name);
                 }
-                restore_batch.push((id, name));
-            }
-            let _ = self.persist();
-            let mut persistent_notice = self.store_retry_pending;
-            let mut fallback_names = Vec::new();
-            let (_, restored_names) = self.restore_forced_batch(
-                restore_batch,
-                now,
-                &mut persistent_notice,
-                &mut fallback_names,
-            );
-            if !persistent_notice && !self.store_retry_pending {
-                self.emit_hung_restore_toast(&restored_names);
-                self.emit_fallback_shell_toast(&fallback_names);
-            }
+                BackgroundResult::HungSessionsEnded(ending)
+            });
         }
 
         if let Some(name) = warnings.first() {
@@ -764,6 +759,48 @@ impl OperonApp {
                 "{name} の CLI が応答していません。ターミナルを確認し、必要なら停止してやり直してください。",
                 name = name
             ));
+        }
+    }
+
+    /// Whether the terminal of this session is being ended because its CLI
+    /// stopped answering.
+    pub(crate) fn hung_session_ending(&self, session_id: Uuid) -> bool {
+        self.background_tasks.iter().any(
+            |key| matches!(key, BackgroundKey::HungSessionsEnd(ids) if ids.contains(&session_id)),
+        )
+    }
+
+    /// Restores the sessions whose hung terminal has been ended. One the person
+    /// stopped or removed meanwhile is left as they left it.
+    pub(crate) fn restore_hung_sessions(
+        &mut self,
+        mut sessions: Vec<(Uuid, String)>,
+        now: Instant,
+    ) {
+        sessions.retain(|(id, _)| {
+            !self.cancellation_pending(*id)
+                && self
+                    .store
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == *id && session.status == SessionStatus::Active)
+        });
+        if sessions.is_empty() {
+            return;
+        }
+        for session in &mut self.store.sessions {
+            if sessions.iter().any(|(id, _)| *id == session.id) {
+                session.status = SessionStatus::Lost;
+            }
+        }
+        let _ = self.persist();
+        let mut persistent_notice = self.store_retry_pending;
+        let mut fallback_names = Vec::new();
+        let (_, restored_names) =
+            self.restore_forced_batch(sessions, now, &mut persistent_notice, &mut fallback_names);
+        if !persistent_notice && !self.store_retry_pending {
+            self.emit_hung_restore_toast(&restored_names);
+            self.emit_fallback_shell_toast(&fallback_names);
         }
     }
 
@@ -1111,6 +1148,8 @@ impl OperonApp {
             if !self.remove_after_close.contains(&session_id) {
                 self.clear_cancelled_unread_and_close_tab(session_id);
             }
+        } else if self.hung_session_ending(session_id) {
+            // Restored once the background is done ending it, and only once.
         } else if let Some(session) = self.store.sessions.iter_mut().find(|session| {
             session.id == session_id
                 && matches!(

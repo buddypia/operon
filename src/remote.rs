@@ -9,3 +9,6 @@ mod ui;
 
 pub(crate) use bridge::*;
 pub(crate) use config::*;
+pub(crate) use ui::RemotePublished;
+#[cfg(test)]
+pub(crate) use ui::REMOTE_PUBLISH_INTERVAL;

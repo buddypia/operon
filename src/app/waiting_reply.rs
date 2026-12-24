@@ -6,20 +6,14 @@ use crate::*;
 impl OperonApp {
     /// The 要対応 section at the head of the session list: the queue, longest
     /// waiting first, each row saying how long and — when the hooks said it —
-    /// what the agent last said. Returns how many rows it drew.
-    pub(crate) fn ui_pinned_sessions(&mut self, ui: &mut egui::Ui, sessions: &[Session]) -> usize {
+    /// what the agent last said. `matching` holds the store indices the list
+    /// is showing. Returns how many rows it drew.
+    pub(crate) fn ui_pinned_sessions(&mut self, ui: &mut egui::Ui, matching: &[usize]) -> usize {
         let palette = self.store.theme.palette();
         let ink = palette.status(SessionStatusGroup::NeedsYou.tone());
         let now = Instant::now();
-        let count = self
-            .attention_order
-            .iter()
-            .filter(|id| {
-                sessions
-                    .iter()
-                    .any(|session| session.id == **id && self.session_matches_filters(session))
-            })
-            .count();
+        // The queue holds exactly the sessions that have waited.
+        let count = self.attention_rows(matching).count();
         if count == 0 {
             return 0;
         }
@@ -42,13 +36,12 @@ impl OperonApp {
                             .color(palette.text_muted),
                     );
                 });
-                // By index: the queue is read while rows borrow the app, and copying
-                // it to iterate would allocate every frame.
-                for index in 0..self.attention_order.len() {
-                    let session_id = self.attention_order[index];
-                    let Some(session) = sessions.iter().find(|session| {
-                        session.id == session_id && self.session_matches_filters(session)
-                    }) else {
+                let by_id: HashMap<Uuid, &Session> = self
+                    .attention_rows(matching)
+                    .map(|session| (session.id, session))
+                    .collect();
+                for &session_id in &self.attention_order {
+                    let Some(&session) = by_id.get(&session_id) else {
                         continue;
                     };
                     let title = session_list_title(
@@ -200,6 +193,16 @@ impl OperonApp {
         }
         ui.add_space(SPACE_SM);
         count
+    }
+
+    fn attention_rows<'a>(&'a self, matching: &'a [usize]) -> impl Iterator<Item = &'a Session> {
+        matching
+            .iter()
+            .map(|&at| &self.store.sessions[at])
+            .filter(|session| {
+                self.attention_since.contains_key(&session.id)
+                    && self.session_matches_filters(session)
+            })
     }
 
     /// Types `text` and Enter into a waiting session's terminal, as its pane

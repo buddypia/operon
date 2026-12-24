@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Has this change been reviewed, by the reviewers it needs, on the diff it is?
 #
-# Stage 5's gate. `REVIEW.md` used to end at a person reading a diff, and a change
-# that was never reviewed left the repository in the same state as one that was
-# reviewed and approved: same commit, same green suite, nothing recording which
+# A change nobody checked used to leave the repository in the same state as one
+# that was checked: same commit, same green suite, nothing recording which
 # happened. That is a single point of failure with no signal when it fails.
 #
-# What a test can decide is already decided by the suite. What is left is
-# judgement, and judgement is delegated to the definitions in .claude/agents/ —
-# but their answer is only worth keeping if it is bound to the diff it was about.
-# So a verdict carries the digest of what it judged, and a verdict that does not
-# match the current diff is not a weaker verdict, it is no verdict.
+# So a change lands on evidence, the commands in its verification.yaml, and the
+# evidence carries the digest of the diff it is about: evidence on another diff is
+# not weaker evidence, it is none. `python3 scripts/change.py verify` runs the
+# commands and writes the digest. A change from before 242 was judged by the
+# verdicts in its review.yaml, and history is still read that way.
 #
 #   bash scripts/check-review.sh                 the change in flight, by hand
 #   bash scripts/check-review.sh <change-dir>    that one
@@ -33,9 +32,9 @@
 # It fails closed, and there is no bypass: an unreviewable change is an unmerged
 # change. `the_review_gate_has_no_bypass` in src/tests.rs keeps that true.
 #
-# What it cannot see, stated here because REVIEW.md points at this file: a commit
-# that touches no change directory, carries no dirty one, and stays off every
-# surface docs/sdlc/risk.yaml calls high or hands to a reviewer. That is the
+# What it cannot see: a commit that touches no change directory, carries no dirty
+# one, and stays off every surface docs/sdlc/risk.yaml calls high or
+# `reviewer_for_surface` names. That is the
 # one-line fix the pipeline is not meant to gate. Anything on those surfaces is
 # refused without a change directory, and a review.yaml may not land without the
 # code it judged, so the way around this gate is a low-risk file and a session
@@ -56,19 +55,8 @@ export GIT_GRAFT_FILE=/dev/null
 # above, which buried this gate's own message. Advice only; errors still print.
 export GIT_ADVICE=0
 
-# The repository is the one the caller is in, not the one this file sits in:
-# the git hook may be running this script out of the main branch's tree, from
-# a temporary file, for a checkout that has none.
-repo_root=$(git rev-parse --show-toplevel 2>/dev/null) \
-  || repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || {
-  echo "the repository root could not be resolved"
-  exit 2
-}
-cd "$repo_root" || { echo "cannot enter $repo_root"; exit 2; }
-
 # Output budget. Findings reach a terminal and a hook's systemMessage, both read
-# in full, and REVIEW.md caps a review at five nits for the reason this cap
-# exists: volume is how a review stops being read. `cut -c` counts characters
+# in full, and volume is how a refusal stops being read. `cut -c` counts characters
 # under the hook's UTF-8 locale, so the ceiling is characters, not bytes.
 MAX_FINDINGS=5
 FINDING_CHARS=200
@@ -130,7 +118,61 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 empty_tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904
-if [ "$mode" = commit ]; then
+
+# A gate run used to start about 280 processes, most of them to cut one value
+# out of a text it had already read, and a pull runs it once per commit. So git
+# is asked for everything at once and the texts are read in bash (change 388);
+# `the_review_gate_starts_no_process_per_row_or_obligation` keeps it so. The
+# functions below that answer a caller leave the answer in `$REPLY`, because
+# `$(…)` is a process too.
+NL=$'\n'
+LOWER=abcdefghijklmnopqrstuvwxyz
+NAME_CHARS=ABCDEFGHIJKLMNOPQRSTUVWXYZ${LOWER}0123456789_
+
+# Where the checkout is, what the diff starts from, whether the commit is a
+# merge, and where the branch left main: one question, for the hook's case.
+# Anything it does not answer in full — no main yet, a root commit, a name that
+# is not plain — leaves `asked` at 0, and each is asked for on its own.
+asked=0
+merge=0
+base_sha=""
+fork_sha=""
+ask_once() {
+  local id='[0123456789abcdef]+' answer all
+  if [ "$mode" = commit ]; then
+    set -- "$commit" "${commit}^1" "${commit}^@"
+  else
+    set -- "$base" "${base}^{commit}"
+  fi
+  case "$1" in "" | -* | ^* | *..* | *[!A-Za-z0-9_./~^-]*) return ;; esac
+  # Printed in the order they are named, and `A...B` as B, A, then `^` and each
+  # merge base.
+  answer=$(exec git rev-parse --show-toplevel "$1^{commit}" "refs/heads/main...$2" "${@:3}" 2>/dev/null) || return
+  all="^([^$NL]*)$NL$id$NL($id)$NL$id(($NL\\^$id)*)(($NL$id)*)\$"
+  [[ $answer =~ $all ]] || return
+  asked=1
+  repo_root=${BASH_REMATCH[1]}
+  base_sha=${BASH_REMATCH[2]}
+  fork_sha=${BASH_REMATCH[3]#"$NL^"}
+  fork_sha=${fork_sha%%"$NL"*}
+  case "${BASH_REMATCH[5]}" in *"$NL"*"$NL"*) merge=1 ;; esac
+}
+ask_once
+
+# The repository is the one the caller is in, not the one this file sits in:
+# the git hook may be running this script out of the main branch's tree, from
+# a temporary file, for a checkout that has none.
+if [ "$asked" -eq 0 ]; then
+  repo_root=$(git rev-parse --show-toplevel 2>/dev/null) \
+    || repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || {
+    echo "the repository root could not be resolved"
+    exit 2
+  }
+fi
+cd "$repo_root" || { echo "cannot enter $repo_root"; exit 2; }
+if [ "$asked" -eq 1 ]; then
+  [ "$mode" = commit ] && base="${commit}^1"
+elif [ "$mode" = commit ]; then
   git rev-parse --verify --quiet "${commit}^{commit}" >/dev/null 2>&1 \
     || { echo "--commit ${commit}: not a commit"; exit 2; }
   # The first parent, or the empty tree for a root commit.
@@ -162,17 +204,181 @@ landing() {
 landed_before() {
   git show "${base}:$1" 2>/dev/null
 }
+
+# --- one read for every file -------------------------------------------------
+#
+# What `read_once` read, by the name git knows it by: 0 there, 1 not there. A
+# file it was not asked for, or could not vouch for, is read on its own by the
+# two functions above, so a read that fails costs time and decides nothing.
+held_names=()
+held_texts=()
+held_marks=()
+held_count=0
+held() {
+  local i=0
+  REPLY=""
+  while [ "$i" -lt "$held_count" ]; do
+    if [ "${held_names[$i]}" = "$1" ]; then
+      REPLY=${held_texts[$i]}
+      return "${held_marks[$i]}"
+    fi
+    i=$((i + 1))
+  done
+  return 2
+}
+# `read_once <rev>:<path>…`, every one in a single `git cat-file`. The sizes are
+# asked for before any content, and the whole answer has to be exactly as long
+# as they add up to: bash drops a NUL as it reads, and a file that could shorten
+# the answer could move where the next one appears to begin and speak for it.
+read_once() {
+  local LC_ALL=C none=0000000000000000000000000000000000000000
+  local name line size text all infos="" contents="" sizes="" at=0 want=0
+  [ "$#" -gt 0 ] || return
+  for name in "$@"; do
+    case "$name" in *"$NL"*) return ;; esac
+    infos="${infos}info $name$NL"
+    contents="${contents}contents $name$NL"
+  done
+  all=$(exec git cat-file --batch-command <<<"$infos${contents}info $none") || return
+  for name in "$@"; do
+    line=${all%%"$NL"*}
+    all=${all#*"$NL"}
+    want=$((want + ${#line} + 1))
+    if [ "$line" = "$name missing" ]; then
+      sizes="$sizes ${#line}:-"
+      continue
+    fi
+    size=${line#* blob }
+    case "$size" in "" | *[!0-9]*) return ;; esac
+    want=$((want + size + 1))
+    sizes="$sizes ${#line}:$size"
+  done
+  [ "$((want + ${#none}))" -eq "$((${#all} - 8))" ] || return
+  for line in $sizes; do
+    size=${line#*:}
+    at=$((at + ${line%:*} + 1))
+    held_names[held_count]=$1
+    held_texts[held_count]=""
+    held_marks[held_count]=1
+    if [ "$size" != - ]; then
+      # As `$(…)` would have left it.
+      text=${all:at:size}
+      while [ "${text%"$NL"}" != "$text" ]; do text=${text%"$NL"}; done
+      held_texts[held_count]=$text
+      held_marks[held_count]=0
+      at=$((at + size + 1))
+    fi
+    held_count=$((held_count + 1))
+    shift
+  done
+}
+landing_name() {
+  case "$mode" in
+    index) REPLY=":$1" ;;
+    commit) REPLY="${commit}:$1" ;;
+    *) REPLY="" ;;
+  esac
+}
+# The two sides of a file, as text.
+landing_text() {
+  if [ "$mode" = byhand ]; then
+    REPLY=""
+    [ -f "$1" ] && [ -r "$1" ] && REPLY=$(<"$1")
+    return
+  fi
+  landing_name "$1"
+  held "$REPLY"
+  [ "$?" -ne 2 ] || REPLY=$(landing "$1")
+}
+before_text() {
+  held "${base}:$1"
+  [ "$?" -ne 2 ] || REPLY=$(landed_before "$1")
+}
 lands() {
+  local known
+  landing_name "$1"
+  held "$REPLY"
+  known=$?
+  [ "$known" -eq 2 ] || return "$known"
   case "$mode" in
     index) git cat-file -e ":$1" 2>/dev/null ;;
     commit) git cat-file -e "${commit}:$1" 2>/dev/null ;;
     *) [ -f "$1" ] ;;
   esac
 }
-# `  key: "value"`, with trailing blanks or a comment tolerated after the quote.
-field() { printf '%s\n' "$1" | sed -n "s/^  $2: \"\([^\"]*\)\" *\(#.*\)\{0,1\}$/\1/p" | head -1; }
+
+# --- the flat tables ---------------------------------------------------------
+#
+# Text that is not whole characters in this locale goes to the command each of
+# these replaced: BSD sed stops at such a line and says so, and what it read
+# before that line is what the gate has always judged.
+whole() { [[ $1 =~ ^.*$ ]]; }
+# What `sed -n "$3" | head -1` prints: the group in `$2`, on the first line that
+# pattern matches whole. No `$2` is a key that is itself a pattern.
+first_of() {
+  local re="(^|$NL)$2($NL|\$)"
+  if [ -n "$2" ] && whole "$1"; then
+    REPLY=""
+    [[ $1 =~ $re ]] && REPLY=${BASH_REMATCH[2]}
+  else
+    REPLY=$(printf '%s\n' "$1" | sed -n "$3" | head -1)
+  fi
+}
+# `key: "value"`, with trailing blanks or a comment tolerated after the quote.
+# `$3` is what stands before the key.
+quoted() {
+  local re="" plain="^[$NAME_CHARS-]*\$"
+  [[ $2 =~ $plain ]] && re="${3-}$2: \"([^\"$NL]*)\" *(#[^$NL]*)?"
+  first_of "$1" "$re" "s/^${3-}$2: \"\([^\"]*\)\" *\(#.*\)\{0,1\}$/\1/p"
+}
+field() { quoted "$1" "$2" "  "; }
 # One top-level block of a flat table: `methods:` up to the next top-level key.
-section() { printf '%s\n' "$1" | sed -n "/^$2:/,/^[a-z]/p"; }
+# Its blank lines are not kept.
+section() {
+  local line inside=0 IFS=$NL
+  if ! whole "$1"; then
+    REPLY=$(printf '%s\n' "$1" | sed -n "/^$2:/,/^[a-z]/p")
+    return
+  fi
+  REPLY=""
+  set -f
+  for line in $1; do
+    if [ "$inside" -eq 1 ]; then
+      REPLY="$REPLY$line$NL"
+      case "$line" in [$LOWER]*) inside=0 ;; esac
+    else
+      case "$line" in "$2:"*) inside=1 REPLY="$REPLY$line$NL" ;; esac
+    fi
+  done
+  set +f
+}
+# The `  - ` items of one, a line each.
+list_items() {
+  local line items="" IFS=$NL
+  section "$1" "$2"
+  if ! whole "$REPLY"; then
+    REPLY=$(printf '%s\n' "$REPLY" | sed -n 's/^  - //p')
+    return
+  fi
+  set -f
+  for line in $REPLY; do
+    case "$line" in "  - "?*) items="$items${line#"  - "}$NL" ;; esac
+  done
+  set +f
+  REPLY=$items
+}
+names_methods() {
+  if whole "$1"; then
+    case "$NL$1" in *"${NL}methods:"*) return 0 ;; esac
+    return 1
+  fi
+  grep '^methods:' <<<"$1" >/dev/null
+}
+base_name() {
+  REPLY=$1
+  while [ "${#REPLY}" -gt 1 ] && [ "${REPLY%/}" != "$REPLY" ]; do REPLY=${REPLY%/}; done
+  [ "$REPLY" = / ] || REPLY=${REPLY##*/}
+}
 
 problems=()
 note() { problems+=("$1"); }
@@ -180,17 +386,19 @@ note() { problems+=("$1"); }
 # --- evidence, not verdicts (change 242) -------------------------------------
 #
 # A verdict was an opinion bound to a digest: the gate could say it existed and
-# was fresh, never that it was true. An obligation is a command, and
-# scripts/run-obligations.sh runs every one again in CI on the branch head, so
-# what is recorded here is re-run rather than believed. This function judges a
-# record's shape and coverage; it is the only parser of verification.yaml, and
-# CI reaches it through `--obligations` so the two cannot disagree.
+# was fresh, never that it was true. An obligation is a command, and in CI
+# scripts/run-obligations.sh runs it on the branch head, or names the run it
+# still holds from, so what is recorded here is not merely believed. This
+# function judges a record's shape and coverage; it is the only parser of
+# verification.yaml, and CI reaches it through `--obligations` so the two cannot
+# disagree.
 #
 #   $1 record text   $2 docs/sdlc/verification-methods.yaml text
-#   $3 spec.md text  $4 change name   $5 required pairs, `who:method` each
+#   $3 the spec's requirement numbers   $4 change name
 #
-# Leaves its findings with `note`, and the validated obligations in
-# `$obligations_ok` as `id<US>method<US>kind<US>command` lines.
+# Leaves its findings with `note`, the validated obligations in
+# `$obligations_ok` as `id<US>method<US>kind<US>command` lines, and the methods
+# they use in `$methods_present` for `note_missing_methods`.
 #
 # What a command may be. CI executes it, so a record that could say `true` —
 # or `cargo test --locked --config build.rustc-wrapper=…` — would be a verdict
@@ -199,20 +407,24 @@ note() { problems+=("$1"); }
 # be the change's own `mutations.py`. A test filter must name a test that
 # exists, because `cargo test` with a filter that matches nothing passes.
 verification_check() {
-  local record=$1 methods_text=$2 spec_text=$3 change_name=$4 required_pairs=$5
-  local methods_block items item head cmd id method row kind prefix rest seen_ids="" present=" "
-  local tests_text pair who want n numbers
+  local record=$1 methods_text=$2 numbers=$3 change_name=$4
+  local methods_block items item head cmd id method row kind prefix rest seen_ids="" n
+  local plain="^[$NAME_CHARS][$NAME_CHARS.-]*\$"
   obligations_ok=""
   verified_empirical=0
   verified_formal=0
-  methods_block=$(section "$methods_text" methods)
-  items=$(printf '%s\n' "$record" | sed -n '/^obligations:/,/^[a-z]/p' | sed -n 's/^  - //p')
+  methods_present=""
+  section "$methods_text" methods
+  methods_block=$REPLY
+  list_items "$record" obligations
+  items=$REPLY
   if [ -z "$items" ]; then
     note "❌ BLOCK — ${change_name} · 検証記録に obligations の行がありません
 変更の主張ごとに「  - ID 方法 :: コマンド」を 1 行ずつ書いてください（docs/sdlc/templates/verification.yaml）。"
     return
   fi
-  tests_text=$(landing src/tests.rs)
+  methods_present=" "
+  look_up_tests "$items"
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     head=${item%% :: *}
@@ -241,7 +453,8 @@ verification_check() {
         continue ;;
     esac
     seen_ids="$seen_ids $id"
-    row=$(field "$methods_block" "$method")
+    field "$methods_block" "$method"
+    row=$REPLY
     if [ -z "$row" ]; then
       note "❌ BLOCK — ${change_name} · ${id} の方法 ${method} は docs/sdlc/verification-methods.yaml にありません"
       continue
@@ -255,7 +468,7 @@ verification_check() {
     if [ "$method" = empirical-mutation ]; then
       [ "$cmd" = "python3 docs/sdlc/changes/${change_name}/mutations.py" ] || rest=""
       lands "docs/sdlc/changes/${change_name}/mutations.py" || rest=""
-    elif ! printf '%s' "$rest" | LC_ALL=C grep -E '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' >/dev/null; then
+    elif ! [[ $rest =~ $plain ]]; then
       rest=""
     fi
     case "$rest" in *..*) rest="" ;; esac
@@ -266,7 +479,7 @@ verification_check() {
     fi
     case "$prefix" in
       "cargo test --locked "*)
-        if ! printf '%s\n' "$tests_text" | LC_ALL=C grep -E "fn [a-z0-9_]*${cmd#cargo test --locked }[a-z0-9_]*\(" >/dev/null; then
+        if ! { test_exists "${cmd#cargo test --locked }"; } 2>/dev/null; then
           note "❌ BLOCK — ${change_name} · ${id} の「${cmd}」に当たるテストが src/tests.rs にありません
 該当するテストが 0 件でも cargo test は成功するので、これは証拠になりません。"
           continue
@@ -274,18 +487,13 @@ verification_check() {
       # A harness name that matches nothing is the same false evidence: Kani
       # with no harness to check reports no failure.
       "cargo kani "*)
-        # The attribute must sit in the attribute block right above the
-        # function, not merely somewhere before it.
-        if [ "$(printf '%s\n' "$tests_text" | LC_ALL=C awk -v name="$rest" '
-          /^[[:space:]]*#\[/ || /^[[:space:]]*\/\/\// { if ($0 ~ /#\[kani::proof\]/) proof = 1; next }
-          { if ($0 ~ ("^[[:space:]]*(pub\\(crate\\) )?fn " name "\\(") && proof) found = 1; proof = 0 }
-          END { print found + 0 }')" != 1 ]; then
+        if ! { proof_exists "$rest"; } 2>/dev/null; then
           note "❌ BLOCK — ${change_name} · ${id} の「${cmd}」に当たる #[kani::proof] が src/tests.rs にありません
 該当する証明がなければ Kani は何も検証せずに終わるので、これは証拠になりません。"
           continue
         fi ;;
     esac
-    present="$present$method "
+    methods_present="$methods_present$method "
     case "$kind" in
       formal) verified_formal=$((verified_formal + 1)) ;;
       *) verified_empirical=$((verified_empirical + 1)) ;;
@@ -293,7 +501,6 @@ verification_check() {
     obligations_ok="${obligations_ok}${id}"$'\037'"${method}"$'\037'"${kind}"$'\037'"${cmd}"$'\n'
   done <<<"$items"
 
-  numbers=$(printf '%s\n' "$spec_text" | awk '/^## Requirements/{f=1;next} /^## /{f=0} f&&/^[0-9]+\./{sub(/\..*/,""); print}')
   for n in $numbers; do
     case " $seen_ids " in
       *" R$n "*) ;;
@@ -301,36 +508,116 @@ verification_check() {
 spec.md の要件 ${n} に、R${n} の行を verification.yaml に足してください。" ;;
     esac
   done
+}
 
-  for pair in $required_pairs; do
-    who=${pair%%:*}
-    want=${pair#*:}
-    case "$present" in
-      *" $want "*) ;;
-      *) note "❌ BLOCK — ${change_name} · ${who} には ${want} の検証が必要です
-docs/sdlc/verification-methods.yaml がそう定めています。" ;;
+# Every name the items ask about, looked up in src/tests.rs together: the file is
+# 4.7 MB, and reading it once per obligation was most of a run. Leaves the lines
+# holding `fn ` and one of the names in `$test_lines`; `test_exists` matches them.
+test_lines=""
+look_up_tests() {
+  local item name lines names=() where=(--no-index)
+  test_lines=""
+  proof_lines=""
+  while IFS= read -r item; do
+    case "$item" in *" :: cargo test --locked "*) ;; *) continue ;; esac
+    name=${item#* :: }
+    name=${name#cargo test --locked }
+    case "$name" in "" | -* | *[!$NAME_CHARS-]*) continue ;; esac
+    [ "${#names[@]}" -eq 0 ] || names[${#names[@]}]=--or
+    names[${#names[@]}]=-e
+    names[${#names[@]}]=$name
+  done <<<"$1"
+  [ "${#names[@]}" -gt 0 ] || return
+  case "$mode" in
+    index) where=(--cached) ;;
+    commit) where=("$commit") ;;
+  esac
+  lines=$(exec git grep --heading --no-color --no-line-number --no-column -a -F \
+    -e 'fn ' --and \( "${names[@]}" \) "${where[@]}" -- src/tests.rs 2>/dev/null)
+  # The first line is the path they are in. A directory of that name has others.
+  case "${lines%%"$NL"*}" in
+    src/tests.rs | "$commit:src/tests.rs") test_lines=${lines#*"$NL"} ;;
+  esac
+}
+# The name is a pattern, as it is to grep: a dot in it stands for any character.
+# One that is not among the lines looked up — such a name, a name nothing has, a
+# file git does not read as this script does — is asked of the file itself. Both
+# are called with stderr closed: a locale the machine lacks is complained about
+# each time it is put back.
+test_exists() {
+  local LC_ALL=C called="fn [a-z0-9_]*$1[a-z0-9_]*\("
+  [[ $test_lines =~ $called ]] \
+    || [ -n "$(landing src/tests.rs | LC_ALL=C tr -d '\0' | LC_ALL=C grep -E "$called")" ]
+}
+# The attribute must sit in the attribute block right above the function, not
+# merely somewhere before it: `$proof_lines` is what follows each such block.
+proof_lines=""
+proof_exists() {
+  local LC_ALL=C called="${NL}[[:space:]]*(pub\\(crate\\) )?fn ${1//./[^$NL]}\\("
+  [ -n "$proof_lines" ] || proof_lines=$NL$(landing src/tests.rs | LC_ALL=C awk '
+    /^[[:space:]]*#\[/ || /^[[:space:]]*\/\/\// { if ($0 ~ /#\[kani::proof\]/) proof = 1; next }
+    { if (proof) print; proof = 0 }')
+  [[ $proof_lines =~ $called ]]
+}
+
+# The numbers under `## Requirements` in a spec, blank separated.
+requirement_numbers() {
+  local line inside=0 found="" IFS=$NL number='^([0123456789]+)\.'
+  if ! whole "$1"; then
+    REPLY=$(printf '%s\n' "$1" | awk '/^## Requirements/{f=1;next} /^## /{f=0} f&&/^[0-9]+\./{sub(/\..*/,""); print}')
+    return
+  fi
+  set -f
+  for line in $1; do
+    case "$line" in
+      "## Requirements"*) inside=1 ;;
+      "## "*) inside=0 ;;
+      [0123456789]*)
+        [ "$inside" -eq 1 ] && [[ $line =~ $number ]] && found="$found${BASH_REMATCH[1]} " ;;
     esac
   done
+  set +f
+  REPLY=$found
 }
 
 # `who:method` for every method the route and the touched surfaces ask for.
 # `$1` route, `$2` methods table text, `$3` surface names, `$4` 1 when the diff
 # adds a child or `unsafe` anywhere.
 required_methods() {
-  local route=$1 methods_text=$2 surface_names=$3 spawns=$4 out="" row m s
-  row=$(field "$(section "$methods_text" routes)" "$route")
+  local route=$1 surface_names=$3 spawns=$4 out="" row routes surfaces m s
+  section "$2" routes
+  routes=$REPLY
+  section "$2" surfaces
+  surfaces=$REPLY
+  field "$routes" "$route"
+  row=$REPLY
   [ "$row" = "-" ] && row=""
-  for m in $(printf '%s' "$row" | tr ',' ' '); do out="$out route:$m"; done
+  for m in ${row//,/ }; do out="$out route:$m"; done
   for s in $surface_names; do
-    row=$(field "$(section "$methods_text" surfaces)" "$s")
-    for m in $(printf '%s' "$row" | tr ',' ' '); do out="$out $s:$m"; done
+    field "$surfaces" "$s"
+    for m in ${REPLY//,/ }; do out="$out $s:$m"; done
   done
   if [ "$spawns" -eq 1 ]; then
-    row=$(field "$(section "$methods_text" surfaces)" subprocess)
-    # No colon in the name: `verification_check` splits on the first one.
-    for m in $(printf '%s' "$row" | tr ',' ' '); do out="$out 子プロセスやunsafeを足すdiff:$m"; done
+    field "$surfaces" subprocess
+    # No colon in the name: `note_missing_methods` splits on the first one.
+    for m in ${REPLY//,/ }; do out="$out 子プロセスやunsafeを足すdiff:$m"; done
   fi
-  printf '%s\n' "$out"
+  REPLY=$out
+}
+# Whether a line of the record provides what a pair asks for.
+provided() { case "$methods_present" in *" ${1#*:} "*) return 0 ;; esac; return 1; }
+# `$1` change name, `$2` the pairs; with a `$3`, the refusals come in one order
+# whatever order the tables ask in.
+note_missing_methods() {
+  local pair pairs=$2 missing=0
+  [ -n "$methods_present" ] || return
+  for pair in $pairs; do provided "$pair" || missing=1; done
+  [ "$missing" -eq 1 ] || return
+  [ -z "${3-}" ] || pairs=$(printf '%s' "$pairs" | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' ')
+  for pair in $pairs; do
+    provided "$pair" || note "❌ BLOCK — ${1} · ${pair%%:*} には ${pair#*:} の検証が必要です
+docs/sdlc/verification-methods.yaml がそう定めています。"
+  done
 }
 
 # CI's entry. `--obligations <change-dir>` judges the record as it is in the
@@ -346,17 +633,29 @@ if [ -n "$obligations_dir" ]; then
   dir=${obligations_dir%/}
   [ -f "$dir/verification.yaml" ] || { echo "no verification.yaml in $dir" >&2; exit 2; }
   mode=byhand
-  ob_change=$(basename "$dir")
-  ob_route=$(field "$(cat "$dir/state.yaml" 2>/dev/null)" route)
-  ob_methods=$(cat docs/sdlc/verification-methods.yaml 2>/dev/null)
+  base_name "$dir"
+  ob_change=$REPLY
+  landing_text "$dir/state.yaml"
+  field "$REPLY" route
+  ob_route=$REPLY
+  landing_text docs/sdlc/verification-methods.yaml
+  ob_methods=$REPLY
   [ -n "$ob_methods" ] || { echo "docs/sdlc/verification-methods.yaml is missing" >&2; exit 2; }
-  verification_check "$(cat "$dir/verification.yaml")" "$ob_methods" "$(cat "$dir/spec.md" 2>/dev/null)" \
-    "$ob_change" "$(required_methods "$ob_route" "$ob_methods" "" 0)"
+  landing_text "$dir/spec.md"
+  requirement_numbers "$REPLY"
+  requirements=$REPLY
+  [ -r "$dir/verification.yaml" ] || cat "$dir/verification.yaml" # says why it cannot
+  landing_text "$dir/verification.yaml"
+  verification_check "$REPLY" "$ob_methods" "$requirements" "$ob_change"
+  required_methods "$ob_route" "$ob_methods" "" 0
+  note_missing_methods "$ob_change" "$REPLY"
   if [ "${#problems[@]}" -gt 0 ]; then
     printf '%s\n\n' "${problems[@]}" >&2
     exit 1
   fi
-  printf '%s' "$obligations_ok" | tr '\037' '\t' | awk -F'\t' 'NF { print $1 "\t" $2 "\t" $4 }'
+  while IFS=$'\037' read -r id method _ cmd; do
+    [ -z "$id" ] || printf '%s\t%s\t%s\n' "$id" "$method" "$cmd"
+  done <<<"$obligations_ok"
   exit 0
 fi
 
@@ -392,64 +691,8 @@ EXCLUDE=':(exclude)docs/sdlc/changes'
 # check run on the branch's whole diff, as its own code commit would be. On
 # main itself that diff is empty and the record is refused as before.
 quiet_diff() {
-  case "$mode" in
-    index) git -c core.quotePath=false diff --no-ext-diff --no-textconv --quiet --cached "$base" -- "$@" 2>/dev/null ;;
-    commit) git -c core.quotePath=false diff --no-ext-diff --no-textconv --quiet "$base" "$commit" -- "$@" 2>/dev/null ;;
-    *) git -c core.quotePath=false diff --no-ext-diff --no-textconv --quiet "$base" -- "$@" 2>/dev/null ;;
-  esac
+  git -c core.quotePath=false diff --no-ext-diff --no-textconv --quiet "$base" -- "$@" 2>/dev/null
 }
-# Only a commit inside one change directory: a scrub edits several closed
-# records at once and keeps its own judgement below.
-if quiet_diff . "$EXCLUDE"; then
-  record_changed=0
-  quiet_diff 'docs/sdlc/changes/*/review.yaml'
-  [ "$?" -eq 1 ] && record_changed=1
-  quiet_diff 'docs/sdlc/changes/*/verification.yaml'
-  [ "$?" -eq 1 ] && record_changed=1
-  if [ "$record_changed" -eq 1 ]; then
-    case "$mode" in
-      commit) own=$(git -c core.quotePath=false -c color.ui=false diff "$base" "$commit" --no-renames --name-only -- docs/sdlc/changes 2>/dev/null | sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p' | sort -u) ;;
-      *) own=$(git -c core.quotePath=false -c color.ui=false diff --cached "$base" --no-renames --name-only -- docs/sdlc/changes 2>/dev/null | sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p' | sort -u) ;;
-    esac
-    one_dir=0
-    case "$own" in
-      '' | *$'\n'*) ;;
-      *) one_dir=1 ;;
-    esac
-    [ "$one_dir" -eq 1 ] \
-      && git rev-parse --verify --quiet 'refs/heads/main^{commit}' >/dev/null 2>&1 \
-      && base=refs/heads/main
-    # Once landed, main moves on and the stop gate still re-judges this commit:
-    # against today's main its diff carries the next changes' code (change
-    # 213). Main's own line names where it landed: the first commit on it the
-    # record does not contain, whose parent is the main the record was
-    # reviewed against. A record at main's tip has none, `^1` alone names no
-    # commit, and it keeps main.
-    # While main is being moved to it (`--main`, from the hook in the
-    # `prepared` state), refs/heads/main still names the main before the pull,
-    # which does not contain the commit, and the diff against it undoes every
-    # change the pull brings in besides this one (change 360). The landing is
-    # read off where main is going.
-    main_tip=refs/heads/main
-    [ -n "$landing_main" ] && main_tip=$landing_main
-    if [ "$mode" = commit ] && [ "$base" = refs/heads/main ] \
-      && git merge-base --is-ancestor "$commit" "$main_tip" 2>/dev/null; then
-      landing=$(git rev-list --first-parent "$main_tip" "^$commit" 2>/dev/null | tail -n 1)
-      landed_on=$(git rev-parse --verify --quiet "${landing}^1" 2>/dev/null) && base=$landed_on
-    fi
-  fi
-fi
-case "$mode" in
-  index) diff_mode=cached ;;
-  commit) diff_mode=commit ;;
-  *)
-    if git -c core.quotePath=false -c color.ui=false diff --cached --quiet "$base" -- . "$EXCLUDE" 2>/dev/null; then
-      diff_mode=worktree
-    else
-      diff_mode=cached
-    fi
-    ;;
-esac
 run_diff() {
   # `--text`: the `-diff` attribute makes git print `Binary files … differ` and
   # no content, so the `Command::new`/`unsafe` trigger below saw no `+` lines
@@ -478,10 +721,139 @@ run_diff() {
     *) git -c core.quotePath=false -c color.ui=false diff --no-ext-diff --no-textconv --text "$base" "$@" -- . "$EXCLUDE" 2>/dev/null ;;
   esac
 }
+# The paths the diff changes: `$changed` outside the change directories, and
+# inside them `$record_paths` and the `$record_count` directories they are in.
+# Everything below that asks what changed reads these.
+list_changes() {
+  local line dir last="" IFS=$NL
+  case "$mode" in
+    index) diff_mode=cached ;;
+    commit) diff_mode=commit ;;
+    *)
+      if git -c core.quotePath=false -c color.ui=false diff --cached --quiet "$base" -- . "$EXCLUDE" 2>/dev/null; then
+        diff_mode=worktree
+      else
+        diff_mode=cached
+      fi
+      ;;
+  esac
+  changed=$(run_diff --name-only)
+  [ "$?" -eq 0 ] || { echo "the current diff could not be read; is this a git repository?"; exit 2; }
+  case "$mode" in
+    commit) record_paths=$(exec git -c core.quotePath=false -c color.ui=false diff "$base" "$commit" --no-renames --name-only -- docs/sdlc/changes 2>/dev/null) ;;
+    *) record_paths=$(exec git -c core.quotePath=false -c color.ui=false diff --cached "$base" --no-renames --name-only -- docs/sdlc/changes 2>/dev/null) ;;
+  esac
+  record_dirs=""
+  record_count=0
+  if whole "$record_paths"; then
+    set -f
+    for line in $record_paths; do
+      case "$line" in docs/sdlc/changes/*/*) ;; *) continue ;; esac
+      dir=${line#docs/sdlc/changes/}
+      dir=${dir%%/*}
+      [ "$dir" = "$last" ] && continue
+      last=$dir
+      record_dirs="$record_dirs$dir$NL"
+      record_count=$((record_count + 1))
+    done
+    set +f
+    record_dirs=${record_dirs%"$NL"}
+  else
+    record_dirs=$(printf '%s\n' "$record_paths" | sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p')
+    record_count=2
+  fi
+  if [ "$record_count" -gt 1 ]; then
+    record_dirs=$(printf '%s\n' "$record_dirs" | sort -u)
+    record_count=$(printf '%s' "$record_dirs" | grep -c . || true)
+  fi
+}
+# Whether a record changes and no code does. By hand that is asked of the
+# working tree, whatever is staged.
+only_a_record() {
+  local line IFS=$NL
+  if [ "$mode" = byhand ]; then
+    quiet_diff . "$EXCLUDE" || return 1
+    quiet_diff 'docs/sdlc/changes/*/review.yaml'
+    [ "$?" -eq 1 ] && return 0
+    quiet_diff 'docs/sdlc/changes/*/verification.yaml'
+    [ "$?" -eq 1 ]
+    return
+  fi
+  [ -z "$changed" ] || return 1
+  # git quotes a name holding a quote or a control character.
+  while IFS= read -r line; do
+    line=${line#\"}
+    case "${line%\"}" in
+      docs/sdlc/changes/*/review.yaml | docs/sdlc/changes/*/verification.yaml) return 0 ;;
+    esac
+  done <<<"$record_paths"
+  return 1
+}
+list_changes
+# Only a commit inside one change directory: a scrub edits several closed
+# records at once and keeps its own judgement below.
+if only_a_record; then
+  was=$base
+  [ "$record_count" -eq 1 ] \
+    && git rev-parse --verify --quiet 'refs/heads/main^{commit}' >/dev/null 2>&1 \
+    && base=refs/heads/main
+  # Once landed, main moves on and the stop gate still re-judges this commit:
+  # against today's main its diff carries the next changes' code (change
+  # 213). Main's own line names where it landed: the first commit on it the
+  # record does not contain, whose parent is the main the record was
+  # reviewed against. A record at main's tip has none, `^1` alone names no
+  # commit, and it keeps main.
+  # While main is being moved to it (`--main`, from the hook in the
+  # `prepared` state), refs/heads/main still names the main before the pull,
+  # which does not contain the commit, and the diff against it undoes every
+  # change the pull brings in besides this one (change 360). The landing is
+  # read off where main is going.
+  main_tip=refs/heads/main
+  [ -n "$landing_main" ] && main_tip=$landing_main
+  if [ "$mode" = commit ] && [ "$base" = refs/heads/main ] \
+    && git merge-base --is-ancestor "$commit" "$main_tip" 2>/dev/null; then
+    landing=$(git rev-list --first-parent "$main_tip" "^$commit" 2>/dev/null | tail -n 1)
+    landed_on=$(git rev-parse --verify --quiet "${landing}^1" 2>/dev/null) && base=$landed_on
+    # Asked about the landings of one push (`--landed`), the hook's `--main` is
+    # the commit itself and refs/heads/main is past it: main's tip was this
+    # commit, as it is when it lands alone (change 388).
+    [ -z "$landing" ] && [ -n "$landing_main" ] \
+      && git merge-base --is-ancestor "$commit" refs/heads/main 2>/dev/null \
+      && base=$landing_main
+  fi
+  # Another diff, so what was read off the first one is read again.
+  if [ "$base" != "$was" ]; then
+    asked=0
+    list_changes
+  fi
+fi
 # git's own failure has to be visible before the hash is taken: `shasum` hashes
 # empty input as readily as a diff, so a git that could not run would otherwise
 # yield a digest — of nothing — and the gate would go on to judge it.
-run_diff >/dev/null || { echo "the current diff could not be read; is this a git repository?"; exit 2; }
+# The same read answers what the diff adds.
+#
+# The subprocess reviewer's subject is not a directory. Seven `Command::new` call
+# sites live outside the `subprocess` surface's paths — in the drawing module,
+# the history reader, the language detector — so a diff is also read for what it
+# adds: a new child, a raw `.output()`, or an `unsafe` block pulls the reviewer
+# in whatever file it lands in.
+#
+#   $@ the command that prints the diff
+#
+# GNU grep ends at its first match when its output is /dev/null, and git, cut off
+# in the middle of a diff longer than a pipe holds, then ends with 141. Under
+# `pipefail` that read as no match, so CI on Linux let such an addition through
+# (change 388). A grep that failed is no answer either.
+adds_child_or_unsafe() {
+  "$@" | grep -a -E '^\+.*(Command::new|\.spawn\(|\.output\(|\bunsafe\b)' >/dev/null
+  case "${PIPESTATUS[*]}" in
+    "0 0" | "141 0") return 0 ;;
+    "0 1") return 1 ;;
+    *) echo "the current diff could not be read; is this a git repository?"; exit 2 ;;
+  esac
+}
+spawns_or_unsafe=0
+[ -z "$changed" ] || ! adds_child_or_unsafe run_diff || spawns_or_unsafe=1
 # The digest is about the change, not about the rest of the file it sits in
 # (change 162). Two things in a diff describe the rest of the file: the line
 # numbers in a hunk header, and the whole-file blob ids on an `index` line.
@@ -504,15 +876,20 @@ digest=$(run_diff | LC_ALL=C sed -E -e 's/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+
 # record holding it was written about this exact diff, which is the strictest
 # match there is, so it still counts — sessions mid-review elsewhere when this
 # landed are not sent back. Only the comparison below reads it.
-legacy_digest=$(run_diff | shasum -a 256 | cut -c1-16) || { echo "the current diff could not be hashed"; exit 2; }
+# It is a second read of the whole diff, so it is taken when a record needs it.
+take_legacy_digest() {
+  legacy_digest=$(run_diff | shasum -a 256 | cut -c1-16) || { echo "the current diff could not be hashed"; exit 2; }
+}
 # A normaliser that exits 0 having printed nothing is the same failure: the
 # sha256 of empty input, for a diff that is not empty.
 empty_digest=e3b0c44298fc1c14
-if [ "$digest" = "$empty_digest" ] && [ "$legacy_digest" != "$empty_digest" ]; then
-  echo "the current diff could not be normalized; is sed working?"
-  exit 2
+if [ -n "$changed" ]; then
+  [ "$digest" != "$empty_digest" ] || take_legacy_digest
+  if [ "$digest" = "$empty_digest" ] && [ "$legacy_digest" != "$empty_digest" ]; then
+    echo "the current diff could not be normalized; is sed working?"
+    exit 2
+  fi
 fi
-changed=$(run_diff --name-only)
 
 # Change 346 (#6): on a multi-commit branch, the merge into main (and CI's
 # scripts/check-landing.sh) judges the cumulative diff from the merge-base
@@ -523,14 +900,20 @@ changed=$(run_diff --name-only)
 # before merging.
 fork_ref=""
 branch_digest=""
-if [ "$mode" != commit ] || ! git rev-parse --verify --quiet "${commit}^2" >/dev/null 2>&1; then
-  if git rev-parse --verify --quiet 'refs/heads/main^{commit}' >/dev/null 2>&1; then
+if [ "$asked" -eq 0 ] && [ -n "$changed" ]; then
+  merge=0
+  base_sha=""
+  fork_sha=""
+  if [ "$mode" = commit ] && git rev-parse --verify --quiet "${commit}^2" >/dev/null 2>&1; then
+    merge=1
+  elif git rev-parse --verify --quiet 'refs/heads/main^{commit}' >/dev/null 2>&1; then
     base_sha=$(git rev-parse --verify --quiet "${base}^{commit}" 2>/dev/null || true)
     fork_sha=$(git merge-base refs/heads/main "${base_sha:-HEAD}" 2>/dev/null || true)
-    if [ -n "$fork_sha" ] && [ -n "$base_sha" ] && [ "$fork_sha" != "$base_sha" ]; then
-      fork_ref=$fork_sha
-    fi
   fi
+fi
+if [ -n "$changed" ] && [ "$merge" -eq 0 ] \
+  && [ -n "$fork_sha" ] && [ -n "$base_sha" ] && [ "$fork_sha" != "$base_sha" ]; then
+  fork_ref=$fork_sha
 fi
 run_branch_diff() {
   case "$diff_mode" in
@@ -548,6 +931,7 @@ fi
 # single-commit digest, the legacy digest, or (on a multi-commit branch) the
 # cumulative branch digest from main's merge-base, and nothing else.
 digest_is_stale() {
+  [ "${recorded_digest-$digest}" = "$digest" ] || [ -n "${legacy_digest+set}" ] || take_legacy_digest
   if [ -n "${recorded_digest+set}" ] \
     && [ "$recorded_digest" != "$digest" ] && [ "$recorded_digest" != "$legacy_digest" ] && { [ -z "$branch_digest" ] || [ "$recorded_digest" != "$branch_digest" ]; }; then
     return 0
@@ -557,79 +941,117 @@ digest_is_stale() {
 
 # --- which surfaces the diff is on -------------------------------------------
 #
-# Surface → reviewer. This is the table under "What the gate requires" in
-# REVIEW.md, and the surface names are risk.yaml's. Two guards in src/tests.rs
-# hold the three copies together: `the_review_gate_names_surfaces_that_risk_yaml_
-# still_has` fails when an arm here names a surface risk.yaml no longer has, and
-# `the_review_gate_requires_the_reviewers_review_md_names` fails when this
-# mapping and REVIEW.md's table disagree in either direction. What neither
-# guards is a surface added to risk.yaml with no reviewer at all — that is a
-# policy decision, made in REVIEW.md's table, and the second guard then makes
-# this file follow it.
-#
-# The store and the bundle swap went to a reviewer of their own until change
-# 224 folded it into rust-reviewer, which reads the review section of
-# .claude/skills/durability-invariants/SKILL.md on those surfaces;
-# `the_reviewer_the_store_asks_for_reads_the_durability_procedure` holds
-# whichever reviewer this names to that section.
+# Surface → reviewer. No reviewer signs a change since 242, and their definitions
+# went with 332. What the names still do: a surface that has one is not edited
+# without a change directory, and a change from before 242 is judged by the
+# verdicts in its review.yaml. The surface names are risk.yaml's:
+# `the_review_gate_names_surfaces_that_risk_yaml_still_has` in src/tests.rs fails
+# when an arm here names one risk.yaml no longer has.
 reviewer_for_surface() {
   case "$1" in
-    store | bundle-swap) echo rust-reviewer ;;
-    unsafe-and-path | subprocess | gate-configuration) echo subprocess-safety-reviewer ;;
-    dependencies) echo rust-reviewer ;;
-    *) echo "" ;;
+    store | bundle-swap) REPLY=rust-reviewer ;;
+    unsafe-and-path | subprocess | gate-configuration) REPLY=subprocess-safety-reviewer ;;
+    dependencies) REPLY=rust-reviewer ;;
+    *) REPLY="" ;;
   esac
 }
 
-# One line per risk.yaml surface the diff touches: `<surface> <tier> <reviewer>`,
-# reviewer `-` when the surface has none. Both sides of the diff supply
-# surfaces, so a surface removed by this very diff still classifies it.
+# The risk.yaml rows the diff touches, as they are written, in `$touched_rows`,
+# and their surfaces in `$touched_names`. Both sides of the diff supply rows, so
+# a surface removed by this very diff still classifies it. `$touched_guarded` is
+# 0 when each is a tier other than `high` with no reviewer, which is most rows.
+risk_rows=0
 touched_surfaces() {
-  printf '%s\n' "$risk_tables" | grep -E '^  [a-z-]+: "' | sort -u | while IFS= read -r line; do
-    surface=${line%%:*}
-    surface=$(printf %s "$surface" | tr -d " ")
-    tuple=$(printf '%s' "$line" | sed -n 's/.*"\(.*\)".*/\1/p')
+  local IFS=$NL line name paths candidate rows=$risk_tables list="$NL$changed$NL"
+  touched_rows=""
+  touched_names=""
+  touched_guarded=0
+  if ! whole "$rows"; then
+    rows=$(printf '%s\n' "$rows" | grep -E '^  [a-z-]+: "')
+    [ -n "$rows" ] && risk_rows=1
+    rows=$(printf '%s\n' "$rows" | sort -u)
+  fi
+  set -f
+  for line in $rows; do
+    name=${line%%:*}
+    name=${name#"  "}
+    case "$name" in "" | *[!$LOWER-]*) continue ;; esac
+    case "$line" in "  $name: \""*) risk_rows=1 ;; *) continue ;; esac
+    row_values "$line"
+    IFS=$' \t\n'
     set -f
-    set -- $tuple
+    set -- $REPLY
     set +f
     [ "$#" -eq 4 ] || continue
-    tier=$1
-    paths=$4
-    hit=0
-    IFS=',' read -ra candidates <<<"$paths"
-    for candidate in "${candidates[@]}"; do
-      while IFS= read -r file; do
-        [ -z "$file" ] && continue
-        case "$file" in
-          "$candidate" | "$candidate"/*) hit=1 ;;
-        esac
-      done <<<"$changed"
+    paths="$4,"
+    while [ -n "$paths" ]; do
+      candidate=${paths%%,*}
+      paths=${paths#*,}
+      [ -n "$candidate" ] || continue
+      case "$list" in *"$NL$candidate$NL"* | *"$NL$candidate/"*) ;; *) continue ;; esac
+      case "$touched_rows" in *"$NL$line$NL"*) break ;; esac
+      touched_rows="${touched_rows:-$NL}$line$NL"
+      touched_names="$touched_names$name "
+      reviewer_for_surface "$name"
+      [ -z "$REPLY" ] || touched_guarded=1
+      case "$1" in high | *[!$LOWER]*) touched_guarded=1 ;; esac
+      break
     done
-    [ "$hit" -eq 1 ] || continue
-    reviewer=$(reviewer_for_surface "$surface")
-    printf '%s %s %s\n' "$surface" "$tier" "${reviewer:--}"
+  done
+  set +f
+}
+# What stands between the last two quotes of a row.
+row_values() {
+  if ! whole "$1"; then
+    REPLY=$(printf '%s' "$1" | sed -n 's/.*"\(.*\)".*/\1/p')
+    return
+  fi
+  REPLY=${1%\"*}
+  case "$REPLY" in *\"*) REPLY=${REPLY##*\"} ;; *) REPLY="" ;; esac
+}
+# One line per touched row, `<surface> <tier> <reviewer>`, reviewer `-` when the
+# surface has none, in the order a refusal has always named them.
+ordered_surfaces() {
+  local line surface tier
+  [ -n "$touched_rows" ] || return
+  printf '%s' "${touched_rows#"$NL"}" | sort -u | while IFS= read -r line; do
+    surface=${line%%:*}
+    surface=${surface#"  "}
+    row_values "$line"
+    read -r tier _ <<<"$REPLY"
+    reviewer_for_surface "$surface"
+    printf '%s %s %s\n' "$surface" "$tier" "${REPLY:--}"
   done
 }
+
+# What the rest of the run will ask for, in one read. The change is the one the
+# diff names; if it turns out to be another, its files are read one by one.
+read_ahead() {
+  local dir=$target path names=("${base}:docs/sdlc/risk.yaml")
+  [ -n "$dir" ] || [ "$record_count" -ne 1 ] || dir="docs/sdlc/changes/$record_dirs"
+  [ -z "$changed" ] || names[1]="${base}:docs/sdlc/verification-methods.yaml"
+  set -- docs/sdlc/risk.yaml
+  [ -z "$dir" ] || set -- "$@" "$dir/state.yaml" "$dir/review.yaml"
+  [ -z "$dir" ] || [ -z "$changed" ] \
+    || set -- "$@" "$dir/verification.yaml" "$dir/spec.md" "$dir/mutations.py" docs/sdlc/verification-methods.yaml
+  for path in "$@"; do
+    landing_name "$path"
+    [ -z "$REPLY" ] || names[${#names[@]}]=$REPLY
+  done
+  read_once "${names[@]}"
+}
+{ read_ahead; } 2>/dev/null
+
 # A risk table that does not land — removed or renamed in the index — would
 # classify nothing and let every surface through. That is not "no surfaces
 # touched"; it is a gate that cannot tell, and it says so.
-# Captured once, not piped into `grep -q`: under `pipefail` a reader that stops
-# early hands the writer a SIGPIPE, and the check would fail on its own success.
-risk_tables=$( { landing docs/sdlc/risk.yaml; landed_before docs/sdlc/risk.yaml; } )
-has_surfaces=$(printf '%s\n' "$risk_tables" | grep -E '^  [a-z-]+: "')
-[ -n "$has_surfaces" ] \
+landing_text docs/sdlc/risk.yaml
+risk_tables=$REPLY
+before_text docs/sdlc/risk.yaml
+[ "$REPLY" = "$risk_tables" ] || risk_tables="$risk_tables$NL$REPLY"
+touched_surfaces
+[ "$risk_rows" -eq 1 ] \
   || { echo "docs/sdlc/risk.yaml has no surfaces in what this commit lands, so nothing can be classified"; exit 2; }
-surfaces=$(touched_surfaces)
-
-# The subprocess reviewer's subject is not a directory. Seven `Command::new` call
-# sites live outside the `subprocess` surface's paths — in the drawing module,
-# the history reader, the language detector — so a diff is also read for what it
-# adds: a new child, a raw `.output()`, or an `unsafe` block pulls the reviewer
-# in whatever file it lands in. REVIEW.md's table says so in the same words.
-spawns_or_unsafe=0
-if run_diff | grep -a -E '^\+.*(Command::new|\.spawn\(|\.output\(|\bunsafe\b)' >/dev/null; then
-  spawns_or_unsafe=1
-fi
 
 # --- which change is being judged --------------------------------------------
 #
@@ -648,23 +1070,19 @@ fi
 # session that wrote its verdict and forgot to stage it. Falling back to a status
 # scan would re-introduce the guess, so it does not.
 
+named=$target
 if [ -z "$target" ]; then
   # Against the same base as the digest: an amend's change directory may be
   # identical to HEAD's and still be the one the amended commit records. A
   # commit object is judged from its own diff alone — nothing outside it is
   # part of what it records.
-  if [ "$mode" = commit ]; then
-    touched=$(git -c core.quotePath=false -c color.ui=false diff "$base" "$commit" --no-renames --name-only -- docs/sdlc/changes 2>/dev/null |
-      sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p' | sort -u)
-  else
-    touched=$(git -c core.quotePath=false -c color.ui=false diff --cached "$base" --no-renames --name-only -- docs/sdlc/changes 2>/dev/null |
-      sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p' | sort -u)
-  fi
+  touched=$record_dirs
+  count=$record_count
   if [ -z "$touched" ] && [ "$mode" != commit ]; then
     touched=$(git status --porcelain -- docs/sdlc/changes 2>/dev/null |
       sed -n 's|^...docs/sdlc/changes/\([^/]*\).*|\1|p' | sort -u)
+    count=$(printf '%s' "$touched" | grep -c . || true)
   fi
-  count=$(printf '%s' "$touched" | grep -c . || true)
   # A scrub. Removing a name from the repository means editing the records of
   # changes that are already closed, and those cannot be committed one at a
   # time: a review.yaml may not land without code, and a directory may not be
@@ -678,7 +1096,7 @@ if [ -z "$target" ]; then
   # A merge is judged by the exemption below it, as before; a merge cannot be
   # split, so the scrub block must not turn it into a refusal.
   scrub_merge=0
-  if [ "$mode" = commit ] && git rev-parse --verify --quiet "${commit}^2" >/dev/null 2>&1; then scrub_merge=1; fi
+  if [ "$count" -gt 1 ] && [ "$mode" = commit ] && git rev-parse --verify --quiet "${commit}^2" >/dev/null 2>&1; then scrub_merge=1; fi
   if [ "$count" -gt 1 ] && [ "$mode" != byhand ] && [ "$scrub_merge" -eq 0 ]; then
     if [ "$mode" = commit ]; then scrub_range=("$base" "$commit"); else scrub_range=(--cached "$base"); fi
     scrub_diff() {
@@ -746,17 +1164,17 @@ fi
 
 # No change directory anywhere in the tree. A one-line fix is meant to look like
 # this, and gating every small edit is how a gate gets switched off — but the
-# surfaces where a mistake is unrecoverable, and the ones REVIEW.md hands to a
-# reviewer, may not be edited under that cover. Their diffs need a change and a
-# verdict, so a commit that carries neither is refused rather than passed.
+# surfaces where a mistake is unrecoverable, and the ones with a reviewer above,
+# may not be edited under that cover. Their diffs need a change and its evidence,
+# so a commit that carries neither is refused rather than passed.
 if [ -z "$target" ] && [ "$mode" != byhand ] && [ -n "$changed" ]; then
-  guarded=$(printf '%s\n' "$surfaces" | awk '$2 == "high" || $3 != "-" { print $1 }' | paste -sd, -)
+  guarded=""
+  [ "$touched_guarded" -eq 0 ] || guarded=$(ordered_surfaces | awk '$2 == "high" || $3 != "-" { print $1 }' | paste -sd, -)
   [ "$spawns_or_unsafe" -eq 1 ] && guarded="${guarded:+$guarded,}Command::new/unsafe"
   if [ -n "$guarded" ]; then
     echo "❌ BLOCK — 変更ディレクトリのない commit が ${guarded} に触れています
-docs/sdlc/risk.yaml がこの surface を high か、レビュアー付きに分類しています。
-一行の修正でも、ここは判定なしには着地しません。docs/sdlc/changes/ に変更を開き、
-必要なレビュアーの判定を review.yaml に記録してから commit してください。"
+一行の修正でも、この面は検証の記録なしには着地しません。
+  python3 scripts/change.py new <slug> --route <route> --features <id>"
     exit 1
   fi
 fi
@@ -767,24 +1185,31 @@ else
   [ -d "$target" ] || { echo "no such change directory: $target"; exit 2; }
 fi
 
-state_text=$(landing "$target/state.yaml")
+landing_text "$target/state.yaml"
+state_text=$REPLY
 [ -n "$state_text" ] || { echo "$target has no state.yaml, so its route cannot be read"; exit 2; }
-route=$(field "$state_text" route)
-# The route is spliced into a sed pattern below; a route that is not a plain
+field "$state_text" route
+route=$REPLY
+# The route is spliced into the patterns below; a route that is not a plain
 # word is not a route, whatever it would match.
 case "$route" in
   "" | *[!a-z]*) echo "$target/state.yaml: route \`$route\` is not a plain lowercase word"; exit 2 ;;
 esac
-change=$(basename "$target")
+base_name "$target"
+change=$REPLY
 review="$target/review.yaml"
 
 # Change 346 (#3): a change from 346 onward must record whether remaining
 # follow-up work was filed to the backlog (`none` or `filed`) before closing
 # as `done`, checked on both code commits and paper-trail-only close commits.
-state_status=$(field "$state_text" status)
-change_number=$(printf '%s' "$change" | sed -n 's/^\([0-9][0-9]*\)-.*/\1/p')
+field "$state_text" status
+state_status=$REPLY
+change_number=""
+numbered='^([0123456789]+)-'
+[[ $change =~ $numbered ]] && change_number=${BASH_REMATCH[1]}
 if [ "$state_status" = done ] && [ -n "$change_number" ] && [ "$((10#$change_number))" -ge 346 ]; then
-  state_remaining=$(field "$state_text" remaining)
+  field "$state_text" remaining
+  state_remaining=$REPLY
   case "$state_remaining" in
     none | filed) ;;
     *)
@@ -813,12 +1238,17 @@ rounds=1
 carried=""
 # Whether the record is changing in what lands — including being deleted, which
 # is why this is asked before asking whether the record lands at all.
-case "$mode" in
-  index) git diff --no-ext-diff --no-textconv --cached --quiet "$base" -- "$review" 2>/dev/null || review_landing_changed=1 ;;
-  commit) git diff --no-ext-diff --no-textconv --quiet "$base" "$commit" -- "$review" 2>/dev/null || review_landing_changed=1 ;;
+# The diff's own list says so for a change it named; for a directory the caller
+# named, however it is spelled, git does.
+case "$mode${named:+ named}" in
+  "index named") git diff --no-ext-diff --no-textconv --cached --quiet "$base" -- "$review" 2>/dev/null || review_landing_changed=1 ;;
+  "commit named") git diff --no-ext-diff --no-textconv --quiet "$base" "$commit" -- "$review" 2>/dev/null || review_landing_changed=1 ;;
+  index | commit)
+    case "$NL$record_paths$NL" in *"$NL$review$NL"*) review_landing_changed=1 ;; esac ;;
 esac
 if lands "$review"; then
-  review_text=$(landing "$review")
+  landing_text "$review"
+  review_text=$REPLY
   review_present=1
   if [ "$mode" = index ]; then
     git diff --no-ext-diff --no-textconv --quiet -- "$review" 2>/dev/null || review_unstaged=1
@@ -854,37 +1284,44 @@ fi
 # by verdicts, and a commit cannot switch the evidence rule off by deleting the
 # table — its parent still has it. History made before the table keeps the rule
 # it was made under, which is what a re-judge past the reflog needs.
-methods_before=$(landed_before docs/sdlc/verification-methods.yaml)
-if printf '%s\n' "$methods_before" | grep '^methods:' >/dev/null; then
+before_text docs/sdlc/verification-methods.yaml
+methods_before=$REPLY
+if names_methods "$methods_before"; then
   verification="$target/verification.yaml"
   # Both sides, the stricter wins: a table that drops a requirement in this very
   # diff is still judged by the requirement it dropped.
-  methods_now=$(landing docs/sdlc/verification-methods.yaml)
-  methods_union=$(printf '%s\n%s\n' "$methods_before" "$methods_now")
-  surface_names=$(printf '%s\n' "$surfaces" | awk 'NF { print $1 }' | sort -u | tr '\n' ' ')
-  required_pairs=$(
-    {
-      required_methods "$route" "$methods_before" "$surface_names" "$spawns_or_unsafe"
-      required_methods "$route" "$methods_now" "$surface_names" "$spawns_or_unsafe"
-    } | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' '
-  )
+  landing_text docs/sdlc/verification-methods.yaml
+  methods_now=$REPLY
+  methods_union=$methods_before
+  [ "$methods_now" = "$methods_before" ] || methods_union="$methods_before$NL$methods_now"
+  require_methods() {
+    required_methods "$route" "$methods_before" "$touched_names" "$spawns_or_unsafe"
+    required_pairs=$REPLY
+    [ "$methods_now" != "$methods_before" ] || return
+    required_methods "$route" "$methods_now" "$touched_names" "$spawns_or_unsafe"
+    required_pairs="$required_pairs$REPLY"
+  }
+  require_methods
   # The rule cannot be switched off: the parent has the table, so what lands
   # must too, or the next commit would be judged by verdicts again.
-  if ! printf '%s\n' "$methods_now" | grep '^methods:' >/dev/null; then
+  if ! names_methods "$methods_now"; then
     echo "❌ BLOCK — ${change} · docs/sdlc/verification-methods.yaml を消すか、methods: を外しています
 親の commit は検証の方式で判定されています。表が無くなると次の commit から判定の方式に戻るので、この commit は通しません。"
     exit 1
   fi
   # A route the table does not know asks for nothing, which would land a
   # mistyped route on no evidence. The verdict rule refused it too.
-  if [ -z "$(field "$(section "$methods_union" routes)" "$route")" ]; then
+  section "$methods_union" routes
+  field "$REPLY" "$route"
+  if [ -z "$REPLY" ]; then
     echo "❌ BLOCK — ${change} · route \`${route}\` が docs/sdlc/verification-methods.yaml の routes: にありません
 どの検証が要るかが決まらないので、この変更は判定できません。"
     exit 1
   fi
-  spec_text=$(landing "$target/spec.md")
-  has_requirements=$(printf '%s\n' "$spec_text" | awk '/^## Requirements/{f=1;next} /^## /{f=0} f&&/^[0-9]+\./{n++} END{print n+0}')
-  if [ -z "$required_pairs" ] && [ "$has_requirements" -eq 0 ] && ! lands "$verification"; then
+  landing_text "$target/spec.md"
+  requirement_numbers "$REPLY"
+  requirements=$REPLY
+  if [ -z "$required_pairs" ] && [ -z "$requirements" ] && ! lands "$verification"; then
     evidence_line="検証 0 件 · diff ${digest}"
     evidence_note="route ${route} は決定的な検査のみを要求します"
   else
@@ -900,25 +1337,18 @@ if printf '%s\n' "$methods_before" | grep '^methods:' >/dev/null; then
 ${verification} に、変更の主張ごとに検証（経験的・形式的）を 1 行ずつ書いてください。
 形は docs/sdlc/templates/verification.yaml、diff は ${digest}${branch_hint} です。"
     else
-      record=$(landing "$verification")
-      recorded_digest=$(printf '%s\n' "$record" | sed -n 's/^digest: "\([^"]*\)" *\(#.*\)\{0,1\}$/\1/p' | head -1)
+      landing_text "$verification"
+      record=$REPLY
+      quoted "$record" digest
+      recorded_digest=$REPLY
       # If this multi-commit branch records the cumulative branch digest, widen
       # surface and subprocess checks to the whole branch diff too so earlier
       # commits' high-risk surfaces are never skipped.
       if [ -n "$branch_digest" ] && [ "$recorded_digest" = "$branch_digest" ]; then
-        branch_changed=$(run_branch_diff --name-only)
-        changed=$(printf '%s\n%s\n' "$changed" "$branch_changed" | grep -v '^$' | sort -u)
-        surfaces=$(touched_surfaces)
-        if run_branch_diff | grep -a -E '^\+.*(Command::new|\.spawn\(|\.output\(|\bunsafe\b)' >/dev/null; then
-          spawns_or_unsafe=1
-        fi
-        surface_names=$(printf '%s\n' "$surfaces" | awk 'NF { print $1 }' | sort -u | tr '\n' ' ')
-        required_pairs=$(
-          {
-            required_methods "$route" "$methods_before" "$surface_names" "$spawns_or_unsafe"
-            required_methods "$route" "$methods_now" "$surface_names" "$spawns_or_unsafe"
-          } | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' '
-        )
+        changed="$changed$NL$(run_branch_diff --name-only)"
+        touched_surfaces
+        ! adds_child_or_unsafe run_branch_diff || spawns_or_unsafe=1
+        require_methods
       fi
       if digest_is_stale; then
         branch_hint=""
@@ -927,24 +1357,23 @@ ${verification} に、変更の主張ごとに検証（経験的・形式的）�
         fi
         note "❌ BLOCK — ${change} · 検証記録が古い diff のものです
 記録は diff ${recorded_digest:-（記録なし）} のもの、現在の diff は ${digest}${branch_hint}。
-コードが変わったので、検証を走らせ直してから digest を書き換えてください。"
+コードが変わったので、検証を走らせ直してください: python3 scripts/change.py verify"
       fi
-      verification_check "$record" "$methods_union" "$spec_text" "$change" "$required_pairs"
+      verification_check "$record" "$methods_union" "$requirements" "$change"
+      note_missing_methods "$change" "$required_pairs" in-order
     fi
     if [ "${#problems[@]}" -gt 0 ]; then
       if [ "$show_all" -eq 1 ]; then printf '%s\n\n' "${problems[@]}"; else printf '%s\n' "${problems[0]}"; fi
       exit 1
     fi
+    evidence_note="CI が branch の先頭で確かめます。変わっていない検証には、前の緑の run の結果を使います（scripts/run-obligations.sh）"
     if [ -n "$branch_digest" ] && [ "$recorded_digest" = "$branch_digest" ] && [ "$branch_digest" != "$digest" ]; then
       evidence_line="検証 $((verified_empirical + verified_formal)) 件（経験的 ${verified_empirical} · 形式的 ${verified_formal}）· diff ${branch_digest}（ブランチ全体）"
-      evidence_note="CI が全件を branch の先頭で実行し直します（scripts/run-obligations.sh）"
     else
       evidence_line="検証 $((verified_empirical + verified_formal)) 件（経験的 ${verified_empirical} · 形式的 ${verified_formal}）· diff ${digest}"
       if [ -n "$branch_digest" ] && [ "$branch_digest" != "$digest" ]; then
-        evidence_note="CI が全件を branch の先頭で実行し直します（scripts/run-obligations.sh）
-注意: 複数コミットの変更です。マージ時はブランチ全体（main との分岐点から）の diff ${branch_digest} が判定されます。マージ前に verification.yaml の digest を ${branch_digest} に更新してください。"
-      else
-        evidence_note="CI が全件を branch の先頭で実行し直します（scripts/run-obligations.sh）"
+        evidence_note="$evidence_note
+注意: 複数コミットの変更です。マージ時はブランチ全体（main との分岐点から）の diff ${branch_digest} が判定されます。マージ前に python3 scripts/change.py verify を実行してください。"
       fi
     fi
   fi
@@ -967,12 +1396,25 @@ fi
 # they meant: `yes`, a person must look, is `full`; `no` is `none`, and the
 # surfaces the diff touches still widen it. A value in neither vocabulary is
 # passed over; a route readable on neither side is exit 2.
-as_set() { case "$1" in yes) echo full ;; no) echo none ;; *) echo "$1" ;; esac; }
-rank() { case "$1" in full) echo 2 ;; craft) echo 1 ;; none) echo 0 ;; *) echo -1 ;; esac; }
+as_set() { case "$1" in yes) REPLY=full ;; no) REPLY=none ;; *) REPLY=$1 ;; esac; }
+rank() { case "$1" in full) REPLY=2 ;; craft) REPLY=1 ;; none) REPLY=0 ;; *) REPLY=-1 ;; esac; }
+read_rules() {
+  local path names=()
+  for path in docs/sdlc/routes.yaml docs/sdlc/review-rounds.yaml; do
+    names[${#names[@]}]="${base}:$path"
+    landing_name "$path"
+    [ -z "$REPLY" ] || names[${#names[@]}]=$REPLY
+  done
+  read_once "${names[@]}"
+}
+{ read_rules; } 2>/dev/null
 reviewer_set=""
-for side in landing landed_before; do
+widest=-1
+for side in landing_text before_text; do
+  "$side" docs/sdlc/routes.yaml
+  first_of "$REPLY" "  $route: \"([^$NL]*)\"" "s/^  $route: \"\(.*\)\"$/\1/p"
   set -f
-  set -- $("$side" docs/sdlc/routes.yaml | sed -n "s/^  $route: \"\(.*\)\"$/\1/p" | head -1)
+  set -- $REPLY
   set +f
   # Exactly five, and not "at least five". The copy of this script that judges a
   # commit is `refs/heads/main:scripts/check-review.sh`, which
@@ -981,12 +1423,14 @@ for side in landing landed_before; do
   # so a tolerant parser here would only hide a route table the real judge
   # cannot read. Measured: change 064 added a sixth column, this script accepted
   # it, and every commit with a code diff on that branch was refused for a route
-  # the table plainly had. Lesson 039.
+  # the table plainly had.
   [ "$#" -eq 5 ] || continue
-  candidate=$(as_set "$5")
-  [ "$(rank "$candidate")" -ge 0 ] || continue
-  if [ -z "$reviewer_set" ] || [ "$(rank "$candidate")" -gt "$(rank "$reviewer_set")" ]; then
+  as_set "$5"
+  candidate=$REPLY
+  rank "$candidate"
+  if [ "$REPLY" -gt "$widest" ]; then
     reviewer_set=$candidate
+    widest=$REPLY
   fi
 done
 if [ -z "$reviewer_set" ]; then
@@ -1002,9 +1446,10 @@ fi
 # either side is 2, because a table that refuses to load must not be able to
 # block every commit in the repository.
 round_ceiling=""
-for side in landing landed_before; do
-  candidate=$("$side" docs/sdlc/review-rounds.yaml |
-    sed -n "s/^  $route: \"\([0-9][0-9]*\)\" *\(#.*\)\{0,1\}$/\1/p" | head -1)
+for side in landing_text before_text; do
+  "$side" docs/sdlc/review-rounds.yaml
+  first_of "$REPLY" "  $route: \"([0-9][0-9]*)\" *(#[^$NL]*)?" "s/^  $route: \"\([0-9][0-9]*\)\" *\(#.*\)\{0,1\}$/\1/p"
+  candidate=$REPLY
   [ -n "$candidate" ] || continue
   if [ -z "$round_ceiling" ] || [ "$candidate" -lt "$round_ceiling" ]; then
     round_ceiling=$candidate
@@ -1022,12 +1467,13 @@ case "$reviewer_set" in
   *) echo "route \`$route\` names reviewer set \`$reviewer_set\`, which is not full/craft/none"; exit 2 ;;
 esac
 
+surfaces=$(ordered_surfaces)
 while read -r _ _ reviewer; do
   [ -n "$reviewer" ] && [ "$reviewer" != "-" ] && need "$reviewer"
 done <<<"$surfaces"
 [ "$spawns_or_unsafe" -eq 1 ] && need subprocess-safety-reviewer
 
-required=$(printf '%s' "$required" | tr -s ' ' | sed 's/^ //;s/ $//')
+required=${required# }
 
 # --- the refusals, cheapest first --------------------------------------------
 #
@@ -1052,7 +1498,9 @@ ${review} が必要です。必要なレビュアー: ${required}
 fi
 
 if [ "$review_present" -eq 1 ]; then
-  recorded_digest=$(printf '%s\n' "$review_text" | sed -n 's/^digest: "\([^"]*\)" *\(#.*\)\{0,1\}$/\1/p' | head -1)
+  quoted "$review_text" digest
+  recorded_digest=$REPLY
+  recorded_rows=$(printf '%s\n' "$review_text" | grep -E '^  [a-z-]+: "')
 
   # Every recorded line is judged, not only the required ones. A verdict
   # attributed to a reviewer that does not exist is the shape a fabricated
@@ -1063,7 +1511,7 @@ if [ "$review_present" -eq 1 ]; then
   seen=""
   while IFS= read -r recorded; do
     reviewer=${recorded%%:*}
-    reviewer=$(printf %s "$reviewer" | tr -d " ")
+    reviewer=${reviewer// /}
     [ -z "$reviewer" ] && continue
     # One line per reviewer. `field` reads the first, so a second line for the
     # same name — an approve above a do-not-approve — would be the one nobody
@@ -1081,7 +1529,8 @@ review.yaml はレビュアーごとに 1 行です。どちらが本当の判�
 記録されていることが担保にならなくなります。"
       continue
     fi
-    line=$(field "$review_text" "$reviewer")
+    field "$review_text" "$reviewer"
+    line=$REPLY
     set -f
     set -- $line
     set +f
@@ -1115,10 +1564,11 @@ REVIEW.md の Important は「間違っている、危険、文書化された�
 nit は blocking しませんが、Important は直してから commit してください。"
       continue
     fi
-  done < <(printf '%s\n' "$review_text" | grep -E '^  [a-z-]+: "')
+  done <<<"$recorded_rows"
 
   for reviewer in $required; do
-    if [ -z "$(field "$review_text" "$reviewer")" ]; then
+    field "$review_text" "$reviewer"
+    if [ -z "$REPLY" ]; then
       note "❌ BLOCK — ${change} · ${reviewer} の判定がありません
 このルート (${route}) と変更されたファイルは ${reviewer} を必要とします。
 必要なレビュアー: ${required}"
@@ -1155,9 +1605,11 @@ main の取り込みでこの diff になったのなら、再判定は review.y
   # while the loop is running — the count prints on every run, and this script
   # is run by hand every round. That is the design: the number is a mirror
   # first and a gate second.
-  rounds=$(printf '%s\n' "$review_text" | sed -n 's/^rounds: \([0-9]*\) *\(#.*\)\{0,1\}$/\1/p' | head -1)
+  first_of "$review_text" "rounds: ([0-9]*) *(#[^$NL]*)?" 's/^rounds: \([0-9]*\) *\(#.*\)\{0,1\}$/\1/p'
+  rounds=$REPLY
   [ -n "$rounds" ] || rounds=1
-  carried=$(printf '%s\n' "$review_text" | sed -n '/^carried:/,/^[a-z]/p' | sed -n 's/^  - //p')
+  list_items "$review_text" carried
+  carried=$REPLY
   if [ "$rounds" -gt "$round_ceiling" ] && [ -z "$carried" ]; then
     note "❌ BLOCK — ${change} · レビューが ${rounds} 巡目です（route ${route} の上限は ${round_ceiling}）
 ここから先、もう一巡しても終わりません。nit を取り込むと digest が動き、
@@ -1166,7 +1618,7 @@ main の取り込みでこの diff になったのなら、再判定は review.y
 出口は 1 つだけで、それは「もう一度レビューする」ではありません:
 review.yaml に carried: を書き、未処理の nit をそこへ移して着地させてください。
 本当に Important が残っているなら、それは nit ではないので直してください。
-どちらでもないなら docs/sdlc/templates/handoff.md を書いて人に渡してください。"
+どちらでもないなら handoff.md を書いて人に渡してください。"
   fi
 
   # --- and can a person read what was left? ----------------------------------
@@ -1222,10 +1674,12 @@ nit_total=0
 passes=""
 if [ "$review_present" -eq 1 ] && [ -n "$required" ]; then
   while IFS= read -r line; do
+    [ -n "$line" ] || continue
     reviewer=${line%%:*}
-    reviewer=$(printf %s "$reviewer" | tr -d " ")
+    reviewer=${reviewer// /}
+    field "$review_text" "$reviewer"
     set -f
-    set -- $(field "$review_text" "$reviewer")
+    set -- $REPLY
     set +f
     [ "$#" -eq 3 ] || continue
     important_total=$((important_total + $2))
@@ -1233,7 +1687,7 @@ if [ "$review_present" -eq 1 ] && [ -n "$required" ]; then
     mark="✓"
     [ "$3" != "0" ] && mark="⚠"
     passes="$passes  ${reviewer%%-*} $mark"
-  done < <(printf '%s\n' "$review_text" | grep -E '^  [a-z-]+: "')
+  done <<<"$recorded_rows"
 fi
 
 printf '✅ SHIP  —  %s\n' "$change"
@@ -1250,7 +1704,7 @@ else
 fi
 
 findings=""
-[ -n "$required" ] && findings=$(carried_items | head -n "$MAX_FINDINGS")
+[ -n "$required" ] && [ -n "$carried" ] && findings=$(carried_items | head -n "$MAX_FINDINGS")
 if [ -n "$findings" ]; then
   # The person's line where there is one. A record written before 085 has
   # only the reviewer's, and showing that is better than showing nothing.

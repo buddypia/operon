@@ -1,11 +1,15 @@
 //! Local runtime meter and cross-agent efficiency telemetry (change 333).
 //!
 //! Reads local session logs for Codex CLI and Claude Code with zero network
-//! calls, bounded file reads, and `(len, mtime)` caching so Operon surfaces
-//! live context fullness, prompt-cache hit ratio, token usage, and estimated
-//! API cost per session and across the last 7 days.
+//! calls, so Operon surfaces live context fullness, prompt-cache hit ratio,
+//! token usage, and estimated API cost per session and across the last 7 days.
+//! Transcripts are append-only and large, so one `MeterIndex` lives as long as
+//! the app and parses only what was appended since the last refresh.
 
 use crate::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 
 mod plan_usage;
 pub(crate) use plan_usage::*;
@@ -496,91 +500,42 @@ pub(crate) struct MeterSnapshot {
     pub(crate) summary: HarnessEfficiencySummary,
 }
 
-/// Cached per-file reading keyed by `(len, modified_ns)` so unchanged logs
-/// cost zero file reads across background polls.
+/// Bytes the 7-day summary may read in one refresh. A first launch can find
+/// gigabytes of transcripts, so the summary catches up over several refreshes.
+const METER_SUMMARY_BYTES_PER_REFRESH: u64 = 128 * 1024 * 1024;
+/// How long a Codex conversation without a rollout file is left alone.
+const METER_PATH_RETRY: Duration = Duration::from_secs(60);
+
+/// Running totals of one transcript.
 #[derive(Debug, Default)]
-pub(crate) struct MeterCache {
-    entries: HashMap<PathBuf, (u64, u64, Option<SessionMeter>)>,
+struct Tally {
+    meter: SessionMeter,
+    /// Claude repeats a response's record; hashes of `(message.id, requestId)`.
+    seen: HashSet<u64>,
+    cost: f64,
+    unpriced: bool,
+    saw_usage: bool,
 }
 
-impl MeterCache {
-    pub(crate) fn read_cached(
-        &mut self,
-        provider: CliProvider,
-        path: &Path,
-    ) -> Option<SessionMeter> {
-        let (len, mtime_ns) = file_fingerprint(path)?;
-        if let Some((prev_len, prev_mtime, cached)) = self.entries.get(path) {
-            if *prev_len == len && *prev_mtime == mtime_ns {
-                return cached.clone();
-            }
-        }
-        let reading = read_session_meter(provider, path);
-        if self.entries.len() > 2_048 {
-            self.entries.clear();
-        }
-        self.entries
-            .insert(path.to_path_buf(), (len, mtime_ns, reading.clone()));
-        reading
-    }
-}
-
-fn file_fingerprint(path: &Path) -> Option<(u64, u64)> {
-    let meta = fs::metadata(path).ok()?;
-    let mtime_ns = meta
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    Some((meta.len(), u64::try_from(mtime_ns).unwrap_or(u64::MAX)))
-}
-
-/// Read one session's runtime meter from its local provider log.
-pub(crate) fn read_session_meter(provider: CliProvider, path: &Path) -> Option<SessionMeter> {
-    match provider {
-        CliProvider::Codex => read_codex_session_meter(path),
-        CliProvider::Claude => read_claude_session_meter(path),
-        CliProvider::Gemini | CliProvider::OpenCode | CliProvider::Grok => None,
-    }
-}
-
-/// Read a Codex rollout JSONL file: tracks model from `turn_context`, cumulative
-/// `total_token_usage` and latest `last_token_usage` from `event_msg/token_count`.
-pub(crate) fn read_codex_session_meter(path: &Path) -> Option<SessionMeter> {
-    let file = fs::File::open(path).ok()?;
-    let mut reader = BufReader::new(file.take(METER_FILE_READ_MAX_BYTES));
-    let mut line = String::new();
-    let mut model: Option<String> = None;
-    let mut context_window: Option<u64> = None;
-    let mut calls = 0u64;
-    let mut input_tokens = 0u64;
-    let mut cached_tokens = 0u64;
-    let mut cache_write_tokens = 0u64;
-    let mut output_tokens = 0u64;
-    let mut last_context_tokens = 0u64;
-    let mut saw_usage = false;
-
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
+impl Tally {
+    /// Codex: model from `turn_context`, cumulative `total_token_usage` and
+    /// latest `last_token_usage` from `event_msg/token_count`.
+    fn absorb_codex(&mut self, line: &str) {
         if !line.contains("token_count") && !line.contains("turn_context") {
-            continue;
+            return;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
         };
         let Some(payload) = value.get("payload") else {
-            continue;
+            return;
         };
+        let meter = &mut self.meter;
         match value.get("type").and_then(serde_json::Value::as_str) {
             Some("turn_context") => {
                 if let Some(m) = payload.get("model").and_then(serde_json::Value::as_str) {
                     if !m.trim().is_empty() {
-                        model = Some(m.to_owned());
+                        meter.model = Some(m.to_owned());
                     }
                 }
             }
@@ -589,250 +544,378 @@ pub(crate) fn read_codex_session_meter(path: &Path) -> Option<SessionMeter> {
                     == Some("token_count") =>
             {
                 let Some(info) = payload.get("info").filter(|i| !i.is_null()) else {
-                    continue;
+                    return;
                 };
-                calls = calls.saturating_add(1);
+                meter.calls = meter.calls.saturating_add(1);
                 if let Some(win) = info
                     .get("model_context_window")
                     .and_then(serde_json::Value::as_u64)
                 {
-                    context_window = Some(win);
+                    meter.context_window = Some(win);
                 }
                 if let Some(total) = info.get("total_token_usage") {
-                    saw_usage = true;
-                    input_tokens = total
-                        .get("input_tokens")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(input_tokens);
-                    cached_tokens = total
-                        .get("cached_input_tokens")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(cached_tokens);
-                    cache_write_tokens = total
-                        .get("cache_write_input_tokens")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(cache_write_tokens);
-                    output_tokens = total
-                        .get("output_tokens")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(output_tokens);
-                }
-                if let Some(last) = info.get("last_token_usage") {
-                    if let Some(inp) = last.get("input_tokens").and_then(serde_json::Value::as_u64)
-                    {
-                        last_context_tokens = inp;
+                    self.saw_usage = true;
+                    for (name, slot) in [
+                        ("input_tokens", &mut meter.input_tokens),
+                        ("cached_input_tokens", &mut meter.cached_tokens),
+                        ("cache_write_input_tokens", &mut meter.cache_write_tokens),
+                        ("output_tokens", &mut meter.output_tokens),
+                    ] {
+                        if let Some(count) = total.get(name).and_then(serde_json::Value::as_u64) {
+                            *slot = count;
+                        }
                     }
+                }
+                if let Some(inp) = info
+                    .get("last_token_usage")
+                    .and_then(|last| last.get("input_tokens"))
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    meter.last_context_tokens = inp;
                 }
             }
             _ => {}
         }
     }
-    if !saw_usage {
-        return None;
-    }
-    let context_window = context_window.or_else(|| model.as_deref().and_then(model_context_window));
-    let cost_usd = model.as_deref().and_then(|m| {
-        estimate_cost_usd(
-            m,
-            input_tokens,
-            cached_tokens,
-            cache_write_tokens,
-            output_tokens,
-        )
-    });
-    Some(SessionMeter {
-        model,
-        calls,
-        input_tokens,
-        cached_tokens,
-        cache_write_tokens,
-        output_tokens,
-        last_context_tokens,
-        context_window,
-        cost_usd,
-    })
-}
 
-/// Read a Claude Code project JSONL file: deduplicates `assistant` records by
-/// `(message.id, requestId)` and sums input, cache read, cache write, and output.
-pub(crate) fn read_claude_session_meter(path: &Path) -> Option<SessionMeter> {
-    let file = fs::File::open(path).ok()?;
-    let mut reader = BufReader::new(file.take(METER_FILE_READ_MAX_BYTES));
-    let mut line = String::new();
-    let mut seen: HashSet<(Option<String>, Option<String>)> = HashSet::new();
-    let mut model: Option<String> = None;
-    let mut calls = 0u64;
-    let mut input_tokens = 0u64;
-    let mut cached_tokens = 0u64;
-    let mut cache_write_tokens = 0u64;
-    let mut output_tokens = 0u64;
-    let mut last_context_tokens = 0u64;
-    let mut cost_total = 0.0f64;
-    let mut all_priced = true;
-
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
+    /// Claude Code: `assistant` records deduplicated by
+    /// `(message.id, requestId)`; input, cache and output are summed.
+    fn absorb_claude(&mut self, line: &str) {
         if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
-            continue;
+            return;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
         };
         if value.get("type").and_then(serde_json::Value::as_str) != Some("assistant") {
-            continue;
+            return;
         }
         let Some(msg) = value.get("message") else {
-            continue;
+            return;
         };
         let Some(usage) = msg.get("usage") else {
-            continue;
+            return;
         };
-        let key = (
-            msg.get("id")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            value
-                .get("requestId")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-        );
-        if !seen.insert(key) {
-            continue;
+        let mut hasher = DefaultHasher::new();
+        msg.get("id")
+            .and_then(serde_json::Value::as_str)
+            .hash(&mut hasher);
+        value
+            .get("requestId")
+            .and_then(serde_json::Value::as_str)
+            .hash(&mut hasher);
+        if !self.seen.insert(hasher.finish()) {
+            return;
         }
-        let plain = usage
-            .get("input_tokens")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let cache_read = usage
-            .get("cache_read_input_tokens")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let cache_write = usage
-            .get("cache_creation_input_tokens")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let out = usage
-            .get("output_tokens")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let step_input = plain.saturating_add(cache_read).saturating_add(cache_write);
+        let count = |name: &str| {
+            usage
+                .get(name)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let cache_read = count("cache_read_input_tokens");
+        let cache_write = count("cache_creation_input_tokens");
+        let out = count("output_tokens");
+        let step_input = count("input_tokens")
+            .saturating_add(cache_read)
+            .saturating_add(cache_write);
+        let meter = &mut self.meter;
         if let Some(m) = msg.get("model").and_then(serde_json::Value::as_str) {
             if !m.trim().is_empty() {
-                model = Some(m.to_owned());
+                meter.model = Some(m.to_owned());
             }
             match estimate_cost_usd(m, step_input, cache_read, cache_write, out) {
-                Some(step_cost) => cost_total += step_cost,
-                None => all_priced = false,
+                Some(step_cost) => self.cost += step_cost,
+                None => self.unpriced = true,
             }
         } else {
-            all_priced = false;
+            self.unpriced = true;
         }
-        calls = calls.saturating_add(1);
-        input_tokens = input_tokens.saturating_add(step_input);
-        cached_tokens = cached_tokens.saturating_add(cache_read);
-        cache_write_tokens = cache_write_tokens.saturating_add(cache_write);
-        output_tokens = output_tokens.saturating_add(out);
+        self.saw_usage = true;
+        meter.calls = meter.calls.saturating_add(1);
+        meter.input_tokens = meter.input_tokens.saturating_add(step_input);
+        meter.cached_tokens = meter.cached_tokens.saturating_add(cache_read);
+        meter.cache_write_tokens = meter.cache_write_tokens.saturating_add(cache_write);
+        meter.output_tokens = meter.output_tokens.saturating_add(out);
         if step_input > 0 {
-            last_context_tokens = step_input;
+            meter.last_context_tokens = step_input;
         }
     }
-    if calls == 0 {
-        return None;
-    }
-    let context_window = model.as_deref().and_then(model_context_window);
-    Some(SessionMeter {
-        model,
-        calls,
-        input_tokens,
-        cached_tokens,
-        cache_write_tokens,
-        output_tokens,
-        last_context_tokens,
-        context_window,
-        cost_usd: all_priced.then_some(cost_total),
-    })
-}
 
-/// Collect a 7-day cross-agent usage comparison from local Codex and Claude
-/// Code directories under `home` (zero network calls).
-pub(crate) fn collect_harness_efficiency_in(
-    codex_sessions: &Path,
-    claude_projects: &Path,
-    window_days: u64,
-    now_secs: u64,
-) -> HarnessEfficiencySummary {
-    let since_secs = now_secs.saturating_sub(window_days.saturating_mul(86_400));
-    let mut rows = Vec::new();
-
-    // Codex
-    let mut codex_row = HarnessStatsRow::new(CliProvider::Codex);
-    let codex_scan = recent_jsonl_files_from_roots(
-        &[("Codex".to_owned(), codex_sessions.to_path_buf(), 4)],
-        METER_SCAN_FILE_LIMIT,
-        FILE_SCAN_VISIT_LIMIT,
-    );
-    for (_, path) in codex_scan.candidates {
-        if !modified_since(&path, since_secs) {
-            continue;
+    fn reading(&self, provider: CliProvider) -> Option<SessionMeter> {
+        if !self.saw_usage {
+            return None;
         }
-        if let Some(meter) = read_codex_session_meter(&path) {
-            codex_row.absorb(&meter);
-        }
-    }
-    if codex_row.sessions > 0 {
-        rows.push(codex_row);
-    }
-
-    // Claude Code
-    let mut claude_row = HarnessStatsRow::new(CliProvider::Claude);
-    let claude_scan = recent_jsonl_files_from_roots(
-        &[("Claude".to_owned(), claude_projects.to_path_buf(), 2)],
-        METER_SCAN_FILE_LIMIT,
-        FILE_SCAN_VISIT_LIMIT,
-    );
-    for (_, path) in claude_scan.candidates {
-        if !modified_since(&path, since_secs) {
-            continue;
-        }
-        if let Some(meter) = read_claude_session_meter(&path) {
-            claude_row.absorb(&meter);
-        }
-    }
-    if claude_row.sessions > 0 {
-        rows.push(claude_row);
-    }
-
-    rows.sort_by_key(|row| Reverse(row.input_tokens));
-    HarnessEfficiencySummary { window_days, rows }
-}
-
-pub(crate) fn collect_harness_efficiency(window_days: u64) -> HarnessEfficiencySummary {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return HarnessEfficiencySummary {
-            window_days,
-            rows: Vec::new(),
+        let mut meter = self.meter.clone();
+        meter.context_window = meter
+            .context_window
+            .or_else(|| meter.model.as_deref().and_then(model_context_window));
+        meter.cost_usd = if provider == CliProvider::Claude {
+            (!self.unpriced).then_some(self.cost)
+        } else {
+            meter.model.as_deref().and_then(|model| {
+                estimate_cost_usd(
+                    model,
+                    meter.input_tokens,
+                    meter.cached_tokens,
+                    meter.cache_write_tokens,
+                    meter.output_tokens,
+                )
+            })
         };
-    };
-    collect_harness_efficiency_in(
-        &home.join(CODEX_STORE_DIRECTORY).join("sessions"),
-        &home
-            .join(CLAUDE_STORE_DIRECTORY)
-            .join(CLAUDE_PROJECTS_DIRECTORY),
-        window_days,
-        now(),
-    )
+        Some(meter)
+    }
 }
 
-fn modified_since(path: &Path, since_secs: u64) -> bool {
-    fs::metadata(path)
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|mtime| mtime.duration_since(UNIX_EPOCH).ok())
-        .is_some_and(|dur| dur.as_secs() >= since_secs)
+/// How far one transcript has been read, and what was found up to there.
+#[derive(Debug, Default)]
+struct IndexedFile {
+    /// `(device, inode)`: a replaced file starts over.
+    identity: (u64, u64),
+    len: u64,
+    mtime: (i64, i64),
+    /// End of the last complete line parsed.
+    offset: u64,
+    /// Everything up to `len` has been looked at.
+    caught_up: bool,
+    tally: Tally,
+    reading: Option<SessionMeter>,
+}
+
+impl IndexedFile {
+    /// Parse what was appended since the last call, stopping at the first line
+    /// boundary after `budget` runs out. An unchanged file is not opened.
+    fn update(
+        &mut self,
+        provider: CliProvider,
+        path: &Path,
+        meta: &fs::Metadata,
+        budget: &mut u64,
+    ) {
+        let identity = (meta.dev(), meta.ino());
+        let mtime = (meta.mtime(), meta.mtime_nsec());
+        let rewritten = self.identity != identity
+            || meta.len() < self.len
+            || (meta.len() == self.len && self.mtime != mtime);
+        if rewritten {
+            *self = Self {
+                identity,
+                ..Self::default()
+            };
+        } else if self.caught_up && meta.len() == self.len {
+            return;
+        }
+        self.len = meta.len();
+        self.mtime = mtime;
+        self.caught_up = false;
+        if *budget == 0 {
+            return;
+        }
+        self.caught_up = self.parse_appended(provider, path, budget).unwrap_or(false);
+        self.reading = self.tally.reading(provider);
+    }
+
+    /// `Ok(true)` when the end was reached. A trailing line without its newline
+    /// is still being written and is left for next time.
+    fn parse_appended(
+        &mut self,
+        provider: CliProvider,
+        path: &Path,
+        budget: &mut u64,
+    ) -> std::io::Result<bool> {
+        let mut file = fs::File::open(path)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut reader = BufReader::new(file.take(self.len.saturating_sub(self.offset)));
+        let mut line = Vec::new();
+        let mut pending = 0u64;
+        let mut oversized = false;
+        loop {
+            if pending == 0 && *budget == 0 {
+                return Ok(false);
+            }
+            // A line longer than the cap is skipped rather than held in memory.
+            let read = (&mut reader)
+                .take(METER_FILE_READ_MAX_BYTES)
+                .read_until(b'\n', &mut line)? as u64;
+            if read == 0 {
+                return Ok(true);
+            }
+            pending += read;
+            *budget = budget.saturating_sub(read);
+            if line.ends_with(b"\n") {
+                if !oversized {
+                    let text = String::from_utf8_lossy(&line);
+                    match provider {
+                        CliProvider::Claude => self.tally.absorb_claude(&text),
+                        _ => self.tally.absorb_codex(&text),
+                    }
+                }
+                self.offset += pending;
+                pending = 0;
+                oversized = false;
+                line.clear();
+            } else if line.len() as u64 >= METER_FILE_READ_MAX_BYTES {
+                oversized = true;
+                line.clear();
+            }
+        }
+    }
+}
+
+/// Where a Codex conversation's rollout was found, or when it was not.
+#[derive(Debug)]
+enum RolloutLookup {
+    Found(PathBuf),
+    Missing(Instant),
+}
+
+/// Everything the meter remembers between refreshes. Touched only by the
+/// background meter job.
+#[derive(Debug, Default)]
+pub(crate) struct MeterIndex {
+    files: HashMap<PathBuf, IndexedFile>,
+    rollouts: HashMap<String, RolloutLookup>,
+}
+
+/// Where and when one refresh looks.
+pub(crate) struct MeterScan<'a> {
+    pub(crate) codex_sessions: &'a Path,
+    pub(crate) claude_projects: &'a Path,
+    pub(crate) now_secs: u64,
+    pub(crate) now: Instant,
+    pub(crate) summary_budget: u64,
+}
+
+impl MeterIndex {
+    /// Per-session meters for `targets`, then the 7-day summary from the same
+    /// per-file totals. Sessions' own files are read first and in full.
+    pub(crate) fn refresh(&mut self, targets: &[MeterTarget], scan: &MeterScan) -> MeterSnapshot {
+        self.find_rollouts(targets, scan);
+        let mut live = HashSet::new();
+        let mut by_session = HashMap::new();
+        for target in targets {
+            let Some(path) = self.transcript_of(target, scan.claude_projects) else {
+                continue;
+            };
+            let mut unbounded = u64::MAX;
+            if let Some(reading) =
+                self.read_session_meter(target.provider, &path, 0, &mut unbounded)
+            {
+                by_session.insert(target.session_id, reading);
+            }
+            live.insert(path);
+        }
+        let summary = self.collect_harness_efficiency(scan, &mut live);
+        self.files.retain(|path, _| live.contains(path));
+        MeterSnapshot {
+            by_session,
+            summary,
+        }
+    }
+
+    /// The file's totals, or `None` when it is gone, older than `since_secs`,
+    /// or holds no usage so far.
+    fn read_session_meter(
+        &mut self,
+        provider: CliProvider,
+        path: &Path,
+        since_secs: u64,
+        budget: &mut u64,
+    ) -> Option<SessionMeter> {
+        let meta = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+        if u64::try_from(meta.mtime()).unwrap_or(0) < since_secs {
+            return None;
+        }
+        let file = self.files.entry(path.to_path_buf()).or_default();
+        file.update(provider, path, &meta, budget);
+        file.reading.clone()
+    }
+
+    /// One walk for every Codex conversation whose rollout is not known yet.
+    fn find_rollouts(&mut self, targets: &[MeterTarget], scan: &MeterScan) {
+        let ids: HashSet<&str> = targets
+            .iter()
+            .filter(|target| target.provider == CliProvider::Codex)
+            .filter(|target| !target.explicit_path.as_ref().is_some_and(|p| p.is_file()))
+            .filter_map(|target| target.native_id.as_deref())
+            .collect();
+        self.rollouts.retain(|id, _| ids.contains(id.as_str()));
+        let wanted: HashSet<&str> = ids
+            .into_iter()
+            .filter(|id| match self.rollouts.get(*id) {
+                Some(RolloutLookup::Found(path)) => !path.is_file(),
+                Some(RolloutLookup::Missing(at)) => {
+                    scan.now.saturating_duration_since(*at) >= METER_PATH_RETRY
+                }
+                None => true,
+            })
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let mut found = codex_rollout_paths_in(scan.codex_sessions, &wanted);
+        for id in wanted {
+            let lookup = found
+                .remove(id)
+                .map_or(RolloutLookup::Missing(scan.now), RolloutLookup::Found);
+            self.rollouts.insert(id.to_owned(), lookup);
+        }
+    }
+
+    fn transcript_of(&self, target: &MeterTarget, claude_projects: &Path) -> Option<PathBuf> {
+        if let Some(path) = target.explicit_path.as_ref().filter(|p| p.is_file()) {
+            return Some(path.clone());
+        }
+        let id = target.native_id.as_deref()?;
+        match target.provider {
+            // One stat, so there is nothing worth remembering.
+            CliProvider::Claude => {
+                claude_transcript_path_in(claude_projects, &target.workspace, id)
+            }
+            CliProvider::Codex => match self.rollouts.get(id) {
+                Some(RolloutLookup::Found(path)) => Some(path.clone()),
+                _ => None,
+            },
+            CliProvider::Gemini | CliProvider::OpenCode | CliProvider::Grok => None,
+        }
+    }
+
+    fn collect_harness_efficiency(
+        &mut self,
+        scan: &MeterScan,
+        live: &mut HashSet<PathBuf>,
+    ) -> HarnessEfficiencySummary {
+        let window_days = METER_STATS_WINDOW_DAYS;
+        let since_secs = scan
+            .now_secs
+            .saturating_sub(window_days.saturating_mul(86_400));
+        let mut budget = scan.summary_budget;
+        let mut rows = Vec::new();
+        for (provider, root, depth) in [
+            (CliProvider::Codex, scan.codex_sessions, 4),
+            (CliProvider::Claude, scan.claude_projects, 2),
+        ] {
+            let recent = recent_jsonl_files_from_roots(
+                &[(String::new(), root.to_path_buf(), depth)],
+                METER_SCAN_FILE_LIMIT,
+                FILE_SCAN_VISIT_LIMIT,
+            );
+            let mut row = HarnessStatsRow::new(provider);
+            for (_, path) in recent.candidates {
+                if let Some(reading) =
+                    self.read_session_meter(provider, &path, since_secs, &mut budget)
+                {
+                    row.absorb(&reading);
+                }
+                live.insert(path);
+            }
+            if row.sessions > 0 {
+                rows.push(row);
+            }
+        }
+        rows.sort_by_key(|row| Reverse(row.input_tokens));
+        HarnessEfficiencySummary { window_days, rows }
+    }
 }
 
 /// One managed session queued for a background meter read.
@@ -845,32 +928,25 @@ pub(crate) struct MeterTarget {
     pub(crate) workspace: PathBuf,
 }
 
-/// Resolve per-session meters for the given managed sessions plus the 7-day
-/// cross-agent efficiency summary. Intended to run on a background worker thread.
-pub(crate) fn refresh_meter_snapshot(targets: &[MeterTarget]) -> MeterSnapshot {
-    let mut by_session = HashMap::new();
-    let mut cache = MeterCache::default();
-    for target in targets {
-        let resolved_path = target
-            .explicit_path
-            .as_ref()
-            .filter(|p| p.is_file() || p.is_dir())
-            .cloned()
-            .or_else(|| {
-                target.native_id.as_deref().and_then(|sid| {
-                    native_session_path_for_project(target.provider, &target.workspace, sid)
-                })
-            });
-        let Some(path) = resolved_path else {
-            continue;
-        };
-        if let Some(meter) = cache.read_cached(target.provider, &path) {
-            by_session.insert(target.session_id, meter);
-        }
-    }
-    let summary = collect_harness_efficiency(METER_STATS_WINDOW_DAYS);
-    MeterSnapshot {
-        by_session,
-        summary,
-    }
+/// Refresh the meters from the real local stores. Intended to run on a
+/// background worker thread.
+pub(crate) fn refresh_meter_snapshot(
+    index: &mut MeterIndex,
+    targets: &[MeterTarget],
+) -> MeterSnapshot {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return MeterSnapshot::default();
+    };
+    index.refresh(
+        targets,
+        &MeterScan {
+            codex_sessions: &home.join(CODEX_STORE_DIRECTORY).join("sessions"),
+            claude_projects: &home
+                .join(CLAUDE_STORE_DIRECTORY)
+                .join(CLAUDE_PROJECTS_DIRECTORY),
+            now_secs: now(),
+            now: Instant::now(),
+            summary_budget: METER_SUMMARY_BYTES_PER_REFRESH,
+        },
+    )
 }

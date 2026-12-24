@@ -13,9 +13,8 @@
 The map is generated from the records the pipeline already keeps — each
 change's state.yaml, its documents, review.yaml, approvals.log — and from
 nothing else. It writes nothing back, keeps no ledger, and its page is not
-committed: a second record of a change's position is the thing
-.claude/skills/feature-pilot/SKILL.md forbids, and a generated view of the
-first record is not one.
+committed: a second record of a change's position drifts from the first, and a
+generated view of the first one does not.
 
 A change under way lives in another worktree until it lands, so the other
 working copies are read too: one `git worktree list`, ten seconds, 64 KiB.
@@ -37,6 +36,7 @@ import re
 import select
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -1861,8 +1861,15 @@ def serve(root, port, requests, model_of):
         def __getattr__(self, name):
             return getattr(self.stream, name)
 
+    class Server(http.server.HTTPServer):
+        def server_bind(self):
+            # HTTPServer also looks up a name for its address. Nothing here reads
+            # it, and a GitHub macOS runner takes 35 s to answer.
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
     try:
-        server = http.server.HTTPServer((LOOPBACK, port), Handler)
+        server = Server((LOOPBACK, port), Handler)
     except OSError as error:
         if error.errno == errno.EADDRINUSE:
             sys.stderr.write("ポート %d は使用中です\n" % port)

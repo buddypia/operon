@@ -306,12 +306,8 @@ pub(crate) fn group_name_editor(
         editor.request_focus();
         *needs_focus = false;
         None
-    } else if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-        Some(false)
-    } else if editor.lost_focus() {
-        Some(true)
     } else {
-        None
+        rename_decision(ui, &editor)
     }
 }
 

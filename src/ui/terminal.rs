@@ -1,4 +1,5 @@
 use crate::*;
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct TerminalTextStyle {
@@ -277,15 +278,80 @@ fn is_drawable_terminal_char(character: char) -> bool {
         || matches!(character as u32, 0x0300..=0x036F | 0x3099..=0x309A)
 }
 
+/// Writes conjoining Hangul jamo as the syllables they spell, by the Unicode
+/// algorithm. macOS file names arrive decomposed, and the vowel and final are
+/// zero-width, so drawn as they are only the leading consonant shows.
+pub(crate) fn compose_hangul(text: &str) -> Cow<'_, str> {
+    const BASE: u32 = 0xAC00;
+    let jamo =
+        |c: char, first: u32, count: u32| (c as u32).checked_sub(first).filter(|i| *i < count);
+    if !text.chars().any(|c| ('\u{1161}'..='\u{11C2}').contains(&c)) {
+        return Cow::Borrowed(text);
+    }
+    let mut out: Vec<char> = Vec::with_capacity(text.len() / 3);
+    for c in text.chars() {
+        let last = out.last().copied();
+        let joined = last.and_then(|last| {
+            if let (Some(l), Some(v)) = (jamo(last, 0x1100, 19), jamo(c, 0x1161, 21)) {
+                return char::from_u32(BASE + (l * 21 + v) * 28);
+            }
+            // Only a syllable with no final takes one.
+            let open = jamo(last, BASE, 11_172).is_some_and(|s| s % 28 == 0);
+            let t = jamo(c, 0x11A8, 27).filter(|_| open)?;
+            char::from_u32(last as u32 + t + 1)
+        });
+        match (joined, out.last_mut()) {
+            (Some(joined), Some(last)) => *last = joined,
+            _ => out.push(c),
+        }
+    }
+    Cow::Owned(out.into_iter().collect())
+}
+
+/// `job` as it is drawn. The layouts keep the original bytes for copy and
+/// search; only the shaped copy is composed.
+fn drawn_terminal_job(job: &LayoutJob) -> LayoutJob {
+    if matches!(compose_hangul(&job.text), Cow::Borrowed(_)) {
+        return job.clone();
+    }
+    let mut drawn = job.clone();
+    drawn.text.clear();
+    drawn.sections.clear();
+    let mut from = 0;
+    for (index, section) in job.sections.iter().enumerate() {
+        // Up to the next section, so the jamo no section covers come along.
+        let to = job
+            .sections
+            .get(index + 1)
+            .map_or(job.text.len(), |next| next.byte_range.start.0);
+        append_terminal_job_text(&mut drawn, &job.text[from..to], section.format.clone());
+        from = to;
+    }
+    drawn
+}
+
+/// Append `text` as it is drawn: Hangul composed, and sections only where a
+/// glyph may go. For jobs nothing copies from.
+pub(crate) fn append_terminal_job_text(job: &mut LayoutJob, text: &str, format: TextFormat) {
+    append_terminal_verbatim(job, &compose_hangul(text), format);
+}
+
 /// Append `text` into `job.text` verbatim (preserving copy and search byte-for-byte)
 /// while emitting `LayoutSection`s only over codepoints `is_drawable_terminal_char`
 /// accepts so zero-width selectors never drift subsequent columns or overflow a caret.
-pub(crate) fn append_terminal_job_text(job: &mut LayoutJob, text: &str, format: TextFormat) {
+fn append_terminal_verbatim(job: &mut LayoutJob, text: &str, format: TextFormat) {
     if text.is_empty() {
         return;
     }
-    if text.bytes().all(|b| (0x20..0x7f).contains(&b))
-        || text.chars().all(is_drawable_terminal_char)
+    // `append` may widen the last section of the same format, which would draw
+    // the uncovered bytes before this text.
+    let covered = job
+        .sections
+        .last()
+        .is_none_or(|section| section.byte_range.end.0 == job.text.len());
+    if covered
+        && (text.bytes().all(|b| (0x20..0x7f).contains(&b))
+            || text.chars().all(is_drawable_terminal_char))
     {
         job.append(text, 0.0, format);
         return;
@@ -334,7 +400,7 @@ pub(crate) fn append_terminal_text(
     } else {
         (foreground, style.background.unwrap_or(Color32::TRANSPARENT))
     };
-    append_terminal_job_text(
+    append_terminal_verbatim(
         job,
         text,
         TextFormat {
@@ -722,86 +788,205 @@ pub(crate) enum TerminalPreeditUpdate {
     Clear,
 }
 
-pub(crate) fn terminal_input_events(
-    ctx: &egui::Context,
+/// What one event means to a terminal pane.
+#[derive(Debug, PartialEq)]
+pub(crate) enum TerminalStroke<'a> {
+    /// Typed or committed text.
+    Text(&'a str),
+    Paste(&'a str),
+    Key(egui::Key, egui::Modifiers),
+    Copy,
+}
+
+/// A frame's events as a terminal reads them, in order, for both the PTY and
+/// the tmux encoder.
+///
+/// Where Operon reads the keyboard itself (change 367) a key event is always
+/// the application's: the input method kept the ones it wanted. Otherwise
+/// (winit's reading, and the suite's hand-built frames) each confirmed
+/// conversion owns one Enter wherever it falls (lesson 016), and editing keys
+/// are the input method's while it is composing at that point of the frame.
+pub(crate) fn terminal_strokes(
+    events: &[egui::Event],
     is_preediting: bool,
-) -> (Vec<TerminalInput>, TerminalPreeditUpdate) {
-    ctx.input(|input| {
-        // One Enter belongs to each conversion the IME confirmed this frame,
-        // and no more than one. A frame can hold both the Enter that confirmed
-        // a conversion and the Enter that sends the line — pressing Enter twice
-        // is how a sentence in Japanese ends — and a flag over the whole frame
-        // swallowed the second along with the first.
-        //
-        // Counting rather than matching on position is what makes this hold
-        // whichever way round the platform delivers the pair: the key before
-        // the commit, or after it. Where Operon reads the keyboard itself the
-        // count is zero (change 367): `text_input::enters_the_ime_owns`.
-        let mut enters_the_ime_owns = crate::text_input::enters_the_ime_owns(&input.events);
-
-        let mut preedit_update = TerminalPreeditUpdate::Unchanged;
-        for event in &input.events {
-            match event {
-                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-                    if text.is_empty() {
-                        preedit_update = TerminalPreeditUpdate::Clear;
-                    } else {
-                        preedit_update = TerminalPreeditUpdate::Set(text.clone());
-                    }
-                }
-                egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
-                    preedit_update = TerminalPreeditUpdate::Clear;
-                }
-                _ => {}
+) -> (Vec<TerminalStroke<'_>>, TerminalPreeditUpdate) {
+    let mut enters_the_ime_owns = crate::text_input::enters_the_ime_owns(events);
+    let filtered = !crate::text_input::owns_keyboard();
+    let mut composing = is_preediting;
+    let mut update = TerminalPreeditUpdate::Unchanged;
+    let mut strokes = Vec::new();
+    let mut events = events.iter().peekable();
+    while let Some(event) = events.next() {
+        match event {
+            egui::Event::Copy => strokes.push(TerminalStroke::Copy),
+            egui::Event::Text(text) if !text.is_empty() => strokes.push(TerminalStroke::Text(text)),
+            egui::Event::Paste(text) if !text.is_empty() => {
+                strokes.push(TerminalStroke::Paste(text));
             }
-        }
-
-        let in_preedit = match &preedit_update {
-            TerminalPreeditUpdate::Set(_) => true,
-            TerminalPreeditUpdate::Clear => false,
-            TerminalPreeditUpdate::Unchanged => is_preediting,
-        };
-
-        let inputs = input
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                egui::Event::Text(text) | egui::Event::Paste(text) if !text.is_empty() => {
-                    Some(TerminalInput::Text(text.clone()))
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                composing = !text.is_empty();
+                update = if composing {
+                    TerminalPreeditUpdate::Set(text.clone())
+                } else {
+                    TerminalPreeditUpdate::Clear
+                };
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                composing = false;
+                update = TerminalPreeditUpdate::Clear;
+                if !text.is_empty() {
+                    strokes.push(TerminalStroke::Text(text));
                 }
-                egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty() => {
-                    Some(TerminalInput::Text(text.clone()))
+            }
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                if enters_the_ime_owns > 0 && *key == egui::Key::Enter {
+                    enters_the_ime_owns -= 1;
+                    continue;
                 }
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => {
-                    if enters_the_ime_owns > 0 && *key == egui::Key::Enter {
-                        enters_the_ime_owns -= 1;
-                        return None;
-                    }
-                    if in_preedit {
-                        match key {
-                            egui::Key::Backspace
+                if filtered
+                    && composing
+                    && matches!(
+                        key,
+                        egui::Key::Backspace
                             | egui::Key::ArrowDown
                             | egui::Key::ArrowUp
                             | egui::Key::ArrowLeft
                             | egui::Key::ArrowRight
                             | egui::Key::Escape
-                            | egui::Key::Enter => return None,
-                            _ => {}
-                        }
-                    }
-                    terminal_key_binding(*key, *modifiers).map(TerminalInput::Key)
+                            | egui::Key::Enter
+                    )
+                {
+                    continue;
                 }
-                _ => None,
+                // An ⌥ chord that typed something arrives as the key, then the
+                // text. It sends one of the two: the text, except that a
+                // letter turned into a symbol (∫ on the US layout) is Meta.
+                let option = modifiers.alt && !modifiers.ctrl && !modifiers.command;
+                let typed = match events.peek() {
+                    Some(egui::Event::Text(text)) if option && !is_editing_key(*key) => Some(text),
+                    _ => None,
+                };
+                if let Some(text) = typed {
+                    events.next();
+                    let letter = matches!(key.name().as_bytes(), [b'A'..=b'Z']);
+                    if !letter || text.is_ascii() {
+                        strokes.push(TerminalStroke::Text(text));
+                        continue;
+                    }
+                }
+                strokes.push(TerminalStroke::Key(*key, *modifiers));
+            }
+            _ => {}
+        }
+    }
+    (strokes, update)
+}
+
+/// Keys that never type, so text after one is another press's.
+fn is_editing_key(key: egui::Key) -> bool {
+    use egui::Key;
+    matches!(
+        key,
+        Key::Enter
+            | Key::Tab
+            | Key::Backspace
+            | Key::Escape
+            | Key::Insert
+            | Key::Delete
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::ArrowLeft
+            | Key::ArrowRight
+    )
+}
+
+pub(crate) fn terminal_input_events(
+    ctx: &egui::Context,
+    is_preediting: bool,
+) -> (Vec<TerminalInput>, TerminalPreeditUpdate) {
+    ctx.input(|input| {
+        let (strokes, preedit_update) = terminal_strokes(&input.events, is_preediting);
+        let inputs = strokes
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                TerminalStroke::Text(text) => Some(TerminalInput::Text(text.to_owned())),
+                // Bracketed by tmux, so lines do not submit one by one.
+                TerminalStroke::Paste(text) => Some(TerminalInput::Paste(strip_paste_end(text))),
+                TerminalStroke::Key(key, modifiers) => {
+                    terminal_key_binding(key, modifiers).map(TerminalInput::Key)
+                }
+                TerminalStroke::Copy => None,
             })
             .collect();
-
         (inputs, preedit_update)
     })
+}
+
+/// Where the clause being converted is kept, in characters of the pre-edit.
+/// Only the pane with the keyboard shows one, so one slot serves.
+fn preedit_clause_id() -> egui::Id {
+    egui::Id::unique("terminal-preedit-clause")
+}
+
+fn preedit_clause(ctx: &egui::Context) -> std::ops::Range<usize> {
+    ctx.data(|data| data.get_temp(preedit_clause_id()))
+        .unwrap_or(0..0)
+}
+
+/// Brings a pane's pre-edit up to this frame before it is painted: dropped
+/// unless the pane has held the keyboard since the last frame, then moved on by
+/// this frame's events. Returns whether it was composing before them.
+///
+/// A composition belongs to no frame after its pane lets go. The input method
+/// says it ended in a frame the pane no longer reads, so a kept one stayed on
+/// screen and swallowed Backspace on return (change 153).
+pub(crate) fn sync_terminal_preedit(
+    ctx: &egui::Context,
+    terminal_id: egui::Id,
+    preedits: &mut HashMap<Uuid, String>,
+    session_id: Uuid,
+) -> bool {
+    let (focused, held) = ctx.memory(|memory| {
+        (
+            memory.has_focus(terminal_id),
+            memory.had_focus_last_frame(terminal_id),
+        )
+    });
+    if !focused || !held {
+        preedits.remove(&session_id);
+    }
+    let was_preediting = preedits.contains_key(&session_id);
+    if !focused {
+        return false;
+    }
+    let latest = ctx.input(|input| {
+        input.events.iter().rev().find_map(|event| match event {
+            egui::Event::Ime(egui::ImeEvent::Preedit {
+                text,
+                active_range_chars,
+            }) => Some((text.clone(), active_range_chars.clone())),
+            egui::Event::Ime(egui::ImeEvent::Commit(_)) => Some((String::new(), None)),
+            _ => None,
+        })
+    });
+    if let Some((text, clause)) = latest {
+        ctx.data_mut(|data| data.insert_temp(preedit_clause_id(), clause.unwrap_or(0..0)));
+        if text.is_empty() {
+            preedits.remove(&session_id);
+        } else {
+            preedits.insert(session_id, text);
+        }
+    }
+    was_preediting
 }
 
 /// Which way the find bar steps this frame — `Some(true)` for Enter,
@@ -891,7 +1076,17 @@ pub(crate) fn terminal_key_binding(key: egui::Key, modifiers: egui::Modifiers) -
         _ => None,
     };
     if modifiers.ctrl {
+        // The control codes with no letter: Esc, FS, GS and US. Only with
+        // Ctrl — with Option these keys type a mark, which arrives as text.
+        let mark = match key {
+            egui::Key::OpenBracket => Some("["),
+            egui::Key::Backslash => Some("\\"),
+            egui::Key::CloseBracket => Some("]"),
+            egui::Key::Slash | egui::Key::Minus => Some("/"),
+            _ => None,
+        };
         return terminal_control_key(key)
+            .or(mark)
             .or(named)
             .map(|key| format!("C-{key}"));
     }
@@ -1011,7 +1206,10 @@ pub(crate) fn terminal_rows(
         // Put the row a third of the way down rather than at the very top, so
         // what is above the match is visible too — a match with no context is
         // a match you have to scroll away from to understand.
-        let offset = (line as f32 * row_height - viewport.y / 3.0).max(0.0);
+        // No further than the end: egui clamps only after drawing, so one frame
+        // would show the last rows at the top of an empty pane.
+        let end = (lines.len() as f32 * row_height - viewport.y).max(0.0);
+        let offset = (line as f32 * row_height - viewport.y / 3.0).clamp(0.0, end);
         area = area.vertical_scroll_offset(offset);
     }
     // The pane's content width, measured on the outer ui: once the scroll
@@ -1369,7 +1567,9 @@ impl TerminalPaneRenderCache {
                 let shaped: Vec<Arc<egui::Galley>> = egui_ctx.fonts_mut(|fonts| {
                     missing_indices
                         .iter()
-                        .map(|&(_, row_idx, _)| fonts.layout_job(lines[row_idx].clone()))
+                        .map(|&(_, row_idx, _)| {
+                            fonts.layout_job(drawn_terminal_job(&lines[row_idx]))
+                        })
                         .collect()
                 });
                 self.row_galley_builds += shaped.len();
@@ -1538,58 +1738,31 @@ pub(crate) fn terminal_display_columns(text: &str) -> usize {
     columns
 }
 
+/// How many cells the grid gives `character`.
+///
+/// The grid is asked rather than a second table kept beside it: alacritty's
+/// width data is not reachable from here, and a copy of it drifts.
 pub(crate) fn terminal_character_columns(character: char) -> usize {
-    let code = character as u32;
-    if matches!(
-        code,
-        0x0000..=0x001F
-            | 0x007F..=0x009F
-            | 0x0300..=0x036F
-            | 0x1160..=0x11FF
-            | 0x1AB0..=0x1AFF
-            | 0x1DC0..=0x1DFF
-            | 0x200B..=0x200D
-            | 0x20D0..=0x20FF
-            | 0x302A..=0x302D
-            | 0x3099..=0x309A
-            | 0xFE00..=0xFE0F
-            | 0xFE20..=0xFE2F
-            | 0xFEFF
-            | 0xE0100..=0xE01EF
-    ) {
+    if character.is_control() {
         return 0;
     }
-    let wide = matches!(
-        code,
-        0x1100..=0x115F
-            | 0x231A..=0x231B
-            | 0x2329..=0x232A
-            | 0x2E80..=0x303E
-            | 0x3041..=0x33FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xA000..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE10..=0xFE19
-            | 0xFE30..=0xFE6F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1B000..=0x1B16F
-            | 0x1F004
-            | 0x1F0CF
-            | 0x1F18E
-            | 0x1F200..=0x1F2FF
-            | 0x1F300..=0x1F9FF
-            | 0x1FA00..=0x1FAFF
-            | 0x20000..=0x2FFFD
-            | 0x30000..=0x3FFFD
-    );
-    if wide {
-        2
-    } else {
-        1
+    if character.is_ascii() {
+        return 1;
     }
+    thread_local! {
+        static GRID: RefCell<Option<(TerminalEngine, HashMap<char, usize>)>> =
+            const { RefCell::new(None) };
+    }
+    GRID.with_borrow_mut(|grid| {
+        let (engine, widths) =
+            grid.get_or_insert_with(|| (TerminalEngine::new(4, 1, 0, false), HashMap::new()));
+        *widths.entry(character).or_insert_with(|| {
+            let mut bytes = [0; 4];
+            engine.feed(b"\x1b[H");
+            engine.feed(character.encode_utf8(&mut bytes).as_bytes());
+            engine.renderable_content().cursor.point.column.0
+        })
+    })
 }
 
 /// Every place `query` occurs in the pane's text, in the order they are read.
@@ -1598,11 +1771,22 @@ pub(crate) fn terminal_character_columns(character: char) -> usize {
 /// stripped by `terminal_line_layouts`: the colours are styling, and a query
 /// that matched them would be washed at a column where nothing is drawn.
 ///
+/// Hangul is composed on both sides first, so a decomposed file name matches a
+/// composed query and the reverse; composing changes no column.
+///
 /// Folding is ASCII-only and therefore exactly one character in and one
 /// character out, which is what keeps a match's column arithmetic true. A
 /// Unicode fold can turn one character into several, and the highlight would
 /// then be drawn a cell or two away from the thing it is highlighting.
 pub(crate) fn terminal_search_matches(lines: &[LayoutJob], query: &str) -> Vec<TerminalMatch> {
+    search_terminal_lines(lines.iter().map(|line| line.text.as_str()), query)
+}
+
+pub(crate) fn search_terminal_lines<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    query: &str,
+) -> Vec<TerminalMatch> {
+    let query = &*compose_hangul(query);
     if query.is_empty() {
         return Vec::new();
     }
@@ -1614,8 +1798,9 @@ pub(crate) fn terminal_search_matches(lines: &[LayoutJob], query: &str) -> Vec<T
     let is_ascii_alpha = b0.is_ascii_alphabetic();
     let mut matches = Vec::new();
 
-    for (index, line) in lines.iter().enumerate() {
-        let line_bytes = line.text.as_bytes();
+    for (index, line) in lines.enumerate() {
+        let line = compose_hangul(line);
+        let line_bytes = line.as_bytes();
         if line_bytes.len() < needle_len {
             continue;
         }
@@ -1638,7 +1823,7 @@ pub(crate) fn terminal_search_matches(lines: &[LayoutJob], query: &str) -> Vec<T
             let cand = pos + rel;
             if line_bytes[cand..cand + needle_len].eq_ignore_ascii_case(needle_bytes) {
                 if cand > col_cursor {
-                    col_at_cursor += terminal_display_columns(&line.text[col_cursor..cand]);
+                    col_at_cursor += terminal_display_columns(&line[col_cursor..cand]);
                 }
                 matches.push(TerminalMatch {
                     line: index,
@@ -1713,39 +1898,121 @@ pub(crate) fn draw_terminal_cursor(
     }
 }
 
+/// One cluster of the pre-edit, on the cells it takes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PreeditCell {
+    pub(crate) rect: egui::Rect,
+    pub(crate) text: String,
+    /// Part of the clause being converted.
+    pub(crate) active: bool,
+}
+
+/// Lays the pre-edit out on the grid from the caret: wide characters take two
+/// cells, text past the right edge wraps to the next row, and a block that
+/// would run off the bottom moves up.
+pub(crate) fn terminal_preedit_layout(
+    grid: egui::Rect,
+    caret: egui::Rect,
+    cell: egui::Vec2,
+    preedit: &str,
+    clause: std::ops::Range<usize>,
+) -> Vec<PreeditCell> {
+    // The half point keeps a grid a float short of whole from losing a cell.
+    let cells = |length: f32, size: f32| (((length + 0.5) / size.max(1.0)) as usize).max(1);
+    let (columns, rows) = (cells(grid.width(), cell.x), cells(grid.height(), cell.y));
+    let at = |offset: f32, size: f32, count: usize| {
+        ((offset / size.max(1.0)).round().max(0.0) as usize).min(count - 1)
+    };
+    let mut column = at(caret.left() - grid.left(), cell.x, columns);
+    let start_row = at(caret.top() - grid.top(), cell.y, rows);
+    let mut row = 0;
+    let mut placed: Vec<(usize, usize, usize, String, bool)> = Vec::new();
+    for (index, character) in preedit.chars().enumerate() {
+        let width = terminal_character_columns(character);
+        if width == 0 {
+            if let Some(last) = placed.last_mut() {
+                last.3.push(character);
+                continue;
+            }
+        }
+        if column + width > columns && column > 0 {
+            column = 0;
+            row += 1;
+        }
+        let active = clause.contains(&index);
+        placed.push((column, row, width, character.to_string(), active));
+        column += width;
+    }
+    let up = (start_row + row + 1).saturating_sub(rows).min(start_row);
+    placed
+        .into_iter()
+        .map(|(column, row, width, text, active)| {
+            let min = grid.min
+                + egui::vec2(
+                    column as f32 * cell.x,
+                    (start_row - up + row) as f32 * cell.y,
+                );
+            PreeditCell {
+                rect: egui::Rect::from_min_size(min, egui::vec2(width as f32 * cell.x, cell.y)),
+                text,
+                active,
+            }
+        })
+        .collect()
+}
+
+/// Where the candidate window belongs: the clause being converted, or else the
+/// start of the pre-edit, or else the caret.
+pub(crate) fn terminal_preedit_anchor(
+    ctx: &egui::Context,
+    grid: egui::Rect,
+    caret: egui::Rect,
+    cell: egui::Vec2,
+    preedit: &str,
+) -> egui::Rect {
+    let laid = terminal_preedit_layout(grid, caret, cell, preedit, preedit_clause(ctx));
+    laid.iter()
+        .find(|cluster| cluster.active)
+        .or(laid.first())
+        .map_or(caret, |cluster| {
+            egui::Rect::from_min_size(cluster.rect.min, cell)
+        })
+}
+
 pub(crate) fn draw_terminal_preedit(
     ui: &egui::Ui,
+    grid: egui::Rect,
     caret: egui::Rect,
     preedit: &str,
     palette: &Palette,
 ) {
-    if preedit.is_empty() {
-        return;
+    let cell = terminal_cell_size(ui);
+    let painter = ui.painter_at(grid);
+    let clause = preedit_clause(ui.ctx());
+    for cluster in terminal_preedit_layout(grid, caret, cell, preedit, clause) {
+        // Under-layer highlight
+        painter.rect_filled(cluster.rect, 0.0, palette.selection);
+        let mut job = LayoutJob::default();
+        append_terminal_job_text(
+            &mut job,
+            &cluster.text,
+            TextFormat {
+                font_id: FontId::monospace(MONOSPACE_SIZE),
+                color: palette.terminal_fg,
+                ..Default::default()
+            },
+        );
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        painter.galley(cluster.rect.min, galley, palette.terminal_fg);
+        // High-visibility underline, doubled under the clause being converted.
+        let thickness = if cluster.active { 4.0_f32 } else { 2.0 };
+        let y = cluster.rect.bottom() - thickness / 2.0;
+        painter.hline(
+            cluster.rect.x_range(),
+            y,
+            egui::Stroke::new(thickness, palette.accent_text),
+        );
     }
-    let pos = caret.min;
-    let font_id = FontId::monospace(MONOSPACE_SIZE);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(preedit.to_string(), font_id, palette.terminal_fg);
-    let width = galley.size().x;
-    let preedit_rect = egui::Rect::from_min_size(pos, egui::vec2(width, caret.height()));
-
-    // Under-layer highlight
-    ui.painter()
-        .rect_filled(preedit_rect, 1.0, palette.selection);
-
-    // Text
-    ui.painter().galley(pos, galley, palette.terminal_fg);
-
-    // High-visibility underline
-    let underline_y = pos.y + caret.height() - 1.0;
-    ui.painter().line_segment(
-        [
-            egui::pos2(pos.x, underline_y),
-            egui::pos2(pos.x + width, underline_y),
-        ],
-        egui::Stroke::new(2.0_f32, palette.accent_text),
-    );
 }
 
 /// Something in the output that can be opened.

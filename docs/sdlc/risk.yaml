@@ -1,16 +1,14 @@
 # Which surfaces decide how much a session may do on its own.
 #
-# The surfaces where a person must look, plus the dedicated reviewers in
-# REVIEW.md's "What the gate requires" table, made machine-readable so that autonomy is decided
-# by what a change touches rather than by how the session feels about it.
+# The surfaces where a person must look, made machine-readable so that autonomy is
+# decided by what a change touches rather than by how the session feels about it.
 #
 # The high-risk surfaces here are not auth, payments, or PII, which Operon does
 # not have. It has a persisted store on real
 # machines, `unsafe` FFI, a PATH setup that decides which binaries the app
 # can find at all, a bundle swap that replaces a running application, and the
 # configuration that decides what the gates permit. Those are the places where a
-# mistake is unrecoverable rather than merely wrong, which is the same question
-# their table was asking.
+# mistake is unrecoverable rather than merely wrong.
 #
 # `every_risk_surface_names_paths_that_exist` in src/tests.rs fails when a path
 # here is gone — a surface pointing at nothing classifies nothing, and reads from
@@ -18,7 +16,7 @@
 #
 #   <tier> <autonomy> <screen> <paths>
 #
-#   tier      high   a mistake is unrecoverable; REVIEW.md hands the diff to a reviewer
+#   tier      high   a mistake is unrecoverable; no commit touches it without a change
 #             medium recoverable, but the failure is silent or delayed
 #             low    recoverable and visible
 #   autonomy  paused     stop and ask before editing; record awaiting-user
@@ -67,7 +65,7 @@ surfaces:
   # gate runs goes through them: a script that stopped exec-ing, or lost the
   # exit status, would turn the suite green for every gate, and no test inside
   # the suite could notice (change 380, #61).
-  gate-configuration: "high paused no .claude/settings.json,.claude/hooks,.claude/hooks.json,.claude/config,.claude/scripts,.cli,.codex/hooks.json,.githooks,.github/workflows,scripts/check-review.sh,docs/sdlc/verification-methods.yaml,scripts/run-obligations.sh,scripts/check-release-preconditions.sh,scripts/ci-verified.sh,scripts/check-landing.sh,scripts/check-records.sh,scripts/run-bounded.sh,scripts/check-readiness.sh,docs/sdlc/routes.yaml,docs/sdlc/risk.yaml,scripts/check-approvals.sh,scripts/backlog.py,scripts/suite-tmux.sh,.cargo/config.toml"
+  gate-configuration: "high paused no .claude/settings.json,.claude/hooks,.claude/hooks.json,.claude/config,.claude/scripts,.cli,.codex/hooks.json,.githooks,.github/workflows,scripts/check-review.sh,docs/sdlc/verification-methods.yaml,scripts/run-obligations.sh,scripts/check-release-preconditions.sh,scripts/ci-verified.sh,scripts/ci-reuse.py,scripts/check-landing.sh,scripts/check-records.sh,scripts/run-bounded.sh,scripts/check-readiness.sh,docs/sdlc/routes.yaml,docs/sdlc/risk.yaml,scripts/check-approvals.sh,scripts/backlog.py,scripts/suite-tmux.sh,.cargo/config.toml"
 
   # Local-first is a promise a dependency can break on its own.
   dependencies: "high paused no Cargo.toml,Cargo.lock"
@@ -81,14 +79,14 @@ surfaces:
   launch-gate: "medium supervised no src/agents.rs"
 
   # Formats Operon does not own, read out of another product's store. The failure
-  # is a restore that looks complete and is not — lesson 007.
+  # is a restore that looks complete and is not.
   foreign-store: "medium supervised no src/history.rs,src/transcript.rs,src/cli.rs"
 
   # Budgets and the pipeline's own instruments. Silent when wrong.
-  harness: "medium supervised no scripts/harness-metrics.sh,scripts/check-bands.sh,docs/sdlc/bands.yaml"
+  harness: "medium supervised no scripts/harness-metrics.sh,scripts/check-bands.sh,docs/sdlc/bands.yaml,scripts/change.py,scripts/check-change-number.sh"
 
   # Drawing is low risk and high rework: recoverable, visible, and expensive to
-  # get wrong twice. Lesson 005 was found on screen, not in review, which is why
+  # get wrong twice. Such a defect is found on screen, not in review, which is why
   # this is the row that asks for a screen before the code.
   drawing: "low full yes src/app.rs,src/ui,src/theme.rs,src/glyphs.rs"
 

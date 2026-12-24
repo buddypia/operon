@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# What a branch has to close before it lands, and what CI may leave out of a run
-# or a re-run. Change 386. Run by `landing_386_…` in src/tests.rs.
+# What a branch has to close before it lands. Change 386. Run by `landing_386_…`
+# in src/tests.rs.
 #
 #   bash scripts/test-landing-gates.sh
 #
-# Asks scripts/check-records.sh, .claude/hooks/gate-merge.sh,
-# scripts/run-obligations.sh, scripts/ci-scope.sh and scripts/run-logged.sh
-# about a throwaway repository. A stand-in `cargo` leaves a trace when it is
-# called, so "not run again" is seen, not believed, and a stand-in `gh` says
-# which commits CI passed.
-# Needs git, jq and python3.
+# Asks scripts/check-records.sh and .claude/hooks/gate-merge.sh about a
+# throwaway repository. Needs git and jq.
 #
 #   exit 0  every answer is the one wanted
 #   exit 1  one is not
@@ -51,16 +47,9 @@ cd "$repo" || exit 1
 git init -q --initial-branch=main
 git config user.name operon-test
 git config user.email test@operon.invalid
-mkdir -p docs/sdlc src scripts bin
-cp "$root"/docs/sdlc/{routes,risk,review-rounds,verification-methods}.yaml docs/sdlc/
-cp "$root"/scripts/{check-review,run-bounded,run-obligations}.sh "$root/scripts/mutation_sweep.py" scripts/
-printf 'fn holds_one() {}\nfn holds_two() {}\nfn breaks() {}\n' >src/tests.rs
-printf '#!/bin/sh\necho called >>"%s/bin/calls"\necho "test tests::$4 ... ok"\n' "$repo" >bin/cargo
-chmod +x bin/cargo
-printf '/bin/\n' >.gitignore
+mkdir -p docs/sdlc src
+cp "$root"/docs/sdlc/routes.yaml docs/sdlc/
 state 390-left-open reviewing
-printf 'digest: "0000000000000000"\nobligations:\n  - I1 empirical-test :: cargo test --locked holds_one\n' \
-  >docs/sdlc/changes/390-left-open/verification.yaml
 commit base
 
 # --- a branch lands with its own records closed --------------------------------
@@ -111,104 +100,6 @@ branch no-readiness 1 'with `readiness: ""`'
 echo note >docs/sdlc/changes/390-left-open/notes.md
 branch touches-an-open-record 1 '390-left-open/state.yaml has status `reviewing`'
 expect "a commit that is not one" 2 "not a commit" "" records nowhere
-
-# --- evidence is run once -----------------------------------------------------
-
-change=docs/sdlc/changes/392-evidence
-calls="$repo/bin/calls"
-log="$repo/bin/suite.log"
-suite_log() { printf 'test %s\n' "$@" >"$log"; }
-obligations() { # [VAR=value…]; `called` counts what reached cargo
-  rm -f "$calls"
-  env PATH="$repo/bin:$PATH" "$@" bash scripts/run-obligations.sh main
-  local status=$?
-  [ -f "$calls" ] && echo "cargo called $(grep -c . "$calls")" || echo "cargo called 0"
-  return "$status"
-}
-passed='result: ok. 3 passed; 0 failed'
-git checkout -q -b evidence
-state 392-evidence reviewing
-printf 'digest: "0000000000000000"\nobligations:\n  - I1 empirical-test :: cargo test --locked holds_\n  - I2 empirical-mutation :: python3 %s/mutations.py\n' \
-  "$change" >"$change/verification.yaml"
-printf 'print("SWEEP RAN")\nraise SystemExit(1)\n' >"$change/mutations.py"
-commit evidence
-
-suite_log 'tests::holds_one ... ok' 'tests::holds_two ... ok' "$passed"
-expect "no log, nothing deferred: both are run" 1 "cargo called 1" "後回し。" obligations
-expect "a passed suite is not run again" 1 "cargo called 0" "" obligations SUITE_LOG="$log"
-expect "an open record's sweep waits" 0 "後回し。done にした push" "SWEEP RAN" obligations SUITE_LOG="$log" DEFER_SWEEPS=1
-suite_log 'tests::holds_one ... ok' 'tests::holds_two ... ignored' "$passed"
-expect "a selected test the suite did not pass is run" 0 "cargo called 1" "" obligations SUITE_LOG="$log" DEFER_SWEEPS=1
-suite_log 'tests::breaks ... ok' "$passed"
-expect "a test the log does not name is run" 0 "cargo called 1" "" obligations SUITE_LOG="$log" DEFER_SWEEPS=1
-# One binary's tests passed and the next one's did not: cargo prints a result each.
-suite_log 'tests::holds_one ... ok' "$passed" 'tests::breaks ... FAILED' 'result: FAILED. 0 passed; 1 failed'
-expect "a failed suite vouches for nothing" 0 "cargo called 1" "" obligations SUITE_LOG="$log" DEFER_SWEEPS=1
-expect "a missing log vouches for nothing" 0 "cargo called 1" "" obligations SUITE_LOG="$repo/none" DEFER_SWEEPS=1
-
-state 392-evidence done "$closed"
-commit "close it"
-suite_log 'tests::holds_one ... ok' "$passed"
-expect "the closing push runs the sweep" 1 "SWEEP RAN" "後回し。" obligations SUITE_LOG="$log" DEFER_SWEEPS=1
-
-git checkout -q main
-git checkout -q -b closes-an-old-record
-state 390-left-open done "$closed"
-commit "close what landed earlier"
-expect "closing a landed record runs nothing" 0 "state.yaml だけの変更" "" obligations
-expect "and calls no test" 0 "cargo called 0" "" obligations
-
-# --- CI runs what a push needs -------------------------------------------------
-
-# gh answers `completed/success` for the commits in bin/passed, as
-# scripts/ci-verified.sh asks it; with no such file, GitHub cannot be asked.
-cat >bin/gh <<GH
-#!/bin/sh
-[ -f "$repo/bin/passed" ] || { echo offline; exit 1; }
-while [ "\$#" -gt 0 ]; do [ "\$1" = --commit ] && sha=\$2; shift; done
-grep -x "\$sha" "$repo/bin/passed" >/dev/null && echo completed/success
-exit 0
-GH
-chmod +x bin/gh
-scope() { PATH="$repo/bin:$PATH" bash "$root/scripts/ci-scope.sh" "$@" 2>/dev/null | tr '\n' ' '; }
-everything='rust=true relay=true ios=true'
-nothing='rust=false relay=false ios=false'
-only() { # <branch> <file> — a branch off main that adds that one file
-  git checkout -q main && git checkout -q -b "$1" && mkdir -p "$(dirname "$2")" && echo x >"$2" && commit "$1"
-}
-only ios-only ios/App.swift
-expect "an iPhone change" 0 "rust=false relay=false ios=true" "" scope branch main
-only relay-only relay/src/auth.ts
-expect "a relay change" 0 "rust=false relay=true ios=false" "" scope branch main
-echo x >src/b.rs && commit "and the app"
-expect "a relay change with the app's" 0 "rust=true relay=true ios=false" "" scope branch main
-only a-document docs/note.md
-expect "a document is read by the suite" 0 "rust=true relay=false ios=false" "" scope branch main
-only the-workflow .github/workflows/ci.yml
-expect "a change to the workflow" 0 "$everything" "" scope branch main
-expect "a main that is not there" 0 "$everything" "" scope branch nowhere
-git checkout -q main
-expect "a branch with nothing in it" 0 "$everything" "" scope branch main
-
-before=$(git rev-parse main)
-git merge -q --no-ff --no-edit ios-only
-expect "main, when CI cannot be asked" 0 "rust=false relay=false ios=true" "" scope main "$before"
-git rev-parse ios-only >bin/passed
-expect "main at the tree a branch passed with" 0 "$nothing" "" scope main "$before"
-before=$(git rev-parse main)
-git merge -q --no-ff --no-edit a-document
-git rev-parse a-document >bin/passed
-expect "main at a tree no branch had" 0 "rust=true relay=false ios=false" "" scope main "$before"
-expect "main with no old head" 0 "$everything" "" scope main 0000000000000000000000000000000000000000
-
-logged() { SUITE_LOG="$repo/bin/kept.log" bash "$root/scripts/run-logged.sh" "$repo/bin/step.sh"; }
-echo 'echo one; echo two >&2' >bin/step.sh
-expect "a logged step" 0 "two" "" logged
-expect "its output is kept" 0 "one" "" cat bin/kept.log
-printf 'echo before\nfalse\necho after\n' >bin/step.sh
-expect "a logged step that fails" 1 "before" "after" logged
-printf 'echo piped\nfalse | cat\n' >bin/step.sh
-expect "a logged pipe that fails" 1 "piped" "" logged
 
 echo "$checks checks, $failures not as wanted"
 [ "$failures" -eq 0 ]

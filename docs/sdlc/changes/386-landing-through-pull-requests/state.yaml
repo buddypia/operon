@@ -9,22 +9,17 @@
 #    `git merge --no-ff`. They now say push, pull request, merge commit, pull.
 # 2. "The branch's own records are closed" was asked only by gate-merge.sh, so
 #    seven records reached main at `reviewing`. The rule is now
-#    scripts/check-records.sh, asked by gate-merge.sh and, with the workflow
-#    edit, by CI.
+#    scripts/check-records.sh, asked by gate-merge.sh and named in the landing
+#    steps before a pull request is opened. CI does not ask it yet: that is an
+#    edit to .github/workflows/ci.yml.
 # 3. LOOSER, FOR THE PERSON TO DECIDE: gate-merge.sh also refused when any
 #    record anywhere was open (change 202). With those seven it refused every
 #    local merge. That part is gone: a record is answered for by the branch that
 #    touches it.
-# 4. LOOSER, ONCE THE WORKFLOW ASKS FOR IT: CI re-ran every recorded test after
-#    the whole suite had passed, and every mutation sweep on every push.
-#    scripts/run-obligations.sh can read the tests off the suite's log
-#    (SUITE_LOG) and leave a sweep for the push that closes the record
-#    (DEFER_SWEEPS). Both are off by default.
-# 5. scripts/ci-scope.sh says which parts a push needs. Only the workflow edit
-#    calls it, and scripts/run-logged.sh.
 #
-# The edit to .github/workflows/ci.yml is a commit of its own. Without it CI
-# runs as before.
+# Left out when main was merged in on 2026-12-24: running each recorded test once
+# (SUITE_LOG, DEFER_SWEEPS, scripts/ci-scope.sh, scripts/run-logged.sh). Change
+# 388 does that with scripts/ci-reuse.py, and its workflow edit has landed.
 
 state:
   route: "bugfix"
@@ -39,15 +34,15 @@ state:
   features: "none"
   remaining: "pending"
 
-resume: "Items 3 and 4 are approved. Record three-gates and done once CI is green, then land through PR #99."
+resume: "Item 3 is approved. Record three-gates and done once CI is green, then land through PR #99."
 
 contract:
   three-gates: "machine pending cargo fmt --check is clean; clippy and the suite have not run, the machine this was written on has no crate registry"
   bands: "machine passed bash scripts/check-bands.sh exits 0; largest_module_lines is at diagnose"
   release-binary: "machine passed no: only hooks, scripts, policy, src/tests.rs and this directory change"
-  landing-gates: "machine passed bash scripts/test-landing-gates.sh on Linux: 46 checks, all as wanted"
-  guards-verified-by-mutation: "machine passed 10 of 10 caught on Linux: python3 docs/sdlc/changes/386-landing-through-pull-requests/mutations.py"
-  approval: "human passed Jun, 2026-12-24, answering the list of open changes that named this pull request (#99) and said it loosens two checks: '다 진행해줘'"
+  landing-gates: "machine passed bash scripts/test-landing-gates.sh on Linux: 21 checks, all as wanted"
+  guards-verified-by-mutation: "machine passed 2 of 2 caught on Linux: python3 docs/sdlc/changes/386-landing-through-pull-requests/mutations.py"
+  approval: "human passed Jun, 2026-12-24, answering the list of open changes that named this pull request (#99) and said it loosens two checks (the second is no longer in this change): '다 진행해줘'"
 
 sets:
   status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
