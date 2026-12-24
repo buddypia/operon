@@ -14,10 +14,14 @@
 //! when the input method hands it back (`doCommandBySelector:`) or never took
 //! part in it. Nothing here depends on the order the calls arrive in.
 //!
+//! A composition belongs to the field or pane it was typed in, the [`Owner`].
+//! When the keyboard moves on, it ends there.
+//!
 //! The half with no AppKit in it lives here so the suite can drive it; the
 //! methods that feed it are in `src/sys.rs`.
 
 use crate::prelude::*;
+use crate::Keymap;
 use std::cell::{Cell, RefCell};
 
 const FLAG_SHIFT: u64 = 1 << 17;
@@ -65,19 +69,29 @@ impl KeyStroke {
         };
         let physical_key = physical_key(key_code);
         // Under ⌃ or ⌘ `characters` is a control code or the chord's own
-        // glyph, so the key is named by what it types without them.
+        // glyph, so the key is named by what it types without them. Under ⌥
+        // it may be a glyph egui has no name for (∫), and the layout's own
+        // letter beats the US position.
         let named = if is_named_key(key_code) {
             None
         } else if modifiers.ctrl || modifiers.command {
             egui::Key::from_name(unmodified)
         } else {
-            egui::Key::from_name(characters)
+            egui::Key::from_name(characters).or_else(|| {
+                modifiers
+                    .alt
+                    .then(|| egui::Key::from_name(unmodified))
+                    .flatten()
+            })
         };
+        // 英数 and かな switch the input source; the space AppKit reports for
+        // them is not typed.
+        let types = !matches!(key_code, 0x66 | 0x68) && is_printable(characters);
         Self {
             key: named.or(physical_key),
             physical_key,
             modifiers,
-            text: is_printable(characters).then(|| characters.to_owned()),
+            text: types.then(|| characters.to_owned()),
         }
     }
 
@@ -117,7 +131,7 @@ fn is_named_key(key_code: u16) -> bool {
     matches!(
         key_code,
         0x24 | 0x30 | 0x31 | 0x33 | 0x35..=0x38 | 0x3a..=0x3e | 0x40 | 0x47 | 0x49 | 0x4a | 0x4c
-            | 0x4f | 0x50 | 0x5a | 0x60..=0x65 | 0x67 | 0x69..=0x6b | 0x6d | 0x6f | 0x71..=0x7e
+            | 0x4f | 0x50 | 0x5a | 0x60..=0x68 | 0x69..=0x6b | 0x6d | 0x6f | 0x71..=0x7e
     )
 }
 
@@ -241,36 +255,99 @@ struct Press {
     key_written: bool,
 }
 
+/// Who a composition belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Owner {
+    /// The egui widget that has the keyboard.
+    pub(crate) widget: egui::Id,
+    /// The session, when the widget is a terminal pane. A text field holds its
+    /// own pre-edit; a pane has nothing until the text is sent.
+    pub(crate) pane: Option<Uuid>,
+}
+
 /// What AppKit's text input calls and key events amount to, as egui events.
 #[derive(Debug, Default)]
 pub(crate) struct TextInput {
     /// The pre-edit text the input method is showing; empty when none.
     marked: String,
     press: Option<Press>,
-    /// A field asked for the input method on the last frame.
-    ime_allowed: bool,
-    /// The field left while text was marked: the input method still holds it.
+    /// Who asked for the input method on the last frame.
+    owner: Option<Owner>,
+    /// The terminal pane that last claimed the input method, by widget.
+    claimed: Option<(egui::Id, Uuid)>,
+    /// A composition was ended here: the input method still holds it.
     discard_pending: bool,
+    /// That composition's text, which the input method must not type again
+    /// before the next key.
+    ended: Option<String>,
+    /// Half-typed text a pane lost the keyboard with, still to be sent to it.
+    abandoned: Vec<(Uuid, String)>,
     events: Vec<egui::Event>,
 }
 
 impl TextInput {
     pub(crate) fn ime_allowed(&self) -> bool {
-        self.ime_allowed
+        self.owner.is_some()
     }
 
-    /// Whether a field wants the input method, as of the frame just drawn.
-    /// Without one, keys are keys: a composition has nowhere to show.
-    pub(crate) fn set_ime_allowed(&mut self, allowed: bool) {
-        if self.ime_allowed == allowed {
-            return;
+    /// A terminal pane is claiming the input method this frame.
+    pub(crate) fn claim_pane(&mut self, widget: egui::Id, session_id: Uuid) {
+        self.claimed = Some((widget, session_id));
+    }
+
+    /// Who wants the input method, as of the frame just drawn: `focused` when
+    /// something asked for it. Without an owner keys are keys, as a
+    /// composition has nowhere to show. `interrupt` is a caret moved by hand
+    /// inside the same field.
+    pub(crate) fn publish(&mut self, focused: Option<egui::Id>, interrupt: bool) {
+        let owner = focused.map(|widget| Owner {
+            widget,
+            pane: self
+                .claimed
+                .filter(|(claimed, _)| *claimed == widget)
+                .map(|(_, session_id)| session_id),
+        });
+        self.set_owner(owner, interrupt);
+    }
+
+    pub(crate) fn set_owner(&mut self, owner: Option<Owner>, interrupt: bool) {
+        let moved = self.owner.map(|o| o.widget) != owner.map(|o| o.widget);
+        // While events are still held back, what is marked was typed after
+        // them and belongs to whoever is taking over.
+        if (moved || interrupt || owner.is_none()) && self.events.is_empty() {
+            if let Some(text) = self.end_composition() {
+                if let Some(session_id) = self.owner.and_then(|o| o.pane) {
+                    self.abandoned.push((session_id, text));
+                }
+            }
         }
-        self.ime_allowed = allowed;
-        if !allowed && !self.marked.is_empty() {
-            self.marked.clear();
-            self.discard_pending = true;
-            self.events.push(preedit(String::new(), None));
+        self.owner = owner;
+    }
+
+    /// Ends the composition of a pane that something else is about to go into.
+    /// One in a text field is in nobody's way.
+    pub(crate) fn interrupt_pane(&mut self) {
+        if self.owner.is_some_and(|owner| owner.pane.is_some()) {
+            self.set_owner(self.owner, true);
         }
+    }
+
+    /// Ends the composition on Operon's side and asks for the input method's
+    /// copy to be dropped. Returns what was marked.
+    fn end_composition(&mut self) -> Option<String> {
+        if self.marked.is_empty() {
+            return None;
+        }
+        let text = std::mem::take(&mut self.marked);
+        self.discard_pending = true;
+        self.ended = Some(text.clone());
+        Some(text)
+    }
+
+    /// Text panes lost the keyboard with, to be sent to the pane it was typed
+    /// in.
+    pub(crate) fn take_abandoned(&mut self) -> Vec<(Uuid, String)> {
+        std::mem::take(&mut self.abandoned)
     }
 
     /// True once after a composition lost its field: the caller tells the
@@ -286,6 +363,7 @@ impl TextInput {
 
     /// A key went down and the input method is about to be asked about it.
     pub(crate) fn begin_press(&mut self, stroke: KeyStroke, pasted: Option<String>) {
+        self.ended = None;
         self.press = Some(Press {
             stroke,
             pasted,
@@ -300,6 +378,9 @@ impl TextInput {
     pub(crate) fn set_marked_text(&mut self, text: &str, selected: (usize, usize)) {
         if text.is_empty() && self.marked.is_empty() {
             // The Korean input method clears a mark it has already committed.
+            return;
+        }
+        if self.press.is_none() && self.ended.is_some() {
             return;
         }
         if let Some(press) = &mut self.press {
@@ -328,8 +409,8 @@ impl TextInput {
         }
         let Some(press) = &mut self.press else {
             // No key behind it: the emoji picker, dictation, a held key's
-            // accent menu.
-            if is_printable(text) {
+            // accent menu. Not the composition that was just ended.
+            if is_printable(text) && self.ended.as_deref() != Some(text) {
                 self.events.push(egui::Event::Text(text.to_owned()));
             }
             return;
@@ -366,13 +447,23 @@ impl TextInput {
         let Some(mut press) = self.press.take() else {
             return;
         };
-        if press.handed_back || !press.composing {
+        // A ⌘ chord the input method swallowed is still the application's.
+        let command = press.stroke.modifiers.command;
+        if command && press.stroke.key.is_some() {
+            // What was being composed comes first, then the command acts.
+            if let Some(text) = self.end_composition() {
+                self.events
+                    .push(egui::Event::Ime(egui::ImeEvent::Commit(text)));
+            }
+        }
+        if press.handed_back || !press.composing || command {
             write_press(&mut self.events, &mut press);
         }
     }
 
     /// A key went down with no field asking for the input method.
     pub(crate) fn press_without_ime(&mut self, stroke: KeyStroke, pasted: Option<String>) {
+        self.ended = None;
         let types = stroke.key.is_none() || stroke.clipboard_chord().is_none();
         let text = stroke
             .text
@@ -403,8 +494,30 @@ impl TextInput {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn take_events(&mut self) -> Vec<egui::Event> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The events for the next frame. A chord that can move the keyboard gets
+    /// a frame of its own, so what was typed before it reaches the old target
+    /// and what follows reaches the new one however late the frame is.
+    pub(crate) fn take_frame(&mut self, keymap: &Keymap) -> Vec<egui::Event> {
+        let moves = |event: &egui::Event| {
+            matches!(
+                event,
+                egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if modifiers.command
+                        || (modifiers.ctrl && *key == egui::Key::Tab)
+                        || keymap.action_for(*key, *modifiers).is_some()
+            )
+        };
+        let end = match self.events.iter().position(moves) {
+            Some(0) => 1,
+            Some(chord) => chord,
+            None => self.events.len(),
+        };
+        self.events.drain(..end).collect()
     }
 }
 
@@ -478,6 +591,43 @@ pub(crate) fn with<T>(f: impl FnOnce(&mut TextInput) -> T) -> Option<T> {
 pub(crate) fn keyboard_installed(ctx: &egui::Context) {
     REPAINT.with(|cell| *cell.borrow_mut() = Some(ctx.clone()));
     OWNS_KEYBOARD.set(true);
+    watch_composition(ctx);
+}
+
+/// Publishes the composition's owner after every pass. A plugin, because egui
+/// says it wants a composition interrupted only once the pass has ended.
+pub(crate) fn watch_composition(ctx: &egui::Context) {
+    ctx.add_plugin(CompositionOwner);
+}
+
+struct CompositionOwner;
+
+impl egui::Plugin for CompositionOwner {
+    fn debug_name(&self) -> &'static str {
+        "composition-owner"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let ime = output.platform_output.ime.as_ref();
+        let focused = ime.and_then(|_| ctx.memory(|memory| memory.focused()));
+        // egui also interrupts when Space or Enter "clicks" the focused field,
+        // which moves no caret: only the pointer does.
+        let interrupt = ime.is_some_and(|ime| ime.should_interrupt_composition)
+            && ctx.input(|input| input.pointer.any_down() || input.pointer.any_released());
+        let waiting = with(|input| {
+            input.publish(focused, interrupt);
+            !input.events.is_empty() || !input.abandoned.is_empty()
+        });
+        if waiting == Some(true) {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Whether Operon reads the keyboard itself. Then a key event is one the input
+/// method did not keep.
+pub(crate) fn owns_keyboard() -> bool {
+    OWNS_KEYBOARD.get()
 }
 
 #[cfg(test)]
@@ -497,16 +647,21 @@ pub(crate) fn request_repaint() {
 }
 
 /// Moves what the keyboard produced since the last frame into this one's
-/// events, after the pointer's.
-pub(crate) fn drain_into(events: &mut Vec<egui::Event>) {
-    if let Some(mut queued) = with(TextInput::take_events) {
+/// events, after the pointer's, up to the next chord that can move the keyboard.
+pub(crate) fn drain_into(events: &mut Vec<egui::Event>, keymap: &Keymap) {
+    if let Some(mut queued) = with(|input| input.take_frame(keymap)) {
         events.append(&mut queued);
     }
 }
 
-/// Tells the keyboard whether a field asked for the input method this frame.
-pub(crate) fn set_ime_allowed(allowed: bool) {
-    with(|input| input.set_ime_allowed(allowed));
+/// A terminal pane is claiming the input method this frame.
+pub(crate) fn claim_pane(widget: egui::Id, session_id: Uuid) {
+    with(|input| input.claim_pane(widget, session_id));
+}
+
+/// Text panes lost the keyboard with, to be sent to the pane it was typed in.
+pub(crate) fn take_abandoned() -> Vec<(Uuid, String)> {
+    with(TextInput::take_abandoned).unwrap_or_default()
 }
 
 /// How many Enter presses among `events` belong to the input method rather
@@ -519,7 +674,7 @@ pub(crate) fn set_ime_allowed(allowed: bool) {
 /// and the suite's hand-built frames) each conversion confirmed in the frame
 /// is taken to own one Enter, wherever it falls (lesson 016).
 pub(crate) fn enters_the_ime_owns(events: &[egui::Event]) -> usize {
-    if OWNS_KEYBOARD.get() {
+    if owns_keyboard() {
         return 0;
     }
     events

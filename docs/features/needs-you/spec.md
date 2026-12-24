@@ -32,6 +32,7 @@
 - Queue order is by entry time, never by state; it is not changed by filters.
 - A reply is typed text then Enter, exactly as from the terminal pane; the row never sends a bare Enter.
 - `track_attention` and `track_dock_badge` do no allocation unless the membership changed; the Dock is not messaged per frame.
+- Drawing the queue looks each session of the list up once and copies none (`attention_rows`, change 381). Under it a long history list builds only the rows in sight and keeps the room of the others (`skip_unseen_session_row`). Pinned by `the_session_list_builds_only_the_rows_in_sight`.
 - A restart drops wait timing, unread marks and drafts.
 - A terminal on its way out (stop pending) is not waiting on anybody and leaves the queue.
 - The notice overlay never changes the height or top of the terminal workspace (`dock_area`).
