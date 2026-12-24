@@ -1,7 +1,7 @@
 # Change 393's evidence. F1 and F2: every agent the sheet offers for a parallel
 # run is started. F3: the usage chips keep clear of the page tabs. F4: the side
 # panel's tabs keep clear of its two buttons. I1 undoes each part in turn.
-digest: "1e9b810e1a0e2daa"
+digest: "868d4306de1de348"
 
 obligations:
   - F1 empirical-test :: cargo test --locked overlap_393_every_agent_on_the_sheet_joins_a_parallel_run

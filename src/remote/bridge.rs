@@ -801,10 +801,10 @@ fn handle_peer_frame(
                         permission_mode: rt.settings.permission_mode,
                         protocol_version: PROTOCOL_VERSION,
                     };
-                    send_encrypted_event(ws, peer_id, &mut session, &welcome);
+                    send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut session, &welcome);
                     let snap =
                         snapshot_event(None, rt.settings.permission_mode, &rt.snapshot, &rt.layout);
-                    send_encrypted_event(ws, peer_id, &mut session, &snap);
+                    send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut session, &snap);
                     let inbox_items = build_waiting_inbox(
                         &rt.snapshot,
                         &rt.layout,
@@ -816,7 +816,7 @@ fn handle_peer_frame(
                             request_id: None,
                             items: inbox_items,
                         };
-                        send_encrypted_event(ws, peer_id, &mut session, &inbox);
+                        send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut session, &inbox);
                     }
 
                     rt.peers.insert(
@@ -862,7 +862,7 @@ fn handle_peer_frame(
                     message: Some("Too many remote commands".to_owned()),
                     created_id: None,
                 };
-                send_encrypted_event(ws, peer_id, &mut peer.session, &err_ev);
+                send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &err_ev);
                 rt.peers
                     .insert(peer_id.to_owned(), PeerState::Established(peer));
                 return;
@@ -919,7 +919,7 @@ fn handle_peer_frame(
                     target_host,
                 );
                 for ev in events {
-                    send_encrypted_event(ws, peer_id, &mut peer.session, &ev);
+                    send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &ev);
                 }
                 if let Some(entry) = audit {
                     let _ = append_audit_entry(&rt.data_file, &entry);
@@ -1432,7 +1432,7 @@ fn poll_subscribed_terminals(
                 cursor: *cursor,
                 digest: digest.clone(),
             };
-            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+            send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
     }
 }
@@ -1517,7 +1517,7 @@ fn broadcast_waiting_inbox(
     };
     for (peer_id, peer) in &mut rt.peers {
         if let PeerState::Established(est) = peer {
-            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+            send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
     }
 }
@@ -1569,7 +1569,13 @@ fn answer_workspace_request(
     };
     if let Some(PeerState::Established(peer)) = rt.peers.get_mut(&request.peer_id) {
         if peer.client_id == request.client_id {
-            send_encrypted_event(ws, &request.peer_id, &mut peer.session, &event);
+            send_encrypted_event(
+                ws,
+                &mut rt.last_error,
+                &request.peer_id,
+                &mut peer.session,
+                &event,
+            );
         }
     }
     rt.record_audit(
@@ -1596,14 +1602,15 @@ fn broadcast_snapshot(
     let ev = snapshot_event(None, rt.settings.permission_mode, &rt.snapshot, &rt.layout);
     for (peer_id, peer) in &mut rt.peers {
         if let PeerState::Established(est) = peer {
-            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+            send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
     }
 }
 
 /// The snapshot a client draws (change 358): projects in the column's order —
 /// any the layout does not list yet keep the store's order after it — with
-/// the column's groups and what can be started.
+/// the column's groups and what can be started. A workspace too big for one
+/// frame leaves out sessions, never projects (`fit_snapshot_sessions`).
 pub(crate) fn snapshot_event(
     request_id: Option<String>,
     permission_mode: RemotePermissionMode,
@@ -1627,33 +1634,81 @@ pub(crate) fn snapshot_event(
             dto
         })
         .collect();
-    RemoteEvent::Snapshot {
+    let mut event = RemoteEvent::Snapshot {
         request_id,
         permission_mode,
         projects: projects.into_iter().map(Into::into).collect(),
-        sessions,
+        sessions: Vec::new(),
         groups: layout.groups.clone(),
         launch_choices: layout.launch_choices.clone(),
         launch_models: layout.launch_models.clone(),
+    };
+    let room = REMOTE_MAX_SNAPSHOT_BYTES.saturating_sub(json_len(&event));
+    if let RemoteEvent::Snapshot { sessions: kept, .. } = &mut event {
+        *kept = fit_snapshot_sessions(sessions, room);
     }
+    event
 }
 
-fn send_encrypted_event(
+/// The sessions that fit in `room` bytes of JSON, in the order given. Running
+/// ones go first, then those that ended (`lost`, `failed`); within each, open
+/// tabs before archived ones and the newest, which the store keeps last, before
+/// older ones.
+fn fit_snapshot_sessions(
+    sessions: Vec<RemoteSessionEntry>,
+    room: usize,
+) -> Vec<RemoteSessionEntry> {
+    let mut by_need: Vec<usize> = (0..sessions.len()).rev().collect();
+    by_need.sort_by_key(|&index| {
+        let session = &sessions[index];
+        let ended = matches!(session.state.as_str(), "lost" | "failed");
+        (ended, session.archived)
+    });
+    let mut left = room;
+    let kept: HashSet<usize> = by_need
+        .into_iter()
+        .take_while(|&index| {
+            // One more for the comma between entries.
+            let size = json_len(&sessions[index]).saturating_add(1);
+            let fits = size <= left;
+            left = left.saturating_sub(size);
+            fits
+        })
+        .collect();
+    sessions
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, session)| kept.contains(&index).then_some(session))
+        .collect()
+}
+
+fn json_len<T: Serialize>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
+}
+
+/// Sends `event` to one client. What could not be sent is left in `last_error`
+/// for Settings to show: the client has no way to tell that it missed it.
+pub(crate) fn send_encrypted_event(
     ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    last_error: &mut Option<String>,
     peer_id: &str,
     session: &mut E2eeSession,
     event: &RemoteEvent,
 ) {
-    if let Ok(env) = session.encrypt_json(event) {
-        if let Ok(val) = serde_json::to_value(env) {
-            let _ = send_relay_frame(
+    let sent = session
+        .encrypt_json(event)
+        .and_then(|env| Ok(serde_json::to_value(env)?))
+        .and_then(|frame| {
+            send_relay_frame(
                 ws,
                 &RelayFrame::PeerFrame {
                     peer_id: peer_id.to_owned(),
-                    frame: val,
+                    frame,
                 },
-            );
-        }
+            )
+        });
+    if let Err(err) = sent {
+        *last_error = Some(err.to_string());
     }
 }
 
@@ -1667,6 +1722,7 @@ fn disconnect_all_peers(
         if let Some(PeerState::Established(mut est)) = rt.peers.remove(&peer_id) {
             send_encrypted_event(
                 ws,
+                &mut rt.last_error,
                 &peer_id,
                 &mut est.session,
                 &RemoteEvent::Revoked {
@@ -1697,6 +1753,7 @@ fn disconnect_client_by_id(
         if let Some(PeerState::Established(mut est)) = rt.peers.remove(&peer_id) {
             send_encrypted_event(
                 ws,
+                &mut rt.last_error,
                 &peer_id,
                 &mut est.session,
                 &RemoteEvent::Revoked {
