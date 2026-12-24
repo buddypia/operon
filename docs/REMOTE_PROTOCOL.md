@@ -219,7 +219,8 @@ The reference host (`src/remote/protocol.rs`) adds, all optional on the wire:
 - **Agent Digest & Waiting Inbox**:
   - `terminal_frame` carries an optional `digest`: `{ messages: [{ role, text }], pending_prompt?: { title, detail?, options: [{ index, label, selected?, action }] }, activity_line?, waiting_summary? }`.
   - `get_waiting_inbox` (`ReadOnly`+) requests, and `waiting_inbox` pushes, `{ request_id?, items: [{ session_id, project_id, project_name, session_name, agent, state, summary?, pending_prompt? }] }` across all open (non-archived) waiting sessions.
-  - `send_approval.action` (`ChatAndApprove`+) accepts `approve`, `deny`, `enter`, `escape`, `ctrl_c`, `up`, `down`, `tab`, `back_tab`, and `digit_1`..`digit_4` so numbered CLI approval prompts and mode toggles work without requiring `FullControl`.
+  - `send_approval.action` (`ChatAndApprove`+) accepts `approve`, `deny`, `enter`, `escape`, `ctrl_c`, `up`, `down`, `tab`, `back_tab`, and `digit_1`..`digit_4` so numbered CLI approval prompts and mode toggles work without requiring `FullControl`. The host reads the screen when the action arrives (change 396): `digit_N`, `approve` and `deny` move the list's cursor to option N, to the option that says yes this once, or to the one that says no, and press Enter; `y` / `n` + Enter is sent only when no list is open. An option that is no longer on screen, or a list with no plain yes, answers `command_result` with `ok: false` and presses nothing.
+  - A command the host cannot read answers `command_result` with `code: "UNREADABLE_COMMAND"` and is audited by its type alone.
   - **Host-side Secret Redaction**: enabled by default (`redact_secrets: true`). High-confidence API keys, JWTs, bearer tokens, PEM private keys, and sensitive `KEY=VALUE` assignments are replaced with `[REDACTED]` on the Mac host before encryption and transmission.
 
 ### Host Permission Modes
