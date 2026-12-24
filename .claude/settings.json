@@ -38,25 +38,8 @@
           },
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.cli/hooks/worktree-policy-guard.mjs\"",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(git *)",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.cli/hooks/commit-guard.mjs\"",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(git *)",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.cli/hooks/destructive-git-guard.mjs\"",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.cli/hooks/worktree-session-owner-guard.mjs\"",
-            "timeout": 30
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.cli/_run-guards.mjs\" .cli/hooks/worktree-policy-guard.mjs git:.cli/hooks/commit-guard.mjs git:.cli/hooks/destructive-git-guard.mjs .cli/hooks/worktree-session-owner-guard.mjs",
+            "timeout": 60
           }
         ]
       },
@@ -156,8 +139,7 @@
       "Bash(cargo clippy:*)",
       "Bash(cargo build:*)",
       "Bash(bash scripts/harness-metrics.sh:*)",
-      "Bash(bash scripts/check-bands.sh:*)",
-      "Bash(bash scripts/run-evals.sh --list)"
+      "Bash(bash scripts/check-bands.sh:*)"
     ]
   },
   "outputStyle": "Concise",

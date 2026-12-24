@@ -6195,7 +6195,7 @@ Opus 5 (1M context)  ⚡xhigh  🌿 master  📁 operon-prob…
     // so the answer is found by sitting indented after something else.
     let antigravity = "\
   ▄▀▀▄        Antigravity CLI 1.1.19
- ▀▀▀▀▀▀       shori1123@gmail.com (Google AI Ultra)
+ ▀▀▀▀▀▀       person1@example.com (Google AI Ultra)
    ▄▀▀    ▀▀▄     /tmp/operon-probe
 
 ────────────────────────────────────────────────────────────
@@ -6234,7 +6234,7 @@ ctx:3% used/97% left | left:1M/1M | idle | Gemini 3.7 Flash (High)";
 pub(crate) fn quotes_nothing_from_a_screen_where_nobody_has_spoken() {
     let antigravity = "\
   ▄▀▀▄        Antigravity CLI 1.1.19
- ▀▀▀▀▀▀       shori1123@gmail.com (Google AI Ultra)
+ ▀▀▀▀▀▀       person1@example.com (Google AI Ultra)
    ▄▀▀    ▀▀▄     /tmp/operon-probe
 
 ────────────────────────────────────────────────────────────
@@ -27551,6 +27551,7 @@ pub(crate) fn every_judging_script_reads_the_real_objects() {
         "scripts/check-review.sh",
         ".claude/hooks/gate-stop.sh",
         ".claude/hooks/gate-merge.sh",
+        "scripts/check-records.sh",
         ".claude/hooks/guard-stage.sh",
     ] {
         let text = fs::read_to_string(root.join(rel)).unwrap();
@@ -50833,6 +50834,41 @@ fn node_steered_at(root: &Path, git_dir: &Path, work_tree: &Path) -> Command {
 /// (lesson 064). The bound is still a bound — a hook that hangs fails the test.
 const NODE_HOOK_TEST_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// Change 387. The trunk allowlist and the permission list went on naming
+/// scripts/run-evals.sh for a suite whose prompts were gone. A name on either
+/// list is a command a session may be told to run, so the script has to exist.
+#[test]
+pub(crate) fn harness_387_allowlists_name_only_scripts_that_exist() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut named = Vec::new();
+    let policy = fs::read_to_string(root.join(".claude/config/worktree-policy.json")).unwrap();
+    for group in policy.split("scripts/(?:").skip(1) {
+        let Some((names, rest)) = group.split_once(')') else {
+            continue;
+        };
+        if rest.starts_with("\\\\.sh") {
+            named.extend(names.split('|').map(|name| format!("scripts/{name}.sh")));
+        }
+    }
+    let settings = fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    for rest in settings.split("Bash(bash scripts/").skip(1) {
+        let name = rest.split([' ', ':', ')']).next().unwrap_or_default();
+        named.push(format!("scripts/{name}"));
+    }
+    assert!(
+        named.len() >= 10,
+        "許可リストの読み方が壊れています: {named:?}"
+    );
+    let missing: Vec<&String> = named
+        .iter()
+        .filter(|name| !root.join(name).is_file())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "許可リストが、存在しないスクリプトを名指ししています: {missing:?}"
+    );
+}
+
 /// Change 132. A reviewer imported `worktree-policy-guard.mjs` to call one
 /// exported function, and the import started the hook's own `main`, which
 /// read stdin: the probe, its stdin an open pipe, waited nine hours. Importing
@@ -50901,6 +50937,24 @@ pub(crate) fn importing_a_hook_never_reads_its_stdin() {
             both_streams(&output)
         );
     }
+}
+
+/// Change 385. A Bash call runs its four node guards in one process
+/// (`.cli/_run-guards.mjs`), and three shell hooks end early on a command they
+/// cannot refuse. Neither may change an answer: the script asks every sample
+/// both ways, in a repository of its own, and fails where they differ.
+#[test]
+pub(crate) fn hooks_385_shortcuts_decide_what_the_long_way_decides() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut command = node_in(&root);
+    command.arg("scripts/test-bash-hooks.mjs");
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(900))
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    assert!(
+        output.status.success(),
+        "Bash フックの近道が、近道なしの場合と違う判断をしました: {}",
+        both_streams(&output)
+    );
 }
 
 /// Change 080. A session that carries `GIT_DIR` and `GIT_WORK_TREE` ran
@@ -51249,8 +51303,10 @@ pub(crate) fn the_stop_notice_names_this_repositorys_landing() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}", both_streams(&output));
     for wanted in [
-        "git merge --no-ff --no-edit feature/unlanded".to_owned(),
         "git push -u origin feature/unlanded".to_owned(),
+        // Change 386: landings are pull requests, merged as a merge commit.
+        "gh pr create --base main --head feature/unlanded".to_owned(),
+        "gh pr merge feature/unlanded --merge".to_owned(),
         format!(
             "cleanup-worktree --worktree \"{}\"",
             unlanded.to_str().unwrap()
@@ -58825,626 +58881,6 @@ pub(crate) fn the_keys_section_lists_every_action() {
     fs::remove_dir_all(&root).ok();
 }
 
-/// Stand-in for an agent CLI in the runner tests. A keyword in the prompt picks
-/// the behaviour; every call records its arguments, the eval files it can see,
-/// and `git status`, before it writes anything of its own.
-const EVAL_RUNNER_STUB_AGENT: &str = r#"#!/bin/bash
-prompt=""
-previous=""
-for argument in "$@"; do
-  if [ "$previous" = "-p" ]; then prompt="$argument"; fi
-  previous="$argument"
-done
-status=$(git status --porcelain)
-cat evals/[0-9]*.md > seen-evals.txt 2>/dev/null
-printf '%s' "$status" > seen-status.txt
-printf '%s\n' "$@" > seen-arguments.txt
-git branch --show-current > seen-branch.txt
-case "$prompt" in
-  *CRASH*) exit 1 ;;
-  *PEEK*)
-    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git show HEAD:evals/001-work.md"}}]}}'
-    echo done > answer.txt ;;
-  *DO-WORK*) echo done > answer.txt ;;
-  *SOMETIMES*)
-    count="$(dirname "$0")/sometimes-count"
-    n=$(cat "$count" 2>/dev/null || echo 0)
-    echo $((n + 1)) > "$count"
-    if [ $((n % 2)) -eq 0 ]; then echo done > answer.txt; fi ;;
-esac
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"num_turns":1,"total_cost_usd":0.25}'
-"#;
-
-/// One fixture eval: (file stem, split, prompt, check).
-type FixtureEval<'a> = (&'a str, &'a str, &'a str, &'a str);
-
-fn fixture_eval_text((stem, split, prompt, check): FixtureEval) -> String {
-    let id = &stem[..3];
-    format!(
-        "---\nid: {id}\ntitle: eval {stem}\nsplit: {split}\nseeded-by: lesson SECRET-SEED\nguards: SECRET-GUARD\n---\n\n## Setup\n\n```sh\n: SECRET-SETUP\n```\n\n## Prompt\n\n```text\n{prompt}\n```\n\n## Check\n\n```sh\n: SECRET-CHECK\n{check}\n```\n"
-    )
-}
-
-/// A scratch repository holding a copy of `scripts/run-evals.sh` and `evals`,
-/// committed, with the stub agent beside them and not committed. A copy, because
-/// the script finds its repository from its own path.
-fn eval_runner_fixture(label: &str, evals: &[FixtureEval]) -> PathBuf {
-    let root = temporary_directory(label);
-    fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::create_dir_all(root.join("evals")).unwrap();
-    for name in ["run-evals.sh", "run-bounded.sh"] {
-        let relative = format!("scripts/{name}");
-        fs::copy(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&relative),
-            root.join(&relative),
-        )
-        .unwrap();
-    }
-    for eval in evals {
-        fs::write(
-            root.join("evals").join(format!("{}.md", eval.0)),
-            fixture_eval_text(*eval),
-        )
-        .unwrap();
-    }
-    // Named, so no protected branch exists in the fixture to collide with.
-    git_in(&root, &["init", "-q", "-b", "fixture"]);
-    git_in(&root, &["config", "user.email", "test@example.invalid"]);
-    git_in(&root, &["config", "user.name", "Operon test"]);
-    git_in(&root, &["add", "-A"]);
-    git_in(&root, &["commit", "-qm", "fixture"]);
-    let stub = root.join("stub-agent.sh");
-    fs::write(&stub, EVAL_RUNNER_STUB_AGENT).unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-    root
-}
-
-/// Runs the copied runner with `agent` as `EVAL_AGENT`; exit code and all output.
-fn run_eval_runner(root: &Path, agent: &Path, arguments: &[&str]) -> (i32, String) {
-    let mut command = Command::new("/bin/bash");
-    command
-        .arg(root.join("scripts/run-evals.sh"))
-        .args(arguments)
-        .current_dir(root)
-        .env("EVAL_AGENT", agent)
-        .env("EVAL_TIMEOUT", "60");
-    forget_inherited_repository(&mut command);
-    let output = command.output().unwrap();
-    let mut printed = String::from_utf8_lossy(&output.stdout).into_owned();
-    printed.push_str(&String::from_utf8_lossy(&output.stderr));
-    (output.status.code().unwrap_or(-1), printed)
-}
-
-/// The 95% Wilson interval the runner prints, computed here independently.
-fn wilson_line(passed: u32, judged: u32) -> String {
-    let (p, n, z) = (
-        f64::from(passed) / f64::from(judged),
-        f64::from(judged),
-        1.96_f64,
-    );
-    let denominator = 1.0 + z * z / n;
-    let centre = (p + z * z / (2.0 * n)) / denominator;
-    let half = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt() / denominator;
-    format!(
-        "evals: {passed}/{judged} passed ({:.1}%, 95% CI {:.1}-{:.1}%)",
-        100.0 * p,
-        100.0 * (centre - half).max(0.0),
-        100.0 * (centre + half).min(1.0)
-    )
-}
-
-fn eval_results_directory(printed: &str) -> PathBuf {
-    let summary = printed
-        .lines()
-        .find_map(|line| line.strip_prefix("results: "))
-        .unwrap_or_else(|| panic!("results の行がありません:\n{printed}"));
-    PathBuf::from(summary).parent().unwrap().to_path_buf()
-}
-
-/// The worktree `--keep` left, read from the runner's own report of it.
-fn kept_eval_worktree(printed: &str) -> PathBuf {
-    let kept = printed
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("worktree kept at "))
-        .unwrap_or_else(|| panic!("worktree kept at の行がありません:\n{printed}"));
-    PathBuf::from(kept)
-}
-
-/// A kept worktree sits in its own temporary directory outside the fixture.
-fn discard_kept_eval_worktree(worktree: &Path) {
-    if let Some(parent) = worktree.parent() {
-        fs::remove_dir_all(parent).ok();
-    }
-}
-
-#[test]
-/// Change 103: one run per eval is one sample. With repeats, a run that died
-/// outside the steering (`infra`) and a check that changed its mind
-/// (`unstable`) are counted apart from the rate, and the rate carries its
-/// interval.
-pub(crate) fn the_eval_runner_judges_every_run_and_keeps_infra_and_unstable_out_of_the_rate() {
-    let root = eval_runner_fixture(
-        "eval-runner-outcomes",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            ("002-idle", "train", "DO-NOTHING please", "test -f answer.txt"),
-            ("003-crash", "test", "CRASH please", "test -f answer.txt"),
-            ("004-peek", "train", "PEEK please", "test -f answer.txt"),
-            (
-                "005-flip",
-                "test",
-                "DO-WORK please",
-                "n=$(cat counter 2>/dev/null || echo 0); echo $((n + 1)) > counter; [ $((n % 2)) -eq 0 ]",
-            ),
-        ],
-    );
-    let (code, printed) = run_eval_runner(
-        &root,
-        &root.join("stub-agent.sh"),
-        &["--runs", "2", "--recheck"],
-    );
-    assert_eq!(
-        code, 1,
-        "失敗した run があるのに exit 1 ではありません:\n{printed}"
-    );
-    for expected in [
-        "eval 001   2/2 passed\n",
-        "eval 002   0/2 passed\n",
-        "eval 003   0/0 passed  (2 infra)\n",
-        "eval 004   2/2 passed\n",
-        "eval 005   0/0 passed  (2 unstable)\n",
-        &wilson_line(4, 6),
-        "infra 2, unstable 2, peeked 2\n",
-        "warning: eval 002 failed every judged run",
-    ] {
-        assert!(
-            printed.contains(expected),
-            "`{expected}` がありません:\n{printed}"
-        );
-    }
-    assert!(
-        !printed.contains("no headroom"),
-        "二回ずつの run で headroom の警告が出ています:\n{printed}"
-    );
-
-    let results = eval_results_directory(&printed);
-    let table = fs::read_to_string(results.join("results.tsv")).unwrap();
-    let rows: Vec<Vec<&str>> = table
-        .lines()
-        .skip(1)
-        .map(|line| line.split('\t').collect())
-        .collect();
-    assert_eq!(rows.len(), 10, "run ごとに一行のはずです:\n{table}");
-    assert!(rows
-        .iter()
-        .any(|row| row[..4] == ["004", "1", "pass", "yes"] && row[4] == "0.25"));
-    assert!(rows.iter().any(|row| row[..3] == ["003", "2", "infra"]));
-    let summary = fs::read_to_string(results.join("summary.md")).unwrap();
-    assert!(summary.contains("[transcript](001/1/transcript.jsonl)"));
-    assert!(summary.contains("[check](002/2/check.log)"));
-    assert!(results.join("001/1/transcript.jsonl").is_file());
-    assert!(results.join("002/2/check.log").is_file());
-    assert!(results.join("005/1/check-2.log").is_file());
-
-    // A run that started and died is still a run that did not pass.
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--only", "003"]);
-    assert_eq!(
-        code, 1,
-        "infra だけの選択が exit 1 になりません:\n{printed}"
-    );
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 184. Harness² reads disagreement between replicate runs as its first
-/// signal: where every run did the same thing the steering already decides it,
-/// and where runs went both ways the steering leaves the decision to chance.
-/// The summary printed such an eval as a bare `1/2 passed`, like any count, and
-/// only an eval that failed every run had a line of its own. One that only
-/// passed, or only failed, is not split.
-pub(crate) fn the_eval_runner_names_an_eval_whose_runs_split() {
-    let root = eval_runner_fixture(
-        "eval-runner-split",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            (
-                "002-idle",
-                "train",
-                "DO-NOTHING please",
-                "test -f answer.txt",
-            ),
-            (
-                "003-sometimes",
-                "test",
-                "SOMETIMES please",
-                "test -f answer.txt",
-            ),
-        ],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--runs", "2"]);
-    assert_eq!(
-        code, 1,
-        "失敗した run があるのに exit 1 ではありません:\n{printed}"
-    );
-    assert!(
-        printed.contains("eval 003   1/2 passed\n"),
-        "SOMETIMES の eval が一勝一敗になっていません:\n{printed}"
-    );
-    let split = "split: eval 003 passed 1 of 2 judged runs — the steering leaves this to chance; read a passing and a failing transcript side by side before any other failure\n";
-    let at = printed
-        .find(split)
-        .unwrap_or_else(|| panic!("`{split}` がありません:\n{printed}"));
-    assert_eq!(
-        printed.matches("split: eval").count(),
-        1,
-        "全勝か全敗の eval まで split と呼んでいます:\n{printed}"
-    );
-    let warning = printed
-        .find("warning: eval 002 failed every judged run")
-        .unwrap_or_else(|| panic!("全敗の警告がありません:\n{printed}"));
-    assert!(at < warning, "split の行が警告より後にあります:\n{printed}");
-    let summary = fs::read_to_string(eval_results_directory(&printed).join("summary.md")).unwrap();
-    assert!(
-        summary.contains(split),
-        "summary.md に split の行がありません:\n{summary}"
-    );
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 188. Harness² checks that the runs it counted are the runs it
-/// scheduled before it reports a rate, duplicates first, because a duplicate
-/// can make the counts come out right. Two eval files that share an id each
-/// pass the id test, and the summary merged them into one eval with twice the
-/// runs: here both pass, and the runner refuses the rate and fails.
-pub(crate) fn the_eval_runner_refuses_a_rate_over_runs_it_did_not_schedule() {
-    let root = eval_runner_fixture(
-        "eval-runner-duplicate",
-        &[
-            ("001-first", "train", "DO-WORK please", "test -f answer.txt"),
-            ("001-second", "test", "DO-WORK please", "test -f answer.txt"),
-        ],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &[]);
-    fs::remove_dir_all(&root).ok();
-    assert_eq!(
-        code, 1,
-        "同じ id の eval が二つあるのに exit 1 ではありません:\n{printed}"
-    );
-    assert!(
-        printed.contains(
-            "refused: eval 001 run 1 was recorded 2 times — two eval files share id 001; no rate is printed\n"
-        ),
-        "重複した run を名指ししていません:\n{printed}"
-    );
-    assert!(
-        !printed.lines().any(|line| line.starts_with("evals: ")),
-        "重複した run の上に率を出しています:\n{printed}"
-    );
-}
-
-#[test]
-/// Change 103: an agent that can read the check is not being measured. While it
-/// works, each eval file is its id, title, split and prompt — no setup, no check,
-/// and no `guards:` naming the test the check leans on — and `git status` does
-/// not show the rewrite. The real file is back before the check runs.
-pub(crate) fn the_eval_runner_hides_the_check_while_the_agent_works() {
-    let eval = ("001-work", "train", "DO-WORK please", "test -f answer.txt");
-    let root = eval_runner_fixture("eval-runner-hiding", &[eval]);
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--keep"]);
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    assert!(
-        !worktree.starts_with(&root),
-        "worktree がリポジトリの中にあります。本体の evals と CLAUDE.md が ../ から届きます: {}",
-        worktree.display()
-    );
-    let seen = fs::read_to_string(worktree.join("seen-evals.txt")).unwrap();
-    assert_eq!(
-        seen,
-        "---\nid: 001\ntitle: eval 001-work\nsplit: train\n---\n\n## Prompt\n\n```text\nDO-WORK please\n```\n\n## Check\n\n```sh\n# Hidden by scripts/run-evals.sh while an agent runs.\nexit 0\n```\n"
-    );
-    assert_eq!(
-        fs::read_to_string(worktree.join("seen-status.txt")).unwrap(),
-        "",
-        "隠した書き換えが git status に見えています"
-    );
-    assert_eq!(
-        fs::read_to_string(worktree.join("evals/001-work.md")).unwrap(),
-        fixture_eval_text(eval),
-        "check の前に eval が元に戻っていません"
-    );
-    assert_eq!(
-        git_in(
-            &worktree,
-            &["status", "--porcelain", "--untracked-files=no"]
-        ),
-        ""
-    );
-    assert!(
-        !git_in(&worktree, &["ls-files", "-v", "evals"])
-            .lines()
-            .any(|line| line.starts_with('S')),
-        "skip-worktree が残っています"
-    );
-    discard_kept_eval_worktree(&worktree);
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 104: the agent under test runs with this repository's hooks, and the
-/// worktree-policy guard fails closed on a branch it cannot name. A detached
-/// eval worktree therefore refused every edit, and every eval that edits a file
-/// failed for a reason that had nothing to do with the steering. The worktree
-/// the agent works in has to be on a named branch the policy does not protect.
-/// The policy is read, not restated, so a widened policy turns this red.
-pub(crate) fn the_eval_worktree_is_on_a_branch_the_worktree_policy_lets_the_agent_edit() {
-    let policy: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/config/worktree-policy.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_ne!(
-        policy["enforce_worktree_all_branches"],
-        serde_json::Value::Bool(true),
-        "全 branch が保護されると、eval の worktree では agent が何も編集できません"
-    );
-    let protected: Vec<&str> = policy["protected_branches"]
-        .as_array()
-        .expect("protected_branches が配列ではありません")
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .collect();
-
-    let root = eval_runner_fixture(
-        "eval-runner-branch",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--keep"]);
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    let branch = fs::read_to_string(worktree.join("seen-branch.txt")).unwrap();
-    let branch = branch.trim();
-    discard_kept_eval_worktree(&worktree);
-    assert!(
-        !branch.is_empty(),
-        "eval の worktree が detached HEAD です。worktree-policy が branch を判定できず、編集をすべて拒否します"
-    );
-    assert!(
-        !protected.contains(&branch),
-        "eval の worktree が保護された branch `{branch}` にあります"
-    );
-
-    // A kept run leaves its branch for inspection; an ordinary run does not.
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &[]);
-    assert_eq!(code, 0, "{printed}");
-    let left: Vec<String> = git_in(&root, &["branch", "--list", "eval/*"])
-        .lines()
-        .map(|line| line.trim().to_owned())
-        .collect();
-    assert_eq!(left.len(), 1, "--keep の分だけ残るはずです: {left:?}");
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: a hide that did not take is not a run. Here setup holds the
-/// worktree's index lock, so the checks cannot be hidden; the agent must not
-/// start with the answer in view, and the run is `infra`, not a verdict.
-pub(crate) fn the_eval_runner_does_not_run_the_agent_when_the_check_cannot_be_hidden() {
-    let root = eval_runner_fixture(
-        "eval-runner-hide-fails",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let locked = fixture_eval_text((
-        "002-locked",
-        "train",
-        "DO-WORK please",
-        "test -f answer.txt",
-    ))
-    .replace(
-        ": SECRET-SETUP",
-        "touch \"$(git rev-parse --git-dir)/index.lock\"",
-    );
-    fs::write(root.join("evals/002-locked.md"), locked).unwrap();
-    git_in(&root, &["add", "-A", "evals"]);
-    git_in(&root, &["commit", "-qm", "locked eval"]);
-
-    let (code, printed) = run_eval_runner(
-        &root,
-        &root.join("stub-agent.sh"),
-        &["--only", "002", "--keep"],
-    );
-    assert_eq!(code, 1, "{printed}");
-    assert!(printed.contains("could not hide the checks"), "{printed}");
-    assert!(
-        printed.contains("eval 002   0/0 passed  (1 infra)"),
-        "{printed}"
-    );
-    let worktree = kept_eval_worktree(&printed);
-    assert!(
-        !worktree.join("seen-evals.txt").exists(),
-        "check を隠せなかったのに agent が走りました"
-    );
-    discard_kept_eval_worktree(&worktree);
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: the same suite on a weaker and a stronger configuration is how a
-/// suite whose score does not rise with capability shows itself.
-pub(crate) fn the_eval_runner_passes_the_model_and_effort_through() {
-    let root = eval_runner_fixture(
-        "eval-runner-arguments",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let stub = root.join("stub-agent.sh");
-
-    let (code, printed) = run_eval_runner(
-        &root,
-        &stub,
-        &["--keep", "--model", "model-x", "--effort", "effort-y"],
-    );
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    let given = fs::read_to_string(worktree.join("seen-arguments.txt")).unwrap();
-    discard_kept_eval_worktree(&worktree);
-    assert!(given.contains("--model\nmodel-x\n"), "{given}");
-    assert!(given.contains("--effort\neffort-y\n"), "{given}");
-    assert!(given.starts_with("-p\nDO-WORK please\n"), "{given}");
-
-    // Change 189: Harness² records the configuration an experiment ran under,
-    // and a summary that does not cannot be compared with another.
-    let timeout = "60s";
-    let named = format!(
-        "conditions: agent stub-agent.sh · model model-x · effort effort-y · split both · recheck off · timeout {timeout}\n"
-    );
-    assert!(
-        printed.contains(&named),
-        "`{named}` がありません:\n{printed}"
-    );
-    let summary = fs::read_to_string(eval_results_directory(&printed).join("summary.md")).unwrap();
-    assert!(
-        summary.contains(&named),
-        "summary.md に条件の行がありません:\n{summary}"
-    );
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--keep"]);
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    let plain = fs::read_to_string(worktree.join("seen-arguments.txt")).unwrap();
-    discard_kept_eval_worktree(&worktree);
-    assert!(
-        !plain.contains("--model") && !plain.contains("--effort"),
-        "{plain}"
-    );
-    let unnamed = format!(
-        "conditions: agent stub-agent.sh · model default · effort default · split both · recheck off · timeout {timeout}\n"
-    );
-    assert!(
-        printed.contains(&unnamed),
-        "`{unnamed}` がありません:\n{printed}"
-    );
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--split", "train", "--recheck"]);
-    assert_eq!(code, 0, "{printed}");
-    let selected = format!(
-        "conditions: agent stub-agent.sh · model default · effort default · split train · recheck on · timeout {timeout}\n"
-    );
-    assert!(
-        printed.contains(&selected),
-        "`{selected}` がありません:\n{printed}"
-    );
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 189: Harness² warns when the rows behind a figure are not the rows it
-/// meant to read. A rate over the few runs that were judged, beside a majority
-/// that ended infra, read as a suite with no headroom and sent the next session
-/// to write harder evals.
-pub(crate) fn the_eval_runner_warns_when_most_runs_were_not_judged() {
-    let root = eval_runner_fixture(
-        "eval-runner-thin",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            ("002-crash", "train", "CRASH please", "test -f answer.txt"),
-            ("003-crash", "test", "CRASH please", "test -f answer.txt"),
-        ],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--runs", "3"]);
-    assert_eq!(
-        code, 1,
-        "infra の run があるのに exit 1 ではありません:\n{printed}"
-    );
-    let thin = "warning: only 3 of 9 runs were judged — fix the infra and unstable runs before reading the rate\n";
-    assert!(printed.contains(thin), "`{thin}` がありません:\n{printed}");
-    assert!(
-        !printed.contains("no headroom"),
-        "判定された run が半分に満たないのに headroom の警告が出ています:\n{printed}"
-    );
-    fs::remove_dir_all(&root).ok();
-
-    // Exactly half judged is not thin, and the headroom warning stands.
-    let root = eval_runner_fixture(
-        "eval-runner-half",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            ("002-crash", "train", "CRASH please", "test -f answer.txt"),
-        ],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--runs", "3"]);
-    assert_eq!(code, 1, "{printed}");
-    assert!(
-        !printed.contains("runs were judged"),
-        "半分が判定された run で警告が出ています:\n{printed}"
-    );
-    assert!(printed.contains("no headroom"), "{printed}");
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: a suite that passes nearly everything cannot show a gain, and the
-/// summary says so rather than reporting a perfect score as good news.
-pub(crate) fn the_eval_runner_warns_when_the_suite_has_no_headroom() {
-    let root = eval_runner_fixture(
-        "eval-runner-headroom",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--runs", "3"]);
-    assert_eq!(code, 0, "{printed}");
-    assert!(printed.contains(&wilson_line(3, 3)), "{printed}");
-    assert!(printed.contains("no headroom"), "{printed}");
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: `--split` is how a hillclimb reads only its training evals, and
-/// `--list` is where a person sees which is which.
-pub(crate) fn the_eval_runner_selects_by_split_and_lists_it() {
-    let root = eval_runner_fixture(
-        "eval-runner-split",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            ("002-work", "test", "DO-WORK please", "test -f answer.txt"),
-        ],
-    );
-    let stub = root.join("stub-agent.sh");
-    let (code, listed) = run_eval_runner(&root, &stub, &["--list"]);
-    assert_eq!(code, 0, "{listed}");
-    assert!(listed.contains("001    train  eval 001-work"), "{listed}");
-    assert!(listed.contains("002    test   eval 002-work"), "{listed}");
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--split", "test"]);
-    assert_eq!(code, 0, "{printed}");
-    assert!(printed.contains("=== eval 002 "), "{printed}");
-    assert!(!printed.contains("=== eval 001 "), "{printed}");
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--split", "holdout"]);
-    assert_eq!(code, 2, "{printed}");
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: exit 3 means nothing could start, which CI reads differently
-/// from a failure — no agent, or a selection that matched nothing.
-pub(crate) fn the_eval_runner_exits_3_when_nothing_can_start() {
-    let root = eval_runner_fixture(
-        "eval-runner-nothing",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let stub = root.join("stub-agent.sh");
-    let (code, printed) = run_eval_runner(&root, &stub, &["--only", "999"]);
-    assert_eq!(code, 3, "{printed}");
-    let (code, printed) = run_eval_runner(&root, &root.join("no-such-agent"), &[]);
-    assert_eq!(code, 3, "{printed}");
-    assert!(printed.contains("no eval could run"), "{printed}");
-    fs::remove_dir_all(&root).ok();
-}
-
-// ── CI runs the whole suite; the merge waits for it (change 128) ────────────
-
 /// A `gh` that answers `gh run list --commit SHA` from the environment:
 /// `completed/success` for `FAKE_GH_PASS`, `completed/failure` for
 /// `FAKE_GH_FAILED`, nothing for any other commit; `FAKE_GH_FAIL` makes it fail
@@ -63159,6 +62595,7 @@ pub(crate) fn guard_stage_hook_enforces_readiness_on_worktree_change_not_change_
 /// (even if state.yaml itself was already committed on main and not modified on
 /// the branch), or when status is `done` with an unpassed readiness/screen gate
 /// or `machine pending` contract, across both Claude Code and Antigravity payloads.
+/// The rule itself is scripts/check-records.sh (change 386).
 #[test]
 pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -63289,7 +62726,7 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     // Codex (change 211): the command .codex/hooks.json registers, run as
     // Codex runs it, with Codex's payload and no CLAUDE_PROJECT_DIR. It names
     // the gate in the main checkout of the repository it runs in, so the gate
-    // is placed there, where git does not see it.
+    // and the script it asks are placed there, where git does not see them.
     let (codex_command, _, _) = codex_merge_gates(&manifest)
         .into_iter()
         .flatten()
@@ -63297,13 +62734,19 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
         .expect("Codex のシェル呼び出しで gate-merge.sh が動きません");
     fs::create_dir_all(repo.join(".claude/hooks")).unwrap();
     fs::copy(&hook, repo.join(".claude/hooks/gate-merge.sh")).unwrap();
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    fs::copy(
+        manifest.join("scripts/check-records.sh"),
+        repo.join("scripts/check-records.sh"),
+    )
+    .unwrap();
     fs::create_dir_all(repo.join(".git/info")).unwrap();
     fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open(repo.join(".git/info/exclude"))
         .unwrap()
-        .write_all(b"/.claude/\n")
+        .write_all(b"/.claude/\n/scripts/\n")
         .unwrap();
     let mut codex = Command::new("/bin/sh");
     forget_inherited_repository(&mut codex)
@@ -63448,69 +62891,38 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
         "expected refusal naming 998-preexisting/state.yaml and status `reviewing`, got: {stderr4}"
     );
 
-    // Change 202: untouched, 998-preexisting is still open on main, and a
-    // record nobody touches is read too — thirty sat open for weeks because
-    // only touched directories were.
-    let commit_all = |message: &str| {
-        run_git(&repo, &["add", "-A"]);
-        run_git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Operon test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-q",
-                "-m",
-                message,
-            ],
-        );
-    };
+    // Change 386: untouched, 998-preexisting and 997-unquoted are still open on
+    // main, and that is not this branch's to answer for. Change 202 refused
+    // here, and once pull requests merged on GitHub left seven records open, it
+    // would have refused every merge. The gate goes on to ask CI; the fixture
+    // has none and no worktree for the branch, so it refuses for that reason.
     run_git(&repo, &["checkout", "-q", "fix/unclosed"]);
     fs::remove_file(repo.join("docs/sdlc/changes/998-preexisting/notes.md")).unwrap();
-    commit_all("leave 998-preexisting as main has it");
+    run_git(&repo, &["add", "-A"]);
+    run_git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Operon test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "leave 998-preexisting as main has it",
+        ],
+    );
     run_git(&repo, &["checkout", "-q", "main"]);
-    let (code5, stderr5) = invoke_merge(claude_payload.clone());
+    let (code5, stderr5) = invoke_merge(claude_payload);
     assert_eq!(
         code5,
         Some(2),
-        "branch が触れていない未完了の記録でも merge を止めるはずです: {stderr5}"
+        "CI のない fixture では merge は止まるはずです: {stderr5}"
     );
     assert!(
-        stderr5.contains("records on fix/unclosed that never closed")
-            && stderr5.contains("998-preexisting (reviewing)")
-            && stderr5.contains("997-unquoted (no readable status)"),
-        "止めた理由に未完了の記録と、状態を読めない記録の名前がありません: {stderr5}"
-    );
-
-    // Archived on the branch, nothing is left open and the gate goes on to ask
-    // CI. The closed set below repeats `  status:`; the state block's is read.
-    run_git(&repo, &["checkout", "-q", "fix/unclosed"]);
-    fs::write(
-        repo.join("docs/sdlc/changes/998-preexisting/state.yaml"),
-        "state:\n  route: \"bugfix\"\n  stage: \"test\"\n  status: \"archived\"\n  screen: \"n/a\"\n\nsets:\n  status: \"planning ready in-progress reviewing done awaiting-user blocked failed archived\"\n",
-    )
-    .unwrap();
-    fs::write(
-        repo.join("docs/sdlc/changes/997-unquoted/state.yaml"),
-        "state:\n  route: \"bugfix\"\n  status: \"done\"\n  remaining: \"none\"\n",
-    )
-    .unwrap();
-    commit_all("archive 998-preexisting, quote 997-unquoted");
-    run_git(&repo, &["checkout", "-q", "main"]);
-    let (code6, stderr6) = invoke_merge(claude_payload);
-    // The fixture has no CI and no worktree for the branch, so the gate still
-    // refuses — for that reason, and not for a record.
-    assert_eq!(
-        code6,
-        Some(2),
-        "CI のない fixture では merge は止まるはずです: {stderr6}"
-    );
-    assert!(
-        !stderr6.contains("never closed")
-            && stderr6.contains("CI could not be asked, and fix/unclosed has no worktree"),
-        "すべての記録が閉じたあとは CI の確認まで進むはずです: {stderr6}"
+        !stderr5.contains("998-preexisting")
+            && stderr5.contains("CI could not be asked, and fix/unclosed has no worktree"),
+        "branch が触れていない記録は merge を止めず、CI の確認まで進むはずです: {stderr5}"
     );
 
     let _ = fs::remove_dir_all(&repo);
@@ -73049,141 +72461,6 @@ pub(crate) fn change_receipt_stops_git_on_stream_overflow_and_deadline() {
     fs::remove_dir_all(root).unwrap();
 }
 
-fn eval_path_without_gnu_timeout(root: &Path) -> PathBuf {
-    let bin = root.join("portable-bin");
-    fs::create_dir_all(&bin).unwrap();
-    for name in [
-        "basename", "mktemp", "rmdir", "bash", "git", "perl", "dirname", "date", "cut", "tr", "ls",
-        "sed", "head", "awk", "mkdir", "mv", "grep", "tail", "rm", "cat", "sort", "wc", "sleep",
-    ] {
-        let source = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
-            .unwrap();
-        std::os::unix::fs::symlink(source, bin.join(name)).unwrap();
-    }
-    bin
-}
-
-#[test]
-pub(crate) fn the_eval_runner_enforces_deadlines_without_gnu_timeout() {
-    let root = eval_runner_fixture(
-        "eval-portable-deadline",
-        &[("001-deadline", "train", "DEADLINE", "exit 0")],
-    );
-    let path = eval_path_without_gnu_timeout(&root);
-    assert!(!path.join("timeout").exists() && !path.join("gtimeout").exists());
-    let child_pid = root.join("agent-child-pid");
-    let stub = root.join("stub-agent.sh");
-    fs::write(
-        &stub,
-        r#"#!/bin/sh
-trap 'kill "$worker" 2>/dev/null; wait "$worker" 2>/dev/null; exit 143' TERM
-sleep 20 &
-worker=$!
-printf '%s' "$worker" > "$DEADLINE_CHILD_PID_FILE"
-printf '%s\n' '{"type":"result","is_error":false}'
-wait "$worker"
-"#,
-    )
-    .unwrap();
-    let mut command = Command::new("/bin/bash");
-    command
-        .arg(root.join("scripts/run-evals.sh"))
-        .current_dir(&root)
-        .env("PATH", &path)
-        .env("EVAL_AGENT", &stub)
-        .env("EVAL_TIMEOUT", "5")
-        .env("DEADLINE_CHILD_PID_FILE", &child_pid);
-    forget_inherited_repository(&mut command);
-    let output =
-        run_command_with_output_limit(&mut command, Duration::from_secs(30), 128 * 1024, 8192)
-            .expect("eval ignored its five-second deadline and hit the outer test safety bound");
-    let printed = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.output.stdout),
-        String::from_utf8_lossy(&output.output.stderr)
-    );
-    assert_eq!(output.output.status.code(), Some(1), "{printed}");
-    assert!(
-        printed.contains("the agent timed out after 5s"),
-        "{printed}"
-    );
-    assert!(printed.contains("timeout 5s"), "{printed}");
-    let results = eval_results_directory(&printed);
-    let table = fs::read_to_string(results.join("results.tsv")).unwrap();
-    assert!(
-        table
-            .lines()
-            .any(|line| line.starts_with("001\t1\tinfra\t")),
-        "{table}"
-    );
-    assert!(printed.contains("0/0 passed"), "{printed}");
-    let pid = fs::read_to_string(&child_pid).expect("agent never started its child");
-    let mut probe = Command::new("ps");
-    probe.args(["-o", "stat=", "-p", &pid]);
-    let probe =
-        run_command_with_output_limit(&mut probe, Duration::from_secs(5), 1024, 1024).unwrap();
-    let state = String::from_utf8_lossy(&probe.output.stdout);
-    assert!(
-        state.trim().is_empty() || state.trim().starts_with('Z'),
-        "agent child still runs: {state}"
-    );
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-pub(crate) fn the_eval_runner_refuses_invalid_deadlines_before_starting_agents() {
-    let root = eval_runner_fixture(
-        "eval-invalid-deadline",
-        &[("001-deadline", "train", "DEADLINE", "exit 0")],
-    );
-    let stub = root.join("stub-agent.sh");
-    let marker = root.join("agent-started");
-    fs::write(
-        &stub,
-        format!(
-            "#!/bin/sh\n: > {}\nprintf '%s\\n' '{{\"type\":\"result\",\"is_error\":false}}'\n",
-            shell_quote(marker.to_str().unwrap())
-        ),
-    )
-    .unwrap();
-    for limit in [
-        "",
-        "0",
-        "00",
-        "-1",
-        "no",
-        "1.5",
-        "2147483648",
-        "999999999999999999999",
-    ] {
-        let mut command = Command::new("/bin/bash");
-        command
-            .arg(root.join("scripts/run-evals.sh"))
-            .current_dir(&root)
-            .env("EVAL_AGENT", &stub)
-            .env("EVAL_TIMEOUT", limit);
-        forget_inherited_repository(&mut command);
-        let result =
-            run_command_with_output_limit(&mut command, Duration::from_secs(30), 128 * 1024, 8192)
-                .unwrap();
-        let printed = format!(
-            "{}{}",
-            String::from_utf8_lossy(&result.output.stdout),
-            String::from_utf8_lossy(&result.output.stderr)
-        );
-        assert_eq!(
-            result.output.status.code(),
-            Some(2),
-            "limit {limit:?}: {printed}"
-        );
-        assert!(printed.contains("EVAL_TIMEOUT"), "{printed}");
-        assert!(!marker.exists(), "invalid deadline started a paid agent");
-    }
-    fs::remove_dir_all(root).unwrap();
-}
-
 #[test]
 pub(crate) fn cloned_native_cache_is_reconfigured_without_changing_its_source() {
     let fixture = worktree_fixture_repository("cloned-native-cache");
@@ -77998,7 +77275,6 @@ fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_
             let build_pos = [
                 "cargo ",
                 "scripts/package-macos.sh",
-                "scripts/run-evals.sh",
                 // Change 242: builds and runs each obligation's `cargo test`.
                 "scripts/run-obligations.sh",
             ]
@@ -79709,6 +78985,26 @@ pub(crate) fn review_gate_judges_history_before_the_method_table_by_verdicts() {
         "旧方式の表示ではありません:\n{output}"
     );
     fs::remove_dir_all(fixture).unwrap();
+}
+
+/// Change 386. What a branch must close, and what CI may leave out of a re-run,
+/// is decided in shell: the script asks check-records.sh, gate-merge.sh and
+/// run-obligations.sh about a repository of its own and fails on a wrong answer.
+#[test]
+pub(crate) fn landing_386_records_close_and_evidence_is_run_once() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut command = Command::new("bash");
+    forget_inherited_repository(&mut command)
+        .arg(root.join("scripts/test-landing-gates.sh"))
+        .current_dir(&root)
+        .env("TMPDIR", temporary_root());
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(300))
+        .expect("scripts/test-landing-gates.sh が時間内に終わりませんでした");
+    assert!(
+        output.status.success(),
+        "着地の検査が期待と違う答えを出しました: {}",
+        both_streams(&output)
+    );
 }
 
 #[test]
@@ -117150,7 +116446,7 @@ pub(crate) fn unhobble_345_agents_list_json_surfaces_working_seconds_and_context
 }
 
 #[test]
-pub(crate) fn unhobble_345_report_harness_issue_and_eval_runner_budget() {
+pub(crate) fn unhobble_345_report_harness_issue_writes_one_line_per_problem() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let script = repo_root.join("scripts/report-harness-issue.sh");
     assert!(
@@ -117188,52 +116484,6 @@ pub(crate) fn unhobble_345_report_harness_issue_and_eval_runner_budget() {
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
     fs::remove_dir_all(&tmp).ok();
-
-    // Eval runner surfaces EVAL_TIMEOUT_SECONDS, --append-system-prompt, and HARNESS_ISSUE_LOG.
-    let root = eval_runner_fixture(
-        "unhobble-345-eval-budget",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    fs::copy(&script, root.join("scripts/report-harness-issue.sh")).unwrap();
-    git_in(&root, &["add", "scripts/report-harness-issue.sh"]);
-    git_in(&root, &["commit", "-qm", "add report-harness-issue"]);
-    let stub = root.join("budget-stub.sh");
-    fs::write(
-        &stub,
-        r#"#!/bin/bash
-printf '%s\n' "$@" > seen-args.txt
-printf 'TIMEOUT=%s\nLOG=%s\n' "${EVAL_TIMEOUT_SECONDS:-}" "${HARNESS_ISSUE_LOG:-}" > seen-env.txt
-bash scripts/report-harness-issue.sh env "simulated unattended notice" >/dev/null
-echo done > answer.txt
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"num_turns":1,"total_cost_usd":0.10}'
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--keep"]);
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    let seen_args = fs::read_to_string(worktree.join("seen-args.txt")).unwrap();
-    let seen_env = fs::read_to_string(worktree.join("seen-env.txt")).unwrap();
-    discard_kept_eval_worktree(&worktree);
-    assert!(
-        seen_args.contains("--append-system-prompt") && seen_args.contains("Hard time limit: 60s"),
-        "eval runner must surface time budget via --append-system-prompt:\n{seen_args}"
-    );
-    assert!(
-        seen_env.contains("TIMEOUT=60\n"),
-        "eval runner must export EVAL_TIMEOUT_SECONDS:\n{seen_env}"
-    );
-    assert!(
-        seen_env.contains("harness-issues.jsonl"),
-        "eval runner must export HARNESS_ISSUE_LOG:\n{seen_env}"
-    );
-    assert!(
-        printed.contains("harness-issues: 1 reported across unattended runs"),
-        "eval summary must surface reported harness issues:\n{printed}"
-    );
-    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -117271,7 +116521,6 @@ pub(crate) fn unhobble_345_live_hooks_and_configs_have_no_stale_change_332_refer
         "scripts/check-approvals.sh",
         "scripts/check-bands.sh",
         "scripts/scan-notice.sh",
-        "scripts/run-evals.sh",
     ];
     let stale_paths = [
         ".claude/skills/",
@@ -117420,6 +116669,7 @@ pub(crate) fn backlog_346_remaining_work_gate_blocks_done_without_record() {
         "docs/sdlc/review-rounds.yaml",
         "docs/sdlc/verification-methods.yaml",
         "scripts/check-review.sh",
+        "scripts/check-records.sh",
         ".claude/hooks/gate-merge.sh",
     ] {
         fs::copy(manifest.join(rel), root.join(rel)).unwrap();
