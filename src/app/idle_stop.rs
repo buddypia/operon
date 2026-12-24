@@ -207,7 +207,7 @@ impl OperonApp {
                         ui.add_space(SPACE_XS);
                         ui.label(
                             RichText::new(tr(
-                                "最後の応答から 24 時間以上たった Claude Code と Codex のセッションです。停止するとメモリが空き、会話は履歴から再開できます。ピン留めしたセッションと、サーバーが動いているセッションは含みません。",
+                                "最後の応答から 24 時間以上たった Claude Code と Codex のセッションです。停止すると Mac の負担が減り、会話は履歴から再開できます。ピン留めしたセッションと、サーバーが動いているセッションは含みません。",
                             ))
                             .color(palette.text_muted),
                         );

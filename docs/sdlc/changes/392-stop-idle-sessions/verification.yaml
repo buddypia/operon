@@ -4,7 +4,7 @@
 # nobody. R7: a long list leaves its buttons on screen. I1: every cancellation is
 # on disk before a terminal ends. I2: a session settled or unconfirmed meanwhile
 # is left as it is. I3 undoes each part in turn.
-digest: "de2cb49ffed06375"
+digest: "0d849f957c90a3e6"
 
 obligations:
   - R1 empirical-test :: cargo test --locked idle_392_lists_a_session_a_day_after_its_last_answer_longest_unused_first

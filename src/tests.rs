@@ -90272,7 +90272,10 @@ fn idle_392_sheet_shows_who_stops_and_stops_only_the_ticked() {
             .map(|session| session.status.clone())
     };
     assert_eq!(status(&app, first), Some(SessionStatus::Active));
-    assert_eq!(status(&app, second), Some(SessionStatus::Cancelled));
+    // Without tmux nothing can say the terminal is gone.
+    if tool_available("tmux") {
+        assert_eq!(status(&app, second), Some(SessionStatus::Cancelled));
+    }
     fs::remove_dir_all(&root).ok();
 }
 
@@ -90316,11 +90319,11 @@ fn idle_392_sheet_closes_without_stopping_and_says_when_nobody_is_idle() {
 
 #[test]
 fn idle_392_stops_the_terminals_after_every_cancellation_is_on_disk() {
-    if !tool_available("tmux") {
-        return;
-    }
+    // What is written is checked without tmux too, the terminals only with it.
+    let tmux = tool_available("tmux");
     let (root, mut app, first, second, at) = idle_392_app("idle-392-tmux");
-    let names: Vec<String> = [first, second].map(managed_tmux_name).into();
+    let mut names: Vec<String> = [first, second].map(managed_tmux_name).into();
+    names.retain(|_| tmux);
     for name in &names {
         start_empty_tmux_session(name, &root, &[]).unwrap();
     }
@@ -90349,6 +90352,11 @@ fn idle_392_stops_the_terminals_after_every_cancellation_is_on_disk() {
         .background_tasks
         .contains(&BackgroundKey::SessionStop(first)));
     wait_for_background_task(&mut app, &BackgroundKey::IdleStop, Duration::from_secs(30));
+    if !tmux {
+        assert_eq!(app.store.pending_cancellations, vec![first, second]);
+        fs::remove_dir_all(&root).ok();
+        return;
+    }
     for name in &names {
         assert_eq!(tmux_state(name), TmuxState::Gone);
     }
