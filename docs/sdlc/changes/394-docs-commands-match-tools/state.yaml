@@ -1,0 +1,25 @@
+# Change 394. 文書のコマンドとボタン名を、実際の cf と画面に合わせる
+#
+# Found while answering how to build Operon and run its relay (2026-12-24), then
+# asked to be fixed for good (「問題があれば恒久対応して」). relay/README.md gave
+# `cf workers secrets update <worker> --secret NAME`, which cf 1.1.0 refuses with
+# "Unknown argument: secret"; the iPhone app and its guide named a pairing button
+# Operon does not have; the manuals said packaging runs the suite, which it does
+# only with --full since change 128. Nothing read any of them against the tool.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "settings"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

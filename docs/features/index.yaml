@@ -43,7 +43,7 @@
 #   app          アプリ全体 (起動・保存・ウィンドウ)
 #
 # Not claimed by any feature: the development process (scripts/, .claude/,
-# .githooks/, .github/, docs/sdlc/, evals/, Makefile). It is not something
+# .githooks/, .github/, docs/sdlc/, Makefile). It is not something
 # Operon's user sees; its own record is docs/sdlc/.
 
 features:

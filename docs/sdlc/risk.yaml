@@ -53,7 +53,7 @@ surfaces:
   # .claude/scripts (the dispatcher's third hook home), checked by
   # every_hook_an_agent_cli_runs_is_gate_configuration — the policy they read
   # (.claude/config: the trunk allowlist), the scripts they delegate a verdict
-  # to (ci-verified, check-landing, run-bounded, check-readiness), and the CI run they accept
+  # to (ci-verified, check-landing, check-records, run-bounded, check-readiness), and the CI run they accept
   # as proof. Directory prefixes, as CODEOWNERS uses them: a few files under
   # them enforce nothing, and the next guard added beside them is covered.
   #
@@ -65,7 +65,7 @@ surfaces:
   # gate runs goes through them: a script that stopped exec-ing, or lost the
   # exit status, would turn the suite green for every gate, and no test inside
   # the suite could notice (change 380, #61).
-  gate-configuration: "high paused no .claude/settings.json,.claude/hooks,.claude/hooks.json,.claude/config,.claude/scripts,.cli,.codex/hooks.json,.githooks,.github/workflows,scripts/check-review.sh,docs/sdlc/verification-methods.yaml,scripts/run-obligations.sh,scripts/check-release-preconditions.sh,scripts/ci-verified.sh,scripts/ci-reuse.py,scripts/check-landing.sh,scripts/run-bounded.sh,scripts/check-readiness.sh,docs/sdlc/routes.yaml,docs/sdlc/risk.yaml,scripts/check-approvals.sh,scripts/backlog.py,scripts/suite-tmux.sh,.cargo/config.toml"
+  gate-configuration: "high paused no .claude/settings.json,.claude/hooks,.claude/hooks.json,.claude/config,.claude/scripts,.cli,.codex/hooks.json,.githooks,.github/workflows,scripts/check-review.sh,docs/sdlc/verification-methods.yaml,scripts/run-obligations.sh,scripts/check-release-preconditions.sh,scripts/ci-verified.sh,scripts/ci-reuse.py,scripts/check-landing.sh,scripts/check-records.sh,scripts/run-bounded.sh,scripts/check-readiness.sh,docs/sdlc/routes.yaml,docs/sdlc/risk.yaml,scripts/check-approvals.sh,scripts/backlog.py,scripts/suite-tmux.sh,.cargo/config.toml"
 
   # Local-first is a promise a dependency can break on its own.
   dependencies: "high paused no Cargo.toml,Cargo.lock"

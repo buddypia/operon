@@ -1,0 +1,11 @@
+# The evidence for change 385. The template, with every field's meaning, is
+# docs/sdlc/templates/verification.yaml.
+#
+# R1 asks every sample command with and without the shortcuts and compares the
+# answers. I1 breaks each shortcut in turn; it runs the node script directly, so
+# it compiles nothing.
+digest: "842471887d9e9bc9"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked hooks_385_shortcuts_decide_what_the_long_way_decides
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/385-one-process-for-bash-guards/mutations.py

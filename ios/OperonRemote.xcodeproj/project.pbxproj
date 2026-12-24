@@ -18,6 +18,7 @@
 		86033A55ABA34F2ECEDD1152 /* OperonRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = D29BFFD8E03B7658FBA75ECB /* OperonRemoteKit */; };
 		97320AE998EFB60B3987D960 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F5D5B6A89E90D430B812419 /* SettingsView.swift */; };
 		9AE78D239BB6252A5BC866F1 /* TerminalKeyInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13DE4F2E564D6E9D15A87C1 /* TerminalKeyInput.swift */; };
+		BCF5861CA72666FC0B2A8508 /* NavigationPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71676128D31D7C05E4D0D580 /* NavigationPad.swift */; };
 		D86DBD2FD2DC609CCE5BF3C1 /* WorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 197C2A398B2A292D5CB1829A /* WorkspaceViews.swift */; };
 		D972EEB4B4C20313E00543A7 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8247B04E10E0F712AFDF7837 /* QRScannerView.swift */; };
 		FC0819A63C719DB396E01EA1 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14EE76DFE7B188F18CFC2D03 /* RootView.swift */; };
@@ -31,6 +32,7 @@
 		47A4F73E6BAA11308CDA0DBA /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		4F5D5B6A89E90D430B812419 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		5B32F85D7BDA9254EDEC3031 /* RemoteConnectionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConnectionManager.swift; sourceTree = "<group>"; };
+		71676128D31D7C05E4D0D580 /* NavigationPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPad.swift; sourceTree = "<group>"; };
 		8247B04E10E0F712AFDF7837 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		8D504A36B49910118AC4E49F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		963F42BCB4CC2DB56E93C4AA /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
@@ -88,6 +90,7 @@
 		9DB6A5482144CE2B7A931234 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				71676128D31D7C05E4D0D580 /* NavigationPad.swift */,
 				E2778B8E7D10233DED2CAC29 /* OwnerLoginView.swift */,
 				963F42BCB4CC2DB56E93C4AA /* PairingView.swift */,
 				8247B04E10E0F712AFDF7837 /* QRScannerView.swift */,
@@ -185,6 +188,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				44E22C6D26CDF4195E4F32B2 /* KeychainStore.swift in Sources */,
+				BCF5861CA72666FC0B2A8508 /* NavigationPad.swift in Sources */,
 				5699640DE8350774AC17FB48 /* OperonRemoteApp.swift in Sources */,
 				701DA9778AD2D52E839786C3 /* OwnerLoginView.swift in Sources */,
 				659BFCD7192B03C80931082D /* PairingView.swift in Sources */,

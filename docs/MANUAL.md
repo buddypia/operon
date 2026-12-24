@@ -62,9 +62,10 @@ round (see [Single-instance lock](#11-troubleshooting)).
 bash scripts/package-macos.sh
 ```
 
-The script first runs `cargo fmt --check`, `cargo test --locked`, and
+The script first runs `cargo fmt --check` and
 `cargo clippy --locked -- -D warnings`, then builds with the locked dependency
-set and writes `dist/Operon.app`. Copy that bundle to `/Applications` yourself
+set and writes `dist/Operon.app`. With `--full` it also runs
+`cargo test --locked` before building. Copy that bundle to `/Applications` yourself
 if you want it there; the script never touches `/Applications`.
 
 The bundle is **ad-hoc signed**: it runs on the Mac that built it, but it is not
@@ -255,6 +256,8 @@ Other actions:
   **Merge worktree into main…** ([section 5](#5-git-diffs-files-and-the-editor)).
 
 ### The terminal pane
+
+New tabs opened with **+** or ⌘T start at the registered project root. To reuse the current session folder, enable folder inheritance under **Worktree & branch sync** in Settings.
 
 Each session tab and left-column row leads with its CLI's mark, its state a
 badge on the corner holding the state's mark (a running terminal shows none); the **+** right after the last tab
@@ -773,7 +776,8 @@ blocks launches with any other account.
 the [iPhone app](../ios/README.md) or the mobile web app reach your sessions through
 a relay you deploy yourself ([relay guide](../relay/README.md)).
 
-1. Enter the **Relay URL** and save.
+1. Enter the **Relay URL** and save. A relay that has an owner login also needs the
+   **Deploy token (optional)**.
 2. Choose the **Permission mode**: **Read-only**, **Chat & approve**, or **Full control**.
 3. Press **Show pairing QR** and scan it with the phone. The code works once and
    expires after 300 seconds.

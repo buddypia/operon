@@ -56,9 +56,16 @@ pub(crate) enum ApprovalAction {
     Down,
     Tab,
     BackTab,
+    // `snake_case` puts no underscore before a digit: without these names the
+    // host read only `digit1`, and dropped every choice a client sent
+    // (change 396).
+    #[serde(rename = "digit_1")]
     Digit1,
+    #[serde(rename = "digit_2")]
     Digit2,
+    #[serde(rename = "digit_3")]
     Digit3,
+    #[serde(rename = "digit_4")]
     Digit4,
 }
 

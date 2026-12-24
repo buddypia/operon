@@ -28,7 +28,7 @@
 state:
   route: "bugfix"
   stage: "test"
-  status: "reviewing"
+  status: "done"
   attempts: "1 3"
   questions: "1 7"
   autonomy: "full"
@@ -38,7 +38,7 @@ state:
   features: "new-session session-lifecycle"
   remaining: "none"
 
-resume: "Push fix/375-remember-agent-and-shell-on-exit, open the PR, wait for CI, and merge per the repository policy."
+resume: "Landed through PR #92, whose head 27916d0 passed CI; nothing is left to do."
 
 contract:
   three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; both new tests pass; the full suite's 6 tmux and timing failures under load pass when rerun alone"

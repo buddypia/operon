@@ -106,10 +106,8 @@ pub(crate) struct PaneAgentStart {
 }
 
 impl OperonApp {
-    /// The project and folder a pane's + starts in: the pane's current tab's,
-    /// else the workspace's. The folder is a session tab's worktree, or empty
-    /// for the project's own folder. The plus belongs to its pane, not a
-    /// possibly stale launch-sheet draft.
+    /// The clicked pane determines the project. An empty path starts at its
+    /// registered root, independently of any launch-sheet draft.
     pub(crate) fn launch_place(&self, place: LaunchPlace) -> Option<(Project, String)> {
         match place {
             LaunchPlace::Pane(group) => self.workspace_pane_place(group),
@@ -143,6 +141,9 @@ impl OperonApp {
             .iter()
             .find(|p| Some(p.id) == project_id)
             .cloned()?;
+        if !self.hook_settings.inherit_tab_folder {
+            return Some((project, String::new()));
+        }
         let path = match tab {
             Some(WorkspaceTab::Session(id)) => self
                 .store

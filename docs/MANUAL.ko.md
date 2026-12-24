@@ -60,9 +60,9 @@ cargo run --release
 bash scripts/package-macos.sh
 ```
 
-스크립트는 먼저 `cargo fmt --check`, `cargo test --locked`,
-`cargo clippy --locked -- -D warnings`를 실행한 다음, 의존성을 고정한 상태로 빌드해
-`dist/Operon.app`을 만듭니다. `/Applications`는 건드리지 않으므로 필요하면 번들을 직접 복사하세요.
+스크립트는 먼저 `cargo fmt --check`와 `cargo clippy --locked -- -D warnings`를 실행한 다음,
+의존성을 고정한 상태로 빌드해 `dist/Operon.app`을 만듭니다. `--full`을 붙이면
+`cargo test --locked`도 먼저 실행합니다. `/Applications`는 건드리지 않으므로 필요하면 번들을 직접 복사하세요.
 
 이 번들은 **ad-hoc 서명**입니다. 빌드한 Mac에서는 실행되지만 Developer ID로 서명되거나 공증
 (notarization)되지 않았습니다. 다른 Mac에서는 Gatekeeper가 처음에 실행을 거부합니다.
@@ -214,6 +214,8 @@ OpenCode, Grok Build 중 둘 이상에게 동시에 주며, 각각 새 worktree�
   **worktree를 main에 병합…**이 있습니다([5장](#5-git--diff--파일--편집기)).
 
 ### 터미널 패널
+
+**+**나 ⌘T로 연 새 탭은 등록한 프로젝트 루트에서 시작합니다. 현재 세션 폴더를 이어 쓰려면 설정의 **Worktree·브랜치 연동**에서 해당 옵션을 켜세요.
 
 각 세션 탭과 왼쪽 열의 행은 CLI 마크로 시작하고 상태는 그 모서리의 작은 배지에 그린 모양과 색으로 보여 주며(그냥 실행 중인 터미널에는 없음), 마지막 탭 바로 뒤의 **+**에서는 터미널이나 에이전트 중 하나를 골라 시작하고, ⌘T는 일반 터미널을 바로 엽니다. ⇧⌘]와 ⇧⌘[,
 또는 ⌃Tab과 ⌃⇧Tab으로 다음·이전 탭으로 이동합니다. 탭을 작업 공간의 가장자리로 끌어 놓으면 그룹이 분할되며, 최대 네 개 그룹까지
@@ -635,7 +637,7 @@ Operon knowledge search "query" [--limit N] [--json]
 릴레이([릴레이 안내](../relay/README.md))를 거쳐 [iPhone 앱](../ios/README.md)이나 모바일 웹 앱에서 세션을 조작할 수
 있습니다.
 
-1. **릴레이 URL**을 입력하고 저장합니다.
+1. **릴레이 URL**을 입력하고 저장합니다. 릴레이에 소유자 로그인을 설정했다면 **배포 토큰(선택 사항)** 값도 필요합니다.
 2. **권한 모드**를 **읽기 전용**, **대화 및 승인**, **전체 제어** 중에서 고릅니다.
 3. **페어링 QR 표시**를 누르고 휴대전화로 읽습니다. 코드는 한 번만 쓸 수 있고 300초 뒤 만료됩니다.
 
