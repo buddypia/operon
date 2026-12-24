@@ -1,14 +1,14 @@
 use crate::*;
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Line, Point, Side};
 use alacritty_terminal::selection::SelectionType;
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 const DOUBLE_CLICK_DISTANCE_SQ: f32 = 16.0;
-const GRID_GALLEY_CACHE_MAX_ENTRIES: usize = 512;
+/// Twice what a split shows, so a tab switch and back keeps its rows.
+pub(crate) const GRID_CACHE_MAX_PANES: usize = PANE_MAX * 2;
 const SCROLLBAR_STRIP_WIDTH: f32 = 10.0;
 
 fn dim_color(color: Color32, bg: Color32) -> Color32 {
@@ -90,39 +90,115 @@ pub(crate) fn resolve_alacritty_color(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct GridGalleyKey {
-    row_hash: u64,
-    theme_code: u8,
-    pixels_per_point_bits: u32,
-    font_size_bits: u32,
+/// One viewport row, laid out. Positions are in columns, so a row that only
+/// moved (scrolling) is reused as it is.
+struct PreparedRow {
+    /// What it was built from; an equal grid row needs no work.
+    cells: Vec<Cell>,
+    /// `(first column, columns, colour)`.
+    backgrounds: Vec<(usize, usize, Color32)>,
+    /// Each galley and the column it starts on.
+    texts: Vec<(usize, Arc<egui::Galley>)>,
+    /// OSC 8 links.
+    links: Vec<TerminalTarget>,
+    /// Plain text, read only once the pointer is on the row.
+    text: OnceLock<String>,
 }
 
 #[derive(Default)]
+struct GridPane {
+    generation: u64,
+    theme_code: u8,
+    rows: Vec<Arc<PreparedRow>>,
+    last_painted: u64,
+}
+
+/// The prepared rows of the panes on screen. A pane whose engine has not
+/// changed is painted from here without reading a cell.
+#[derive(Default)]
 pub(crate) struct TerminalGridRenderCache {
-    galleys: HashMap<GridGalleyKey, Arc<egui::Galley>>,
+    panes: HashMap<u64, GridPane>,
+    /// egui hands back this same galley until it drops its own galleys, which
+    /// it does exactly when ours would point into a dead font atlas (new fonts,
+    /// text options, a full atlas) or were laid out for another pixel density.
+    font_probe: Option<Arc<egui::Galley>>,
+    paints: u64,
+    rows_built: usize,
 }
 
 impl TerminalGridRenderCache {
-    fn get_or_build(
+    /// Rows laid out since the cache was made.
+    #[cfg(test)]
+    pub(crate) fn rows_built(&self) -> usize {
+        self.rows_built
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds(&self, engine: &TerminalEngine) -> bool {
+        self.panes.contains_key(&engine.id())
+    }
+
+    fn rows(
         &mut self,
         ctx: &egui::Context,
-        key: GridGalleyKey,
-        build_job: impl FnOnce() -> Option<LayoutJob>,
-    ) -> Option<Arc<egui::Galley>> {
-        if let Some(cached) = self.galleys.get(&key) {
-            return Some(Arc::clone(cached));
+        engine: &TerminalEngine,
+        theme: AppTheme,
+        palette: &Palette,
+    ) -> &[Arc<PreparedRow>] {
+        let probe = layout_terminal_text(ctx, "M", CellRunStyle::default());
+        let same_fonts =
+            matches!((&self.font_probe, &probe), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+        if !same_fonts {
+            self.panes.clear();
+            self.font_probe = probe;
         }
-        let job = build_job()?;
-        if job.sections.is_empty() {
-            return None;
+
+        let id = engine.id();
+        if !self.panes.contains_key(&id) && self.panes.len() >= GRID_CACHE_MAX_PANES {
+            let oldest = self.panes.iter().min_by_key(|(_, pane)| pane.last_painted);
+            if let Some(oldest) = oldest.map(|(&id, _)| id) {
+                self.panes.remove(&oldest);
+            }
         }
-        if self.galleys.len() >= GRID_GALLEY_CACHE_MAX_ENTRIES {
-            self.galleys.clear();
+        self.paints += 1;
+        let pane = self.panes.entry(id).or_default();
+        pane.last_painted = self.paints;
+
+        let theme_code = app_theme_code(theme);
+        if pane.theme_code != theme_code {
+            pane.rows.clear();
+            pane.theme_code = theme_code;
         }
-        let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
-        self.galleys.insert(key, Arc::clone(&galley));
-        Some(galley)
+        let generation = engine.content_generation();
+        if pane.generation == generation && !pane.rows.is_empty() {
+            return &pane.rows;
+        }
+        pane.generation = generation;
+
+        let old = std::mem::take(&mut pane.rows);
+        // How far the last reused row had moved: after a scroll the next one
+        // moved as far, so it is found without a search.
+        let mut shift = 0isize;
+        for row in 0..engine.screen_lines() {
+            let cells = &engine.visible_row(row)[..];
+            let same = |at: usize| old.get(at).is_some_and(|prepared| prepared.cells == cells);
+            let found = [Some(row), row.checked_add_signed(shift)]
+                .into_iter()
+                .flatten()
+                .find(|&at| same(at))
+                .or_else(|| (0..old.len()).find(|&at| same(at)));
+            pane.rows.push(match found {
+                Some(at) => {
+                    shift = at as isize - row as isize;
+                    Arc::clone(&old[at])
+                }
+                None => {
+                    self.rows_built += 1;
+                    Arc::new(prepare_row(ctx, cells, palette))
+                }
+            });
+        }
+        &pane.rows
     }
 }
 
@@ -171,14 +247,17 @@ impl TerminalClickTracker {
 }
 
 pub(crate) struct TerminalGridPaintResult {
+    /// Every row of the grid, the ones out of sight too.
     pub(crate) grid_rect: egui::Rect,
+    /// What of it is in sight.
+    pub(crate) shown: egui::Rect,
     pub(crate) scrollbar_rect: Option<egui::Rect>,
     pub(crate) hovered_target: Option<TerminalTargetKind>,
     pub(crate) caret_anchor: Option<egui::Rect>,
     pub(crate) history_size: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct CellRunStyle {
     fg: Color32,
     italic: bool,
@@ -186,13 +265,237 @@ struct CellRunStyle {
     strikeout: bool,
 }
 
+/// A cell's text colour and attributes, and its background if it has one.
+fn cell_style(cell: &Cell, palette: &Palette) -> (CellRunStyle, Option<Color32>) {
+    let flags = cell.flags;
+    let mut fg_color = cell.fg;
+    if let (true, Color::Named(named)) = (flags.contains(Flags::BOLD), fg_color) {
+        fg_color = Color::Named(named.to_bright());
+    }
+    let mut fg = resolve_alacritty_color(fg_color, palette, flags.contains(Flags::DIM), true);
+    let mut bg = match cell.bg {
+        Color::Named(NamedColor::Background) => None,
+        other => Some(resolve_alacritty_color(other, palette, false, false)),
+    };
+    if flags.contains(Flags::INVERSE) {
+        let old_fg = fg;
+        fg = bg.unwrap_or(palette.terminal_bg);
+        bg = Some(old_fg);
+    }
+    if flags.contains(Flags::HIDDEN) {
+        fg = bg.unwrap_or(palette.terminal_bg);
+    }
+    let style = CellRunStyle {
+        fg,
+        italic: flags.contains(Flags::ITALIC),
+        underline: flags.intersects(Flags::ALL_UNDERLINES),
+        strikeout: flags.contains(Flags::STRIKEOUT),
+    };
+    (style, bg)
+}
+
+/// What to draw for one cell. Conjoining Hangul jamo (NFD, as macOS file names
+/// arrive) are composed: egui does not, and would drop all but the first.
+fn cell_glyph(cell: &Cell) -> String {
+    let mut text = String::from(if cell.c == '\t' { ' ' } else { cell.c });
+    for &next in cell.zerowidth().unwrap_or_default() {
+        let composed = text.chars().next_back().and_then(|last| {
+            let (last, next) = (u32::from(last), u32::from(next));
+            match (last, next) {
+                (0x1100..=0x1112, 0x1161..=0x1175) => {
+                    char::from_u32(0xAC00 + ((last - 0x1100) * 21 + next - 0x1161) * 28)
+                }
+                (0xAC00..=0xD7A3, 0x11A8..=0x11C2) if (last - 0xAC00) % 28 == 0 => {
+                    char::from_u32(last + next - 0x11A7)
+                }
+                _ => None,
+            }
+        });
+        match composed {
+            Some(syllable) => {
+                text.pop();
+                text.push(syllable);
+            }
+            None => text.push(next),
+        }
+    }
+    text
+}
+
+fn layout_terminal_text(
+    ctx: &egui::Context,
+    text: &str,
+    style: CellRunStyle,
+) -> Option<Arc<egui::Galley>> {
+    let stroke = |on: bool| {
+        if on {
+            egui::Stroke::new(1.0_f32, style.fg)
+        } else {
+            egui::Stroke::NONE
+        }
+    };
+    let format = TextFormat {
+        font_id: FontId::monospace(MONOSPACE_SIZE),
+        color: style.fg,
+        italics: style.italic,
+        underline: stroke(style.underline),
+        strikethrough: stroke(style.strikeout),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    append_terminal_job_text(&mut job, text, format);
+    (!job.sections.is_empty()).then(|| ctx.fonts_mut(|fonts| fonts.layout_job(job)))
+}
+
+/// Lays out one row. Printable ASCII of one style stays one galley; every other
+/// glyph is placed on its own column, so a fallback font whose advance is not
+/// one or two cells cannot shift the rest of the row.
+fn prepare_row(ctx: &egui::Context, cells: &[Cell], palette: &Palette) -> PreparedRow {
+    let mut backgrounds: Vec<(usize, usize, Color32)> = Vec::new();
+    let mut texts = Vec::new();
+    let mut run = String::new();
+    let mut run_col = 0;
+    let mut run_style = CellRunStyle::default();
+    let flush = |texts: &mut Vec<_>, run: &mut String, col: usize, style: CellRunStyle| {
+        let drawn = if style.underline || style.strikeout {
+            run.as_str()
+        } else {
+            run.trim_end_matches(' ')
+        };
+        if !drawn.is_empty() {
+            texts.extend(layout_terminal_text(ctx, drawn, style).map(|galley| (col, galley)));
+        }
+        run.clear();
+    };
+
+    for (col, cell) in cells.iter().enumerate() {
+        let (style, bg) = cell_style(cell, palette);
+        if let Some(bg) = bg {
+            match backgrounds.last_mut() {
+                Some((start, columns, color)) if *color == bg && *start + *columns == col => {
+                    *columns += 1;
+                }
+                _ => backgrounds.push((col, 1, bg)),
+            }
+        }
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        let ch = if cell.c == '\t' { ' ' } else { cell.c };
+        let ascii = (' '..='~').contains(&ch) && cell.zerowidth().is_none_or(<[char]>::is_empty);
+        if !ascii {
+            flush(&mut texts, &mut run, run_col, run_style);
+            let glyph = cell_glyph(cell);
+            texts.extend(layout_terminal_text(ctx, &glyph, style).map(|galley| (col, galley)));
+            continue;
+        }
+        let decorated = style.underline || style.strikeout;
+        let blank = ch == ' ' && !decorated;
+        // A plain space looks the same in any undecorated run.
+        let joins = !run.is_empty()
+            && run_col + run.len() == col
+            && (style == run_style || (blank && !run_style.underline && !run_style.strikeout));
+        if !joins {
+            flush(&mut texts, &mut run, run_col, run_style);
+            if blank {
+                continue;
+            }
+            run_col = col;
+            run_style = style;
+        }
+        run.push(ch);
+    }
+    flush(&mut texts, &mut run, run_col, run_style);
+
+    PreparedRow {
+        cells: cells.to_vec(),
+        backgrounds,
+        texts,
+        links: hyperlinks_in_cells(cells),
+        text: OnceLock::new(),
+    }
+}
+
+/// The OSC 8 links of a row. Only `http`/`https`, as in `terminal_hyperlinks`:
+/// the label is chosen by whatever printed it.
+fn hyperlinks_in_cells(cells: &[Cell]) -> Vec<TerminalTarget> {
+    let mut links: Vec<TerminalTarget> = Vec::new();
+    let mut open: Option<Hyperlink> = None;
+    for (col, cell) in cells.iter().enumerate() {
+        let link = cell.hyperlink().filter(|link| {
+            let uri = link.uri();
+            (uri.starts_with("https://") || uri.starts_with("http://"))
+                && !uri.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        });
+        let continues = match &link {
+            Some(link) => open.as_ref() == Some(link),
+            None => open.is_some() && cell.flags.contains(Flags::WIDE_CHAR_SPACER),
+        };
+        if continues {
+            if let Some(target) = links.last_mut() {
+                target.columns = col + 1 - target.column;
+            }
+            continue;
+        }
+        if let Some(link) = &link {
+            links.push(TerminalTarget {
+                column: col,
+                columns: 1,
+                kind: TerminalTargetKind::Url(link.uri().to_owned()),
+            });
+        }
+        open = link;
+    }
+    links
+}
+
+/// How far the grid's top is above a pane of `height` that the find bar has
+/// made lower. The grid keeps its size, which its program would have to draw
+/// again for, and its end stays in sight: that is where a program asks and a
+/// person types. Its top does where there is nothing further back to scroll to,
+/// and as far as the match that is looked at, or the caret, is up there.
+pub(crate) fn rows_behind_find_bar(
+    engine: &TerminalEngine,
+    search: &TerminalSearchOverlay<'_>,
+    height: f32,
+    cell_height: f32,
+) -> f32 {
+    let too_high = (engine.screen_lines() as f32 * cell_height - height).max(0.0);
+    let offset = engine.display_offset();
+    let top_line = engine.history_size() - offset;
+    if offset > 0 && top_line == 0 {
+        return 0.0;
+    }
+    let found = search
+        .current
+        .and_then(|current| search.matches.get(current))
+        .and_then(|found| found.line.checked_sub(top_line));
+    // A program that draws a cursor of its own leaves this one anywhere.
+    let cursor = engine.renderable_content().cursor;
+    let caret = (offset == 0 && cursor.shape != CursorShape::Hidden)
+        .then(|| usize::try_from(cursor.point.line.0).ok())
+        .flatten();
+    // Typing goes to the end, wherever a match was.
+    let kept = if engine.follows_caret() && offset == 0 {
+        caret
+    } else {
+        found.or(caret)
+    };
+    kept.map_or(too_high, |row| too_high.min(row as f32 * cell_height))
+}
+
 /// Renders the visible `alacritty_terminal` grid, background runs, selection,
 /// search highlights, cursor/preedit, and hovered-row link underlines.
+/// `behind_find_bar` is `rows_behind_find_bar`, or nothing without one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_terminal_grid(
     ui: &mut egui::Ui,
     engine: &TerminalEngine,
     viewport: egui::Vec2,
+    behind_find_bar: f32,
     cell: egui::Vec2,
     focused: bool,
     draw_cursor: bool,
@@ -203,120 +506,28 @@ pub(crate) fn paint_terminal_grid(
     cache: &mut TerminalGridRenderCache,
     palette: &Palette,
 ) -> TerminalGridPaintResult {
-    let (grid_rect, _) = ui.allocate_exact_size(viewport, egui::Sense::hover());
-    let painter = ui.painter_at(grid_rect);
-    let egui_ctx = ui.ctx().clone();
-    let theme_code = app_theme_code(theme);
-    let pixels_per_point_bits = egui_ctx.pixels_per_point().to_bits();
-    let font_size_bits = MONOSPACE_SIZE.to_bits();
+    let (shown, _) = ui.allocate_exact_size(viewport, egui::Sense::hover());
+    let painter = ui.painter_at(shown);
+    let grid_rect =
+        egui::Rect::from_min_max(shown.min - egui::vec2(0.0, behind_find_bar), shown.max);
 
     let screen_lines = engine.screen_lines();
     let cols = engine.columns();
     let history_size = engine.history_size();
     let display_offset = engine.display_offset();
     let content = engine.renderable_content();
+    let rows = cache.rows(ui.ctx(), engine, theme, palette);
+    let row_top = |row: usize| grid_rect.top() + row as f32 * cell.y;
+    let column_left = |col: usize| grid_rect.left() + col as f32 * cell.x;
 
-    struct GridTextCell {
-        col: usize,
-        ch: char,
-        zerowidth: Option<Vec<char>>,
-        style: CellRunStyle,
-        wide: bool,
-    }
-    let mut row_bgs: Vec<Vec<(usize, Color32)>> = vec![Vec::new(); screen_lines];
-    let mut row_cells: Vec<Vec<GridTextCell>> = std::iter::repeat_with(Vec::new)
-        .take(screen_lines)
-        .collect();
-
-    for indexed in content.display_iter {
-        let viewport_row_signed = indexed.point.line.0 + display_offset as i32;
-        if viewport_row_signed < 0 || (viewport_row_signed as usize) >= screen_lines {
-            continue;
-        }
-        let row_idx = viewport_row_signed as usize;
-        let col_idx = indexed.point.column.0;
-        if col_idx >= cols {
-            continue;
-        }
-
-        let cell_data = indexed.cell;
-        let flags = cell_data.flags;
-        let dim = flags.contains(Flags::DIM);
-        let bold = flags.contains(Flags::BOLD);
-        let mut fg_color = cell_data.fg;
-        if bold && matches!(fg_color, Color::Named(_)) {
-            if let Color::Named(named) = fg_color {
-                fg_color = Color::Named(named.to_bright());
-            }
-        }
-        let mut fg = resolve_alacritty_color(fg_color, palette, dim, true);
-        let mut bg = match cell_data.bg {
-            Color::Named(NamedColor::Background) => None,
-            other => Some(resolve_alacritty_color(other, palette, false, false)),
-        };
-        if flags.contains(Flags::INVERSE) {
-            let old_fg = fg;
-            fg = bg.unwrap_or(palette.terminal_bg);
-            bg = Some(old_fg);
-        }
-        if flags.contains(Flags::HIDDEN) {
-            fg = bg.unwrap_or(palette.terminal_bg);
-        }
-
-        if let Some(bg_col) = bg {
-            row_bgs[row_idx].push((col_idx, bg_col));
-        }
-
-        if flags.contains(Flags::WIDE_CHAR_SPACER)
-            || flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
-        {
-            continue;
-        }
-
-        let style = CellRunStyle {
-            fg,
-            italic: flags.contains(Flags::ITALIC),
-            underline: flags.intersects(Flags::ALL_UNDERLINES),
-            strikeout: flags.contains(Flags::STRIKEOUT),
-        };
-        let zerowidth = cell_data.zerowidth().map(|slice| slice.to_vec());
-        row_cells[row_idx].push(GridTextCell {
-            col: col_idx,
-            ch: cell_data.c,
-            zerowidth,
-            style,
-            wide: flags.contains(Flags::WIDE_CHAR),
-        });
-    }
-
-    // 1. Background quads (merged horizontally per row).
-    for (row_idx, bgs) in row_bgs.iter().enumerate() {
-        let y = grid_rect.top() + row_idx as f32 * cell.y;
-        let mut run_start: Option<usize> = None;
-        let mut run_end: usize = 0;
-        let mut run_color: Color32 = Color32::TRANSPARENT;
-        for &(col_idx, bg_col) in bgs {
-            if run_start.is_some() && bg_col == run_color && col_idx == run_end + 1 {
-                run_end = col_idx;
-            } else {
-                if let Some(start) = run_start {
-                    let rect = egui::Rect::from_min_size(
-                        egui::pos2(grid_rect.left() + start as f32 * cell.x, y),
-                        egui::vec2((run_end - start + 1) as f32 * cell.x, cell.y),
-                    );
-                    painter.rect_filled(rect, 0.0, run_color);
-                }
-                run_start = Some(col_idx);
-                run_end = col_idx;
-                run_color = bg_col;
-            }
-        }
-        if let Some(start) = run_start {
+    // 1. Background quads.
+    for (row_idx, row) in rows.iter().enumerate() {
+        for &(col, columns, color) in &row.backgrounds {
             let rect = egui::Rect::from_min_size(
-                egui::pos2(grid_rect.left() + start as f32 * cell.x, y),
-                egui::vec2((run_end - start + 1) as f32 * cell.x, cell.y),
+                egui::pos2(column_left(col), row_top(row_idx)),
+                egui::vec2(columns as f32 * cell.x, cell.y),
             );
-            painter.rect_filled(rect, 0.0, run_color);
+            painter.rect_filled(rect, 0.0, color);
         }
     }
 
@@ -383,104 +594,11 @@ pub(crate) fn paint_terminal_grid(
         }
     }
 
-    // 4. Text galleys (cached per row hash).
-    for (row_idx, entries) in row_cells.iter().enumerate() {
-        if entries.is_empty() {
-            continue;
-        }
-        let mut last_non_blank = None;
-        for (pos, entry) in entries.iter().enumerate() {
-            if entry.ch != ' '
-                || entry.zerowidth.as_ref().is_some_and(|v| !v.is_empty())
-                || entry.style.underline
-                || entry.style.strikeout
-            {
-                last_non_blank = Some(pos);
-            }
-        }
-        let Some(last_idx) = last_non_blank else {
-            continue;
-        };
-
-        let mut hasher = DefaultHasher::new();
-        for entry in &entries[..=last_idx] {
-            entry.col.hash(&mut hasher);
-            entry.ch.hash(&mut hasher);
-            entry.zerowidth.hash(&mut hasher);
-            entry.style.fg.to_array().hash(&mut hasher);
-            entry.style.italic.hash(&mut hasher);
-            entry.style.underline.hash(&mut hasher);
-            entry.style.strikeout.hash(&mut hasher);
-            entry.wide.hash(&mut hasher);
-        }
-        let key = GridGalleyKey {
-            row_hash: hasher.finish(),
-            theme_code,
-            pixels_per_point_bits,
-            font_size_bits,
-        };
-
-        let galley = cache.get_or_build(&egui_ctx, key, || {
-            let mut job = LayoutJob::default();
-            let mut expected_col = 0usize;
-            let mut run_text = String::new();
-            let mut run_style: Option<CellRunStyle> = None;
-
-            let flush_run =
-                |job: &mut LayoutJob, text: &mut String, style: Option<CellRunStyle>| {
-                    if text.is_empty() {
-                        return;
-                    }
-                    if let Some(style) = style {
-                        let format = TextFormat {
-                            font_id: FontId::monospace(MONOSPACE_SIZE),
-                            color: style.fg,
-                            italics: style.italic,
-                            underline: if style.underline {
-                                egui::Stroke::new(1.0_f32, style.fg)
-                            } else {
-                                egui::Stroke::NONE
-                            },
-                            strikethrough: if style.strikeout {
-                                egui::Stroke::new(1.0_f32, style.fg)
-                            } else {
-                                egui::Stroke::NONE
-                            },
-                            ..Default::default()
-                        };
-                        append_terminal_job_text(job, text, format);
-                    }
-                    text.clear();
-                };
-
-            for entry in &entries[..=last_idx] {
-                while expected_col < entry.col {
-                    if run_style.is_some_and(|s| s != entry.style) {
-                        flush_run(&mut job, &mut run_text, run_style);
-                    }
-                    run_style.get_or_insert(entry.style);
-                    run_text.push(' ');
-                    expected_col += 1;
-                }
-                if run_style.is_some_and(|s| s != entry.style) {
-                    flush_run(&mut job, &mut run_text, run_style);
-                }
-                run_style = Some(entry.style);
-                run_text.push(entry.ch);
-                if let Some(zw_chars) = &entry.zerowidth {
-                    for &extra in zw_chars {
-                        run_text.push(extra);
-                    }
-                }
-                expected_col = entry.col + if entry.wide { 2 } else { 1 };
-            }
-            flush_run(&mut job, &mut run_text, run_style);
-            Some(job)
-        });
-
-        if let Some(galley) = galley {
-            let row_pos = egui::pos2(grid_rect.left(), grid_rect.top() + row_idx as f32 * cell.y);
-            painter.galley(row_pos, galley, palette.terminal_fg);
+    // 4. Text.
+    for (row_idx, row) in rows.iter().enumerate() {
+        for (col, galley) in &row.texts {
+            let pos = egui::pos2(column_left(*col), row_top(row_idx));
+            painter.galley(pos, Arc::clone(galley), palette.terminal_fg);
         }
     }
 
@@ -490,20 +608,12 @@ pub(crate) fn paint_terminal_grid(
         if draw_cursor && cursor_row_signed >= 0 && (cursor_row_signed as usize) < screen_lines {
             let row_idx = cursor_row_signed as usize;
             let col_idx = content.cursor.point.column.0.min(cols.saturating_sub(1));
-            let under_cell = row_cells
-                .get(row_idx)
-                .and_then(|entries| entries.iter().find(|entry| entry.col == col_idx));
-            let mut glyph = String::new();
-            let mut span_cols = 1usize;
-            if let Some(entry) = under_cell {
-                glyph.push(entry.ch);
-                if let Some(zw_chars) = &entry.zerowidth {
-                    for &extra in zw_chars {
-                        glyph.push(extra);
-                    }
-                }
-                span_cols = if entry.wide { 2 } else { 1 };
-            }
+            let under_cell = rows.get(row_idx).and_then(|row| row.cells.get(col_idx));
+            let glyph = under_cell.map(cell_glyph).unwrap_or_default();
+            let span_cols = match under_cell {
+                Some(cell) if cell.flags.contains(Flags::WIDE_CHAR) => 2,
+                _ => 1,
+            };
             let caret_rect = egui::Rect::from_min_size(
                 egui::pos2(
                     grid_rect.left() + col_idx as f32 * cell.x,
@@ -511,11 +621,11 @@ pub(crate) fn paint_terminal_grid(
                 ),
                 egui::vec2(span_cols as f32 * cell.x, cell.y),
             )
-            .intersect(grid_rect);
+            .intersect(shown);
 
             if caret_rect.is_positive() {
                 if !preedit.is_empty() {
-                    draw_terminal_preedit(ui, caret_rect, preedit, palette);
+                    draw_terminal_preedit(ui, shown, caret_rect, preedit, palette);
                 } else {
                     match content.cursor.shape {
                         CursorShape::Hidden => {}
@@ -554,49 +664,62 @@ pub(crate) fn paint_terminal_grid(
     // 6. Hovered row link underline detection (single hovered row only).
     let hover_pos = ui.input(|input| input.pointer.hover_pos());
     let hovered_target = hover_pos
-        .filter(|pos| grid_rect.contains(*pos))
+        .filter(|pos| shown.contains(*pos))
         .and_then(|pos| {
             let row_idx = (((pos.y - grid_rect.top()) / cell.y).floor() as isize)
                 .clamp(0, screen_lines.saturating_sub(1) as isize)
                 as usize;
-            let row_text = engine.visible_row_text(row_idx);
+            let row = rows.get(row_idx)?;
+            let row_rect = egui::Rect::from_min_size(
+                egui::pos2(grid_rect.left(), row_top(row_idx)),
+                egui::vec2(grid_rect.width(), cell.y),
+            );
+            // OSC 8 links first, as in the captured renderer.
+            for link in &row.links {
+                let span = egui::Rect::from_min_size(
+                    egui::pos2(column_left(link.column), row_rect.top()),
+                    egui::vec2(link.columns as f32 * cell.x, cell.y),
+                );
+                if span.contains(pos) {
+                    painter.hline(
+                        span.x_range(),
+                        span.bottom() - 1.0,
+                        egui::Stroke::new(1.0_f32, links.palette.accent_text),
+                    );
+                    return Some(link.kind.clone());
+                }
+            }
+            let row_text = row.text.get_or_init(|| engine.visible_row_text(row_idx));
             if row_text.is_empty() {
                 return None;
             }
-            let row_rect = egui::Rect::from_min_size(
-                egui::pos2(grid_rect.left(), grid_rect.top() + row_idx as f32 * cell.y),
-                egui::vec2(grid_rect.width(), cell.y),
-            );
-            terminal_row_links_at_pointer(ui, hover_pos, &row_text, None, row_rect, cell, links)
+            terminal_row_links_at_pointer(ui, hover_pos, row_text, None, row_rect, cell, links)
         });
 
     // 7. Thin scroll indicator strip when scrollback exists.
-    let scrollbar_rect =
-        if history_size > 0 && grid_rect.height() > 24.0 && grid_rect.width() > 24.0 {
-            let strip = egui::Rect::from_min_max(
-                egui::pos2(
-                    grid_rect.right() - SCROLLBAR_STRIP_WIDTH,
-                    grid_rect.top() + 2.0,
-                ),
-                egui::pos2(grid_rect.right() - 2.0, grid_rect.bottom() - 2.0),
-            );
-            let total = history_size + screen_lines;
-            let thumb_h = ((screen_lines as f32 / total.max(1) as f32) * strip.height())
-                .clamp(20.0, strip.height());
-            let frac = 1.0 - (display_offset as f32 / history_size.max(1) as f32);
-            let thumb_top = strip.top() + frac * (strip.height() - thumb_h);
-            let thumb_rect = egui::Rect::from_min_size(
-                egui::pos2(strip.left() + 2.0, thumb_top),
-                egui::vec2((strip.width() - 3.0).max(3.0), thumb_h),
-            );
-            painter.rect_filled(thumb_rect, 2.0, palette.border_strong.gamma_multiply(0.75));
-            Some(strip)
-        } else {
-            None
-        };
+    let scrollbar_rect = if history_size > 0 && shown.height() > 24.0 && shown.width() > 24.0 {
+        let strip = egui::Rect::from_min_max(
+            egui::pos2(shown.right() - SCROLLBAR_STRIP_WIDTH, shown.top() + 2.0),
+            egui::pos2(shown.right() - 2.0, shown.bottom() - 2.0),
+        );
+        let total = history_size + screen_lines;
+        let thumb_h = ((screen_lines as f32 / total.max(1) as f32) * strip.height())
+            .clamp(20.0, strip.height());
+        let frac = 1.0 - (display_offset as f32 / history_size.max(1) as f32);
+        let thumb_top = strip.top() + frac * (strip.height() - thumb_h);
+        let thumb_rect = egui::Rect::from_min_size(
+            egui::pos2(strip.left() + 2.0, thumb_top),
+            egui::vec2((strip.width() - 3.0).max(3.0), thumb_h),
+        );
+        painter.rect_filled(thumb_rect, 2.0, palette.border_strong.gamma_multiply(0.75));
+        Some(strip)
+    } else {
+        None
+    };
 
     TerminalGridPaintResult {
         grid_rect,
+        shown,
         scrollbar_rect,
         hovered_target,
         caret_anchor,
@@ -722,7 +845,7 @@ pub(crate) fn handle_terminal_grid_interaction(
             let start_pos = ui
                 .input(|input| input.pointer.press_origin())
                 .or_else(|| terminal_response.interact_pointer_pos())
-                .unwrap_or(paint.grid_rect.min);
+                .unwrap_or(paint.shown.min);
             if paint.scrollbar_rect.is_some_and(|s| s.contains(start_pos)) {
                 return outcome;
             }
@@ -740,21 +863,20 @@ pub(crate) fn handle_terminal_grid_interaction(
                 let start_pos = ui
                     .input(|input| input.pointer.press_origin())
                     .or_else(|| terminal_response.interact_pointer_pos())
-                    .unwrap_or(paint.grid_rect.min);
+                    .unwrap_or(paint.shown.min);
                 let sel_type = click_tracker.selection_type_for_press(start_pos, modifiers);
                 click_tracker.drag_selection_type = Some(sel_type);
                 let (point, side) = pointer_to_grid_point(start_pos, paint.grid_rect, cell, engine);
                 start_drag_selection(engine, point, side, sel_type, modifiers);
             }
             if let Some(pos) = terminal_response.interact_pointer_pos() {
-                if pos.y < paint.grid_rect.top() {
-                    let lines =
-                        (((paint.grid_rect.top() - pos.y) / cell.y).ceil() as i32).clamp(1, 5);
+                if pos.y < paint.shown.top() {
+                    let lines = (((paint.shown.top() - pos.y) / cell.y).ceil() as i32).clamp(1, 5);
                     engine.scroll_lines(lines);
                     ui.ctx().request_repaint();
-                } else if pos.y > paint.grid_rect.bottom() {
+                } else if pos.y > paint.shown.bottom() {
                     let lines =
-                        (((pos.y - paint.grid_rect.bottom()) / cell.y).ceil() as i32).clamp(1, 5);
+                        (((pos.y - paint.shown.bottom()) / cell.y).ceil() as i32).clamp(1, 5);
                     engine.scroll_lines(-lines);
                     ui.ctx().request_repaint();
                 }
@@ -772,7 +894,7 @@ pub(crate) fn handle_terminal_grid_interaction(
             click_tracker.drag_selection_type = None;
             let pos = terminal_response
                 .interact_pointer_pos()
-                .unwrap_or(paint.grid_rect.min);
+                .unwrap_or(paint.shown.min);
             if has_open_modifier {
                 if let Some(kind) = paint.hovered_target.clone() {
                     outcome.open_target = Some(kind);
@@ -794,7 +916,7 @@ pub(crate) fn handle_terminal_grid_interaction(
         if terminal_response.secondary_clicked() {
             let pos = ui
                 .input(|input| input.pointer.interact_pos())
-                .unwrap_or(paint.grid_rect.center());
+                .unwrap_or(paint.shown.center());
             if let Some(kind) = paint.hovered_target.clone() {
                 outcome.open_path_menu = Some((kind, pos));
             } else {
@@ -803,6 +925,5 @@ pub(crate) fn handle_terminal_grid_interaction(
         }
     }
 
-    let _ = Column(0);
     outcome
 }
