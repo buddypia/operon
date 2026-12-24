@@ -3,8 +3,8 @@ English | [日本語](MANUAL.ja.md) | [한국어](MANUAL.ko.md)
 # Operon User Manual
 
 Operon is a local-first macOS app for running and supervising AI coding agents
-(Claude Code, Codex CLI, Antigravity CLI, or a custom command). Each agent runs
-in its own detached `tmux` session, so the work keeps going if you quit the app.
+(Claude Code, Codex CLI, Antigravity CLI, OpenCode, Grok Build, or a custom
+command). Each agent runs in its own detached `tmux` session, so the work keeps going if you quit the app.
 
 This manual covers day-to-day use. For the feature overview see
 [README.md](../README.md); for contributing see [CONTRIBUTING.md](../CONTRIBUTING.md).
@@ -42,8 +42,8 @@ This manual covers day-to-day use. For the feature overview see
 | macOS 12 or later | Apple Silicon or Intel (the packaged bundle declares 12.0 as its minimum) |
 | Rust toolchain | Only to build from source; install with [rustup](https://rustup.rs/) |
 | `tmux` | Required to run sessions. `brew install tmux` |
-| At least one agent CLI | `claude`, `codex`, or `agy` (Antigravity) on `PATH` — or any custom command |
-| `gh` (optional) | Enables the open pull request list in the **PR** tab |
+| At least one agent CLI | `claude`, `codex`, `agy` (Antigravity), `opencode`, or `grok` on `PATH` — or any custom command |
+| `gh` (optional) | Enables the **PR** tab, creating pull requests, and starting from an issue |
 
 ### Build and run from source
 
@@ -103,7 +103,8 @@ set. It also adds `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, and
 - **Worktree** — an extra checkout of the same repository on its own branch, so
   several sessions can work in parallel without touching each other's files.
 - **Agent** — the tool a session runs: **Claude Code**, **Codex CLI**,
-  **Antigravity CLI (agy)**, or a custom command. (Internally Antigravity is
+  **Antigravity CLI (agy)**, **OpenCode**, **Grok Build (grok)**, or a custom
+  command. (Internally Antigravity is
   stored under the older id `gemini`; the app and these docs call it Antigravity.)
 
 The window has a toolbar and three pages:
@@ -126,7 +127,7 @@ The window has a toolbar and three pages:
 - **Settings** (⌘,).
 
 The toolbar holds **New session** (⌘N), **Search & actions** (⌘K), the Settings
-button, and — when available — the Claude usage indicator.
+button, and — when available — the remaining quota of each account.
 
 ---
 
@@ -156,11 +157,11 @@ repository found up to three levels below a folder.
 
 Press **New session** (⌘N) from any page. A sheet opens over the current page:
 
-1. **Agent** — Codex, Claude Code, Antigravity, or **別のコマンドを使う** (Use a
-   different command). A green mark means the tool is available on this Mac.
+1. **Agent** — Codex, Claude Code, Antigravity, OpenCode, Grok Build, or
+   **別のコマンドを使う** (Use a different command). A green mark means the tool is available on this Mac.
    For a custom command, fill in **起動コマンド（必須）** (Launch command, required).
-2. **Account** — only for Claude Code and Codex, and only if you have registered
-   accounts (see [Settings](#9-settings-and-language)). The default is
+2. **Account** — the login or API key to run under, once you have registered one
+   for that agent (see [Settings](#9-settings-and-language)). The default is
    **This machine**.
    Under it, **Model** chooses the model to start. The list shows each model's
    name beside the ID passed to the CLI; typing narrows it, and an ID that is
@@ -182,8 +183,8 @@ Press **New session** (⌘N) from any page. A sheet opens over the current page:
    another session).
 
 **Run multiple agents in parallel (compare in separate worktrees)** gives the
-same request to two or three agents at once, each in a new worktree and branch
-of its own, so you can compare what they did.
+same request to two or three of Claude Code, Codex, and Antigravity at once, each
+in a new worktree and branch of its own, so you can compare what they did.
 
 Press **<Agent> を起動 ⌘↩** (Start <Agent>, ⌘↩) to launch. **ターミナルだけ開く**
 (Open a terminal only) starts a plain `tmux` shell with no agent. **Esc** or ✕
@@ -248,7 +249,7 @@ Other actions:
 
 Each session tab and left-column row leads with its CLI's mark, its state a
 badge on the corner holding the state's mark (a running terminal shows none); the **+** right after the last tab
-asks what to start — a terminal, Claude Code, Codex CLI or Antigravity — and
+asks what to start — a terminal or one of the agents — and
 ⌘T opens a plain terminal directly. ⇧⌘] and ⇧⌘[, or ⌃Tab and ⌃⇧Tab, move to the next
 and previous tab. A
 group can be split by dragging a tab to an edge of the workspace — up to four
@@ -301,17 +302,32 @@ centred dot instead of the pause bars. Sending the first request ends it, and a
 `/clear` that starts a new conversation brings it back. A resumed conversation
 stays **Idle**.
 
-Completed or cancelled sessions show **Exited normally** or **Stopped** on their own records in **History** (or on a pinned/reopened tab). When an unpinned session exits cleanly or is stopped, its workspace tab closes automatically and the record remains in **History**; if a running session crashes or its terminal disappears unexpectedly, Operon restores it in the same tab from its saved conversation ID or shell (with a 15-second cooldown per session to stop immediate crash loops). Only a session whose tab is open is restored.
+Completed or cancelled sessions show **Exited normally** or **Stopped** on their own records in **History** (or on a pinned/reopened tab). When an unpinned session exits cleanly or is stopped, its workspace tab closes automatically and the record remains in **History**; if a running session crashes or its terminal disappears unexpectedly, Operon restores it in the same tab from its saved conversation ID or shell (retrying after 15, 30, 60, 120, and 240 seconds if it keeps crashing, then stopping with a notice). Only a session whose tab is open is restored.
+
+Quitting and reopening Operon puts every project's session tabs, splits, and front
+tab back; file tabs are not reopened. A session that was running at the time and
+whose terminal is gone — the Mac restarted, or the `tmux` server ended — is
+restored the same way: a CLI reopens its saved conversation, a terminal opens a
+shell in its folder. A CLI whose conversation cannot be restored stays stopped with
+**Retry**. When an interactive CLI exits normally, its pane continues as a login
+shell with the earlier output kept above the prompt. A terminal in which you type
+`claude`, `codex`, or `agy` becomes a session of that CLI once its hook reports.
 
 The **Session** page lists each project's live sessions in the order you act on
 them: waiting on you first, then running, then idle.
 
 The session sidebar's header has three toggle chips — **Needs you**, **Running**,
 **Idle** — each with a live count, and a segment below them that
-narrows by CLI (Codex, Claude Code, Antigravity, others). Turn some on to show
+narrows by CLI (Codex, Claude Code, Antigravity, OpenCode, Grok, others). Turn some on to show
 only those sessions; the column says how many it shows, and **Clear** turns the
 filter off. The same three chips filter the list in **History** (alongside **All**), where **Clear the
 filter** does the same. The filter is not remembered after a restart.
+
+Arrange the column by hand: drag a project by its name, or a session's row within
+its project. Right-click a row or a tab and choose **Pin** to keep it first; a
+pinned session cannot be closed until you **Unpin** it. **Create group**, in the
+column's **+** menu, adds a project group; drag projects into it, or use **Move to
+group** in a project's menu. Deleting a group leaves its projects in the list.
 
 Sessions that need you are pinned under **要対応** (Needs you) at the top of the
 list, longest wait first, each with how long it has waited and — when its agent
@@ -356,8 +372,9 @@ not survive a restart.
 - **Hooks (recommended).** In **Settings → Agent**, **Detect state from the agent
   CLIs' hooks** registers a small managed entry in each CLI's own settings file —
   `~/.claude/settings.json`, `~/.codex/hooks.json` (and its trust entry in
-  `~/.codex/config.toml`), and `~/.gemini/config/hooks.json` for Antigravity —
-  plus in every account folder you registered. The CLI then reports working,
+  `~/.codex/config.toml`), `~/.gemini/config/hooks.json` for Antigravity, and
+  `~/.grok/hooks/operon-status.json` for Grok Build — plus in every account folder
+  you registered. OpenCode has no hook; its state is read from the screen. The CLI then reports working,
   waiting, and finished itself. Your existing entries are preserved, and turning
   the switch off removes exactly what Operon added. Each tool row shows
   **Hook installed**, **Hook not installed**, or **Hook failed**; hover for the
@@ -388,9 +405,26 @@ exits. macOS asks for permission the first time you turn it on.
   (**Stop port**, showing the process, PID, and folder), checks that the same
   process still owns the port, sends SIGTERM, and says whether it stopped.
   Ports are read with `lsof` every 30 seconds.
-- The toolbar shows how much of your Claude usage window is spent. Operon makes
-  no request for it; it reads what Claude Code already reports. The number turns
-  amber past 80% and fades, with its age, after 30 minutes without an update.
+- Under each server, and again before you stop it, the menu shows which session
+  started it, when, its command line, and whether its parent process has exited.
+  The session comes from the `OPERON_SESSION` variable the server inherited; no
+  other environment value is kept. A server that did not inherit it (one started
+  outside Operon, or an MCP server an agent launched) reads **Started by unknown**.
+  One whose session has stopped or been removed is marked **Left running?**.
+- Secrets in that command line are masked by pattern: `NAME=value` and
+  `--flag value` where the name holds KEY, TOKEN, SECRET, PASSWORD, AUTH,
+  CREDENTIAL, or COOKIE, `Bearer` and `Basic` values, credentials in URLs, and
+  common token prefixes. This is not a guarantee: `-pSECRET`, `-p secret`, and
+  quoted values with spaces are shown as they are.
+- The toolbar shows the remaining quota of each account as a small chip: the
+  percentage left in its tightest window and the time until that window resets.
+  Hover for every window. At most six chips are drawn; the rest become **+N**. A
+  chip turns amber at 20% left and red at 10%. Operon makes no request for it: it
+  reads what Claude Code, Codex, and Antigravity already write on this Mac.
+  OpenCode and Grok Build report nothing and show **—**.
+- For Claude Code and Codex sessions, a runtime meter shows context use, the
+  prompt-cache hit rate, and an estimated API cost. **Home** compares the last
+  seven days.
 
 ### Agents that direct agents
 
@@ -530,6 +564,13 @@ every two seconds; with no unsaved edits it reloads and says so, and with unsave
 edits a bar offers the reload or the diff. The **Agent settings** tab lists the
 project's skills and instruction files.
 
+A changed file can be compared inside the editor. **Side by side** puts the older
+text on the left, **Unified** shows one column, and the choice is remembered. F7
+and ⇧F7 step through the changes. The menu after **Compare:** picks any of the
+newest 200 commits that touched the file. **Annotate** shows each line's commit,
+author, and date; click one for **Show this commit's changes** or a comparison
+with the working copy. It reads at most 4 MiB of blame output.
+
 From the editor:
 
 - **Open in external editor** opens the file, a worktree, or the project folder
@@ -548,8 +589,9 @@ From the editor:
 ## 6. Cross-CLI handoff
 
 A conversation from Claude Code, Codex CLI, or Antigravity can be handed off to
-any of the three — or to the same CLI again, which starts a second conversation
-there without disturbing the original. Operon reads the transcript files the
+any built-in agent, including OpenCode and Grok Build — or to the same CLI again,
+which starts a second conversation there without disturbing the original. OpenCode
+and Grok Build can receive a handoff but not be the source of one. Operon reads the transcript files the
 CLIs already saved and builds a compact **Handoff bundle** from them by rule.
 **No model runs and no tokens are spent** building it, and the destination CLI's
 own store is never modified; the destination starts a fresh session of its own
@@ -616,7 +658,11 @@ folder.
 
 **The tab**: switch between **List** and **Map** (notes grouped by meaning on a
 2D map). **Sort:** and **Kind:** narrow the list; each note shows whether it is
-**Verified** or **Unconfirmed**, and **Pin** keeps one from fading.
+**Verified** or **Unconfirmed**, and **Pin** keeps one from fading. An unconfirmed
+note becomes verified when a later conversation confirms it. When a conversation
+shows that a note is wrong or out of date, the note is rewritten in place, keeping
+its sources; pinned notes are never rewritten. On the map, a larger point is
+referenced more often and a stronger one is fresher.
 
 **What agents see**: when a Claude Code or Codex session starts, that CLI is
 given the titles of up to 10 notes — pinned, verified, and recently used ones
@@ -682,7 +728,7 @@ Operon starts with the defaults and tells you why.
 
 ## 9. Settings and language
 
-**Settings** (⌘,) has five sections:
+**Settings** (⌘,) has six sections:
 
 | Section | What it holds |
 | --- | --- |
@@ -691,18 +737,42 @@ Operon starts with the defaults and tells you why.
 | **Notifications** | The notification switch |
 | **Data and recovery** | The data folder path, **データフォルダを表示** (show it in Finder), **tmux をスキャン** (scan `tmux`) to adopt sessions the index lost, and **Semantic search (EmbeddingGemma 2)** to download or remove the knowledge model |
 | **Key bindings** | Every shortcut and its current key |
+| **Remote access** | The remote switch, relay URL, permission mode, device pairing, and audit log |
 
 **Language**: choose English, 日本語, or 한국어. The change applies on the next
 frame and is saved. On first launch Operon picks your system language
 (`LC_ALL`, `LC_MESSAGES`, `LANG`, then macOS's language list), falling back to
 Japanese.
 
-**Agent accounts**: an account is the folder where Codex or Claude Code keeps its
-login (`CODEX_HOME` / `CLAUDE_CONFIG_DIR`). Pick the agent, give it a name (for
-example "Work"), and press **フォルダを選んで追加** (Choose a folder and add). It
-then appears under **Account** when you start a session. Operon only points the
-CLI at the folder — it never reads inside it. Managed hooks are installed there
-too. Antigravity has no accounts.
+**Agent accounts**: an account is a second login or an API key for one CLI. Pick
+the agent, name the account (for example "Work"), and choose its kind:
+
+- **Plan** — a login kept in a folder of its own, for Claude Code, Codex, Grok
+  Build, and OpenCode. **Create & log in** makes the folder and opens the CLI's
+  login; **Pick a folder and add it** registers one you already have. Operon points
+  the CLI at the folder, never reads the login inside it, and installs the managed
+  hooks there too.
+- **API** — a key for any of the five agents, kept in the macOS Keychain or read
+  from an environment variable you name. Operon never writes it to its own files.
+  Antigravity supports only this kind.
+
+The account then appears under **Account** when you start a session. **Project &
+group account bindings** assigns one to a project or a group, and **Pin** beside it
+blocks launches with any other account.
+
+**Remote access**: off until you tick **Enable remote access from mobile**. It lets
+the [iPhone app](../ios/README.md) or the mobile web app reach your sessions through
+a relay you deploy yourself ([relay guide](../relay/README.md)).
+
+1. Enter the **Relay URL** and save.
+2. Choose the **Permission mode**: **Read-only**, **Chat & approve**, or **Full control**.
+3. Press **Show pairing QR** and scan it with the phone. The code works once and
+   expires after 300 seconds.
+
+**Kill switch** disconnects every device at once, and **Revoke** removes one. The
+**Remote audit log** lists what was done remotely. **Automatically redact secrets
+before sending** is on by default and masks API keys and tokens that match known
+patterns.
 
 ---
 
@@ -721,7 +791,8 @@ Operon's data lives in `~/Library/Application Support/com.local.operon/`
 | `store-v2.json.pending-cancellations.json` | Durable record of stops in progress |
 | `recent-agent-settings.json` | Remembered launch options |
 | `session-order.json` | The order you dragged projects and sessions into |
-| `agent-accounts.json` | Registered account folders |
+| `workspace-layout.json` | Each project's open session tabs, splits, and front tab |
+| `agent-accounts.json` | Registered accounts and their folders (never an API key) |
 | `keybindings.json` | Your shortcuts, if you created it |
 | `diff-comments.json` | Notes written on diffs |
 | `setup-trust.json` | Approved `.operon/setup.sh` digests |
@@ -765,9 +836,8 @@ Without hooks Operon falls back to reading the screen.
 
 **A session shows Needs you, and its hover says its terminal is gone** — Its
 `tmux` session disappeared outside Operon and could not be automatically
-restored (for example, no conversation transcript existed yet or it crashed
-again inside the 15-second cooldown; Operon records this as "lost", not
-"failed"). Use **Retry** or **会話 ID から再開**
+restored (for example, no conversation transcript existed yet, or it kept
+crashing through every retry; Operon records this as "lost", not "failed"). Use **Retry** or **会話 ID から再開**
 (Resume from conversation ID).
 
 **Sessions exist in `tmux` but not in Operon** — **Settings → Data and
