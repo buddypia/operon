@@ -18,19 +18,24 @@ first 20 functions hold 60% of those the change really edited, the first 5
 files 72%. A search for the request's rarest words gives 30% and 59%. So it
 says where to start reading, not where to stop.
 
-The request leaves this machine: write what should change, nothing private.
+The request leaves this machine: write what should change, nothing private. So
+does text of src/, as the last commit that HEAD shares with origin/main has it.
+What was written here since is not sent, and so it is not listed. The lines
+printed are those of this checkout; a place that is gone from it says so.
 
-Exit 0 printed, 2 usage. Without a key or an answer the order is by shared
-words alone and the last line says 判定なし.
+Exit 0 printed, 2 usage. Without a key, that commit or an answer the order is by
+shared words alone and the last line says 判定なし.
 """
 
 import argparse
 import collections
 import functools
+import io
 import json
 import math
 import os
 import re
+import subprocess
 import sys
 import unicodedata
 
@@ -42,6 +47,10 @@ NOT_SEARCHED = {"src/tests.rs", TABLES}
 BY_WORDS, FUNCTIONS, NEAR_FILES = 150, 300, 6  # candidates by words, in all, and the files the rest come from
 REQUEST_CHARACTERS, SENT_CHARACTERS = 2500, 150000
 LIKELY, FILES_SHOWN, FUNCTIONS_SHOWN, AT_LEAST = 0.2, 10, 25, 5
+NOT_PUBLIC = (
+    "判定なし: HEAD と origin/main に共通のコミットを読めず、どこまで公開済みか分からないため、何も送っていません。"
+    "`git fetch origin` のあとにやり直してください"
+)
 
 ABOUT = "A developer is about to change a Rust macOS application (egui) that shows AI coding agents' terminals.\n\nTHE REQUEST:\n%s\n\n"
 WHICH_FILE = (
@@ -77,6 +86,7 @@ STOP = set(
 Function = collections.namedtuple("Function", "path name line text")
 
 
+@functools.lru_cache(maxsize=None)
 def functions(path, source):
     """Every function with its doc comment and attributes. One inside another belongs to the outer one."""
     code = NOT_CODE.sub(lambda m: "\n" * m.group(0).count("\n"), source).split("\n")
@@ -215,7 +225,33 @@ class Unsent:
         return {}
 
 
+def git(*arguments, given=None):
+    """What git prints, or None."""
+    try:
+        done = subprocess.run(["git", *arguments], input=given, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def read_published():
+    """(commit, sources): src/ in the last commit that HEAD shares with origin/main, or nothing."""
+    commit = (git("merge-base", "HEAD", "refs/remotes/origin/main") or b"").decode().strip()
+    listed = git("ls-tree", "-r", "-z", commit, "--", "src") if commit else None
+    blobs = [entry.split(b"\t", 1) for entry in (listed or b"").split(b"\0") if entry.endswith(b".rs")]
+    names = b"".join(about.split()[2] + b"\n" for about, _ in blobs)
+    held, sources = io.BytesIO(git("cat-file", "--batch", given=names) or b""), {}
+    for _, path in blobs:
+        about = held.readline().split()  # the object, its type and its size; no size when it is missing
+        if len(about) != 3:
+            return commit, {}
+        sources[path.decode("utf-8", "replace")] = held.read(int(about[2])).decode("utf-8", "replace")
+        held.read(1)
+    return commit, sources
+
+
 def read_sources():
+    """src/ as it stands here, by path."""
     sources = {}
     for directory, _, names in os.walk("src"):
         for name in names:
@@ -224,6 +260,12 @@ def read_sources():
                 with open(path, encoding="utf-8", errors="replace") as handle:
                     sources[path] = handle.read()
     return sources
+
+
+def as_here(function, sources):
+    """The same function in `sources`, for its line there, or None when it is gone."""
+    same = [here for here in functions(function.path, sources.get(function.path, "")) if here.name == function.name]
+    return min(same, key=lambda here: (here.text != function.text, abs(here.line - function.line)), default=None)
 
 
 def shown(rows, most):
@@ -240,26 +282,29 @@ def main():
     if not asked.request.strip():
         parser.error("REQUEST is empty")
     client = None if asked.dry_run else decisions.client()  # first: it may start this script again
-    sources, unsent = read_sources(), Unsent()
-    if not sources:
+    here, unsent = read_sources(), Unsent()
+    if not here:
         parser.error("no src/ here: run it from the checkout's root")
-    files, found = search(asked.request, sources, client or unsent)
+    commit, public = read_published() if client or asked.dry_run else ("", {})
+    files, found = search(asked.request, public or here, client if client and public else unsent)
     if asked.dry_run:
-        bodies, size = decisions.estimate(unsent.requests)
+        bodies, size = decisions.estimate(unsent.requests if public else [])
         print(json.dumps(bodies, ensure_ascii=False, indent=2))
-        print(size, file=sys.stderr)
+        print(size if public else NOT_PUBLIC, file=sys.stderr)
         return 0
+    gone = " (作業ツリーに無い。%s での場所)" % commit[:8]
     print("変える見込みの高い順 (数字は判定 AI の確率)。ここに無い場所を変えることもあります。")
     for probability, path in shown(files, FILES_SHOWN):
-        print("%s  %s" % (" -- " if probability is None else "%.2f" % probability, path))
+        print("%s  %s" % (" -- " if probability is None else "%.2f" % probability, path + ("" if path in here else gone)))
     print()
     for probability, function in shown(found, FUNCTIONS_SHOWN):
-        doc = summary(function)[0]
+        now = as_here(function, here)
+        doc = summary(now or function)[0]
         said = "%s  %s:%d %s" % (
-            " -- " if probability is None else "%.2f" % probability, function.path, function.line, function.name
+            " -- " if probability is None else "%.2f" % probability, function.path, (now or function).line, function.name
         )
-        print(said + (" — " + doc[:120] if doc else ""))
-    print(client.bill() if client else decisions.NO_KEY)
+        print(said + ("" if now else gone) + (" — " + doc[:120] if doc else ""))
+    print(decisions.NO_KEY if not client else client.bill() if public else NOT_PUBLIC)
     return 0
 
 

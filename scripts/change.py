@@ -11,7 +11,8 @@ new      opens docs/sdlc/changes/NNN-slug with the next free number and the
          files its route needs, from docs/sdlc/templates.
 approve  appends one `approve` line, at the digest of what is approved.
 verify   runs the change's obligations, then writes the digest they held on.
-         Changed translations are then read back, as advice alone.
+         Changed translations are then read back, as advice alone; with a key
+         they go to the Decisions API (scripts/check-translations.py).
 close    marks the change done, in the commit that carries its last work.
 check    asks every gate that would refuse later and prints it all at once.
 
@@ -26,7 +27,8 @@ it later.
 
 A DIGEST SAYS THE OBLIGATIONS RAN ON THAT DIFF. `verify` is the only writer of
 one, it runs them every time, and no option skips them. A refusal leaves the
-index and the record as they were.
+index and the record as they were. The digest is of the code alone: an obligation
+or a mutant that is added after it is CI's to run.
 
 Exit 0 done, 1 refused, 2 usage or a question that could not be asked.
 """
@@ -115,6 +117,8 @@ def read(path):
         return (ROOT / path).read_text(encoding="utf-8")
     except FileNotFoundError:
         return ""
+    except UnicodeDecodeError:
+        raise Refusal("%s に UTF-8 として読めない文字があります。" % path, 2)
 
 
 def write(path, text):
@@ -361,6 +365,12 @@ def stale(change):
     return bool(text) and (not recorded or recorded[1] != digest(tree_with()))
 
 
+def approved_by_a_person(folder):
+    """Whether the last thing a person said of a surface, or of the plan, was yes."""
+    said = re.findall(r"(?m)^[^#\s]\S* person (\S+) \S+ \S+ (\S+)", read(folder + "/approvals.log"))
+    return lambda surface: [verdict for about, verdict in said if about in (surface, "plan")][-1:] == ["approve"]
+
+
 def shortcomings(change):
     """What is missing in the record itself, and the readiness its plan earns."""
     folder = "%s/%s" % (CHANGES, change)
@@ -373,9 +383,9 @@ def shortcomings(change):
         found.append((said, APPROVE % "<面>"))
     # No gate asks this of a change without an approved plan, and one of the
     # fourteen that touched such a surface since 343 landed without a word.
-    people = set(re.findall(r"(?m)^\S+ person (\S+) \S+ \S+ approve ", read(folder + "/approvals.log")))
+    approved = approved_by_a_person(folder)
     for surface, row in surfaces(touched()).items():
-        if row[1] == "paused" and not people & {surface, "plan"}:
+        if row[1] == "paused" and not approved(surface):
             found.append(("%s は人が決める面ですが、人の承認の行がありません。" % surface, APPROVE % surface))
     verdict = "go"
     if "design" in routes().get(field(state, "route"), ([], ""))[0]:
@@ -502,11 +512,20 @@ def new(options):
         "    %s && python3 scripts/change.py close --remaining none" % VERIFY)
 
 
+def unquoted(words):
+    """The words without the one pair of quotes around them: the line has its own."""
+    words = words.strip()
+    for pair in ("「」", '""', "''"):
+        if len(words) > 1 and (words[0], words[-1]) == tuple(pair) and not set(pair) & set(words[1:-1]):
+            return words[1:-1]
+    return words
+
+
 def approve(options):
     change = the_change(options)
     folder = "%s/%s" % (CHANGES, change)
     by = "auto" if options.person is None else "person"
-    words = " ".join((options.auto if options.person is None else options.person.strip("「」\"' ")).split())
+    words = " ".join((options.auto if options.person is None else unquoted(options.person)).split())
     if not re.search(r"\w", words) or re.fullmatch(r"<.*>", words):
         raise Refusal("--%s が空です。言葉をここで作ることはしません。" % by, 2)
     own = options.surface + ".md" if options.surface in ("intent", "spec", "screen") else "plan.md"
@@ -559,8 +578,7 @@ def verify(options):
             raise Refusal(listed(refused))
         say("この diff に検証の記録は要りません。")
         return read_translations_back()
-    tree = tree_with()
-    if not git("diff", "--name-only", fork(), tree, *CODE):
+    if not git("diff", "--name-only", fork(), tree_with(), *CODE):
         raise Refusal("main との差分がまだありません。変更を `git add` してください。")
     if git("remote", "get-url", "origin", missing=True):
         run("bash", "scripts/run-bounded.sh", FETCH_SECONDS, "git", "fetch", "--quiet", "origin")
@@ -571,7 +589,9 @@ def verify(options):
     if overlap and not code_is_staged() and len(heads()) == 1:
         raise Refusal(listed([(overlap, TAKE_MAIN_IN)]))
 
-    before = (heads(), tree_with(change), loose(change))
+    # Read here and nowhere above: the fetch leaves others a minute to stage something.
+    tree = tree_with(change)
+    before = (heads(), tree, loose(change))
     ran = subprocess.run(["bash", "scripts/run-obligations.sh", "--dir", folder],
                          cwd=ROOT, env=ENV, stdin=subprocess.DEVNULL)
     if ran.returncode:

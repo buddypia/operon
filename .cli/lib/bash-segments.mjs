@@ -29,8 +29,8 @@
  *     was in and in `gone`. After `&&` only the success is left, after `||` only the failure, and
  *     after `&` the directory the background job was started from.
  *   - `if … fi`, `for … done`, `case … esac` and `{ … }` count as one command of the list around
- *     them: a `cd` inside may or may not have happened after it. A loop body may also start where a
- *     `cd` in it left the shell.
+ *     them: a `cd` inside may or may not have happened after it. A loop body may also start where the
+ *     rounds before it left the shell: `cd src; make; cd ..` comes back, a `cd ..` alone climbs on.
  *   - A `cd` inside `( … )` or a substitution does not outlive it. A heredoc body runs in any of the
  *     directories the command it belongs to may be in.
  *   - `$x` stands for its value when the command sets it once to literal words, by `x=value` or
@@ -528,6 +528,7 @@ function readCommand(raw) {
     chdir: effects.chdir,
     head: written[0] ?? '',
     opens: written.filter((w, i) => (i <= at || written[0] === 'function') && OPENERS.has(w)),
+    appended: prefix.some((w) => /(?:^|\/)xargs$/.test(w)),
     plain: prefix.every((w) => PLAIN_PREFIX_RE.test(w)),
     sets: variablesSet(written, all, at),
   };
@@ -843,6 +844,15 @@ function isSetOnce(text, name) {
   return (text.match(named) || []).length === 1;
 }
 
+/** Where a `cd` read as `cmds` leads from `dirs`; `plain`: it runs in this shell; `sure`: it cannot fail either. */
+function cdFrom(cmds, dirs) {
+  const to = either(cmds.flatMap((cmd) => dirs.map((dir) => cdTarget(cmd, dir))));
+  const plain = cmds.every((cmd) => cmd.plain && cmd.words[0] === 'cd');
+  // A redirect that cannot be opened stops the `cd` itself.
+  const redirected = cmds.some((cmd) => cmd.redirects.some(({ target }) => target !== '/dev/null'));
+  return { to, plain, sure: plain && !redirected && to.every((dir) => dir && isDirectory(dir)) };
+}
+
 /** Walks one scan's segments; `start` is where its shell may begin (see the header for the rules). */
 class Walk {
   constructor(segs, text, start) {
@@ -929,7 +939,7 @@ class Walk {
       sep = '';
       if (kind === 'for') this.noteVariables(shell, sep, readings(seg.raw, shell.vars).map(readCommand), true);
       if (isLoop(kind)) {
-        dirs = either(dirs, this.ledToByLoop(i, shell));
+        dirs = this.loopStarts(i, shell, dirs);
         Object.assign(shell.blocks.at(-1), { dirs, seen: dirs });
         shell.begin(dirs);
       }
@@ -937,19 +947,47 @@ class Walk {
     return { dirs, sep };
   }
 
-  /** Where a `cd` in the loop opened by segment `i` may leave the shell for the next round. */
-  ledToByLoop(i, shell) {
+  /** Where a round of the loop that segment `i` opens in `dirs` may start: its `cd`s are followed until no round adds a directory. */
+  loopStarts(i, shell, dirs) {
     const { scope } = this.segs[i];
-    const dirs = [];
+    const moves = [];
+    let jumps = false;
     for (let j = i, open = 0; j < this.segs.length; j++) {
       if (this.segs[j].scope !== scope) continue;
       const { head, opens, words } = this.cmds[j];
-      open += opens.filter(isLoop).length;
-      if (head === 'done' && --open === 0) break;
+      open += opens.length;
+      if (CLOSING_RESERVED.has(head) && --open === 0) break;
+      jumps ||= words[0] === 'continue';
       if (words[0] !== 'cd') continue;
-      dirs.push(...readings(this.segs[j].raw, shell.vars).map((raw) => cdTarget(readCommand(raw), null)));
+      const alone = open === 1 && !/^(?:&&|\|[|&]?)$/.test(this.segs[j].sep) && !/^(?:&|\|&?)$/.test(this.sepAfter(j));
+      moves.push({ cmds: readings(this.segs[j].raw, shell.vars).map(readCommand), alone });
     }
-    return either(dirs);
+    if (!moves.length) return dirs;
+    let starts = dirs;
+    for (let round = 0; round <= MAX_BRANCHES; round++) {
+      let now = starts;
+      const passed = [];
+      for (const { cmds, alone } of moves) {
+        const { to, sure } = cdFrom(cmds, now);
+        now = alone && sure ? to : either(now, to);
+        if (jumps) passed.push(...now);
+      }
+      const next = either(starts, now, passed);
+      if (next.length === starts.length && next.every((dir) => starts.includes(dir))) return starts;
+      starts = next;
+    }
+    return [null];
+  }
+
+  /** What joins the command after segment `j`, or the subshell there, to it. */
+  sepAfter(j) {
+    const { scope } = this.segs[j];
+    const next = this.segs[j + 1];
+    if (!next || next.scope === scope) return next?.sep ?? '';
+    const scopes = this.segs[SCOPES];
+    let inner = scopes[next.scope - 1];
+    while (inner.parent !== null && inner.parent !== scope) inner = scopes[inner.parent - 1];
+    return inner.sep;
   }
 
   /** Remembers what a segment sets, when it is certain to run and the only place that sets it. */
@@ -966,12 +1004,9 @@ class Walk {
 
   /** Where a `cd` read as `cmds` and run in `dirs` leaves the shell. */
   afterCd(shell, cmds, dirs) {
-    const to = either(cmds.flatMap((cmd) => dirs.map((dir) => cdTarget(cmd, dir))));
-    if (!cmds.every((cmd) => cmd.plain && cmd.words[0] === 'cd')) return { ok: either(dirs, to), ko: either(dirs, to) };
-    const inCase = shell.blocks.some((block) => block.kind === 'case');
-    // A redirect that cannot be opened stops the `cd` itself.
-    const redirected = cmds.some((cmd) => cmd.redirects.some(({ target }) => target !== '/dev/null'));
-    return { ok: to, ko: !inCase && !redirected && to.every((dir) => dir && isDirectory(dir)) ? [] : dirs };
+    const { to, plain, sure } = cdFrom(cmds, dirs);
+    if (!plain) return { ok: either(dirs, to), ko: either(dirs, to) };
+    return { ok: to, ko: sure && !shell.blocks.some((block) => block.kind === 'case') ? [] : dirs };
   }
 }
 
@@ -987,6 +1022,7 @@ function report(seg, cmd, cwd, dirs) {
     redirects: cmd.redirects,
     assigns: cmd.assigns,
     opaque: cmd.opaque,
+    appended: cmd.appended,
     cwd,
     mayRunIn: dirs,
     isCd,
@@ -999,13 +1035,14 @@ function report(seg, cmd, cwd, dirs) {
 /**
  * Walks the commands in order with the directories each may run in (rules in the header): one entry
  * per command, directory and value of its variables. `cwd` is null in an entry whose directory
- * could not be resolved; `mayRunIn` lists all of them. Throws ShellParseError (from the scanner).
+ * could not be resolved; `mayRunIn` lists all of them; `appended`: `xargs` adds words to it. Throws
+ * ShellParseError (from the scanner).
  *
  * @param {string} command
  * @param {string|null} cwd
  * @returns {Array<{raw: string, words: string[], literal: boolean[], braced: boolean[],
  *   redirects: Array<{target: string, literal: boolean, writes: boolean}>, assigns: string[],
- *   opaque: boolean, cwd: string|null, mayRunIn: Array<string|null>, isCd: boolean,
+ *   opaque: boolean, appended: boolean, cwd: string|null, mayRunIn: Array<string|null>, isCd: boolean,
  *   cdTo: string|null, dirs: Array<string|null>, effectiveDir: string|null}>}
  */
 export function walkSegments(command, cwd) {

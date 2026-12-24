@@ -14,9 +14,10 @@ by the content of the question under the git common directory, so an unchanged
 question is paid for once.
 
 The key is GEMINI_DECISION_API_KEY from the environment or, without it, from
-an installed `secret` command. The text leaves this machine: send nothing that
-is not already public. Text holding something shaped like a key is not sent,
-and this machine's home directory is written as `~`.
+an installed `secret` command. The text leaves this machine: send only what is
+public, or is on its way there as a changed translation is. Text holding
+something shaped like a key is not sent, and this machine's home directory is
+written as `~`.
 
 Exit 0 answered (unknown included), 2 the question cannot be asked,
 3 no judgement: no key, or not one answer came back. 3 is not a pass.
@@ -28,7 +29,6 @@ import concurrent.futures
 import hashlib
 import http.client
 import json
-import math
 import os
 import random
 import re
@@ -77,10 +77,10 @@ class Refused(ValueError):
 
 
 def number(value, low, high):
-    """`value` as a finite number inside the range, else None."""
+    """`value` as a float, None outside the range. That leaves out NaN, and an integer no float can hold."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) and low <= value <= high else None
+    return float(value) if low <= value <= high else None
 
 
 def filled(text, what):
@@ -227,6 +227,8 @@ class Client:
         if not open_questions:
             return answers
         given = self.post(text, open_questions, deadline)
+        if given is None:
+            return answers
         for name, question in open_questions.items():
             answer = given.get(name)
             if not isinstance(answer, dict):
@@ -235,6 +237,8 @@ class Client:
             if answers[name].value is not None and self.cache:
                 with self.lock:
                     self.cache.put(digest(text, question.wire), answer)
+        if any(answers[name].value is None for name in open_questions):
+            self.fail("読めない答え", quiet=True)
         return answers
 
     def ask_all(self, requests, seconds=None):
@@ -247,7 +251,7 @@ class Client:
             return list(pool.map(lambda request: self.ask(*request, deadline), requests))
 
     def post(self, text, questions, deadline):
-        """The `answers` of one request, or {} with the reason counted."""
+        """The `answers` of one request, or None with the reason counted."""
         # Before it is JSON, where a key after a line break follows the `n` of its escape.
         if any(map(SECRET.search, [text] + [word for q in questions.values() for word in q.words()])):
             return self.fail("鍵らしい文字列を含むため送らず", quiet=True)
@@ -284,10 +288,10 @@ class Client:
         return given if isinstance(given, dict) else self.fail("答えの形が違う")
 
     def fail(self, reason, quiet=False):
+        """Counts one request without a judgement. Returns None, for the caller to return."""
         with self.lock:
             self.failures[reason] += 1
             self.in_a_row += 0 if quiet else 1
-        return {}
 
     def exchange(self, data, limit):
         """One POST on this thread's connection: (status, parsed answer or reason)."""
@@ -318,7 +322,7 @@ class Client:
                 return 0, "答えが大きすぎる"
             answer = json.loads(body.decode("utf-8", "replace")) if response.status == 200 else {}
             return (response.status, answer) if isinstance(answer, dict) else (0, "答えの形が違う")
-        except (OSError, http.client.HTTPException, ValueError) as error:
+        except (OSError, http.client.HTTPException, ValueError, RecursionError) as error:
             # The type alone: an error's own text can quote the header with the key.
             connection.close()
             self.local.connection = None

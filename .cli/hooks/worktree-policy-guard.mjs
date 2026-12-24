@@ -374,12 +374,12 @@ function awkOnlyPrints(args, literal, spelled) {
   }
   if (args[at] === '--') at++;
   const program = at < args.length ? programText(args[at], literal[at], spelled) : null;
-  if (program === null || /\bsystem\s*\(/.test(program)) return false;
+  if (program === null) return false;
   // A `/` left over divides, or opens a regex that was not recognised. Then what follows it may be
   // code where it was read as text, so the whole program has to hold nothing that can write.
   let code = program.replace(AWK_TEXT_RE, ' _ ');
-  if (code.includes('/')) return !/[>|@]/.test(program);
-  if (/["@]|(?<!\|)\|(?!\|)/.test(code)) return false;
+  if (code.includes('/')) return !/[>|@]|\bsystem\b/.test(program);
+  if (/["@]|\bsystem\b|(?<!\|)\|(?!\|)/.test(code)) return false;
   while (/\([^()]*\)/.test(code)) code = code.replace(/\([^()]*\)/g, ' _ '); // `print (a > b)` compares
   return !/\bprintf?\b[^;}]*>/.test(code);
 }
@@ -411,6 +411,13 @@ function isListed(seg, dir, { root, allowlist, spelled }) {
   if (/^git\s+(?:fetch|pull|ls-remote)(?:\s|$)/.test(text) && !transportsAsConfigured(words, dir, root)) return false;
   const check = Object.hasOwn(CHECKS, words[0]) && CHECKS[words[0]];
   return !check || /^\S+ --(?:version|help)$/.test(text) || check(words.slice(1), seg.literal.slice(1), spelled);
+}
+
+/** The command with the words `xargs` adds to it, which nobody can read here: `git config core.worktree` then writes. */
+function withAppended(seg) {
+  if (!seg.appended) return seg;
+  const add = (list, value) => [...list, value, value];
+  return { ...seg, words: add(seg.words, '$_'), literal: add(seg.literal, false), braced: add(seg.braced, false) };
 }
 
 /** What a listed command writes, as `pathArgs` answers: its redirects, and what `mkdir` makes. */
@@ -451,9 +458,10 @@ function refusalOf(seg, place) {
   const stray = offTrunk ? pathArgs(seg, cwd, dir).find(strays) : undefined;
   if (offTrunk && !stray) return null;
 
-  const listed = seg.isCd || seg.words.length === 0 || isListed(seg, dir, place);
+  const run = withAppended(seg);
+  const listed = seg.isCd || seg.words.length === 0 || isListed(run, dir, place);
   const steering = seg.assigns.find((n) => STEERING_ENV_RE.test(n));
-  const written = filesWritten(seg, cwd, dir).find(({ path }) => !mayWrite(path, cwd, place));
+  const written = filesWritten(run, cwd, dir).find(({ path }) => !mayWrite(path, cwd, place));
   if (listed && !steering && !written) return null;
 
   const elsewhere = seg.mayRunIn.some((d) => d && d !== seg.cwd && isOffTrunk(realPath(d), place));

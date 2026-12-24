@@ -259,7 +259,8 @@ $message}"
 # commit was made or in an earlier stop, is read from the list both write,
 # <git directory>/operon/judged/<version>. When the time is up the rest is
 # counted and said, never passed: the mark stays before the first unread
-# commit, and the next stop goes on from the list.
+# commit, and the next stop goes on from the list. A judgement cut off then is
+# asked again last, or a slow one would keep those behind it unread for good.
 #
 # The script is the main branch's committed copy, or the main checkout's
 # working one only before a committed one exists — never this checkout's when
@@ -284,6 +285,7 @@ gate="$main/scripts/check-review.sh"
 gate_tmp=""
 gate_version=""
 judged=""
+cut_off="$common/operon/audit-cut-off"
 # Asked once there is a commit to judge, so a stop with none writes no script.
 find_gate() {
   if [ -n "$gate_version" ] || [ -z "$main" ] || ! whole "$gate"; then
@@ -377,6 +379,13 @@ if [ -n "$anchored" ]; then
         unpassed=$(printf '%s\n' "$commits" | grep -vxFf "$judged")
         case $? in 0 | 1) commits=$unpassed ;; esac
       fi
+      if [ -s "$cut_off" ]; then
+        reordered=$(awk 'NR == FNR { cut[$0] = NR; next }
+          $0 in cut { last[cut[$0]] = $0; next }
+          { print }
+          END { for (i = 1; i < NR; i++) if (i in last) print last[i] }' "$cut_off" - <<<"$commits") \
+          && commits=$reordered
+      fi
     fi
     [ -z "$commits" ] || find_gate
     [ -z "$audit_failure" ] || commits=""
@@ -393,6 +402,7 @@ if [ -n "$anchored" ]; then
         [ -z "$judged" ] || { mkdir -p "${judged%/*}" && printf '%s\n' "$sha" >> "$judged"; } 2>/dev/null
       elif [ "$status" = 124 ]; then
         unread=$((unread + 1))
+        { mkdir -p "${cut_off%/*}" && printf '%s\n' "$sha" >> "$cut_off"; } 2>/dev/null
       else
         # Capped, the way the script caps itself: a message nobody reads is
         # no message.

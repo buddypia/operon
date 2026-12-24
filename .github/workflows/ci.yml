@@ -157,8 +157,9 @@ jobs:
       - name: Reset restored native CMake caches
         run: bash scripts/seed-target.sh --reset-only .
       # Change 388. No output means that everything below runs, so a script that
-      # fails, hangs or doubts costs minutes and never a test. The copy on main
-      # decides: a branch that breaks the script is not the one it lets off.
+      # fails, hangs or doubts costs minutes and never a test. The copy main held
+      # before this push decides: neither a branch that breaks the script nor the
+      # landing that brings it in is let off by the copy it broke.
       - name: Decide what this run still has to test
         id: reuse
         continue-on-error: true
@@ -166,7 +167,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
-        run: git show refs/remotes/origin/main:scripts/ci-reuse.py | python3 -I -
+          HELD: ${{ github.ref == 'refs/heads/main' && github.event.before || 'refs/remotes/origin/main' }}
+        run: git show "$HELD:scripts/ci-reuse.py" | python3 -I -
       - run: cargo clippy --locked -- -D warnings
         if: steps.reuse.outputs.suite != 'reused'
       # The tests are built with warnings as errors (change 207): the commit
@@ -180,9 +182,11 @@ jobs:
         run: cargo test --locked
       - name: Tests of a commit whose code already passed
         if: steps.reuse.outputs.suite == 'reused' && steps.reuse.outputs.records != 'reused'
+        env:
+          HELD: ${{ github.ref == 'refs/heads/main' && github.event.before || 'refs/remotes/origin/main' }}
         run: |
-          # main's list, as with the decision; unreadable, nothing is skipped.
-          skips=$(git show refs/remotes/origin/main:scripts/ci-reuse.py | python3 -I - --skips) || skips=
+          # The list of the copy that decided; unreadable, nothing is skipped.
+          skips=$(git show "$HELD:scripts/ci-reuse.py" | python3 -I - --skips) || skips=
           # shellcheck disable=SC2086 # a list of words
           cargo test --locked -- --exact $skips
       # They take a hundred seconds, so a push that changed nothing in the package

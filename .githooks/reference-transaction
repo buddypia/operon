@@ -178,7 +178,7 @@ while read -r old new ref; do
   fi
   rev_list_status=$?
   if [ "$rev_list_status" -ne 0 ]; then
-    echo "review gate: the commits $ref would make reachable could not be listed (git rev-list exited $rev_list_status; a branch ref whose object is missing will do this), so the update is refused" >&2
+    echo "review gate: the commits $ref would make reachable could not be listed (git rev-list exited $rev_list_status; a branch ref or refs/remotes/origin/main whose object is missing will do this), so the update is refused" >&2
     exit 1
   fi
   [ -n "$fresh" ] || continue

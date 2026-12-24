@@ -155,14 +155,14 @@ own_checkout() (
 
 # The push that was asked for, as the command to run instead, or nothing when it
 # cannot be handed back as one. The session runs it where it stands. So it is a
-# command of its line, not words in a search, a quote or a heredoc, and nothing
+# command of its line, not words in a search, a quote, a comment or a heredoc, and nothing
 # before it moved it but a `-C` into a checkout of this repository: those share
 # their branches, but not HEAD.
 asked_push() {
   [ ${#command} -le "$longest_read" ] || return 0
   local word='[A-Za-z0-9._/:+=@^~-]+'
   local shape="^(.*[;&|(] ?)?git( -C $word)?( push( $word)* origin( $word)+) ?([;&|)<>])"
-  local moved='(^|[^[:alnum:]_-])(cd|pushd|popd)([^[:alnum:]_-]|$)|GIT_[A-Z_]+=|<<|["'\''`]'
+  local moved='(^|[^[:alnum:]_-])(cd|pushd|popd)([^[:alnum:]_-]|$)|GIT_[A-Z_]+=|<<|["'\''`#]'
   [[ $(printf '%s\n' "${1:-$command}" | awk '{ gsub(/[ \t]+/, " "); sub(/^ /, ""); printf "%s;", $0 }' |
     sed -E "s/'[^']*'|\"([^\"\\]|\\\\.)*\"/%/g") =~ $shape ]] || return 0
   local before=${BASH_REMATCH[1]} directory=${BASH_REMATCH[2]# -C } push=git${BASH_REMATCH[3]}
@@ -205,6 +205,8 @@ what_runs() {
       line = $0
       if (tabs) sub(/^\t+/, "", line)
       if (line == stop) { body = 0; closing = nested }
+      # Inside `$(`, bash also ends the body at `EOF)`, and what follows runs.
+      else if (nested && index(line, stop) == 1) { lost = 1; exit }
       next
     }
     {
@@ -239,10 +241,10 @@ what_runs() {
       any = "[A-Za-z0-9._/:=@%+,^~-]+"
       path = "[A-Za-z0-9._/:=@%+,-]+"
       tool = "((cat|ls|wc|head|tail|echo|printf|git( +-C +" any "| +--no-pager)* +(add|commit|status|log|diff|show))( +" any "| *2>&1| *[0-9]?>>? *" path ")*|(tee|mkdir|cd)( +" path "| *2>&1| *[0-9]?>>? *" path ")*)"
-      if (flat ~ ("^[ \n]*(" tool " *(;|&&|[|][|]?|\n)[ \n]*)+$") && flat !~ /[.]git(hooks|config|attributes)?[^A-Za-z0-9_.-]/ && kept !~ /printf[ \t\047"\\]+-[\047"\\]*v/) { print "text"; exit }
+      if (flat ~ ("^[ \n]*(" tool " *(;|&&|[|][|]?|\n)[ \n]*)+$") && tolower(flat) !~ /[.]git(hooks|config|attributes)?[^a-z0-9_.-]/ && kept !~ /printf[ \t\047"\\]+-[\047"\\]*v/) { print "text"; exit }
       bare = kept
       gsub(/["\047\\]/, "", bare)
-      if (bare !~ /(>|tee)[^\n;&|]*scripts\//) gsub(/bash scripts\/[A-Za-z0-9._-]+/, "true", bare)
+      if (tolower(bare) !~ /(>|tee)[^\n;&|]*scripts\//) gsub(/bash scripts\/[A-Za-z0-9._-]+/, "true", bare)
       gsub(/(^|[;&|(\n])[ \t]*\/(usr\/|opt\/homebrew\/)?bin\//, ";", bare)
       if (bare ~ /(^|[^A-Za-z0-9_.-])((ba|z|da|k|c|tc|fi)?sh|eval|xargs|ssh|sudo|env|nohup|nice|g?timeout|caffeinate|chmod|osascript|crontab|tmux)([^A-Za-z0-9_.\/-]|$)/) exit 1
       if (bare ~ /(^|[;&|({!\n]|(^|[ \t\n;])(if|while|until|do|then|else|time)[ \t])[ \t]*([A-Za-z_][A-Za-z0-9_]*=[^ \t\n]*[ \t]+)*([.]|source|exec|command|builtin|make|find|at|su|screen|open|script|expect|parallel|trap|[^ \t\n;&|()<>=]*\/[^ \t\n]*)([ \t\n;&|)]|$)/) exit 1

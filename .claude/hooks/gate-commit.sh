@@ -207,12 +207,13 @@ block() {
 # text before those questions are asked. A read is a whole simple command whose
 # last word is the key: it holds no value, and it stands where a command starts,
 # because behind `eval`, `xargs` or an alias a value can follow. What stands
-# around it is judged as before, so a read excuses no `-c core.hooksPath=…`.
-overrides() { printf '%s' "$1" | grep -iE 'hooksPath|GIT_CONFIG' >/dev/null; }
+# around it is judged as before, so a read excuses no `-c core.hooksPath=…`. A
+# brace or an escaped parenthesis further on is a word: `xargs -J {`.
+overrides() { grep -iE 'hooksPath|GIT_CONFIG' <<<"$1" >/dev/null; }
 if overrides "$joined"; then
   # Its output may go to another descriptor or /dev/null, which is dropped first.
   # The `&` of `&>` ends no command, so it is gone before the text is split.
-  reads='(^|[({])[[:space:]]*(! +)?git( +(-C +[[:alnum:]._/@+-]+|--no-pager))* +config( +(--(local|global|system|worktree|show-origin|show-scope|get|get-all)|get))* +core\.hooksPath( *$|\))'
+  reads='(^([[:space:]]*\{)?|(^|[^\\])\()[[:space:]]*(! +)?git( +(-C +[[:alnum:]._/@+-]+|--no-pager))* +config( +(--(local|global|system|worktree|show-origin|show-scope|get|get-all)|get))* +core\.hooksPath( *$|\))'
   deciding=$(printf '%s\n' "$joined" |
     sed -E 's,&>, >,g; s,(core\.hooksPath)( +[0-9]*>(&[0-9]| */dev/null))+,\1,Ig' |
     tr ';&|' '\n\n\n' | sed -E "s,$reads,\\1 ,Ig")
@@ -243,7 +244,7 @@ EOF
   # split is clearer anyway and the guard is right that this shape is hard to read.
   command_lines=$(printf '%s\n' "$trimmed" | grep -c .)
   if [ "$command_lines" = 1 ] \
-    && printf '%s' "$trimmed" | grep -E '^git config( --(local|global|worktree|system))? --unset core\.hooksPath$' >/dev/null; then
+    && grep -E '^git config( --(local|global|worktree|system))? --unset core\.hooksPath$' <<<"$trimmed" >/dev/null; then
     rescue_only=1
   fi
   if [ "$updates_refs" -eq 1 ] && overrides "$deciding" && [ "$rescue_only" -eq 0 ]; then
@@ -255,7 +256,7 @@ away from it for one command. Nothing here needs that."
   fi
 fi
 
-printf '%s' "$joined" | grep -E "${git_word}([^ &;|]+ +)*commit( |$)" >/dev/null || exit 0
+grep -E "${git_word}([^ &;|]+ +)*commit( |$)" <<<"$joined" >/dev/null || exit 0
 
 # --- which tree is this commit going to land in? ------------------------------
 #
@@ -309,7 +310,7 @@ note() { jq -n --arg m "$1" '{systemMessage: $m}'; exit 0; }
 # relative to the earlier one, so `-C . -C ../other` is another directory
 # spelled through this one, and a `-C` behind `--no-pager` or `-c` is the same
 # spelled around the check.
-if printf '%s' "$joined" | grep -E -- '--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE' >/dev/null; then
+if grep -E -- '--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE' <<<"$joined" >/dev/null; then
   block "a commit with --git-dir, --work-tree, GIT_DIR, or GIT_WORK_TREE" \
 "Run \`cd <that checkout>\` as a call of its own, then the plain \`git commit …\` as the next one.
 This session's cargo gates would vouch for another checkout's code."
@@ -319,7 +320,7 @@ while IFS= read -r invocation; do
   [ -n "$invocation" ] || continue
   c_count=$(printf '%s\n' "$invocation" | grep -oE '(^| )-C ?("[^"]*"|'"'"'[^'"'"']*'"'"'|[^ ]+)' | grep -c . || true)
   [ "$c_count" -eq 0 ] && continue
-  if [ "$c_count" -ne 1 ] || ! printf '%s' "$invocation" | grep -E '^git +-C ?("|'"'"'|[^ ])' >/dev/null; then
+  if [ "$c_count" -ne 1 ] || ! grep -E '^git +-C ?("|'"'"'|[^ ])' <<<"$invocation" >/dev/null; then
     block "a commit with more than one -C, or a -C that is not git's first option" \
 "Run \`git commit …\` with no -C, from the checkout it is for: \`cd <checkout>\` as a call of its own first.
 git applies each -C relative to the one before it, and a -C behind another
@@ -519,7 +520,7 @@ fi
 # Rust and the manifest, and the gates themselves: the suite reads every hook
 # and every check-*.sh, so an edit to one of those is a change the suite has an
 # opinion about.
-if printf '%s\n' "$changed" | grep -E '\.rs$|^Cargo\.(toml|lock)$|^\.claude/|^\.githooks/|^scripts/check-.*\.sh$' >/dev/null; then
+if grep -E '\.rs$|^Cargo\.(toml|lock)$|^\.claude/|^\.githooks/|^scripts/check-.*\.sh$' <<<"$changed" >/dev/null; then
   needs_cargo=1
 else
   needs_cargo=0
@@ -589,7 +590,7 @@ record_tests=(
 )
 records=""
 if [ -n "$({ git diff --cached --diff-filter=DR --name-only; git diff --diff-filter=D --name-only; } 2>/dev/null)" ] ||
-  printf '%s\n' "$changed" | grep -E '^docs/|^\.claude/|\.md$|^src/.*\.rs$' >/dev/null; then
+  grep -E '^docs/|^\.claude/|\.md$|^src/.*\.rs$' <<<"$changed" >/dev/null; then
   left=$(( limit - SECONDS ))
   [ "$left" -gt 0 ] || block "no time left for the record tests (${SECONDS}s of ${limit}s spent)" \
 "Run \`make q.fast\` and \`cargo test --locked --no-run\` in this worktree, which have no time limit, then commit again.

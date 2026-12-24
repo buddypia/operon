@@ -17,7 +17,8 @@
    files that every rebuild leaves behind (4.6 GB in one worktree) are removed.
 7. Closed questions go to the Gemini Decisions API, at $0.10 per million tokens, instead of to an agent. `find-code.py`
    names the functions a request is about: on 51 past changes its first 20 held 60% of the edited ones, a word search
-   30%. `check-translations.py` reads changed translations back.
+   30%. `check-translations.py` reads changed translations back. What goes out is the request and text of `src/` that is
+   already on main, and the changed translations, also before they are pushed.
 8. On Linux too, the gate that judges what lands sees every line of the diff, and the guards see a command ahead of a
    long text. GNU grep stops at its first match when nobody reads its output, and the pipe it cut read as no match: an
    `unsafe` near the top of a long change passed, and so did a push, a tag or a merge before a long heredoc.
@@ -35,15 +36,17 @@
 | `.claude/hooks/worktree-create.sh`, `.claude/scripts/worktree-new.mjs`, `scripts/seed-target.sh`, `scripts/prune-target.sh`, `Makefile`, `Cargo.toml` | One native build per worktree, time limits inside ten minutes, old output removed |
 | `scripts/decisions.py`, `scripts/find-code.py`, `scripts/check-translations.py`, `AGENTS.md` | The judge, its two uses, and the line that says where to look |
 | `docs/sdlc/*.yaml`, `docs/features/index.yaml`, `scripts/harness-metrics.sh`, `scripts/scan-notice.sh` | The new gate scripts join their risk rows; comments no longer point at documents that change 332 removed |
-| `scripts/pipeline-indicators.sh`, `docs/sdlc/templates/review.yaml` | Removed: nothing ran or read them |
+| `scripts/pipeline-indicators.sh`, `docs/sdlc/templates/review.yaml` | Removed: no workflow, hook or script used them, only one test and an entry of the trunk's allowlist named the first |
 | `src/tests.rs` | The tests of all of the above |
 
 ## What gets looser
 - A guard that cannot read a command still refuses it. Every form that now passes is one the reader recognises in full,
   and each was replayed on the recorded calls with the old guard beside it: nothing that was allowed is refused.
-- Reading another session's worktree is allowed. This overrides requirement 2 of change 058 and line 33 of the spec of
-  change 073, which refused a command for naming one: 11 of 18 recorded refusals only read, and the Read tool always
-  could.
+- Reading another session's worktree is allowed, by a call that does nothing else. This overrides requirement 2 of
+  change 058 and line 33 of the spec of change 073, which refused a command for naming one: 11 of 18 recorded refusals
+  only read, and the Read tool always could.
+- `git reset --keep`, `git rebase --abort`, `git clean -n` and `git config --unset core.hooksPath` pass the guard
+  against destroying work. The first stops at a file with changes, the last puts the hooks back.
 - The git hook takes `refs/remotes/origin/main` as vouching for what it reaches. Refusing what had landed took nothing
   back: `git pull --ff-only` left the files changed and main where it was, and no branch could start from origin/main
   until somebody turned the hook off by hand. CI judges what lands instead. The ref can be written on this machine, and

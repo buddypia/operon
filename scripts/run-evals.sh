@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the eval suite: real prompts, deterministic checks, throwaway worktrees.
-# Stage 4 Play 2 of the pipeline in docs/sdlc/README.md.
+# The evals themselves, evals/NNN-*.md, went with change 332: until one is written
+# again, this says that there are none and stops.
 #
 # The suite in src/tests.rs says whether the code is right. These say whether the
 # *steering* is right — whether an agent handed a real prompt, with only what this
@@ -12,7 +13,7 @@
 #   bash scripts/run-evals.sh --only 003
 #   bash scripts/run-evals.sh --only 003 --keep     # leave the worktree to inspect
 #   bash scripts/run-evals.sh --from main           # judge a ref other than HEAD
-#   bash scripts/run-evals.sh --runs 3 --recheck    # a baseline: see evals/README.md
+#   bash scripts/run-evals.sh --runs 3 --recheck    # a baseline
 #   bash scripts/run-evals.sh --split train         # only the evals a hillclimb reads
 #   bash scripts/run-evals.sh --model haiku --effort low
 #

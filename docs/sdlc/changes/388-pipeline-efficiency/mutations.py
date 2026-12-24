@@ -23,7 +23,10 @@ LANDED = "what_landed_on_origin_main_is_not_judged_again"
 EARLY = "an_unsafe_early_in_a_long_diff_is_seen_by_a_grep_that_stops_there"
 LONG = "a_command_ahead_of_a_long_text_is_seen_by_a_grep_that_stops_there"
 SILENT = "a_call_that_holds_nothing_judged_leaves_each_guard_without_a_process"
+TEXT_ONLY = "a_push_that_is_only_text_passes_until_something_can_run_it"
 TRUNK = "the_trunk_guard_refuses"
+ANOTHER = "a_worktree_of_another_session_can_be_read_but_not_worked_in"
+LOOP = "a_loop_is_followed_round_after_round"
 OTHER_RUN = "a_failed_run_of_any_event_keeps_a_commit_from_being_reused"
 RECORDS = "a_push_of_records_reuses_the_run_of_the_code_below_it"
 NEW_CODE = "code_ci_has_not_seen_runs_the_whole_suite"
@@ -37,8 +40,9 @@ NAMED = "a_mutation_that_names_its_test_is_judged_by_that_test_alone"
 SERVED = "map_serves_a_fresh_page_on_loopback_and_stops"
 DECISIONS = "decisions_388"
 PLACES = "find_code_388_the_likeliest_places_come_first"
-TESTS = [STOP, LANDING, LANDED, EARLY, LONG, SILENT, TRUNK, OTHER_RUN, RECORDS, NEW_CODE, HELD,
-         CHANGE, WORDS, SEED, PRUNE, NOT_COMPILED, NAMED, SERVED, DECISIONS, PLACES]
+PUBLISHED = "find_code_388_only_what_is_published_is_sent"
+TESTS = [STOP, LANDING, LANDED, EARLY, LONG, SILENT, TEXT_ONLY, TRUNK, ANOTHER, LOOP, OTHER_RUN, RECORDS,
+         NEW_CODE, HELD, CHANGE, WORDS, SEED, PRUNE, NOT_COMPILED, NAMED, SERVED, DECISIONS, PLACES, PUBLISHED]
 CHECKS = [["cargo", "test", "--locked", "--manifest-path", str(ROOT / "Cargo.toml"), "--", *TESTS]]
 
 # 4. WHAT TO BREAK.
@@ -87,6 +91,21 @@ MUTATIONS = {
         "  *) exit 0 ;;\nesac\n\ncommand=",
         "  *) ;;\nesac\n\ncommand=",
         SILENT),
+    "a-body-that-bash-ends-early-hides-what-follows-it": (
+        ROOT / ".claude/hooks/guard-bash.sh",
+        "      else if (nested && index(line, stop) == 1) { lost = 1; exit }\n",
+        "",
+        TEXT_ONLY),
+    "one-command-that-only-reads-excuses-the-call": (
+        ROOT / ".cli/hooks/worktree-session-owner-guard.mjs",
+        "segs.every(isHarmless)",
+        "segs.some(isHarmless)",
+        ANOTHER),
+    "only-the-first-round-of-a-loop-is-followed": (
+        ROOT / ".cli/lib/bash-segments.mjs",
+        "        dirs = this.loopStarts(i, shell, dirs);\n",
+        "",
+        LOOP),
     "a-delimiter-in-a-character-class-ends-the-pattern": (
         ROOT / ".cli/hooks/worktree-policy-guard.mjs",
         "|\\[[.:=])",
@@ -104,8 +123,13 @@ MUTATIONS = {
         OTHER_RUN),
     "a-run-whose-tests-failed-counts-as-passed": (
         ROOT / "scripts/ci-reuse.py",
-        'return next((job["conclusion"] for job in jobs if job["name"] == TEST_JOB), "missing")',
+        'return "cancelled" if never_ran else ended',
         'return "success"',
+        OTHER_RUN),
+    "a-cancelled-run-hides-the-tests-that-failed-in-it": (
+        ROOT / "scripts/ci-reuse.py",
+        '    if run["conclusion"] == "success":\n        return "success"\n',
+        '    if run["conclusion"] in ("success", "cancelled"):\n        return run["conclusion"]\n',
         OTHER_RUN),
     "only-the-names-of-the-files-are-compared": (
         ROOT / "scripts/ci-reuse.py",
@@ -172,6 +196,11 @@ MUTATIONS = {
         "key=lambda row: -1 if row[0] is None else row[0], reverse=True)",
         "key=lambda row: 2 if row[0] is None else row[0])",
         PLACES),
+    "what-nobody-published-is-sent": (
+        ROOT / "scripts/find-code.py",
+        'git("merge-base", "HEAD", "refs/remotes/origin/main")',
+        'git("rev-parse", "HEAD")',
+        PUBLISHED),
 }
 
 # 5. Nothing below this line is filled in.

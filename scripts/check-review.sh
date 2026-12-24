@@ -372,7 +372,7 @@ names_methods() {
     case "$NL$1" in *"${NL}methods:"*) return 0 ;; esac
     return 1
   fi
-  printf '%s\n' "$1" | grep '^methods:' >/dev/null
+  grep '^methods:' <<<"$1" >/dev/null
 }
 base_name() {
   REPLY=$1
@@ -814,6 +814,12 @@ if only_a_record; then
     && git merge-base --is-ancestor "$commit" "$main_tip" 2>/dev/null; then
     landing=$(git rev-list --first-parent "$main_tip" "^$commit" 2>/dev/null | tail -n 1)
     landed_on=$(git rev-parse --verify --quiet "${landing}^1" 2>/dev/null) && base=$landed_on
+    # Asked about the landings of one push (`--landed`), the hook's `--main` is
+    # the commit itself and refs/heads/main is past it: main's tip was this
+    # commit, as it is when it lands alone (change 388).
+    [ -z "$landing" ] && [ -n "$landing_main" ] \
+      && git merge-base --is-ancestor "$commit" refs/heads/main 2>/dev/null \
+      && base=$landing_main
   fi
   # Another diff, so what was read off the first one is read again.
   if [ "$base" != "$was" ]; then

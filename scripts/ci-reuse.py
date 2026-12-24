@@ -9,8 +9,8 @@ the earlier run that already answered, and .github/workflows/ci.yml runs what is
     python3 scripts/ci-reuse.py           decide, in CI, from GITHUB_*, CACHE_HIT and `gh api`
     python3 scripts/ci-reuse.py --skips   the libtest arguments of a run that reuses the suite
 
-ci.yml takes both the decision and the skip list from the copy on main, so a branch that breaks or
-widens this file is still judged by the one main holds.
+ci.yml takes both the decision and the skip list from the copy main held before the push, so a branch
+that breaks or widens this file is judged by the one before it, and so is the push that lands it.
 
 What it writes to $GITHUB_OUTPUT. A step that finds nothing there runs everything, so a crash, a
 timeout and an undecided question all end in the full run. The workflow that reads it may be an older
@@ -30,8 +30,9 @@ not match exactly (CACHE_HIT) runs everything, and that full run also fills it f
 WHICH RUN COUNTS. A push run of ci.yml, in this repository, on that very commit, whose test job
 ended in success, and no other run of ci.yml on it, however started, whose test job failed or is
 still to come. The rest of the run is not asked: every run repeats the other jobs, and they turn red
-for what is no verdict on the tests, such as a runner that never came. A cancelled run or
-job is left aside: a newer push, a person or a missing runner stopped it. The run may itself have
+for what is no verdict on the tests, such as a runner that never came. A cancelled test job is left
+aside: a newer push, a person or a missing runner stopped it. One that had failed before its run was
+cancelled is a failure all the same. The run may itself have
 reused an earlier one: its files outside the records were the same, so what it reused holds here as
 well. A run started by hand (workflow_dispatch) reuses nothing and is no evidence: that is how to ask
 for the whole suite. When it fails, no commit further back is asked either: the code is the same
@@ -140,10 +141,13 @@ def tests_ended(run, repository):
     """How the test job of a run ended: `success`, `cancelled` for no verdict, or anything else."""
     if run["status"] != "completed":
         return run["status"]
-    if run["conclusion"] in ("success", "cancelled"):
-        return run["conclusion"]
+    if run["conclusion"] == "success":
+        return "success"
     jobs = whole_list("jobs", f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")
-    return next((job["conclusion"] for job in jobs if job["name"] == TEST_JOB), "missing")
+    ended = next((job["conclusion"] for job in jobs if job["name"] == TEST_JOB), "missing")
+    # A run cancelled while it waited lists no test job, or one that was skipped.
+    never_ran = run["conclusion"] == "cancelled" and ended in ("missing", "skipped")
+    return "cancelled" if never_ran else ended
 
 
 def passed_runs(commit, repository, this_run, now):

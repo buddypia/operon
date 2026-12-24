@@ -22,6 +22,11 @@ Mistakes people really made are harder: of 7 corrected in the past the model
 alone saw 3, with the comparisons 6. So it is advice for whoever edits the
 table, not a gate.
 
+The rows asked about leave this machine as they stand here, committed or not: a
+mistake is to be found before it is pushed, and they are words of the screen on
+their way to the public repository. Without a key nothing is sent.
+`scripts/change.py verify` runs this by itself when the tables changed.
+
 Exit 0 nothing to read again, 1 rows to read again, 2 usage or no table.
 Without a key or an answer the last line says 判定なし: that is not a pass, and
 it does not change the exit status.

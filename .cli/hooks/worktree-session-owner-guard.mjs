@@ -43,11 +43,13 @@
  *       · path arguments and redirect targets resolving into a worktree (`../other/src`,
  *         `--manifest-path`, absolute paths) → Layer 2 only (a live foreign lease denies)
  *       · the `git commit` target → exactly as in the `commit` scope
- *     Change 388: a command that only reads (`ONLY_READS_RE`) may name any worktree, by `git -C` or
- *     as an argument; only where the shell stands and what it writes are checked. The lease is there
- *     to keep two sessions' edits apart, and the Read tool, which this guard does not see, shows the
- *     same files. A `cd` to a spelled-out directory is checked for where it goes, not for where it
- *     starts, so a session can leave a worktree that another one has taken over.
+ *     Change 388: a call that only reads (`ONLY_READS_RE`, `PASSES_ON_RE`) may name any worktree, by
+ *     `git -C` or as an argument; only where the shell stands and what it writes are checked. The
+ *     lease is there to keep two sessions' edits apart, and the Read tool, which this guard does not
+ *     see, shows the same files. The whole call, not one command of it: `find ../theirs | xargs rm`
+ *     hands what was read to a command that names no worktree itself. A `cd` to a spelled-out
+ *     directory is checked for where it goes, not for where it starts, so a session can leave a
+ *     worktree that another one has taken over.
  *     all_bash never claims, renews or adopts a lease for non-commit commands — only the commit /
  *     edit paths (and worktree-owner-tracker) do, so `ls .worktrees/other` from trunk cannot take
  *     over a worktree. A command the scanner cannot parse is denied (fail closed when opted in).
@@ -128,10 +130,28 @@ const ONLY_READS_RE = new RegExp(
   ].join('|')})(?=\\s|$)`,
 );
 
+/** Commands that pass on, choose between or say beside it what the others print: none does anything to a file. */
+const PASSES_ON_RE = new RegExp(
+  `^(?:${[
+    String.raw`(?:for|select|read|cut|tr|nl|jq|seq|basename|dirname|realpath|pwd|date|uptime|sleep|true|false|:|break|continue|exit)`,
+    String.raw`(?:sort|uniq)(?: -[a-np-zA-Z]+)*$`, // `sort -o x` and `uniq in x` write x
+    String.raw`git (?:worktree list|ls-remote|fetch|branch(?= (?:--list|--contains|-[arv]+))(?: (?:--(?:list|contains)|-[arv]+|[^-\s]\S*))+$)`,
+    String.raw`gh(?: -R \S+)? (?:pr|run|issue) (?:view|list|checks)`,
+    String.raw`awk(?: -F ?\S+)?(?= [^-])(?![\s\S]*(?:[>|@]|system))`,
+  ].join('|')})(?=\\s|$)`,
+);
+
+/** Can this command do nothing to what the others read? */
+function isHarmless({ isCd, words, opaque }) {
+  if (opaque) return false;
+  const text = commandText(words);
+  return isCd || !words.length || ONLY_READS_RE.test(text) || PASSES_ON_RE.test(text);
+}
+
 /** The part of one command that can change a worktree: where it runs, what it names, what it writes. */
-function acting(seg) {
+function acting(seg, onlyReads) {
   if (seg.isCd && seg.cdTo) return { ...seg, cwd: null };
-  if (!ONLY_READS_RE.test(commandText(seg.words))) return seg;
+  if (!onlyReads) return seg;
   return { ...seg, words: [], dirs: [], redirects: seg.redirects.filter(({ writes }) => writes) };
 }
 
@@ -146,8 +166,10 @@ function acting(seg) {
 export function bashTargets(cmd, cwd, baseDir) {
   const out = [];
   const add = (path, layer1) => path && out.push({ path, layer1, claim: false, action: 'command' });
-  for (const seg of walkSegments(cmd, baseDir)) {
-    const act = acting(seg);
+  const segs = walkSegments(cmd, baseDir);
+  const onlyReads = segs.every(isHarmless);
+  for (const seg of segs) {
+    const act = acting(seg, onlyReads);
     for (const dir of [act.cwd, act.cdTo, ...act.dirs]) add(dir, true);
     for (const { path } of pathArgs(act, seg.cwd)) add(path, false);
   }
@@ -276,7 +298,7 @@ function checkWorktree(wtRoot, { data, projectDir, sessionId, action, layer1, cl
   const project = onDiskPath(canonicalizePath(projectDir));
   const main = repositoryOf(project) ?? project;
   const name = (root) => (isInside(root, main) ? relative(main, root) : root);
-  const readIt = `only read it (git -C ${wtRoot} status|log|diff, ls, cat, grep)`;
+  const readIt = `only read it (git -C ${wtRoot} status|log|diff, ls, cat, grep), in a call that does nothing else`;
   const leave = `run \`cd ${main}\` on its own`;
 
   // ── Layer 1: cross-worktree confinement (deny only when cwd is *another* worktree) ──

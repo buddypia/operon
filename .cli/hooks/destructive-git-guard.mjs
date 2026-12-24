@@ -61,12 +61,15 @@ import { anchoredPattern, stripGitGlobalOptions, joinLineContinuations } from '.
  * ends it. A `.*` here read on into the next command: `git push origin x && rm -f y` was refused as
  * a forced push. A comment ends it too: `-n` written there makes no dry run.
  */
-const ARGS = String.raw`(?:${[
+const ARG = String.raw`(?:${[
   String.raw`(?!\$\()(?!(?<=(?<!\\)[ \t])#)[^\n;&|"'\x60\\]`,
   String.raw`\\.|>\||>&|&>`,
   String.raw`"(?:[^"\\]|\\.)*"|'[^']*'|\x60[^\x60]*\x60`,
   String.raw`\$\((?:[^()]|\([^()]*\))*\)`,
-].join('|')})*`;
+].join('|')})`;
+const ARGS = `${ARG}*`;
+/** `ARGS` as far as a `--` of its own: after that there are no options. */
+const OPTIONS = String.raw`(?:(?!\s["']?--["']?(?:\s|$))${ARG})*`;
 const option = (src) => String.raw`${ARGS}\s(?:\$?["'])?\\?${src}`;
 
 /** Each `$( … )` as one word, so that nesting deeper than `ARGS` reads cannot end a command early. */
@@ -132,9 +135,9 @@ const DESTRUCTIVE_PATTERNS = [
   // git restore is handled by tokenizer-based classifyRestore() below.
   {
     // git clean -f, -fd, -qfx, etc.; with -n it deletes nothing. `-e` takes a value: neither `-en` nor
-    // `-e -n` is -n. `--no-dry-run` takes a -n back.
+    // `-e -n` is -n, and what follows a `--` is a file. `--no-dry-run` takes a -n back.
     regex: anchoredPattern(
-      `git\\s+clean\\b(?:(?=${option('--no-d')})|(?!${ARGS}(?<!\\s(?:-[a-z]*e|--e[a-z]*)\\s*)\\s["']?(?:-[a-df-z]*n|--dry-run\\b))` +
+      `git\\s+clean\\b(?:(?=${option('--no-d')})|(?!${OPTIONS}(?<!\\s(?:-[a-z]*e|--e[a-z]*)\\s*)\\s["']?(?:-[a-df-z]*n|--dry-run\\b))` +
         `(?=${option('(?:--force\\b|-[a-z]*[fdx])')}))`,
       'i',
     ),
@@ -678,7 +681,9 @@ export function classifyProtectedConfigWrite(command) {
     const tokens = segmentWordsUntilComment(segment);
     const idx = findSubcommandIndex(tokens, ['config']);
     if (idx < 0) continue;
-    const key = configArgsWriteKey(tokens.slice(idx + 1));
+    // `xargs` adds the value: what reads as a lookup writes.
+    const added = tokens.slice(0, idx).some((w) => /(?:^|\/)xargs$/.test(w)) ? ['$_'] : [];
+    const key = configArgsWriteKey([...tokens.slice(idx + 1), ...added]);
     if (key) return key;
   }
   return null;
