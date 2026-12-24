@@ -126354,6 +126354,367 @@ pub(crate) fn remote_agent_digest_extracts_claude_prompt_and_messages() {
     assert!(digest.waiting_summary.is_some());
 }
 
+/// The keys `approval_inputs` answers with, as one readable line.
+fn approval_keys_396(screen: &str, action: crate::remote::protocol::ApprovalAction) -> String {
+    match crate::remote::agent_view::approval_inputs(screen, "waiting", action) {
+        Ok(inputs) => inputs
+            .iter()
+            .map(|input| match input {
+                TerminalInput::Text(text) => format!("'{text}'"),
+                TerminalInput::Key(key) => key.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        Err(reason) => format!("refused: {reason}"),
+    }
+}
+
+const CLAUDE_BASH_APPROVAL_396: &str = concat!(
+    "❯ Run the test suite\n",
+    "⏺ I will run cargo test now.\n",
+    "──────────────────────────────\n",
+    "Bash command\n",
+    "  cargo test --locked remote\n",
+    "Do you want to proceed?\n",
+    "❯ 1. Yes\n",
+    "  2. Yes, and don't ask again for cargo test\n",
+    "  3. No\n",
+    "\n",
+    "Esc to cancel · Tab to amend\n",
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+);
+
+/// What the clients send is what the host reads: the enum's own name, the
+/// Swift app's, the web client's and the digest's are one list. They were four,
+/// and every choice made on a phone was dropped (change 396).
+#[test]
+pub(crate) fn remote_396_every_approval_action_a_client_sends_is_read() {
+    use crate::remote::protocol::{ApprovalAction, RemoteCommand};
+
+    let read = |action: &str| {
+        let sent = serde_json::json!({
+            "type": "send_approval",
+            "request_id": "r1",
+            "session_id": Uuid::nil(),
+            "action": action,
+        });
+        match serde_json::from_value::<RemoteCommand>(sent) {
+            Ok(RemoteCommand::SendApproval { action, .. }) => Some(action),
+            _ => None,
+        }
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let swift = fs::read_to_string(
+        root.join("ios/OperonRemoteKit/Sources/OperonRemoteKit/RemoteProtocol.swift"),
+    )
+    .unwrap();
+    let body = swift
+        .split_once("enum ApprovalAction")
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .expect("the Swift enum")
+        .0;
+    let mut sent: Vec<String> = body
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("case "))
+        .flat_map(|cases| cases.split(','))
+        .map(|case| match case.split_once('=') {
+            Some((_, raw)) => raw.trim().trim_matches('"').to_owned(),
+            None => case.trim().to_owned(),
+        })
+        .collect();
+    assert!(sent.len() >= 13, "iOS の操作を読み取れていない: {sent:?}");
+    let web = fs::read_to_string(root.join("relay/public/index.html")).unwrap();
+    let from_web: Vec<_> = web
+        .split("data-approval=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_owned)
+        .collect();
+    assert!(!from_web.is_empty());
+    sent.extend(from_web);
+    for action in &sent {
+        let action_read = read(action).unwrap_or_else(|| panic!("ホストが {action} を読めない"));
+        assert_eq!(action_read.label(), action);
+        assert_eq!(
+            serde_json::to_value(action_read).unwrap(),
+            serde_json::json!(action)
+        );
+    }
+    for option in crate::remote::agent_view::extract_agent_digest(
+        "claude",
+        "waiting",
+        CLAUDE_BASH_APPROVAL_396,
+    )
+    .and_then(|digest| digest.pending_prompt)
+    .expect("prompt")
+    .options
+    {
+        assert!(read(&option.action).is_some(), "{}", option.action);
+    }
+    assert_eq!(read("digit_2"), Some(ApprovalAction::Digit2));
+}
+
+#[test]
+pub(crate) fn remote_396_a_choice_moves_the_cursor_there_and_confirms() {
+    use crate::remote::protocol::ApprovalAction::*;
+
+    let claude = CLAUDE_BASH_APPROVAL_396;
+    assert_eq!(approval_keys_396(claude, Digit1), "Enter");
+    assert_eq!(approval_keys_396(claude, Digit2), "Down Enter");
+    assert_eq!(approval_keys_396(claude, Digit3), "Down Down Enter");
+    assert_eq!(approval_keys_396(claude, Approve), "Enter");
+    assert_eq!(approval_keys_396(claude, Deny), "Down Down Enter");
+
+    // The cursor was moved by hand to the last option.
+    let moved = claude
+        .replace("❯ 1. Yes", "  1. Yes")
+        .replace("  3. No", "❯ 3. No");
+    assert_eq!(approval_keys_396(&moved, Digit1), "Up Up Enter");
+    assert_eq!(approval_keys_396(&moved, Approve), "Up Up Enter");
+    assert_eq!(approval_keys_396(&moved, Deny), "Enter");
+
+    // Boxed, the cursor another glyph.
+    let boxed = "│ Allow execution? │\n│ ● 1. Allow once │\n│   2. Always allow │\n│   3. No │\n";
+    assert_eq!(approval_keys_396(boxed, Digit2), "Down Enter");
+    assert_eq!(approval_keys_396(boxed, Deny), "Down Down Enter");
+}
+
+/// The three CLIs' own screens. `y` and `n` do nothing in them, and the Enter
+/// behind the letter took whatever the cursor was on.
+#[test]
+pub(crate) fn remote_396_approve_and_deny_answer_the_real_prompts() {
+    use crate::remote::agent_view::extract_agent_digest;
+    use crate::remote::protocol::ApprovalAction::*;
+
+    for (agent, screen, approve, deny, labels) in [
+        (
+            "claude",
+            CLAUDE_TRUST_PROMPT_PANE,
+            "Down Enter",
+            "Enter",
+            ["No, exit", "Yes, I trust this folder"],
+        ),
+        (
+            "gemini",
+            ANTIGRAVITY_TRUST_PROMPT_PANE,
+            "Enter",
+            "Down Enter",
+            ["Yes, I trust this folder", "No, exit"],
+        ),
+        (
+            "codex",
+            CODEX_TRUST_PROMPT_PANE,
+            "Enter",
+            "Down Enter",
+            ["Yes, continue", "No, quit"],
+        ),
+    ] {
+        assert_eq!(approval_keys_396(screen, Approve), approve, "{agent}");
+        assert_eq!(approval_keys_396(screen, Deny), deny, "{agent}");
+        let prompt = extract_agent_digest(agent, "waiting", screen)
+            .and_then(|digest| digest.pending_prompt)
+            .unwrap_or_else(|| panic!("{agent} の選択肢が iPhone に出ない"));
+        let shown: Vec<_> = prompt.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(shown, labels, "{agent}");
+        assert_eq!(prompt.options[0].action, "digit_1");
+        assert!(prompt.options[0].selected);
+    }
+}
+
+#[test]
+pub(crate) fn remote_396_nothing_is_pressed_on_a_guess() {
+    use crate::remote::agent_view::extract_agent_digest;
+    use crate::remote::protocol::ApprovalAction::*;
+
+    // The list has gone; the composer is back.
+    let answered = "❯ 1. fix this\n  2. and that\n⏺ Done.\n────\n❯ \n────\n";
+    assert_eq!(
+        extract_agent_digest("claude", "idle", answered).and_then(|d| d.pending_prompt),
+        None,
+        "送った番号付きの依頼は選択肢ではない"
+    );
+    assert!(
+        crate::remote::agent_view::approval_inputs(answered, "idle", Digit2).is_err(),
+        "答えたあとの Enter が入力欄に届く"
+    );
+    let gone = "⏺ Done.\n────\n❯ \n────\n";
+    assert!(approval_keys_396(gone, Digit1).starts_with("refused"));
+    assert!(approval_keys_396(CLAUDE_TRUST_PROMPT_PANE, Digit3).starts_with("refused"));
+
+    // Only an option that stops the asking, or none that approves at all.
+    let broad = "Allow?\n❯ 1. Always allow\n  2. No\n";
+    assert!(approval_keys_396(broad, Approve).starts_with("refused"));
+    let hooks = concat!(
+        "  Hooks need review\n",
+        "› 1. Review hooks\n",
+        "  2. Trust all and continue\n",
+        "  3. Continue without trusting (hooks won't run)\n",
+    );
+    assert!(approval_keys_396(hooks, Approve).starts_with("refused"));
+    assert_eq!(approval_keys_396(hooks, Deny), "Escape");
+    assert_eq!(approval_keys_396(hooks, Digit3), "Down Down Enter");
+
+    // A wrapped option would be counted as two: not read as a list.
+    let wrapped =
+        "Do you want to proceed?\n❯ Yes, and don't ask again\n  for this folder\n  No, exit\n";
+    assert!(approval_keys_396(wrapped, Approve).starts_with("refused"));
+    assert_eq!(approval_keys_396(wrapped, Deny), "Escape");
+
+    // `y` and `n` stay the answer to a question that asks for them, and to an
+    // agent that asked in prose.
+    assert_eq!(approval_keys_396("Proceed? (y/n)\n", Approve), "'y' Enter");
+    assert_eq!(approval_keys_396("Proceed? (y/n)\n", Deny), "'n' Enter");
+    assert_eq!(approval_keys_396(gone, Approve), "'y' Enter");
+    assert_eq!(approval_keys_396(gone, Escape), "Escape");
+}
+
+#[test]
+pub(crate) fn remote_396_a_command_the_host_cannot_read_is_answered_and_logged() {
+    use crate::remote::bridge::refuse_unreadable_command;
+    use crate::remote::protocol::RemoteEvent;
+
+    let sent =
+        br#"{"type":"send_approval","request_id":"r9","action":"digit_12","text":"my secret"}"#;
+    let (event, audit) = refuse_unreadable_command(sent, &Uuid::nil(), "iPhone");
+    let RemoteEvent::CommandResult {
+        request_id,
+        ok,
+        code,
+        message,
+        ..
+    } = event
+    else {
+        panic!("command_result を返す");
+    };
+    assert_eq!((request_id.as_str(), ok), ("r9", false));
+    assert_eq!(code.as_deref(), Some("UNREADABLE_COMMAND"));
+    assert!(message.is_some_and(|text| !text.is_empty()));
+    assert!(!audit.allowed);
+    assert!(audit.detail.contains("send_approval"));
+    assert!(!audit.detail.contains("my secret") && !audit.detail.contains("digit_12"));
+
+    let (_, audit) = refuse_unreadable_command(b"not json", &Uuid::nil(), "iPhone");
+    assert_eq!(audit.action, "unreadable_command");
+    let bridge = include_str!("remote/bridge.rs");
+    assert!(
+        bridge.contains("refuse_unreadable_command(&plaintext"),
+        "読めないコマンドを黙って捨てている"
+    );
+}
+
+/// The approval path itself: the screen is read when the choice arrives, and
+/// what reaches tmux is what that screen needs.
+#[test]
+pub(crate) fn remote_396_an_approval_reads_the_screen_it_answers() {
+    use crate::remote::bridge::{execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentSnapshot};
+
+    struct Pane {
+        screen: &'static str,
+        sent: Vec<TerminalInput>,
+    }
+    impl RemoteTargetHost for Pane {
+        fn send_input(&mut self, _tmux: &str, input: &[TerminalInput]) -> Result<()> {
+            self.sent.extend_from_slice(input);
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.screen.to_owned(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+    let id = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: Vec::new(),
+        sessions: vec![AgentEntry {
+            id,
+            project_id: Uuid::new_v4(),
+            name: "claude-1".to_owned(),
+            agent: "claude".to_owned(),
+            branch: None,
+            folder: PathBuf::from("/tmp/operon"),
+            tmux_name: "op-1".to_owned(),
+            state: "waiting".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let send = |screen: &'static str, action: &str| {
+        let command: RemoteCommand = serde_json::from_value(serde_json::json!({
+            "type": "send_approval", "request_id": "r1", "session_id": id, "action": action,
+        }))
+        .unwrap();
+        let mut pane = Pane {
+            screen,
+            sent: Vec::new(),
+        };
+        let (events, audit) = execute_remote_command(
+            &command,
+            RemotePermissionMode::ChatAndApprove,
+            &snapshot,
+            &RemoteLayout::default(),
+            "client-1",
+            "iPhone",
+            &mut HashSet::new(),
+            &mut HashMap::new(),
+            &mut pane,
+        );
+        let ok = matches!(
+            events.first(),
+            Some(RemoteEvent::CommandResult { ok: true, .. })
+        );
+        assert_eq!(audit.map(|entry| entry.allowed), Some(ok));
+        (ok, pane.sent.len())
+    };
+    assert_eq!(send(CLAUDE_TRUST_PROMPT_PANE, "digit_2"), (true, 2));
+    assert_eq!(send(CLAUDE_BASH_APPROVAL_396, "digit_3"), (true, 3));
+    assert_eq!(send("⏺ Done.\n❯ \n", "digit_1"), (false, 0));
+}
+
+/// Enter and the arrows are one view, outside the rows that scroll, and all
+/// three modes of the session screen draw it.
+#[test]
+pub(crate) fn remote_396_enter_and_the_arrows_never_scroll_away() {
+    let views = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios/OperonRemoteApp/Views");
+    let screen = fs::read_to_string(views.join("SessionView.swift")).unwrap();
+    assert_eq!(screen.matches("                keyRow {\n").count(), 2);
+    assert!(screen.contains("private var keyBar: some View {\n        keyRow {\n"));
+    let row = screen
+        .split_once("private func keyRow<")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .expect("keyRow")
+        .0;
+    let (scrolls, fixed) = row
+        .split_once("\n            }\n")
+        .expect("the scrolling half, then the fixed one");
+    assert!(scrolls.contains("ScrollView(.horizontal"));
+    assert!(!scrolls.contains("NavigationPad("));
+    assert!(fixed.contains("NavigationPad("));
+    for scrolled in [
+        "key(\"↑\"",
+        "key(\"⏎\"",
+        "approval(\"↑\"",
+        "approval(\"Enter\"",
+    ] {
+        assert!(
+            !screen.contains(scrolled),
+            "{scrolled} が流れる列に戻っている"
+        );
+    }
+}
+
 #[test]
 pub(crate) fn remote_waiting_inbox_and_new_actions_respect_permissions() {
     use crate::remote::bridge::{build_waiting_inbox, execute_remote_command, RemoteTargetHost};

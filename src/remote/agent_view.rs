@@ -10,15 +10,18 @@
 //!   summary so iOS can display a clean hybrid UI and a cross-project Waiting
 //!   Inbox without forcing the user to squint at wrapped terminal text.
 
+use crate::models::TerminalInput;
 use crate::prelude::*;
+use crate::remote::protocol::ApprovalAction;
 use crate::{
     append_wrapped_fragment, classify_screen_line, cli_provider_for_agent, composer_start,
-    is_agent_working, is_numbered_choice, is_screen_rule, screen_grammar, strip_ansi_codes,
-    ScreenLine, ScreenRole,
+    is_agent_input_prompt, is_agent_working, is_numbered_choice, is_screen_rule, screen_grammar,
+    strip_ansi_codes, ScreenLine, ScreenRole,
 };
 
 const MAX_DIGEST_MESSAGES: usize = 8;
 const MAX_MESSAGE_CHARS: usize = 1_200;
+const MAX_PROMPT_ROWS: usize = 45;
 const MAX_PROMPT_DETAIL_LINES: usize = 6;
 const MAX_PROMPT_DETAIL_CHARS: usize = 600;
 const MAX_SUMMARY_CHARS: usize = 140;
@@ -509,106 +512,297 @@ fn extract_messages(agent: &str, lines: &[&str]) -> Vec<AgentMessageDto> {
         .collect()
 }
 
-fn extract_pending_prompt(lines: &[&str], state: &str) -> Option<PendingPromptDto> {
-    // Scan only the visible tail (bottom ~45 lines) where CLI prompts live.
-    let window_start = lines.len().saturating_sub(45);
-    let tail = &lines[window_start..];
-
-    if let Some(prompt) = extract_numbered_menu_prompt(tail) {
-        return Some(prompt);
-    }
-    if state.eq_ignore_ascii_case("waiting") || state.eq_ignore_ascii_case("blocked") {
-        if let Some(prompt) = extract_yes_no_prompt(tail) {
-            return Some(prompt);
-        }
-    }
-    None
+/// The part of the screen where a CLI's prompt lives: the last rows that hold
+/// anything. A tall pane ends in blank rows, and counting those pushed a short
+/// prompt out of view.
+fn prompt_rows<'a, 'b>(lines: &'a [&'b str]) -> &'a [&'b str] {
+    let end = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(0, |last| last + 1);
+    &lines[end.saturating_sub(MAX_PROMPT_ROWS)..end]
 }
 
-fn extract_numbered_menu_prompt(tail: &[&str]) -> Option<PendingPromptDto> {
-    // Find the lowest contiguous block of numbered options (e.g. `❯ 1. Yes`, `2. No`).
-    let mut parsed: Vec<(usize, PromptOptionDto)> = Vec::new();
-    for (idx, line) in tail.iter().enumerate() {
-        if let Some(opt) = parse_numbered_option(line) {
-            parsed.push((idx, opt));
-        }
+fn awaits_answer(state: &str) -> bool {
+    state.eq_ignore_ascii_case("waiting") || state.eq_ignore_ascii_case("blocked")
+}
+
+fn extract_pending_prompt(lines: &[&str], state: &str) -> Option<PendingPromptDto> {
+    let rows = prompt_rows(lines);
+    if let Some(menu) = open_menu(rows) {
+        return Some(menu.into_prompt(rows));
     }
-    if parsed.len() < 2 {
+    if !awaits_answer(state) {
         return None;
     }
+    extract_yes_no_prompt(rows).or_else(|| numbered_menu(rows).map(|menu| menu.into_prompt(rows)))
+}
 
-    // Walk backwards from the bottom-most numbered option to collect the active menu.
-    let mut block: Vec<(usize, PromptOptionDto)> = Vec::new();
-    for item in parsed.into_iter().rev() {
-        if let Some((prev_idx, _)) = block.last() {
-            // Allow at most 2 blank/subtext lines between options.
-            if prev_idx.saturating_sub(item.0) > 3 {
+/// A list of choices as the CLI has it on screen: every option in screen
+/// order, and which one Enter would confirm.
+struct ScreenMenu {
+    first_row: usize,
+    last_row: usize,
+    labels: Vec<String>,
+    cursor: Option<usize>,
+}
+
+impl ScreenMenu {
+    fn into_prompt(self, rows: &[&str]) -> PendingPromptDto {
+        let (title, detail) = extract_prompt_context(rows, self.first_row);
+        let cursor = self.cursor;
+        PendingPromptDto {
+            title,
+            detail,
+            options: self
+                .labels
+                .iter()
+                .zip(MENU_ACTIONS)
+                .enumerate()
+                .map(|(index, (label, action))| PromptOptionDto {
+                    index: index as u8 + 1,
+                    label: truncate_chars(label, 100),
+                    selected: cursor == Some(index),
+                    action: action.label().to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The keys that choose option `target`. Moving there and confirming is
+    /// what every CLI's list understands; a digit is typed only into a list
+    /// that shows no cursor to count from.
+    fn keys_to(&self, target: usize) -> Vec<TerminalInput> {
+        let Some(cursor) = self.cursor else {
+            return vec![TerminalInput::Text((target + 1).to_string())];
+        };
+        let step = if target >= cursor { "Down" } else { "Up" };
+        let mut keys = vec![TerminalInput::Key(step.to_owned()); target.abs_diff(cursor)];
+        keys.push(TerminalInput::Key("Enter".to_owned()));
+        keys
+    }
+}
+
+/// The choices a client can name, in the order the list shows them.
+const MENU_ACTIONS: [ApprovalAction; 4] = [
+    ApprovalAction::Digit1,
+    ApprovalAction::Digit2,
+    ApprovalAction::Digit3,
+    ApprovalAction::Digit4,
+];
+
+/// The list that is waiting for an answer now: the lowest one with a cursor,
+/// and nothing below it that a person types into. An echoed request
+/// (`❯ 1. fix this`) looks the same, and has the composer under it.
+fn open_menu(rows: &[&str]) -> Option<ScreenMenu> {
+    let menu = [numbered_menu(rows), plain_menu(rows)]
+        .into_iter()
+        .flatten()
+        .filter(|menu| menu.cursor.is_some())
+        .max_by_key(|menu| menu.first_row)?;
+    let composer_below = rows[menu.last_row + 1..]
+        .iter()
+        .any(|row| strip_box_sides(row.trim()).starts_with(['❯', '›', '>']));
+    (!composer_below).then_some(menu)
+}
+
+/// `❯ 1. Yes` / `  2. No`: the lowest run of numbered rows, counted from 1.
+fn numbered_menu(rows: &[&str]) -> Option<ScreenMenu> {
+    let mut block: Vec<(usize, usize, String, bool)> = Vec::new();
+    for (row, line) in rows.iter().enumerate().rev() {
+        let Some((number, label, selected)) = parse_numbered_option(line) else {
+            continue;
+        };
+        if let Some((next_row, next_number, ..)) = block.last() {
+            // At most 2 rows of blank or explanation between two options.
+            if next_row - row > 3 || number + 1 != *next_number {
                 break;
             }
         }
-        block.push(item);
-    }
-    block.reverse();
-
-    // Must start at option 1 and have at least 2 options in ascending order.
-    if block.len() < 2 || block[0].1.index != 1 {
-        return None;
-    }
-    for pair in block.windows(2) {
-        if pair[1].1.index != pair[0].1.index + 1 {
-            return None;
+        block.push((row, number, label, selected));
+        if number == 1 {
+            break;
         }
     }
-    // Cap at 4 options to keep wire actions bounded (`digit_1`..`digit_4`).
-    block.truncate(4);
-
-    let first_option_idx = block[0].0;
-    let (title, detail) = extract_prompt_context(tail, first_option_idx);
-    let options = block.into_iter().map(|(_, opt)| opt).collect();
-    Some(PendingPromptDto {
-        title,
-        detail,
-        options,
+    block.reverse();
+    if block.len() < 2 || block[0].1 != 1 {
+        return None;
+    }
+    Some(ScreenMenu {
+        first_row: block[0].0,
+        last_row: block[block.len() - 1].0,
+        cursor: single_cursor(block.iter().map(|(.., selected)| *selected)),
+        labels: block.into_iter().map(|(_, _, label, _)| label).collect(),
     })
 }
 
-fn parse_numbered_option(line: &str) -> Option<PromptOptionDto> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut selected = false;
-    let rest = if let Some(after) = strip_selection_cursor(trimmed) {
-        selected = true;
-        after
-    } else {
-        trimmed
+fn parse_numbered_option(line: &str) -> Option<(usize, String, bool)> {
+    let row = strip_box_sides(line.trim());
+    let (rest, selected) = match strip_selection_cursor(&row) {
+        Some(rest) => (rest, true),
+        None => (row.as_str(), false),
     };
     if !is_numbered_choice(rest) {
         return None;
     }
-    let dot_pos = rest.find('.')?;
-    let num: u8 = rest[..dot_pos].parse().ok()?;
-    if !(1..=4).contains(&num) {
-        return None;
-    }
-    let label = rest[dot_pos + 1..].trim();
-    if label.is_empty() {
-        return None;
-    }
-    let action = match num {
-        1 => "digit_1",
-        2 => "digit_2",
-        3 => "digit_3",
-        4 => "digit_4",
-        _ => return None,
+    let (number, label) = rest.split_once('.')?;
+    let label = label.trim();
+    (!label.is_empty()).then_some((number.parse().ok()?, label.to_owned(), selected))
+}
+
+/// `❯ No, exit` / `  Yes, I trust this folder`: a list without numbers, which
+/// Claude Code and Antigravity draw. Read only when every row beside the
+/// cursor answers yes or no, and both are offered: a row that is the rest of a
+/// wrapped option would be counted as an option, and the keys would stop on
+/// the wrong one.
+fn plain_menu(rows: &[&str]) -> Option<ScreenMenu> {
+    let option = |line: &str| -> Option<(usize, String, bool)> {
+        let row = line.trim_start_matches([' ', '│', '┃', '║']);
+        let (label, selected) = match strip_selection_cursor(row) {
+            Some(label) => (label, true),
+            None => (row, false),
+        };
+        let column = line.chars().count() - label.chars().count();
+        let label = strip_box_sides(label);
+        (!label.is_empty()).then_some((column, label, selected))
     };
-    Some(PromptOptionDto {
-        index: num,
-        label: truncate_chars(label, 100),
-        selected,
-        action: action.to_owned(),
+    let at = rows.iter().rposition(|line| {
+        option(line).is_some_and(|(_, label, selected)| selected && menu_answer(&label).is_some())
+    })?;
+    let column = option(rows[at])?.0;
+    let beside = |line: &&str| option(line).is_some_and(|(start, ..)| start == column);
+    let first_row = at
+        - rows[..at]
+            .iter()
+            .rev()
+            .take_while(|row| beside(row))
+            .count();
+    let last_row = at + rows[at + 1..].iter().take_while(|row| beside(row)).count();
+    let options: Vec<_> = rows[first_row..=last_row]
+        .iter()
+        .filter_map(|line| option(line))
+        .collect();
+    let answers: Vec<_> = options
+        .iter()
+        .map(|(_, label, _)| menu_answer(label))
+        .collect::<Option<_>>()?;
+    if !answers.contains(&MenuAnswer::Refuse) || answers.iter().all(|a| *a == MenuAnswer::Refuse) {
+        return None;
+    }
+    Some(ScreenMenu {
+        first_row,
+        last_row,
+        cursor: single_cursor(options.iter().map(|(.., selected)| *selected)),
+        labels: options.into_iter().map(|(_, label, _)| label).collect(),
     })
+}
+
+fn single_cursor(selected: impl Iterator<Item = bool>) -> Option<usize> {
+    let mut at = selected
+        .enumerate()
+        .filter_map(|(index, on)| on.then_some(index));
+    at.next().filter(|_| at.next().is_none())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAnswer {
+    /// Yes, this once.
+    Allow,
+    /// Yes, and stop asking: never what a plain 「承認」 means.
+    AllowMore,
+    Refuse,
+}
+
+/// What an option answers, by its first word; `None` for any other choice.
+fn menu_answer(label: &str) -> Option<MenuAnswer> {
+    let label = label.to_ascii_lowercase();
+    let first = label
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default();
+    match first {
+        "no" | "deny" | "reject" | "cancel" | "decline" => Some(MenuAnswer::Refuse),
+        "always" => Some(MenuAnswer::AllowMore),
+        "yes" | "allow" | "approve" | "accept" => Some(
+            if [
+                "always",
+                "don't ask",
+                "don’t ask",
+                "session",
+                " all ",
+                "auto",
+                "bypass",
+            ]
+            .iter()
+            .any(|more| label.contains(more))
+            {
+                MenuAnswer::AllowMore
+            } else {
+                MenuAnswer::Allow
+            },
+        ),
+        _ => None,
+    }
+}
+
+/// The keys that carry `action` out on the screen as it is now, or why nothing
+/// was pressed.
+///
+/// `y` and `n` answer only a `(y/n)` question. In a list they are ignored, and
+/// the Enter behind them confirmed whatever the cursor was on: 「拒否」 could
+/// approve, and 「承認」 could choose `No, exit` (change 396).
+pub(crate) fn approval_inputs(
+    screen: &str,
+    state: &str,
+    action: ApprovalAction,
+) -> std::result::Result<Vec<TerminalInput>, &'static str> {
+    let wanted = match action {
+        ApprovalAction::Approve => Some(MenuAnswer::Allow),
+        ApprovalAction::Deny => Some(MenuAnswer::Refuse),
+        _ => None,
+    };
+    let choice = MENU_ACTIONS.iter().position(|named| *named == action);
+    if wanted.is_none() && choice.is_none() {
+        return Ok(action.to_terminal_inputs());
+    }
+
+    let plain = strip_ansi_codes(screen);
+    let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
+    let rows = prompt_rows(&lines);
+    let asks_yes_no = extract_yes_no_prompt(rows).is_some();
+    let asked = !asks_yes_no && is_agent_input_prompt(&rows.join("\n"));
+    // The digest offers a list `open_menu` turns down only to a session that is
+    // waiting, so only there is a choice from one still a choice. Elsewhere it
+    // is a request that was sent, and the Enter would reach the composer.
+    let offered = choice.is_some() && awaits_answer(state);
+    let menu = open_menu(rows).or_else(|| numbered_menu(rows).filter(|_| asked || offered));
+    let target = match (&menu, choice) {
+        (Some(menu), Some(choice)) => (choice < menu.labels.len()).then_some(choice),
+        (Some(menu), None) => menu
+            .labels
+            .iter()
+            .position(|label| menu_answer(label) == wanted),
+        (None, _) => None,
+    };
+    if let (Some(menu), Some(target)) = (&menu, target) {
+        return Ok(menu.keys_to(target));
+    }
+    if choice.is_some() {
+        return Err(crate::tr(
+            "その選択肢はもう画面にありません。いまの画面を確かめてください",
+        ));
+    }
+    if menu.is_some() || asked {
+        // Every list closes on Escape without choosing.
+        return if action == ApprovalAction::Deny {
+            Ok(ApprovalAction::Escape.to_terminal_inputs())
+        } else {
+            Err(crate::tr(
+                "どれが承認か判断できません。画面の選択肢から選んでください",
+            ))
+        };
+    }
+    Ok(action.to_terminal_inputs())
 }
 
 fn strip_selection_cursor(trimmed: &str) -> Option<&str> {

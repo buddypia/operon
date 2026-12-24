@@ -279,7 +279,7 @@ struct WaitingInboxCard: View {
                 }
                 if manager.permissionMode.allowsChatAndApprove {
                     HStack(spacing: 6) {
-                        Button("承認 (y)") {
+                        Button("承認") {
                             manager.sendApproval(.approve, sessionId: session.id)
                         }
                         .font(.caption.weight(.semibold))
@@ -287,7 +287,7 @@ struct WaitingInboxCard: View {
                         .controlSize(.small)
                         .tint(OperonPalette.success)
 
-                        Button("拒否 (n)") {
+                        Button("拒否") {
                             manager.sendApproval(.deny, sessionId: session.id)
                         }
                         .font(.caption.weight(.semibold))
