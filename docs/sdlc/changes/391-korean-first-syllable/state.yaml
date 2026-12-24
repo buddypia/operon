@@ -1,0 +1,44 @@
+# Change 391. 英語配列から切り替えた直後の、韓国語の最初の音節がばらけない
+#
+# Backlog #104, found by change 381. AppKit marks the text document of a window
+# with kTSMDocumentSupportDocumentAccessPropertyTag, which tells the Korean input
+# method that text already typed can be read back. winit's view cannot, and the
+# first syllable was then typed as its letters (ㅎㅏㄴ for 한). The mark is taken
+# off once, when Operon takes over the keyboard.
+#
+# Typed by a script with the real input sources on 2026-12-24, one syllable
+# checked after each switch into Korean:
+#   this change's release build   whole at 5 of 5 from ABC, 5 of 5 from Japanese,
+#                                 5 of 5 from ABC with Japanese just before it,
+#                                 3 of 3 after the application was hidden, in a
+#                                 window opened with Korean selected (once), and
+#                                 at 5 of 5 from ABC in each of the palette and
+#                                 the new session's prompt
+#   build f61a7e8 (before 381)    apart at 5 of 5 from ABC, 1 of 5 from ABC with
+#                                 Japanese just before it, and in a window opened
+#                                 with Korean selected (once); whole at 5 of 5
+#                                 from Japanese
+# Change 381's last build, which differs from this one by the fix, came apart at
+# all fifteen switches from ABC (its spec.md, Flagged concerns).
+#
+# unsafe_blocks reads 8 here as on main, which docs/sdlc/bands.yaml diagnoses:
+# six in the application, none of them new, one in this change's test, which
+# calls the text services, and one that is a string in a test of change 388.
+# That string stood there twice and is one binding now, or the count were 9.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "app-shell"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:
