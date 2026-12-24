@@ -11,6 +11,7 @@ pub(crate) mod compare;
 pub(crate) use compare::*;
 pub(crate) mod dock_badge;
 pub(crate) mod folder_picker;
+pub(crate) mod idle_stop;
 mod keymap;
 pub(crate) mod knowledge;
 pub(crate) mod launch_menu;
@@ -176,6 +177,8 @@ pub(crate) enum BackgroundKey {
     PlanUsageCacheSave,
     /// A click's text for one agent's pane (change 342).
     AgentSend(Uuid),
+    /// Stopping the unused sessions the person confirmed (change 392).
+    IdleStop,
 }
 
 impl BackgroundKey {
@@ -338,6 +341,7 @@ pub(crate) enum BackgroundResult {
         session_id: Uuid,
         result: UiResult<()>,
     },
+    IdleSessionsStopped(Vec<(Uuid, UiResult<()>)>),
     ClosedTerminalProbed {
         session_id: Uuid,
         idle: bool,
@@ -852,6 +856,8 @@ pub(crate) struct OperonApp {
     pub(crate) remote_error: Option<String>,
     /// The sheet that sends one instruction to every idle agent (change 282).
     pub(crate) broadcast_sheet: Option<broadcast::BroadcastSheet>,
+    /// The sheet that stops the sessions unused for a day (change 392).
+    pub(crate) idle_stop_sheet: Option<idle_stop::IdleStopSheet>,
     /// The in-app folder picker, while it shows (change 317).
     pub(crate) folder_picker: Option<FolderPicker>,
     /// The picker's order and hidden-folder choice, kept while the
@@ -1508,6 +1514,7 @@ impl OperonApp {
             remote_last_waiting_count: 0,
             remote_error: None,
             broadcast_sheet: None,
+            idle_stop_sheet: None,
             folder_picker: None,
             folder_picker_view,
             waiting_reply_drafts: HashMap::new(),
@@ -2443,6 +2450,10 @@ impl OperonApp {
                             }
                         }
                     }
+                }
+                BackgroundResult::IdleSessionsStopped(results) => {
+                    self.background_tasks.remove(&BackgroundKey::IdleStop);
+                    self.finish_idle_stop(results);
                 }
                 BackgroundResult::SessionStopped { session_id, result } => {
                     self.background_tasks
@@ -7044,6 +7055,7 @@ impl OperonApp {
         if self
             .background_tasks
             .contains(&BackgroundKey::SessionStop(session_id))
+            || (self.idle_stop_running() && self.cancellation_pending(session_id))
         {
             return;
         }
@@ -7451,6 +7463,7 @@ impl eframe::App for OperonApp {
         self.ui_launch_sheet(ctx);
         self.ui_folder_picker(ctx);
         self.ui_broadcast_sheet(ctx);
+        self.ui_idle_stop_sheet(ctx);
         self.ui_restore_modal(ctx);
         self.ui_launch_modal(ctx);
         self.ui_land_worktree_modal(ctx, palette);

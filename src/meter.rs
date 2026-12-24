@@ -350,6 +350,8 @@ pub(crate) struct SessionMeter {
     pub(crate) last_context_tokens: u64,
     pub(crate) context_window: Option<u64>,
     pub(crate) cost_usd: Option<f64>,
+    /// When the conversation's last answer was written, in Unix seconds.
+    pub(crate) last_turn_at: Option<u64>,
 }
 
 impl SessionMeter {
@@ -555,6 +557,11 @@ const METER_SUMMARY_BYTES_PER_REFRESH: u64 = 128 * 1024 * 1024;
 /// How long a Codex conversation without a rollout file is left alone.
 const METER_PATH_RETRY: Duration = Duration::from_secs(60);
 
+/// When a transcript's record was written, in Unix seconds.
+fn record_seconds(record: &serde_json::Value) -> Option<u64> {
+    parse_rfc3339_utc_seconds(record.get("timestamp")?.as_str()?)
+}
+
 /// Running totals of one transcript.
 #[derive(Debug, Default)]
 struct Tally {
@@ -620,6 +627,7 @@ impl Tally {
                     return;
                 };
                 meter.calls = meter.calls.saturating_add(1);
+                meter.last_turn_at = meter.last_turn_at.max(record_seconds(&value));
                 if let Some(win) = info
                     .get("model_context_window")
                     .and_then(serde_json::Value::as_u64)
@@ -703,6 +711,7 @@ impl Tally {
         let Some(usage) = msg.get("usage") else {
             return;
         };
+        self.meter.last_turn_at = self.meter.last_turn_at.max(record_seconds(&value));
         let mut hasher = DefaultHasher::new();
         msg.get("id")
             .and_then(serde_json::Value::as_str)

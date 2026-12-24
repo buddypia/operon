@@ -20,6 +20,7 @@
 17. A managed agent session is created, and respawned on retry, with the `PATH` Operon itself holds (`session_variables`, change 327), so the command `tool_available` found is the one that runs even when the tmux server was started by another program with another `PATH`. Pinned by `login_shell_path_327_sessions_carry_operons_path`.
 
 18. A stored session relaunches against whichever registered folder owns its working directory (`session_launch_folder`, `session_path_owner`), its own project's checked first and every folder compared before any `git worktree list` runs, so a session moved to another project (change 330) still relaunches where it ran. The 「未分類」 folder owns only itself, never a worktree under it, and a launch there never answers a folder-trust prompt. A directory no registered project owns is refused with 「作業ディレクトリが、登録済みのどのプロジェクトのフォルダでも Git worktree でもありません。」. A saved tab whose session has since moved is not counted as placed at restore, so it opens in its own project's workspace. Pinned by `move_330_a_moved_session_relaunches_where_it_ran`, `move_330_a_moved_session_keeps_a_tab_after_a_relaunch`.
+19. 「使っていないセッションを停止…」 in the command palette opens a sheet over every project's sessions whose conversation got its last answer 24 hours ago or more (`IDLE_STOP_AFTER_SECONDS`), longest unused first (change 392). The time is the last answer's own `timestamp` in the Claude Code or Codex transcript, kept by the meter as it reads (`SessionMeter::last_turn_at`), so a relaunch, which touches the file and the terminal, does not make a session look used, and no transcript is read for this. Listed is an `Active` session in the `Free` status group with a conversation id; left out are a pinned one, one a queued session waits for, one with a listening port of its own, and everyone until the first port scan is in. Everyone listed is ticked on opening; a session that joins while the sheet is open is not. 「N 件を停止」 stops the ticked ones still listed: every cancellation intent is written with one save before tmux is touched, and none is stopped when that save fails; the terminals then end one after another in one background task (`close_tmux_session_confirming_gone`), and the results are recorded with one save. A session a poll settled meanwhile is left as it is, one whose stop could not be confirmed keeps its intent and the notice says so. While the task runs the sheet lists nobody and 「停止」 on a session it is stopping does nothing. The list scrolls after eight rows, fewer in a low window, so the buttons stay on screen. Nothing is ever stopped without the button. Pinned by `idle_392_lists_a_session_a_day_after_its_last_answer_longest_unused_first`, `idle_392_leaves_out_whatever_a_stop_could_lose_or_break`, `idle_392_the_meter_reads_when_the_last_answer_was_written`, `idle_392_sheet_shows_who_stops_and_stops_only_the_ticked`, `idle_392_a_long_list_keeps_its_buttons_inside_the_smallest_window`, `idle_392_stops_the_terminals_after_every_cancellation_is_on_disk`, `idle_392_a_session_settled_or_unconfirmed_meanwhile_is_left_as_it_is`.
 
 ## States
 - tmux missing: no automatic restore, relaunch, or retry is attempted (`self.tools.tmux`).
@@ -48,6 +49,7 @@
   - `src/tmux.rs::respawn_tmux_pane`, `dead_pane_reopen_steps`, `reopen_or_start_plain_terminal`, `configure_tmux_session_steps`: shell fallback and the dead-pane footer suppression.
   - `src/app.rs::session_verb`, `resume_verb`, `SessionVerb`: the one verb per state.
   - `src/app.rs::stop_session`, `remove_session_record`, `start_ready_queued_sessions`: stop, delete, queue start.
+  - `src/app/idle_stop.rs::idle_stop_targets`, `stop_idle_sessions`, `finish_idle_stop`, `ui_idle_stop_sheet`: the sessions unused for a day, their stop, and the sheet.
   - `src/app/relaunch.rs::relaunch_kind`, `RelaunchKind`, `take_cli_kind`, `terminal_provenance`: what a gone session is restarted as.
   - `src/app/relaunch.rs::reconcile_observed_tmux_gone`, `auto_restore_after_resize_gone`, `relaunch_remembered_sessions`, `restore_forced_sessions`: first-look and mid-run restore.
   - `src/app/relaunch.rs::auto_restore_ready`, `record_auto_restore`, `clear_auto_restore_cooldown`, `schedule_auto_restore`, `run_scheduled_auto_restores`: the streak, its doubling pause, and the scheduled retry.
@@ -64,6 +66,10 @@
   - `a_stored_agent_command_with_a_line_break_is_refused_at_retry`: command gate at retry.
   - `cancellation_intent_survives_restart_before_external_stop_result_is_saved`: stop intent is durable.
   - `cancelling_a_queued_session_is_durable`: queued cancel survives.
+  - `idle_392_lists_a_session_a_day_after_its_last_answer_longest_unused_first`, `idle_392_leaves_out_whatever_a_stop_could_lose_or_break`: who is listed.
+  - `idle_392_the_meter_reads_when_the_last_answer_was_written`: the time comes from the transcript.
+  - `idle_392_palette_opens_the_sheet_with_everyone_ticked`, `idle_392_sheet_shows_who_stops_and_stops_only_the_ticked`, `idle_392_sheet_closes_without_stopping_and_says_when_nobody_is_idle`, `idle_392_a_long_list_keeps_its_buttons_inside_the_smallest_window`: the sheet.
+  - `idle_392_stops_the_terminals_after_every_cancellation_is_on_disk`, `idle_392_a_session_settled_or_unconfirmed_meanwhile_is_left_as_it_is`: the stop and its record.
   - `removing_a_queued_session_cancels_then_deletes_its_record`: delete order.
   - `persisted_ready_queue_is_discovered_after_restart`: queue after relaunch.
   - `the_workspace_comes_back_after_a_relaunch`: layout round trip.
@@ -97,3 +103,4 @@
 - Change 305: a CLI tab keeps its mark across a relaunch.
 - Change 381: a hung CLI's terminal ends off the frame; tmux has 30 s where giving up would lose something.
 - Change 366: Plan account launches unset ambient API key env vars in tmux and support Grok (`GROK_HOME`) and OpenCode (`XDG_*_HOME`) directory isolation alongside Claude and Codex.
+- Change 392: sessions unused for a day are stopped together, but only by the person: they were what filled the memory of a Mac left running, and which of them still matters is not something Operon can tell.

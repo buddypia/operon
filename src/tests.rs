@@ -1,4 +1,5 @@
 use crate::i18n_tables::{catalog_keys, translation_for, EN_TABLE, KO_TABLE};
+use crate::idle_stop::IDLE_STOP_AFTER_SECONDS;
 use crate::prelude::*;
 use crate::*;
 
@@ -89270,6 +89271,519 @@ fn broadcast_282_f1_page_shortcuts_do_not_reach_past_the_sheet() {
         app.page = Page::Sessions;
     }
     assert!(leaks.is_empty(), "{leaks:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+// ── Change 392: the sessions nobody has used for a day, stopped at once ─────
+
+/// The broadcast app's two idle agents, as the sheet lists them: resumable,
+/// the ports scanned, `first` last answering three days before the returned
+/// time and `second` two.
+fn idle_392_app(label: &str) -> (PathBuf, OperonApp, Uuid, Uuid, u64) {
+    let (root, mut app, first, second) = broadcast_282_app(label);
+    let at = now();
+    for (index, session) in app.store.sessions.iter_mut().enumerate() {
+        session.native_session_id = Some(format!("native-{index}"));
+    }
+    app.ports_scanned_at = Some(Instant::now());
+    idle_392_answered(&mut app, first, Some(at - 3 * IDLE_STOP_AFTER_SECONDS));
+    idle_392_answered(&mut app, second, Some(at - 2 * IDLE_STOP_AFTER_SECONDS));
+    (root, app, first, second, at)
+}
+
+fn idle_392_answered(app: &mut OperonApp, session: Uuid, last_turn_at: Option<u64>) {
+    app.meter.by_session.insert(
+        session,
+        SessionMeter {
+            last_turn_at,
+            ..SessionMeter::default()
+        },
+    );
+}
+
+fn idle_392_listed(app: &OperonApp, at: u64) -> Vec<Uuid> {
+    app.idle_stop_targets(at)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+fn idle_392_frame(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |_| {});
+            app.ui_idle_stop_sheet(ctx);
+        },
+    )
+}
+
+fn idle_392_click(app: &mut OperonApp, ctx: &egui::Context, wanted: &str) -> egui::FullOutput {
+    let output = idle_392_frame(app, ctx, Vec::new());
+    let at = drawn_text_rect(&output, |text| text.ends_with(wanted))
+        .unwrap_or_else(|| {
+            panic!(
+                "「{wanted}」が描かれていません: {:?}",
+                painted_texts(&output)
+            )
+        })
+        .center();
+    click_at(ctx, at, |ctx| {
+        central_panel(ctx, |_| {});
+        app.ui_idle_stop_sheet(ctx);
+    });
+    idle_392_frame(app, ctx, Vec::new())
+}
+
+#[test]
+fn idle_392_lists_a_session_a_day_after_its_last_answer_longest_unused_first() {
+    let (root, mut app, first, second, at) = idle_392_app("idle-392-day");
+    assert_eq!(
+        app.idle_stop_targets(at),
+        vec![
+            (first, at - 3 * IDLE_STOP_AFTER_SECONDS),
+            (second, at - 2 * IDLE_STOP_AFTER_SECONDS)
+        ]
+    );
+    idle_392_answered(&mut app, first, Some(at - IDLE_STOP_AFTER_SECONDS));
+    assert_eq!(idle_392_listed(&app, at), vec![second, first]);
+    idle_392_answered(&mut app, first, Some(at - IDLE_STOP_AFTER_SECONDS + 1));
+    assert_eq!(idle_392_listed(&app, at), vec![second]);
+    // An answer dated after this Mac's clock is not a day old.
+    idle_392_answered(&mut app, first, Some(at + 60));
+    assert_eq!(idle_392_listed(&app, at), vec![second]);
+    // Another project's session is this sheet's too.
+    app.store.sessions[1].project_id = Uuid::new_v4();
+    app.workspace_project = None;
+    assert_eq!(idle_392_listed(&app, at), vec![second]);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_leaves_out_whatever_a_stop_could_lose_or_break() {
+    type Change = fn(&mut OperonApp, Uuid);
+    let cases: [(&str, Change); 11] = [
+        ("作業中", |app, id| {
+            working_278_settle(app, id, AgentActivity::Working)
+        }),
+        ("入力待ち", |app, id| {
+            working_278_settle(app, id, AgentActivity::AwaitingInput)
+        }),
+        ("終了済み", |app, _| {
+            app.store.sessions[0].status = SessionStatus::Exited
+        }),
+        ("再開できない", |app, _| {
+            app.store.sessions[0].native_session_id = None
+        }),
+        ("最後の応答が不明", |app, id| {
+            idle_392_answered(app, id, None)
+        }),
+        ("使用量が未読", |app, id| {
+            app.meter.by_session.remove(&id);
+        }),
+        ("ピン留め", |app, id| {
+            app.session_arrangement.pinned.push(id)
+        }),
+        ("待っているセッションがある", |app, id| {
+            let mut waiting = app.store.sessions[0].clone();
+            waiting.id = Uuid::new_v4();
+            waiting.status = SessionStatus::Queued;
+            waiting.depends_on = vec![id];
+            app.store.sessions.push(waiting);
+        }),
+        ("サーバーが動いている", |app, _| {
+            // Its own folder, so the port is this session's and not the other's.
+            let folder = app.store.projects[0].path.join("served");
+            app.store.sessions[0].worktree_path = Some(folder.clone());
+            let project_id = app.store.sessions[0].project_id;
+            app.listening_ports.push(AttributedPort {
+                port: port_262(100, "vite", 5173),
+                directory: Some(folder.clone()),
+                root: Some(Arc::new(PortRoot {
+                    path: folder.clone(),
+                    spellings: vec![folder],
+                    project_id,
+                    label: String::new(),
+                })),
+                process: None,
+            });
+        }),
+        ("ポートを未確認", |app, _| {
+            app.ports_scanned_at = None
+        }),
+        ("一括停止の途中", |app, _| {
+            app.background_tasks.insert(BackgroundKey::IdleStop);
+        }),
+    ];
+    for (name, change) in cases {
+        let (root, mut app, first, second, at) = idle_392_app("idle-392-kept");
+        assert_eq!(app.store.sessions[0].id, first);
+        change(&mut app, first);
+        let nobody = matches!(name, "ポートを未確認" | "一括停止の途中");
+        assert_eq!(
+            idle_392_listed(&app, at),
+            if nobody { Vec::new() } else { vec![second] },
+            "{name}"
+        );
+        // Ticked before it changed: still not stopped.
+        assert_eq!(app.stop_idle_sessions(&[first], at), 0, "{name}");
+        assert!(app.store.pending_cancellations.is_empty(), "{name}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn idle_392_the_meter_reads_when_the_last_answer_was_written() {
+    let (root, codex, claude) = meter_stores("idle-392-meter");
+    let stamped = |line: String, at: &str| {
+        let mut record: serde_json::Value = serde_json::from_str(&line).unwrap();
+        record["timestamp"] = at.into();
+        format!("{record}\n")
+    };
+    let (early, early_seconds) = ("2026-12-20T01:02:03.456Z", 1_797_728_523);
+    let (late, late_seconds) = ("2026-12-21T04:05:06.789Z", 1_797_825_906);
+    let answers = codex.join("rollout-392.jsonl");
+    let talk = claude.join("392.jsonl");
+    let undated = claude.join("392-undated.jsonl");
+    fs::write(&answers, stamped(codex_usage_line(10, 1), early)).unwrap();
+    fs::write(&talk, stamped(claude_usage_line("a", 10, 1), early)).unwrap();
+    fs::write(&undated, claude_usage_line("b", 10, 1)).unwrap();
+    let targets = [
+        meter_target(CliProvider::Codex, &answers),
+        meter_target(CliProvider::Claude, &talk),
+        meter_target(CliProvider::Claude, &undated),
+    ];
+    let mut index = MeterIndex::default();
+    let start = Instant::now();
+    let read = |index: &mut MeterIndex, at: Instant| {
+        let snapshot = refresh_meters(index, &root, &targets, at, u64::MAX);
+        targets
+            .iter()
+            .map(|target| {
+                snapshot
+                    .by_session
+                    .get(&target.session_id)
+                    .and_then(|meter| meter.last_turn_at)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read(&mut index, start),
+        vec![Some(early_seconds), Some(early_seconds), None]
+    );
+    // What the person writes is not an answer, and a line copied in from an
+    // earlier conversation does not move the time back.
+    append_to(
+        &answers,
+        &(stamped(codex_usage_line(20, 2), late) + &stamped(codex_usage_line(20, 2), early)),
+    );
+    // Claude writes one answer over several lines with the same id.
+    append_to(
+        &talk,
+        &(stamped(claude_usage_line("a", 10, 1), late)
+            + "{\"type\":\"user\",\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"message\":{\"content\":\"続けて\"}}\n"),
+    );
+    assert_eq!(
+        read(&mut index, start + Duration::from_secs(3600)),
+        vec![Some(late_seconds), Some(late_seconds), None]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_palette_opens_the_sheet_with_everyone_ticked() {
+    let (root, mut app, first, second, _) = idle_392_app("idle-392-palette");
+    let (action, ..) = OperonApp::palette_actions()
+        .into_iter()
+        .find(|(_, label, _)| *label == tr("使っていないセッションを停止…"))
+        .expect("コマンドパレットに一括停止の行がありません");
+    app.activate_palette_entry(&PaletteKind::Action(action));
+    assert_eq!(
+        app.idle_stop_sheet.as_ref().map(|sheet| &sheet.chosen),
+        Some(&vec![first, second])
+    );
+    // The page's own shortcuts wait behind the sheet.
+    app.page = Page::Sessions;
+    let _ = egui::Context::default().run_ui(
+        egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+                key_press(egui::Key::Num2, egui::Modifiers::COMMAND),
+            ],
+            ..Default::default()
+        },
+        |ctx| app.handle_app_shortcuts(ctx),
+    );
+    assert_eq!(app.page, Page::Sessions);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_sheet_shows_who_stops_and_stops_only_the_ticked() {
+    let (root, mut app, first, second, _) = idle_392_app("idle-392-sheet");
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    assert!(painted_texts(&idle_392_frame(&mut app, &ctx, Vec::new())).is_empty());
+    app.open_idle_stop_sheet();
+    idle_392_frame(&mut app, &ctx, Vec::new());
+    let output = idle_392_frame(&mut app, &ctx, Vec::new());
+    let texts = painted_texts(&output);
+    for expected in [
+        tr("使っていないセッションを停止").to_owned(),
+        tf!("選択 {p0} / {p1} 件", p0 = 2, p1 = 2),
+        "first".to_owned(),
+        "second".to_owned(),
+    ] {
+        assert!(
+            texts.contains(&expected),
+            "シートに「{expected}」がありません: {texts:?}"
+        );
+    }
+    // The hours it names are the ones it goes by, and so are the agents.
+    let hours = format!("{} 時間", IDLE_STOP_AFTER_SECONDS / 3600);
+    assert!(
+        texts.iter().any(|text| {
+            [hours.as_str(), "Claude Code と Codex", "履歴から再開"]
+                .iter()
+                .all(|said| text.contains(said))
+        }),
+        "{texts:?}"
+    );
+    let row = |name: &str| drawn_text_rect(&output, |text| text == name).unwrap();
+    assert!(
+        row("first").top() < row("second").top(),
+        "古い順ではありません"
+    );
+
+    // A click on the name unticks the row; the button counts what is left.
+    let output = idle_392_click(&mut app, &ctx, "first");
+    assert!(
+        painted_texts(&output)
+            .iter()
+            .any(|text| text.ends_with(&tf!("{p0} 件を停止", p0 = 1))),
+        "{:?}",
+        painted_texts(&output)
+    );
+    idle_392_click(&mut app, &ctx, tr("すべて選択"));
+    idle_392_click(&mut app, &ctx, tr("選択を解除"));
+    assert_eq!(
+        app.idle_stop_sheet.as_ref().map(|sheet| sheet.chosen.len()),
+        Some(0)
+    );
+    // Nobody ticked: the button does nothing and the sheet stays.
+    idle_392_click(&mut app, &ctx, &tf!("{p0} 件を停止", p0 = 0));
+    assert!(app.idle_stop_sheet.is_some());
+    assert!(app.store.pending_cancellations.is_empty());
+
+    idle_392_click(&mut app, &ctx, "second");
+    idle_392_click(&mut app, &ctx, &tf!("{p0} 件を停止", p0 = 1));
+    assert!(
+        app.idle_stop_sheet.is_none(),
+        "停止したあともシートが残りました"
+    );
+    assert_eq!(app.store.pending_cancellations, vec![second]);
+    assert!(app.idle_stop_running());
+    wait_for_background_task(&mut app, &BackgroundKey::IdleStop, Duration::from_secs(20));
+    let status = |app: &OperonApp, id: Uuid| {
+        app.store
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| session.status.clone())
+    };
+    assert_eq!(status(&app, first), Some(SessionStatus::Active));
+    // Without tmux nothing can say the terminal is gone.
+    if tool_available("tmux") {
+        assert_eq!(status(&app, second), Some(SessionStatus::Cancelled));
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_sheet_closes_without_stopping_and_says_when_nobody_is_idle() {
+    let (root, mut app, first, second, _) = idle_392_app("idle-392-close");
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    app.open_idle_stop_sheet();
+    idle_392_frame(&mut app, &ctx, Vec::new());
+    idle_392_frame(
+        &mut app,
+        &ctx,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    );
+    assert!(app.idle_stop_sheet.is_none(), "Esc でシートが閉じません");
+    app.open_idle_stop_sheet();
+    idle_392_frame(&mut app, &ctx, Vec::new());
+    idle_392_click(&mut app, &ctx, tr("キャンセル"));
+    assert!(
+        app.idle_stop_sheet.is_none(),
+        "キャンセルでシートが閉じません"
+    );
+    assert!(app.store.pending_cancellations.is_empty());
+    assert!(!app.idle_stop_running());
+
+    for id in [first, second] {
+        working_278_settle(&mut app, id, AgentActivity::Working);
+    }
+    app.open_idle_stop_sheet();
+    idle_392_frame(&mut app, &ctx, Vec::new());
+    let texts = painted_texts(&idle_392_frame(&mut app, &ctx, Vec::new()));
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == tr("停止できるセッションはありません")),
+        "{texts:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_stops_the_terminals_after_every_cancellation_is_on_disk() {
+    // What is written is checked without tmux too, the terminals only with it.
+    let tmux = tool_available("tmux");
+    let (root, mut app, first, second, at) = idle_392_app("idle-392-tmux");
+    let mut names: Vec<String> = [first, second].map(managed_tmux_name).into();
+    names.retain(|_| tmux);
+    for name in &names {
+        start_empty_tmux_session(name, &root, &[]).unwrap();
+    }
+    // A cancellation that cannot be written stops nothing.
+    let data_file = app.data_file.clone();
+    let blocked = root.join("blocked");
+    fs::write(&blocked, "a file where the store's folder would be").unwrap();
+    app.data_file = blocked.join("store.json");
+    assert_eq!(app.stop_idle_sessions(&[first, second], at), 0);
+    assert!(app.store.pending_cancellations.is_empty());
+    assert!(!app.idle_stop_running());
+    for name in &names {
+        assert_eq!(tmux_state(name), TmuxState::Alive);
+    }
+
+    app.data_file = data_file.clone();
+    assert_eq!(app.stop_idle_sessions(&[first, second], at), 2);
+    assert_eq!(
+        load_store(&data_file).unwrap().pending_cancellations,
+        vec![first, second],
+        "停止の指示を先に保存していません"
+    );
+    // Its own stop button does not race the one under way.
+    app.stop_session(first);
+    assert!(!app
+        .background_tasks
+        .contains(&BackgroundKey::SessionStop(first)));
+    wait_for_background_task(&mut app, &BackgroundKey::IdleStop, Duration::from_secs(30));
+    if !tmux {
+        assert_eq!(app.store.pending_cancellations, vec![first, second]);
+        fs::remove_dir_all(&root).ok();
+        return;
+    }
+    for name in &names {
+        assert_eq!(tmux_state(name), TmuxState::Gone);
+    }
+    let saved = load_store(&data_file).unwrap();
+    assert!(saved.pending_cancellations.is_empty());
+    for session in &saved.sessions {
+        assert_eq!(session.status, SessionStatus::Cancelled);
+        assert!(session.native_session_id.is_some(), "再開できません");
+    }
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(
+            tf!(
+                "{p0} 件のセッションを停止しました。履歴から再開できます。",
+                p0 = 2
+            )
+            .as_str()
+        )
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_a_session_settled_or_unconfirmed_meanwhile_is_left_as_it_is() {
+    let (root, mut app, first, second, _) = idle_392_app("idle-392-settled");
+    // A poll settled `first`, and the person started it again.
+    app.store.pending_cancellations = vec![second];
+    app.finish_idle_stop(vec![
+        (first, Ok(())),
+        (second, Err("tmux が応答しません".to_owned())),
+    ]);
+    assert!(app
+        .store
+        .sessions
+        .iter()
+        .all(|session| session.status == SessionStatus::Active));
+    assert_eq!(app.store.pending_cancellations, vec![second]);
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("tmux が応答しません")),
+        "{:?}",
+        app.notice
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_a_long_list_keeps_its_buttons_inside_the_smallest_window() {
+    let (root, mut app, _, _, at) = idle_392_app("idle-392-long");
+    let sample = app.store.sessions[0].clone();
+    for index in 0..30 {
+        let mut session = sample.clone();
+        session.id = Uuid::new_v4();
+        working_278_settle(&mut app, session.id, AgentActivity::Idle);
+        idle_392_answered(
+            &mut app,
+            session.id,
+            Some(at - (4 + index) * IDLE_STOP_AFTER_SECONDS),
+        );
+        app.store.sessions.push(session);
+    }
+    // The English explanation is the longest of the three.
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            // `native_options` lets the window shrink to this.
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 540.0));
+            let ctx = egui::Context::default();
+            app.apply_appearance(&ctx);
+            app.open_idle_stop_sheet();
+            let mut frame = || {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(window),
+                        ..Default::default()
+                    },
+                    |ctx| app.ui_idle_stop_sheet(ctx),
+                )
+            };
+            frame();
+            frame();
+            let output = frame();
+            for wanted in [
+                tr("使っていないセッションを停止").to_owned(),
+                tr("キャンセル").to_owned(),
+                tf!("{p0} 件を停止", p0 = 32),
+            ] {
+                let drawn = drawn_text_rect(&output, |text| text.ends_with(&wanted))
+                    .unwrap_or_else(|| panic!("「{wanted}」が描かれていません"));
+                assert!(
+                    window.shrink(SPACE_LG).contains_rect(drawn),
+                    "「{wanted}」が窓からはみ出しています: {drawn:?}"
+                );
+            }
+        });
+    }
     fs::remove_dir_all(&root).ok();
 }
 
