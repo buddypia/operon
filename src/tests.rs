@@ -82090,6 +82090,7 @@ pub(crate) fn session_254_terminal_context() {
     );
     let (mut app, first, second) = app_with_two_sessions(&project_path);
     app.tools.tmux = true;
+    app.hook_settings.inherit_tab_folder = true;
     app.store.sessions[0].worktree_path = Some(worktree.clone());
     app.select_session(first);
     app.select_session(second);
@@ -82653,9 +82654,39 @@ fn session_273_split_fixture(root: &Path) -> (OperonApp, Uuid, PathBuf) {
 }
 
 #[test]
+pub(crate) fn session_273_new_tab_defaults_to_registered_root() {
+    let root = temporary_directory("session-273-root");
+    let (mut app, right, worktree) = session_273_split_fixture(&root);
+    app.tools.tmux = true;
+    session_273_every_cli(&mut app);
+    let project = app.store.projects[0].clone();
+    assert!(!app.hook_settings.inherit_tab_folder);
+    app.hook_settings = serde_json::from_str("{}").unwrap();
+    app.session_path_project = Some(project.id);
+    app.session_path_input = worktree.display().to_string();
+    let (selected, path) = app.workspace_pane_place(Some(right)).unwrap();
+    assert_eq!(selected.id, project.id);
+    assert!(path.is_empty());
+    let Ok(crate::launch_menu::PaneAgentLaunch::Start(start)) =
+        app.workspace_agent_launch(Some(right), "claude")
+    else {
+        panic!("expected a direct launch");
+    };
+    assert_eq!(start.worktree_path, project.path.canonicalize().unwrap());
+    assert_eq!(app.session_path_input, worktree.display().to_string());
+    app.hook_settings.inherit_tab_folder = true;
+    let saved = serde_json::to_string(&app.hook_settings).unwrap();
+    app.hook_settings = serde_json::from_str(&saved).unwrap();
+    let (_, inherited) = app.workspace_pane_place(Some(right)).unwrap();
+    assert!(same_folder(Path::new(&inherited), &worktree));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 pub(crate) fn session_273_agent_launch_uses_pane_and_remembered_options() {
     let root = temporary_directory("session-273-agent");
     let (mut app, right, worktree) = session_273_split_fixture(&root);
+    app.hook_settings.inherit_tab_folder = true;
     app.tools.tmux = true;
     session_273_every_cli(&mut app);
     app.recent_agent_settings.agents.insert(
@@ -82841,6 +82872,7 @@ pub(crate) fn session_273_agent_choice_reaches_the_launch() {
 pub(crate) fn session_273_dangerous_options_open_the_sheet() {
     let root = temporary_directory("session-273-danger");
     let (mut app, right, worktree) = session_273_split_fixture(&root);
+    app.hook_settings.inherit_tab_folder = true;
     // No tmux, so a launch that skipped the consent could never start a CLI:
     // it would stop at the missing-tmux notice and this test would fail.
     app.tools.tmux = false;

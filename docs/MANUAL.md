@@ -249,6 +249,8 @@ Other actions:
 
 ### The terminal pane
 
+New tabs opened with **+** or ⌘T start at the registered project root. To reuse the current session folder, enable folder inheritance under **Worktree & branch sync** in Settings.
+
 Each session tab and left-column row leads with its CLI's mark, its state a
 badge on the corner holding the state's mark (a running terminal shows none); the **+** right after the last tab
 asks what to start — a terminal or one of the agents — and
