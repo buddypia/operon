@@ -1,0 +1,16 @@
+# Change 396's evidence. F1: every action a client sends is one the host reads;
+# at the base, `digit_1` was not, and each choice was dropped in silence. F2: the
+# CLIs' own captured screens, where `y` + Enter took whatever the cursor was on.
+# I1 to I5: the keys, when none are pressed, the path to tmux, the answer to what
+# cannot be read, and the place of Enter and the arrows. I6 undoes each in turn.
+digest: "3d52bcebd766a453"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked remote_396_every_approval_action_a_client_sends_is_read
+  - F2 empirical-test :: cargo test --locked remote_396_approve_and_deny_answer_the_real_prompts
+  - I1 empirical-test :: cargo test --locked remote_396_a_choice_moves_the_cursor_there_and_confirms
+  - I2 empirical-test :: cargo test --locked remote_396_nothing_is_pressed_on_a_guess
+  - I3 empirical-test :: cargo test --locked remote_396_an_approval_reads_the_screen_it_answers
+  - I4 empirical-test :: cargo test --locked remote_396_a_command_the_host_cannot_read_is_answered_and_logged
+  - I5 empirical-test :: cargo test --locked remote_396_enter_and_the_arrows_never_scroll_away
+  - I6 empirical-mutation :: python3 docs/sdlc/changes/396-ios-choice-and-keypad/mutations.py

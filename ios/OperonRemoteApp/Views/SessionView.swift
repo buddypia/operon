@@ -475,11 +475,13 @@ struct SessionView: View {
         if manager.permissionMode.allowsChatAndApprove {
             VStack(spacing: 6) {
                 slashCommandBar
-                ScrollView(.horizontal, showsIndicators: false) {
+                keyRow {
                     HStack(spacing: 6) {
-                        approval("中断 (^C)", .ctrlC, OperonPalette.danger)
                         approval("Esc", .escape, OperonPalette.textMuted)
+                        approval("中断 (^C)", .ctrlC, OperonPalette.danger)
                         approval("モード切替 (⇧Tab)", .backTab, OperonPalette.accent)
+                    }
+                    HStack(spacing: 6) {
                         Button {
                             showingDetail = true
                         } label: {
@@ -488,8 +490,6 @@ struct SessionView: View {
                         }
                         .buttonStyle(.bordered)
                         .tint(OperonPalette.info)
-
-                        Divider().frame(height: 18)
 
                         ForEach(quickPresets, id: \.title) { preset in
                             Button(preset.title) {
@@ -502,7 +502,6 @@ struct SessionView: View {
                         }
                     }
                 }
-                .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
 
                 HStack(spacing: 8) {
                     TextField("エージェントへ指示を送信…", text: $composer, axis: .vertical)
@@ -688,7 +687,7 @@ struct SessionView: View {
                         manager.sendRawInput(composer + TerminalKeys.enter, sessionId: sessionId)
                         composer = ""
                     } label: {
-                        Image(systemName: "return")
+                        Image(systemName: "paperplane.fill")
                             .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.borderedProminent)
@@ -708,18 +707,14 @@ struct SessionView: View {
         } else if manager.permissionMode.allowsChatAndApprove {
             VStack(spacing: 6) {
                 slashCommandBar
-                ScrollView(.horizontal, showsIndicators: false) {
+                keyRow {
                     HStack(spacing: 6) {
-                        approval("承認 (y)", .approve, OperonPalette.success)
-                        approval("拒否 (n)", .deny, OperonPalette.danger)
-                        approval("1", .digit1, OperonPalette.accent)
-                        approval("2", .digit2, OperonPalette.accent)
-                        approval("3", .digit3, OperonPalette.accent)
-                        approval("↑", .up, OperonPalette.textMuted)
-                        approval("↓", .down, OperonPalette.textMuted)
-                        approval("Enter", .enter, OperonPalette.textMuted)
-                        approval("⇧Tab", .backTab, OperonPalette.textMuted)
+                        approval("承認", .approve, OperonPalette.success)
+                        approval("拒否", .deny, OperonPalette.danger)
+                    }
+                    HStack(spacing: 6) {
                         approval("Esc", .escape, OperonPalette.textMuted)
+                        approval("⇧Tab", .backTab, OperonPalette.textMuted)
                         approval("Ctrl+C", .ctrlC, OperonPalette.danger)
                     }
                 }
@@ -800,18 +795,19 @@ struct SessionView: View {
     }
 
     private var keyBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        keyRow {
             HStack(spacing: 6) {
-                toggleKey("Ctrl", isOn: $ctrl)
-                toggleKey("Alt", isOn: $alt)
                 key("Esc", TerminalKeys.escape)
                 key("Tab", TerminalKeys.tab)
                 key("⇧Tab", TerminalKeys.backTab)
-                key("←", TerminalKeys.left, repeats: true)
-                key("↑", TerminalKeys.up, repeats: true)
-                key("↓", TerminalKeys.down, repeats: true)
-                key("→", TerminalKeys.right, repeats: true)
-                key("⏎", TerminalKeys.enter)
+                key("Home", TerminalKeys.home)
+                key("End", TerminalKeys.end)
+                key("PgUp", TerminalKeys.pageUp, repeats: true)
+                key("PgDn", TerminalKeys.pageDown, repeats: true)
+            }
+            HStack(spacing: 6) {
+                toggleKey("Ctrl", isOn: $ctrl)
+                key("^C", "\u{03}", tint: OperonPalette.danger)
                 key("⌫", TerminalKeys.backspace, repeats: true)
                 PasteButton(payloadType: String.self) { strings in
                     let text = strings.joined(separator: "\n")
@@ -822,19 +818,50 @@ struct SessionView: View {
                 .controlSize(.small)
                 .tint(OperonPalette.bgElevated)
                 .accessibilityLabel("クリップボードから貼り付け")
-                key("^C", "\u{03}", tint: OperonPalette.danger)
+                toggleKey("Alt", isOn: $alt)
                 key("^D", "\u{04}")
                 key("^R", "\u{12}")
-                key("Home", TerminalKeys.home)
-                key("End", TerminalKeys.end)
-                key("PgUp", TerminalKeys.pageUp, repeats: true)
-                key("PgDn", TerminalKeys.pageDown, repeats: true)
                 key("/", "/")
                 key("|", "|")
                 key("~", "~")
             }
         }
+    }
+
+    /// Two scrolling rows of the keys used now and then, beside the ones used
+    /// all the time. Every mode of this screen puts them in the same place.
+    private func keyRow<Keys: View>(@ViewBuilder _ keys: () -> Keys) -> some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    keys().frame(height: NavigationPad.height / 2)
+                }
+            }
+            NavigationPad(hasSideways: manager.permissionMode.allowsFullControl, press: navigate)
+        }
+        .frame(height: NavigationPad.height)
         .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
+    }
+
+    private func navigate(_ key: NavigationPad.Key) {
+        keyTaps += 1
+        guard !manager.permissionMode.allowsFullControl else {
+            switch key {
+            case .up: type(TerminalKeys.up)
+            case .down: type(TerminalKeys.down)
+            case .left: type(TerminalKeys.left)
+            case .right: type(TerminalKeys.right)
+            case .enter: type(TerminalKeys.enter)
+            }
+            return
+        }
+        follow = true
+        switch key {
+        case .up: manager.sendApproval(.up, sessionId: sessionId)
+        case .down: manager.sendApproval(.down, sessionId: sessionId)
+        case .enter: manager.sendApproval(.enter, sessionId: sessionId)
+        case .left, .right: break
+        }
     }
 
     private func paste(_ text: String) {
