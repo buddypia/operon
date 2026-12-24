@@ -1,6 +1,6 @@
 # Screen: the sheet that stops unused sessions
 
-- **Status**: pending a person's approval
+- **Status**: approved by the person on 2026-12-24, from these two pictures
 
 `sheet.png` (Japanese, five sessions, one unticked) and `sheet-long-list.png`
 (English, 20 sessions), both at 760×540, the smallest the window gets: the real
