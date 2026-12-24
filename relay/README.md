@@ -76,18 +76,25 @@ npm run auth:set-password
 
 ### 2. Protect `/ws/host/*` with a Deploy Token (`RELAY_DEPLOY_TOKEN`)
 
-When owner authentication is enabled, `RELAY_DEPLOY_TOKEN` is mandatory so only your Mac can register host channels on your Worker URL. Store it securely via Keychain / `cf workers secrets bulk-edit --file` (never put secret values on command-line arguments) and paste the same secret into Operon → 設定 → リモート接続 → Relay deploy token (`X-Operon-Relay-Token`).
+When owner authentication is enabled, `RELAY_DEPLOY_TOKEN` is mandatory so only your Mac can register host channels on your Worker URL. Set it before the owner password if your Mac already uses this relay: once owner authentication is on, the Mac gets `403` until both sides hold the same token.
+
+```sh
+openssl rand -hex 32 | pbcopy   # a new token, on the clipboard only
+npx cf workers secrets update RELAY_DEPLOY_TOKEN --worker operon-remote-relay --type secret_text
+```
+
+`cf` asks for the value; paste it there (never put secret values on command-line arguments). Then paste the same token into Operon → **Settings → Remote access**, under **Deploy token (optional)**, and press **Save settings**; the Mac sends it as `X-Operon-Relay-Token`.
 
 ### 3. Zero-Payload Web Push Wakeup (VAPID)
 
 When configured, the host sends `control.push_notify` metadata when a session awaits approval, errors, or finishes; the Worker sends an **empty payloadless Web Push tickle** so mobile browsers wake up the PWA without ever sending task content through Apple/Google/Mozilla push services.
 
-Generate an ECDSA P-256 VAPID keypair locally with OpenSSL or Node, then upload secrets:
+Generate an ECDSA P-256 VAPID keypair locally with OpenSSL or Node, then upload secrets (`cf` asks for each value):
 
 ```sh
-npx cf workers secrets update operon-remote-relay --secret VAPID_PUBLIC_KEY
-npx cf workers secrets update operon-remote-relay --secret VAPID_PRIVATE_KEY
-npx cf workers secrets update operon-remote-relay --secret VAPID_SUBJECT
+npx cf workers secrets update VAPID_PUBLIC_KEY --worker operon-remote-relay --type secret_text
+npx cf workers secrets update VAPID_PRIVATE_KEY --worker operon-remote-relay --type secret_text
+npx cf workers secrets update VAPID_SUBJECT --worker operon-remote-relay --type secret_text
 ```
 
 - `VAPID_PUBLIC_KEY`: uncompressed 65-byte P-256 point encoded as Base64url (no padding).
