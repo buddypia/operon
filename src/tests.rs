@@ -132259,3 +132259,465 @@ pub(crate) fn relay_389_npm_run_dev_has_the_dev_server_cf_needs() {
         "relay/README.md does not say how to run the relay locally"
     );
 }
+
+/// Sends `event` through the bridge's own sender over a real socket and reads
+/// it back as the client would. `None` when nothing was sent; then the error
+/// the host kept is returned instead.
+fn remote_390_deliver(
+    event: &crate::remote::protocol::RemoteEvent,
+) -> (Option<crate::remote::protocol::RemoteEvent>, Option<String>) {
+    use crate::remote::crypto::{E2eeSession, EncryptedEnvelope};
+    use crate::remote::protocol::{RelayFrame, REMOTE_MAX_FRAME_BYTES};
+    use tungstenite::{protocol::Role, stream::MaybeTlsStream, Message, WebSocket};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host_stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (relay_stream, _) = listener.accept().unwrap();
+    let (channel, h2c, c2h) = ("c".repeat(64), [1u8; 32], [2u8; 32]);
+    let mut client = E2eeSession::new_client(channel.clone(), h2c, c2h, 0);
+    let relay = thread::spawn(move || {
+        let mut ws = WebSocket::from_raw_socket(relay_stream, Role::Server, None);
+        let Ok(Message::Text(text)) = ws.read() else {
+            return None;
+        };
+        assert!(text.len() <= REMOTE_MAX_FRAME_BYTES, "{} bytes", text.len());
+        let Ok(RelayFrame::PeerFrame { frame, .. }) = serde_json::from_str(&text) else {
+            panic!("not a peer frame");
+        };
+        let env: EncryptedEnvelope = serde_json::from_value(frame).unwrap();
+        Some(client.decrypt_json(&env).unwrap())
+    });
+    let mut last_error = None;
+    let mut session = E2eeSession::new_host(channel, h2c, c2h, 0);
+    let mut ws = WebSocket::from_raw_socket(MaybeTlsStream::Plain(host_stream), Role::Client, None);
+    crate::remote::bridge::send_encrypted_event(
+        &mut ws,
+        &mut last_error,
+        &Uuid::new_v4().to_string(),
+        &mut session,
+        event,
+    );
+    drop(ws);
+    (relay.join().unwrap(), last_error)
+}
+
+/// Hundreds of ended sessions made a snapshot the relay's frame limit refused,
+/// so the phone said it was connected and listed no project at all.
+#[test]
+pub(crate) fn remote_390_a_crowded_workspace_still_reaches_the_phone() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+    let project = Uuid::new_v4();
+    let entry = |index: usize, state: &str| AgentEntry {
+        id: Uuid::new_v4(),
+        project_id: project,
+        name: format!("リレー画面の調査 {index}"),
+        agent: "claude".to_owned(),
+        branch: Some("main".to_owned()),
+        folder: PathBuf::from("/tmp"),
+        tmux_name: format!("operon-{index}"),
+        state: state.to_owned(),
+        working_since: None,
+        context_percent: None,
+    };
+    // The store appends, so the oldest session is first: here it still runs.
+    let states = ["idle", "working"].into_iter().chain((2..600).map(|index| {
+        if index % 5 == 0 {
+            "failed"
+        } else {
+            "lost"
+        }
+    }));
+    let snapshot = AgentSnapshot {
+        written_at: 0,
+        projects: vec![AgentProject {
+            id: project,
+            name: "operon".to_owned(),
+            path: PathBuf::from("/tmp"),
+        }],
+        sessions: states
+            .enumerate()
+            .map(|(index, state)| entry(index, state))
+            .collect(),
+    };
+    let all: Vec<Uuid> = snapshot.sessions.iter().map(|session| session.id).collect();
+    let layout = RemoteLayout {
+        groups: vec![RemoteGroupEntry {
+            id: Uuid::new_v4(),
+            name: "Work".to_owned(),
+            projects: vec![project],
+        }],
+        project_order: vec![project],
+        archived_sessions: vec![all[1], all[599]],
+        ..RemoteLayout::default()
+    };
+    let mode = RemotePermissionMode::FullControl;
+    let (received, error) = remote_390_deliver(&snapshot_event(None, mode, &snapshot, &layout));
+    assert_eq!(error, None);
+    let Some(RemoteEvent::Snapshot {
+        projects,
+        sessions,
+        groups,
+        ..
+    }) = received
+    else {
+        panic!("the phone got no snapshot");
+    };
+    assert_eq!(projects.len(), 1);
+    assert_eq!(groups, layout.groups);
+    let kept: Vec<Uuid> = sessions.iter().map(|session| session.id).collect();
+    assert!(kept.len() > 100, "only {} sessions were kept", kept.len());
+    // Both running sessions, the archived one included, then the newest ended
+    // ones up to the archived last, all still in the store's order.
+    let mut expected = all[..2].to_vec();
+    expected.extend(&all[599 - (kept.len() - 2)..599]);
+    assert_eq!(kept, expected);
+
+    // A workspace that fits is sent whole.
+    let small = AgentSnapshot {
+        sessions: snapshot.sessions[..100].to_vec(),
+        ..snapshot
+    };
+    let (received, _) = remote_390_deliver(&snapshot_event(None, mode, &small, &layout));
+    assert!(matches!(
+        received,
+        Some(RemoteEvent::Snapshot { sessions, .. }) if sessions.len() == 100
+    ));
+}
+
+#[test]
+pub(crate) fn remote_390_an_event_too_big_to_send_is_reported() {
+    let (received, error) = remote_390_deliver(&crate::remote::protocol::RemoteEvent::Revoked {
+        reason: "x".repeat(60_000),
+    });
+    assert!(received.is_none());
+    assert_eq!(
+        error.as_deref(),
+        Some("outgoing relay frame exceeds size limit")
+    );
+}
+
+/// The log listed a refused frame from days ago with nothing to tell it from
+/// one refused just now.
+#[test]
+pub(crate) fn remote_390_the_audit_log_says_when_each_entry_happened() {
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-390-audit");
+        let mut app = test_app(root.join("store.json"));
+        app.remote_audit_entries = vec![AuditEntry {
+            timestamp: crate::now() - 4 * 86_400 - 60,
+            client_id: "phone".to_owned(),
+            device_name: "iPhone".to_owned(),
+            action: "decrypt_frame".to_owned(),
+            target_session: None,
+            allowed: false,
+            detail: "dropping peer".to_owned(),
+        }];
+        let palette = AppTheme::Dark.palette();
+        let context = egui::Context::default();
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(context.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| app.ui_settings_remote_audit_card(ui, &palette));
+            }));
+        }
+        let texts = painted_texts(output.as_ref().unwrap());
+        assert!(texts.iter().any(|text| text == "4日前"), "{texts:?}");
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// Change 393. The sheet offered five agents for a parallel run and the launch
+/// kept a list of three, so OpenCode and Grok Build were left out unsaid. Every
+/// agent a session can start with takes part.
+#[test]
+pub(crate) fn overlap_393_every_agent_on_the_sheet_joins_a_parallel_run() {
+    let offered: Vec<CliProvider> = crate::launch_menu::WORKSPACE_LAUNCH_CHOICES
+        .into_iter()
+        .filter_map(cli_provider_for_agent)
+        .collect();
+    assert_eq!(offered.len(), 5, "every choice but the terminal");
+    let reversed: Vec<CliProvider> = offered.iter().rev().copied().collect();
+    assert_eq!(parallel_arena_agents(&reversed), offered);
+}
+
+/// Change 393. The two that were left out, through the launch itself: a session
+/// each, on a worktree and a branch of its own.
+#[test]
+pub(crate) fn overlap_393_opencode_and_grok_start_in_parallel() {
+    let (mut app, mut project, root) = launch_screen_fixture("393-arena");
+    project.path = worktree_fixture_repository("393-arena-repo");
+    app.store.projects[0].path = project.path.clone();
+    // Queued behind another session, so no CLI and no tmux is started.
+    let mut parent = test_session(Uuid::new_v4(), SessionStatus::Active);
+    parent.project_id = project.id;
+    app.depends_on_input = Some(parent.id);
+    app.store.sessions.push(parent);
+    app.goal_input = "compare".into();
+    app.session_name_input = "race".into();
+    app.arena_mode_enabled = true;
+    app.arena_agents = vec![CliProvider::Grok, CliProvider::OpenCode];
+
+    app.launch_parallel_arena_sessions(&project);
+
+    let started: Vec<(&str, String)> = app.store.sessions[1..]
+        .iter()
+        .map(|session| {
+            let folder = session.worktree_path.as_ref().unwrap();
+            (
+                session.agent.as_str(),
+                git_in(folder, &["branch", "--show-current"]),
+            )
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            ("opencode", "feature/race-opencode".to_owned()),
+            ("grok", "feature/race-grok".to_owned()),
+        ],
+        "{:?}",
+        app.notice
+    );
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&project.path).ok();
+}
+
+/// A toolbar as crowded as it gets — six logins, a session waiting, a phone
+/// connected — drawn `width` wide with the fonts and spacing the app uses.
+/// Returns where the session tab ends, each chip's percentage, and the `+N`.
+#[cfg(test)]
+fn crowded_toolbar_393(width: f32) -> (f32, Vec<egui::Rect>, Vec<(String, egui::Rect)>) {
+    let root = temporary_directory("393-toolbar");
+    let mut app = test_app(root.join("store-v2.json"));
+    for index in 0..6 {
+        let account = AgentAccount {
+            id: Uuid::new_v4(),
+            agent: ["claude", "codex", "gemini"][index % 3].to_owned(),
+            name: format!("account-{index}"),
+            path: PathBuf::new(),
+            auth_mode: AccountAuthMode::Plan,
+            api_key_env: String::new(),
+            source_env: String::new(),
+            use_keychain: false,
+            badge: AccountBadge::Work,
+            color: AccountColor::Blue,
+        };
+        app.account_limits.insert(
+            UsageOwner {
+                agent: account.agent.clone(),
+                account: Some(account.id),
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 10.0 + index as f32,
+                        resets_at: Some(now() + 23 * 3600),
+                    }),
+                    seven_day: None,
+                },
+                std::time::Instant::now(),
+            ),
+        );
+        app.accounts.accounts.push(account);
+    }
+    app.attention_order = vec![Uuid::new_v4()];
+    app.remote_settings.enabled = true;
+    app.remote_status.active_clients = 1;
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 820.0),
+        )),
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(input.clone(), |ctx| app.ui_topbar(ctx));
+    let output = ctx.run_ui(input, |ctx| app.ui_topbar(ctx));
+    fs::remove_dir_all(&root).ok();
+    let sessions_tab = format!("{ICON_SHOW}  {}", tr("セッション"));
+    let tab = drawn_text_rect(&output, |text| text == sessions_tab).expect("the sessions tab");
+    let chips = drawn_text_rects(&output, |text| text.ends_with('%'));
+    let more = painted_text_rects(&output.shapes)
+        .into_iter()
+        .filter(|(text, _)| text.starts_with('+'))
+        .collect();
+    (tab.right(), chips, more)
+}
+
+/// Change 393. The usage chips take the room the toolbar has left: at the
+/// width the window opens at, with everything else on it showing, they ran
+/// over 「セッション」. What does not fit is counted in the `+N`.
+#[test]
+pub(crate) fn overlap_393_usage_chips_keep_clear_of_the_tabs() {
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for width in [1100.0, 1280.0, 1440.0, 2000.0] {
+                let (tab_right, chips, more) = crowded_toolbar_393(width);
+                let left = chips
+                    .iter()
+                    .chain(more.iter().map(|(_, rect)| rect))
+                    .map(|rect| rect.left())
+                    .fold(f32::INFINITY, f32::min);
+                // A chip's marks and bar, 40 points of them, are drawn left of
+                // its percentage.
+                let marks = if chips.is_empty() { 0.0 } else { 40.0 };
+                assert!(
+                    left - marks > tab_right,
+                    "{language:?} at {width}: usage starts at {left}, the tab ends at {tab_right}"
+                );
+                let hidden = 6 - chips.len();
+                let counted: Vec<&str> = more.iter().map(|(text, _)| text.as_str()).collect();
+                if hidden == 0 {
+                    assert!(counted.is_empty(), "{language:?} at {width}: {counted:?}");
+                } else if !(chips.is_empty() && counted.is_empty()) {
+                    assert_eq!(counted, [format!("+{hidden}")], "{language:?} at {width}");
+                }
+            }
+            let (_, chips, more) = crowded_toolbar_393(2000.0);
+            assert_eq!(
+                (chips.len(), more.len()),
+                (6, 0),
+                "{language:?}: room for all"
+            );
+        });
+    }
+}
+
+/// The side panel's tab row at `width`, with the fonts and spacing the app
+/// uses: each view's name with where it was drawn, the two buttons beside
+/// them, and the panel's right edge.
+#[cfg(test)]
+fn side_panel_tabs_393(width: f32) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>, f32, f32) {
+    let mut fixture = SessionTreeTestFixture::new("393-side-panel");
+    let session = fixture.normal_session.clone();
+    let app = &mut fixture.app;
+    app.session_prompt_turns.insert(
+        session.id,
+        (0..12)
+            .map(|turn| PromptTurn {
+                turn,
+                prompt: format!("request {turn}"),
+                timestamp: Instant::now(),
+                line: turn,
+                completed: true,
+            })
+            .collect(),
+    );
+    app.git_changes_cache.insert(
+        session.project_id,
+        Ok(GitChangesSnapshot {
+            status: String::new(),
+            files: (0..34)
+                .map(|index| ChangedFile {
+                    status: "M".into(),
+                    path: format!("file-{index}.rs"),
+                })
+                .collect(),
+        }),
+    );
+    dock_views_on(app, DockEdge::Right);
+    app.dock.sizes[DockEdge::Right.index()] = width;
+    app.select_session(session.id);
+    app.session_library_open = false;
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let window = egui::vec2(1280.0, 820.0);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window)),
+        ..Default::default()
+    };
+    let mut frame = || {
+        ctx.run_ui(input.clone(), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| app.ui_terminal_workspace(ui));
+        })
+    };
+    let _ = frame();
+    let output = frame();
+    let panel_left = window.x - width;
+    let drawn: Vec<(String, egui::Rect)> = painted_text_rects(&output.shapes)
+        .into_iter()
+        .filter(|(_, rect)| rect.left() >= panel_left && rect.top() < 120.0)
+        .collect();
+    let names = [
+        tr("ファイル").to_owned(),
+        tf!("会話 {count}", count = 12),
+        tf!("変更 {count}", count = 34),
+    ];
+    let tabs = names
+        .iter()
+        .filter_map(|name| {
+            drawn
+                .iter()
+                .find(|(text, _)| text.trim_start_matches(ICON_DRAG_HANDLE).trim() == name)
+                .cloned()
+        })
+        .collect();
+    // The fold mark is also drawn on the folders of the tree below.
+    let row = drawn
+        .iter()
+        .find(|(text, _)| text == ICON_RESTORE)
+        .map_or(f32::NAN, |(_, rect)| rect.center().y);
+    let buttons = drawn
+        .iter()
+        .filter(|(text, rect)| {
+            (text == ICON_RESTORE || text == ICON_DISCLOSURE_CLOSED)
+                && (rect.center().y - row).abs() < 4.0
+        })
+        .map(|(_, rect)| *rect)
+        .collect();
+    (tabs, buttons, panel_left, window.x)
+}
+
+/// Change 393. The side panel's names and its two buttons are drawn beside
+/// each other at every width the panel takes: at the one it opens at, the
+/// button that moves the panel was drawn over 「変更」.
+#[test]
+pub(crate) fn overlap_393_side_panel_tabs_keep_clear_of_the_buttons() {
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for width in [SIDEBAR_MIN_W, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W] {
+                let (tabs, buttons, left, right) = side_panel_tabs_393(width);
+                let at = format!("{language:?} at {width}");
+                assert_eq!(tabs.len(), 3, "{at}: a name was cut or left out: {tabs:?}");
+                assert_eq!(buttons.len(), 2, "{at}");
+                // One row at the width the panel opens at; the English names
+                // are too long for it, and wrap.
+                let one_row = tabs[0].1.top() == tabs[2].1.top();
+                if width == SIDEBAR_DEFAULT_W {
+                    assert_eq!(one_row, language != Language::En, "{at}: {tabs:?}");
+                }
+                if width == SIDEBAR_MAX_W {
+                    assert!(
+                        tabs.iter()
+                            .all(|(text, _)| text.starts_with(ICON_DRAG_HANDLE)),
+                        "{at}: there is room for the grips"
+                    );
+                }
+                for (index, (name, rect)) in tabs.iter().enumerate() {
+                    assert!(
+                        rect.left() >= left && rect.right() <= right,
+                        "{at}: {name} leaves the panel"
+                    );
+                    for other in buttons
+                        .iter()
+                        .chain(tabs[index + 1..].iter().map(|(_, rect)| rect))
+                    {
+                        // Each is a button that reaches past its text.
+                        let reach = egui::vec2(SPACE_XS, 0.0);
+                        assert!(
+                            !rect.expand2(reach).intersects(other.expand2(reach)),
+                            "{at}: {name} at {rect:?} is under {other:?}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
