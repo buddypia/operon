@@ -62594,7 +62594,7 @@ pub(crate) fn guard_stage_hook_enforces_readiness_on_worktree_change_not_change_
 /// (even if state.yaml itself was already committed on main and not modified on
 /// the branch), or when status is `done` with an unpassed readiness/screen gate
 /// or `machine pending` contract, across both Claude Code and Antigravity payloads.
-/// The rule itself is scripts/check-records.sh, which CI asks too (change 386).
+/// The rule itself is scripts/check-records.sh (change 386).
 #[test]
 pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
