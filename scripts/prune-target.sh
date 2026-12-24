@@ -7,13 +7,17 @@
 # causes target/ to grow to tens or hundreds of gigabytes over frequent test runs.
 # This script identifies and purges obsolete build artifacts while keeping the
 # latest build artifacts and dependencies intact.
+# Dependency units are never removed: nothing on disk says which one no later
+# build will use. `cargo clean` frees those of old versions and toolchains.
 #
 # With no flag it trims one directory (--target-dir, else CARGO_TARGET_DIR, else
-# <repo>/target); scripts/seed-target.sh relies on that. --all-worktrees trims
-# the target/ of every worktree `git worktree list` reports, and is what the
-# weekly launchd agent from scripts/install-prune-schedule.sh runs. --if-idle
-# stops without deleting anything further once a cargo or rustc process is seen.
-# Change 220.
+# <repo>/target). --all-worktrees trims the target/ of every worktree
+# `git worktree list` reports; `make wt.new` runs that, and so does the weekly
+# launchd agent from scripts/install-prune-schedule.sh. --if-idle stops without
+# deleting anything further once a cargo or rustc process is seen. Change 220.
+#
+# With any flags, a profile that cargo is building is left alone, and nothing
+# outside the target directories given is deleted. Change 388.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -106,6 +110,42 @@ build_is_running() {
   "$pgrep_command" -x cargo >/dev/null 2>&1 || "$pgrep_command" -x rustc >/dev/null 2>&1
 }
 
+# Deletes the paths in $2, one a line, and reports each as $1 with its size. One du
+# and one rm for all of them: a cargo that wants the profile waits meanwhile, and in
+# an AI CLI's shell rm is a wrapper script that takes seconds to start (change 388).
+prune_listed() {
+  local sizes kilobytes path verb="[dry-run] Would prune"
+  [ -n "$2" ] || return 0
+  sizes=$(printf '%s\n' "$2" | tr '\n' '\0' | xargs -0 du -sk || true)
+  if [ "$dry_run" -eq 0 ]; then
+    printf '%s\n' "$2" | tr '\n' '\0' | xargs -0 rm -rf
+    verb="Pruned"
+  fi
+  while IFS=$'\t' read -r kilobytes path; do
+    total_bytes=$((total_bytes + kilobytes * 1024))
+    pruned_count=$((pruned_count + 1))
+    echo "$verb $1: $path ($(format_bytes $((kilobytes * 1024))))"
+  done <<< "$sizes"
+}
+
+# Whether $1/$2 is a directory inside $1, and not a link that leads out of it.
+is_inside() {
+  [ -d "$1/$2" ] && [ "$(cd "$1/$2" && pwd -P)" = "$(cd "$1" && pwd -P)/$2" ]
+}
+
+# cargo holds <profile>/.cargo-build-lock for as long as it writes to that profile.
+# This takes the same lock, on descriptor $2, and never waits for it: a profile in
+# use is skipped, and a build that starts meanwhile waits until the pass is over.
+# Once it has the lock it holds it shared, so that a seed-target.sh that starts
+# meanwhile need not take a poorer source: that script notices when something it
+# copies is deleted.
+lock_profile() {
+  local lock="$1/.cargo-build-lock"
+  [ -f "$lock" ] || return 0
+  if [ "$2" -eq 8 ]; then exec 8<"$lock"; else exec 9<"$lock"; fi || return 1
+  perl -MFcntl=:flock -e 'open(my $lock, "<&=", shift) or exit 1; exit(flock($lock, LOCK_EX | LOCK_NB) && flock($lock, LOCK_SH) ? 0 : 1)' "$2"
+}
+
 # Trims one target directory. A directory that is not there is skipped with
 # `return`, never `exit`: one worktree without a target/ must not end a pass
 # over the rest.
@@ -125,11 +165,27 @@ prune_one() {
   fi
 
   local profile deps_dir test_binaries newest_binary newest_mtime bin mtime sz
-  local dsym dsz dfile inc_dir old_sessions session_dir
+  local dsym dsz dfile inc_dir
+
+  # The profiles this pass may change. A dry run changes nothing and takes no lock.
+  local profiles=() descriptor=8
+  for profile in debug release; do
+    if [ ! -d "$target_dir/$profile" ]; then
+      :
+    elif ! is_inside "$target_dir" "$profile"; then
+      echo "prune-target: $target_dir/$profile leads out of the target directory, skipped"
+    elif [ "$dry_run" -eq 0 ] && ! lock_profile "$target_dir/$profile" "$descriptor"; then
+      echo "prune-target: $target_dir/$profile is in use, skipped"
+    else
+      profiles+=("$profile")
+    fi
+    descriptor=9
+  done
+  [ "${#profiles[@]}" -gt 0 ] || return 0
 
   # 1. Prune obsolete test executables and dSYM directories under deps/
   # Find test executables matching `operon-*` (excluding .d, .rmeta, .rlib)
-  for profile in debug release; do
+  for profile in "${profiles[@]}"; do
     deps_dir="$target_dir/$profile/deps"
     [ -d "$deps_dir" ] || continue
 
@@ -179,7 +235,7 @@ prune_one() {
           # Associated .d file if present
           dfile="${bin}.d"
           if [ -f "$dfile" ]; then
-            rm -f "$dfile" 2>/dev/null || true
+            [ "$dry_run" -eq 1 ] || rm -f "$dfile" 2>/dev/null || true
           fi
         fi
       done <<< "$test_binaries"
@@ -187,81 +243,71 @@ prune_one() {
   done
 
   # 2. Prune old incremental compilation directories older than 7 days
-  for profile in debug release; do
+  for profile in "${profiles[@]}"; do
     inc_dir="$target_dir/$profile/incremental"
     [ -d "$inc_dir" ] || continue
 
     # Find sessions inside incremental directory older than 7 days
-    old_sessions=$(find "$inc_dir" -mindepth 2 -maxdepth 2 -type d -mtime +7 2>/dev/null || true)
-    if [ -n "$old_sessions" ]; then
-      while IFS= read -r session_dir; do
-        [ -n "$session_dir" ] || continue
-        sz=$(get_size_bytes "$session_dir")
-        total_bytes=$((total_bytes + sz))
-        pruned_count=$((pruned_count + 1))
-        if [ "$dry_run" -eq 1 ]; then
-          echo "[dry-run] Would prune old incremental session: $session_dir ($(format_bytes "$sz"))"
-        else
-          rm -rf "$session_dir"
-          echo "Pruned old incremental session: $session_dir ($(format_bytes "$sz"))"
-        fi
-      done <<< "$old_sessions"
-    fi
+    prune_listed "old incremental session" \
+      "$(find "$inc_dir" -mindepth 2 -maxdepth 2 -type d -mtime +7 2>/dev/null)"
   done
 
-  # 3. Superseded units in Cargo's build-dir layout (change 348). Since cargo
-  # 1.100 a unit lives in <profile>/build/<package>/<hash>/{fingerprint,out}
-  # and <profile>/deps/ is gone, so steps 1-2 found nothing while one worktree's
-  # target/ reached 54 GB. A dependency bump, a toolchain update or a feature
-  # change gives every affected unit a new hash and never removes the old one.
-  # A unit goes when it was last built over 7 days ago AND its package has a
-  # unit built more than a day after it: a package nobody rebuilt keeps all of
-  # its units, so a stable dependency is never taken from a build that uses it.
-  # A unit's build time is the newest file in its fingerprint/, which cargo
-  # rewrites on every build of the unit and leaves alone while it is fresh. One
-  # find and one stat batch per profile: a stat per file took over a minute.
-  local build_dir unit cutoff
-  cutoff=$(( $(date +%s) - 7 * 86400 ))
-  for profile in debug release; do
-    build_dir="$target_dir/$profile/build"
-    [ -d "$build_dir" ] || continue
-    while IFS= read -r unit; do
-      [ -n "$unit" ] || continue
-      sz=$(get_size_bytes "$unit")
+  # 3. Object files of replaced builds (change 388). On macOS a debug build's
+  # line tables stay in the object files beside the program, and since rustc 1.88
+  # their names carry an id of the run that wrote them. Rebuilding the crate so
+  # leaves the previous 256 behind every time (rust-lang/rust#161824):
+  # 3,584 files beside one test program.
+  local out stale count
+  for profile in "${profiles[@]}"; do
+    is_inside "$target_dir" "$profile/build/operon" || continue
+    while IFS= read -r out; do
+      stale=$(stale_objects "$out" || true)
+      [ -n "$stale" ] || continue
+      sz=$(printf '%s\n' "$stale" | sed -n 1p)
+      stale=$(printf '%s\n' "$stale" | sed 1d)
+      count=$(printf '%s\n' "$stale" | wc -l | tr -d ' ')
       total_bytes=$((total_bytes + sz))
-      pruned_count=$((pruned_count + 1))
+      pruned_count=$((pruned_count + count))
       if [ "$dry_run" -eq 1 ]; then
-        echo "[dry-run] Would prune superseded unit: $unit ($(format_bytes "$sz"))"
+        echo "[dry-run] Would prune $count object file(s) of replaced builds: $out ($(format_bytes "$sz"))"
       else
-        rm -rf "$unit"
-        echo "Pruned superseded unit: $unit ($(format_bytes "$sz"))"
+        printf '%s\n' "$stale" | tr '\n' '\0' | xargs -0 rm -f
+        echo "Pruned $count object file(s) of replaced builds: $out ($(format_bytes "$sz"))"
       fi
-    done < <(superseded_units "$build_dir" "$cutoff")
+    done < <(find "$target_dir/$profile/build/operon" -mindepth 2 -maxdepth 2 -type d -name out)
   done
+  exec 8<&- 9<&-
 }
 
-# Prints each <build>/<package>/<hash> unit last built before $2 whose package
-# has a unit built more than a day after it.
-superseded_units() {
-  local stat_format=(-f '%m %N') stat_command=/usr/bin/stat
-  [ -x "$stat_command" ] || { stat_command=stat; stat_format=(-c '%Y %n'); }
-  find "$1" -mindepth 4 -maxdepth 4 -type f -path '*/fingerprint/*' \
-      -exec "$stat_command" "${stat_format[@]}" {} + 2>/dev/null |
-    awk -v cutoff="$2" '
-      {
-        mtime = $1 + 0
-        unit = substr($0, length($1) + 2)
-        sub(/\/fingerprint\/[^\/]*$/, "", unit)
-        package = unit
-        sub(/\/[^\/]*$/, "", package)
-        if (mtime > built[unit]) built[unit] = mtime
-        if (mtime > newest[package]) newest[package] = mtime
-        owner[unit] = package
-      }
-      END {
-        for (unit in built)
-          if (built[unit] < cutoff && built[unit] < newest[owner[unit]] - 86400) print unit
-      }'
+# Prints the object files in $1 that belong to no run the program there was linked
+# from: first the bytes their removal frees, then one path a line. The program's
+# own map (the OSO entries) names the files a backtrace reads. Prints nothing when
+# there is one run only, or when the map names none of the files that are there.
+# An object that did not change is a hard link to the last run's, and to rustc's
+# incremental cache, so its bytes count only once every link to them goes.
+stale_objects() {
+  local objects
+  objects=$(find "$1" -maxdepth 1 -type f -name 'operon*.rcgu.o' -exec /usr/bin/stat -f '%i %l %z %N' {} +)
+  [ -n "$objects" ] || return 0
+  [ "$(printf '%s\n' "$objects" | awk -F. '{ print $(NF - 2) }' | sort -u | wc -l)" -gt 1 ] || return 0
+  {
+    find "$1" -maxdepth 1 -type f -perm +111 ! -name '*.*' -exec nm -pa {} \; 2>/dev/null | grep -F ' OSO '
+    printf '%s\n' "$objects" | sed 's/^/object /'
+  } | awk -F. '
+    !/\.rcgu\.o$/ { next }
+    { run = $(NF - 2); split($0, field, " ") }
+    field[1] != "object" { linked[run] = 1; next }
+    run in linked { named = 1; next }
+    {
+      stale[++count] = substr($0, length(field[1] field[2] field[3] field[4]) + 5)
+      gone[field[2]]++; links[field[2]] = field[3]; bytes[field[2]] = field[4]
+    }
+    END {
+      if (!named || !count) exit
+      for (inode in gone) if (gone[inode] == links[inode]) freed += bytes[inode]
+      printf "%.0f\n", freed
+      for (i = 1; i <= count; i++) print stale[i]
+    }'
 }
 
 finish() {

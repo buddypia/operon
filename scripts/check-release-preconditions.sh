@@ -59,7 +59,7 @@ fail() { printf '%s\n' "$1"; exit 1; }
 #
 # Derived the same way scripts/package-macos.sh derives them, rather than typed
 # out again: a guard that restates the value it guards goes blind on the rename it
-# exists to survive (lesson 004).
+# exists to survive.
 dist_dir="${OPERON_DIST_DIR:-$repo_root/dist}"
 expected_staged="$dist_dir/Operon.app"
 expected_bundle="/Applications/Operon.app"

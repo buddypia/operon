@@ -3,7 +3,7 @@
 # review.yaml, and printed as `round N of M` on every run.
 #
 # This is change 064's review-round ceiling. It is in a file of its own, and the
-# reason is the whole of lesson 039: for one commit it was a sixth positional
+# reason is what it did elsewhere: for one commit it was a sixth positional
 # value in docs/sdlc/routes.yaml, and that made every route in that table
 # unreadable to the gate which actually judges a commit.
 #
@@ -35,7 +35,7 @@
 # edit made to satisfy a nit voids the approval the nit arrived with and buys
 # another round — which produces another nit. Change 060 spent nineteen rounds
 # inside that, and its last behaviour change was round 17. Two rules end it
-# together: REVIEW.md forbids taking a nit in the round it is raised, and this
+# together: a nit is not taken in the round it is raised, and this
 # number bounds the rounds an Important finding can legitimately buy. Neither
 # alone is enough — the first leaves a reviewer free to raise an Important every
 # round, and the second would otherwise be spent on prose.
@@ -56,7 +56,7 @@ rounds:
   # which is worth a third round in a way a refactor is not.
   security: "3"
 
-  # One. A second round on a document is the case lesson 038 is about: prose is
+  # One. A second round on a document buys nothing: prose is
   # a nit, and a nit is carried rather than taken.
   docs: "1"
 

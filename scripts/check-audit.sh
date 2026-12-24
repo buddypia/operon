@@ -42,7 +42,7 @@ while IFS= read -r line; do
   crate=${line%% *}
   # A here-string, not a pipe: under `pipefail` a `grep -q` that stops at its
   # first match can hand the pipeline printf's SIGPIPE, and a match reads as a
-  # miss. Entry 018 in docs/sdlc/lessons.md.
+  # miss.
   if grep -qxF "$crate" <<< "$built"; then
     echo "built for macOS: $line"
     status=1

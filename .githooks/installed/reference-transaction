@@ -15,6 +15,9 @@
 # other worktree ran, and nothing said so. A trampoline cannot be downgraded by
 # the branch that installs it, because it decides nothing.
 set -uo pipefail
+# git calls this for every state an update goes through, and the gate judges in
+# one of them. The other calls end here instead of after the lookups (change 388).
+[ "${1:-}" = prepared ] || exit 0
 # `git replace` rewrites what every later `git` call sees: a replacement object
 # can give a commit a different tree, so the diff this gate judges is not the
 # diff the repository keeps. The refs live in `refs/replace/*` and a clone
@@ -28,10 +31,6 @@ export GIT_NO_REPLACE_OBJECTS=1
 export GIT_GRAFT_FILE=/dev/null
 # The graft deprecation hint git 2.56 prints on every call; scripts/check-review.sh.
 export GIT_ADVICE=0
-common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-main=""
-[ -n "$common" ] && main=$(dirname "$common")
-here=$(git rev-parse --show-toplevel 2>/dev/null)
 # Whole, not merely present: a zero-byte hook exits 0 and would pass
 # everything, and so would a prefix cut at a statement boundary — so the hook's
 # last line has to be there.
@@ -43,14 +42,16 @@ whole() { [ -s "$1" ] && [ "$(tail -n 1 "$1")" = '# operon: end of .githooks/ref
 # of every worktree, which is the downgrade the trampoline exists to prevent.
 # The committed hook judges the change that lands its successor.
 if committed=$(git show refs/heads/main:.githooks/reference-transaction 2>/dev/null) \
-  && [ "$(printf '%s\n' "$committed" | tail -n 1)" = '# operon: end of .githooks/reference-transaction' ]; then
+  && [ "${committed##*$'\n'}" = '# operon: end of .githooks/reference-transaction' ]; then
   exec bash -c "$committed" reference-transaction "$@"
 fi
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+main=${common%/*}
+here=$(git rev-parse --show-toplevel 2>/dev/null)
 for tracked in "$main/.githooks/reference-transaction" "$here/.githooks/reference-transaction"; do
   whole "$tracked" && exec bash "$tracked" "$@"
 done
 
-[ "${1:-}" = prepared ] || exit 0
 zero=0000000000000000000000000000000000000000
 while read -r old new ref; do
   case "$ref" in refs/heads/*|HEAD) ;; *) continue ;; esac

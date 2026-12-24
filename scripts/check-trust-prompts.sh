@@ -352,7 +352,7 @@ probe() {
     unwrapped=$(printf '%s' "$lower" | tr '\n\t' '  ' | tr -s ' ')
     # `markers` only. The affirmative options are deliberately not searched
     # here: `yes, continue` is what Codex offers when it wants to run a command,
-    # and treating it as recognition is the exact defect lesson 021 records —
+    # and treating it as recognition is the defect this script polices —
     # which would be worth little if the script written to police it repeated it.
     marker=$(first_match "$markers" "$unwrapped")
     [ -n "$marker" ] && break
@@ -433,7 +433,7 @@ fi
 # which is why the two are counted separately. Without this the script reports
 # `0 of 3 observed, all answerable`, exit 0, on a machine with no agent CLI at
 # all: the "a check that can only pass is not a check" shape its own header
-# cites from lesson 007.
+# names.
 # Every installed CLI has to have been counted exactly once, as observed or as
 # silent. Three early returns in `probe` were each fixed after being named one at
 # a time — `git init`, `new-session`, `mktemp` — and each time the symptom was

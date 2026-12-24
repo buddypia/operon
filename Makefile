@@ -1,6 +1,10 @@
 # --- worktree-isolation (auto-managed targets) ---
 .PHONY: wt.new wt.run
 
+# make starts $(SHELL) for a recipe line with a quote, a bracket or a redirection in it.
+# /bin/sh took 1-4 s to start where /bin/bash took 0.1 s (medians, change 388).
+wt.new wt.run: SHELL := /bin/bash
+
 wt.new:
 	@if [ -z "$(BR)" ]; then \
 		echo "❌ wt.new: BR=<branch> required. Example: make wt.new BR=feature/<task>"; \
@@ -10,6 +14,7 @@ wt.new:
 	@node .claude/scripts/worktree-new.mjs --branch $(BR) $(if $(BASE),--base $(BASE)) $(if $(DRY),--dry-run)
 	@$(if $(DRY),true,bash scripts/seed-target.sh "$(BR)")
 	@$(if $(DRY),true,bash scripts/prune-landed-worktrees.sh)
+	@$(if $(DRY),true,nohup bash scripts/prune-target.sh --all-worktrees >>"$$HOME/Library/Logs/operon-prune-target.log" 2>&1 &)
 	@$(if $(DRY),true,bash scripts/scan-notice.sh)
 
 wt.run:

@@ -2,10 +2,12 @@
 # Is every approval a change claims backed by a line in its ledger, and which
 # kinds of automatic approval has an escape taken back to a person?
 #
-# Change 082. `.claude/skills/sdlc/references/approval.md` is the rule: an
-# artifact that is not a significant decision is approved by an evaluator that
-# did not write it, and every verdict — automatic, a person's, or an escape — is
-# one line in `approvals.log` in the change directory:
+# Change 082. This file is the rule as well as its check: an artifact that is not
+# a significant decision is approved by an evaluator that did not write it, and
+# every verdict — automatic, a person's, or an escape — is one line in
+# `approvals.log` in the change directory. `scripts/change.py approve` writes the
+# `approve` lines; any other verdict is added by hand, its digest the one on the
+# line it answers, or from --digest:
 #
 #   <utc> <by> <category> <artifact> <digest> <verdict> <reason...>
 #
@@ -20,8 +22,10 @@
 #
 #   bash scripts/check-approvals.sh <change-dir>...    findings; exit 1 on any
 #   bash scripts/check-approvals.sh --summary <change-dir>...   one line, or nothing
+#   bash scripts/check-approvals.sh --stop <change-dir>...   that line, empty or not, then the findings
 #   bash scripts/check-approvals.sh --metrics          three counts for harness-metrics
 #   bash scripts/check-approvals.sh --list [category]  every ledger line, for sampling
+#   bash scripts/check-approvals.sh --digest <artifact>   what a line about that file carries
 #
 #   exit 0 clean, 1 findings, 64 usage
 set -uo pipefail
@@ -233,10 +237,15 @@ unbacked_claims() {
 
 mode=check
 case "${1:-}" in
+  --digest)
+    [ -f "${2:-}" ] || { echo "no such artifact: ${2:-}" >&2; exit 64; }
+    digest "$2"
+    exit 0 ;;
   --summary) mode=summary; shift ;;
+  --stop) mode=stop; shift ;;
   --metrics) mode=metrics; shift ;;
   --list) mode=list; shift ;;
-  --*|"") echo "usage: check-approvals.sh <change-dir>... | --summary <change-dir>... | --metrics | --list [category]" >&2; exit 64 ;;
+  --*|"") echo "usage: check-approvals.sh <change-dir>... | --summary <change-dir>... | --stop <change-dir>... | --metrics | --list [category] | --digest <artifact>" >&2; exit 64 ;;
 esac
 
 verdicts=$(judge)
@@ -258,8 +267,8 @@ for arg in "$@"; do
   wanted="$wanted $change"
 done
 
-if [ "$mode" = summary ]; then
-  [ -n "$wanted" ] || exit 0
+summary() {
+  [ -n "$wanted" ] || return 0
   printf '%s\n' "$verdicts" | awk -F'\t' -v wanted="$wanted " '
     $1 == "SEEN" && index(wanted, " " $2 " ") {
       if ($3 == "auto" && $5 == "approve" && $6 != "shadow") { auto++; per[$4]++ }
@@ -275,8 +284,11 @@ if [ "$mode" = summary ]; then
       printf "自動承認 %d 件%s · 人へ %d · 逃れ %d · 降格中 %s — bash scripts/check-approvals.sh --list で抜き取り確認できます\n",
         auto, (kinds == "" ? "" : "（" kinds "）"), person, escapes, (demoted == "" ? "なし" : demoted)
     }'
-  exit 0
-fi
+}
+case "$mode" in
+  summary) summary; exit 0 ;;
+  stop) printf '%s\n' "$(summary)" ;;
+esac
 
 touched=$(touched_paused)
 findings=""
