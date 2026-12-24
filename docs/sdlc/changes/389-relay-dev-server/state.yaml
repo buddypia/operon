@@ -1,0 +1,46 @@
+# The state of change 389. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+#
+# Reported by the person (2026-12-24): `npm run dev` in relay/ stopped with "No
+# Cloudflare dev server is installed". `cf dev` (cf 1.1.0) only starts the dev
+# server a project declares, `@cloudflare/vite-plugin` or `wrangler`, and
+# relay/package.json declared neither. `npm run build` never showed it, because
+# scripts/build.mjs does not go through cf.
+#
+# The relay now declares the plugin, which reads the cloudflare.config.ts the
+# relay already has. Wrangler was not taken: relay/README.md promises the relay
+# needs none, and cf refuses a project that declares both. Development only:
+# what `npm run deploy` uploads still comes from scripts/build.mjs.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "1 3"
+  questions: "2 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "none"
+  remaining: "none"
+
+resume: "Lands through a pull request once CI passes, on the person's instruction (2026-12-24, 「はい。最後まで終えてから片付けて」)."
+
+contract:
+  three-gates: "machine passed cargo fmt --check clean; cargo clippy --locked -- -D warnings clean; the relay_389 test passes; relay typecheck, 8 node tests, build and cf deploy --dry-run --prebuilt pass; CI runs the whole suite on the branch head and the merge waits for it"
+  bands: "machine passed bash scripts/check-bands.sh exits 0 with main's three breaches (largest_module_lines diagnose, modules and approval_escapes warn); this change adds no module, unsafe block or approval escape"
+  release-binary: "machine passed no: relay/, CHANGELOG.md and src/tests.rs are not release sources, so the installed application stays current"
+  dev-server-runs: "machine passed npm run dev served / and /api/health with 200, headless Chrome drew the pairing page with 0 console errors, and a scripted host and client exchanged frames both ways over /ws/host and /ws/client; pairing with the real application was not tried"
+  failing-test-first: "machine passed the mutation the-relay-declares-no-dev-server takes the plugin back out of relay/package.json, as on main, and the relay_389 test fails"
+  guards-verified-by-mutation: "machine passed 5 of 5 caught: python3 docs/sdlc/changes/389-relay-dev-server/mutations.py"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"
