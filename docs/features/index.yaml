@@ -92,8 +92,8 @@ features:
     screen: session
     domain: sessions
     summary: セッションを停止・再試行・会話 ID から再開・削除・順番待ちにし、アプリを再起動しても tmux の作業を失わない。
-    paths: src/tmux.rs src/app/relaunch.rs src/cli.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs
-    keywords: stop retry resume restart tmux queue lifecycle relaunch 停止 再試行 再開
+    paths: src/tmux.rs src/app/relaunch.rs src/app/idle_stop.rs src/cli.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs
+    keywords: stop retry resume restart tmux queue lifecycle relaunch idle unused 停止 再試行 再開 一括停止
     manual: 停止・再試行・再開・閉じる
 
   - id: status-detection

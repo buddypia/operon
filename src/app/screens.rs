@@ -239,7 +239,7 @@ impl OperonApp {
     /// shortcut typed into the label any more. That was a place the application
     /// told a person which key to press and was under no obligation to be
     /// right; the chord is now read from the map the frame loop listens with.
-    pub(crate) fn palette_actions() -> [(&'static str, &'static str, &'static str); 11] {
+    pub(crate) fn palette_actions() -> [(&'static str, &'static str, &'static str); 12] {
         [
             (
                 "New session",
@@ -281,6 +281,12 @@ impl OperonApp {
             (
                 "Send to idle agents",
                 tr("アイドル中のエージェントへ送信…"),
+                "",
+            ),
+            // Change 392.
+            (
+                "Stop unused sessions",
+                tr("使っていないセッションを停止…"),
                 "",
             ),
         ]
@@ -593,6 +599,7 @@ impl OperonApp {
             PaletteKind::Action("Scan a workspace") => self.choose_workspace_folder(),
             PaletteKind::Action("Open the keymap file") => self.open_keymap_file(),
             PaletteKind::Action("Send to idle agents") => self.open_broadcast_sheet(),
+            PaletteKind::Action("Stop unused sessions") => self.open_idle_stop_sheet(),
             PaletteKind::Action(_) => {}
             PaletteKind::Session(session_id) => self.open_session_in_terminal(*session_id),
             PaletteKind::Project(project_id) => self.open_project_detail(*project_id),

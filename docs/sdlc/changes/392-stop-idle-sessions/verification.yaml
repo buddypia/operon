@@ -1,0 +1,19 @@
+# Change 392's evidence. R1: who is listed and in what order. R2: what a stop
+# could lose is left out. R3: the age is the last answer's own time. R4: the
+# palette row opens the sheet. R5, R6: the sheet stops the ticked ones only, or
+# nobody. R7: a long list leaves its buttons on screen. I1: every cancellation is
+# on disk before a terminal ends. I2: a session settled or unconfirmed meanwhile
+# is left as it is. I3 undoes each part in turn.
+digest: "de2cb49ffed06375"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked idle_392_lists_a_session_a_day_after_its_last_answer_longest_unused_first
+  - R2 empirical-test :: cargo test --locked idle_392_leaves_out_whatever_a_stop_could_lose_or_break
+  - R3 empirical-test :: cargo test --locked idle_392_the_meter_reads_when_the_last_answer_was_written
+  - R4 empirical-test :: cargo test --locked idle_392_palette_opens_the_sheet_with_everyone_ticked
+  - R5 empirical-test :: cargo test --locked idle_392_sheet_shows_who_stops_and_stops_only_the_ticked
+  - R6 empirical-test :: cargo test --locked idle_392_sheet_closes_without_stopping_and_says_when_nobody_is_idle
+  - R7 empirical-test :: cargo test --locked idle_392_a_long_list_keeps_its_buttons_inside_the_smallest_window
+  - I1 empirical-test :: cargo test --locked idle_392_stops_the_terminals_after_every_cancellation_is_on_disk
+  - I2 empirical-test :: cargo test --locked idle_392_a_session_settled_or_unconfirmed_meanwhile_is_left_as_it_is
+  - I3 empirical-mutation :: python3 docs/sdlc/changes/392-stop-idle-sessions/mutations.py

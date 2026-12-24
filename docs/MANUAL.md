@@ -231,6 +231,14 @@ Other actions:
   stopped first; files and worktrees are never deleted.
 - **ターミナルを閉じる** (Close terminal) removes the leftover terminal of a
   finished or failed session.
+- **使っていないセッションを停止…** (Stop unused sessions…), in the command
+  palette (⌘K), lists the Claude Code and Codex sessions of every project whose
+  last answer is more than 24 hours old, longest unused first. All are ticked
+  as it opens: untick what you want to keep and press the stop button to stop
+  the rest at once and free their memory. Each conversation can be resumed from
+  **History**. A session is not listed while it works or waits for you, is
+  pinned, has a server running in its folder, has another session queued behind
+  it, or has no conversation to resume. Operon never stops them by itself.
 - Closing a session's tab (its ✕, or ⌘W) takes it off the screen; the
   agent keeps running and the session stays in the list. ⇧⌘T reopens it.
   A plain terminal that is only a shell waiting at its prompt ends with its
