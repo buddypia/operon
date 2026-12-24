@@ -1,0 +1,1 @@
+2026-12-24T10:45:35Z person gate-configuration state.yaml 9b71ee891cb4615b approve 「削除を認める」: the choice of 2026-12-24 to the question whether the tests of scripts/run-evals.sh, which change 387 removes with the script, may go (2,078 to 2,068 tests).

@@ -104,7 +104,7 @@
       "git\\s+fetch(?:\\s+(?:-q|--quiet|-p|--prune))*(?:\\s+origin(?:\\s+(?:-q|--quiet|-p|--prune|(?![-+])[\\w./-]+))*)?\\s*$",
       "osascript[ \\t]+-e[ \\t]+tell application \"Operon\" to quit[ \\t]*$",
       "open[ \\t]+/Applications/Operon\\.app[ \\t]*$",
-      "bash\\s+scripts/(?:package-macos|replace-macos-bundle|check-installed-build|check-readiness|check-bands|harness-metrics|run-evals|check-review|check-landing|check-records|ci-verified|wait-ci|check-transcript-vocabulary|check-approvals)\\.sh",
+      "bash\\s+scripts/(?:package-macos|replace-macos-bundle|check-installed-build|check-readiness|check-bands|harness-metrics|check-review|check-landing|check-records|ci-verified|wait-ci|check-transcript-vocabulary|check-approvals)\\.sh",
       "bash\\s+scripts/prune-target\\.sh\\s+--dry-run(?:\\s+(?:--all-worktrees|--if-idle|--target-dir\\s+\\S+))*\\s*$",
       "bash\\s+scripts/operon-channel\\.sh(?:\\s+(?:status|help|--help|-h))?\\s*$",
       "git\\s+ls-remote(?:\\s+(?:-q|--quiet|-h|--heads|-t|--tags|--refs|-b|--branches))*\\s+origin(?:[ \\t]+(?!-)[\\w./*\\[\\]-]+)*[ \\t]*$",
