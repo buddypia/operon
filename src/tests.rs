@@ -50902,6 +50902,24 @@ pub(crate) fn importing_a_hook_never_reads_its_stdin() {
     }
 }
 
+/// Change 385. A Bash call runs its four node guards in one process
+/// (`.cli/_run-guards.mjs`), and three shell hooks end early on a command they
+/// cannot refuse. Neither may change an answer: the script asks every sample
+/// both ways, in a repository of its own, and fails where they differ.
+#[test]
+pub(crate) fn hooks_385_shortcuts_decide_what_the_long_way_decides() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut command = node_in(&root);
+    command.arg("scripts/test-bash-hooks.mjs");
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(900))
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    assert!(
+        output.status.success(),
+        "Bash フックの近道が、近道なしの場合と違う判断をしました: {}",
+        both_streams(&output)
+    );
+}
+
 /// Change 080. A session that carries `GIT_DIR` and `GIT_WORK_TREE` ran
 /// `cleanup-worktree` on a merged worktree, and the branch it read in that
 /// worktree's directory was the session's: `main`. git reads the pointers
