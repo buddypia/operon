@@ -1,7 +1,7 @@
 # Change 398's evidence: accurate live-updating AI plan usage, Antigravity
 # multi-pool and zero-reset handling, multi-rollout Codex reading, cache
 # persistence, 5h/24h/7d token breakdowns, and interactive usage detail popover.
-digest: "61256ab34613276c"
+digest: "2aa4ed1fcc6e0882"
 
 obligations:
   - F1 empirical-test :: cargo test --locked plan_usage_iso8601_and_detailed_countdown
