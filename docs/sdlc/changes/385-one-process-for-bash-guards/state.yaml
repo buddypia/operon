@@ -1,0 +1,56 @@
+# The state of change 385. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+#
+# A Bash call in Claude Code started five hook processes before it ran, seven
+# for a git command. Nobody had measured them (the backlog item of 2026-11-01
+# asked). `ls` cost about 540 ms of hook time on a loaded Linux machine: the two
+# node guards 150-180 ms each, guard-bash.sh, gate-commit.sh and gate-merge.sh
+# 54-89 ms each.
+#
+# 1. The four node guards run in one process, .cli/_run-guards.mjs, handed one
+#    payload in the order they were registered. The guards are not edited, and
+#    Codex and Antigravity still run them one by one.
+# 2. guard-bash.sh ends before most of its forks on a command that holds none of
+#    its words. Change 388 landed first and ends all three shell hooks by the
+#    payload, before the first fork, so its form is the one kept for the commit
+#    and merge gates; this test compares every one of them.
+#
+# `ls` now costs about 180 ms on the same machine. The answers do not change:
+# scripts/test-bash-hooks.mjs asks 54 commands both ways and compares decision
+# and reason, and with `--against <main checkout>` compares with main's hooks.
+# One rule is wider by intent: the commit and destructive guards were behind
+# `if: "Bash(git *)"`, and now run on any command that spells git or holds an
+# expansion.
+
+state:
+  route: "refactor"
+  stage: "test"
+  status: "done"
+  attempts: "1 2"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "none"
+  remaining: "none"
+
+resume: "Written in PR #98, and landed on top of change 388 by the pull request that joins #98 and #99."
+
+contract:
+  three-gates: "machine passed fmt, clippy, the suite and the landing check passed in CI on 3f51832 (PR #98); on top of change 388, fmt and clippy are clean and CI runs the suite on the head that lands"
+  bands: "machine passed bash scripts/check-bands.sh exits 0"
+  release-binary: "machine passed no: only hooks, scripts, src/tests.rs and this directory change"
+  same-answers: "machine passed node scripts/test-bash-hooks.mjs, and the same with --against a checkout of main 2f7668f: 54 commands, 29 denials, no difference; on top of change 388, with and without the early ends: 54 commands, 28 denials, no difference"
+  guards-verified-by-mutation: "machine passed 6 of 6 caught on Linux, and on macOS on top of change 388: python3 docs/sdlc/changes/385-one-process-for-bash-guards/mutations.py"
+  approval: "human passed Jun, 2026-12-24, answering the list of open changes that named this pull request (#98) and said it touches the paused gate configuration: '다 진행해줘'"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"
