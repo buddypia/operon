@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The project **Changes** tab splits into a file list and a diff pane.
 - The idle session group reads 手すき, so it no longer reads as waiting on you.
 - Dark chrome is unified with restrained orange accents; the command palette sits near the top of the window.
-- README screenshots retaken from a demo workspace, and the README and user manual (English, 日本語, 한국어) brought up to date, including new Handoff and Knowledge chapters in the manual.
+- README screenshots retaken from a demo workspace, and the README and user manual (English, 日本語, 한국어) brought up to date, including new Handoff and Knowledge chapters in the manual. The README now opens with what Operon is for and a table of supported agents, and leaves the details to the manual, which gains accounts, remote access, per-account quota, and the editor's comparison view.
 - Cleaned up redundant `.tmp/` entry in `.gitignore`.
 
 ### Fixed
