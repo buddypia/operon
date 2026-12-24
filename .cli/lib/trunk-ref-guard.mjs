@@ -39,6 +39,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { dirname, join } from 'node:path';
 
 import { isTrunkBranch, loadWorktreePolicy } from './trunk-branch.mjs';
+import { repositoryOf } from './worktree-path.mjs';
 
 export const HOOK_NAME = 'reference-transaction';
 export const GUARD_SCRIPT_REL = '.claude/scripts/trunk-ref-guard.mjs';
@@ -171,6 +172,10 @@ export function formatDenial(violations) {
  */
 export function ensureTrunkRefGuardInstalled(projectDir, { git = defaultGit } = {}) {
   if (!projectDir || !existsSync(join(projectDir, GUARD_SCRIPT_REL))) return { status: 'skipped' };
+  // The opt-out is read from the `.git` entry, before git is started: this runs on every command that
+  // names git, and a repository that opted out has no use for the hooks path (change 388).
+  const mainCheckout = repositoryOf(projectDir);
+  if (mainCheckout && loadWorktreePolicy(mainCheckout)?.trunk_ref_guard === false) return { status: 'disabled' };
   let hooksDir;
   let mainDir;
   try {

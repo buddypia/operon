@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # PreToolUse(Bash): the commit gate. Stage 4 of the AI-native SDLC — every
 # session checks its own work before a human sees it, and the check that must
 # hold without exception sits behind a hook rather than a sentence.
@@ -32,16 +32,31 @@
 # reaches it refuses the commit (change 192). The review gate runs inside git
 # and is not in this window at all.
 #
-# Every predicate here is `grep … >/dev/null`, never `grep -q`: under `pipefail`
-# a `grep -q` that stops reading at its first match hands the pipeline the
-# producer's SIGPIPE status, and a match reads as a miss. Entry 018 in
-# docs/sdlc/lessons.md.
+# Every predicate here is `grep … >/dev/null` on a here-string, never the end of a
+# pipe: `grep -q`, and GNU grep whenever it prints to /dev/null, stops reading at
+# its first match, and under `pipefail` the producer's SIGPIPE status then makes a
+# match read as a miss.
 set -uo pipefail
 
 # Read once and kept, because two fields are needed: the command, and the
 # directory the tool reports it will run the command in. `cat | jq` consumed the
 # payload and left the second unreadable.
-payload=$(cat)
+#
+# This runs before every Bash call, so a payload that can hold nothing refused
+# below leaves here, before a process is started: each costs up to 90 ms on a
+# busy machine (change 388). Every refusal needs a command `git`, and either the
+# word `commit` with a space or the end of its line after it, or one of the two
+# override spellings, in any case. JSON leaves them as they are unless a \u
+# escape spells them, and shows the end of a line as \n and of the command as a
+# quote. A match decides nothing; it only reads on. `read` returns 0 only at a
+# NUL byte, and `cat` then takes the rest.
+IFS= read -r -d '' payload && payload+=$(cat)
+case "$payload" in *git* | *\\u*) ;; *) exit 0 ;; esac
+case $payload in
+  *commit[\ \"\\]* | *\\u*) ;;
+  *[hH][oO][oO][kK][sS][pP][aA][tT][hH]* | *[gG][iI][tT]_[cC][oO][nN][fF][iI][gG]*) ;;
+  *) exit 0 ;;
+esac
 command=$(printf '%s' "$payload" | jq -r '.tool_input.command // empty')
 # Read with backslash continuations joined and heredoc bodies removed: a commit
 # message that names `core.hooksPath` because that is what the commit does, or
@@ -170,8 +185,9 @@ joined=$(printf '%s\n' "$stripped" | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta')
 # disagreed about what a git invocation is were round 11's finding.
 git_word='(^|[^.[:alnum:]_-])git +'
 
+# The second line is the command to run instead; why the gate refused comes after.
 block() {
-  printf 'Commit blocked by the gate: %s\n\n%s\n' "$1" "$2" >&2
+  printf 'Commit blocked by the gate: %s\n%s\n' "$1" "$2" >&2
   exit 2
 }
 
@@ -186,42 +202,57 @@ block() {
 # one that reads and updates no ref, where the override has nothing to hide from,
 # or the command is the remedy the refusal below asks for. The word is `git` as
 # a command, not `.git/` as a path.
-trimmed=$(printf '%s' "$joined" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
-read_only='^(log|show|diff|status|grep|blame|rev-parse|rev-list|merge-base|cat-file|ls-files|ls-tree|for-each-ref|name-rev|describe|shortlog|fsck|count-objects|check-ignore|help|version|--version|config --(get|get-all|get-regexp|list|show-origin)|config -l)( |$)'
-updates_refs=0
-# The subcommand is the first token past git's own leading options — `-C dir`,
-# `--no-pager`, `-c key=value` — which the global CLAUDE.md prescribes over `cd`.
-while IFS= read -r invocation; do
-  [ -n "$invocation" ] || continue
-  rest=$(printf '%s' "$invocation" | sed -E 's/^ ?[^ ]*git +//; s/^((-C ?[^ ]+|-c +[^ ]+|--no-pager|--literal-pathspecs|--no-optional-locks) +)*//')
-  printf '%s' "$rest" | grep -E "$read_only" >/dev/null || updates_refs=1
-done <<EOF
-$(printf '%s' "$joined" | grep -oE "${git_word}[^;&|]*")
+#
+# Reading the setting is no override (change 388), so a read is taken out of the
+# text before those questions are asked. A read is a whole simple command whose
+# last word is the key: it holds no value, and it stands where a command starts,
+# because behind `eval`, `xargs` or an alias a value can follow. What stands
+# around it is judged as before, so a read excuses no `-c core.hooksPath=…`.
+overrides() { printf '%s' "$1" | grep -iE 'hooksPath|GIT_CONFIG' >/dev/null; }
+if overrides "$joined"; then
+  # Its output may go to another descriptor or /dev/null, which is dropped first.
+  # The `&` of `&>` ends no command, so it is gone before the text is split.
+  reads='(^|[({])[[:space:]]*(! +)?git( +(-C +[[:alnum:]._/@+-]+|--no-pager))* +config( +(--(local|global|system|worktree|show-origin|show-scope|get|get-all)|get))* +core\.hooksPath( *$|\))'
+  deciding=$(printf '%s\n' "$joined" |
+    sed -E 's,&>, >,g; s,(core\.hooksPath)( +[0-9]*>(&[0-9]| */dev/null))+,\1,Ig' |
+    tr ';&|' '\n\n\n' | sed -E "s,$reads,\\1 ,Ig")
+  trimmed=$(printf '%s' "$joined" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  read_only='^(log|show|diff|status|grep|blame|rev-parse|rev-list|merge-base|cat-file|ls-files|ls-tree|for-each-ref|name-rev|describe|shortlog|fsck|count-objects|check-ignore|help|version|--version|config --(get|get-all|get-regexp|list|show-origin)|config -l|stash (list|show))( |$)'
+  updates_refs=0
+  # The subcommand is the first token past git's own leading options — `-C dir`,
+  # `--no-pager`, `-c key=value` — which the global CLAUDE.md prescribes over `cd`.
+  while IFS= read -r invocation; do
+    [ -n "$invocation" ] || continue
+    rest=$(printf '%s' "$invocation" | sed -E 's/^ ?[^ ]*git +//; s/^((-C ?[^ ]+|-c +[^ ]+|--no-pager|--literal-pathspecs|--no-optional-locks) +)*//')
+    grep -E "$read_only" <<<"$rest" >/dev/null || updates_refs=1
+  done <<EOF
+$(printf '%s' "$deciding" | grep -oE "${git_word}[^;&|]*")
 EOF
-# The way out of a set `core.hooksPath` is to unset it, so that one command is
-# excused — but only when it IS the command. `grep`'s `^` and `$` are line
-# anchors and `$trimmed` is the whole multi-line invocation, so any command
-# could buy its way past the refusal by carrying the rescue on a second line:
-# measured, an override plus `git config --unset core.hooksPath` below it went
-# from a named refusal to no refusal at all. REVIEW.md says the two plain
-# spellings are refused on every git command that can update a ref, and the
-# holes it does accept are spellings the filter cannot see — not this one.
-rescue_only=0
-# On its own line, and compared with `=`: written inline, the `-eq` that
-# followed the pipe was read as a grep flag holding a `q` by
-# `every_gate_script_reads_its_pipes_to_the_end`. A false positive, but the
-# split is clearer anyway and the guard is right that this shape is hard to read.
-command_lines=$(printf '%s\n' "$trimmed" | grep -c .)
-if [ "$command_lines" = 1 ] \
-  && printf '%s' "$trimmed" | grep -E '^git config( --(local|global|worktree|system))? --unset core\.hooksPath$' >/dev/null; then
-  rescue_only=1
-fi
-if [ "$updates_refs" -eq 1 ] \
-  && printf '%s' "$joined" | grep -iE 'hooksPath|GIT_CONFIG' >/dev/null \
-  && [ "$rescue_only" -eq 0 ]; then
-  block "a git command that overrides core.hooksPath or the git config" \
-"The review gate is git's reference-transaction hook, and this command points git
-away from it for one command. Nothing here needs that; run the command plainly."
+  # The way out of a set `core.hooksPath` is to unset it, so that one command is
+  # excused — but only when it IS the command. `grep`'s `^` and `$` are line
+  # anchors and `$trimmed` is the whole multi-line invocation, so any command
+  # could buy its way past the refusal by carrying the rescue on a second line:
+  # measured, an override plus `git config --unset core.hooksPath` below it went
+  # from a named refusal to no refusal at all. The two plain spellings are
+  # refused on every git command that can update a ref, and the holes that are
+  # accepted are spellings the filter cannot see — not this one.
+  rescue_only=0
+  # On its own line, and compared with `=`: written inline, the `-eq` that
+  # followed the pipe was read as a grep flag holding a `q` by
+  # `every_gate_script_reads_its_pipes_to_the_end`. A false positive, but the
+  # split is clearer anyway and the guard is right that this shape is hard to read.
+  command_lines=$(printf '%s\n' "$trimmed" | grep -c .)
+  if [ "$command_lines" = 1 ] \
+    && printf '%s' "$trimmed" | grep -E '^git config( --(local|global|worktree|system))? --unset core\.hooksPath$' >/dev/null; then
+    rescue_only=1
+  fi
+  if [ "$updates_refs" -eq 1 ] && overrides "$deciding" && [ "$rescue_only" -eq 0 ]; then
+    block "a git command that overrides core.hooksPath or the git config" \
+"Run the git command without \`-c core.hooksPath=…\` or \`GIT_CONFIG_*=\`; read the setting with \`git config --get core.hooksPath\`.
+If the name is only text here, a search pattern say, put the git command in a call of its own.
+The review gate is git's reference-transaction hook, and an override points git
+away from it for one command. Nothing here needs that."
+  fi
 fi
 
 printf '%s' "$joined" | grep -E "${git_word}([^ &;|]+ +)*commit( |$)" >/dev/null || exit 0
@@ -280,8 +311,8 @@ note() { jq -n --arg m "$1" '{systemMessage: $m}'; exit 0; }
 # spelled around the check.
 if printf '%s' "$joined" | grep -E -- '--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE' >/dev/null; then
   block "a commit with --git-dir, --work-tree, GIT_DIR, or GIT_WORK_TREE" \
-"This session's cargo gates would vouch for another checkout's code. Commit
-from a session whose project directory is that checkout."
+"Run \`cd <that checkout>\` as a call of its own, then the plain \`git commit …\` as the next one.
+This session's cargo gates would vouch for another checkout's code."
 fi
 here=$(pwd -P)
 while IFS= read -r invocation; do
@@ -290,8 +321,9 @@ while IFS= read -r invocation; do
   [ "$c_count" -eq 0 ] && continue
   if [ "$c_count" -ne 1 ] || ! printf '%s' "$invocation" | grep -E '^git +-C ?("|'"'"'|[^ ])' >/dev/null; then
     block "a commit with more than one -C, or a -C that is not git's first option" \
-"git applies each -C relative to the one before it, and a -C behind another
-option is the same directory spelled around this check. Use one -C, first, or none."
+"Run \`git commit …\` with no -C, from the checkout it is for: \`cd <checkout>\` as a call of its own first.
+git applies each -C relative to the one before it, and a -C behind another
+option is the same directory spelled around this check."
   fi
   after=$(printf '%s' "$invocation" | sed -E 's/^git +-C ?//')
   case "$after" in
@@ -301,8 +333,8 @@ option is the same directory spelled around this check. Use one -C, first, or no
   esac
   there=$(cd "$target" 2>/dev/null && pwd -P) || there=""
   [ "$there" = "$here" ] || block "a commit aimed at another directory ($target)" \
-"This session's cargo gates would vouch for another checkout's code. Commit from
-a session whose project directory is that checkout, or drop the -C."
+"Run \`cd $target\` as a call of its own, then the same \`git commit …\` without -C as the next one.
+This session's cargo gates would vouch for another checkout's code."
 done <<EOF
 $(printf '%s' "$joined" | grep -oE "${git_word}[^;&|]*" | sed -E 's/^ ?[^ ]*git +/git /')
 EOF
@@ -321,17 +353,19 @@ EOF
 # non-empty, executable, and exits 0 on everything.
 [ -x .githooks/reference-transaction ] && [ "$(tail -n 1 .githooks/reference-transaction 2>/dev/null)" = '# operon: end of .githooks/reference-transaction' ] \
   || block ".githooks/reference-transaction" \
-"The tracked review gate is missing, cut short, or not executable, so no commit can be judged."
+"Restore it: \`git checkout HEAD -- .githooks/reference-transaction\`, then commit again.
+The tracked review gate is missing, cut short, or not executable, so no commit can be judged."
 [ "$(tail -n 1 .githooks/installed/reference-transaction 2>/dev/null)" = '# operon: end of .githooks/installed/reference-transaction' ] \
   || block ".githooks/installed/reference-transaction" \
-"The trampoline that runs the review gate from the repository's hooks directory is missing or cut short."
+"Restore it: \`git checkout HEAD -- .githooks/installed/reference-transaction\`, then commit again.
+The trampoline that runs the review gate from the repository's hooks directory is missing or cut short."
 common_hooks=$(git rev-parse --git-path hooks 2>/dev/null)
 [ -n "$common_hooks" ] || block "git" "the repository's hooks directory could not be resolved"
 hooks_path=$(git config --get core.hooksPath 2>/dev/null || true)
 [ -z "$hooks_path" ] || block "core.hooksPath is set to $hooks_path" \
-"The review gate lives in the repository's own hooks directory, and core.hooksPath
-points git elsewhere. Run: git config --unset core.hooksPath — with --global if
-that is where it is set."
+"Run \`git config --unset core.hooksPath\` as a call of its own — with --global if that is where it is set — then commit again.
+The review gate lives in the repository's own hooks directory, and core.hooksPath
+points git elsewhere."
 # What is installed is the main branch's committed trampoline, and only when
 # there is none, this checkout's working copy. Installing the working copy
 # unconditionally was an entrance: this runs before the cargo gates, so a
@@ -389,12 +423,11 @@ chmod +x "$staged_hook" || block "$common_hooks/reference-transaction" \
 # through the `python3` the directory sync already needs keeps the shell path
 # and the Rust path on the same primitive. A machine without `python3` is
 # refused rather than quietly given the weaker guarantee: this hook has no
-# business installing a gate it cannot make durable, and `REVIEW.md` states the
-# guarantee without a footnote.
+# business installing a gate it cannot make durable.
 command -v python3 >/dev/null 2>&1 || block "python3" \
-"The trampoline is synced to disk with F_FULLFSYNC through python3, which is not
-on PATH. Install it, or run the commit outside Claude Code and accept that the
-review gate is not installed."
+"Install it (\`xcode-select --install\`), or run the commit outside Claude Code and
+accept that the review gate is not installed. The trampoline is synced to disk
+with F_FULLFSYNC through python3, which is not on PATH."
 # Exit 3 means the rename already happened and only the directory sync failed:
 # the trampoline is installed, executable and whole, and refusing the commit
 # then would be refusing it *because the gate is in place*. `src/store.rs` keeps
@@ -453,9 +486,9 @@ if [ "$sync_status" = 3 ]; then
   # Kept for a transcript, and carried into the notice below. stderr alone is
   # not a warning: this hook surfaces stderr only when it exits 2, so on the
   # path that keeps the commit — which is this one — the only line a person
-  # sees is the one saying the gate passed. The invariant in
-  # .claude/skills/durability-invariants/SKILL.md is keep-and-retry AND show a
-  # persistent warning; the second half was going to a channel nobody reads.
+  # sees is the one saying the gate passed. A durability failure is kept and
+  # retried AND shown as a persistent warning; the second half was going to a
+  # channel nobody reads.
   echo "review gate: the trampoline is installed and in force, but the hooks directory could not be synced; a power loss could still lose it. The commit is judged either way." >&2
   unsynced=" レビューゲートは配置されましたが、hooks ディレクトリを sync できませんでした。この commit は判定されます。電源断で hook が失われることがあります。"
 elif [ "$sync_status" != 0 ]; then
@@ -512,17 +545,18 @@ limit=${OPERON_COMMIT_CLIPPY_TIMEOUT:-540}
 
 if [ "$needs_cargo" -eq 1 ]; then
   if ! output=$(cargo fmt --check 2>&1); then
-    block "cargo fmt --check" "$output"
+    block "cargo fmt --check" "Run \`cargo fmt\`, stage what it changes, then commit again.
+$output"
   fi
   output=$(bash scripts/run-bounded.sh "$limit" cargo clippy --locked -- -D warnings 2>&1)
   case $? in
     0) ;;
     124) block "cargo clippy --locked -- -D warnings did not finish in ${limit}s" \
-"A hook that runs out of time lets the commit through unchecked, so the gate
-refuses instead. A cold target/ is the usual cause. Run \`make q.fast\` in this
-worktree, which has no time limit, then commit again: the gate's clippy is then
-incremental." ;;
-    *) block "cargo clippy --locked -- -D warnings" "$(printf '%s' "$output" | tail -60)" ;;
+"Run \`make q.fast\` in this worktree, which has no time limit, then commit again: the gate's clippy is then incremental.
+A hook that runs out of time lets the commit through unchecked, so the gate
+refuses instead. A cold target/ is the usual cause." ;;
+    *) block "cargo clippy --locked -- -D warnings" "Fix what it names, then commit again; \`cargo clippy --locked -- -D warnings\` asks the same.
+$(printf '%s' "$output" | tail -60)" ;;
   esac
 fi
 
@@ -541,8 +575,7 @@ fi
 # rename detection lists only the new path in $changed (change 201).
 # The message tables are read the same way: a row added out of order is not a
 # wrong translation but none, and it reached CI from change 208, so a commit
-# that touches src/ runs the table tests too — and the lessons test, which
-# reached CI from the same change.
+# that touches src/ runs the table tests too.
 record_tests=(
   tests::every_state_file_names_a_route_and_a_stage_that_exist
   tests::change_directory_numbers_are_unique
@@ -559,9 +592,8 @@ if [ -n "$({ git diff --cached --diff-filter=DR --name-only; git diff --diff-fil
   printf '%s\n' "$changed" | grep -E '^docs/|^\.claude/|\.md$|^src/.*\.rs$' >/dev/null; then
   left=$(( limit - SECONDS ))
   [ "$left" -gt 0 ] || block "no time left for the record tests (${SECONDS}s of ${limit}s spent)" \
-"Clippy or a cold build used the limit. Run \`make q.fast\` and
-\`cargo test --locked --no-run\` in this worktree, which have no time limit, then
-commit again."
+"Run \`make q.fast\` and \`cargo test --locked --no-run\` in this worktree, which have no time limit, then commit again.
+Clippy or a cold build used the limit."
   output=$(bash scripts/run-bounded.sh "$left" cargo test --locked -q -- --exact "${record_tests[@]}" 2>&1)
   status=$?
   # `--exact` on a name that moved matches nothing, and cargo calls that a pass.
@@ -573,10 +605,11 @@ $output"
   case $status in
     0) records=" The record tests passed: ${record_tests[*]}." ;;
     124) block "the record tests did not finish in the ${left}s left of ${limit}s" \
-"Building the test binary is the usual cause. Run \`cargo test --locked --no-run\`
-in this worktree, which has no time limit, then commit again." ;;
-    *) block "the record tests (${record_tests[*]})" \
-"They read the working tree, so a file named below may be work not yet staged.
+"Run \`cargo test --locked --no-run\` in this worktree, which has no time limit, then commit again.
+Building the test binary is the usual cause." ;;
+    *) block "the record tests" \
+"Fix what they name below, then commit again; \`cargo test --locked <test>\` asks one of them.
+They read the working tree, so a file named below may be work not yet staged.
 $(printf '%s' "${output:-cargo exited $status with no output}" | tail -40)" ;;
   esac
 fi
@@ -600,14 +633,16 @@ if [ "$needs_cargo" -eq 1 ] && [ "${OPERON_ALLOW_TEST_REMOVAL:-0}" != "1" ] \
 
   if [ "$now_total" -lt "$was_total" ]; then
     block "src/tests.rs lost tests ($was_total → $now_total)" \
-"A failing test is evidence, not an obstacle. If a test is genuinely obsolete,
-say which behaviour stopped existing and re-run with OPERON_ALLOW_TEST_REMOVAL=1."
+"Put them back; \`git diff HEAD -- src/tests.rs\` shows what is gone. A failing test is evidence, not an obstacle.
+If a test is genuinely obsolete, say which behaviour stopped existing and start
+the session with OPERON_ALLOW_TEST_REMOVAL=1: on the command it does not reach this hook."
   fi
   if [ "$now_ignored" -gt "$was_ignored" ]; then
     block "src/tests.rs gained #[ignore] ($was_ignored → $now_ignored)" \
-"#[ignore] removes a test from the CI run without removing the line, so the
-suite still looks complete. The six that are ignored need a live agent CLI; a
-seventh needs the same justification, plus OPERON_ALLOW_TEST_REMOVAL=1."
+"Take it off again; \`git diff HEAD -- src/tests.rs\` shows where. It removes a test from the CI run without
+removing the line, so the suite still looks complete. The six that are ignored
+need a live agent CLI; a seventh needs the same justification, and the session
+started with OPERON_ALLOW_TEST_REMOVAL=1: on the command it does not reach this hook."
   fi
 fi
 

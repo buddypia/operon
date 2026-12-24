@@ -41,9 +41,13 @@
  *     against every worktree it touches (see `bashTargets`):
  *       · where it runs — cwd, each `cd`, cumulative `git -C` / `make -C` → Layer 1 + Layer 2
  *       · path arguments and redirect targets resolving into a worktree (`../other/src`,
- *         `--manifest-path`, absolute paths) → Layer 2 only (a live foreign lease denies; reading
- *         another worktree from your own is not a Layer 1 violation)
+ *         `--manifest-path`, absolute paths) → Layer 2 only (a live foreign lease denies)
  *       · the `git commit` target → exactly as in the `commit` scope
+ *     Change 388: a command that only reads (`ONLY_READS_RE`) may name any worktree, by `git -C` or
+ *     as an argument; only where the shell stands and what it writes are checked. The lease is there
+ *     to keep two sessions' edits apart, and the Read tool, which this guard does not see, shows the
+ *     same files. A `cd` to a spelled-out directory is checked for where it goes, not for where it
+ *     starts, so a session can leave a worktree that another one has taken over.
  *     all_bash never claims, renews or adopts a lease for non-commit commands — only the commit /
  *     edit paths (and worktree-owner-tracker) do, so `ls .worktrees/other` from trunk cannot take
  *     over a worktree. A command the scanner cannot parse is denied (fail closed when opted in).
@@ -75,7 +79,7 @@ import { HookOutput } from '../lib/hook-output.mjs';
 import { repositoryOf, resolveWorktreeRoot } from '../lib/worktree-path.mjs';
 import { extractApplyPatchFilePaths } from '../lib/apply-patch-paths.mjs';
 import { commitTargets } from '../lib/git-commit-target.mjs';
-import { isInside, pathArgs, walkSegments } from '../lib/bash-segments.mjs';
+import { commandText, isInside, pathArgs, walkSegments } from '../lib/bash-segments.mjs';
 import { loadWorktreePolicy } from '../lib/trunk-branch.mjs';
 // The create-pr carve-out below is a lease with a TTL, not a permanent switch .
 import { isCreatePrLeaseActive } from '../lib/create-pr-lease.mjs';
@@ -113,10 +117,28 @@ export function sessionOwnerScope(policy) {
 /** A target of the commit / edit paths: both layers, and the lease is claimed on pass. */
 const OWNING = { layer1: true, claim: true };
 
+/** Commands that only read or print what they name, without the options that write a file or run a program. */
+const ONLY_READS_RE = new RegExp(
+  `^(?:${[
+    String.raw`(?:ls|cat|head|tail|wc|stat|du|df|grep|diff|echo|printf|test|\[\[?)`,
+    String.raw`sed -n (?:\d+(?:,(?:\d+|\$))?p;?)+(?![\s\S]*\s-)`, // a later `-i` edits (GNU sed)
+    String.raw`rg(?![\s\S]*\s(?:--(?:pre|hostname-bin|search-zip)|-[a-zA-Z]*z))`,
+    String.raw`find(?![\s\S]*\s-(?:delete|exec|ok|fprint|fls))`,
+    String.raw`git (?:status|log|diff|show|rev-parse|rev-list|merge-base|ls-files|blame|branch --show-current)(?![\s\S]*\s--(?:out|ext))`,
+  ].join('|')})(?=\\s|$)`,
+);
+
+/** The part of one command that can change a worktree: where it runs, what it names, what it writes. */
+function acting(seg) {
+  if (seg.isCd && seg.cdTo) return { ...seg, cwd: null };
+  if (!ONLY_READS_RE.test(commandText(seg.words))) return seg;
+  return { ...seg, words: [], dirs: [], redirects: seg.redirects.filter(({ writes }) => writes) };
+}
+
 /**
- * Every path a Bash command touches, for the opt-in `all_bash` scope (semantics in the header).
+ * Every path a Bash command acts on, for the opt-in `all_bash` scope (semantics in the header).
  * Unlike an earlier version — which returned the first `cd` / `-C` match — this
- * walks every simple command, so `cd .worktrees/mine && git -C .worktrees/theirs status` reports
+ * walks every simple command, so `cd .worktrees/mine && git -C .worktrees/theirs add .` reports
  * both worktrees. Throws ShellParseError.
  *
  * @returns {Array<{path: string, layer1: boolean, claim: boolean, action: string}>}
@@ -125,8 +147,9 @@ export function bashTargets(cmd, cwd, baseDir) {
   const out = [];
   const add = (path, layer1) => path && out.push({ path, layer1, claim: false, action: 'command' });
   for (const seg of walkSegments(cmd, baseDir)) {
-    for (const dir of [seg.cwd, seg.cdTo, ...seg.dirs]) add(dir, true);
-    for (const p of pathArgs(seg.words, seg.cwd, seg.effectiveDir, seg.literal).paths) add(p, false);
+    const act = acting(seg);
+    for (const dir of [act.cwd, act.cdTo, ...act.dirs]) add(dir, true);
+    for (const { path } of pathArgs(act, seg.cwd)) add(path, false);
   }
   out.push(...commitOwnership(cmd, cwd, baseDir));
   return out;
@@ -224,8 +247,8 @@ export async function run(rawData) {
       } catch (err) {
         // Only the opted-in all_bash scope parses the command; fail closed there.
         return HookOutput.deny(
-          `[Session Owner Guard] Could not analyse this command (${err?.message || err}), so ` +
-            `session_owner_scope "all_bash" denies it. Simplify the command.`,
+          `[Session Owner Guard] Refused: this command cannot be analysed (${err?.message || err}).\n` +
+            'Instead: put it in .tmp/<name>.sh and run: bash .tmp/<name>.sh',
         );
       }
     } else {
@@ -245,19 +268,23 @@ export async function run(rawData) {
 /**
  * Layer 1 (when `layer1`) + Layer 2 for one worktree root. Returns a deny output, or null to
  * continue. The lease is claimed on pass only when `claim` (commit / edit targets).
+ *
+ * A refusal says what was refused and why on its first line, and what to do instead on its second
+ * (change 388): it costs the session a turn.
  */
 function checkWorktree(wtRoot, { data, projectDir, sessionId, action, layer1, claim }) {
-  const relRoot = relative(canonicalizePath(projectDir), wtRoot).replace(/\\/g, '/') || wtRoot;
+  const project = onDiskPath(canonicalizePath(projectDir));
+  const main = repositoryOf(project) ?? project;
+  const name = (root) => (isInside(root, main) ? relative(main, root) : root);
+  const readIt = `only read it (git -C ${wtRoot} status|log|diff, ls, cat, grep)`;
+  const leave = `run \`cd ${main}\` on its own`;
 
   // ── Layer 1: cross-worktree confinement (deny only when cwd is *another* worktree) ──
   const cwdWt = resolveWorktreeRoot(data?.cwd || '');
   if (layer1 && cwdWt !== null && cwdWt !== wtRoot) {
     return HookOutput.deny(
-      `[Session Owner Guard] Cross-worktree ${action} blocked: ${relRoot}\n\n` +
-        `Current cwd is a different worktree (${relative(canonicalizePath(projectDir), cwdWt).replace(/\\/g, '/')}), ` +
-        `but target is worktree ${relRoot}.\n` +
-        `Each session may only ${action === 'command' ? 'run commands in' : 'edit/commit files in'} its own worktree (internal-rule Layer 1).\n` +
-        `  → Work in your own worktree, or use the standard shipping flow (/create-pr ship-worktree).`
+      `[Session Owner Guard] Refused: this ${action} acts in the worktree ${name(wtRoot)}, but this shell is in ${name(cwdWt)}.\n` +
+        `Instead: ${action === 'command' ? readIt : `${action} in this shell's own worktree`}, or first ${leave} and then repeat the ${action}.`,
     );
   }
 
@@ -265,29 +292,20 @@ function checkWorktree(wtRoot, { data, projectDir, sessionId, action, layer1, cl
   if (!sessionId || typeof sessionId !== 'string') return null;
   const lease = readOwnerLease(wtRoot);
   if (lease.owner && lease.owner !== sessionId && lease.fresh) {
-    return HookOutput.deny(liveLeaseDenyMessage(lease, { relRoot, action, sessionId }));
+    // A future mtime (clock moved back, file restored) never expires, so waiting is no advice there.
+    const until = lease.skewed
+      ? 'its recorded time is in the future, so it does not expire: check the system clock'
+      : `its lease ${formatLeaseRemaining(lease.ageMs)} or ends with that session`;
+    return HookOutput.deny(
+      `[Session Owner Guard] Refused: this ${action} acts in the worktree ${name(wtRoot)}, which another live session holds (${lease.owner.slice(0, 12)}…; ${until}).\n` +
+        `Instead: ${cwdWt === wtRoot ? leave : readIt}, and work in a worktree of your own ` +
+        '(make wt.new BR=feature/<task>). Do not edit .session-owner.',
+    );
   }
   // Mine, unowned, or expired: renew or adopt, then pass. A takeover is recorded in the sidecar
   // as a `# adopted …` line below line 1.
   if (claim) claimOwnerLease(wtRoot, null, sessionId);
   return null;
-}
-
-function liveLeaseDenyMessage(lease, { relRoot, action, sessionId }) {
-  // A future mtime (clock moved back, file restored) never expires. Saying "wait and it frees
-  // itself" would be false there, so the advice differs.
-  const escape = lease.skewed
-    ? `  → This lease's recorded time is in the future. The clock is off or the file was restored, ` +
-      `so it will not expire by waiting. Check the system time first.`
-    : `  → Work in your own worktree. If that session has stopped, the lease expires on its own and ` +
-      `this worktree becomes editable here with no manual step — do not hand-edit .session-owner.`;
-  return (
-    `[Session Owner Guard] Live foreign-session lease on worktree — ${action} blocked: ${relRoot}\n\n` +
-    `This worktree is leased by another session (owner=${lease.owner.slice(0, 12)}…), ` +
-    `and that lease is still active (${lease.skewed ? 'recorded time is in the future — will not expire' : formatLeaseRemaining(lease.ageMs)}).\n` +
-    `The current session (${sessionId.slice(0, 12)}…) may only edit/commit worktrees whose lease it holds (internal-rule Layer 2).\n` +
-    escape
-  );
 }
 
 if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)) {

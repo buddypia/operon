@@ -83,6 +83,16 @@ debug = 1
 [profile.test.package.epaint]
 debug-assertions = false
 
+# Cargo leaves debug info out of a build dependency only "when possible": one that is also an
+# ordinary dependency gets the profile's. walkdir and same-file are both, so `cargo clippy`
+# (no debug info) and `cargo test` (debug = 1) had two build scripts for llama-cpp-sys-2 and
+# for libsqlite3-sys, and compiled llama.cpp once each, 680 s a time (change 388).
+[profile.dev.build-override]
+debug = false
+
+[profile.test.build-override]
+debug = false
+
 # `cfg(kani)` is set only by `cargo kani`, for the proof harnesses in
 # src/tests.rs (change 244); without this rustc warns that it is unknown.
 [lints.rust]

@@ -19,7 +19,7 @@
 # verification.yaml when this file is in the commit's first parent, and by the
 # old verdicts otherwise, so history keeps the rule it was made under. It is a
 # file main's judge before change 242 does not read, which is why adding it
-# widens nothing (lesson 039).
+# widens nothing.
 #
 # Read by `verification_check` in scripts/check-review.sh, the only parser; the
 # CI runner reaches it through `check-review.sh --obligations`, so the gate and

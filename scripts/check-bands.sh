@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compare the current harness reading against the control bands, and name the
-# tier of any breach. Stage 6 of the pipeline in docs/sdlc/README.md.
+# tier of any breach.
 #
 #   bash scripts/check-bands.sh                    # read the repository now
 #   bash scripts/check-bands.sh --gates            # also time the gate run
@@ -107,12 +107,10 @@ action_for() {
 # into "parked" and "live", and `done` fell on the live side — so the moment the
 # answer shipped, the report named it with no further comment and a session read
 # that as an answer in progress. Measured on this repository the day it was
-# written: change 030 is the only declarer of `steering_bytes`, it closed at
+# written: change 030 was the only declarer of `steering_bytes`, it had closed at
 # `done`, and a forced breach printed `prescribed response: 030-... (status
-# done)` and nothing else, while bands.yaml two files over says in its own
-# comment that the cut did not reach the old tier. A finished answer and a
-# running answer call for opposite things, which is the whole point of entry 025
-# — so `done` and `archived` are their own case and say so.
+# done)` and nothing else. A finished answer and a running answer call for
+# opposite things, so `done` and `archived` are their own case and say so.
 prescribed_response_for() {
   local metric=$1
   # Overridable so the branches below can be exercised against fixtures instead
@@ -136,8 +134,8 @@ prescribed_response_for() {
     # there; splitting on `[^A-Za-z0-9_]+` instead made the hyphen a separator,
     # so `**Answers band**: not-steering_bytes` answered a band it does not
     # declare — while Rust's `split_whitespace` reads that as one token and
-    # does not. Either way it is two acceptance sets for one rule, which is
-    # lesson 001 in a new place, so the split is whitespace in both.
+    # does not. Either way it is two acceptance sets for one rule, so the split is
+    # whitespace in both.
     awk -v metric="$metric" '
       /^\*\*Answers band\*\*:/ {
         rest = substr($0, index($0, ":") + 1)

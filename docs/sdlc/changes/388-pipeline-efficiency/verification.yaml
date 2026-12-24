@@ -1,0 +1,55 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "e2333676507a2c9e"
+
+obligations:
+  # Goal 1: the Stop gate, and what it leaves to CI.
+  - I1 empirical-test :: cargo test --locked the_stop_gate_judges
+  - F2 empirical-test :: cargo test --locked what_landed_on_origin_main_is_not_judged_again
+  # Goals 2 and 3: the guards.
+  - I2 empirical-test :: cargo test --locked leaves_each_guard_without_a_process
+  - I3 empirical-test :: cargo test --locked the_trunk_guard_refuses
+  - I4 empirical-test :: cargo test --locked the_destructive_guard_refuses_only_what_destroys
+  # Goal 4: what a CI run may leave out, and what no run did.
+  - I5 empirical-test :: cargo test --locked a_push_of_records_reuses_the_run_of_the_code_below_it
+  - I6 empirical-test :: cargo test --locked code_ci_has_not_seen_runs_the_whole_suite
+  - I7 empirical-test :: cargo test --locked ci_tests_the_phone_package_unless_a_push_left_it_alone
+  - F3 empirical-test :: cargo test --locked a_mutant_that_does_not_compile_is_not_a_catch
+  - F4 empirical-test :: cargo test --locked the_weekly_scan_fails_on_a_band_and_on_a_failed_gate
+  # Goal 5: the record.
+  - I8 empirical-test :: cargo test --locked a_change_is_recorded_verified_and_closed_in_the_commits_of_its_work
+  # Goal 6: the worktree. The first is also the evidence for Cargo.toml.
+  - I9 empirical-test :: cargo test --locked clippy_and_the_tests_share_one_build_of_the_native_libraries
+  - I10 empirical-test :: cargo test --locked seed_target_takes_the_checkout_that_built_the_most_for_the_new_worktree
+  - I11 empirical-test :: cargo test --locked prune_target_removes_the_object_files_of_replaced_builds
+  # Goal 7: the judge.
+  - I12 empirical-test :: cargo test --locked decisions_388
+  - I13 empirical-test :: cargo test --locked find_code_388
+  - I14 empirical-test :: cargo test --locked translations_388
+  # Goal 8: a grep that stops at its first match.
+  - F1 empirical-test :: cargo test --locked an_unsafe_early_in_a_long_diff_is_seen_by_a_grep_that_stops_there
+  - F5 empirical-test :: cargo test --locked a_command_ahead_of_a_long_text_is_seen_by_a_grep_that_stops_there
+  # One way to break each of the above.
+  - I15 empirical-mutation :: python3 docs/sdlc/changes/388-pipeline-efficiency/mutations.py

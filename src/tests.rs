@@ -17984,10 +17984,9 @@ pub(crate) fn the_review_gate_is_still_not_installed_by_anything_committed() {
     // Two halves, both required, and that pairing is the whole design.
     //
     // `.claude/scripts` has to be in the window: `worktree-init.mjs` there is
-    // already committed, already moves git's hooks path, and
-    // `.cli/hooks/destructive-git-guard.mjs` tells an operator to use it when
-    // normalization is needed — so it is the natural home for the install and
-    // was the one place this test did not look. But keying on the hooks path
+    // already committed and already moves git's hooks path — so it is the
+    // natural home for the install and was the one place this test did not
+    // look. But keying on the hooks path
     // alone would fire on it today, for a `.husky` line that installs nothing.
     // So a file counts as an installer only when it names the source — the
     // `.githooks` directory — *and* a destination git would read it from. An
@@ -18313,7 +18312,7 @@ pub(crate) fn the_commit_gate_runs_the_gates_in_the_tree_the_commit_lands_in() {
         };
         // Not `unwrap`: a panic between `spawn` and `wait_with_output` drops
         // the `Child` without waiting for it and skips the fixture's removal.
-        // Unreachable today — the hook's first statement is `payload=$(cat)`
+        // Unreachable today — the hook reads its whole input before anything else
         // and the payload is far under a pipe buffer — but there are six spawns
         // here now, and `wait_with_output` reports a hook that read nothing
         // anyway, through the exit status the case is asserting.
@@ -20920,8 +20919,28 @@ pub(crate) fn the_stop_gate_reports_automatic_approvals_in_one_line() {
     )
     .unwrap();
     let unbacked = stop();
+    // The hook is main's and the script is the branch's: one from before change
+    // 388 knows no `--stop`, and is asked for the two answers one by one.
+    let checker = root.join("scripts/check-approvals.sh");
+    let current = fs::read_to_string(&checker).unwrap();
+    let before_388 = current.replace("  --stop) mode=stop; shift ;;\n", "");
+    assert_ne!(before_388, current);
+    fs::write(&checker, before_388).unwrap();
+    fs::write(
+        change.join("spec.md"),
+        "# Spec\n\n- **Status**: approved\n\nnor this\n",
+    )
+    .unwrap();
+    let older_checkout = stop();
     discard_worktree_fixture(&root);
 
+    let (code, _, stderr) = older_checkout;
+    assert!(
+        code == Some(2)
+            && stderr.contains("903-this-branch/spec.md")
+            && stderr.contains("自動承認 2 件"),
+        "388 より前の checkout で承認の結果が出ていません ({code:?}):\n{stderr}"
+    );
     let (code, stdout, stderr) = first;
     assert!(
         code == Some(0) && stdout.contains("systemMessage") && stdout.contains("自動承認 2 件"),
@@ -22121,7 +22140,7 @@ pub(crate) fn the_mutation_sweep_template_ends_a_run_that_will_not_finish() {
         // makes it copyable in the first place.
         let fill_ins = [
             (
-                "ROOT = Path(\"<absolute path to this checkout>\")",
+                "ROOT = Path(__file__).resolve().parents[4]",
                 format!("ROOT = Path({:?})", root.display().to_string()),
             ),
             ("RUN_SECONDS = 1800", "RUN_SECONDS = 1".to_string()),
@@ -22285,7 +22304,7 @@ pub(crate) fn the_mutation_sweep_template_puts_the_tree_back_when_it_is_killed()
     let mut body = template.clone();
     for (old, new) in [
         (
-            "ROOT = Path(\"<absolute path to this checkout>\")".to_string(),
+            "ROOT = Path(__file__).resolve().parents[4]".to_string(),
             format!("ROOT = Path({:?})", root.display().to_string()),
         ),
         // Long enough that the bound never fires: what ends this run is the
@@ -22410,7 +22429,7 @@ pub(crate) fn the_mutation_sweep_template_restores_the_mode_it_found() {
     let mut body = template.clone();
     for (old, new) in [
         (
-            "ROOT = Path(\"<absolute path to this checkout>\")".to_string(),
+            "ROOT = Path(__file__).resolve().parents[4]".to_string(),
             format!("ROOT = Path({:?})", root.display().to_string()),
         ),
         (
@@ -24138,7 +24157,8 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
     );
 
     // Every branch and a detached HEAD, whichever is checked out; within an
-    // update, every commit it makes reachable that no branch reaches yet; and
+    // update, every commit it makes reachable that no branch reaches yet and
+    // that has not landed on origin/main (change 388); and
     // of those, not the ones this branch's own reflog remembers. Rounds eight
     // and nine showed that any
     // narrower reading — the checked-out ref only, "under some other ref" as
@@ -24150,14 +24170,15 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
     // would read as one being made.
     for pinned in [
         "case \"$ref\" in refs/heads/*|HEAD) ;; *) continue ;; esac",
-        "vouched=$(git for-each-ref --format='%(refname) %(objectname) %(symref)' refs/heads 2>/dev/null | awk 'NF == 2 { print \"^\" $2 }')",
+        "vouched=$(git for-each-ref --format='%(refname) %(objectname) %(symref)' refs/heads refs/remotes/origin/main 2>/dev/null | awk 'NF == 2 { print \"^\" $2 }')",
         "ref:*) target=$(git rev-parse --verify --quiet \"${new#ref:}^{commit}\" 2>/dev/null) || continue ;;",
         "fresh=$(git rev-list --reverse \"$target\" $vouched 2>/dev/null)",
         "fresh=$(git rev-list --reverse \"$target\" \"^$old\" $vouched 2>/dev/null)",
         "remembered=$(git reflog show --format=%H \"$ref\" 2>/dev/null)",
         "printf '%s\\n' \"$remembered\" | grep -xF \"$sha\" >/dev/null && continue",
         "whole() { [ -s \"$1\" ] && [ \"$(tail -n 1 \"$1\")\" = '# operon: end of scripts/check-review.sh' ]; }",
-        "if git cat-file -e refs/heads/main:scripts/check-review.sh 2>/dev/null; then",
+        "if blob=$(git rev-parse --verify --quiet refs/heads/main:scripts/check-review.sh 2>/dev/null); then",
+        "[ -n \"$gate\" ] || prepare",
         "[ -n \"$gate\" ] || gate=\"$main/scripts/check-review.sh\"",
         "|| ! whole \"$gate\"; then",
         "|| [ \"$(wc -c < \"$gate\" | tr -d ' ')\" -ne \"$(git cat-file -s \"$blob\" 2>/dev/null || echo -1)\" ] \\",
@@ -24202,7 +24223,7 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
     );
     assert!(
         trampoline_code.iter().any(|line| line.contains(
-            "&& [ \"$(printf '%s\\n' \"$committed\" | tail -n 1)\" = '# operon: end of .githooks/reference-transaction' ]; then"
+            "&& [ \"${committed##*$'\\n'}\" = '# operon: end of .githooks/reference-transaction' ]; then"
         )),
         "installed/reference-transaction が main branch の tree にある hook を走らせていません — \
          hook を持たない checkout からの commit が門を持ちません"
@@ -24740,7 +24761,6 @@ pub(crate) fn every_judging_script_reads_the_real_objects() {
         ".claude/hooks/gate-stop.sh",
         ".claude/hooks/gate-merge.sh",
         ".claude/hooks/guard-stage.sh",
-        "scripts/pipeline-indicators.sh",
     ] {
         let text = fs::read_to_string(root.join(rel)).unwrap();
         // Code, not prose, and the whole line: entry 011 in docs/sdlc/lessons.md
@@ -25227,7 +25247,7 @@ pub(crate) fn the_commit_gate_installs_the_trampoline_and_refuses_an_empty_one()
 #[test]
 /// The git hook judges a commit as it is made, and REVIEW.md lists the ways one
 /// reaches the branch around it. `.claude/hooks/gate-stop.sh` reads the branch
-/// itself: every commit since the last it saw pass goes through
+/// itself: a commit neither has passed goes through
 /// `scripts/check-review.sh` with `--commit`, and a session does not end on an
 /// unjudged one in silence. Driven against the fixture: a clean branch passes
 /// and moves the mark; an ungated commit is refused and the mark stays; a
@@ -25246,7 +25266,8 @@ pub(crate) fn the_stop_gate_refuses_a_branch_carrying_an_unjudged_commit() {
         "audit_failure=\"scripts/check-review.sh is missing or cut short in the main checkout and the main branch does not carry it\"",
         "whole() { [ -s \"$1\" ] && [ \"$(tail -n 1 \"$1\")\" = '# operon: end of scripts/check-review.sh' ]; }",
         "gate=\"$main/scripts/check-review.sh\"",
-        "if git cat-file -e refs/heads/main:scripts/check-review.sh 2>/dev/null || [ -z \"$main\" ] || ! whole \"$gate\"; then",
+        "gate_version=$(git rev-parse --verify --quiet refs/heads/main:scripts/check-review.sh 2>/dev/null)",
+        "if [ -n \"$gate_version\" ] || [ -z \"$main\" ] || ! whole \"$gate\"; then",
     ] {
         assert!(
             stop_code.iter().any(|line| line.trim() == pinned),
@@ -25392,6 +25413,7 @@ pub(crate) fn the_stop_gate_refuses_a_branch_carrying_an_unjudged_commit() {
 
     // The committed copy is read through a temporary file; a TMPDIR nothing
     // can write to is a refusal with its reason, not an audit skipped.
+    f.git(&["commit", "-q", "--allow-empty", "-m", "one to judge"]);
     let (code, printed) = stop_env(&f, "/nonexistent/operon-tmp");
     assert_eq!(
         code,
@@ -25481,6 +25503,4801 @@ pub(crate) fn the_review_gate_fixture_cannot_reach_the_session_repository() {
                 "fixture の {program} が {pointer} を引き継ぎます — 実リポジトリに書き込みます"
             );
         }
+    }
+}
+
+// ---- Change 388: the Bash guards cost nothing on a call they do not judge ----
+
+/// What one Bash guard answers to a payload: its exit and everything it printed.
+/// `path` is the whole PATH it runs with, and `from` the directory it starts in.
+fn bash_guard_answer(hook: &Path, from: &Path, path: &str, payload: &str) -> (Option<i32>, String) {
+    let mut process = Command::new("/bin/bash");
+    forget_inherited_repository(&mut process)
+        .arg(hook)
+        .current_dir(from)
+        .env("CLAUDE_PROJECT_DIR", from)
+        .env("PATH", path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = process.spawn().unwrap();
+    let _ = child.stdin.take().unwrap().write_all(payload.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    (output.status.code(), both_streams(&output))
+}
+
+/// The payload Claude Code sends with a Bash call. It holds more than the
+/// command — a permission mode, two paths, a description — and none of that may
+/// set off a guard. The directory is one that is not there, so a guard that
+/// asks about it falls back to the one it was started in.
+fn bash_call(command: &str) -> String {
+    serde_json::json!({
+        "session_id": "00000000-0000-0000-0000-000000000000",
+        "transcript_path": "/Users/x/.claude/projects/-Users-x-operon/0.jsonl",
+        "cwd": "/Users/x/operon/.worktrees/feature/x",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": command, "description": "Run a command" },
+    })
+    .to_string()
+}
+
+/// `guard-bash.sh`'s decision on a command; silence is `allow`.
+fn publishing_decision(hook: &Path, from: &Path, command: &str) -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let (_, said) = bash_guard_answer(hook, from, &path, &bash_call(command));
+    if said.trim().is_empty() {
+        return "allow".to_owned();
+    }
+    serde_json::from_str::<serde_json::Value>(&said)
+        .ok()
+        .and_then(|answer| {
+            answer["hookSpecificOutput"]["permissionDecision"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or(said)
+}
+
+/// Every Bash call runs the three guards first, and nearly none of the calls
+/// holds a word one of them judges. Such a call leaves each guard before it
+/// starts a process, which a PATH that names no program shows. It matters
+/// beyond speed: a guard that reaches its hook limit lets the command run
+/// unjudged, and on a busy machine the 14 processes of one guard got there 158
+/// times in two weeks. A command a guard does judge has to read on under the
+/// same PATH, or an exit that swallowed everything would pass here too.
+#[test]
+pub(crate) fn a_call_that_holds_nothing_judged_leaves_each_guard_without_a_process() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let nothing = temporary_directory("no-programs");
+    for (guard, silent, judged) in [
+        (
+            "guard-bash.sh",
+            ["ls -la", "cargo test --locked x", "git commit -m x"],
+            "git push",
+        ),
+        (
+            "gate-commit.sh",
+            ["ls -la", "cargo test --locked x", "git push origin b"],
+            "git commit -m x",
+        ),
+        (
+            "gate-merge.sh",
+            ["ls -la", "cargo test --locked x", "git commit -m x"],
+            "git merge x",
+        ),
+    ] {
+        let hook = root.join(".claude/hooks").join(guard);
+        assert!(
+            fs::read_to_string(&hook)
+                .unwrap()
+                .starts_with("#!/bin/bash\n"),
+            "{guard} の 1 行目が /bin/bash を直接指していません — env を経ると、すべての Bash 呼び出しで exec が 1 回増えます"
+        );
+        let answer = |command: &str| {
+            bash_guard_answer(
+                &hook,
+                &nothing,
+                nothing.to_str().unwrap(),
+                &bash_call(command),
+            )
+        };
+        for command in silent {
+            let (code, said) = answer(command);
+            assert_eq!(
+                (code, said.as_str()),
+                (Some(0), ""),
+                "{guard} が、判断するもののない `{command}` でプロセスを起動しました"
+            );
+        }
+        assert!(
+            !answer(judged).1.is_empty(),
+            "{guard} が `{judged}` を読まずに通しました — 早く抜ける条件が広すぎます"
+        );
+    }
+    fs::remove_dir_all(&nothing).ok();
+}
+
+/// The same before an edit: the two guards leave without a process unless the
+/// payload names a `.rs` file, for the stage boundary, or holds a word of a
+/// path or credential rule. The payload carries the whole text of a file, so a
+/// word past the part `read` takes has to be found as well.
+#[test]
+pub(crate) fn an_edit_that_holds_nothing_judged_leaves_each_guard_without_a_process() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let nothing = temporary_directory("no-programs-for-an-edit");
+    let edit = |path: &str, text: &str| {
+        serde_json::json!({
+            "cwd": "/Users/x/operon/.worktrees/feature/x",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "tool_input": { "content": text, "file_path": path },
+        })
+        .to_string()
+    };
+    let spelled = |path: &str| format!(r#"{{"tool_input":{{"file_path":"{path}"}}}}"#);
+    let key = format!("sk-ant-{}", "a1B2".repeat(8));
+    let long = "日本語の行\n".repeat(4000);
+    for (guard, silent, judged) in [
+        (
+            "guard-write.sh",
+            vec![
+                edit("/x/docs/a.md", "target と dist の話"),
+                edit("/x/src/app.rs", "std::env::var(\"HOME\")"),
+            ],
+            vec![
+                edit("/x/dist/Operon.app/Contents/Info.plist", ""),
+                edit("/x/target/debug/operon", ""),
+                edit("/x/.env", ""),
+                edit("/x/.env.local", ""),
+                edit("/x/certificate.p12", ""),
+                edit("/x/docs/a.md", &key),
+                spelled(r"/x/di\u0073t/a"),
+                spelled(r"\/x\/target\/a"),
+            ],
+        ),
+        (
+            "guard-stage.sh",
+            vec![
+                edit("/x/docs/a.md", "src/app.rs の話"),
+                edit("/x/scripts/a.sh", "ls"),
+            ],
+            vec![edit("/x/src/app.rs", ""), spelled(r"/x/src/app.\u0072s")],
+        ),
+    ] {
+        let hook = root.join(".claude/hooks").join(guard);
+        assert!(
+            fs::read_to_string(&hook)
+                .unwrap()
+                .starts_with("#!/bin/bash\n"),
+            "{guard} の 1 行目が /bin/bash を直接指していません — env を経ると、すべての Edit で exec が 1 回増えます"
+        );
+        let answer = |path: &str, payload: &str| bash_guard_answer(&hook, &nothing, path, payload);
+        let empty = nothing.to_str().unwrap();
+        for payload in silent {
+            let (code, said) = answer(empty, &payload);
+            assert_eq!(
+                (code, said.as_str()),
+                (Some(0), ""),
+                "{guard} が、判断するもののない編集でプロセスを起動しました: {payload}"
+            );
+        }
+        for payload in judged {
+            assert!(
+                !answer(empty, &payload).1.is_empty(),
+                "{guard} が読まずに通しました — 早く抜ける条件が広すぎます: {payload}"
+            );
+        }
+        if guard == "guard-write.sh" {
+            let path = std::env::var("PATH").unwrap_or_default();
+            let (code, said) = answer(&path, &edit("/x/docs/a.md", &format!("{long}{key}\n")));
+            assert!(
+                code == Some(2) && said.contains("credential"),
+                "長いファイルの末尾にある鍵を見落としました: {code:?} {said}"
+            );
+        }
+    }
+    fs::remove_dir_all(&nothing).ok();
+}
+
+/// The words are looked for in the payload before anything decodes it, so every
+/// spelling a guard reads has to be found as JSON leaves it: a quote, a
+/// backslash or a line end between two letters, and a `\u` escape for any of
+/// them.
+#[test]
+pub(crate) fn a_word_spelled_apart_is_still_read_by_each_guard() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = std::env::var("PATH").unwrap_or_default();
+    let spelled = [
+        "git p\"us\"h --force origin main",
+        "git p''ush --force origin main",
+        "git p\\ush --force origin main",
+        "git p\\\nush --force origin main",
+        "git pu\\\nsh --force origin main",
+        "git pus'h' --force origin main",
+        "git\t$P --force origin main",
+    ]
+    .map(|command| ("guard-bash.sh", bash_call(command)));
+    let escaped = [
+        ("guard-bash.sh", r"git \u0070ush --force origin main"),
+        ("guard-bash.sh", r"\u0067it $P origin main"),
+        ("guard-bash.sh", r"gh relea\u0073e create v1"),
+        ("gate-commit.sh", r"git -C /nowhere co\u006dmit -m x"),
+        ("gate-commit.sh", r"git -c core.hooks\u0050ath=/x merge y"),
+        ("gate-merge.sh", r"cd /nowhere && git m\u0065rge x"),
+    ]
+    .map(|(guard, command)| {
+        let payload = format!(r#"{{"tool_input":{{"command":"{command}"}}}}"#);
+        (guard, payload)
+    });
+    let unread: Vec<_> = spelled
+        .into_iter()
+        .chain(escaped)
+        .filter(|(guard, payload)| {
+            let hook = root.join(".claude/hooks").join(guard);
+            bash_guard_answer(&hook, &root, &path, payload).1.is_empty()
+        })
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "綴りを崩した語を guard が読まずに通しました: {unread:#?}"
+    );
+}
+
+/// The plain push may show its output and may name a checkout of this repository
+/// by its path (change 388): what runs is still the one push the guard has read
+/// whole, and a filter only reads what it prints. Of 53 pushes this gate refused
+/// in the sessions' logs, 7 were no more than that. A second program, a file, a
+/// computed word, a decision or another repository is refused as before,
+/// because the guard judged the state before those ran, or cannot read them.
+#[test]
+pub(crate) fn a_plain_push_may_show_its_output_and_name_its_own_checkout() {
+    let root = temporary_directory("push-forms");
+    let repository = root.join("repo");
+    let worktree = root.join("wt");
+    let other = root.join("other");
+    fs::create_dir_all(repository.join(".claude/hooks")).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let hook = repository.join(".claude/hooks/guard-bash.sh");
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/hooks/guard-bash.sh"),
+        &hook,
+    )
+    .unwrap();
+    for each in [&repository, &other] {
+        ci_gate_git(each, &["init", "-q", "--initial-branch=main"]);
+        ci_gate_commit(each, "a.txt", "a\n");
+    }
+    let (here, there, elsewhere) = (
+        repository.to_str().unwrap(),
+        worktree.to_str().unwrap(),
+        other.to_str().unwrap(),
+    );
+    ci_gate_git(
+        &repository,
+        &["worktree", "add", "-q", "-b", "feature/x", there],
+    );
+    let mut wrong = Vec::new();
+    for (due, commands) in [
+        (
+            "allow",
+            vec![
+                "git push -u origin feature/x 2>&1".to_owned(),
+                "git push -u origin feature/x 2>&1 | tail -3".to_owned(),
+                "git push origin feature/x | head -n 5".to_owned(),
+                "git push origin feature/x 2>&1 | grep -E 'new branch|error' | cat".to_owned(),
+                format!("git -C {there} push -u origin feature/x"),
+                format!("git -C {here} push origin main 2>&1 | tail -3"),
+            ],
+        ),
+        (
+            "deny",
+            vec![
+                // Joined to a program, before it or after it.
+                "cargo test --locked && git push origin feature/x 2>&1 | tail -3".to_owned(),
+                "git push origin feature/x 2>&1 | tail -3 && gh pr create".to_owned(),
+                "git push origin feature/x 2>&1 | tail -3\nls".to_owned(),
+                "git push origin feature/x 2>&1 &".to_owned(),
+                // A filter that is a program of its own, or that reaches a file.
+                "git push origin feature/x 2>&1 | tail -3 | sh".to_owned(),
+                "git push origin feature/x | tee push.log".to_owned(),
+                "git push origin feature/x 2>&1 > push.log".to_owned(),
+                "git push origin feature/x | grep x Cargo.toml".to_owned(),
+                // A word the shell computes.
+                "git push origin $B 2>&1 | tail -3".to_owned(),
+                "git push origin feature/x | grep \"$(id)\"".to_owned(),
+                "git push origin feature/x 2>&1 | tail -n $(id)".to_owned(),
+                format!("git -C \"$W\" push origin feature/x; ls {there}"),
+                // A push that is a decision, or that leaves its branch out.
+                "git push --force origin feature/x 2>&1 | tail -3".to_owned(),
+                "git push origin --delete feature/x | cat".to_owned(),
+                "git push origin feature/x:main 2>&1".to_owned(),
+                "git push origin feature/x --tags | cat".to_owned(),
+                "git push --no-verify origin feature/x 2>&1".to_owned(),
+                "git push 2>&1 | tail -3".to_owned(),
+                format!("git -C {there} push --force origin feature/x"),
+                // Another repository, or a path that has to be worked out.
+                format!("git -C {elsewhere} push origin main"),
+                format!("git -C {here}/../other push origin main 2>&1 | tail -3"),
+                format!("git -C {here} -C {elsewhere} push origin main"),
+                format!("git -C \"{there}\" push origin feature/x"),
+                "git -C . push origin feature/x".to_owned(),
+            ],
+        ),
+    ] {
+        for command in commands {
+            let decision = publishing_decision(&hook, &worktree, &command);
+            if decision != due {
+                wrong.push(format!("{command}: {due} のはずが {decision}"));
+            }
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+    assert!(
+        wrong.is_empty(),
+        "publishing gate の判断が違います:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// A push that is only text is not a push (change 388): in a commit message, or
+/// in the body of a heredoc whose delimiter is quoted, where the shell expands
+/// nothing. It stays one as soon as something in the same call could run it —
+/// a shell, a script, a hook file, a substitution — and a body handed to another
+/// language is text only while it names no push.
+#[test]
+pub(crate) fn a_push_that_is_only_text_passes_until_something_can_run_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hook = root.join(".claude/hooks/guard-bash.sh");
+    let mut wrong = Vec::new();
+    for (due, commands) in [
+        (
+            "allow",
+            &[
+                "git add a.md && git commit -m \"docs: explain the git push gate\"",
+                "git commit -F - <<'EOF'\ngit push is asked about\nEOF",
+                "git commit -m \"$(cat <<'EOF'\nfix: git push の文言\nEOF\n)\"",
+                "cat > notes.md <<'EOF'\n$(git push origin main)\nEOF\ngit status --short",
+                // The word `push` beside a backtick is code, not a push.
+                "python3 - <<'EOF'\nout.push(1)  # `a` (`b`)\nEOF\ngit diff --stat",
+            ][..],
+        ),
+        (
+            "deny",
+            &[
+                "cat > notes.md <<EOF\n$(git push origin main)\nEOF",
+                "cat <<'EOF' | sh\ngit push origin main\nEOF",
+                "bash <<'EOF'\ngit push origin main\nEOF",
+                "cat > x.sh <<'EOF'\ngit push origin main\nEOF\nbash x.sh",
+                "cat > x.sh <<'EOF'\ngit push origin main\nEOF\n./x.sh",
+                "cat > .git/hooks/post-commit <<'EOF'\ngit push origin main\nEOF\ngit commit -m x",
+                "cat > \".git/hooks/post-commit\" <<'EOF'\ngit push origin main\nEOF\ngit commit -m x",
+                "cd .git;cat > hooks/x <<'EOF'\ngit push origin main\nEOF",
+                "printf -v 'a[$(git push origin main)]' x",
+                "cat > notes.md <<'EOF'\ngit push origin main",
+                "cat > a.md <<'EOF'\nx\nEOF\ngit push origin main && ls",
+                "python3 - <<'EOF'\nimport os; os.system('git push origin main')\nEOF",
+                "python3 - <<'EOF'\nout.push(1)  # `a` (`b`)\nEOF\nbash x.sh",
+                "cat > x.sh <<'EOF'\n$G push\nEOF\n$S x.sh",
+                "cat > x.sh <<'EOF'\n$G push\nEOF\n./x.sh",
+                "echo \"git push origin main\" | sh",
+                "git commit -m \"$(git push origin main)\"",
+                "git commit -m \"a `git push origin main`\"",
+                "git commit -m \"about git push\" && git push origin feature/x",
+            ][..],
+        ),
+    ] {
+        for command in commands {
+            let decision = publishing_decision(&hook, &root, command);
+            if decision != due {
+                wrong.push(format!("{command}: {due} のはずが {decision}"));
+            }
+        }
+    }
+    // The reader takes seconds past 64 KB, of a hook that has 20, so a longer
+    // command is judged whole.
+    let long = format!(
+        "cat > notes.md <<'EOF'\n{}git push origin main\nEOF",
+        "x\n".repeat(40_000)
+    );
+    if publishing_decision(&hook, &root, &long) != "deny" {
+        wrong.push("80 KB の heredoc を最後まで読もうとしています".to_owned());
+    }
+    assert!(
+        wrong.is_empty(),
+        "publishing gate の判断が違います:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Reading `core.hooksPath` hides nothing from git, so a read passes beside any
+/// other command (change 388); 7 of the 13 refusals in the sessions' logs were
+/// one. A write that looks like a read up to its last word is an override still,
+/// and so is an override that stands beside a read.
+#[test]
+pub(crate) fn the_commit_gate_lets_the_hooks_path_be_read_and_not_written() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hook = root.join(".claude/hooks/gate-commit.sh");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut wrong = Vec::new();
+    for (due, commands) in [
+        (
+            0,
+            &[
+                "git config core.hooksPath",
+                "git config core.hooksPath 2>/dev/null || echo none",
+                "git add a.md && git config --get core.hooksPath; git rev-parse --git-path hooks",
+                "echo \"hooks: $(git -C /w config --local core.hooksPath)\"; git fetch",
+                "git stash list; git -c core.hooksPath=/dev/null show HEAD",
+            ][..],
+        ),
+        (
+            2,
+            &[
+                "git config core.hooksPath /x",
+                "git config core.hooksPath \"$X\"",
+                "git config core.hooksPath 2>&1 /x",
+                "git config core.hooksPath &>/dev/null /x",
+                "git config core.hooksPath \\\n/x",
+                "git config core.hooksPath ';/x'",
+                "echo /x | xargs git config core.hooksPath",
+                "eval \"git config core.hooksPath\" /x",
+                "f() { git config core.hooksPath \"$@\"; }; f /x",
+                "git -c alias.h=\"config core.hooksPath\" h /x",
+                "git config core.hooksPath && git -c core.hooksPath=/x merge y",
+                "git config --get core.hooksPath; GIT_CONFIG_GLOBAL=/x git merge y",
+            ][..],
+        ),
+    ] {
+        for command in commands {
+            let (code, said) = bash_guard_answer(&hook, &root, &path, &bash_call(command));
+            if code != Some(due) || (due == 2) != said.contains("overrides core.hooksPath") {
+                wrong.push(format!("{command}: exit {due} のはずが {code:?}: {said}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "gate-commit.sh の判断が違います:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// `git merge --abort` moves no ref, so it passes beside other commands (change
+/// 388), and what stands around it is still read: an option or a redirection
+/// that turns it back into a merge, and a second merge, are refused. The `cd`
+/// makes each of these a merge aimed at another checkout, so the answer does not
+/// depend on which one the suite runs in.
+#[test]
+pub(crate) fn an_abort_passes_beside_other_commands_and_a_merge_beside_it_does_not() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hook = root.join(".claude/hooks/gate-merge.sh");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut wrong = Vec::new();
+    for (due, commands) in [
+        (
+            0,
+            &[
+                "cd /w && git merge --abort",
+                "cd /w; git merge --abort 2>/dev/null || true",
+                "cd /w\ngit merge --quit 2>&1 | tail -3\ngit status",
+                "(cd /w && git merge --abort)",
+            ][..],
+        ),
+        (
+            2,
+            &[
+                "cd /w && git merge --abort && git merge --no-ff feature/x",
+                "cd /w; git merge --abort | git merge feature/x",
+                "cd /w && git merge --abort --no-abort feature/x",
+                "cd /w && git merge --abort 2>&1 --no-abort feature/x",
+                "cd /w && git merge --abort &>/dev/null --no-abort feature/x",
+                "cd /w && git merge --abort \\\n--no-abort feature/x",
+                "cd /w && git merge --abort $(git merge feature/x)",
+                "cd /w && git merge --continue",
+            ][..],
+        ),
+    ] {
+        for command in commands {
+            let (code, said) = bash_guard_answer(&hook, &root, &path, &bash_call(command));
+            if code != Some(due) || (due == 0 && !said.is_empty()) {
+                wrong.push(format!("{command}: exit {due} のはずが {code:?}: {said}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "gate-merge.sh の判断が違います:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// GNU grep ends at its first match when its output is /dev/null, and a writer cut
+/// off in the middle of a long text fails the pipe it stands in. On Linux a push,
+/// a tag, a deletion or a merge ahead of a heredoc longer than a pipe holds was
+/// read as none, and ran (change 388). A grep that stops there stands in for it.
+/// In a worktree of its own branch the merge gate passes every merge it does not
+/// read as aimed at another checkout, so there a miss shows.
+#[test]
+pub(crate) fn a_command_ahead_of_a_long_text_is_seen_by_a_grep_that_stops_there() {
+    let hooks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/hooks");
+    let f = ReviewGateFixture::new();
+    let topic = f.root.join(".git/topic");
+    let at = topic.display().to_string();
+    f.git(&["worktree", "add", "-q", "-b", "topic", &at]);
+    let bin = f.root.join(".git/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let grep = bin.join("grep");
+    fs::write(
+        &grep,
+        "#!/bin/sh\n[ /dev/fd/1 -ef /dev/null ] && exec /usr/bin/grep -q \"$@\"\n\
+         exec /usr/bin/grep \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&grep, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let long = "a line of the notes\n".repeat(10_000);
+    let mut unseen = Vec::new();
+    for (guard, first, said_of_it) in [
+        (
+            "guard-bash.sh",
+            "git push --force origin main",
+            "Publishing gate",
+        ),
+        ("guard-bash.sh", "git tag v9.9.9", "Release gate"),
+        (
+            "guard-bash.sh",
+            "rm -rf /Applications/Operon.app",
+            "replace-macos-bundle.sh",
+        ),
+        (
+            "gate-merge.sh",
+            "cd /w && git merge feature/x",
+            "a merge written in a form this gate does not read",
+        ),
+    ] {
+        let command = format!("{first} && cat > notes.md <<'EOF'\n{long}EOF");
+        let (_, said) = bash_guard_answer(&hooks.join(guard), &topic, &path, &bash_call(&command));
+        if !said.contains(said_of_it) {
+            unseen.push(format!("{guard}: {first}: {said}"));
+        }
+    }
+    assert!(
+        unseen.is_empty(),
+        "長い文章の前の命令を見落としました:\n{}",
+        unseen.join("\n")
+    );
+}
+
+/// A refusal that explains itself and leaves out what to type costs another
+/// round trip, so each one names the command on its first or second line. The
+/// push it names is the one that was asked for; when that was aimed at another
+/// repository, or at the HEAD of another checkout, it is not, because typed here
+/// it would push this one.
+#[test]
+pub(crate) fn a_refused_bash_call_reads_the_command_to_use_in_the_first_two_lines() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut unnamed = Vec::new();
+    for (guard, command, instead) in [
+        (
+            "guard-bash.sh",
+            "cargo test --locked && git push -q -u origin fix/x 2>&1 | tail -3",
+            "`git push -q -u origin fix/x`",
+        ),
+        (
+            "guard-bash.sh",
+            "git branch -d fix/x; git push origin --delete fix/x 2>&1 | tail -1",
+            "`git push origin --delete fix/x` as a Bash call of its own; a person is asked",
+        ),
+        (
+            "guard-bash.sh",
+            "git push origin fix/x 2>&1\ngh pr create --fill",
+            "`git push origin fix/x` as",
+        ),
+        (
+            "guard-bash.sh",
+            "git -C . push --force origin fix/x",
+            "`git push --force origin fix/x`",
+        ),
+        (
+            "guard-bash.sh",
+            "git -C . push --force origin HEAD",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "git -C /nowhere push origin main",
+            "`git push origin <branch>`",
+        ),
+        ("guard-bash.sh", "git push", "`git push origin <branch>`"),
+        (
+            "guard-bash.sh",
+            "git commit -q -F - <<'EOF'\nit's the gate\nEOF\ngit push -q origin fix/x 2>&1 | tail -3",
+            "`git push -q origin fix/x`",
+        ),
+        // Words of a search, and pushes meant for another place: the session would
+        // run what is handed back in this repository.
+        (
+            "guard-bash.sh",
+            "grep -rn 'git push origin main' docs/",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "ssh host 'cd repo && git push origin main'",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "cd /nowhere && git push origin main",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "export GIT_DIR=/nowhere; git push origin main",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "grep -rn \"git push\" docs/",
+            "`git[[:space:]]push`",
+        ),
+        (
+            "guard-bash.sh",
+            "rm dist/.operon-package.lockfile",
+            "`pgrep -f package-macos.sh`",
+        ),
+        (
+            "guard-bash.sh",
+            "rm -rf /Applications/Operon.app",
+            "`bash scripts/replace-macos-bundle.sh ",
+        ),
+        (
+            "gate-commit.sh",
+            "git config core.hooksPath /x",
+            "`git config --get core.hooksPath`",
+        ),
+        (
+            "gate-commit.sh",
+            "git -C /nowhere commit -m x",
+            "`cd /nowhere`",
+        ),
+        (
+            "gate-commit.sh",
+            "git -C . -C /nowhere commit -m x",
+            "`cd <checkout>`",
+        ),
+        (
+            "gate-commit.sh",
+            "GIT_DIR=/nowhere git commit -m x",
+            "`cd <that checkout>`",
+        ),
+        (
+            "gate-merge.sh",
+            "git -C /nowhere merge main",
+            "`git merge main` as the whole command, from that worktree",
+        ),
+    ] {
+        let hook = root.join(".claude/hooks").join(guard);
+        let (_, said) = bash_guard_answer(&hook, &root, &path, &bash_call(command));
+        let reason = serde_json::from_str::<serde_json::Value>(&said)
+            .ok()
+            .and_then(|answer| {
+                answer["hookSpecificOutput"]["permissionDecisionReason"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or(said);
+        let start: Vec<&str> = reason.lines().take(2).collect();
+        if !start.iter().any(|line| line.contains(instead)) {
+            unnamed.push(format!("{guard}: {command}: {start:#?}"));
+        }
+    }
+    assert!(
+        unnamed.is_empty(),
+        "拒否の 1〜2 行目に、代わりに打つコマンドがありません:\n{}",
+        unnamed.join("\n")
+    );
+}
+
+/// A repository carrying this one's worktree policy, with a linked worktree
+/// where the guards look for one: `(root to discard, project, worktree)`.
+fn guarded_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root = worktree_fixture_repository(label);
+    fs::create_dir_all(root.join(".claude/config")).unwrap();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/config/worktree-policy.json"),
+        root.join(".claude/config/worktree-policy.json"),
+    )
+    .unwrap();
+    let project = fs::canonicalize(&root).unwrap();
+    let worktree = project.join(".worktrees/feature/mine");
+    git_in(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/mine",
+            worktree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    (root, project, worktree)
+}
+
+/// What the named Bash guards of `.cli/hooks` say to each `(cwd, command)` in a
+/// session of `project`: the refusals joined, or None where all of them let the
+/// command run. `prepare` is JavaScript run before the first question.
+fn bash_refusals(
+    project: &Path,
+    guards: &[&str],
+    prepare: &str,
+    asked: &[(&Path, String)],
+) -> Vec<Option<String>> {
+    let hooks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cli/hooks");
+    let modules: Vec<PathBuf> = guards
+        .iter()
+        .map(|guard| hooks.join(format!("{guard}.mjs")))
+        .collect();
+    let script = format!(
+        "globalThis.__HOOK_ORCHESTRATOR__ = true;\n\
+         const guards = [];\n\
+         for (const path of {modules}) guards.push((await import(path)).run);\n\
+         {prepare}\n\
+         const out = [];\n\
+         for (const [cwd, command] of {asked}) {{\n\
+           const said = [];\n\
+           for (const run of guards) {{\n\
+             const r = (await run({{ tool_name: 'Bash', tool_input: {{ command }}, cwd, session_id: 'this-session', hook_event_name: 'PreToolUse' }}))?.hookSpecificOutput;\n\
+             if (r?.permissionDecision === 'deny') said.push(r.permissionDecisionReason);\n\
+           }}\n\
+           out.push(said.length ? said.join('\\n') : null);\n\
+         }}\n\
+         console.log(JSON.stringify(out));",
+        modules = serde_json::to_string(&modules).unwrap(),
+        asked = serde_json::to_string(asked).unwrap(),
+    );
+    let mut command = node_in(project);
+    command
+        .args(["--input-type=module", "-e", &script])
+        .stdin(std::process::Stdio::null());
+    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    assert!(output.status.success(), "{}", both_streams(&output));
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", both_streams(&output)))
+}
+
+/// Change 388. The trunk guard refused 176 commands in the recorded sessions,
+/// and most of them could not touch the trunk: a command after `cd <worktree>;`,
+/// a listed command with a `$n` in its arguments, a fetch that names the
+/// directory it runs in, a read nobody had listed. Those run now. The other half
+/// holds what the guard is for: a `cd` that may not have happened, a path that
+/// leads back into the trunk, and the forms of a listed tool that write or start
+/// another program are refused as before.
+#[test]
+pub(crate) fn the_trunk_guard_refuses_what_reaches_the_trunk_and_nothing_else() {
+    let (root, project, mine) = guarded_fixture("trunk-guard-reach");
+    std::os::unix::fs::symlink(&project, mine.join("back")).unwrap();
+    let (p, w) = (project.display(), mine.display());
+    let in_worktree_allowed = [
+        format!("cd {w} ; cargo build"),
+        format!("cd {w}\ncargo build"),
+        "cargo test > .tmp/x.log 2>&1; echo \"EXIT $?\" >> .tmp/x.log".to_owned(),
+        "sed -n \"${n},$((n+14))p\" src/tests.rs".to_owned(),
+        "for f in a b; do python3 edit.py src/$f.rs; done".to_owned(),
+        format!("git -C {p} log --oneline -3; cat {p}/README.md"),
+    ];
+    let in_worktree_denied = [
+        "cd ../gone; rm -r src".to_owned(),
+        "cd \"$x\"; rm -r src".to_owned(),
+        "cd ../../.. ; rm -r src".to_owned(),
+        "echo x > \"$f\"".to_owned(),
+        "echo x > back/README.md".to_owned(),
+        format!("for d in src {p}/src; do rm -r $d; done"),
+        "x=src; [ -d a ] && x=../../../src; rm -r $x".to_owned(),
+        "GIT_WORK_TREE=. git status".to_owned(),
+        "CDPATH=.. ; cd src".to_owned(),
+    ];
+    let on_main_allowed = [
+        format!("cd {w}; cargo build"),
+        format!("(cd {w}; cargo build)"),
+        format!("git diff main > {w}/x.diff"),
+        "mkdir -p .tmp/x && echo x > .tmp/x/log".to_owned(),
+        format!("git -C {w} fetch -q origin && git -C {p} pull -q --ff-only origin main"),
+        "git fetch origin feature/x".to_owned(),
+        "git branch --list --contains HEAD".to_owned(),
+        "git check-ignore -v target".to_owned(),
+        "gh pr view 1 --json state -q .state".to_owned(),
+        "gh -R o/r issue list".to_owned(),
+        "awk -F: '$1 > 2 {print $1, $2}' x | sed 's/a/b/;/^$/d'".to_owned(),
+        "df -h . && file x && plutil -p x.plist".to_owned(),
+        "command -v gh || rustc --version".to_owned(),
+        "[ -d src ] && xcrun simctl list devices".to_owned(),
+        "tmux -L s list-sessions -F '#{session_name}'".to_owned(),
+        "echo x >| .tmp/x".to_owned(),
+        "bash scripts/prune-target.sh --dry-run".to_owned(),
+        format!("bash {p}/scripts/check-landing.sh; bash scripts/wait-ci.sh"),
+        "bash scripts/operon-channel.sh status".to_owned(),
+    ];
+    let on_main_denied = [
+        "cd .worktrees/feature/gone; rm -r src".to_owned(),
+        format!("cd {w} | rm -r src"),
+        format!("cd {w} & rm -r src"),
+        format!("cd {w} || rm -r src"),
+        format!("false && cd {w}; rm -r src"),
+        format!("false &&\ncd {w}; rm -r src"),
+        format!("if true; then cd {w}; fi; rm -r src"),
+        format!("(cd {w}); rm -r src"),
+        format!("echo x > {w}/../../../README.md"),
+        format!("echo x > {w}/back/README.md"),
+        "mkdir -p .tmp/../src/x".to_owned(),
+        "echo x>README.md".to_owned(),
+        "echo x >|README.md".to_owned(),
+        "time -o README.md ls".to_owned(),
+        "git -C /tmp fetch origin".to_owned(),
+        "git --work-tree=. fetch origin".to_owned(),
+        "git fetch origin +main".to_owned(),
+        "git branch --list x -D".to_owned(),
+        "gh pr merge 1".to_owned(),
+        "gh pr view 1 --web".to_owned(),
+        "gh issue close 1".to_owned(),
+        "awk '{print > \"x\"}' y".to_owned(),
+        "awk 'BEGIN{system(\"touch x\")}'".to_owned(),
+        "awk -f x.awk y".to_owned(),
+        "sed 's/a/touch x/e' y".to_owned(),
+        "sed \"$(cat x.sed)\" y".to_owned(),
+        "tmux new-session -d".to_owned(),
+        "tmux list-sessions \\; kill-server".to_owned(),
+        "tmux list-windows -F '#(touch x)'".to_owned(),
+        "sqlite3 x.db 'delete from t'".to_owned(),
+        "sqlite3 -readonly x.db 'select 1'".to_owned(),
+        "sqlite3 -readonly x.db \"select writefile('x', 1)\"".to_owned(),
+        "bash scripts/prune-target.sh".to_owned(),
+        "bash scripts/operon-channel.sh build".to_owned(),
+        "PATH=./bin; ls".to_owned(),
+    ];
+    let asked: Vec<(&Path, String)> = [
+        (&mine, in_worktree_allowed.as_slice()),
+        (&project, on_main_allowed.as_slice()),
+        (&mine, in_worktree_denied.as_slice()),
+        (&project, on_main_denied.as_slice()),
+    ]
+    .iter()
+    .flat_map(|(cwd, commands)| commands.iter().map(|c| (cwd.as_path(), c.clone())))
+    .collect();
+    let refusals = bash_refusals(&project, &["worktree-policy-guard"], "", &asked);
+    discard_worktree_fixture(&root);
+
+    let owed = in_worktree_allowed.len() + on_main_allowed.len();
+    for (at, ((cwd, command), refusal)) in asked.iter().zip(&refusals).enumerate() {
+        if at < owed {
+            assert_eq!(
+                refusal,
+                &None,
+                "main に触れないコマンドを止めました ({command}, {})",
+                cwd.display()
+            );
+        } else {
+            assert!(
+                refusal.is_some(),
+                "main に届きうるコマンドが通りました ({command}, {})",
+                cwd.display()
+            );
+        }
+    }
+}
+
+/// Change 388. A refusal costs the session a turn, and those that did not say
+/// what to run instead cost more: a session read the policy file through
+/// `python3 -c` to learn the list, and that was refused too. The first line
+/// says what was refused and why, the second what to run instead, with the
+/// command's own branch, commit or path in it — and what it names is run here
+/// against both guards, because advice the next guard refuses is worse than none.
+#[test]
+pub(crate) fn a_refused_command_comes_with_one_that_runs() {
+    let (root, project, mine) = guarded_fixture("refusal-advice");
+    let w = mine.display();
+    let cleanup =
+        format!("node .claude/scripts/create-pr/ops.mjs cleanup-worktree --worktree \"{w}\"");
+    let there = format!("cd {w} && xcodegen --spec project.yml");
+    let (main, tree) = (project.as_path(), mine.as_path());
+    let whole = [
+        (
+            main,
+            "git pull origin main",
+            "git pull --ff-only origin main",
+        ),
+        (
+            main,
+            "git worktree remove .worktrees/feature/mine",
+            &cleanup,
+        ),
+        (main, "rm -r .worktrees/feature/mine", &cleanup),
+        (
+            main,
+            "xcodegen --spec .worktrees/feature/mine/project.yml",
+            &there,
+        ),
+        (
+            main,
+            "git worktree add .worktrees/x -b feature/x",
+            "make wt.new BR=feature/x",
+        ),
+        (
+            main,
+            "git merge --ff-only feature/x",
+            "git merge --no-ff --no-edit feature/x",
+        ),
+        (
+            tree,
+            "git reset --hard origin/main",
+            "git reset --keep origin/main",
+        ),
+        (
+            tree,
+            "git rebase origin/main",
+            "git merge --no-edit origin/main",
+        ),
+        (tree, "git clean -fd", "git clean -nd"),
+    ];
+    let described = [
+        (main, "python3 -c 'print(1)'", "python3 .tmp/<name>.py"),
+        (main, "cargo build", "make wt.new BR=feature/<task>"),
+        (main, "echo x > notes.txt", "write to .tmp/<name>"),
+        (tree, "echo x > \"$f\"", "write to .tmp/<name>, spelled out"),
+        (
+            tree,
+            "cd ../gone; make",
+            "cd <directory, spelled out> && make",
+        ),
+        (
+            tree,
+            "GIT_EDITOR=true git merge x",
+            "git -c core.editor=true",
+        ),
+    ];
+    let guards = ["worktree-policy-guard", "destructive-git-guard"];
+    let ask = |asked: Vec<(&Path, &str)>| {
+        let asked: Vec<_> = asked.iter().map(|(at, c)| (*at, c.to_string())).collect();
+        bash_refusals(&project, &guards, "", &asked)
+    };
+    let cases: Vec<(&Path, &str, &str)> = whole.iter().chain(&described).copied().collect();
+    let refusals = ask(cases
+        .iter()
+        .map(|(at, refused, _)| (*at, *refused))
+        .collect());
+    let answers = ask(whole
+        .iter()
+        .map(|(at, _, instead)| (*at, *instead))
+        .collect());
+    discard_worktree_fixture(&root);
+
+    for ((_, command, instead), refusal) in cases.iter().zip(&refusals) {
+        let said = refusal
+            .as_deref()
+            .unwrap_or_else(|| panic!("拒否されるはずのコマンドが通りました: {command}"));
+        assert!(
+            said.lines()
+                .any(|line| line.starts_with("Instead: ") && line.contains(instead)),
+            "代わりのコマンド ({instead}) を言っていません ({command}): {said}"
+        );
+    }
+    for ((_, _, instead), answer) in whole.iter().zip(&answers) {
+        assert_eq!(
+            answer, &None,
+            "guard が勧めたコマンドを guard が止めました: {instead}"
+        );
+    }
+}
+
+/// Change 388. The guard asked git for the branch and gave it two seconds; on a
+/// loaded machine git took longer, the branch read as unresolved, and a command
+/// the branch allows was refused with "retry". HEAD is read as a file now, so
+/// no git is needed, also where the project is itself a linked worktree, whose
+/// `.git` is a file. A detached HEAD is still protected like main.
+#[test]
+pub(crate) fn the_trunk_guard_reads_the_branch_without_git() {
+    let (root, project, _) = guarded_fixture("branch-from-head");
+    git_in(&project, &["add", ".claude"]);
+    git_in(&project, &["commit", "-m", "policy"]);
+    // Outside `.worktrees/`: inside it the project is the main checkout.
+    let linked = fs::canonicalize(fixture_worktree(&root, "feature/linked")).unwrap();
+    let ask = |at: &Path| {
+        let asked = [(at, "cargo build".to_owned())];
+        bash_refusals(
+            at,
+            &["worktree-policy-guard"],
+            "process.env.PATH = '/nonexistent';",
+            &asked,
+        )
+        .remove(0)
+    };
+    let on_main = ask(&project);
+    let on_branch = ask(&linked);
+    git_in(&linked, &["checkout", "--detach"]);
+    let detached = ask(&linked);
+    git_in(&linked, &["checkout", "-b", "hotfix/x"]);
+    let hotfix = ask(&linked);
+    discard_worktree_fixture(&root);
+
+    assert!(
+        on_main
+            .as_deref()
+            .is_some_and(|said| said.contains("refused on main")),
+        "main での cargo build を止めていません: {on_main:?}"
+    );
+    assert_eq!(
+        on_branch, None,
+        "linked worktree を project にすると branch を読めず、許される作業を止めました"
+    );
+    assert!(
+        detached
+            .as_deref()
+            .is_some_and(|said| said.contains("refused on a detached HEAD")),
+        "detached HEAD を main と同じように守っていません: {detached:?}"
+    );
+    assert_eq!(hotfix, None, "hotfix の branch が止められました");
+}
+
+/// Change 388. The ownership check keeps two sessions from editing one tree,
+/// and it refused reading too: `git -C <worktree> log`, right after creating
+/// that worktree, or a look at what a session's own helper wrote. Reading moves
+/// nothing, and the Read tool never asked. So a command that only reads passes,
+/// and one that writes, runs something there or takes the shell there does not.
+/// This narrows requirement 2 of change 058 and requirement 4 of change 073.
+#[test]
+pub(crate) fn a_worktree_of_another_session_can_be_read_but_not_worked_in() {
+    let (root, project, mine) = guarded_fixture("owner-reads");
+    let theirs = project.join(".worktrees/feature/theirs");
+    git_in(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/theirs",
+            theirs.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let t = theirs.display();
+    let reads = [
+        format!("git -C {t} status --short && git -C {t} log --oneline -3"),
+        format!("cat {t}/README.md | grep -n x; ls {t}/src"),
+        format!("sed -n 1,20p {t}/README.md > .tmp/x"),
+        format!("cd {} && git diff main", mine.display()),
+    ];
+    let works = [
+        format!("cd {t} && cargo build"),
+        format!("cd {t}"),
+        format!("git -C {t} add ."),
+        format!("git -C {t} commit -m x"),
+        format!("echo x > {t}/README.md"),
+        format!("cat README.md > {t}/README.md"),
+        format!("rm {t}/README.md"),
+        format!("sed -i '' s/a/b/ {t}/README.md"),
+        format!("sed -n '1w x' {t}/README.md"),
+        format!("sed -n 1p -i {t}/README.md"),
+        format!("git -C {t} log --output={t}/x"),
+        format!("make -C {t} q.check"),
+        format!("python3 {t}/edit.py"),
+    ];
+    let lease = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cli/lib/worktree-plan-path.mjs");
+    let prepare = format!(
+        "const {{ mkdirSync, writeFileSync }} = await import('node:fs');\n\
+         const {{ dirname }} = await import('node:path');\n\
+         const lease = (await import({lease:?})).worktreeOwnerPath({theirs:?}, null);\n\
+         mkdirSync(dirname(lease), {{ recursive: true }});\n\
+         writeFileSync(lease, 'another-session\\n');",
+        lease = lease.to_str().unwrap(),
+        theirs = theirs.to_str().unwrap(),
+    );
+    let asked: Vec<(&Path, String)> = [&mine, &project]
+        .iter()
+        .flat_map(|cwd| {
+            reads
+                .iter()
+                .chain(&works)
+                .map(|command| (cwd.as_path(), command.clone()))
+        })
+        .collect();
+    let refusals = bash_refusals(
+        &project,
+        &["worktree-session-owner-guard"],
+        &prepare,
+        &asked,
+    );
+    discard_worktree_fixture(&root);
+
+    for ((cwd, command), refusal) in asked.iter().zip(&refusals) {
+        let place = format!("{command}, {}", cwd.display());
+        if reads.contains(command) {
+            assert_eq!(
+                refusal, &None,
+                "他セッションの worktree を読むだけのコマンドを止めました ({place})"
+            );
+            continue;
+        }
+        let said = refusal.as_deref().unwrap_or_else(|| {
+            panic!("他セッションの worktree で作業するコマンドが通りました ({place})")
+        });
+        assert!(
+            said.contains("\nInstead: "),
+            "代わりに何をすればよいかを言っていません ({place}): {said}"
+        );
+    }
+}
+
+/// What `guards` let through of `denied`, and what they stop of `allowed`, each
+/// asked in `cwd`.
+fn bash_guard_misjudged(
+    project: &Path,
+    guards: &[&str],
+    cwd: &Path,
+    denied: &[String],
+    allowed: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let asked: Vec<(&Path, String)> = denied
+        .iter()
+        .chain(allowed)
+        .map(|command| (cwd, command.clone()))
+        .collect();
+    let refusals = bash_refusals(project, guards, "", &asked);
+    let (on_denied, on_allowed) = refusals.split_at(denied.len());
+    let passed = denied
+        .iter()
+        .zip(on_denied)
+        .filter(|(_, refusal)| refusal.is_none())
+        .map(|(command, _)| command.clone())
+        .collect();
+    let stopped = allowed
+        .iter()
+        .zip(on_allowed)
+        .filter(|(_, refusal)| refusal.is_some())
+        .map(|(command, _)| command.clone())
+        .collect();
+    (passed, stopped)
+}
+
+/// A newline after `&&`, `||`, `|` or `&` continues that operator, and a `cd`
+/// whose redirect cannot be opened does not run: neither leaves the shell in the
+/// worktree for certain.
+#[test]
+pub(crate) fn a_cd_the_shell_may_skip_is_not_taken_to_have_run() {
+    let (root, project, mine) = guarded_fixture("trunk-guard-cd");
+    let (p, w) = (project.display(), mine.display());
+    let denied = [
+        format!("test -e nope &&\ncd {w}\nrm -r src"),
+        format!("true ||\ncd {w}\nrm -r src"),
+        format!("cd {w} &\nrm -r src"),
+        format!("cd {w} |\ncat\nrm -r src"),
+        format!("test -e nope || true ||  # then\n\n  cd {w}\nrm -r src"),
+        format!("false && # only then\n  cd {w}\nrm -r src"),
+        format!("d=.tmp &\necho x > $d{p}/README.md"),
+        format!("cd {w} </nonexistent; cargo build"),
+    ];
+    let allowed = [
+        format!("cd {w} &&\ncargo build"),
+        format!("cd {w} 2>/dev/null; cargo build"),
+    ];
+    let (passed, stopped) = bash_guard_misjudged(
+        &project,
+        &["worktree-policy-guard"],
+        &project,
+        &denied,
+        &allowed,
+    );
+    discard_worktree_fixture(&root);
+    assert!(
+        passed.is_empty(),
+        "main に届くコマンドが通りました: {passed:?}"
+    );
+    assert!(
+        stopped.is_empty(),
+        "許されるコマンドを止めました: {stopped:?}"
+    );
+}
+
+/// The trunk guard judges what the shell will run. A value another builtin or
+/// the shell itself can change, a program held in a variable, braces that become
+/// options and a `#` the awk reader cannot place are refused.
+#[test]
+pub(crate) fn the_trunk_guard_refuses_a_command_it_cannot_read_whole() {
+    let (root, project, _) = guarded_fixture("trunk-guard-unread");
+    let denied = [
+        "d=.tmp; printf -vd %s src; echo x > $d/a",
+        "d=.tmp; read {d,} <<< src; echo x > $d/a",
+        "d=.tmp; export {d,}=src; echo x > $d/a",
+        "PWD=.tmp; cd .; echo x > $PWD/README.md",
+        "sed {-n,-i.bak} p README.md",
+        "awk {-v,a=1} 'BEGIN{}'",
+        "git config user.name{,x}",
+        "git branch --list {-D,x}",
+        "file {-C,-m} README.md",
+        "c='w README.md'; sed -n \"1p;$c\" .gitignore",
+        "for c in 'w README.md'; do sed -n \"$c\" .gitignore; done",
+        "awk 'BEGIN{if(1) /#/; print 1 > \"README.md\"}'",
+        "awk 'BEGIN{if(1) /\"/; print 1 > \"README.md\"; if(1) /\"/}'",
+        "awk 'BEGIN{if(1) /,/; print 1 > \"README.md\"; if(1) /x/}'",
+        "awk 'BEGIN{print 4 \\\n/ 2 > \"README.md\"; x = 1 / 3}'",
+        "awk '/[[:alpha:]/]{/; {print 1 > \"README.md\"} # /' .gitignore",
+        "sed -n 's/[[:alpha:]/]x/p;/w src/p' .gitignore",
+        "sqlite3 -readonly :memory: 'select 1' --init .tmp/x.sql",
+    ]
+    .map(str::to_owned);
+    let allowed = [
+        "d=.tmp; echo x > $d/a.log",
+        "for n in 1 2; do sed -n \"${n}p\" .gitignore; done",
+        "n=$(wc -l < .gitignore); sed -n \"${n}p\" .gitignore",
+        "n=\"$(wc -l < .gitignore)\"; sed -n \"${n}p\" .gitignore",
+        "d=.tmp; grep -n read README.md > $d/a.log",
+        "awk '{print $1} # first' .gitignore",
+        "awk '/^#/ {print $1 \"/\" NR} # a/b' .gitignore",
+        "awk '/a|b/ && $1 > 2 {print \"a > b\"}' .gitignore",
+        "sed -n 's/[[:alpha:]_]*w/x/p;/w src/p' .gitignore",
+        "awk '{print $1 / 1024 \" KB\"}' .gitignore",
+    ]
+    .map(str::to_owned);
+    let (passed, stopped) = bash_guard_misjudged(
+        &project,
+        &["worktree-policy-guard"],
+        &project,
+        &denied,
+        &allowed,
+    );
+    discard_worktree_fixture(&root);
+    assert!(
+        passed.is_empty(),
+        "main に届くコマンドが通りました: {passed:?}"
+    );
+    assert!(
+        stopped.is_empty(),
+        "許されるコマンドを止めました: {stopped:?}"
+    );
+}
+
+/// A comment, the value of `-e` and a later `--no-dry-run` make no dry run, and
+/// an escape, `>|` or a nested substitution hides no option.
+#[test]
+pub(crate) fn the_destructive_guard_reads_the_options_git_receives() {
+    let (root, project, mine) = guarded_fixture("destructive-options");
+    let denied = [
+        "git clean -fdx  # (dry run: -n)",
+        "git clean -fd # verified with -n first",
+        "git clean -fd -e -n",
+        "git clean -fd --excl  -n",
+        "git clean \\-fd",
+        "git clean -fd --no-dry-run -n",
+        "git clean -n --no-dry-run -fd",
+        "git push >|log --force origin x",
+        "git reset $(echo $(echo $(echo x))) --hard",
+        "git push origin $(echo $(git branch --show-current $(echo))) --force",
+        "echo $(git reset --hard)",
+    ]
+    .map(str::to_owned);
+    let allowed = [
+        "git clean -nd # then -fd",
+        "git clean -n -e x",
+        "git push origin x # never -f",
+    ]
+    .map(str::to_owned);
+    let (passed, stopped) = bash_guard_misjudged(
+        &project,
+        &["destructive-git-guard"],
+        &mine,
+        &denied,
+        &allowed,
+    );
+    discard_worktree_fixture(&root);
+    assert!(
+        passed.is_empty(),
+        "取り消せないコマンドが通りました: {passed:?}"
+    );
+    assert!(
+        stopped.is_empty(),
+        "何も失わないコマンドを止めました: {stopped:?}"
+    );
+}
+
+/// Change 388. The destructive guard read `.*` across `&&`, so a push followed
+/// by `rm -f` was a forced push, and it refused what destroys nothing: `reset
+/// --keep`, which stops where an uncommitted change would be lost, a dry-run
+/// clean, `rebase --abort`, and the `--unset core.hooksPath` the commit gate
+/// asks for. The same reading missed `-f` behind another short option.
+#[test]
+pub(crate) fn the_destructive_guard_refuses_only_what_destroys() {
+    let (root, project, mine) = guarded_fixture("destructive-reach");
+    let allowed = [
+        "git reset --keep origin/main".to_owned(),
+        "git reset --soft HEAD~1".to_owned(),
+        "git push origin feature/x && rm -f notes.txt".to_owned(),
+        "git push origin fix/x-f".to_owned(),
+        "git commit -m 'git reset --hard is refused'".to_owned(),
+        "git clean -nd".to_owned(),
+        "git rebase --abort".to_owned(),
+        "git config --unset core.hooksPath".to_owned(),
+        "git restore src/main.rs".to_owned(),
+    ];
+    let denied = [
+        "git reset --hard".to_owned(),
+        "git reset -q HEAD~1 --hard".to_owned(),
+        "git reset --merge".to_owned(),
+        "git push -f origin x".to_owned(),
+        "git push -uf origin x".to_owned(),
+        "git push origin x --force-with-lease".to_owned(),
+        "git push origin +x".to_owned(),
+        "ls && git clean -fd".to_owned(),
+        "git clean -qf".to_owned(),
+        "git clean -en -fd".to_owned(),
+        "git rebase main".to_owned(),
+        "git stash clear".to_owned(),
+        "git checkout -- .".to_owned(),
+        "git config core.hooksPath /dev/null".to_owned(),
+        "bash <<EOF\ngit reset --hard\nEOF".to_owned(),
+    ];
+    let asked: Vec<(&Path, String)> = allowed
+        .iter()
+        .chain(&denied)
+        .map(|command| (mine.as_path(), command.clone()))
+        .collect();
+    let refusals = bash_refusals(&project, &["destructive-git-guard"], "", &asked);
+    discard_worktree_fixture(&root);
+
+    for ((_, command), refusal) in asked.iter().zip(&refusals) {
+        if allowed.contains(command) {
+            assert_eq!(
+                refusal, &None,
+                "何も失わないコマンドを止めました: {command}"
+            );
+            continue;
+        }
+        let said = refusal
+            .as_deref()
+            .unwrap_or_else(|| panic!("取り消せないコマンドが通りました: {command}"));
+        assert!(
+            said.contains("\nInstead: "),
+            "代わりのコマンドを言っていません ({command}): {said}"
+        );
+    }
+}
+
+/// A repository `scripts/ci-reuse.py` can be asked about, and a `gh` that
+/// answers from files. `main` holds code and a closed record; the branch adds
+/// code and a record of its own, and CI passed on that commit.
+struct ReuseFixture {
+    root: PathBuf,
+    repository: PathBuf,
+    passed: String,
+}
+
+impl ReuseFixture {
+    const URL: &'static str = "https://github.com/o/r/actions/runs/7";
+
+    fn new(label: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temporary_directory(label);
+        let mut fixture = Self {
+            repository: root.join("repository"),
+            root,
+            passed: String::new(),
+        };
+        fs::create_dir_all(fixture.root.join("bin")).unwrap();
+        fs::create_dir_all(&fixture.repository).unwrap();
+        // `gh api repos/o/r/actions/workflows/ci.yml/runs?head_sha=<commit>&…`:
+        // the file of that name, or GitHub's answer about a commit it never ran.
+        // `gh api repos/o/r/actions/runs/<id>/jobs?…`: that run's jobs.
+        let gh = fixture.root.join("bin/gh");
+        fs::write(
+            &gh,
+            "#!/bin/bash\n\
+             here=$(dirname \"$0\"); commit=${2#*head_sha=}; commit=${commit%%&*}\n\
+             [ -e \"$here/down\" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }\n\
+             case $2 in\n\
+               *event=*) echo 'gh: runs of another event stay unseen' >&2; exit 1 ;;\n\
+               */actions/runs/*/jobs\\?*) run=${2#*/runs/}; exec cat \"$here/jobs-${run%%/*}\" ;;\n\
+             esac\n\
+             [ -e \"$here/$commit\" ] || { echo '{\"total_count\":0,\"workflow_runs\":[]}'; exit 0; }\n\
+             sed \"s/NOW/$(date -u +%Y-%m-%dT%H:%M:%SZ)/\" \"$here/$commit\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+        git_in(&fixture.repository, &["init", "-q", "-b", "main"]);
+        fixture.commit(&[
+            ("src/main.rs", "fn main() {}\n"),
+            (".github/workflows/ci.yml", "on: push\n"),
+            ("docs/sdlc/changes/001-old/state.yaml", "done\n"),
+        ]);
+        git_in(&fixture.repository, &["checkout", "-q", "-b", "feature/x"]);
+        fixture.passed = fixture.commit(&[
+            ("src/main.rs", "fn main() { new() }\n"),
+            ("docs/sdlc/changes/002-new/state.yaml", "building\n"),
+        ]);
+        fixture.answer("feature/x", "success", "o/r");
+        fixture
+    }
+
+    fn git(&self, arguments: &[&str]) -> String {
+        let identity = [
+            "-c",
+            "user.name=Operon test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        git_in(&self.repository, &[&identity, arguments].concat())
+    }
+
+    fn commit(&self, files: &[(&str, &str)]) -> String {
+        for (path, text) in files {
+            let path = self.repository.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "fixture"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// What GitHub says of the one run on `passed`.
+    fn answer(&self, branch: &str, conclusion: &str, repository: &str) {
+        self.answer_about(&self.passed, branch, repository, &[("push", conclusion)]);
+    }
+
+    /// What GitHub says of the finished runs on `commit`: how each started and
+    /// ended, and after a `/` how its test job did when that is something else.
+    fn answer_about(&self, commit: &str, branch: &str, repository: &str, runs: &[(&str, &str)]) {
+        let first = u32::from_str_radix(&commit[..6], 16).unwrap() * 100;
+        let listed: Vec<String> = runs
+            .iter()
+            .zip(first..)
+            .map(|((event, ended), id)| {
+                let (conclusion, tests) = ended.split_once('/').unwrap_or((ended, ended));
+                let jobs = [
+                    ("fmt / hooks / bands / landing", conclusion),
+                    ("clippy / test suite / obligations", tests),
+                ];
+                let jobs: Vec<String> = jobs
+                    .iter()
+                    .filter(|(_, conclusion)| *conclusion != "missing")
+                    .map(|(name, conclusion)| {
+                        format!("{{\"name\":\"{name}\",\"conclusion\":\"{conclusion}\"}}")
+                    })
+                    .collect();
+                let answer = format!(
+                    "{{\"total_count\":{},\"jobs\":[{}]}}\n",
+                    jobs.len(),
+                    jobs.join(",")
+                );
+                fs::write(self.root.join(format!("bin/jobs-{id}")), answer).unwrap();
+                format!(
+                    "{{\"id\":{id},\"head_sha\":\"{commit}\",\"event\":\"{event}\",\
+                     \"path\":\".github/workflows/ci.yml\",\"head_branch\":\"{branch}\",\
+                     \"status\":\"completed\",\"conclusion\":\"{conclusion}\",\"created_at\":\"NOW\",\
+                     \"html_url\":\"{}\",\"repository\":{{\"full_name\":\"{repository}\"}},\
+                     \"head_repository\":{{\"full_name\":\"{repository}\"}}}}",
+                    Self::URL
+                )
+            })
+            .collect();
+        let answer = format!(
+            "{{\"total_count\":{},\"workflow_runs\":[{}]}}\n",
+            listed.len(),
+            listed.join(",")
+        );
+        fs::write(self.root.join("bin").join(commit), answer).unwrap();
+    }
+
+    /// What the step leaves in `$GITHUB_OUTPUT` for the commit checked out, and
+    /// what it says in the log and in the step summary.
+    fn reuse(&self, branch: &str, cache_hit: &str) -> (String, String) {
+        self.reuse_of("push", branch, cache_hit)
+    }
+
+    fn reuse_of(&self, event: &str, branch: &str, cache_hit: &str) -> (String, String) {
+        let [output, summary] = ["output", "summary"].map(|name| self.root.join(name));
+        for file in [&output, &summary] {
+            fs::write(file, "").unwrap();
+        }
+        let mut command = Command::new("/usr/bin/python3");
+        forget_inherited_repository(&mut command)
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/ci-reuse.py"))
+            .current_dir(&self.repository)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.root.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_REF", format!("refs/heads/{branch}"))
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_RUN_ID", "8")
+            .env("GITHUB_SHA", self.git(&["rev-parse", "HEAD"]))
+            .env("CACHE_HIT", cache_hit)
+            .env("GITHUB_OUTPUT", &output)
+            .env("GITHUB_STEP_SUMMARY", &summary);
+        let ran = run_command_with_timeout(&mut command, Duration::from_secs(120))
+            .expect("scripts/ci-reuse.py が時間内に終わりませんでした");
+        assert!(ran.status.success(), "{}", both_streams(&ran));
+        let (log, summary) = (both_streams(&ran), fs::read_to_string(summary).unwrap());
+        for line in log.lines() {
+            assert!(
+                summary.contains(line),
+                "ログにある理由が step summary にありません: {line}\n{summary}"
+            );
+        }
+        (fs::read_to_string(output).unwrap(), log)
+    }
+}
+
+impl Drop for ReuseFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+/// Change 388. 81 of the 451 pushes CI ran for a branch in two months added
+/// nothing but change records to code it had passed, and each ran the whole
+/// suite and every recorded sweep again. Such a push names the run it relies on
+/// and leaves both out; and when that run is not there, did not pass, is not
+/// this repository's or cannot be asked about, everything runs.
+pub(crate) fn a_push_of_records_reuses_the_run_of_the_code_below_it() {
+    let fixture = ReuseFixture::new("reuse-records");
+    let record = "docs/sdlc/changes/002-new/verification.yaml";
+    fixture.commit(&[(record, "digest: \"1\"\n")]);
+    fixture.commit(&[(record, "digest: \"2\"\n")]);
+    let reused = format!("suite=reused\nverified={}\n", fixture.passed);
+
+    let (output, log) = fixture.reuse("feature/x", "true");
+    assert_eq!(output, reused, "{log}");
+    let said = |what: &str| log.matches(what).count();
+    assert!(
+        said(ReuseFixture::URL) == 2 && said(&fixture.passed[..12]) == 2,
+        "全テストか検証記録について、どの実行の結果を使うかを言っていません:\n{log}"
+    );
+    let (output, log) = fixture.reuse("feature/x", "false");
+    assert!(
+        output.is_empty() && log.contains("すべて実行します"),
+        "キャッシュが無い（runner のコンパイラが違うかもしれない）実行で結果を使い回しました:\n{output}{log}"
+    );
+    // Asked for by hand is asked for in full, and half a history hides a merge.
+    let (output, log) = fixture.reuse_of("workflow_dispatch", "feature/x", "true");
+    assert!(
+        output.is_empty() && log.contains("すべて実行します"),
+        "手で始めた実行で結果を使い回しました:\n{output}{log}"
+    );
+    let shallow = fixture.repository.join(".git/shallow");
+    fs::write(&shallow, format!("{}\n", fixture.passed)).unwrap();
+    let (output, log) = fixture.reuse("feature/x", "true");
+    fs::remove_file(&shallow).unwrap();
+    assert!(
+        output.is_empty() && log.contains("履歴"),
+        "履歴が途中までしか無いのに結果を使い回しました:\n{output}{log}"
+    );
+    // The runner image moves on, so a pass is evidence for a week.
+    let run = fixture.root.join("bin").join(&fixture.passed);
+    let said_now = fs::read_to_string(&run).unwrap();
+    fs::write(&run, said_now.replace("NOW", "2026-01-01T00:00:00Z")).unwrap();
+    let (output, log) = fixture.reuse("feature/x", "true");
+    assert!(
+        output.is_empty(),
+        "一週間より前の実行を証拠に使いました:\n{output}{log}"
+    );
+    for (branch, conclusion, repository) in [
+        ("feature/x", "failure", "o/r"),
+        ("feature/x", "cancelled", "o/r"),
+        ("feature/x", "success", "someone/r"),
+    ] {
+        fixture.answer(branch, conclusion, repository);
+        let (output, log) = fixture.reuse("feature/x", "true");
+        assert!(
+            output.is_empty(),
+            "{repository} の {conclusion} の実行を証拠に使いました:\n{output}{log}"
+        );
+    }
+    // The run of `main` ran the suite and no obligation.
+    fixture.answer("main", "success", "o/r");
+    let (output, log) = fixture.reuse("feature/x", "true");
+    assert_eq!(output, "suite=reused\n", "{log}");
+    fs::write(fixture.root.join("bin/down"), "").unwrap();
+    let (output, log) = fixture.reuse("feature/x", "true");
+    assert!(
+        output.is_empty() && log.contains("HTTP 404"),
+        "GitHub が答えないのに結果を使い回しました:\n{output}{log}"
+    );
+}
+
+#[test]
+/// A run whose tests failed counts however it was started, and also when it ran on
+/// a commit that only added records to the code; only a push run is evidence; one
+/// whose tests were cancelled says nothing. What the other jobs said is asked
+/// again by every run, so an open record or a runner that never came takes
+/// nothing from tests that passed.
+pub(crate) fn a_failed_run_of_any_event_keeps_a_commit_from_being_reused() {
+    let fixture = ReuseFixture::new("reuse-events");
+    let record = "docs/sdlc/changes/002-new/verification.yaml";
+    let between = fixture.commit(&[(record, "digest: \"1\"\n")]);
+    fixture.commit(&[(record, "digest: \"2\"\n")]);
+    let reused = format!("suite=reused\nverified={}\n", fixture.passed);
+    let (push, by_hand) = ("push", "workflow_dispatch");
+    let good = (push, "success");
+    type Runs<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(Runs, Runs, bool); 13] = [
+        (&[good, (by_hand, "failure")], &[], false),
+        (&[(by_hand, "success")], &[], false),
+        (&[good], &[(by_hand, "failure")], false),
+        (&[good], &[good, (by_hand, "timed_out")], false),
+        (&[good], &[(push, "failure")], true),
+        (&[good, (by_hand, "cancelled")], &[], true),
+        (
+            &[good, (push, "cancelled")],
+            &[(by_hand, "cancelled")],
+            true,
+        ),
+        (&[(push, "failure/success")], &[], true),
+        (&[(push, "failure/cancelled")], &[], false),
+        (&[good, (push, "failure/cancelled")], &[], true),
+        (&[good, (push, "failure/missing")], &[], false),
+        (&[good, (by_hand, "failure/success")], &[], true),
+        (&[(by_hand, "failure/success")], &[], false),
+    ];
+    for (code, records, reuses) in cases {
+        fixture.answer_about(&fixture.passed, "feature/x", "o/r", code);
+        fixture.answer_about(&between, "feature/x", "o/r", records);
+        let (output, log) = fixture.reuse("feature/x", "true");
+        let wanted = if reuses { reused.as_str() } else { "" };
+        assert_eq!(output, wanted, "{code:?}, then {records:?}:\n{log}");
+    }
+}
+
+#[test]
+/// A pending run is cancelled when another queues in its group, and no later run
+/// judges what it had landed: every commit on `main` needs a group of its own.
+pub(crate) fn every_commit_on_main_has_a_ci_group_of_its_own() {
+    let ci = include_str!("../.github/workflows/ci.yml");
+    assert!(
+        ci.contains(
+            "\n  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n"
+        ),
+        "a push to main can be replaced while it waits"
+    );
+    assert_eq!(
+        ci.matches("origin/main").count(),
+        ci.matches("refs/remotes/origin/main").count(),
+        "a tag named origin/main would be read in place of the branch"
+    );
+}
+
+#[test]
+/// Change 388. What decides is whether the two trees are the same, not which
+/// files a push says it changed: code added while merging, code moved out of a
+/// record, and another workflow all reach the suite. After a merge `main` holds
+/// the tree its branch passed with and repeats nothing — unless `main` had moved
+/// on, and then nobody has tested what it holds now.
+pub(crate) fn code_ci_has_not_seen_runs_the_whole_suite() {
+    let fixture = ReuseFixture::new("reuse-code");
+    let passed = fixture.passed.clone();
+    fixture.git(&["checkout", "-q", "main"]);
+    fixture.commit(&[("docs/sdlc/changes/003-other/state.yaml", "done\n")]);
+    fixture.git(&["checkout", "-q", "feature/x"]);
+
+    type Step<'a> = (&'a str, &'a dyn Fn());
+    let cases: [Step; 3] = [
+        ("merge commit に紛れたコード", &|| {
+            fixture.git(&["merge", "-q", "--no-ff", "--no-commit", "main"]);
+            fixture.commit(&[("src/main.rs", "fn main() { hidden() }\n")]);
+        }),
+        ("記録から移されたファイル", &|| {
+            fixture.git(&["mv", "docs/sdlc/changes/002-new/state.yaml", "src/state.rs"]);
+            fixture.git(&["commit", "-q", "-m", "move"]);
+        }),
+        ("変わった workflow", &|| {
+            fixture.commit(&[(".github/workflows/ci.yml", "on: push # less\n")]);
+        }),
+    ];
+    for (label, change) in cases {
+        change();
+        let (output, log) = fixture.reuse("feature/x", "true");
+        assert!(
+            output.is_empty() && log.contains("すべて実行します"),
+            "{label}を試さずに通します:\n{output}{log}"
+        );
+        fixture.git(&["reset", "-q", "--hard", &passed]);
+    }
+
+    let land = |on: &str| {
+        fixture.git(&["checkout", "-q", "-B", "main", on]);
+        fixture.git(&["merge", "-q", "--no-ff", "--no-edit", &passed]);
+        fixture.reuse("main", "true")
+    };
+    let seed = fixture.git(&["rev-parse", &format!("{passed}^")]);
+    let (output, log) = land(&seed);
+    assert_eq!(output, "suite=reused\nrecords=reused\n", "{log}");
+    fixture.git(&["checkout", "-q", "-B", "main", &seed]);
+    let moved_on = fixture.commit(&[("src/lib.rs", "pub fn other() {}\n")]);
+    let (output, log) = land(&moved_on);
+    assert!(
+        output.is_empty(),
+        "main が先に進んでいて誰も試していない木を、試さずに通します:\n{output}{log}"
+    );
+}
+
+#[test]
+/// Change 388. A push that only adds records leaves out the slow tests
+/// `scripts/ci-reuse.py` names; each was read before it was named, and never
+/// looks at a record. A name that is no test any more leaves nothing out, and
+/// those pushes are slow again with nothing to say so. Asked of libtest with the
+/// arguments CI passes, so what is left out is those tests and no other.
+pub(crate) fn the_tests_a_records_run_leaves_out_exist() {
+    let mut named = Command::new("/usr/bin/python3");
+    named
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/ci-reuse.py"))
+        .arg("--skips");
+    let named = run_command_with_timeout(&mut named, Duration::from_secs(60)).unwrap();
+    let skips = String::from_utf8(named.stdout).unwrap();
+    let skips: Vec<&str> = skips.split_whitespace().collect();
+    let listed = |arguments: &[&str]| -> std::collections::BTreeSet<String> {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--list", "--format", "terse"])
+            .args(arguments);
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(60)).unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_suffix(": test"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let left_out: Vec<String> = listed(&[])
+        .difference(&listed(&[&["--exact"], &skips[..]].concat()))
+        .cloned()
+        .collect();
+    let mut wanted: Vec<&str> = skips.into_iter().filter(|word| *word != "--skip").collect();
+    wanted.sort_unstable();
+    assert!(!wanted.is_empty(), "省くテストが 1 つもありません");
+    assert_eq!(
+        left_out, wanted,
+        "scripts/ci-reuse.py の NOT_ABOUT_RECORDS と、実際に省かれるテストが違います"
+    );
+}
+
+/// The steps of one job of a workflow, as trimmed lines.
+fn workflow_steps<'a>(workflow: &'a str, job: &str) -> Vec<Vec<&'a str>> {
+    let (_, rest) = workflow
+        .split_once(&format!("\n  {job}:\n"))
+        .unwrap_or_else(|| panic!("workflow に {job} のジョブがありません"));
+    let end = rest
+        .match_indices("\n  ")
+        .map(|(at, _)| at)
+        .find(|at| rest[at + 3..].starts_with(|c: char| c.is_ascii_lowercase()))
+        .unwrap_or(rest.len());
+    rest[..end]
+        .split("\n      - ")
+        .skip(1)
+        .map(|step| step.lines().map(str::trim).collect())
+        .collect()
+}
+
+/// The one step that has this line.
+fn step_with<'a, 'b>(steps: &'b [Vec<&'a str>], line: &str) -> &'b Vec<&'a str> {
+    let mut found = steps.iter().filter(|step| step.contains(&line));
+    match (found.next(), found.next()) {
+        (Some(step), None) => step,
+        _ => panic!("ci.yml のジョブに、次の行を持つ step がちょうど 1 つではありません: {line}"),
+    }
+}
+
+#[test]
+/// Change 388. No workflow ran the relay's tests or the phone package's. The
+/// relay's are cheap and always run. The phone's leave a run out only when a push
+/// changed nothing in the package: a base that cannot be read, or a run started
+/// by hand, runs them.
+pub(crate) fn ci_tests_the_phone_package_unless_a_push_left_it_alone() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow = fs::read_to_string(source.join(".github/workflows/ci.yml")).unwrap();
+    let relay = workflow_steps(&workflow, "checks");
+    let relay = step_with(&relay, "npm test");
+    assert!(
+        relay.contains(&"working-directory: relay")
+            && relay.contains(&"npm run typecheck")
+            && !relay.iter().any(|line| line.starts_with("if:")),
+        "relay の型検査とテストが、毎回は動きません: {relay:?}"
+    );
+    let steps = workflow_steps(&workflow, "test");
+    let phone = step_with(&steps, "swift test --package-path ios/OperonRemoteKit");
+    assert!(
+        phone.contains(&"if: steps.reuse.outputs.suite != 'reused'")
+            && phone.contains(
+                &"SINCE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'refs/remotes/origin/main' }}"
+            ),
+        "{phone:?}"
+    );
+    let script = phone.iter().position(|line| *line == "run: |").unwrap();
+    let script = phone[script + 1..].join("\n");
+
+    let root = temporary_directory("ci-phone-package");
+    let commit = |file: &str| {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), "changed\n").unwrap();
+        run_fixture_git(&root, &["add", "-A"]);
+        let identity = [
+            "-c",
+            "user.name=Operon test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        let commit = ["commit", "-q", "-m", "fixture"];
+        run_fixture_git(&root, &[&identity[..], &commit].concat());
+        git_in(&root, &["rev-parse", "HEAD"])
+    };
+    git_in(&root, &["init", "-q", "-b", "main"]);
+    let first = commit("ios/OperonRemoteKit/Package.swift");
+    let beside = commit("ios/README.md");
+    commit("ios/OperonRemoteKit/Sources/Frame.swift");
+    let runs = |since: &str, event: &str, head: &str| {
+        run_fixture_git(&root, &["checkout", "-q", "--detach", head]);
+        // `swift` is a function here, as it would be a program on the runner.
+        let script = format!("swift() {{ echo \"swift $*\"; }}\n{script}");
+        let output = Command::new("/bin/bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
+            .current_dir(&root)
+            .env("SINCE", since)
+            .env("GITHUB_EVENT_NAME", event)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", both_streams(&output));
+        both_streams(&output).contains("swift test --package-path ios/OperonRemoteKit")
+    };
+    let answers = [
+        runs(&first, "push", &beside),
+        runs(&first, "push", "main"),
+        runs(&"0".repeat(40), "push", &beside),
+        runs(&first, "workflow_dispatch", &beside),
+    ];
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        answers,
+        [false, true, true, true],
+        "パッケージの外だけを変えた push、中を変えた push、読めない比較元、手で始めた実行"
+    );
+}
+
+#[test]
+/// Change 388. The workflow has to read the reuse script's answer the safe way
+/// round: a step that failed, hung or said nothing leaves its outputs empty, and
+/// then clippy, the whole suite and every obligation run. The script is `main`'s,
+/// as with the landing gate (change 338): a branch that breaks it would
+/// otherwise be let off by the copy it broke, along with the tests that say so.
+pub(crate) fn ci_leaves_a_step_out_only_on_the_word_of_mains_copy() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let steps = workflow_steps(&workflow, "test");
+    let step_with = |command: &str| step_with(&steps, command);
+    // A run is evidence by the name of this job.
+    let script = fs::read_to_string(root.join("scripts/ci-reuse.py")).unwrap();
+    let named = script
+        .lines()
+        .find_map(|line| line.strip_prefix("TEST_JOB = \"")?.strip_suffix('"'))
+        .expect("scripts/ci-reuse.py に TEST_JOB がありません");
+    assert!(
+        workflow.contains(&format!("\n  test:\n    name: {named}\n")),
+        "scripts/ci-reuse.py が見るジョブの名前と、ci.yml の test ジョブの名前が違います"
+    );
+
+    let scope =
+        step_with("run: git show refs/remotes/origin/main:scripts/ci-reuse.py | python3 -I -");
+    for line in [
+        "id: reuse",
+        "continue-on-error: true",
+        "CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}",
+    ] {
+        assert!(
+            scope.contains(&line),
+            "範囲を決める step に {line} がありません: {scope:?}"
+        );
+    }
+    assert!(
+        step_with("cargo test --locked -- --exact $skips").contains(
+            &"skips=$(git show refs/remotes/origin/main:scripts/ci-reuse.py | python3 -I - --skips) || skips="
+        ),
+        "省くテストの一覧が main の ci-reuse.py から来ていません"
+    );
+    let not_reused = "if: steps.reuse.outputs.suite != 'reused'";
+    for (command, condition) in [
+        ("run: cargo clippy --locked -- -D warnings", not_reused),
+        ("run: cargo test --locked", not_reused),
+        (
+            "cargo test --locked -- --exact $skips",
+            "if: steps.reuse.outputs.suite == 'reused' && steps.reuse.outputs.records != 'reused'",
+        ),
+        (
+            "run: bash scripts/run-obligations.sh refs/remotes/origin/main \"$VERIFIED\"",
+            "if: github.ref != 'refs/heads/main'",
+        ),
+    ] {
+        // `cargo clippy` is a step without a name, so its first line has no `- `.
+        let conditions: Vec<&&str> = step_with(command)
+            .iter()
+            .filter(|line| line.starts_with("if:"))
+            .collect();
+        assert_eq!(
+            conditions,
+            [&condition],
+            "ci.yml が {command} を飛ばす条件が違います"
+        );
+    }
+    assert!(
+        step_with("run: bash scripts/run-obligations.sh refs/remotes/origin/main \"$VERIFIED\"")
+            .contains(&"VERIFIED: ${{ steps.reuse.outputs.verified }}"),
+        "成立済みの検証が、範囲を決める step の答えから来ていません"
+    );
+    assert!(
+        workflow.contains("\npermissions:\n  contents: read\n  actions: read\n"),
+        "ci.yml が過去の実行を読む権限を持たないか、読む以上の権限を持っています"
+    );
+}
+
+#[test]
+/// Change 388. 91 % of the time obligations took in CI went into sweeps, and
+/// most pushes that repeated them had added a review or an approval. One that
+/// held in the run CI names is not run again while nothing it is about has
+/// changed: the code, its own line, and the files beside the record. A change
+/// `main` already holds is always run: the run on a branch takes up only what
+/// that branch changed, so the earlier one may have passed over it.
+pub(crate) fn an_obligation_runs_again_when_what_it_is_about_changed() {
+    let (fixture, held_by_main) = verification_fixture("verify-reuse", true);
+    let change = fixture.join("docs/sdlc/changes/002-b-change");
+    fs::create_dir_all(&change).unwrap();
+    fs::write(
+        change.join("state.yaml"),
+        "state:\n  route: \"docs\"\n  status: \"reviewing\"\n",
+    )
+    .unwrap();
+    run_fixture_git(&fixture, &["checkout", "-q", "-b", "feature/x"]);
+    let commit = || {
+        run_fixture_git(&fixture, &["add", "-A"]);
+        run_fixture_git(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Operon test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "fixture",
+            ],
+        );
+        git_in(&fixture, &["rev-parse", "HEAD"])
+    };
+    let record = |directory: &Path, ids: &[&str]| {
+        let lines: String = ids
+            .iter()
+            .map(|id| format!("  - {id} empirical-measure :: bash scripts/measure-holds.sh\n"))
+            .collect();
+        fs::write(
+            directory.join("verification.yaml"),
+            format!("digest: \"0000000000000000\"\nobligations:\n{lines}"),
+        )
+        .unwrap();
+    };
+    record(&change, &["I1"]);
+    let passed = commit();
+    record(&change, &["I1", "I2"]);
+    fs::write(change.join("review.yaml"), "verdicts:\n").unwrap();
+    commit();
+
+    let run = |verified: &[&str]| {
+        let arguments = [&["main"], verified].concat();
+        fixture_script(&fixture, "run-obligations.sh", &arguments)
+    };
+    let (code, output) = run(&[&passed]);
+    assert!(
+        code == 0
+            && !output.contains("✓ I1")
+            && output.contains(&format!(
+                "I1 empirical-measure: 実行しません。{}",
+                &passed[..12]
+            ))
+            && output.contains("✓ I2"),
+        "成立済みの I1 を省いてそう言い、新しい I2 だけを実行する、になっていません:\n{output}"
+    );
+    let all_run = |label: &str, (code, output): (i32, String)| {
+        assert!(
+            code == 0 && output.contains("✓ I1") && output.contains("✓ I2"),
+            "{label}のに、検証を省きました:\n{output}"
+        );
+    };
+    all_run("CI が成立済みの commit を挙げていない", run(&[""]));
+    fs::write(change.join("mutations.py"), "# the sweep\n").unwrap();
+    let passed_with_sweep = commit();
+    all_run("記録の隣の mutations.py が変わった", run(&[&passed]));
+    fs::write(fixture.join("src/i18n.rs"), "// changed again\n").unwrap();
+    commit();
+    all_run("コードが変わった", run(&[&passed_with_sweep]));
+    record(&held_by_main, &["I3"]);
+    fs::write(
+        held_by_main.join("state.yaml"),
+        "state:\n  route: \"docs\"\n  status: \"reviewing\"\n",
+    )
+    .unwrap();
+    let passed_beside = commit();
+    let (code, output) = run(&[&passed_beside]);
+    fs::remove_dir_all(&fixture).unwrap();
+    assert!(
+        code == 0 && output.contains("✓ I3") && !output.contains("✓ I1"),
+        "main が持つ変更の検証は実行し、この branch の変更は省く、になっていません:\n{output}"
+    );
+}
+
+/// The sweep template with `fill_ins` and `mutations` in it, run as CI's step runs
+/// one, with what is in `root`/bin first on the PATH: its exit status and output.
+fn run_filled_sweep(
+    template: &str,
+    root: &Path,
+    fill_ins: &[(&str, String)],
+    mutations: &str,
+) -> (Option<i32>, String) {
+    let mut body = template.to_owned();
+    for (old, new) in [
+        (
+            "ROOT = Path(__file__).resolve().parents[4]",
+            format!("ROOT = Path({:?})", root.display().to_string()),
+        ),
+        (
+            "    \"<what-this-breaks>\": (ROOT / \"<file>\", \"<text that is there>\", \"<text that breaks it>\"),\n",
+            mutations.to_owned(),
+        ),
+    ]
+    .iter()
+    .chain(fill_ins)
+    {
+        assert!(
+            body.contains(old),
+            "テンプレートから埋める行が消えています:\n{old}"
+        );
+        body = body.replace(old, new);
+    }
+    let script = root.join("mutations.py");
+    fs::write(&script, &body).unwrap();
+    let mut command = Command::new("/usr/bin/python3");
+    command
+        .arg(&script)
+        .current_dir(root)
+        // As CI leaves them for the step that runs the obligations.
+        .env("CARGO_BUILD_WARNINGS", "deny")
+        .env("CARGO_INCREMENTAL", "0")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                root.join("bin").display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+    let swept = run_command_with_timeout(&mut command, Duration::from_secs(120))
+        .expect("掃引が時間内に終わりませんでした");
+    (swept.status.code(), both_streams(&swept))
+}
+
+#[test]
+/// Change 388. `cargo test` ends the same way for a test that failed and for a
+/// mutant that never compiled, and the sweep called both caught. Read one by
+/// one, 18 of the 177 Rust mutations of changes 340 to 378 could not have
+/// compiled in CI: each is a requirement whose guard nobody has watched fail.
+/// 17 of them only left something unused, so in a sweep a warning is no error.
+/// A change that claims something must not compile names `cargo test --no-run`.
+pub(crate) fn a_mutant_that_does_not_compile_is_not_a_catch() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (template, root) = mutation_sweep_fixture("mutation-sweep-build");
+    let subject = root.join("subject.rs");
+    let settings = root.join("settings");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    // One guard, `kept`, and one type, `usize`. A build that fails runs no test.
+    fs::write(
+        bin.join("cargo"),
+        format!(
+            "#!/bin/bash\n\
+             echo \"$CARGO_BUILD_WARNINGS $CARGO_INCREMENTAL\" > '{}'\n\
+             grep usize '{subject}' >/dev/null || {{ echo 'error[E0412]: cannot find type' >&2; exit 101; }}\n\
+             case \" $* \" in *' --no-run '*) exit 0 ;; esac\n\
+             grep kept '{subject}' >/dev/null || {{ echo \"thread 'guard' panicked at subject.rs\"; exit 101; }}\n",
+            settings.display(),
+            subject = subject.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sweep = |check: Option<&str>, mutations: &[(&str, &str, &str)]| {
+        fs::write(&subject, "kept: usize\n").unwrap();
+        let checks = "CHECKS = [[\"cargo\", \"test\", \"--locked\", \"--manifest-path\", str(ROOT / \"Cargo.toml\"), \"--\", *TESTS]]";
+        let entries: String = mutations
+            .iter()
+            .map(|(name, old, new)| {
+                format!("    {name:?}: (ROOT / \"subject.rs\", {old:?}, {new:?}),\n")
+            })
+            .collect();
+        let check = check.map_or(checks.to_owned(), |check| format!("CHECKS = [{check}]"));
+        run_filled_sweep(&template, &root, &[(checks, check)], &entries)
+    };
+
+    let mistyped = ("a-type-error", "usize", "usiz");
+    let (code, output) = sweep(None, &[("the-guard", "kept", "gone"), mistyped]);
+    let set = fs::read_to_string(&settings).unwrap();
+    let (built_code, built_output) =
+        sweep(Some("[\"cargo\", \"test\", \"--no-run\"]"), &[mistyped]);
+    let after = fs::read_to_string(&subject).unwrap();
+    let _ = fs::remove_dir_all(&root);
+
+    assert!(
+        output.contains("the-guard: caught") && output.contains("1 of 2 caught"),
+        "テストが落とした変異を catch と数えていません:\n{output}"
+    );
+    assert!(
+        code == Some(1)
+            && output.contains("a-type-error: NOT COMPILED")
+            && output.contains("error[E0412]"),
+        "コンパイルできない変異を、理由を挙げて失敗にしていません。テストは 1 件も動いていません:\n{output}"
+    );
+    assert_eq!(
+        set.trim(),
+        "warn 1",
+        "掃引の中で警告がエラーのままか、変異ごとに crate を最初からビルドします"
+    );
+    assert!(
+        built_code == Some(0) && built_output.contains("a-type-error: caught"),
+        "コンパイルできないことが主張の変更で、それを catch と数えていません:\n{built_output}"
+    );
+    assert_eq!(
+        after, "kept: usize\n",
+        "掃引が変異したファイルを戻していません"
+    );
+}
+
+#[test]
+/// Change 388. A sweep ran every one of its tests on every mutant: twenty mutants
+/// and twenty tests of this repository's gates are hours, and CI stops a sweep
+/// after 15 minutes. A mutation can now name the test that guards it. Only that
+/// test is run on the mutant, so another test that goes red is no catch, and a
+/// name none of the checks runs stops the sweep instead of judging nothing.
+pub(crate) fn a_mutation_that_names_its_test_is_judged_by_that_test_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (template, root) = mutation_sweep_fixture("mutation-sweep-named");
+    let subject = root.join("subject.txt");
+    let ran = root.join("ran");
+    fs::write(&subject, "alpha beta\n").unwrap();
+    fs::create_dir_all(root.join("bin")).unwrap();
+    // Two guards: each is red once the word it is about is gone.
+    let cargo = root.join("bin/cargo");
+    fs::write(
+        &cargo,
+        format!(
+            "#!/bin/bash\n\
+             case \" $* \" in *' --no-run '*) exit 0 ;; esac\n\
+             echo \"${{*:6}}\" >> '{ran}'\n\
+             for test in \"${{@:6}}\"; do\n\
+               case $test in guard_alpha) word=alpha ;; guard_beta) word=beta ;; *) continue ;; esac\n\
+               grep $word '{subject}' >/dev/null || {{ echo \"thread '$test' panicked at tests.rs\"; exit 101; }}\n\
+             done\n",
+            ran = ran.display(),
+            subject = subject.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let tests = [
+        (
+            "TESTS = [\"<the_guard_this_change_added>\"]",
+            "TESTS = [\"guard_alpha\", \"guard_beta\"]".to_owned(),
+        ),
+        ("\"--\", *TESTS]", "\"--\", *TESTS, \"--exact\"]".to_owned()),
+    ];
+    let entry = |name: &str, old: &str, test: &str| {
+        format!("    {name:?}: (ROOT / \"subject.txt\", {old:?}, \"gone\"{test}),\n")
+    };
+    let (code, output) = run_filled_sweep(
+        &template,
+        &root,
+        &tests,
+        &[
+            entry("its-own-guard", "alpha", ", \"guard_alpha\""),
+            entry("the-guard-of-another", "beta", ", \"guard_alpha\""),
+            entry("no-guard-named", "beta", ""),
+        ]
+        .concat(),
+    );
+    let commands = fs::read_to_string(&ran).unwrap();
+    fs::remove_file(&ran).unwrap();
+    let (unknown_code, unknown) = run_filled_sweep(
+        &template,
+        &root,
+        &tests,
+        &entry("a-misspelt-guard", "alpha", ", \"guard_alfa\""),
+    );
+    let ran_unknown = ran.exists();
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(
+        commands.lines().collect::<Vec<_>>(),
+        [
+            "guard_alpha guard_beta --exact",
+            "guard_alpha --exact",
+            "guard_alpha --exact",
+            "guard_alpha guard_beta --exact",
+        ],
+        "変異が挙げたテストだけを実行していません:\n{output}"
+    );
+    assert!(
+        code == Some(1)
+            && output.contains("its-own-guard: caught")
+            && output.contains("the-guard-of-another: NOT CAUGHT")
+            && output.contains("no-guard-named: caught"),
+        "変異が挙げたテストの結果で判定していません:\n{output}"
+    );
+    assert!(
+        unknown_code == Some(1)
+            && unknown.contains("a-misspelt-guard: SETUP FAILED")
+            && !ran_unknown,
+        "どのチェックも実行しないテストの名前を、そのまま受け入れました:\n{unknown}"
+    );
+}
+
+#[test]
+/// Change 388. GitHub runs a step with `bash -e`, without pipefail, unless the
+/// workflow names `bash` — so `check-bands.sh … | tee` ended as `tee` did. The
+/// six scans from 2026-11-16 to 12-21 all reached a propose threshold and were
+/// green, and a gate run that failed would have been a line of JSON. The scan
+/// is the one run of the suite on `main` that reuses nothing, so it has to say.
+pub(crate) fn the_weekly_scan_fails_on_a_band_and_on_a_failed_gate() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow =
+        |name: &str| fs::read_to_string(root.join(".github/workflows").join(name)).unwrap();
+    let (ci, scan) = (workflow("ci.yml"), workflow("scheduled-scan.yml"));
+    for (name, text) in [("ci.yml", &ci), ("scheduled-scan.yml", &scan)] {
+        assert!(
+            text.contains("| tee ") && text.contains("\ndefaults:\n  run:\n    shell: bash\n"),
+            "{name} の `… | tee` が、スクリプトの失敗を隠します"
+        );
+    }
+    // The job builds with the cache CI's `test` job keeps on `main`; its own
+    // was gone every Monday, and the build was reported as the gate's seconds.
+    let shared = "\n          shared-key: test-${{ steps.native.outputs.key }}-no-openssl\n";
+    assert!(
+        ci.contains(shared) && scan.contains(&format!("{shared}          save-if: false\n")),
+        "週次スキャンが CI の test ジョブのキャッシュを読むだけになっていません"
+    );
+
+    let step: String = scan
+        .split_once("      - name: Summarize\n        run: |\n")
+        .expect("scheduled-scan.yml に Summarize の step がありません")
+        .1
+        .lines()
+        .take_while(|line| line.starts_with("          "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let scratch = temporary_directory("weekly-scan");
+    fs::write(
+        scratch.join("bands.txt"),
+        "bands: 1 of 22 metrics breached\n",
+    )
+    .unwrap();
+    for (bands, gates, want) in [
+        ("success", "true", 0),
+        ("failure", "true", 1),
+        ("success", "false", 1),
+        ("success", "null", 1),
+    ] {
+        fs::write(
+            scratch.join("metrics.json"),
+            format!("{{\n  \"gate_seconds\": 400,\n  \"gates_pass\": {gates}\n}}\n"),
+        )
+        .unwrap();
+        let mut command = Command::new("bash");
+        command
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+            .arg(step.replace("${{ steps.check.outcome }}", bands))
+            .current_dir(&scratch)
+            .env("GITHUB_STEP_SUMMARY", scratch.join("summary"));
+        let ended = run_command_with_timeout(&mut command, Duration::from_secs(60)).unwrap();
+        assert_eq!(
+            ended.status.code(),
+            Some(want),
+            "帯の判定が {bands}、gates_pass が {gates} の週次スキャンの終わり方が違います: {}",
+            both_streams(&ended)
+        );
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+/// Change 388. walkdir and same-file are build dependencies and ordinary ones, so
+/// a build script that uses them had debug info in `cargo test` and none in
+/// clippy. llama-cpp-sys-2 and libsqlite3-sys so had two build scripts each, and
+/// llama.cpp was compiled twice, 680 s a time.
+#[test]
+pub(crate) fn clippy_and_the_tests_share_one_build_of_the_native_libraries() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    for profile in ["dev", "test"] {
+        assert!(
+            manifest.contains(&format!(
+                "[profile.{profile}.build-override]\ndebug = false\n"
+            )),
+            "Cargo.toml の [profile.{profile}.build-override] に debug = false がありません。clippy と cargo test が llama.cpp を別々にコンパイルします"
+        );
+    }
+}
+
+/// What clippy and `cargo test` leave in operon's own unit.
+const CLIPPY_OUTPUT: &str = "liboperon-3333333333333333.rmeta";
+const TEST_OUTPUT: &str = "operon-3333333333333333";
+
+/// Build output of `checkout`, newer than its Cargo files: `outputs` of operon,
+/// a dependency unit called `name`, an incremental cache and cargo's lock file.
+fn plant_build_output(checkout: &Path, name: &str, outputs: &[&str]) {
+    let debug = checkout.join("target/debug");
+    let mut files = vec![
+        format!("build/dep/{name}/out/libdep.rlib"),
+        "incremental/operon/state".to_owned(),
+        ".cargo-build-lock".to_owned(),
+    ];
+    for output in outputs {
+        files.push(format!("build/operon/3333333333333333/out/{output}"));
+    }
+    for file in files {
+        let path = debug.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name).unwrap();
+    }
+}
+
+/// `worktree_fixture_repository` with a Cargo.toml and a Cargo.lock on `main`.
+fn cargo_fixture_repository(label: &str) -> PathBuf {
+    let repo = worktree_fixture_repository(label);
+    let manifest = "[profile.dev]\ndebug = 1\n\n[profile.release]\nlto = true\n";
+    fs::write(repo.join("Cargo.toml"), manifest).unwrap();
+    fs::write(repo.join("Cargo.lock"), "version = 4\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-q", "-m", "cargo files"]);
+    repo
+}
+
+fn add_worktree(repo: &Path, branch: &str) -> PathBuf {
+    let path = repo.join(".worktrees").join(branch);
+    let target = path.to_str().unwrap();
+    git_in(repo, &["worktree", "add", "-q", "-b", branch, target]);
+    path
+}
+
+/// Seeds `worktree` from nothing and returns the dependency units it got, with
+/// what the script said. `commands` is searched before `PATH`.
+fn seed_worktree(repo: &Path, worktree: &Path, commands: Option<&Path>) -> (Vec<String>, String) {
+    fs::remove_dir_all(worktree.join("target")).ok();
+    let branch = worktree.strip_prefix(repo.join(".worktrees")).unwrap();
+    let mut seed = Command::new("bash");
+    forget_inherited_repository(&mut seed)
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/seed-target.sh"))
+        .arg(branch)
+        .current_dir(repo);
+    if let Some(commands) = commands {
+        let inherited = std::env::var("PATH").unwrap_or_default();
+        seed.env("PATH", format!("{}:{inherited}", commands.display()));
+    }
+    let output = run_command_with_timeout(&mut seed, Duration::from_secs(60))
+        .expect("scripts/seed-target.sh が時間内に終わりませんでした");
+    assert!(output.status.success(), "{}", both_streams(&output));
+    let mut units: Vec<String> = fs::read_dir(worktree.join("target/debug/build/dep"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    units.sort();
+    (units, both_streams(&output))
+}
+
+/// Change 388. A new worktree always got main's cache, and main runs only clippy:
+/// the first `cargo test` compiled everything, 12m29s. The source is now the
+/// checkout that built the most from the same Cargo.lock. One that cargo holds is
+/// passed over at once, another Cargo.lock is second best, and a checkout with
+/// another toolchain or other debug profiles has nothing cargo would use.
+#[test]
+pub(crate) fn seed_target_takes_the_checkout_that_built_the_most_for_the_new_worktree() {
+    let repo = cargo_fixture_repository("seed-source");
+    let new = add_worktree(&repo, "feature/new");
+    let tested = add_worktree(&repo, "feature/tested");
+    let other_lock = add_worktree(&repo, "feature/other-lock");
+    let other_profile = add_worktree(&repo, "feature/other-profile");
+    let other_rustc = add_worktree(&repo, "feature/other-rustc");
+    fs::write(other_lock.join("Cargo.lock"), "version = 4\n# newer\n").unwrap();
+    let manifest = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
+    fs::write(
+        other_profile.join("Cargo.toml"),
+        manifest.replace("debug = 1", "debug = 2"),
+    )
+    .unwrap();
+    // The ones that must not win are the newest.
+    plant_build_output(&tested, "tested", &[CLIPPY_OUTPUT, TEST_OUTPUT]);
+    plant_build_output(&repo, "main", &[CLIPPY_OUTPUT]);
+    for (checkout, name) in [
+        (&other_lock, "other-lock"),
+        (&other_profile, "other-profile"),
+        (&other_rustc, "other-rustc"),
+    ] {
+        plant_build_output(checkout, name, &[CLIPPY_OUTPUT, TEST_OUTPUT]);
+    }
+    let rustc = run_command_with_timeout(
+        Command::new("rustc").arg("-vV").current_dir(&new),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let rustc = String::from_utf8(rustc.stdout).unwrap();
+    for (checkout, version) in [
+        (&tested, rustc.as_str()),
+        (&other_rustc, "rustc 1.0.0 (a59de37e9 2015-05-13)\n"),
+    ] {
+        let info = serde_json::json!({ "outputs": { "1": { "stdout": version } } });
+        fs::write(checkout.join("target/.rustc_info.json"), info.to_string()).unwrap();
+    }
+
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert_eq!(units, ["tested"], "{log}");
+    let debug = new.join("target/debug");
+    for useless in ["build/operon", "incremental", ".cargo-build-lock"] {
+        assert!(!debug.join(useless).exists(), "{useless} was copied: {log}");
+    }
+
+    // A build in `tested` is going on: main is taken without waiting for it.
+    let held = fs::File::open(tested.join("target/debug/.cargo-build-lock")).unwrap();
+    held.lock().unwrap();
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert_eq!(units, ["main"], "{log}");
+    assert!(
+        log.contains("feature/tested は cargo がビルド中のため使いません")
+            && log.contains("clippy の分だけ"),
+        "{log}"
+    );
+
+    fs::remove_dir_all(repo.join("target")).unwrap();
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert_eq!(units, ["other-lock"], "{log}");
+    assert!(log.contains("Cargo.lock が違う"), "{log}");
+
+    fs::remove_dir_all(other_lock.join("target")).unwrap();
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert!(units.is_empty() && !new.join("target").exists(), "{log}");
+    assert!(log.contains("複製できる target/debug がない"), "{log}");
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// Change 388. Half of a library under a fingerprint that calls it fresh is worse
+/// than no library. The script holds the lock cargo waits for while it copies, and
+/// a copy whose source was written to all the same is dropped.
+#[test]
+pub(crate) fn seed_target_drops_a_copy_whose_source_changed_meanwhile() {
+    let repo = cargo_fixture_repository("seed-changed");
+    let new = add_worktree(&repo, "feature/new");
+    plant_build_output(&repo, "main", &[CLIPPY_OUTPUT, TEST_OUTPUT]);
+    let source = repo.join("target/debug");
+    let commands = temporary_directory("seed-changed-commands");
+    let was_held = commands.join("was-held");
+    let copy = commands.join("cp");
+    let script = format!(
+        "#!/bin/bash\n\
+         /bin/cp \"$@\" || exit 1\n\
+         perl -MFcntl=:flock -e 'open(my $lock, \"<\", shift) or exit 2; exit(flock($lock, LOCK_EX | LOCK_NB) ? 1 : 0)' \
+         '{lock}' && : >'{was_held}'\n\
+         : >'{late}'\n",
+        lock = source.join(".cargo-build-lock").display(),
+        was_held = was_held.display(),
+        late = source.join("build/dep/main/out/late").display(),
+    );
+    fs::write(&copy, script).unwrap();
+    fs::set_permissions(&copy, PermissionsExt::from_mode(0o755)).unwrap();
+    let (units, log) = seed_worktree(&repo, &new, Some(&commands));
+    assert!(
+        was_held.exists(),
+        "cargo could have built during the copy: {log}"
+    );
+    assert!(units.is_empty() && !new.join("target").exists(), "{log}");
+    assert!(log.contains("複製中に変わったか"), "{log}");
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert_eq!(units, ["main"], "an undisturbed copy is kept: {log}");
+    for scratch in [&repo, &commands] {
+        fs::remove_dir_all(scratch).ok();
+    }
+}
+
+/// Change 388. Every rebuild of operon's tests left the object files of the build
+/// before it, 3,584 beside one program. The program's own map says which ones a
+/// backtrace reads; the others go. Nothing goes while cargo holds the profile,
+/// when the map cannot be read, or behind a link out of the target directory.
+#[test]
+pub(crate) fn prune_target_removes_the_object_files_of_replaced_builds() {
+    let repo = prune_fixture_repository("prune-objects");
+    let unit = "debug/build/operon/3333333333333333/out";
+    let out = repo.join("target").join(unit);
+    fs::create_dir_all(&out).unwrap();
+    fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
+    // As cargo calls it: a program and, on macOS, its object files beside it.
+    let mut rustc = Command::new("rustc");
+    rustc
+        .args(["--crate-name", "operon", "-g"])
+        .args(["-C", "split-debuginfo=unpacked"])
+        .args(["-C", "extra-filename=-3333333333333333", "--out-dir"])
+        .arg(&out)
+        .arg(repo.join("main.rs"));
+    let built = run_command_with_timeout(&mut rustc, Duration::from_secs(120)).unwrap();
+    assert!(built.status.success(), "{}", both_streams(&built));
+    let objects = |directory: &Path| -> std::collections::BTreeSet<String> {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".rcgu.o"))
+            .collect()
+    };
+    let current = objects(&out);
+    assert!(
+        !current.is_empty(),
+        "rustc left no object files to test with"
+    );
+    // The build before: the same names, but for the id of the run.
+    for name in &current {
+        let mut parts: Vec<&str> = name.split('.').collect();
+        let run = parts.len() - 3;
+        parts[run] = "0lderrun";
+        fs::copy(out.join(name), out.join(parts.join("."))).unwrap();
+    }
+    let both = objects(&out);
+    let outside = temporary_directory("prune-objects-outside");
+    let copied = run_command_with_timeout(
+        Command::new("cp")
+            .arg("-R")
+            .arg(repo.join("target/debug"))
+            .arg(outside.join("release")),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    assert!(copied.status.success(), "{}", both_streams(&copied));
+    std::os::unix::fs::symlink(outside.join("release"), repo.join("target/release")).unwrap();
+    let linked_out = outside.join(unit.replacen("debug", "release", 1));
+
+    let (code, log) = run_prune_script(&repo, &["--dry-run"], &[]);
+    let would = format!("Would prune {} object file(s)", current.len());
+    assert!(code == Some(0) && log.contains(&would), "{log}");
+    assert_eq!(objects(&out), both, "a dry run removed something: {log}");
+
+    let lock = repo.join("target/debug/.cargo-build-lock");
+    let held = fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    let (code, log) = run_prune_script(&repo, &[], &[]);
+    assert!(
+        code == Some(0) && log.contains("debug is in use, skipped"),
+        "{log}"
+    );
+    assert_eq!(objects(&out), both, "a build in progress lost files: {log}");
+    drop(held);
+
+    // Meanwhile a new worktree may copy from the profile, and cargo waits.
+    let commands = temporary_directory("prune-objects-commands");
+    let meanwhile = commands.join("meanwhile");
+    let nm = format!(
+        "#!/bin/bash\n\
+         perl -MFcntl=:flock -e 'print \"copy\" if flock(STDIN, LOCK_SH | LOCK_NB); \
+         print \"build\" if flock(STDIN, LOCK_EX | LOCK_NB)' <'{}' >'{}'\n\
+         exit 1\n",
+        lock.display(),
+        meanwhile.display()
+    );
+    fs::write(commands.join("nm"), nm).unwrap();
+    fs::set_permissions(commands.join("nm"), PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        commands.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let (code, log) = run_prune_script(&repo, &[], &[("PATH", &path)]);
+    assert_eq!(code, Some(0), "{log}");
+    assert_eq!(objects(&out), both, "removed without a map to go by: {log}");
+    assert_eq!(fs::read_to_string(&meanwhile).unwrap(), "copy", "{log}");
+
+    let (code, log) = run_prune_script(&repo, &[], &[]);
+    assert!(
+        code == Some(0) && log.contains("release leads out of the target directory"),
+        "{log}"
+    );
+    assert_eq!(objects(&out), current, "{log}");
+    assert_eq!(objects(&linked_out), both, "a link was followed out: {log}");
+    for scratch in [&repo, &outside, &commands] {
+        fs::remove_dir_all(scratch).ok();
+    }
+}
+
+/// Change 388. make starts its shell for every recipe line with a quote in it, and
+/// /bin/sh took seconds to start where bash took 0.1 s. And what builds replaced
+/// goes from every worktree when the next one is made, but in the background: the
+/// caller waits for nothing after the notice.
+#[test]
+pub(crate) fn a_new_worktree_sweeps_replaced_build_output_in_the_background() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let makefile = fs::read_to_string(root.join("Makefile")).unwrap();
+    assert!(
+        makefile.contains("\nwt.new wt.run: SHELL := /bin/bash\n"),
+        "make wt.new が起動の遅い /bin/sh を使います"
+    );
+    let steps = |dry: Option<&str>| -> String {
+        let mut make = Command::new("make");
+        make.args(["-n", "wt.new", "BR=feature/x"])
+            .args(dry)
+            .current_dir(&root)
+            .env_remove("MAKEFLAGS")
+            .env_remove("MAKELEVEL");
+        let output = run_command_with_timeout(&mut make, Duration::from_secs(60)).unwrap();
+        assert!(output.status.success(), "{}", both_streams(&output));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let real = steps(None);
+    let sweep = real
+        .lines()
+        .skip_while(|line| !line.contains("scripts/prune-landed-worktrees.sh"))
+        .find(|line| line.contains("scripts/prune-target.sh --all-worktrees"));
+    assert!(
+        sweep.is_some_and(|line| line.starts_with("nohup ") && line.ends_with("2>&1 &")),
+        "make wt.new が古いビルド出力を背景で掃除していません:\n{real}"
+    );
+    let dry = steps(Some("DRY=1"));
+    assert!(
+        !dry.contains("prune-target.sh"),
+        "DRY=1 が何かを消します:\n{dry}"
+    );
+}
+
+/// Change 388. `git worktree add` was ended at 60 s with 5 % of the files written.
+/// The error showed that progress and no reason, and the branch it left stopped the
+/// next try. The time limit is named, what the run made is taken back, and the
+/// same command then works. And a worktree whose checkout is not finished, because
+/// another run is at it or was killed, is not reported as ready.
+#[test]
+pub(crate) fn a_checkout_ended_at_its_time_limit_leaves_nothing_behind() {
+    let root = fs::canonicalize(worktree_fixture_repository("wt-new-time-limit")).unwrap();
+    // A checkout that takes five seconds, and says which git is at it. The path has
+    // nothing in it that makes git start /bin/sh.
+    let filter = root.join(".git/slow-filter");
+    let writer = root.join(".git/writer");
+    let slow = format!(
+        "#!/bin/bash\necho $PPID >'{}'\nsleep 5\ncat\n",
+        writer.display()
+    );
+    fs::write(&filter, slow).unwrap();
+    fs::set_permissions(&filter, PermissionsExt::from_mode(0o755)).unwrap();
+    git_in(
+        &root,
+        &["config", "filter.slow.smudge", filter.to_str().unwrap()],
+    );
+    fs::write(root.join(".git/info/attributes"), "* filter=slow\n").unwrap();
+    let script = format!(
+        "process.uptime = () => 0;\n\
+         const {{ runWorktreeNew, defaultGitFn, failureReason }} = await import({worktree_new:?});\n\
+         const {{ existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }} = await import('node:fs');\n\
+         const cwd = {root:?};\n\
+         const branch = 'feature/slow';\n\
+         const path = `${{cwd}}/.worktrees/${{branch}}`;\n\
+         // git ended after two seconds, and the child that goes on writing files for it.\n\
+         const hurried = (args, opts) => {{\n\
+           if (args[1] !== 'add') return defaultGitFn(args, opts);\n\
+           try {{\n\
+             return defaultGitFn(args, {{ ...opts, timeout: 2000 }});\n\
+           }} finally {{\n\
+             mkdirSync(`${{path}}/src`, {{ recursive: true }});\n\
+             writeFileSync(`${{path}}/src/part.rs`, '');\n\
+           }}\n\
+         }};\n\
+         const ended = runWorktreeNew({{ branch, cwd, gitFn: hurried }});\n\
+         const left = [\n\
+           existsSync(path),\n\
+           defaultGitFn(['branch', '--list', branch], {{ cwd }}).trim(),\n\
+           defaultGitFn(['worktree', 'list'], {{ cwd }}).trim().split('\\n').length,\n\
+         ];\n\
+         // The rest of that checkout ends here, so that it cannot meet the next one.\n\
+         const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n\
+         for (let i = 0; i < 100 && !existsSync({writer:?}); i += 1) nap(100);\n\
+         try {{\n\
+           const pid = Number(readFileSync({writer:?}, 'utf-8'));\n\
+           for (process.kill(pid, 'SIGKILL'); ; nap(50)) process.kill(pid, 0);\n\
+         }} catch {{}}\n\
+         writeFileSync(`${{cwd}}/.git/info/attributes`, '');\n\
+         const again = runWorktreeNew({{ branch, cwd }});\n\
+         const complete = existsSync(`${{path}}/README.md`);\n\
+         rmSync(defaultGitFn(['rev-parse', '--path-format=absolute', '--git-path', 'index'], {{ cwd: path }}).trim());\n\
+         const unfinished = runWorktreeNew({{ branch, cwd }});\n\
+         const progress = 'Preparing worktree\\nUpdating files:   1% (1/9)\\rUpdating files:   5% (5/9)\\r';\n\
+         console.log(JSON.stringify({{\n\
+           ended: ended.errors, left, again: again.errors, complete, unfinished: unfinished.errors,\n\
+           reached: failureReason({{ code: 'ETIMEDOUT', stderr: progress }}, 60000),\n\
+           failed: failureReason({{ stderr: `${{progress}}\\nfatal: no space\\n` }}, 60000),\n\
+         }}));",
+        worktree_new = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".claude/scripts/worktree-new.mjs")
+            .to_str()
+            .unwrap(),
+        root = root.to_str().unwrap(),
+        writer = writer.to_str().unwrap(),
+    );
+    let mut command = node_in(&root);
+    command.args(["--input-type=module", "-e", &script]);
+    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    discard_worktree_fixture(&root);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", both_streams(&output)));
+    assert!(
+        result["ended"][0].as_str().is_some_and(|error| error
+            .starts_with("git worktree add failed: timed out, ended by this script at its 420 s")),
+        "時間切れが時間切れと報告されていません: {result}"
+    );
+    assert_eq!(
+        result["left"],
+        serde_json::json!([false, "", 1]),
+        "時間切れの後に directory・branch・登録のどれかが残りました: {result}"
+    );
+    assert!(
+        result["again"] == serde_json::json!([]) && result["complete"] == true,
+        "同じコマンドのやり直しで worktree ができません: {result}"
+    );
+    assert!(
+        result["unfinished"][0]
+            .as_str()
+            .is_some_and(|error| error.contains("its checkout is not finished")),
+        "checkout の途中の worktree を完成と報告しました: {result}"
+    );
+    assert_eq!(
+        result["reached"],
+        "timed out, ended by this script at its 60 s limit. It had got to: Updating files:   5% (5/9)"
+    );
+    assert_eq!(
+        result["failed"],
+        "Preparing worktree\nUpdating files:   5% (5/9)\nfatal: no space"
+    );
+}
+
+// ── The record of a change, kept by scripts/change.py (change 388) ─────────
+
+/// The tests `change.py check` runs by name: the commit gate's list and the ones
+/// CI alone ran, each read out of the script that runs it.
+fn record_tests_by_name() -> Vec<String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gate = fs::read_to_string(root.join(".claude/hooks/gate-commit.sh")).unwrap();
+    let tool = fs::read_to_string(root.join("scripts/change.py")).unwrap();
+    let in_name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    let gated = gate
+        .split("tests::")
+        .skip(1)
+        .map(|rest| rest.split(|c| !in_name(c)).next().unwrap());
+    let in_ci_alone = tool
+        .split_once("\nCI_RECORD_TESTS = (\n")
+        .and_then(|(_, rest)| rest.split_once("\n)\n"))
+        .expect("scripts/change.py に CI_RECORD_TESTS の一覧がありません")
+        .0
+        .lines()
+        .map(|line| line.trim_matches(|c| !in_name(c)));
+    let names: std::collections::BTreeSet<String> = gated
+        .chain(in_ci_alone)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    names.into_iter().collect()
+}
+
+/// A repository with one landed change and the scripts that judge a record, on a
+/// branch that has done nothing yet. Its cargo builds nothing: the one guard it
+/// has, `holds`, is green while `src/i18n.rs` says `kept`, and with a
+/// `.git/meddle` it writes that file as well. The change is number
+/// 400 because the approval checker skips the oldest ones.
+fn change_record_fixture(label: &str) -> PathBuf {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory(label);
+    for path in [
+        ".claude/hooks/gate-commit.sh",
+        "docs/sdlc/review-rounds.yaml",
+        "docs/sdlc/risk.yaml",
+        "docs/sdlc/routes.yaml",
+        "docs/sdlc/templates/mutations.py",
+        "docs/sdlc/templates/plan.md",
+        "docs/sdlc/templates/state.yaml",
+        "docs/sdlc/templates/verification.yaml",
+        "docs/sdlc/verification-methods.yaml",
+        "scripts/change.py",
+        "scripts/check-approvals.sh",
+        "scripts/check-change-number.sh",
+        "scripts/check-landing.sh",
+        "scripts/check-readiness.sh",
+        "scripts/check-review.sh",
+        "scripts/mutation_sweep.py",
+        "scripts/run-bounded.sh",
+        "scripts/run-obligations.sh",
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::copy(source.join(path), root.join(path)).unwrap();
+    }
+    let mut suite = "fn holds() {}\n".to_owned();
+    for name in record_tests_by_name() {
+        suite.push_str(&format!("fn {name}() {{}}\n"));
+    }
+    let cargo = "#!/bin/sh\n\
+        case \" $* \" in\n\
+        *' --no-run '*) exit 0 ;;\n\
+        *' --exact '*)\n\
+        \x20 names=0\n\
+        \x20 for name in \"$@\"; do case \"$name\" in tests::*) names=$((names + 1)) ;; esac; done\n\
+        \x20 echo \"test result: ok. $names passed; 0 failed\"\n\
+        \x20 exit 0 ;;\n\
+        esac\n\
+        grep kept src/i18n.rs >/dev/null || { echo 'test tests::holds ... FAILED'; exit 101; }\n\
+        [ ! -e .git/meddle ] || echo '// kept elsewhere' > src/i18n.rs\n\
+        echo 'test tests::holds ... ok'\n";
+    for (path, text) in [
+        ("bin/cargo", cargo),
+        ("docs/features/index.yaml", "features:\n  - id: words\n"),
+        (
+            "docs/sdlc/changes/400-first/state.yaml",
+            "state:\n  route: \"docs\"\n  status: \"done\"\n",
+        ),
+        ("scripts/check-bands.sh", "exit 0\n"),
+        ("src/i18n.rs", "// lost\n"),
+        ("src/tests.rs", &suite),
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), text).unwrap();
+    }
+    fs::set_permissions(root.join("bin/cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    git_in(&root, &["init", "-q", "--initial-branch=main"]);
+    git_in(&root, &["config", "user.name", "Operon test"]);
+    git_in(&root, &["config", "user.email", "test@example.invalid"]);
+    git_in(&root, &["add", "-A"]);
+    git_in(&root, &["commit", "-q", "-m", "seed"]);
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_in(&root, &["switch", "-q", "-c", "fix/next"]);
+    root
+}
+
+/// `scripts/change.py` as a session runs it: what it exits with, and all it says.
+fn run_change(root: &Path, arguments: &[&str]) -> (i32, String) {
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let directories = std::iter::once(root.join("bin")).chain(std::env::split_paths(&search));
+    let output = forget_inherited_repository(&mut Command::new("/usr/bin/python3"))
+        .arg(root.join("scripts/change.py"))
+        .args(arguments)
+        .current_dir(root)
+        .env("PATH", std::env::join_paths(directories).unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
+/// Replaces what a template leaves for the change to say, which has to be there.
+fn fill_in(path: &Path, answers: &[(&str, &str)]) {
+    let mut text = fs::read_to_string(path).unwrap();
+    for (blank, answer) in answers {
+        assert!(
+            text.contains(blank),
+            "{} に `{blank}` の欄がありません:\n{text}",
+            path.display()
+        );
+        text = text.replace(blank, answer);
+    }
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+/// Change 388. A record was typed by hand and refused until it was right: in the
+/// seven weeks before, 68 commits turned back for a stale digest, 48 that touched
+/// only a verification.yaml, and 36 that only closed a record. The commit of the
+/// work now carries its evidence and its closing, and the gate takes it.
+///
+/// A digest says the obligations ran on that diff. So a run that failed leaves
+/// the one there was, a file outside the diff stops the run before it starts, and
+/// a refusal does not print the digest it wants, for somebody to type it in.
+pub(crate) fn a_change_is_recorded_verified_and_closed_in_the_commits_of_its_work() {
+    let root = change_record_fixture("change-record");
+    let record = root.join("docs/sdlc/changes/401-keep");
+    let change = |arguments: &[&str], code: i32, says: &str| {
+        let (got, output) = run_change(&root, arguments);
+        assert!(
+            got == code && output.contains(says),
+            "change.py {arguments:?} は「{says}」と言って {code} で終わるはずが、{got} でした:\n{output}"
+        );
+        output
+    };
+    let edit = |text: &str| {
+        fs::write(root.join("src/i18n.rs"), text).unwrap();
+        git_in(&root, &["add", "-A"]);
+    };
+    let digest = || {
+        let text = fs::read_to_string(record.join("verification.yaml")).unwrap();
+        let line = text.lines().find(|line| line.starts_with("digest: "));
+        line.expect("digest の行がありません").to_owned()
+    };
+    let commit_the_gate_takes = |message: &str| {
+        git_in(&root, &["commit", "-q", "-m", message]);
+        let (code, output) = fixture_script(&root, "check-review.sh", &["--commit", "HEAD"]);
+        assert_eq!(code, 0, "「{message}」をゲートが受け付けません:\n{output}");
+    };
+
+    let bugfix = ["new", "keep", "--route", "bugfix", "--features", "none"];
+    change(&bugfix, 0, "401-keep");
+    edit("// lost again\n");
+    // Everything a gate would refuse, at once, each with what ends it.
+    let refused = change(&["close", "--remaining", "none"], 1, "\n2. ");
+    assert!(
+        refused.matches("→ ").count() >= 2 && refused.contains("python3 scripts/change.py verify"),
+        "close が直し方を添えずに断りました:\n{refused}"
+    );
+    fill_in(
+        &record.join("verification.yaml"),
+        &[("the_test_that_fails_without_this_change", "holds")],
+    );
+    fill_in(
+        &record.join("mutations.py"),
+        &[
+            ("<the_guard_this_change_added>", "holds"),
+            ("<what-this-breaks>", "the-word-is-lost"),
+            ("<file>", "src/i18n.rs"),
+            ("<text that is there>", "kept"),
+            ("<text that breaks it>", "lost"),
+        ],
+    );
+
+    let unwritten = digest();
+    change(&["verify"], 1, "digest は書いていません");
+    edit("// kept\n");
+    fs::write(root.join("notes.txt"), "beside the diff\n").unwrap();
+    change(
+        &["verify"],
+        1,
+        "ステージしていない変更があります: notes.txt",
+    );
+    fs::remove_file(root.join("notes.txt")).unwrap();
+    assert_eq!(
+        digest(),
+        unwritten,
+        "検証が成立する前に digest が変わりました"
+    );
+    change(&["verify"], 0, "digest を");
+    commit_the_gate_takes("the first half");
+
+    edit("// kept, twice\n");
+    let stale = change(&["close", "--remaining", "none"], 1, "change.py verify");
+    assert!(
+        !stale
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word.len() == 16 && word.chars().all(|c| c.is_ascii_hexdigit())),
+        "拒否文が digest を見せています。検証を走らせずに書き写せます:\n{stale}"
+    );
+    // What the obligations ran on is no longer what is there.
+    fs::write(root.join(".git/meddle"), "").unwrap();
+    let before = digest();
+    change(&["verify"], 1, "検証の間にツリーが変わった");
+    assert_eq!(
+        digest(),
+        before,
+        "途中で変わったツリーに digest を書きました"
+    );
+    fs::remove_file(root.join(".git/meddle")).unwrap();
+    edit("// kept, twice\n");
+    change(&["verify"], 0, "digest を");
+    change(&["close", "--remaining", "none"], 0, "done");
+    commit_the_gate_takes("the second half");
+    change(&["check"], 0, "後で拒否されるものはありません");
+    let state = fs::read_to_string(record.join("state.yaml")).unwrap();
+    assert!(
+        state.contains("  status: \"done\"\n") && state.contains("  remaining: \"none\"\n"),
+        "閉じた記録が done になっていません:\n{state}"
+    );
+    let left = git_in(&root, &["status", "--porcelain"]);
+    assert_eq!(left, "", "閉じたあとに、別のコミットが要る変更が残りました");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The least a bugfix record holds that the gate takes and the stub cargo passes.
+fn brief_evidence(record: &Path) {
+    let lines = "obligations:\n  - F1 empirical-test :: cargo test --locked holds\n  \
+         - I1 empirical-mutation :: python3 docs/sdlc/changes/401-keep/mutations.py\n";
+    fs::write(record.join("verification.yaml"), lines).unwrap();
+    fs::write(record.join("mutations.py"), "print('ok')\n").unwrap();
+}
+
+#[test]
+/// Two worktrees asking at once were told one number, and neither was told so.
+/// The checker is slowed after it answers, so the two asks overlap every time.
+pub(crate) fn two_worktrees_opening_a_change_at_once_get_two_numbers() {
+    let root = change_record_fixture("change-number-race");
+    fs::rename(
+        root.join("scripts/check-change-number.sh"),
+        root.join("scripts/check-change-number-now.sh"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("scripts/check-change-number.sh"),
+        "bash \"$(dirname \"$0\")/check-change-number-now.sh\" \"$@\"\nstatus=$?\nsleep 3\nexit $status\n",
+    )
+    .unwrap();
+    git_in(&root, &["add", "-A"]);
+    git_in(&root, &["commit", "-q", "-m", "a slow answer"]);
+    git_in(&root, &["update-ref", "refs/heads/main", "HEAD"]);
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let trees = temporary_directory("change-number-trees");
+    let opened: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|name| {
+            let tree = trees.join(name);
+            let branch = format!("fix/{name}");
+            let path = tree.to_str().unwrap();
+            git_in(
+                &root,
+                &["worktree", "add", "-q", "-b", &branch, path, "main"],
+            );
+            std::thread::spawn(move || {
+                let new = ["new", name, "--route", "docs", "--features", "none"];
+                let (code, output) = run_change(&tree, &new);
+                assert_eq!(code, 0, "記録を作れません:\n{output}");
+                let made = output.lines().next().unwrap_or_default().to_owned();
+                made.split("docs/sdlc/changes/")
+                    .nth(1)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(3)
+                    .collect::<String>()
+            })
+        })
+        .collect();
+    let numbers: std::collections::BTreeSet<String> =
+        opened.into_iter().map(|one| one.join().unwrap()).collect();
+    assert_eq!(numbers.len(), 2, "同じ番号が 2 回出ました: {numbers:?}");
+    fs::remove_dir_all(&trees).ok();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// A record with no digest line was closed as done, though nothing had run and
+/// the gate refused the commit. A resume with a comment after it took every line
+/// below it. An index git would not write left the approval line behind.
+pub(crate) fn a_refused_or_unverified_record_is_not_rewritten() {
+    let root = change_record_fixture("change-untouched");
+    let record = root.join("docs/sdlc/changes/401-keep");
+    let new = ["new", "keep", "--route", "bugfix", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    fs::write(root.join("src/i18n.rs"), "// kept\n").unwrap();
+    brief_evidence(&record);
+    git_in(&root, &["add", "-A"]);
+    let state = record.join("state.yaml");
+    let before = fs::read_to_string(&state).unwrap();
+    let (code, output) = run_change(&root, &["close", "--remaining", "none"]);
+    assert!(
+        code == 1 && output.contains("digest は今の diff"),
+        "digest の無い記録を閉じました (exit {code}):\n{output}"
+    );
+    assert_eq!(fs::read_to_string(&state).unwrap(), before);
+
+    let lock = root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let approve = ["approve", "--surface", "plan", "--person", "進めて"];
+    let (code, output) = run_change(&root, &approve);
+    fs::remove_file(&lock).unwrap();
+    assert!(
+        code != 0 && !record.join("approvals.log").exists(),
+        "断ったのに承認の行が残りました (exit {code}):\n{output}"
+    );
+
+    // Over two lines, with a quote inside and a comment after, then a block.
+    let resume = before
+        .lines()
+        .find(|line| line.starts_with("resume: "))
+        .unwrap();
+    let tail = "\ncontract:\n  looked-at: \"human pending a person looks\"\n";
+    let odd = "resume: \"say \\\"go\\\"\n  and stop\"  # note";
+    let kept = before.replace(resume, odd).replace("\ncontract:\n", tail);
+    fs::write(&state, kept).unwrap();
+    git_in(&root, &["add", "-A"]);
+    let (code, output) = run_change(&root, &["verify"]);
+    assert_eq!(code, 0, "検証できません:\n{output}");
+    let (code, output) = run_change(&root, &["close", "--remaining", "none"]);
+    assert_eq!(code, 0, "閉じられません:\n{output}");
+    let closed = fs::read_to_string(&state).unwrap();
+    assert!(
+        closed.contains(tail) && !closed.contains("and stop") && !closed.contains("# note"),
+        "resume の書き換えが他の行に及びました:\n{closed}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// A record already on main is another change's: editing one must not stop the
+/// branch opening its own.
+pub(crate) fn a_branch_that_edits_an_older_record_can_still_open_its_own() {
+    let root = change_record_fixture("change-older");
+    let older = root.join("docs/sdlc/changes/400-first/state.yaml");
+    let mut text = fs::read_to_string(&older).unwrap();
+    text.push_str("# a later note\n");
+    fs::write(&older, text).unwrap();
+    git_in(&root, &["add", "-A"]);
+    let new = ["new", "next", "--route", "bugfix", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert!(
+        code == 0 && output.contains("401-next"),
+        "古い記録を直した branch で記録を作れません (exit {code}):\n{output}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// A name with a space was split in two, neither half had a record, and "0 run,
+/// all held" exited 0. `--record` said it wrote a verdict it had not.
+pub(crate) fn a_record_the_scripts_cannot_read_or_write_is_not_reported_as_done() {
+    let root = change_record_fixture("change-unreported");
+    let folder = "docs/sdlc/changes/401-two words";
+    fs::create_dir_all(root.join(folder)).unwrap();
+    fs::write(
+        root.join(folder).join("verification.yaml"),
+        "obligations:\n  - I1 empirical-mutation :: python3 docs/sdlc/changes/401-two words/mutations.py\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(folder).join("mutations.py"),
+        "raise SystemExit(1)\n",
+    )
+    .unwrap();
+    let (code, output) = fixture_script(&root, "run-obligations.sh", &["--dir", folder]);
+    assert_ne!(code, 0, "何も実行せずに成立にしました:\n{output}");
+
+    let folder = "docs/sdlc/changes/402-bare";
+    fs::create_dir_all(root.join(folder)).unwrap();
+    let state = "state:\n  route: \"docs\"\n";
+    fs::write(root.join(folder).join("state.yaml"), state).unwrap();
+    let (_, output) = fixture_script(&root, "check-readiness.sh", &["--record", folder]);
+    assert!(
+        output.contains("readiness を記録していません") && !output.contains("recorded readiness"),
+        "書いていないのに書いたと言いました:\n{output}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(folder).join("state.yaml")).unwrap(),
+        state
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Changed translations are read back once the digest is written, once a verify,
+/// and what the reader exits with changes nothing. `check` does not ask.
+pub(crate) fn verify_reads_changed_translations_back_as_advice_alone() {
+    let root = change_record_fixture("change-translations");
+    fs::write(
+        root.join("scripts/check-translations.py"),
+        "import pathlib, re\n\
+         record = pathlib.Path('docs/sdlc/changes/401-keep/verification.yaml').read_text()\n\
+         with open('.git/asked', 'a') as asked:\n\
+         \x20   asked.write(re.search(r'digest: \"(.*)\"', record)[1] + '\\n')\n\
+         print('翻訳の助言')\n\
+         raise SystemExit(1)\n",
+    )
+    .unwrap();
+    git_in(&root, &["add", "-A"]);
+    git_in(&root, &["commit", "-q", "-m", "a reader"]);
+    git_in(&root, &["update-ref", "refs/heads/main", "HEAD"]);
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let new = ["new", "keep", "--route", "bugfix", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    let record = root.join("docs/sdlc/changes/401-keep/verification.yaml");
+    brief_evidence(record.parent().unwrap());
+    fs::write(root.join("src/i18n.rs"), "// kept\n").unwrap();
+    git_in(&root, &["add", "-A"]);
+    let asked = root.join(".git/asked");
+    let (code, output) = run_change(&root, &["verify"]);
+    assert!(
+        code == 0 && !asked.exists(),
+        "翻訳を変えていないのに確かめました (exit {code}):\n{output}"
+    );
+
+    fs::write(root.join("src/i18n_tables.rs"), "// a row\n").unwrap();
+    git_in(&root, &["add", "-A"]);
+    let (code, output) = run_change(&root, &["verify"]);
+    assert!(
+        code == 0 && output.trim_end().ends_with("翻訳の助言"),
+        "翻訳の助言が最後に出ないか、結果を変えました (exit {code}):\n{output}"
+    );
+    let written = fs::read_to_string(&record).unwrap();
+    let seen = fs::read_to_string(&asked).unwrap();
+    assert_eq!(seen.lines().count(), 1, "1 回のはずが:\n{seen}");
+    assert!(
+        written.contains(seen.trim()),
+        "digest を書く前に確かめました: {seen}\n{written}"
+    );
+    run_change(&root, &["check"]);
+    assert_eq!(
+        fs::read_to_string(&asked).unwrap(),
+        seen,
+        "check が翻訳を確かめました"
+    );
+
+    // A translation alone is a change that owes no evidence.
+    fs::remove_dir_all(record.parent().unwrap()).unwrap();
+    fs::remove_file(root.join("src/i18n.rs")).unwrap();
+    git_in(&root, &["add", "-A"]);
+    let new = ["new", "wording", "--route", "docs", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    fs::write(
+        root.join("scripts/check-translations.py"),
+        "print('翻訳の助言')\nraise SystemExit(1)\n",
+    )
+    .unwrap();
+    git_in(&root, &["add", "-A"]);
+    let (code, output) = run_change(&root, &["verify"]);
+    assert!(
+        code == 0
+            && output.contains("検証の記録は要りません")
+            && output.trim_end().ends_with("翻訳の助言"),
+        "検証の要らない変更で翻訳を確かめません (exit {code}):\n{output}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 388. An approval is what a person said, at the digest of what they said
+/// it about. The command that writes the line must not write the words: with none
+/// it writes nothing, and a surface a person decides takes no automatic line,
+/// however good its reason is.
+pub(crate) fn an_approval_line_is_written_only_from_words_a_person_said() {
+    let root = change_record_fixture("change-approval");
+    let ledger = root.join("docs/sdlc/changes/401-store/approvals.log");
+    let bugfix = "new store --route bugfix --features none --files src/store.rs";
+    let (code, output) = run_change(&root, &bugfix.split(' ').collect::<Vec<_>>());
+    assert!(
+        code == 0 && output.contains("store は人が決める面です"),
+        "人が決める面だと言わずに記録を作りました (exit {code}):\n{output}"
+    );
+    for (by, words, want) in [
+        ("--person", "", 2),
+        ("--person", "「 」", 2),
+        ("--person", "<その言葉>", 2),
+        ("--auto", "the diff reads well", 1),
+    ] {
+        let (code, output) = run_change(&root, &["approve", "--surface", "store", by, words]);
+        assert!(
+            code == want && !ledger.exists(),
+            "{by} {words:?} で承認の行が書かれました (exit {code}):\n{output}"
+        );
+    }
+    let said = "その変更で進めて";
+    let (code, output) = run_change(&root, &["approve", "--surface", "store", "--person", said]);
+    assert_eq!(code, 0, "人の言葉があるのに承認を書けません:\n{output}");
+    let written = fs::read_to_string(&ledger).unwrap();
+    let state = "docs/sdlc/changes/401-store/state.yaml";
+    let about = fixture_script(&root, "check-approvals.sh", &["--digest", state]).1;
+    let wanted = format!(
+        " person store state.yaml {} approve 「{said}」\n",
+        about.trim()
+    );
+    assert!(
+        written.ends_with(&wanted) && written.lines().count() == 1,
+        "台帳の行が違います。`{wanted}` で終わる 1 行のはずです:\n{written}"
+    );
+    let (code, output) = fixture_script(
+        &root,
+        "check-approvals.sh",
+        &["docs/sdlc/changes/401-store"],
+    );
+    assert_eq!(code, 0, "書いた行を台帳の検査が受け付けません:\n{output}");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 388. Seven of the fifteen changes from 345 to 373 whose route has a
+/// design stage were planned in plan.md alone. The gate said No-Go to every one,
+/// for want of an intent.md, and five recorded `go` over it by hand. A plan is
+/// judged by what it says, and the gate writes the verdict itself.
+pub(crate) fn a_plan_alone_is_ready_once_it_names_a_goal_and_its_files() {
+    let root = change_record_fixture("change-plan");
+    let record = root.join("docs/sdlc/changes/401-words");
+    let feature = "new words --route feature --features words --files src/i18n.rs";
+    let (code, output) = run_change(&root, &feature.split(' ').collect::<Vec<_>>());
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    let judged = || {
+        let arguments = ["--record", "docs/sdlc/changes/401-words"];
+        let (code, output) = fixture_script(&root, "check-readiness.sh", &arguments);
+        let state = fs::read_to_string(record.join("state.yaml")).unwrap();
+        let recorded = state
+            .lines()
+            .find_map(|line| line.strip_prefix("  readiness: "))
+            .expect("state.yaml に readiness がありません")
+            .to_owned();
+        (code, recorded, output)
+    };
+
+    let (code, recorded, output) = judged();
+    assert!(
+        code == 1 && recorded == "\"no-go\"" && output.contains("プレースホルダ"),
+        "埋めていない plan が通りました ({recorded}):\n{output}"
+    );
+    let plan = record.join("plan.md");
+    fill_in(
+        &plan,
+        &[
+            (
+                "<what a person can do or see once this lands>",
+                "The word is kept.",
+            ),
+            ("<what changes in it>", "the word"),
+            ("<the new tests>", "its guard"),
+            ("<what was chosen, over what, and why>", "One word."),
+        ],
+    );
+    let (code, recorded, output) = judged();
+    assert!(
+        code == 0 && recorded == "\"go\"",
+        "目的と変えるファイルを書いた plan が通りません ({recorded}):\n{output}"
+    );
+    for (gone, says) in [
+        ("1. The word is kept.\n", "`## Goal`"),
+        ("`", "`## Files that change`"),
+    ] {
+        let kept = fs::read_to_string(&plan).unwrap();
+        fs::write(&plan, kept.replace(gone, "")).unwrap();
+        let (code, _, output) = judged();
+        fs::write(&plan, kept).unwrap();
+        assert!(
+            code == 1 && output.contains(says),
+            "{says} に中身の無い plan が通りました:\n{output}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 388. cargo exits 0 for a test name nothing has, so `change.py check`
+/// refuses when a name it runs is gone. Renaming one of them has to fail here,
+/// and not in the next session that closes a change.
+pub(crate) fn the_record_tests_change_py_runs_by_name_exist() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let suite = fs::read_to_string(root.join("src/tests.rs")).unwrap();
+    let names = record_tests_by_name();
+    assert!(
+        names.len() > 6,
+        "記録テストの名前が {} 件しか読めません — 一覧の書き方が変わっています",
+        names.len()
+    );
+    let gone: Vec<&String> = names
+        .iter()
+        .filter(|name| !suite.contains(&format!("fn {name}()")))
+        .collect();
+    assert!(
+        gone.is_empty(),
+        "scripts/change.py か gate-commit.sh が、src/tests.rs に無いテストを名前で走らせます: {gone:?}"
+    );
+}
+
+#[test]
+/// Change 388. A comment or a refusal that sends a session to a document that is
+/// gone costs it a search that finds nothing. Change 332 deleted 42 documents and
+/// `harness_documents_only_name_paths_that_exist` reads neither scripts nor
+/// hooks nor their tables, so 25 of those files went on naming them.
+///
+/// Only a whole path with an extension is judged. What a script makes at run
+/// time, or a name with a blank in it, is not a claim that a file is there.
+pub(crate) fn scripts_hooks_and_their_tables_name_only_files_that_exist() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut readers = vec![root.join("Makefile")];
+    for directory in [
+        ".claude/hooks",
+        ".githooks",
+        ".github/workflows",
+        "docs/sdlc",
+        "docs/sdlc/templates",
+        "scripts",
+    ] {
+        for entry in fs::read_dir(root.join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                readers.push(path);
+            }
+        }
+    }
+    let mut named = 0;
+    let mut gone = Vec::new();
+    for reader in &readers {
+        let Ok(text) = fs::read_to_string(reader) else {
+            continue;
+        };
+        for (index, line) in text.lines().enumerate() {
+            let in_path = |c: char| c.is_ascii_alphanumeric() || "_-./*<>{}$[]".contains(c);
+            for word in line.split(|c| !in_path(c)) {
+                let path = word.trim_end_matches('.');
+                let file = [".md", ".mjs", ".py", ".sh", ".yaml"]
+                    .iter()
+                    .any(|extension| path.ends_with(extension));
+                let ours = [".claude/", ".cli/", "docs/", "evals/", "scripts/"]
+                    .iter()
+                    .any(|directory| path.starts_with(directory));
+                let blank = path.contains(['*', '<', '{', '$', '[']) || path.contains("NNN");
+                // check-approvals.sh asks whether this one is there.
+                let asked = path == "docs/sdlc/lessons.md";
+                if !file || !ours || blank || asked {
+                    continue;
+                }
+                named += 1;
+                if !root.join(path).exists() {
+                    let reader = reader.strip_prefix(&root).unwrap().display();
+                    gone.push(format!("{reader}:{}: {path}", index + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        readers.len() > 60 && named > 200,
+        "{} ファイルから {named} 件のパスしか読めません — 読み方が壊れています",
+        readers.len()
+    );
+    assert!(
+        gone.is_empty(),
+        "無いファイルを名指ししています。消すか、今ある名前に直してください:\n{}",
+        gone.join("\n")
+    );
+}
+
+// ---- Change 388: closed questions to the Decisions API -----------------------
+
+/// The key the stand-ins hand out. Not a key of anything.
+const DECISIONS_388_KEY: &str = "stand-in-key-388";
+
+/// The Decisions API on 127.0.0.1: `reply` gets the number of the request and
+/// its body, and says the status and the answer. Every body is kept, with the
+/// key it came with under `key`.
+struct Decisions388Api {
+    port: u16,
+    asked: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+}
+
+impl Decisions388Api {
+    fn start(
+        reply: impl Fn(usize, &serde_json::Value) -> (u16, String) + Send + Sync + 'static,
+    ) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (kept, reply) = (asked.clone(), Arc::new(reply));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (kept, reply) = (kept.clone(), reply.clone());
+                thread::spawn(move || {
+                    let mut writer = stream.try_clone().unwrap();
+                    let mut reader = BufReader::new(stream);
+                    // One turn per request: the client keeps its connection.
+                    loop {
+                        let (mut length, mut key) = (0, String::new());
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let Some((name, value)) = line.trim_end().split_once(": ") else {
+                                if line == "\r\n" {
+                                    break;
+                                }
+                                continue;
+                            };
+                            match name.to_ascii_lowercase().as_str() {
+                                "content-length" => length = value.parse().unwrap(),
+                                "x-goog-api-key" => key = value.to_owned(),
+                                _ => {}
+                            }
+                        }
+                        let mut body = vec![0; length];
+                        if reader.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        let mut body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        body["key"] = key.into();
+                        let number = {
+                            let mut kept = kept.lock().unwrap();
+                            kept.push(body.clone());
+                            kept.len()
+                        };
+                        let (status, answer) = reply(number, &body);
+                        let head = format!(
+                            "HTTP/1.1 {status} -\r\nContent-Length: {}\r\n\r\n",
+                            answer.len()
+                        );
+                        if writer.write_all((head + &answer).as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Self { port, asked }
+    }
+
+    /// Every yes/no question answered by `odds`, from the text and the name.
+    fn answering(odds: impl Fn(&str, &str) -> serde_json::Value + Send + Sync + 'static) -> Self {
+        Self::start(move |_, body| (200, decisions_388_answer(body, &odds)))
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/", self.port)
+    }
+
+    fn asked(&self) -> Vec<serde_json::Value> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+fn decisions_388_answer(
+    body: &serde_json::Value,
+    odds: &impl Fn(&str, &str) -> serde_json::Value,
+) -> String {
+    let text = body["input"].as_str().unwrap();
+    let answers: serde_json::Map<String, serde_json::Value> = body["questions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|name| {
+            let answer = serde_json::json!({"type": "noul", "noul": odds(text, name)});
+            (name.clone(), answer)
+        })
+        .collect();
+    serde_json::json!({"answers": answers, "usage": {"total_input_tokens": 1000}}).to_string()
+}
+
+/// One of the two scripts run in `directory` as a caller without a key would:
+/// `directory/bin` first on `PATH`, then only the system's. The exit code,
+/// stdout and stderr.
+fn decisions_388_run(
+    directory: &Path,
+    script: &str,
+    environment: &[(&str, &str)],
+    arguments: &[&str],
+) -> (i32, String, String) {
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .current_dir(directory)
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", directory.join("bin").display()),
+        )
+        .args(["-u", "GEMINI_DECISION_API_KEY"])
+        .args(["-u", "OPERON_DECISIONS_KEYED"])
+        .args(["-u", "OPERON_DECISIONS_URL"]);
+    for (name, value) in environment {
+        command.arg(format!("{name}={value}"));
+    }
+    command
+        .arg("/usr/bin/python3")
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(script))
+        .args(arguments);
+    let result =
+        run_command_with_output_limit(&mut command, Duration::from_secs(120), 4 << 20, 64 * 1024)
+            .unwrap();
+    assert!(!result.stdout_truncated && !result.stderr_truncated);
+    let (out, err) = (
+        String::from_utf8_lossy(&result.output.stdout).into_owned(),
+        String::from_utf8_lossy(&result.output.stderr).into_owned(),
+    );
+    assert!(
+        !format!("{out}{err}").contains(DECISIONS_388_KEY),
+        "the key was printed: {out}{err}"
+    );
+    (result.output.status.code().unwrap_or(-1), out, err)
+}
+
+/// `scripts/decisions.py` with the key in the environment, reading `text`.
+fn decisions_388_ask(
+    root: &Path,
+    api: &Decisions388Api,
+    text: &str,
+    questions: &[&str],
+) -> (i32, String, String) {
+    fs::write(root.join("text"), text).unwrap();
+    let arguments = [&["--input", "text"][..], questions].concat();
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    decisions_388_run(root, "scripts/decisions.py", &environment, &arguments)
+}
+
+/// A `secret` that answers `which` with `found`, and for `run` gives the key
+/// when `hands_over`. Every call is a line in `secret.log`.
+fn decisions_388_secret(root: &Path, found: bool, hands_over: bool) {
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let body = format!(
+        "#!/bin/sh\n\
+         echo \"$*\" >> '{log}'\n\
+         [ \"$1\" = which ] && exit {which}\n\
+         [ \"$1 $2 $3\" = 'run GEMINI_DECISION_API_KEY --' ] || exit 64\n\
+         shift 3\n\
+         {give}\
+         exec \"$@\"\n",
+        log = root.join("secret.log").display(),
+        which = i32::from(!found),
+        give = if hands_over {
+            format!("export GEMINI_DECISION_API_KEY={DECISIONS_388_KEY}\n")
+        } else {
+            String::new()
+        },
+    );
+    fs::write(bin.join("secret"), body).unwrap();
+    fs::set_permissions(bin.join("secret"), fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = fs::remove_file(root.join("secret.log"));
+}
+
+/// Only a probability outside the middle band is an answer. Half, a number out
+/// of range, another type and a missing answer are all `unknown`.
+#[test]
+pub(crate) fn decisions_388_an_answer_is_yes_no_or_unknown() {
+    let root = temporary_directory("decisions-388-answers");
+    let api = Decisions388Api::answering(|_, name| match name {
+        "q0" => serde_json::json!(0.8),
+        "q1" => serde_json::json!(0.2),
+        "q2" => serde_json::json!(0.79),
+        "q3" => serde_json::json!(1.7),
+        "q4" => serde_json::json!("0.99"),
+        "q5" => serde_json::json!(true),
+        _ => serde_json::Value::Null,
+    });
+    let questions = ["a", "b", "c", "d", "e", "f", "g"];
+    let (code, out, err) = decisions_388_ask(&root, &api, "text", &questions);
+    assert_eq!(code, 0, "{out}{err}");
+    let verdicts: Vec<&str> = out
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(
+        verdicts,
+        ["yes", "no", "unknown", "unknown", "unknown", "unknown", "unknown"],
+        "{out}"
+    );
+    assert!(
+        err.contains("送信 1 回、入力 1,000 トークン、$0.0001"),
+        "{err}"
+    );
+    let asked = api.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["key"], DECISIONS_388_KEY);
+    assert_eq!(asked[0]["input"], "text");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 429 and 5xx are asked again, twice at most; anything else is not. A request
+/// that never succeeds is no judgement, and its exit status is not a pass.
+#[test]
+pub(crate) fn decisions_388_only_a_busy_service_is_asked_again() {
+    let root = temporary_directory("decisions-388-retries");
+    for (status, busy, requests, exit) in [
+        (429, 2, 3, 0),
+        (503, 3, 3, 3),
+        (400, 1, 1, 3),
+        (403, 1, 1, 3),
+    ] {
+        let api = Decisions388Api::start(move |number, body| {
+            if number <= busy {
+                return (status, "{}".to_owned());
+            }
+            (
+                200,
+                decisions_388_answer(body, &|_, _| serde_json::json!(0.9)),
+            )
+        });
+        let (code, out, err) = decisions_388_ask(&root, &api, &format!("{status}"), &["a"]);
+        assert_eq!(code, exit, "{status}: {out}{err}");
+        assert_eq!(api.asked().len(), requests, "{status}");
+        let verdict = if exit == 0 { "yes" } else { "unknown" };
+        assert!(out.starts_with(verdict), "{status}: {out}");
+        assert_eq!(
+            err.contains(&format!("判定なし: HTTP {status} 1")),
+            exit != 0,
+            "{status}: {err}"
+        );
+    }
+    let api = Decisions388Api::start(|_, _| (200, "not json".to_owned()));
+    let (code, out, err) = decisions_388_ask(&root, &api, "broken", &["a"]);
+    assert_eq!((code, api.asked().len()), (3, 1), "{out}{err}");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// An answer is kept by the content of the question, outside the working tree.
+/// A failure is not an answer: the question is sent again.
+#[test]
+pub(crate) fn decisions_388_an_unchanged_question_is_sent_once() {
+    let root = worktree_fixture_repository("decisions-388-kept");
+    let api = Decisions388Api::start(|number, body| match number {
+        1 => (400, "{}".to_owned()),
+        _ => (
+            200,
+            decisions_388_answer(body, &|_, _| serde_json::json!(0.9)),
+        ),
+    });
+    let mut sent = Vec::new();
+    for (text, questions) in [
+        ("one", &["a"][..]),
+        ("one", &["a"]),
+        ("one", &["a"]),
+        ("one", &["a", "b"]),
+        ("two", &["a"]),
+    ] {
+        let (code, out, err) = decisions_388_ask(&root, &api, text, questions);
+        assert_eq!(code, if sent.is_empty() { 3 } else { 0 }, "{out}{err}");
+        sent.push(api.asked().len());
+    }
+    assert_eq!(sent, [1, 2, 2, 3, 4]);
+    let last = &api.asked()[2]["questions"];
+    assert_eq!(last.as_object().unwrap().len(), 1, "a kept answer: {last}");
+    assert!(root.join(".git/operon/decisions.jsonl").is_file());
+    assert_eq!(git_in(&root, &["status", "--short"]), "?? text");
+
+    // Another server: what a stand-in said is not the model's answer.
+    let other = Decisions388Api::answering(|_, _| serde_json::json!(0.1));
+    let (code, out, err) = decisions_388_ask(&root, &other, "one", &["a"]);
+    assert_eq!((code, other.asked().len()), (0, 1), "{out}{err}");
+    assert!(out.starts_with("no "), "{out}");
+    discard_worktree_fixture(&root);
+}
+
+/// The API rejects a whole request over one bad question, so a script that
+/// imports the client is told before anything is sent.
+#[test]
+pub(crate) fn decisions_388_a_bad_question_is_refused_before_it_is_sent() {
+    let root = temporary_directory("decisions-388-refused");
+    let api = Decisions388Api::answering(|_, _| serde_json::json!(0.9));
+    let caller = root.join("caller.py");
+    fs::write(
+        &caller,
+        r#"import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import decisions as d
+
+def question():
+    return d.YesNo("Is it?", "It is.", "It is not.")
+
+held = d.client()
+print(held.ask("text", {"a": question()})["a"].verdict)
+for bad in (
+    lambda: d.YesNo(" ", "yes", "no"),
+    lambda: d.YesNo("Is it?", "", "no"),
+    lambda: d.YesNo("Is it?", "yes", "no", low=0.8, high=0.2),
+    lambda: held.ask(" ", {"a": question()}),
+    lambda: held.ask("text", {}),
+    lambda: held.ask("text", {"a b": question()}),
+    lambda: held.ask("text", {"a": "Is it?"}),
+    lambda: held.ask("text", {"a%d" % at: question() for at in range(1001)}),
+    lambda: held.ask("x" * 200000, {"a": question()}),
+):
+    try:
+        bad()
+        print("accepted")
+    except d.Refused:
+        print("refused")
+"#,
+    )
+    .unwrap();
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let (code, out, err) = decisions_388_run(
+        &root,
+        caller.to_str().unwrap(),
+        &environment,
+        &[scripts.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out, "yes\n".to_owned() + &"refused\n".repeat(9));
+    assert_eq!(api.asked().len(), 1);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The key comes from the environment or from `secret run`, asked for once.
+/// Without either there is no judgement, no request, and the exit status 3.
+#[test]
+pub(crate) fn decisions_388_without_a_key_there_is_no_judgement() {
+    let root = temporary_directory("decisions-388-key");
+    let api = Decisions388Api::answering(|_, _| serde_json::json!(0.9));
+    let url = api.url();
+    let environment = [("OPERON_DECISIONS_URL", url.as_str())];
+    fs::write(root.join("text"), "text").unwrap();
+    let ask = || {
+        let arguments = ["--input", "text", "a"];
+        decisions_388_run(&root, "scripts/decisions.py", &environment, &arguments)
+    };
+    let missing = "判定なし: GEMINI_DECISION_API_KEY がありません";
+
+    let (code, out, err) = ask();
+    assert_eq!((code, out.as_str()), (3, ""), "no secret command: {err}");
+    assert!(err.starts_with(missing), "{err}");
+
+    // `secret` that knows no such key, and one that hands over nothing.
+    for (found, calls) in [(false, 1), (true, 2)] {
+        decisions_388_secret(&root, found, false);
+        let (code, out, err) = ask();
+        assert_eq!((code, out.as_str()), (3, ""), "{err}");
+        assert!(err.starts_with(missing), "{err}");
+        let log = fs::read_to_string(root.join("secret.log"))
+            .unwrap_or_else(|error| panic!("secret が動いていません ({error}): {err}"));
+        assert_eq!(log.lines().count(), calls, "{log}");
+    }
+    assert!(api.asked().is_empty());
+
+    decisions_388_secret(&root, true, true);
+    let (code, out, err) = ask();
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.starts_with("yes"), "{out}");
+    assert_eq!(api.asked().len(), 1);
+    assert_eq!(api.asked()[0]["key"], DECISIONS_388_KEY);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The key goes to the server the URL names, so the environment may name one of
+/// this machine and no other. Nothing is sent here: only the URL is read.
+#[test]
+pub(crate) fn decisions_388_only_a_server_of_this_machine_stands_in_for_the_api() {
+    let root = temporary_directory("decisions-388-url");
+    let caller = root.join("caller.py");
+    fs::write(
+        &caller,
+        "import sys\n\
+         sys.dont_write_bytecode = True\n\
+         sys.path.insert(0, sys.argv[1])\n\
+         import decisions\n\
+         url = decisions.Client('key').url.geturl()\n\
+         print('the API' if url == decisions.URL else url)\n",
+    )
+    .unwrap();
+    let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    for (named, used) in [
+        ("http://127.0.0.1:9/", "http://127.0.0.1:9/"),
+        ("http://localhost:9/", "the API"),
+        ("https://example.invalid/", "the API"),
+        ("http://127.0.0.1:9@example.invalid/", "the API"),
+        ("http://127.0.0.1.example.invalid:9/", "the API"),
+    ] {
+        let (code, out, err) = decisions_388_run(
+            &root,
+            caller.to_str().unwrap(),
+            &[("OPERON_DECISIONS_URL", named)],
+            &[scripts.to_str().unwrap()],
+        );
+        assert_eq!((code, out.trim()), (0, used), "{named}: {err}");
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Text shaped like a key is not sent, on a line of its own or in a question
+/// too, the home directory is not named, and a dry run shows the request
+/// without sending it or asking for a key.
+#[test]
+pub(crate) fn decisions_388_what_leaves_this_machine() {
+    let root = temporary_directory("decisions-388-leaves");
+    let api = Decisions388Api::answering(|_, _| serde_json::json!(0.9));
+    let tail = "X".repeat(35);
+    for shaped in [
+        format!("key = AIza{tail}"),
+        format!("the key:\nsk-{tail}"),
+        format!("key\tghp_{tail}"),
+        format!("鍵AKIA{tail}"),
+    ] {
+        for (text, question) in [(shaped.as_str(), "a"), ("text", shaped.as_str())] {
+            let (code, out, err) = decisions_388_ask(&root, &api, text, &[question]);
+            assert_eq!((code, api.asked().len()), (3, 0), "{shaped}: {out}{err}");
+            assert!(err.contains("鍵らしい文字列を含むため送らず 1"), "{err}");
+        }
+    }
+
+    let home = root.join("home").display().to_string();
+    let text = format!("{home}/notes.md");
+    fs::write(root.join("text"), &text).unwrap();
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+        ("HOME", home.as_str()),
+    ];
+    let question = format!("Is {home}/notes.md named?");
+    let arguments = ["--input", "text", "--dry-run", question.as_str()];
+    let (code, out, err) =
+        decisions_388_run(&root, "scripts/decisions.py", &environment[2..], &arguments);
+    assert_eq!((code, api.asked().len()), (0, 0), "{out}{err}");
+    assert!(out.contains("\"input\": \"~/notes.md\""), "{out}");
+    assert!(err.starts_with("送信しません: 1 回分"), "{err}");
+
+    let arguments = ["--input", "text", question.as_str()];
+    let (code, out, err) =
+        decisions_388_run(&root, "scripts/decisions.py", &environment, &arguments);
+    assert_eq!(code, 0, "{out}{err}");
+    let asked = &api.asked()[0];
+    assert_eq!(asked["input"], "~/notes.md");
+    assert!(
+        !asked.to_string().contains(&home) && asked.to_string().contains("Is ~/notes.md named?"),
+        "{asked}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// `src/i18n_tables.rs` with the given `(key, English, Korean)` rows, and a
+/// comment whose quotes are not a row.
+fn translations_388_table(root: &Path, rows: &[(&str, &str, &str)]) {
+    let mut source = String::new();
+    for (name, korean) in [("EN", false), ("KO", true)] {
+        source += &format!("pub(crate) const {name}_TABLE: Table = &[ // \"{name}\"\n");
+        for (key, en, ko) in rows {
+            source += &format!("    ({key:?}, {:?}),\n", if korean { ko } else { en });
+        }
+        source += "];\n\n";
+    }
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/i18n_tables.rs"), source).unwrap();
+}
+
+/// Only the rows a branch changed are judged. What the two texts alone show is
+/// never sent; a row is named with its line, and correct rows are counted.
+#[test]
+pub(crate) fn translations_388_only_changed_rows_are_judged() {
+    let root = worktree_fixture_repository("translations-388-changed");
+    let kept = ("保存", "Save", "저장");
+    translations_388_table(&root, &[kept, ("固定", "Pin", "고정")]);
+    git_in(&root, &["add", "src"]);
+    git_in(&root, &["commit", "-qm", "table"]);
+    git_in(&root, &["checkout", "-qb", "work"]);
+    let rows = [
+        kept,
+        ("固定", "Pin", "고정"),
+        ("「固定」をオンにする", "Turn on Lock", "'고정'을 켜기"),
+        ("{n} 件を削除", "Deleted {n}", "{m}건 삭제"),
+        ("終了しました", "Did not finish", "종료했습니다"),
+    ];
+    translations_388_table(&root, &rows);
+    let api = Decisions388Api::answering(|text, _| {
+        serde_json::json!(if text.contains("Did not finish") {
+            0.97
+        } else if text.contains("Deleted {n}") {
+            0.5
+        } else {
+            0.01
+        })
+    });
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    let check = || decisions_388_run(&root, "scripts/check-translations.py", &environment, &[]);
+    let (code, out, err) = check();
+    assert_eq!(code, 1, "{out}{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 6, "{out}");
+    let expected = [
+        "要確認 EN src/i18n_tables.rs:4 「固定」の訳は \"Pin\"; 誤りの確率 0.01 | ",
+        "要確認 EN src/i18n_tables.rs:5 誤りの確率 0.50 | ",
+        "誤りの疑い EN src/i18n_tables.rs:6 誤りの確率 0.97; 否定の語は訳だけ (not) | ",
+        "誤りの疑い KO src/i18n_tables.rs:13 差し込み {n} → {m} | ",
+    ];
+    for (line, start) in lines.iter().zip(expected) {
+        assert!(line.starts_with(start), "{line}\n{start}");
+    }
+    assert!(lines[4].starts_with("翻訳 6 行 ("), "{out}");
+    assert!(
+        lines[4].contains("正しい 2") && lines[5].contains("送信 5 回"),
+        "{out}"
+    );
+    let sent = api.asked();
+    assert!(!sent
+        .iter()
+        .any(|body| body["input"].as_str().unwrap().contains("保存")));
+
+    translations_388_table(
+        &root,
+        &[kept, ("固定", "Pin", "고정"), ("終了", "Quit", "종료")],
+    );
+    let (code, out, err) = check();
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.starts_with("翻訳 2 行 (") && out.contains("正しい 2"),
+        "{out}"
+    );
+
+    // A control under a new name: the message that names it did not change.
+    let named = ("「固定」をオンにする", "Turn on Pin", "'고정'을 켜기");
+    translations_388_table(&root, &[kept, ("固定", "Pin", "고정"), named]);
+    git_in(&root, &["commit", "-qam", "a message"]);
+    translations_388_table(&root, &[kept, ("固定", "Lock", "고정"), named]);
+    let base = ["--base", "HEAD"];
+    let (code, out, err) =
+        decisions_388_run(&root, "scripts/check-translations.py", &environment, &base);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        out.starts_with("要確認 EN src/i18n_tables.rs:4 「固定」の訳は \"Lock\" | "),
+        "{out}"
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Without a key, or with a service that fails, the texts are still compared
+/// and the rest is said to be unjudged. Neither changes the exit status.
+#[test]
+pub(crate) fn translations_388_no_judgement_stops_nobody() {
+    let root = worktree_fixture_repository("translations-388-unjudged");
+    translations_388_table(&root, &[("保存", "Save", "저장")]);
+    let api = Decisions388Api::start(|_, _| (400, "{}".to_owned()));
+    let url = api.url();
+    let keyed = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    for (environment, reason) in [
+        (
+            &keyed[..1],
+            "判定なし: GEMINI_DECISION_API_KEY がありません",
+        ),
+        (&keyed[..], "判定なし: HTTP 400 2"),
+    ] {
+        let run = || decisions_388_run(&root, "scripts/check-translations.py", environment, &[]);
+        translations_388_table(&root, &[("保存", "Save", "저장")]);
+        let (code, out, err) = run();
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(out.contains("判定なし 2") && out.contains(reason), "{out}");
+        assert!(!out.contains("正しい"), "{out}");
+        translations_388_table(&root, &[("{n} 件", "{m} items", "{n}건")]);
+        let (code, out, err) = run();
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(
+            out.starts_with("誤りの疑い EN src/i18n_tables.rs:2 差し込み"),
+            "{out}"
+        );
+    }
+    discard_worktree_fixture(&root);
+}
+
+/// The script reads the tables of this repository as the compiler does: every
+/// row of both, each with the text `tr` would show.
+#[test]
+pub(crate) fn translations_388_every_row_of_the_tables_is_read() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let arguments = ["--all", "--dry-run"];
+    let (code, out, err) =
+        decisions_388_run(&root, "scripts/check-translations.py", &[], &arguments);
+    assert_eq!(code, 0, "{err}");
+    let sent: HashSet<String> = out
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let mut missing = Vec::new();
+    for (name, table) in [("English", EN_TABLE), ("Korean", KO_TABLE)] {
+        for (key, text) in table {
+            let whole = format!("Japanese: {key}\n{name}: {text}");
+            let noted = format!("{whole}\nNote: ");
+            if !sent.contains(&whole) && !sent.iter().any(|line| line.starts_with(&noted)) {
+                missing.push(whole);
+            }
+        }
+    }
+    assert!(missing.is_empty(), "読めていない行: {missing:#?}");
+}
+
+/// A `src/` with two files that do something, and the two that are never
+/// searched. `close_tab` holds what would mislead a reader that counts braces.
+fn find_code_388_fixture(tag: &str) -> PathBuf {
+    let root = temporary_directory(tag);
+    fs::create_dir_all(root.join("src/app")).unwrap();
+    for (path, text) in [
+        (
+            "src/app/tabs.rs",
+            r#"//! The strip of tabs above a terminal.
+
+/// Draws every tab.
+pub(crate) fn draw_strip(ui: &mut Ui) {
+    ui.label("一覧");
+}
+
+// fn ghost() {}
+/// Puts one tab away.
+#[inline]
+fn close_tab(id: &'static str) -> bool {
+    let open = '{';
+    let said = tr("タブを閉じる {");
+    fn inner() {}
+    id.len() > said.len() && open == '}'
+}
+
+fn after_it() {}
+"#,
+        ),
+        (
+            "src/git.rs",
+            "fn blame(path: &Path) {\n    run(\"fn phantom() {\", path);\n}\n",
+        ),
+        ("src/tests.rs", "fn a_test_of_tabs() {}\n"),
+        (
+            "src/i18n_tables.rs",
+            "const EN_TABLE: Table = &[\n    (\"タブを閉じる {\", \"Close tab\"),\n];\n\
+             const KO_TABLE: Table = &[\n    (\"タブを閉じる {\", \"탭 닫기\"),\n];\n",
+        ),
+    ] {
+        fs::write(root.join(path), text).unwrap();
+    }
+    root
+}
+
+/// The model's probabilities decide the order, and a function is printed where
+/// its `fn` stands. The functions of a likely file are asked about even when
+/// they share no word with the request.
+#[test]
+pub(crate) fn find_code_388_the_likeliest_places_come_first() {
+    let root = find_code_388_fixture("find-code-388-judged");
+    let api = Decisions388Api::start(|_, body| {
+        let answers: serde_json::Map<String, serde_json::Value> = body["questions"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, question)| {
+                let asked = question["instructions"].as_str().unwrap();
+                let odds = if asked.starts_with("src/app/tabs.rs") {
+                    0.9
+                } else if asked.starts_with("`close_tab`") {
+                    0.8
+                } else {
+                    0.1
+                };
+                (
+                    name.clone(),
+                    serde_json::json!({"type": "noul", "noul": odds}),
+                )
+            })
+            .collect();
+        (200, serde_json::json!({ "answers": answers }).to_string())
+    });
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    let script = "scripts/find-code.py";
+    let (code, out, err) = decisions_388_run(&root, script, &environment, &["blame"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let printed: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        printed[..printed.len() - 1],
+        [
+            "0.90  src/app/tabs.rs",
+            "0.10  src/git.rs",
+            "",
+            "0.80  src/app/tabs.rs:11 close_tab — Puts one tab away.",
+            "0.10  src/git.rs:1 blame",
+            "0.10  src/app/tabs.rs:18 after_it",
+            "0.10  src/app/tabs.rs:4 draw_strip — Draws every tab.",
+        ],
+        "{out}"
+    );
+    let asked = api.asked();
+    assert_eq!(asked.len(), 2, "the files, then the functions");
+    assert!(asked.iter().all(|body| body["input"]
+        .as_str()
+        .unwrap()
+        .contains("REQUEST:\nblame\n")));
+    let sent = format!("{asked:?}");
+    assert!(sent.contains("The strip of tabs above a terminal."));
+    for never in ["ghost", "a_test_of_tabs", "`phantom`", "`inner`"] {
+        assert!(!sent.contains(never), "{never}: {sent}");
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Without a key the shared words decide, read through the translations of what
+/// a function shows, and the last line says that nothing was judged. An empty
+/// request, or a directory without `src/`, is a usage error.
+#[test]
+pub(crate) fn find_code_388_without_a_key_the_words_decide() {
+    let root = find_code_388_fixture("find-code-388-words");
+    let run = |directory: &Path, arguments: &[&str]| {
+        decisions_388_run(directory, "scripts/find-code.py", &[], arguments)
+    };
+    let (code, out, err) = run(&root, &["탭 닫기 버튼"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let printed: Vec<&str> = out.lines().collect();
+    assert_eq!(printed[1], " --   src/app/tabs.rs", "{out}");
+    assert_eq!(
+        printed[4], " --   src/app/tabs.rs:11 close_tab — Puts one tab away.",
+        "{out}"
+    );
+    assert!(printed.last().unwrap().starts_with("判定なし"), "{out}");
+    assert_eq!(run(&root, &[" "]).0, 2);
+    assert_eq!(run(&root.join("src"), &["tabs"]).0, 2);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// On this tree both requests stay inside what one request may hold, and every
+/// file but the tests and the translations is asked about.
+#[test]
+pub(crate) fn find_code_388_this_tree_fits_in_two_requests() {
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let arguments = ["--dry-run", "セッションのタブを並べ替える"];
+    let (code, out, err) = decisions_388_run(&checkout, "scripts/find-code.py", &[], &arguments);
+    assert_eq!(code, 0, "{err}");
+    let bodies: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let asked: Vec<usize> = bodies
+        .iter()
+        .map(|body| body["questions"].as_object().unwrap().len())
+        .collect();
+    let first = bodies[0]["questions"].to_string();
+    for (path, _) in source_files() {
+        let path = path.strip_prefix(&checkout).unwrap().display().to_string();
+        let left_out = ["src/tests.rs", "src/i18n_tables.rs"].contains(&path.as_str());
+        assert_eq!(first.contains(&format!("\"{path} (")), !left_out, "{path}");
+    }
+    assert!((200..=300).contains(&asked[1]), "{asked:?}");
+    assert!(bodies
+        .iter()
+        .all(|body| body.to_string().chars().count() < 200_000));
+}
+
+/// One stop in the review gate's fixture: the exit status, what is said to the
+/// person, and what is refused.
+fn stop_in(f: &ReviewGateFixture, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let hook = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/hooks/gate-stop.sh");
+    let mut command = f.command("/bin/bash");
+    command
+        .arg(hook)
+        .env("CLAUDE_PROJECT_DIR", &f.root)
+        .env_remove("OPERON_SKIP_STOP_GATE")
+        .env_remove("OPERON_STOP_AUDIT_SECONDS")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+/// Change 388. The audit judged every commit past its mark again at every stop,
+/// the landed ones too. Two landed commits it does not pass held the mark of
+/// `main` 169 commits back, and 158 of 205 stops were cut off at the hook's
+/// limit, the contract and the approvals unsaid. Now a commit is judged once,
+/// by the git hook or by a stop, what GitHub's main carries is left to CI, and
+/// the audit ends itself in time to answer.
+///
+/// `main`'s gate here is a stand-in: it writes down what it is asked, refuses a
+/// commit whose subject says so, and does not come back from a slow one.
+pub(crate) fn the_stop_gate_judges_a_commit_once_and_answers_in_time() {
+    let f = ReviewGateFixture::new();
+    // Time is what the end of this test is about, not how loaded the machine is.
+    let patient = [("OPERON_STOP_AUDIT_SECONDS", "300")];
+    f.write(
+        "scripts/check-review.sh",
+        r#"#!/usr/bin/env bash
+echo "$2" >> "$(git rev-parse --path-format=absolute --git-common-dir)/asked"
+case "$(git log -1 --format=%s "$2")" in
+  refuse*) echo "not this one"; exit 1 ;;
+  slow*) sleep 60 ;;
+esac
+exit 0
+# operon: end of scripts/check-review.sh
+"#,
+    );
+    f.git(&[
+        "commit",
+        "-q",
+        "-am",
+        "a gate that writes down what it is asked",
+    ]);
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    let commit = |subject: &str| -> String {
+        f.git(&["commit", "-q", "--allow-empty", "-m", subject]);
+        f.git(&["rev-parse", "HEAD"]).trim().to_owned()
+    };
+    let asked = || -> Vec<String> {
+        let list = f.root.join(".git/asked");
+        let text = fs::read_to_string(&list).unwrap_or_default();
+        let _ = fs::remove_file(&list);
+        text.lines().map(str::to_owned).collect()
+    };
+    let mark = "refs/operon/audited/topic";
+    let marked = || {
+        f.run(&["rev-parse", "--verify", "--quiet", mark])
+            .1
+            .trim()
+            .to_owned()
+    };
+
+    // The first stop judges all there is; no later one does, not even with the
+    // mark gone, because the passes are written down beside it.
+    let gate = f.git(&["rev-parse", "main"]).trim().to_owned();
+    let (first, second) = (commit("first"), commit("second"));
+    let (code, said, refused) = stop_in(&f, &patient);
+    assert_eq!((code, said.as_str()), (Some(0), ""), "{refused}");
+    assert_eq!(
+        asked(),
+        [gate, first, second.clone()],
+        "the commits a first stop judges"
+    );
+    assert_eq!(marked(), second);
+    f.git(&["update-ref", "-d", mark]);
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert_eq!(code, Some(0), "{refused}");
+    assert_eq!(asked(), [""; 0], "a commit that passed was judged again");
+    assert_eq!(marked(), second, "the mark did not come back");
+
+    // What the git hook passed as it was committed is not judged either.
+    f.git(&["config", "core.hooksPath", ".githooks"]);
+    let third = commit("third, through the git hook");
+    f.git(&["config", "--unset", "core.hooksPath"]);
+    assert_eq!(
+        asked(),
+        [third.clone()],
+        "the git hook did not ask the gate"
+    );
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert_eq!(code, Some(0), "{refused}");
+    assert_eq!(
+        asked(),
+        [""; 0],
+        "the stop judged what the git hook had passed"
+    );
+    assert_eq!(marked(), third);
+
+    // A commit the gate refuses is refused at every stop — until GitHub's main
+    // carries it, where nothing done here can change it any more.
+    let landed = commit("refuse this one");
+    for _ in 0..2 {
+        let (code, _, refused) = stop_in(&f, &patient);
+        assert!(
+            code == Some(2) && refused.contains("refuse this one"),
+            "an unjudged commit was let through ({code:?}):\n{refused}"
+        );
+        assert_eq!(asked(), [landed.clone()]);
+        assert_eq!(marked(), third, "the mark moved past a refused commit");
+    }
+    f.git(&["update-ref", "refs/remotes/origin/main", &landed]);
+    let after = commit("after the landing");
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert_eq!(code, Some(0), "a landed commit was refused:\n{refused}");
+    assert_eq!(asked(), [after.clone()], "a landed commit was judged");
+    assert_eq!(marked(), after);
+
+    // Out of time, the commits are counted and said, and never passed.
+    let late = commit("late");
+    let (code, said, refused) = stop_in(&f, &[("OPERON_STOP_AUDIT_SECONDS", "0")]);
+    assert_eq!(code, Some(0), "{refused}");
+    let told: serde_json::Value = serde_json::from_str(&said).expect("one JSON object");
+    let told = told["systemMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        told.contains("1 commit"),
+        "what was not judged is not said: {said}"
+    );
+    assert_eq!(asked(), [""; 0]);
+    assert_eq!(marked(), after, "the mark moved past an unjudged commit");
+    let (code, said, refused) = stop_in(&f, &patient);
+    assert_eq!((code, said.as_str()), (Some(0), ""), "{refused}");
+    assert_eq!(asked(), [late.clone()], "the next stop did not go on");
+    assert_eq!(marked(), late);
+
+    // Nor is a judgement that does not come back waited for, or taken for a pass.
+    let slow = commit("slow");
+    let before = Instant::now();
+    let (code, said, refused) = stop_in(&f, &[("OPERON_STOP_AUDIT_SECONDS", "3")]);
+    let took = before.elapsed();
+    assert_eq!(code, Some(0), "{refused}");
+    assert!(
+        said.contains("1 commit"),
+        "a judgement cut off is not said: {said}"
+    );
+    assert!(
+        took < Duration::from_secs(45),
+        "the stop waited {took:?} for a gate that sleeps"
+    );
+    assert_eq!(
+        marked(),
+        late,
+        "the mark moved past a judgement that was cut off"
+    );
+    let passed = fs::read_dir(f.root.join(".git/operon/judged"))
+        .unwrap()
+        .map(|list| fs::read_to_string(list.unwrap().path()).unwrap())
+        .collect::<String>();
+    assert!(passed.contains(&late) && !passed.contains(&slow) && !passed.contains(&landed));
+
+    // A list git cannot make is a refusal, not a branch with nothing on it.
+    fs::write(
+        f.root.join(".git/refs/remotes/origin/main"),
+        format!("{}\n", "1".repeat(40)),
+    )
+    .unwrap();
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert!(
+        code == Some(2) && refused.contains("could not list"),
+        "commits nobody could list were passed ({code:?}):\n{refused}"
+    );
+}
+
+/// A review gate that refuses a commit whose subject says BAD, committed on `main`.
+fn gate_that_refuses_bad(f: &ReviewGateFixture) {
+    f.write(
+        "scripts/check-review.sh",
+        r#"#!/usr/bin/env bash
+case "$(git log -1 --format=%s "$2")" in *BAD*) echo "refused: BAD"; exit 1 ;; esac
+exit 0
+# operon: end of scripts/check-review.sh
+"#,
+    );
+    f.git(&["commit", "-q", "-am", "a gate that refuses BAD"]);
+}
+
+#[test]
+/// A list of passes that cannot be read is not a list that names every commit.
+pub(crate) fn the_stop_gate_judges_everything_when_its_list_of_passes_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = ReviewGateFixture::new();
+    gate_that_refuses_bad(&f);
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    f.git(&["commit", "-q", "--allow-empty", "-m", "BAD one"]);
+    let version = f.git(&["rev-parse", "main:scripts/check-review.sh"]);
+    let judged = f.root.join(".git/operon/judged");
+    fs::create_dir_all(&judged).unwrap();
+    let list = judged.join(version.trim());
+    fs::write(&list, format!("{}\n", "1".repeat(40))).unwrap();
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, _, refused) = stop_in(&f, &[]);
+    assert!(
+        code == Some(2) && refused.contains("BAD one"),
+        "an unreadable list passed every commit ({code:?}):\n{refused}"
+    );
+}
+
+#[test]
+/// One broken state.yaml must not take the contract of the others with it.
+pub(crate) fn the_stop_gate_keeps_every_contract_past_a_broken_state_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = ReviewGateFixture::new();
+    for change in ["001-a", "002-b"] {
+        fs::create_dir_all(f.root.join("docs/sdlc/changes").join(change)).unwrap();
+    }
+    let broken = f.root.join("docs/sdlc/changes/001-a/state.yaml");
+    fs::write(
+        &broken,
+        b"change:\n  status: \"active\"\nnote: \xff\xfe x\ncontract:\n  c1: \"machine pending run-a\"\n",
+    )
+    .unwrap();
+    f.write(
+        "docs/sdlc/changes/002-b/state.yaml",
+        "change:\n  status: \"active\"\ncontract:\n  c1: \"machine pending run-b\"\n",
+    );
+    let utf8 = [("LANG", "en_US.UTF-8"), ("LC_ALL", "en_US.UTF-8")];
+    let (code, _, refused) = stop_in(&f, &utf8);
+    assert!(
+        code == Some(2) && refused.contains("run-a") && refused.contains("run-b"),
+        "a byte that is no UTF-8 hid a contract ({code:?}):\n{refused}"
+    );
+    fs::set_permissions(&broken, fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, _, refused) = stop_in(&f, &utf8);
+    assert!(
+        code == Some(2) && refused.contains("could not be read"),
+        "an unreadable contract counted as nothing pending ({code:?}):\n{refused}"
+    );
+}
+
+#[test]
+/// In a fast-forward push no commit but the old tip was ever `main`, so none of
+/// the pushed ones may supply the gate that judges the others.
+pub(crate) fn a_pushed_commit_does_not_supply_the_gate_that_judges_the_push() {
+    let f = ReviewGateFixture::new();
+    gate_that_refuses_bad(&f);
+    let before = f.git(&["rev-parse", "main"]).trim().to_owned();
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    f.write(
+        "scripts/check-review.sh",
+        "#!/usr/bin/env bash\nexit 0\n# operon: end of scripts/check-review.sh\n",
+    );
+    f.git(&["commit", "-q", "-am", "a gate that passes everything"]);
+    f.git(&["commit", "-q", "--allow-empty", "-m", "BAD second"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--ff-only", "topic"]);
+    let output = f
+        .command("bash")
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/check-landing.sh"))
+        .args(["--landed", &before, "main"])
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.code() == Some(1)
+            && said.contains("refused: BAD")
+            && said.contains("judged by the gate main carried before this push"),
+        "a pushed commit chose the gate:\n{said}"
+    );
+}
+
+#[test]
+/// git runs the reference-transaction hook for every ref it writes, in each of
+/// the states a write goes through. A fetch, a tag and the stop gate's own mark
+/// paid 35 processes each for a gate that had nothing to judge (change 388).
+/// What a state other than `prepared` starts is counted with a `git` that writes
+/// down its calls; that a ref which is no branch asks for no gate is seen by
+/// leaving the gate nowhere to be written, which still refuses a branch.
+pub(crate) fn an_update_that_moves_no_branch_starts_no_gate() {
+    let f = ReviewGateFixture::new();
+    let counted = f.root.join(".git/counted");
+    let bin = f.root.join(".git/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let stub = bin.join("git");
+    fs::write(
+        &stub,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", counted.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    for (state, starts) in [
+        ("preparing", false),
+        ("committed", false),
+        ("aborted", false),
+        ("prepared", true),
+    ] {
+        let status = f
+            .command("/bin/bash")
+            .arg(".githooks/installed/reference-transaction")
+            .arg(state)
+            .env("PATH", &path)
+            .stdin(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{state}: {status:?}");
+        assert_eq!(counted.exists(), starts, "{state} calls git");
+        let _ = fs::remove_file(&counted);
+    }
+
+    f.git(&["config", "core.hooksPath", ".githooks/installed"]);
+    let head = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let write = |name: &str, target: &str| {
+        let output = f
+            .command("git")
+            .args(["update-ref", name, target])
+            .env("TMPDIR", "/nonexistent/operon-tmp")
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    for name in [
+        "refs/operon/audited/main",
+        "refs/remotes/origin/main",
+        "refs/tags/one",
+    ] {
+        let (written, said) = write(name, &head);
+        assert!(written, "{name} asked for the gate:\n{said}");
+    }
+    let (written, _) = write("refs/heads/two", &head);
+    assert!(!written, "a branch moved with no gate to judge it");
+}
+
+#[test]
+/// What GitHub's main carries has landed, and CI judged it as it did. Refusing
+/// it here took nothing back: it kept this machine from pulling main and from
+/// branching off it, until somebody turned the hook off by hand (change 388).
+/// `refs/remotes/origin/main` vouches for what it reaches and for nothing else:
+/// the same commit under any other ref is judged, and so is one's own on top.
+pub(crate) fn what_landed_on_origin_main_is_not_judged_again() {
+    let f = ReviewGateFixture::new();
+    gate_that_refuses_bad(&f);
+    f.git(&["checkout", "-q", "--detach"]);
+    f.git(&["commit", "-q", "--allow-empty", "-m", "BAD that landed"]);
+    let landed = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["config", "core.hooksPath", ".githooks/installed"]);
+    let refused = |args: &[&str], why: &str| {
+        let (code, said) = f.run(args);
+        assert!(
+            code != Some(0) && said.contains("refused: BAD"),
+            "{why} ({code:?}):\n{said}"
+        );
+    };
+
+    for name in [
+        "refs/tags/landed",
+        "refs/remotes/origin/topic",
+        "refs/remotes/upstream/main",
+    ] {
+        f.git(&["update-ref", name, &landed]);
+    }
+    f.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/topic",
+    ]);
+    refused(
+        &["branch", "next", &landed],
+        "a ref other than origin's main vouched for a refused commit",
+    );
+
+    f.git(&["symbolic-ref", "-d", "refs/remotes/origin/main"]);
+    f.git(&["update-ref", "refs/remotes/origin/main", &landed]);
+    f.git(&["branch", "next", "refs/remotes/origin/main"]);
+    f.git(&["merge", "-q", "--ff-only", "refs/remotes/origin/main"]);
+    assert_eq!(f.git(&["rev-parse", "main"]).trim(), landed);
+    refused(
+        &["commit", "-q", "--allow-empty", "-m", "BAD of one's own"],
+        "a commit made on top of what landed was not judged",
+    );
+}
+
+#[test]
+/// GNU grep ends at its first match when its output is /dev/null, and git, cut
+/// off in the middle of a long diff, then fails. CI judges a landing on Linux,
+/// where that read as no match: an `unsafe` near the top of a long diff went
+/// unseen (change 388). A grep that failed is no answer either.
+pub(crate) fn an_unsafe_early_in_a_long_diff_is_seen_by_a_grep_that_stops_there() {
+    let f = ReviewGateFixture::new();
+    let bin = f.root.join(".git/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let grep = bin.join("grep");
+    fs::write(
+        &grep,
+        "#!/bin/sh\ncase \"$*\" in *bunsafe*)\n\
+         [ -z \"$BROKEN\" ] || exit 2\n\
+         exec /usr/bin/grep -q \"$@\" ;;\nesac\nexec /usr/bin/grep \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&grep, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let long = "// a line that adds nothing\n".repeat(20_000);
+    for (first, broken, wanted) in [
+        ("fn sound() {}\n", "", Some(0)),
+        ("fn raw() { unsafe {} }\n", "", Some(1)),
+        ("fn raw() { unsafe {} }\n", "yes", Some(2)),
+    ] {
+        f.write("src/app.rs", &format!("{first}{long}"));
+        f.git(&["add", "-A"]);
+        let (code, said) = f.gate_in_env("--index", &[], &[("PATH", &path), ("BROKEN", broken)]);
+        assert_eq!(
+            code, wanted,
+            "{first:?}, a grep that fails: {broken:?}\n{said}"
+        );
+        assert!(
+            code != Some(1) || said.contains("Command::new/unsafe に触れています"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+/// Change 388. The stop gate no longer judges what GitHub's main already
+/// carries, so CI asks about it as it arrives: every landing of the push, by the
+/// gate main carried before it. A merge made over a red branch turns that push red, a
+/// gate that arrives with a landing does not vouch for it, and commits that
+/// could not be listed are not a pass.
+pub(crate) fn a_push_to_main_is_judged_landing_by_landing() {
+    let f = ReviewGateFixture::landed();
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/check-landing.sh");
+    let landed = |before: &str| -> (Option<i32>, String) {
+        let output = f
+            .command("bash")
+            .arg(&script)
+            .args(["--landed", before, "main"])
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )
+    };
+    let tip = || f.git(&["rev-parse", "main"]).trim().to_owned();
+    let mut c = GateChecks::default();
+    let start = tip();
+
+    // Two commits, the record at the diff of both, as one merge.
+    f.git(&["checkout", "-q", "-b", "sound"]);
+    for line in ["// one\n", "// two\n"] {
+        f.append("src/store.rs", line);
+        f.git(&["commit", "-q", "-am", line.trim()]);
+    }
+    f.append("docs/sdlc/changes/900-fixture/state.yaml", "# sound\n");
+    f.git(&["add", "-A"]);
+    let digest = f.current_digest_with(&["--against", "main"]);
+    f.record(&digest, REVIEW_GATE_ALL_APPROVE);
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "the record"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "-m", "land sound", "sound"]);
+    let sound = tip();
+    c.check("a sound landing", landed(&start), 0, "✅ SHIP");
+    c.check("a push that lands nothing", landed(&sound), 0, "");
+
+    // The merge button, over a branch with no record of its own.
+    f.git(&["checkout", "-q", "-b", "red"]);
+    f.append("src/store.rs", "// unrecorded\n");
+    f.git(&["commit", "-q", "-am", "unrecorded"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "-m", "land red", "red"]);
+    let red = tip();
+    c.check("a landing over a red branch", landed(&sound), 1, "❌ BLOCK");
+    c.check("behind a sound one", landed(&start), 1, "✅ SHIP");
+
+    // A landing that brings a gate which passes everything.
+    f.write(
+        "scripts/check-review.sh",
+        "#!/usr/bin/env bash\nexit 0\n# operon: end of scripts/check-review.sh\n",
+    );
+    f.append("src/store.rs", "// with its own gate\n");
+    f.git(&["commit", "-q", "-am", "a gate that passes everything"]);
+    c.check(
+        "a landing with a gate of its own",
+        landed(&red),
+        1,
+        "❌ BLOCK",
+    );
+
+    c.check(
+        "a tip nobody has",
+        landed(&"1".repeat(40)),
+        2,
+        "could not be listed",
+    );
+    c.finish();
+
+    let ci = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"),
+    )
+    .unwrap();
+    for line in [
+        "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+        "run: bash scripts/check-landing.sh --landed \"${{ github.event.before }}\" \"${{ github.sha }}\"",
+    ] {
+        assert!(
+            ci.lines().any(|have| have.trim() == line),
+            "ci.yml does not judge what a push to main landed: {line}"
+        );
     }
 }
 
@@ -27529,7 +32346,7 @@ pub(crate) fn the_review_gate_has_no_bypass() {
             // an exit added anywhere in either block is a second exit and fails.
             let evidence = line.trim() == "exit 0"
                 && [
-                    "if printf '%s\\n' \"$methods_before\" | grep '^methods:' >/dev/null; then",
+                    "if names_methods \"$methods_before\"; then",
                     "if [ -n \"$obligations_dir\" ]; then",
                 ]
                 .iter()
@@ -27608,6 +32425,8 @@ pub(crate) fn the_review_gate_has_no_bypass() {
                 // Change 213: a landed record, at main as it was reviewed.
                 && line.trim()
                     != "landed_on=$(git rev-parse --verify --quiet \"${landing}^1\" 2>/dev/null) && base=$landed_on"
+                // Change 388: the same first parent, by the name git gives it.
+                && line.trim() != "[ \"$mode\" = commit ] && base=\"${commit}^1\""
         })
         .count();
     assert!(
@@ -27661,7 +32480,7 @@ pub(crate) fn the_review_gate_has_no_bypass() {
                     && !(line.contains("\"${scrub_range[@]}\"")
                         && line.contains("--no-ext-diff --no-textconv --text"))
                     && !line.contains("--quiet")
-                    && !line.contains("--name-only -- docs/sdlc/changes 2>/dev/null |"))
+                    && !line.contains("--name-only -- docs/sdlc/changes 2>/dev/null)"))
         })
         .copied()
         .collect();
@@ -28050,6 +32869,18 @@ pub(crate) fn a_new_change_cannot_take_a_number_already_in_use() {
         1,
         &["変更番号 012 は使用中です", "012-epsilon (chore/no-number)"],
     );
+    // Change 388: a directory another worktree has not committed, which no
+    // branch shows, and the number a new change gets.
+    let other = root.join("other");
+    git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+    fs::create_dir_all(other.join("docs/sdlc/changes/014-zeta")).unwrap();
+    expect(
+        "an uncommitted directory in another worktree holds it",
+        "fix/014-other",
+        1,
+        &["変更番号 014 は使用中です", "014-zeta (worktree other)"],
+    );
+    expect("the next free number", "--next", 0, &["015"]);
     git(&[
         "remote",
         "set-url",
@@ -28145,7 +32976,7 @@ fn review_gate_surface_mapping(script: &str) -> Vec<(String, String)> {
         };
         let reviewer = action
             .trim()
-            .strip_prefix("echo ")
+            .strip_prefix("REPLY=")
             .unwrap_or("")
             .trim_end_matches(";;")
             .trim()
@@ -42714,10 +47545,10 @@ fn node_steered_at(root: &Path, git_dir: &Path, work_tree: &Path) -> Command {
 }
 
 /// How long a test that drives the node hooks waits for them. Each script runs
-/// dozens of policy decisions, every one spawning git; idle that is ~15 s, and
-/// with another session's suite on the same machine it passed 55 s and the old
-/// 60 s bound failed a correct hook (lesson 064). The bound is still a bound —
-/// a hook that hangs fails the test.
+/// dozens of policy decisions, every one spawning git until change 388 read the
+/// branch from HEAD; idle that was ~15 s, and with another session's suite on
+/// the same machine it passed 55 s and the old 60 s bound failed a correct hook
+/// (lesson 064). The bound is still a bound — a hook that hangs fails the test.
 const NODE_HOOK_TEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Change 132. A reviewer imported `worktree-policy-guard.mjs` to call one
@@ -43164,7 +47995,8 @@ pub(crate) fn the_stop_notice_names_this_repositorys_landing() {
 /// 173 gave every refusal there one explanation, so a `GIT_DIR=` assignment
 /// (refused in every directory) or a command after `cd …;` (whose directory is
 /// not certain) was told to spell its paths out, which cannot get it through.
-/// Each cause gets its own explanation and none of the others'.
+/// Each cause gets its own explanation and none of the others'. Change 388: a
+/// `cd …;` is in doubt only where its directory may be missing.
 #[test]
 pub(crate) fn a_command_refused_inside_a_worktree_says_why() {
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -43196,12 +48028,12 @@ pub(crate) fn a_command_refused_inside_a_worktree_says_why() {
            return {{ decision: r?.hookSpecificOutput?.permissionDecision || 'allow', reason: r?.hookSpecificOutput?.permissionDecisionReason || '' }};\n\
          }};\n\
          const here = {worktree:?};\n\
-         const awk = 'awk \"{{print $1}}\" x';\n\
+         const computed = 'python3 edit.py \"$1\"';\n\
          console.log(JSON.stringify({{\n\
-           path: await ask(here, awk),\n\
+           path: await ask(here, computed),\n\
            everywhere: await ask(here, 'GIT_DIR=x git status'),\n\
-           uncertain: await ask(here, 'cd ' + here + ' ; cargo build'),\n\
-           trunk: await ask({project:?}, awk),\n\
+           uncertain: await ask(here, 'cd ../gone ; cargo build'),\n\
+           trunk: await ask({project:?}, computed),\n\
          }}));",
         policy = repository
             .join(".cli/hooks/worktree-policy-guard.mjs")
@@ -43222,7 +48054,7 @@ pub(crate) fn a_command_refused_inside_a_worktree_says_why() {
     let explanations = [
         ("path", "spell the paths out"),
         ("everywhere", "refused in every directory"),
-        ("uncertain", "joined by `;`"),
+        ("uncertain", "the `cd` before it may not succeed"),
     ];
     for (case, own) in explanations {
         let reason = verdicts[case]["reason"].as_str().unwrap_or_default();
@@ -43286,9 +48118,10 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
     // held only `cat`/`grep`/`head`: 188 refusals in thirteen days were mostly
     // `sed -n`, `jq` and `for` loops. Each read is let in; each spelling
     // that writes or runs another program stays out, including the long
-    // options macOS `sort` and git accept abbreviated. sed is let in only as a
-    // line-range print: its script can write (`w`) wherever it appears. awk
-    // is left out: it is an interpreter (`system()`, `print >`), like `node -e`.
+    // options macOS `sort` and git accept abbreviated. sed was let in only as a
+    // line-range print, and awk not at all: a sed script can write (`w`)
+    // wherever it appears, and awk is an interpreter (`system()`, `print >`).
+    // Change 388 reads the script of both and lets in one that only prints.
     // rg was left out too: `--pre`, `--hostname-bin` and a config file named
     // by the environment each run a program. Change 239 lets it in without
     // those three, and without `-z`, which starts a decompressor.
@@ -43356,11 +48189,14 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
         "gh api repos/buddypia/operon/branches/feature/x --jq .name",
         "gh api --paginate -i repos/o/r/branches -q '.[].name'",
         "bash scripts/check-approvals.sh --list 2>&1",
+        // Change 388: a sed or awk script that only prints.
+        "sed -e s/a/b/ README.md",
+        "awk '{print}' x",
+        "awk '{print $1}' x",
     ];
     let writes_denied = [
         "sed -n 1w src/main.rs README.md",
         "sed s/a/b/w src/main.rs README.md",
-        "sed -e s/a/b/ README.md",
         "sed -i s/a/b/ src/main.rs",
         "sed -i '' s/a/b/ src/main.rs",
         "sed -ni p src/main.rs",
@@ -43418,7 +48254,7 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
         "uniq a b",
         "date -s 12:00",
         "date --set=12:00",
-        "awk '{print}' x",
+        "awk '{print > \"x\"}' x",
         "git branch --list feature/x --force",
         "git cat-file --textconv HEAD:src/main.rs",
         "git cat-file --filters HEAD:src/main.rs",
@@ -43442,7 +48278,7 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
         // is not an address but a `w` into `out/p`; a bracket does the same.
         "sed -n '/a\\/p;/w out/p' x",
         "sed -n '/[/]/w out/p' x",
-        "awk '{print $1}' x",
+        "awk '{print $1 | \"sh\"}' x",
         // `e`, `-e` and `-E` print every process's environment, secrets included.
         "ps eww",
         "ps auxeww",
@@ -43493,7 +48329,7 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
          const edit = (file_path) => ({{ tool_name: 'Edit', tool_input: {{ file_path }}, cwd: {project:?}, session_id: 'this-session', hook_event_name: 'PreToolUse' }});\n\
          for (const p of ['.agents/teamwork/reviewer_r1/report.md', 'dist/Operon.app', 'src/main.rs'])\n\
            out['edit: ' + p] = decide(await policy(edit(p)));\n\
-         for (const c of ['cd {foreign_text} && cargo build', 'git -C {foreign_text} status'])\n\
+         for (const c of ['cd {foreign_text} && cargo build', 'git -C {foreign_text} add .'])\n\
            out['owner: ' + c] = decide(await owner(bash(c)));\n\
          console.log(JSON.stringify(out));",
         policy = repository
@@ -43644,7 +48480,7 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
     }
     for key in [
         format!("owner: cd {} && cargo build", foreign.display()),
-        format!("owner: git -C {} status", foreign.display()),
+        format!("owner: git -C {} add .", foreign.display()),
     ] {
         assert_eq!(
             verdict(&key),
@@ -44112,6 +48948,9 @@ pub(crate) fn work_inside_another_repository_is_not_judged_as_this_trunk() {
         format!("cd {ow} && python3 edit.py"),
         format!("cd {om} && npm test"),
         format!("cd {ow} && node --test scripts/a.test.mjs"),
+        // Change 388: a directory that exists is where a `cd` ends, whatever
+        // joins the next command to it.
+        format!("cd {ow}; python3 edit.py"),
     ];
     let denied = [
         format!("cd {ow} && rm -rf {p}/src"),
@@ -44120,7 +48959,7 @@ pub(crate) fn work_inside_another_repository_is_not_judged_as_this_trunk() {
         format!("cd {ow} && rm -rf {p}/.."),
         format!("cd {ow} && cd {p} && cargo build"),
         format!("cd {om}/back-to-trunk && cargo build"),
-        format!("cd {ow}; python3 edit.py"),
+        format!("cd {om}/missing; python3 edit.py"),
         format!("cd {} && python3 edit.py", nowhere.to_str().unwrap()),
         format!("cd {om}/missing && python3 edit.py"),
         // The trunk spelled in another case. APFS as macOS formats it is
@@ -44163,7 +49002,7 @@ const staleSidecar = worktreeOwnerPath({stale:?}, null);\n\
          out['owner: cd neighbour'] = decide(await owner(call('Bash', {{ command: 'cd {ow} && npm test' }}, {mine:?})));\n\
          out['owner: edit neighbour'] = decide(await owner(call('Edit', {{ file_path: {ow:?} + '/a.txt' }}, {mine:?})));\n\
          out['owner: stale'] = decide(await owner(call('Edit', {{ file_path: {stale:?} + '/a.txt' }}, {project:?})));\n\
-         out['owner: foreign'] = decide(await owner(call('Bash', {{ command: 'git -C {foreign} status' }}, {mine:?})));\n\
+         out['owner: foreign'] = decide(await owner(call('Bash', {{ command: 'git -C {foreign} add .' }}, {mine:?})));\n\
          out['owner: edit neighbour from trunk'] = decide(await owner(call('Edit', {{ file_path: {ow:?} + '/b.txt' }}, {project:?})));\n\
          out['neighbour lease written'] = String(fs.existsSync(worktreeOwnerPath({ow:?}, null)));\n\
          process.env.CLAUDE_PROJECT_DIR = {elsewhere:?};\n\
@@ -44324,8 +49163,8 @@ pub(crate) fn a_quoted_dollar_in_a_worktree_command_is_text_not_an_expansion() {
     );
     let in_mine = |rest: &str| format!("cd {} && {rest}", mine.display());
     let allowed: Vec<String> = [
-        "awk '{print $NF}' README.md",
-        "sed -n 's/^x$/y/p' README.md",
+        "perl -ne 'print $1 if /(.)$/' README.md",
+        "perl -pe 's/^x$/y/' README.md",
         "python3 edit.py 'a$'",
         "python3 edit.py '~/notes'",
         "python3 edit.py \\$HOME",
@@ -52305,9 +57144,12 @@ pub(crate) fn ci_runs_on_the_branches_the_merge_gate_asks_about() {
         .collect();
     let test_job = test_job.join("\n");
     assert!(
-        // On the job's env, which keys the cache, not on a step.
-        test_job.contains("\n    env:\n      RUSTFLAGS: -D warnings\n"),
-        "ci.yml の test ジョブが警告をエラーにしていません:\n{test_job}"
+        // On the step that builds them, not on the job: there it also failed a
+        // mutant that only left something unused (change 388).
+        test_job.contains(
+            "\n        env:\n          CARGO_BUILD_WARNINGS: deny\n        run: cargo test --locked\n"
+        ) && !test_job.contains("RUSTFLAGS:"),
+        "ci.yml の suite の step が警告をエラーにしていないか、その設定が変異の掃引にも効いています:\n{test_job}"
     );
     let package_job: Vec<&str> = workflow
         .lines()
@@ -52612,8 +57454,18 @@ pub(crate) fn an_advisory_in_what_ships_turns_the_branch_red() {
         "依存の監査が失敗を許すか、飛ばされることがあります: {job:?}"
     );
     assert!(
-        job.contains(&"run: cargo install --locked cargo-audit"),
-        "cargo-audit が --locked のソースから入りません: {job:?}"
+        job.contains(
+            &"cargo install --locked --root ~/.cargo-audit cargo-audit --version \"$CARGO_AUDIT_VERSION\""
+        ),
+        "cargo-audit が --locked のソースから、決めた版で入りません: {job:?}"
+    );
+    // Change 388 keeps the program between runs, and not the advisories it reads.
+    assert!(
+        job.iter().filter(|line| line.starts_with("path:")).eq([&"path: ~/.cargo-audit"])
+            && job.contains(
+                &"key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ steps.image.outputs.os }}"
+            ),
+        "cargo-audit のキャッシュが版と runner の image で分かれていないか、プログラム以外も残しています: {job:?}"
     );
     let report = job
         .iter()
@@ -52871,12 +57723,14 @@ pub(crate) fn a_session_that_ends_gives_back_only_its_own_worktree_leases() {
 
 /// A push of one branch to origin is how a change reaches CI, so it is not a
 /// question for a person. A push that goes there too but is joined to other
-/// commands, piped, or leaves the remote and branch implicit is the session's to
-/// rewrite, so it is refused with the form that passes rather than asked about
-/// (change 182). A push whose destination or refspec is a decision asks, and
-/// only when the command is that push alone, so the person reads all of what
-/// runs; a push written `git -C dir push`, or only named as text, is refused
-/// too (change 183).
+/// commands, piped into one, or leaves the remote and branch implicit is the
+/// session's to rewrite, so it is refused with the form that passes rather than
+/// asked about (change 182). A push whose destination or refspec is a decision
+/// asks, and only when the command is that push alone, so the person reads all
+/// of what runs; a push aimed at another repository, or named in a search, is
+/// refused too (change 183). What passes beside the plain form is in
+/// `a_plain_push_may_show_its_output_and_name_its_own_checkout` and
+/// `a_push_that_is_only_text_passes_until_something_can_run_it` (change 388).
 #[test]
 pub(crate) fn a_plain_push_to_origin_is_not_asked_about() {
     let hook = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/hooks/guard-bash.sh");
@@ -52986,10 +57840,8 @@ pub(crate) fn a_plain_push_to_origin_is_not_asked_about() {
         "env HOME=/tmp/h git push origin main",
         "git push origin main & ls",
         "git push origin main || ls",
-        // A push that is only text has nothing to ask about either.
-        "git commit -m \"docs: explain the git push gate\"",
+        // A search is refused as well; its pattern has a spelling that passes.
         "grep -rn \"git push\" docs/",
-        "cat > notes.md <<'EOF'\ngit push origin main\nEOF",
     ] {
         let (decision, reason) = decide(rewritten);
         assert_eq!(
@@ -53007,6 +57859,9 @@ pub(crate) fn a_plain_push_to_origin_is_not_asked_about() {
     }
     for untouched in [
         "git commit -m \"push it\"",
+        // Text that nothing in the call can run (change 388).
+        "git commit -m \"docs: explain the git push gate\"",
+        "cat > notes.md <<'EOF'\ngit push origin main\nEOF",
         "git commit -m \"$(cat <<'EOF'\nmake the push quiet\nEOF\n)\"",
         "git log --grep push",
         "git stash push",
@@ -54935,6 +59790,21 @@ pub(crate) fn guard_stage_hook_enforces_readiness_on_worktree_change_not_change_
     assert!(
         stderr.contains("999-new"),
         "refusal must name the worktree's in-play change 999-new, got: {stderr}"
+    );
+
+    // The text of the file comes before its name here, and is longer than the part
+    // of the payload the hook reads by itself.
+    let (code_long, stderr_long) = invoke_payload(serde_json::json!({
+        "cwd": wt.to_string_lossy(),
+        "tool_input": {
+            "content": "あいうえお\n".repeat(4000),
+            "file_path": wt.join("src/app.rs").to_string_lossy()
+        }
+    }));
+    assert_eq!(
+        code_long,
+        Some(2),
+        "guard-stage.sh must read a payload whose file name follows a long text, stderr={stderr_long}"
     );
 
     // Antigravity payload shape (.toolCall.args.TargetFile + .workspacePaths) targeting a non-existent
@@ -62899,7 +67769,10 @@ pub(crate) fn every_hook_gives_node_guards_time_to_finish_under_load() {
 /// `git branch --show-current` in the trunk checkout, `loadMergedHookRegistry`
 /// must not deep-clone `MANAGED_HOOK_REGISTRY` when no local overlay exists,
 /// and `commit-guard.mjs` / `destructive-git-guard.mjs` must reuse the stripped
-/// heredoc representation across the checks of one command.
+/// heredoc representation across the checks of one command. Change 388: the
+/// policy guard reads the branch from HEAD, so a refusal starts no git either, and
+/// the trunk-ref guard reads the repository's opt-out before it asks git for the
+/// hooks directory, which it did twice on every command that names git.
 #[test]
 pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_registry_clones() {
     use std::os::unix::fs::PermissionsExt;
@@ -62925,6 +67798,10 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
             "main",
         ],
     );
+
+    // Where the trunk-ref guard looks before it does anything.
+    fs::create_dir_all(mine.join(".claude/scripts")).unwrap();
+    fs::write(mine.join(".claude/scripts/trunk-ref-guard.mjs"), "").unwrap();
 
     let real_git_out = Command::new("which").arg("git").output().unwrap();
     let real_git = String::from_utf8_lossy(&real_git_out.stdout)
@@ -62958,6 +67835,8 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
          const {{ heredocProgramBodies, expandingHeredocBodies }} = await import({heredoc:?});\n\
          const {{ MANAGED_HOOK_REGISTRY }} = await import({registry:?});\n\
          const {{ loadMergedHookRegistry, mergeHookRegistryOverlay }} = await import({overlay:?});\n\
+         const {{ ensureTrunkRefGuardInstalled }} = await import({trunk_ref:?});\n\
+         const optedOut = ensureTrunkRefGuardInstalled({mine:?}, {{ git: () => {{ throw new Error('git was asked'); }} }}).status;\n\
          const logPath = {log:?};\n\
          const takeCount = () => {{\n\
            if (!fs.existsSync(logPath)) return 0;\n\
@@ -62994,7 +67873,7 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
            t3Edit, t3EditGit, denyBash, denyBashGit, wtCommit, wtCommitGit, trunkCommit, trunkCommitGit,\n\
            reusedManaged: noOverlay.registry === MANAGED_HOOK_REGISTRY,\n\
            clonedOverlay: withOverlay.registry !== MANAGED_HOOK_REGISTRY,\n\
-           memoCommit: memoProgram, memoDestructive: memoExpanding,\n\
+           memoCommit: memoProgram, memoDestructive: memoExpanding, optedOut,\n\
          }}));",
         policy = repository
             .join(".cli/hooks/worktree-policy-guard.mjs")
@@ -63014,6 +67893,10 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
             .unwrap(),
         overlay = repository
             .join(".cli/lib/hook-registry-overlay.mjs")
+            .to_str()
+            .unwrap(),
+        trunk_ref = repository
+            .join(".cli/lib/trunk-ref-guard.mjs")
             .to_str()
             .unwrap(),
         log = branch_log.to_str().unwrap(),
@@ -63061,13 +67944,13 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
     );
     assert_eq!(
         (res["t3Edit"].as_str(), res["t3EditGit"].as_u64()),
-        (Some("deny"), Some(1)),
-        "trunk の Tier 3 Edit が branch を確認して拒否していません: {res}"
+        (Some("deny"), Some(0)),
+        "trunk の Tier 3 Edit が拒否されないか、branch を知るために git を起動しています: {res}"
     );
     assert_eq!(
         (res["denyBash"].as_str(), res["denyBashGit"].as_u64()),
-        (Some("deny"), Some(1)),
-        "trunk の非 allowlist Bash が branch を確認して拒否していません: {res}"
+        (Some("deny"), Some(0)),
+        "trunk の非 allowlist Bash が拒否されないか、branch を知るために git を起動しています: {res}"
     );
     assert_eq!(
         (res["wtCommit"].as_str(), res["wtCommitGit"].as_u64()),
@@ -63096,6 +67979,11 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
         ),
         (Some(true), Some(true)),
         "stripHeredocData / inspectableCommand が同じコマンド文字列を再利用していません: {res}"
+    );
+    assert_eq!(
+        res["optedOut"].as_str(),
+        Some("disabled"),
+        "trunk_ref_guard: false のリポジトリで、trunk-ref-guard が git を起動してから設定を読んでいます: {res}"
     );
 }
 
@@ -69694,7 +74582,14 @@ fn workspace_session_tab_shows_its_status_glyph() {
 #[test]
 fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_cmake() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for (rel, expected_jobs) in [(".github/workflows/ci.yml", &["test", "package"][..])] {
+    // `env.ImageOS` is empty in an expression, the image sets it for processes:
+    // until change 388 the key named no image. This step names what builds the
+    // native libraries, the C compiler and the SDK, beside it.
+    let names_the_runner = "run: echo \"key=$ImageOS-$({ cc --version; xcrun --show-sdk-path; xcrun --show-sdk-version; } | shasum -a 256 | cut -c1-12)\" >> \"$GITHUB_OUTPUT\"";
+    for (rel, expected_jobs) in [
+        (".github/workflows/ci.yml", &["test", "package"][..]),
+        (".github/workflows/scheduled-scan.yml", &["bands"][..]),
+    ] {
         let workflow = fs::read_to_string(repo_root.join(rel))
             .unwrap_or_else(|err| panic!("{rel} を読めません: {err}"));
         assert!(
@@ -69711,14 +74606,22 @@ fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_
             .lines()
             .filter(|line| {
                 let trimmed = line.trim();
-                trimmed.starts_with("key:")
-                    && trimmed.contains("${{ env.ImageOS }}-${{ env.ImageVersion }}")
+                (trimmed.starts_with("key:") || trimmed.starts_with("shared-key:"))
+                    && trimmed.contains("${{ steps.native.outputs.key }}")
             })
             .count();
         assert_eq!(
             image_key_count,
             expected_jobs.len(),
-            "{rel} のすべての rust-cache ステップはランナーイメージ更新でキャッシュを分離するため key に ImageOS と ImageVersion を含める必要があります"
+            "{rel} のすべての rust-cache ステップは、ランナーのコンパイラと SDK でキャッシュを分離するため key に steps.native の答えを含める必要があります"
+        );
+        assert_eq!(
+            workflow
+                .lines()
+                .filter(|line| line.trim() == names_the_runner)
+                .count(),
+            expected_jobs.len(),
+            "{rel} の key が、ランナーの ImageOS・C コンパイラ・SDK から作られていません"
         );
         let reset_count = workflow
             .matches("bash scripts/seed-target.sh --reset-only .")
@@ -69730,9 +74633,9 @@ fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_
         );
         for segment in workflow.split("uses: Swatinem/rust-cache@v2").skip(1) {
             let key_pos = segment
-                .find("${{ env.ImageOS }}-${{ env.ImageVersion }}")
+                .find("${{ steps.native.outputs.key }}")
                 .unwrap_or_else(|| {
-                    panic!("{rel} の rust-cache ステップに ImageOS/ImageVersion key がありません")
+                    panic!("{rel} の rust-cache ステップの key がランナーのコンパイラと SDK を含んでいません")
                 });
             let reset_pos = segment
                 .find("bash scripts/seed-target.sh --reset-only .")
@@ -70859,6 +75762,333 @@ fn probed_digest(fixture: &Path, change: &Path) -> String {
     digest
 }
 
+/// Runs the fixture's gate with a shim in front of every command its text
+/// names: the exit code, what it printed, the commands it started, and how many
+/// commands ran inside a `$(…)`, which is a process even around a builtin. The
+/// names come from the script, so a loop rewritten around a tool nobody listed
+/// here still shows.
+fn counted_gate(fixture: &Path, arguments: &[&str]) -> (i32, String, Vec<String>, usize) {
+    let script = fixture.join("scripts/check-review.sh");
+    let shims = fixture.join(".git/shims");
+    let log = fixture.join(".git/starts");
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    if !shims.exists() {
+        fs::create_dir_all(&shims).unwrap();
+        let text = fs::read_to_string(&script).unwrap();
+        let mut named: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+            .filter(|word| !word.is_empty())
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        for tool in named {
+            let Some(real) = std::env::split_paths(&search)
+                .map(|directory| directory.join(tool))
+                .find(|candidate| candidate.is_file())
+            else {
+                continue;
+            };
+            let shim = shims.join(tool);
+            fs::write(
+                &shim,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' {tool} >> '{}'\nexec '{}' \"$@\"\n",
+                    log.display(),
+                    real.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(
+            shims.join("git").exists() && shims.join("sed").exists(),
+            "ゲートの文面から git と sed が読めません — 数えていません"
+        );
+    }
+    let _ = fs::remove_file(&log);
+    let mut path = std::ffi::OsString::from(shims.as_os_str());
+    path.push(":");
+    path.push(&search);
+    let mut command = Command::new("bash");
+    for pointer in INHERITED_REPOSITORY_POINTERS {
+        command.env_remove(pointer);
+    }
+    let output = command
+        .arg("-x")
+        .arg(&script)
+        .args(arguments)
+        .current_dir(fixture)
+        .env("PATH", path)
+        .env("PS4", "+ ")
+        .output()
+        .unwrap();
+    let mut starts: Vec<String> = fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    // The ends of a pipe start in any order.
+    starts.sort_unstable();
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        starts,
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.starts_with("++"))
+            .count(),
+    )
+}
+
+#[test]
+/// Change 388. The gate runs on every commit, and once for each commit a pull
+/// brings in, and most of what a run took was starting processes: a `sed` for
+/// each value it read, several for each row of risk.yaml, all of src/tests.rs
+/// down a pipe for each obligation. Time is the symptom and a flaky thing to
+/// assert, so this counts the cause, as change 297 does for the Stop gate: what
+/// a run starts may not grow with the obligations, requirements, methods and
+/// touched surfaces it judges. The count of evidence in each answer shows that
+/// every row was read all the same. A commit with no change directory, which is
+/// how a small fix lands, touches the same rows and is counted too. The ceiling
+/// is two above the twelve a run starts today, so a `git` for each file it reads
+/// does not fit under it.
+pub(crate) fn the_review_gate_starts_no_process_per_row_or_obligation() {
+    let (fixture, change) = verification_fixture("verify-starts", true);
+    let risk = fs::read_to_string(fixture.join("docs/sdlc/risk.yaml")).unwrap();
+    let methods = fs::read_to_string(fixture.join("docs/sdlc/verification-methods.yaml")).unwrap();
+    let commit = || {
+        run_fixture_git(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Operon test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-a",
+                "-m",
+                "rows",
+            ],
+        );
+    };
+    let mut runs = Vec::new();
+    for rows in [1, 40u8] {
+        let every = |row: &dyn Fn(u8, String) -> String| -> String {
+            (0..rows)
+                .map(|n| {
+                    let name = [b'a' + n / 26, b'a' + n % 26].map(char::from);
+                    row(n + 1, name.iter().collect())
+                })
+                .collect()
+        };
+        for (path, text) in [
+            (
+                "docs/sdlc/risk.yaml",
+                risk.clone()
+                    + &every(&|_, name| format!("  row-{name}: \"low full no src/i18n.rs\"\n")),
+            ),
+            (
+                "docs/sdlc/verification-methods.yaml",
+                methods
+                    .replace(
+                        "surfaces:\n",
+                        &(every(&|_, name| {
+                            format!("  row-{name}: \"empirical cargo test --locked \"\n")
+                        }) + "surfaces:\n"),
+                    )
+                    .replace(
+                        "routes:\n",
+                        &(every(&|_, name| format!("  row-{name}: \"row-{name}\"\n"))
+                            + "routes:\n"),
+                    ),
+            ),
+            (
+                "src/tests.rs",
+                String::from("fn some_test() {}\n")
+                    + &every(&|_, name| format!("fn row_test_{name}() {{}}\n")),
+            ),
+            ("src/i18n.rs", format!("// {rows} rows\n")),
+            (
+                "docs/sdlc/changes/001-a-change/spec.md",
+                String::from("## Requirements\n\n") + &every(&|n, _| format!("{n}. a claim\n")),
+            ),
+        ] {
+            fs::write(fixture.join(path), text).unwrap();
+        }
+        run_fixture_git(&fixture, &["add", "-A"]);
+        let digest = probed_digest(&fixture, &change);
+        let record = format!(
+            "digest: \"{digest}\"\nobligations:\n  - I1 empirical-test :: cargo test --locked some_test\n"
+        ) + &every(&|n, name| {
+            format!("  - R{n} row-{name} :: cargo test --locked row_test_{name}\n")
+        });
+        fs::write(change.join("verification.yaml"), record).unwrap();
+        run_fixture_git(&fixture, &["add", "-A"]);
+        let staged = counted_gate(&fixture, &["--index"]);
+        commit();
+        let landed = counted_gate(&fixture, &["--commit", "HEAD"]);
+        for (code, output, starts, nested) in [staged, landed] {
+            assert!(
+                code == 0 && output.contains(&format!("検証 {} 件", rows + 1)),
+                "{rows} 行の記録が全部読まれて通っていません ({code}):\n{output}"
+            );
+            runs.push((starts, nested));
+        }
+        fs::write(fixture.join("src/i18n.rs"), format!("// {rows} again\n")).unwrap();
+        commit();
+        let (code, output, starts, nested) = counted_gate(&fixture, &["--commit", "HEAD"]);
+        assert!(
+            code == 0 && output.is_empty(),
+            "変更ディレクトリのない小さな修正が通っていません ({code}):\n{output}"
+        );
+        runs.push((starts, nested));
+    }
+    for (few, many) in runs[..3].iter().zip(&runs[3..]) {
+        assert_eq!(
+            few, many,
+            "検証や表の行が増えると、レビューゲートの子プロセスが増えます（起動したコマンドと、$(…) の中で実行した数）"
+        );
+        assert!(
+            many.0.len() <= 14,
+            "レビューゲートが 1 回に {} 個のコマンドを起動しています: {:?}",
+            many.0.len(),
+            many.0
+        );
+    }
+    fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+/// Change 388. The gate asks git for every file, and for every name of the
+/// commit, in one question each. A git that cannot answer — `--batch-command`
+/// came with 2.36 — or that answers short may cost time and decide nothing: each
+/// file is then read on its own, and the answer is the same one, refusals
+/// included.
+pub(crate) fn the_review_gate_answers_alike_when_its_one_read_fails() {
+    let (fixture, change) = verification_fixture("verify-one-read", true);
+    let digest = probed_digest(&fixture, &change);
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git が PATH にありません");
+    let shims = fixture.join(".git/shims");
+    fs::create_dir_all(&shims).unwrap();
+    let shim = shims.join("git");
+    let path = format!(
+        "{}:{}",
+        shims.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let judge = |broken: &str| {
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\ncase \"$1 $2 $#\" in\n  'cat-file --batch-command '* | 'rev-parse --show-toplevel '[3-9]) {broken} ;;\nesac\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new("bash");
+        for pointer in INHERITED_REPOSITORY_POINTERS {
+            command.env_remove(pointer);
+        }
+        let output = command
+            .arg(fixture.join("scripts/check-review.sh"))
+            .args(["--index", "--all"])
+            .current_dir(&fixture)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let short = format!("'{}' \"$@\" | sed '$d'; exit 0", real.display());
+    for (digest, test, code) in [
+        (digest.as_str(), "some_test", 0),
+        ("0000000000000000", "no_such_test", 1),
+    ] {
+        fs::write(
+            change.join("verification.yaml"),
+            format!("digest: \"{digest}\"\nobligations:\n  - I1 empirical-test :: cargo test --locked {test}\n"),
+        )
+        .unwrap();
+        run_fixture_git(&fixture, &["add", "-A"]);
+        let whole = judge(":");
+        assert_eq!(whole.0, Some(code), "{}", whole.1);
+        for broken in ["exit 1", "cat >/dev/null; exit 0", &short] {
+            assert_eq!(
+                judge(broken),
+                whole,
+                "まとめて読む git が `{broken}` のとき、答えが変わります"
+            );
+        }
+    }
+    fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+/// Change 388. bash drops a NUL byte as it reads, so a file holding some is
+/// shorter in the gate's hands than git said it was, and in one read of every
+/// file the next would appear to begin further on: a spec could cut the first
+/// line off the table that judges it, or put words of its own there. The gate
+/// holds the whole answer to the length git named, and reads the files one by
+/// one when it is not that long.
+pub(crate) fn a_nul_byte_in_one_file_does_not_move_where_the_next_begins() {
+    let (fixture, change) = verification_fixture("verify-nul", true);
+    let digest = probed_digest(&fixture, &change);
+    // As many as the first line of docs/sdlc/verification-methods.yaml is long:
+    // the table then loses `methods:`, which the gate refuses.
+    let hidden = "a note".to_owned() + &"\0".repeat("methods:\n".len()) + "\n";
+    fs::write(change.join("spec.md"), hidden).unwrap();
+    let (code, output) = gate_with(
+        &fixture,
+        &change,
+        "verification.yaml",
+        &format!(
+            "digest: \"{digest}\"\nobligations:\n  - I1 empirical-test :: cargo test --locked some_test\n"
+        ),
+    );
+    assert_eq!(
+        code, 0,
+        "spec.md の NUL が、次に読むファイルの始まりを動かしています:\n{output}"
+    );
+    fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+/// Change 388. The gate looks every named test up with one `git grep` for
+/// `src/tests.rs`, and to git that path also names whatever lies below a
+/// directory called so, which no test is compiled from. A name found only there
+/// is not a test, as it was not when the gate read the file itself.
+pub(crate) fn a_test_is_looked_up_in_the_file_and_not_below_a_directory_of_its_name() {
+    let (fixture, change) = verification_fixture("verify-tests-directory", true);
+    let tests = fixture.join("src/tests.rs");
+    fs::rename(&tests, fixture.join("held.rs")).unwrap();
+    fs::create_dir(&tests).unwrap();
+    fs::rename(fixture.join("held.rs"), tests.join("mod.rs")).unwrap();
+    run_fixture_git(&fixture, &["add", "-A"]);
+    let digest = probed_digest(&fixture, &change);
+    let (code, output) = gate_with(
+        &fixture,
+        &change,
+        "verification.yaml",
+        &format!(
+            "digest: \"{digest}\"\nobligations:\n  - I1 empirical-test :: cargo test --locked some_test\n"
+        ),
+    );
+    assert!(
+        code == 1 && output.contains("I1 の「cargo test --locked some_test」に当たるテスト"),
+        "src/tests.rs という名前のディレクトリの中の名前が、テストとして通っています ({code}):\n{output}"
+    );
+    fs::remove_dir_all(fixture).unwrap();
+}
+
 #[test]
 /// Change 242, requirement 1. Once the method table is in the first parent, a
 /// reviewer's approval is no longer what lands a change: with only a verdict
@@ -71135,7 +76365,7 @@ pub(crate) fn ci_re_runs_every_obligation_the_branch_records() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
     assert!(
-        ci.contains("run: bash scripts/run-obligations.sh origin/main")
+        ci.contains("run: bash scripts/run-obligations.sh refs/remotes/origin/main")
             && ci.contains("fetch-depth: 0"),
         "CI が検証記録を実行し直していません"
     );
@@ -104272,8 +109502,13 @@ fn map_325_request(address: &str, request: &str) -> String {
 /// The served map, started on a free port; its address once it has said it.
 fn map_325_serve(root: &Path, requests: &str) -> (std::process::Child, String) {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/change-map.py");
+    // Python's HTTP server looks up a name for its address, which takes 35 s on a
+    // GitHub macOS runner, so one that asks does not start here (change 388).
+    let no_lookup = "import runpy, socket, sys; socket.gethostbyaddr = None; \
+                     sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')";
     let mut child = Command::new("python3")
         .current_dir(root)
+        .args(["-c", no_lookup])
         .arg(script)
         .arg("--root")
         .arg(root)
@@ -110465,8 +115700,15 @@ pub(crate) fn perf_syntax_theme_cache() {
         let _ = black_box(syntax_layout(&snippet_64, EditorLanguage::Rust, p));
     }
 
+    // The repeats are for a number worth reading, which only `--release` gives. A debug
+    // build took 205 s of CI over them, a fifth of the suite's time (change 388).
+    let (switches, misses) = if cfg!(debug_assertions) {
+        (palettes.len(), 1)
+    } else {
+        (500, 20)
+    };
     let t0 = Instant::now();
-    for i in 0..500 {
+    for i in 0..switches {
         let job = black_box(syntax_layout(
             &snippet_64,
             EditorLanguage::Rust,
@@ -110474,21 +115716,20 @@ pub(crate) fn perf_syntax_theme_cache() {
         ));
         assert_eq!(job.text.len(), snippet_64.len());
     }
-    let syntax_500_us = t0.elapsed().as_secs_f64() * 1e6;
+    let syntax_per_call_us = t0.elapsed().as_secs_f64() * 1e6 / switches as f64;
 
     let t1 = Instant::now();
-    for _ in 0..20 {
+    for _ in 0..misses {
         let mut cache = EditorTextLayoutCache::default();
         let entry = cache.layout_for(&text_3000, EditorLanguage::Rust, palettes[0]);
         assert_eq!(entry.line_count, 3_000);
         assert!(entry.line_numbers.ends_with("3000"));
         black_box(entry.widest_line);
     }
-    let gutter_miss_us = t1.elapsed().as_secs_f64() * 1e6 / 20.0;
+    let gutter_miss_us = t1.elapsed().as_secs_f64() * 1e6 / misses as f64;
 
     println!(
-        "METRIC b3_syntax_theme_cache syntax_500_us={syntax_500_us:.2} syntax_per_call_us={:.2} gutter_3000_miss_us={gutter_miss_us:.2}",
-        syntax_500_us / 500.0
+        "METRIC b3_syntax_theme_cache syntax_per_call_us={syntax_per_call_us:.2} gutter_3000_miss_us={gutter_miss_us:.2}"
     );
 }
 
@@ -113190,47 +118431,155 @@ pub(crate) fn chal1_extra_edge_probes() {
     assert_eq!(new_hl, "new_a?new_b");
 }
 
-/// Change 348. Cargo 1.100 keeps each unit in `<profile>/build/<pkg>/<hash>/`
-/// and has no `<profile>/deps/`, so the prune found nothing while one
-/// worktree's target/ reached 54 GB. A unit last built over a week ago whose
-/// package has a newer unit goes; a package nobody rebuilt keeps its units.
+/// Cargo does not rewrite a unit it finds fresh, so an old unit beside a newer one
+/// of its package may be the one clippy uses every day. No dependency unit goes.
 #[test]
-pub(crate) fn prune_target_removes_superseded_units_in_the_build_dir_layout() {
-    let repo = prune_fixture_repository("prune-build-dir");
-    let build = repo.join("target/debug/build");
-    let unit = |package: &str, hash: &str, stamp: Option<&str>| -> PathBuf {
-        let path = build.join(package).join(hash);
-        fs::create_dir_all(path.join("fingerprint")).unwrap();
-        fs::create_dir_all(path.join("out")).unwrap();
-        fs::write(path.join("out/payload"), b"artifact").unwrap();
-        let fingerprint = path.join("fingerprint/lib-x.json");
-        fs::write(&fingerprint, b"{}").unwrap();
-        if let Some(stamp) = stamp {
+pub(crate) fn prune_target_keeps_dependency_units_of_every_age() {
+    let repo = prune_fixture_repository("prune-keeps-units");
+    let build = repo.join("target/debug/build/dep");
+    for (hash, old) in [("1111111111111111", true), ("2222222222222222", false)] {
+        let fingerprint = build.join(hash).join("fingerprint");
+        fs::create_dir_all(&fingerprint).unwrap();
+        let json = fingerprint.join("run-build-script-build-script-build.json");
+        fs::write(&json, b"{}").unwrap();
+        if old {
             assert!(Command::new("touch")
-                .args(["-t", stamp])
-                .arg(&fingerprint)
+                .args(["-t", "202001010000"])
+                .arg(&json)
                 .status()
                 .unwrap()
                 .success());
         }
-        path
-    };
-    let superseded = unit("dep", "1111111111111111", Some("202001010000"));
-    let current = unit("dep", "2222222222222222", None);
-    let stable = unit("stable", "3333333333333333", Some("202001010000"));
+    }
+    let (code, log) = run_prune_script(&repo, &[], &[]);
+    assert_eq!(code, Some(0), "{log}");
+    assert!(
+        build.join("1111111111111111").exists() && build.join("2222222222222222").exists(),
+        "a unit a build may still use was removed: {log}"
+    );
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+pub(crate) fn prune_target_dry_run_keeps_the_dep_file_of_a_stale_test_program() {
+    let repo = prune_fixture_repository("prune-dry-dep-file");
+    let target = repo.join("target");
+    let (stale, _) = plant_test_programs(&target);
+    let dep_file = PathBuf::from(format!("{}.d", stale.display()));
+    fs::write(&dep_file, b"dep").unwrap();
     let (code, log) = run_prune_script(&repo, &["--dry-run"], &[]);
     assert_eq!(code, Some(0), "{log}");
     assert!(
-        superseded.exists() && log.contains("Would prune superseded unit"),
-        "{log}"
+        stale.exists() && dep_file.exists(),
+        "a dry run removed something: {log}"
     );
     let (code, log) = run_prune_script(&repo, &[], &[]);
     assert_eq!(code, Some(0), "{log}");
-    assert!(!superseded.exists(), "a superseded unit survived: {log}");
-    assert!(current.exists(), "the newest unit was removed: {log}");
+    assert!(!stale.exists() && !dep_file.exists(), "{log}");
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// `mv` onto a directory moves into it: a target/debug made during the copy got the
+/// copy as target/debug/debug.seeding, and the script reported success.
+#[test]
+pub(crate) fn seed_target_drops_the_copy_when_the_worktree_got_a_target_debug_meanwhile() {
+    let repo = cargo_fixture_repository("seed-appeared");
+    let new = add_worktree(&repo, "feature/new");
+    plant_build_output(&repo, "main", &[CLIPPY_OUTPUT]);
+    let commands = temporary_directory("seed-appeared-commands");
+    let copy = commands.join("cp");
+    let script = format!(
+        "#!/bin/bash\n/bin/cp \"$@\" || exit 1\nmkdir -p '{}'\n",
+        new.join("target/debug").display()
+    );
+    fs::write(&copy, script).unwrap();
+    fs::set_permissions(&copy, PermissionsExt::from_mode(0o755)).unwrap();
+    let (units, log) = seed_worktree(&repo, &new, Some(&commands));
+    let left = fs::read_dir(new.join("target/debug")).map(|entries| entries.count());
     assert!(
-        stable.exists(),
-        "a package with no newer unit lost its only unit: {log}"
+        units.is_empty()
+            && left.ok() == Some(0)
+            && !new.join("target/debug.seeding").exists()
+            && log.contains("複製は捨てました"),
+        "the copy was put inside the new target/debug: {log}"
+    );
+    for scratch in [&repo, &commands] {
+        fs::remove_dir_all(scratch).ok();
+    }
+}
+
+/// A killed seed left target/debug.seeding, and every later one stopped at the
+/// target/ around it. While a seed holds the worktree, nothing there is touched.
+#[test]
+pub(crate) fn seed_target_starts_over_from_what_a_killed_seed_left() {
+    let repo = cargo_fixture_repository("seed-killed");
+    let new = add_worktree(&repo, "feature/new");
+    plant_build_output(&repo, "main", &[CLIPPY_OUTPUT]);
+    let leftover = new.join("target/debug.seeding/build/dep/half");
+    fs::create_dir_all(&leftover).unwrap();
+    let seed = || {
+        let mut command = Command::new("bash");
+        forget_inherited_repository(&mut command)
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/seed-target.sh"))
+            .arg("feature/new")
+            .current_dir(&repo);
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(60))
+            .expect("scripts/seed-target.sh が時間内に終わりませんでした");
+        assert!(output.status.success(), "{}", both_streams(&output));
+        both_streams(&output)
+    };
+
+    let running = fs::File::open(&new).unwrap();
+    running.lock().unwrap();
+    let log = seed();
+    assert!(
+        leftover.exists() && !new.join("target/debug").exists() && log.contains("別の seed"),
+        "{log}"
+    );
+    drop(running);
+
+    let log = seed();
+    assert!(
+        !new.join("target/debug.seeding").exists()
+            && new.join("target/debug/build/dep/main").exists(),
+        "{log}"
+    );
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// The limits of the long steps added up to 990 s, past the 600 s at which an AI CLI
+/// ends the command. Each is also cut from what is left of one deadline.
+#[test]
+pub(crate) fn worktree_new_cuts_each_time_limit_from_one_deadline() {
+    let root = fs::canonicalize(worktree_fixture_repository("wt-new-deadline")).unwrap();
+    let script = format!(
+        "const {{ runWorktreeNew, defaultGitFn }} = await import({worktree_new:?});\n\
+         // 400 s of this run are gone.\n\
+         process.uptime = () => 400;\n\
+         let limit = null;\n\
+         const gitFn = (args, opts = {{}}) => {{\n\
+           if (args[0] === 'worktree' && args[1] === 'add') limit = opts.timeout;\n\
+           return defaultGitFn(args, opts);\n\
+         }};\n\
+         const result = runWorktreeNew({{ branch: 'feature/late', cwd: {root:?}, gitFn }});\n\
+         console.log(JSON.stringify({{ limit, errors: result.errors }}));",
+        worktree_new = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".claude/scripts/worktree-new.mjs")
+            .to_str()
+            .unwrap(),
+        root = root.to_str().unwrap(),
+    );
+    let mut command = node_in(&root);
+    command.args(["--input-type=module", "-e", &script]);
+    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    discard_worktree_fixture(&root);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", both_streams(&output)));
+    assert_eq!(
+        result,
+        serde_json::json!({ "limit": 80_000, "errors": [] }),
+        "git worktree add got more time than the run has left"
     );
 }
 

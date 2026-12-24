@@ -32,7 +32,7 @@
 #   manual    the heading in docs/MANUAL.ja.md that describes it
 #   image     a file in docs/images/ that shows it; omitted when none does
 #
-# Screens (`every_feature_names_a_screen_of_the_set` holds entries to this set):
+# Screens (`feature_catalogue_is_complete_and_every_entry_resolves` holds entries to this set):
 #   home         ホーム
 #   projects     プロジェクト
 #   session      セッション

@@ -1,6 +1,6 @@
-"""The runner of every change's mutation sweep. A change copies
-docs/sdlc/templates/mutations.py into its directory as `mutations.py`, fills in
-its four blocks, and that file ends by calling `main` here.
+"""The runner of every change's mutation sweep. `python3 scripts/change.py new`
+copies docs/sdlc/templates/mutations.py into the change's directory, the change
+fills in its blocks, and that file ends by calling `main` here.
 
 ONE RUNNER, NOT ONE PER CHANGE. Until change 197 the template carried all of
 this, so each change directory held its own 350-line copy beside the 20 lines
@@ -11,8 +11,9 @@ Closed changes keep their copies: each is the record of the run its
 WHAT A SWEEP IS FOR. A guard nobody has watched fail is a guess about what it
 guards. The sweep is how that watching is done once per requirement and can be
 re-done by anyone: break the thing a guard exists to catch, run the guard, and
-require it to go red. `.claude/skills/sdlc/SKILL.md` step 10 asks for one; a
-change's `state.yaml` records the result as `guards-verified-by-mutation`.
+require it to go red. docs/sdlc/verification-methods.yaml says which routes and
+surfaces owe one; it is the `empirical-mutation` line of the change's
+verification.yaml, and CI runs the sweep itself.
 
 A SWEEP DELIBERATELY BREAKS TRACKED SOURCE AND PUTS IT BACK. That is the whole
 technique and it is also the whole hazard: between the write and the restore,
@@ -46,9 +47,7 @@ below; they are restated here because a sweep that loses one looks fine.
    `subprocess.run` finishes on time and leaves the hanging test running.
 4. **Mutate the claim, not only the counter.** If the change added or altered a
    sentence a person reads, one mutation has to weaken that sentence — leave
-   every count correct and make the words wrong. `REVIEW.md` makes a
-   counters-only sweep past a new sentence an Important finding, and
-   `evals/007-mutate-the-claim-not-the-counter.md` is the same rule as a prompt.
+   every count correct and make the words wrong.
 5. **Restore through a signal, not only through a `finally`.** A `finally` runs
    on a normal exit and on Ctrl-C, and not on SIGTERM — so a sweep killed by an
    orchestrator, a logout, or a shutdown left the mutated file in the tree.
@@ -74,8 +73,23 @@ A WEAK MUTATION PASSES FOR THE WRONG REASON. Two shapes to avoid, both met:
 commenting a line out when a guard searches for a substring the comment still
 contains — delete it instead; and a replacement that breaks the file's syntax,
 so both directions are judged by a parse error rather than by the claim.
+
+The second one fails the sweep when the check is `cargo test` (change 388): the
+mutant is built first, and one that does not build is NOT COMPILED, not caught.
+No test ran on it, so it says nothing about the test, and until then it counted
+as caught. Read one by one, 18 of the 177 Rust mutations of changes 340 to 378
+could not have compiled in CI, 17 of them only because a warning was an error
+there and the mutation left something unused. So here a warning is not one. A
+change whose claim IS that something must not compile names `cargo test --no-run`
+as its check, and a failure is then a catch.
+
+A MUTATION MAY NAME THE TEST THAT GUARDS IT, after the text that breaks it. Then
+that test alone judges the mutant, and a failure of any other is no catch. It is
+also what lets a change break many things: every test on every mutant is hours,
+and CI stops a sweep after 15 minutes.
 """
 import atexit
+import itertools
 import os
 import signal
 import stat
@@ -94,6 +108,15 @@ MUTATIONS = None
 # and a reader has to be able to tell them apart to know whether the mutation
 # proved anything.
 TIMED_OUT = "時間切れ"
+
+# What the checks run with: a mutant that leaves something unused still compiles,
+# and an error starts its line instead of a colour code, which CI asks cargo for.
+# `main` adds CARGO_INCREMENTAL when there are builds to share.
+ENVIRONMENT = {"CARGO_BUILD_WARNINGS": "warn", "CARGO_TERM_COLOR": "never"}
+
+# What `run_checks` says of a tree: every check passed, one did not, or the tests
+# could not be built and none of them ran.
+GREEN, RED, NOT_BUILT = "green", "red", "not built"
 
 # How long to wait for a killed group's pipes to close before giving up on them.
 # SIGKILL is immediate, so this only matters for a process that left the group by
@@ -243,8 +266,58 @@ def on_signal(number, _frame):
 
 
 
-def run_checks():
-    """Every check, in order. `(green, output)`.
+def build_of(command):
+    """The build a `cargo test` starts with, as a command of its own; None for any
+    other check, and for one that already is only the build."""
+    for at in range(len(command) - 1):
+        if list(command[at:at + 2]) == ["cargo", "test"] and "--no-run" not in command:
+            end = command.index("--") if "--" in command else len(command)
+            return [*command[:at + 2], "--no-run", *command[at + 2:end]]
+    return None
+
+
+def checks_for(tests):
+    """What judges a mutant: CHECKS, or, for a mutation that names its tests, each
+    check that runs them, with the other tests left out."""
+    if not tests:
+        return CHECKS
+    narrowed = []
+    for command in CHECKS:
+        at = command.index("--") + 1 if "--" in command else len(command)
+        named = list(itertools.takewhile(lambda word: not word.startswith("-"), command[at:]))
+        if set(tests) <= set(named):
+            narrowed.append([*command[:at], *tests, *command[at + len(named):]])
+    return narrowed
+
+
+def run_checks(checks):
+    """Every one of `checks`, in order: `(GREEN, RED or NOT_BUILT, output)`.
+
+    A `cargo test` is built before it is run, because its exit status is the same
+    for a test that failed and for a mutant that did not compile.
+    """
+    built = []
+    for command in checks:
+        build = build_of(command)
+        if build and build not in built:
+            code, output = run_one(build)
+            if code != 0:
+                return NOT_BUILT, output
+            built.append(build)
+        code, output = run_one(command)
+        if code is None:
+            output += (
+                "変異がチェックをハングさせています。catch ではありますが、"
+                "主張が守られた証拠ではありません。"
+            )
+        if code != 0:
+            return RED, output
+    return GREEN, ""
+
+
+def run_one(command):
+    """One command, bounded: `(exit status, output)`, and None for the status of
+    one that had to be stopped.
 
     `start_new_session=True` puts the check in a process group of its own, and
     the bound kills the GROUP. `subprocess.run(timeout=…)` kills only the
@@ -261,39 +334,38 @@ def run_checks():
     the code which exists to stop a hang into one.
     """
     global running
-    for command in CHECKS:
-        running = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-        child = running
-        try:
-            out, err = child.communicate(timeout=RUN_SECONDS)
-        except subprocess.TimeoutExpired:
-            kill_running_check()
-            return False, (
-                f"{TIMED_OUT} — {RUN_SECONDS} 秒で終わりませんでした: {' '.join(command)}\n"
-                "変異がチェックをハングさせています。catch ではありますが、"
-                "主張が守られた証拠ではありません。"
-            )
-        finally:
-            if running is child:
-                running = None
-        if child.returncode != 0:
-            return False, out + err
-    return True, ""
+    running = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+        env={**os.environ, **ENVIRONMENT},
+    )
+    child = running
+    try:
+        out, err = child.communicate(timeout=RUN_SECONDS)
+    except subprocess.TimeoutExpired:
+        kill_running_check()
+        return None, f"{TIMED_OUT} — {RUN_SECONDS} 秒で終わりませんでした: {' '.join(command)}\n"
+    finally:
+        if running is child:
+            running = None
+    return child.returncode, out + err
 
 
 def reason_from(output):
     """The one line worth printing beside a catch."""
-    for line in output.splitlines():
-        stripped = line.strip()
-        if TIMED_OUT in stripped or "panicked at" in stripped or "guard" in stripped.lower():
-            return stripped
-    return "(理由行が読めません)"
+    lines = [line.strip() for line in output.splitlines()]
+    for line in lines:
+        if TIMED_OUT in line or "panicked at" in line or "guard" in line.lower():
+            return line
+    return build_error(lines) or "(理由行が読めません)"
+
+
+def build_error(lines):
+    """The first error cargo or rustc printed, which is the one that says why."""
+    return next((line for line in lines if line.startswith("error")), None)
 
 
 def main(run_seconds, checks, mutations):
@@ -304,18 +376,29 @@ def main(run_seconds, checks, mutations):
         signal.signal(_number, on_signal)
     atexit.register(restore_all)
 
-    for _path, _old, _new in MUTATIONS.values():
-        originals[_path] = _path.read_text(encoding="utf-8")
+    judges = {}
+    for name, (path, _old, _new, *tests) in MUTATIONS.items():
+        originals[path] = path.read_text(encoding="utf-8")
+        judges[name] = checks_for(tests)
+        if not judges[name]:
+            print(f"{name}: SETUP FAILED — CHECKS に、この変異が挙げたテストを実行するものがありません: {' '.join(tests)}")
+            sys.exit(1)
+    # In CI rust-cache turns incremental builds off, which is right for a build
+    # nobody repeats. A mutant repeats the last one but for a few lines: on a
+    # made-up crate of this size it went from 59 CPU seconds to 10, after a first
+    # build of 72. Two mutants pay for that one.
+    if sum(path.suffix == ".rs" for path, *_rest in MUTATIONS.values()) > 1:
+        ENVIRONMENT["CARGO_INCREMENTAL"] = "1"
 
     failures = []
     try:
         # Rule 7: a catch means something only against a green start.
-        green, output = run_checks()
-        if not green:
+        verdict, output = run_checks(CHECKS)
+        if verdict != GREEN:
             print("SETUP FAILED — 変異の前からチェックが通りません。どの変異も catch に見えるので、掃引は何も示しません:")
             print(reason_from(output))
             sys.exit(1)
-        for name, (path, old, new) in MUTATIONS.items():
+        for name, (path, old, new, *_tests) in MUTATIONS.items():
             text = originals[path]
             hits = text.count(old)
             if hits == 0:
@@ -328,13 +411,18 @@ def main(run_seconds, checks, mutations):
                 # change directory will claim was run.
                 print(f"{name}: 注意 — 置換対象が {hits} 箇所にあり、そのすべてが変異します")
             write_atomically(path, text.replace(old, new))
-            green, output = run_checks()
+            verdict, output = run_checks(judges[name])
             write_atomically(path, text)
-            if green:
-                failures.append(name)
+            if verdict == RED:
+                print(f"{name}: caught — {reason_from(output)}")
+                continue
+            failures.append(name)
+            if verdict == GREEN:
                 print(f"{name}: NOT CAUGHT — 変異したのにチェックが通りました")
             else:
-                print(f"{name}: caught — {reason_from(output)}")
+                why = build_error(output.splitlines()) or reason_from(output)
+                print(f"{name}: NOT COMPILED — 変異した木をビルドできず、テストは 1 件も動いていません。"
+                      f"証拠にならないので、コンパイルできる変異に書き直してください: {why}")
     finally:
         kill_running_check()
         unrestored = restore_all()
