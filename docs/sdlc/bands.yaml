@@ -1,5 +1,4 @@
-# Control bands for the harness metrics. Stage 6 of the pipeline in
-# docs/sdlc/README.md.
+# Control bands for the harness metrics.
 #
 # `scripts/check-bands.sh` reads this file, runs `scripts/harness-metrics.sh`,
 # and names the tier of any breach. `the_control_bands_only_name_metrics_the_
@@ -30,73 +29,15 @@ metrics:
   # What an agent pays before it reads a line of code. CLAUDE.md and AGENTS.md
   # load on every turn, so this is a tax on every task in the repository.
   #
-  # Re-based by change 178, cut first and read after, as steering_bytes below
-  # was: duplicates of AGENTS.md left CLAUDE.md, the gate table moved to the
-  # feature-pilot build reference, and the reading fell from 9183 to 7395 with
-  # six When-lines added. The old tiers sat above a ceiling that now exists:
-  # `harness_text_every_turn_loads_stays_within_eight_thousand_characters`
-  # refuses more than 8000 characters, the cap Harness² measured for Codex. So
-  # propose is that ceiling, and warn and diagnose sit under it. This band counts
-  # bytes and the test characters; bytes are never fewer, so the band warns
-  # before the test refuses.
+  # Re-based by change 332, which cut the text first and read the number after:
+  # 405 bytes were left. `harness_text_every_turn_loads_stays_within_eight_
+  # thousand_characters` is the hard ceiling, far above these tiers.
   always_loaded_bytes: "max 405 1000 1500 2000"
-  #
-  # steering_bytes was re-based on 2026-09-19 by change 030, and the order of
-  # operations is the whole argument for it. This file's own rule is that
-  # correcting a gate in order to pass it is the wrong way round, so the cut
-  # came first and the reading came after: eighteen lessons were compressed to
-  # their rule and their guard, the number fell from 208450 to 192427, and only
-  # then was the baseline read off the tree. 91262 was taken before the pipeline
-  # had five skills, four subagent briefs, six routes and their templates, and
-  # twenty-four lessons — it was a measurement of a smaller machine, and holding
-  # it meant the band fired on the machine existing rather than on it growing.
-  #
-  # The tiers keep the ratios the band was designed with rather than being
-  # chosen: warn is baseline x1.15, diagnose x1.37, propose x1.64, the same
-  # spacing 105000/125000/150000 had against 91262. So the band moved once, and
-  # its shape did not move at all.
-  #
-  # Every figure below is measured at a commit and says which, because this
-  # paragraph has been wrong twice and both times for the same reason: numbers
-  # quoted without the convention or the moment that produced them. The first
-  # draft argued from three different per-entry rates — 6.4 KB in one sentence,
-  # then 4300 (a rounding of the whole reading's move) and 5.5 KB ((79452 -
-  # 35770) / 8, the average over eight entries rather than the six newest) in
-  # the arithmetic. The second fixed the rate and then went stale, because it
-  # quoted the reading "now" for a file this same change was still editing. A
-  # reader who re-derives has to land on these numbers or the paragraph is
-  # decoration, so: `git show <commit>:<path> | wc -c`, and spans between `## NNN`
-  # headings measured heading-to-heading, separator included.
-  #
-  # What the cut does NOT excuse: it did not bring the old tier within reach and
-  # this file does not pretend it did. At 192427 — the reading this baseline was
-  # taken from — docs/sdlc/lessons.md was 63429 of it, and at commit 1587900
-  # entries 019-024 are 38703 across six, 6450 bytes an entry against about 1700
-  # under the table format they replaced. At that rate the new propose tier is
-  # (316000 - 196703) / 6450, about eighteen entries away. If it is reached by
-  # lessons alone the answer is not another re-base: it is that the format is
-  # the cost, which is change 030's finding and is written down there.
-  #
-  # Demonstrated within the same change, which is why it is recorded rather than
-  # argued. At commit 1587900, writing this change's own lesson entry took the
-  # reading from 192427 to 196703: that 4276 is 3866 in docs/sdlc/lessons.md and
-  # 410 in docs/sdlc/templates/intent.md, which steering_bytes also counts
-  # (scripts/harness-metrics.sh:55-57) — the cost of the change, not the cost of
-  # an entry. The 3866 is entry 025 with the `---` separating it from 024, the
-  # same convention as the 38703; quoting the entry's own 3860 instead is where
-  # the second draft lost six bytes and stopped adding up.
-  #
-  # And it kept moving after that, which is the part worth stating rather than
-  # hiding: three rounds of review added to entry 025, and the commit carrying
-  # this paragraph takes the entry to 7454, docs/sdlc/lessons.md to 70889, and
-  # the reading to 200297 — 7870 above the baseline, which is 7460 for the entry
-  # with its separator and 410 for templates/intent.md, so the entry is all but
-  # a twentieth of it. An entry about the cost of entries is now the most
-  # expensive in the file, and that is not an irony to note and move past.
-  # The format costs about 6450 bytes to say a thing once, so the next re-base
-  # is bought by changing the format, not the number. The baseline stays at
-  # 192427 regardless: it documents the reading when the band was set, and a
-  # baseline edited to match today is not a baseline.
+
+  # Those two files and the documents a session is sent to read. Change 332
+  # deleted most of it, the skills, briefs, rules and lessons: in eighteen
+  # blinded runs they gained nothing. A breach is answered by a cut and not by a
+  # re-base, since correcting a gate in order to pass it is the wrong way round.
   steering_bytes: "max 13353 25000 40000 60000"
 
   # What an agent pays only when it opens a file the rule governs. A separate
@@ -145,13 +86,16 @@ metrics:
   hooks: "min 5 4 3 2"
   gated_commands: "min 6 5 4 3"
   evals: "max 0 2 5 10"
-  skills: "max 0 1 2 4"
-  subagents: "max 0 1 2 4"
-  rules: "max 0 1 2 4"
   routes: "min 6 5 4 3"
   # Surfaces that decide autonomy. Falling means a surface stopped classifying
   # anything, and a change touching it would silently take full autonomy.
   risk_surfaces: "min 10 9 7 5"
+
+  # Prose that steers an agent, watched in the rising direction: change 332 left
+  # none of the three.
+  skills: "max 0 1 2 4"
+  subagents: "max 0 1 2 4"
+  rules: "max 0 1 2 4"
 
   # What the pipeline costs in wall-clock. gate_seconds is only measured with
   # `scripts/harness-metrics.sh --gates`; it is skipped otherwise.

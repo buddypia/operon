@@ -1,6 +1,6 @@
 name: CI
 
-# Stage 4 of docs/sdlc/README.md — CI gates for Operon.
+# CI gates for Operon.
 # This is where `cargo test --locked` runs for a change (change 128): the commit
 # gate runs `cargo fmt --check` and `cargo clippy --locked -- -D warnings`
 # locally, the branch is pushed, and .claude/hooks/gate-merge.sh refuses the
@@ -19,6 +19,17 @@ name: CI
 #   Kani + recorded verification obligations, sharing a single target/.
 # - `package` (`main` only) depends on `test` (`needs: test`), so at most 1
 #   macOS runner is requested concurrently per CI run.
+#
+# Change 388: a push that only adds records to code CI has passed, and a merge
+# that gives main the very tree its branch passed with, do not run the suite
+# again. scripts/ci-reuse.py looks for that run and holds the rules. What may
+# read the records still runs on the commit itself, and so does every recorded
+# obligation that is new or changed. The log and the step summary name the run
+# that was relied on. In doubt everything runs, and so it does in a run started
+# by hand (workflow_dispatch), which is how to ask for the whole suite.
+#
+# Change 388 also runs the relay's and the phone package's own tests, which no
+# workflow had run.
 
 on:
   push:
@@ -27,9 +38,10 @@ on:
 
 # A newer push of the same branch supersedes the run in flight: the merge gate
 # asks about the head, and a run on an older commit is minutes spent on an answer
-# nobody will read.
+# nobody will read. A commit on main has a group of its own: a pending run is cancelled when
+# another queues in its group, and no later run would judge what it had landed.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # llama-cpp-sys-2 runs CMake on bundled llama.cpp, whose optional cpp-httplib
@@ -39,10 +51,22 @@ concurrency:
 env:
   CMAKE_DISABLE_FIND_PACKAGE_OpenSSL: ON
 
+# `actions: read` is for scripts/ci-reuse.py, which asks what earlier runs said.
+permissions:
+  contents: read
+  actions: read
+
+# By name `bash` runs with pipefail, and without a name it does not: a metrics
+# script that failed ended as `tee` did, and no band was read (change 388).
+defaults:
+  run:
+    shell: bash
+
 jobs:
   checks:
     name: fmt / hooks / bands / landing
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -56,7 +80,12 @@ jobs:
       # First, because it needs no toolchain and takes seconds.
       - name: Judge the landing merge with main's review gate
         if: github.ref != 'refs/heads/main'
-        run: bash scripts/check-landing.sh "${{ github.sha }}" origin/main
+        run: bash scripts/check-landing.sh "${{ github.sha }}" refs/remotes/origin/main
+      # Change 388. What this push landed, asked by the gate main carried before it:
+      # a merge made over a red branch turns main red, once, for all to see.
+      - name: Judge what landed on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: bash scripts/check-landing.sh --landed "${{ github.event.before }}" "${{ github.sha }}"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
@@ -88,16 +117,17 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Control bands
         run: bash scripts/check-bands.sh --metrics metrics.json
+      # The image's own Node: 22.18 and later run the TypeScript the tests import.
+      - name: Relay types and tests
+        working-directory: relay
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm test
 
   test:
     name: clippy / test suite / obligations
     runs-on: macos-latest
-    # The tests are built with warnings as errors (change 207). The commit
-    # gate's clippy does not build them, so two warnings sat in them unread.
-    # Set for the job rather than the step, so the cache is keyed on it and
-    # the build it restores is the build this step would make.
-    env:
-      RUSTFLAGS: -D warnings
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@v6
@@ -109,22 +139,77 @@ jobs:
         with:
           toolchain: 1.100.0
           components: clippy
+      # The native libraries are built by the runner image's C compiler and SDK,
+      # which no lock file names. Until change 388 the key asked for them with
+      # `env.ImageOS`, and that is empty in an expression: the image sets it for
+      # processes. Its `ImageVersion` is left out: it moves about once a week,
+      # each time for a cold build of eight minutes, and rarely with the compiler.
+      - name: Name the runner's own toolchain
+        id: native
+        run: echo "key=$ImageOS-$({ cc --version; xcrun --show-sdk-path; xcrun --show-sdk-version; } | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # Shared with the weekly scan's `bands` job, which only reads it. A branch
+      # saves its own only when main has none for its key (another lock file or
+      # manifest), so its next pushes are not cold.
       - uses: Swatinem/rust-cache@v2
+        id: cache
         with:
-          key: ${{ env.ImageOS }}-${{ env.ImageVersion }}-no-openssl
+          shared-key: test-${{ steps.native.outputs.key }}-no-openssl
       - name: Reset restored native CMake caches
         run: bash scripts/seed-target.sh --reset-only .
+      # Change 388. No output means that everything below runs, so a script that
+      # fails, hangs or doubts costs minutes and never a test. The copy main held
+      # before this push decides: neither a branch that breaks the script nor the
+      # landing that brings it in is let off by the copy it broke.
+      - name: Decide what this run still has to test
+        id: reuse
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+          HELD: ${{ github.ref == 'refs/heads/main' && github.event.before || 'refs/remotes/origin/main' }}
+        run: git show "$HELD:scripts/ci-reuse.py" | python3 -I -
       - run: cargo clippy --locked -- -D warnings
+        if: steps.reuse.outputs.suite != 'reused'
+      # The tests are built with warnings as errors (change 207): the commit
+      # gate's clippy does not build them, so two warnings sat in them unread.
+      # Only here: `RUSTFLAGS` for the whole job also failed a mutant that left
+      # something unused, which then counted as caught (change 388).
       - name: Full locked test suite
+        if: steps.reuse.outputs.suite != 'reused'
+        env:
+          CARGO_BUILD_WARNINGS: deny
         run: cargo test --locked
+      - name: Tests of a commit whose code already passed
+        if: steps.reuse.outputs.suite == 'reused' && steps.reuse.outputs.records != 'reused'
+        env:
+          HELD: ${{ github.ref == 'refs/heads/main' && github.event.before || 'refs/remotes/origin/main' }}
+        run: |
+          # The list of the copy that decided; unreadable, nothing is skipped.
+          skips=$(git show "$HELD:scripts/ci-reuse.py" | python3 -I - --skips) || skips=
+          # shellcheck disable=SC2086 # a list of words
+          cargo test --locked -- --exact $skips
+      # They take a hundred seconds, so a push that changed nothing in the package
+      # skips them. A comparison that fails does not, nor does a run started by hand.
+      - name: Phone package tests
+        if: steps.reuse.outputs.suite != 'reused'
+        env:
+          SINCE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'refs/remotes/origin/main' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && git diff --quiet "$SINCE...HEAD" -- ios/OperonRemoteKit; then
+            echo "ios/OperonRemoteKit は変わっていません"
+          else
+            swift test --package-path ios/OperonRemoteKit
+          fi
       # Change 244. Kani only when an obligation of this branch asks for a
       # proof: the install and setup take under a minute, the proof about
       # seven, and a branch that records none pays for neither.
       - name: Install Kani when a proof is recorded
         if: github.ref != 'refs/heads/main'
         run: |
-          base=$(git merge-base origin/main HEAD)
+          base=$(git merge-base refs/remotes/origin/main HEAD)
           records=$(git diff --name-only "$base" HEAD -- 'docs/sdlc/changes/*/verification.yaml')
+          # shellcheck disable=SC2086 # a list of files
           if [ -n "$records" ] && grep -l ' formal-proof :: ' $records >/dev/null 2>&1; then
             cargo install --locked kani-verifier --version 0.68.0
             cargo kani setup
@@ -132,10 +217,13 @@ jobs:
       # Change 242. A change lands on evidence, and this is where the evidence is
       # run rather than believed: every obligation in the verification.yaml of
       # every change this branch touches, on the branch head. Skipped on main
-      # where origin/main..HEAD is empty.
+      # where refs/remotes/origin/main..HEAD is empty. VERIFIED is empty, or the commit whose
+      # run already held the obligations that have not changed since (change 388).
       - name: Re-run every recorded obligation
         if: github.ref != 'refs/heads/main'
-        run: bash scripts/run-obligations.sh origin/main
+        env:
+          VERIFIED: ${{ steps.reuse.outputs.verified }}
+        run: bash scripts/run-obligations.sh refs/remotes/origin/main "$VERIFIED"
 
   # Change 343. The weekly scan (scheduled-scan.yml) failed three Mondays in
   # a row and every change merged meanwhile, because nothing in the merge gate
@@ -149,6 +237,9 @@ jobs:
   audit:
     name: dependency audit
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_AUDIT_VERSION: 0.23.0
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
@@ -156,8 +247,22 @@ jobs:
           toolchain: 1.100.0
       # Installed from source rather than through a third-party action, as the
       # scan does, so the only supply chain this job adds is the one it audits.
+      # The build takes two and a half minutes and depends on the version and the
+      # image's system libraries, so its result is kept (change 388); with that
+      # version in place the install does nothing. The advisories are not kept:
+      # `cargo audit` fetches them in every run. The scan installs the newest
+      # version each week, so one that breaks is seen there first.
+      - name: Name the runner's image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ steps.image.outputs.os }}
       - name: Install cargo-audit
-        run: cargo install --locked cargo-audit
+        run: |
+          cargo install --locked --root ~/.cargo-audit cargo-audit --version "$CARGO_AUDIT_VERSION"
+          echo "$HOME/.cargo-audit/bin" >> "$GITHUB_PATH"
       - name: Audit what the macOS app builds
         run: |
           cargo audit --json > audit.json || true
@@ -168,15 +273,19 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: test
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
+      - name: Name the runner's own toolchain
+        id: native
+        run: echo "key=$ImageOS-$({ cc --version; xcrun --show-sdk-path; xcrun --show-sdk-version; } | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ env.ImageOS }}-${{ env.ImageVersion }}-no-openssl
+          key: ${{ steps.native.outputs.key }}-no-openssl
       - name: Reset restored native CMake caches
         run: bash scripts/seed-target.sh --reset-only .
       - name: Package macOS app

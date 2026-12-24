@@ -38,7 +38,7 @@ cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/..}" || exit 1
 
 # The envelope Operon writes, read out of the writer rather than restated here:
 # a check that retypes the value it guards goes blind on the rename it exists to
-# survive (.claude/rules/identifiers.md, lesson 004).
+# survive.
 written=$(
   awk '
     /^pub\(crate\) fn codex_replay_event\(/ { inside = 1 }

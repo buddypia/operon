@@ -1,8 +1,5 @@
-# The state of one change. Copy into a change directory beside intent.md.
-#
-# This is the file a session arriving cold reads first. Before it existed, a
-# session opened three prose documents and inferred where the work stood, which
-# is why change 007 was written in one sitting: there was no way to hand it over.
+# The state of one change: the file a session arriving cold reads first.
+# `python3 scripts/change.py new` writes it with every field filled in.
 #
 # This is flat and positional for the same reason docs/sdlc/bands.yaml and
 # docs/sdlc/routes.yaml are: a file that cannot drift from its parser needs no
@@ -19,22 +16,24 @@
 #             planning      stages 1-2, artifacts being written
 #             ready         readiness gate returned Go; stage 3 may begin
 #             in-progress   stage 3-4, code and tests being written
-#             reviewing     stage 5, awaiting the review passes
-#             done          closed, guards in place, lesson recorded if needed
+#             reviewing     the work is over and somebody is reading it
+#             done          closed. `python3 scripts/change.py close` writes it into
+#                           the commit of the last work; landing is all that is left
 #             awaiting-user the question ceiling was reached, or the risk tier is
 #                           paused. Assumptions adopted are listed in resume.
 #             blocked       a question nothing in the repository can answer
 #             failed        the route's attempt ceiling was spent; handoff.md written
 #             archived      abandoned or superseded; not resumable, start a new one
 #
-#   stage   — one of the six in docs/sdlc/README.md: plan design build test deploy maintain
+#   stage   — one of: plan design build test deploy maintain
 #   route   — one of the routes in docs/sdlc/routes.yaml
 #   attempts / questions — "<spent> <ceiling>". The attempt ceiling comes from the
 #             route; the question ceiling is seven: at seven, stop
 #             asking, adopt the recommended default, and record it in resume.
 #   autonomy — full | supervised | paused, from the risk tier in docs/sdlc/risk.yaml
 #   risk     — high | medium | low, from docs/sdlc/risk.yaml
-#   readiness — go | conditional | no-go | pending, from scripts/check-readiness.sh
+#   readiness — go | conditional | no-go | pending, written by
+#              `bash scripts/check-readiness.sh --record <change-dir>`
 #   screen   — approved | pending | n/a. Not n/a when the change touches a
 #              `screen yes` surface in docs/sdlc/risk.yaml.
 #   features — the product features the change touches: ids from
@@ -62,36 +61,28 @@ state:
 # to do next — not what happened. If it needs a semicolon it is too long.
 resume: "<what to do next>"
 
-# What "done" means for this change, and what decides it. A `machine` item names
-# a command; `.claude/hooks/gate-stop.sh` refuses a finish while one is pending.
-# A `human` item names an observation a person makes.
+# What no gate and no obligation decides, one line each. Nothing under it is the
+# usual case.
 #
-#   <kind> <verdict> <what decides it>
+#   <name>: "<kind> <verdict> <what decides it>"
 #
-#   kind     machine | human
+#   kind     machine | human   (.claude/hooks/gate-stop.sh refuses a finish while
+#                               a `machine` item is pending)
 #   verdict  pending | passed | waived
 #
-# `release-binary` is here rather than left to the end because the answer is
-# knowable on the first day: whether the installed application goes stale is
-# decided by what the change touches, not by what the diff turns out to be.
-# Twice in a row it was "no" by luck; the third time it was "yes" and surfaced
-# only when the release gate refused. `src/tests.rs` is behind `#[cfg(test)]`
-# and is not a release-binary source; `bash scripts/check-installed-build.sh`
-# is what says whether the bundle on this machine is behind.
+# The commit gate, CI, the bands, the mutation sweep and the installed build do
+# not belong here: the commit, CI and scripts/check-installed-build.sh ask them
+# again. They were the template's own items until change 388, and an item that can
+# pass only after the commit it rides in needs another commit to say so: 36
+# commits in seven weeks did nothing but close a record.
 contract:
-  three-gates: "machine pending bash .claude/hooks/gate-commit.sh"
-  bands: "machine pending bash scripts/check-bands.sh"
-  release-binary: "machine pending does this change touch src/ except src/tests.rs,
-    Cargo.toml, or Cargo.lock? If so it makes /Applications/Operon.app stale and
-    ends with bash scripts/package-macos.sh. Answer when writing this contract"
-  guards-verified-by-mutation: "human pending each new guard watched failing"
 
 # The closed sets, written once. `every_state_file_names_a_route_and_a_stage_that_
 # exist` reads them out of this block rather than restating them, so widening a
-# set is a one-line diff here and the guard follows — lesson 004, which is about a
-# guard that retyped the value it guarded and went blind on the rename it existed
-# to survive. `stage` and `route` are not here: they belong to
-# docs/sdlc/README.md and docs/sdlc/routes.yaml, and the guard reads them there.
+# set is a one-line diff here and the guard follows: one that retyped the value it
+# guarded went blind on the rename it existed to survive. `stage` and `route` are
+# not here: the guard holds the six stages itself and reads the routes in
+# docs/sdlc/routes.yaml.
 sets:
   status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
   autonomy: "full supervised paused"

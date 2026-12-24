@@ -5,7 +5,7 @@
 #
 # .github/workflows/scheduled-scan.yml runs on GitHub every Monday, and its
 # failures on 2026-10-12 and 10-19 were seen by no one: nothing local reads
-# GitHub's result, and stage 6 of docs/sdlc/README.md only works if a breach
+# GitHub's result, and a weekly scan only works if a breach
 # reaches somebody who can open a change for it. `make wt.new` runs this, so
 # the next change started hears of it.
 #

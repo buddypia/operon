@@ -28,7 +28,15 @@
 # found that any narrower rule is an entrance: judging only the checked-out ref
 # let `git branch tmp <sha>` and a fast-forward launder a refused commit, and
 # treating "under some other ref" as vouched-for let `git stash` do the same.
-# A ref that is not a branch vouches for nothing.
+# A ref that is not a branch vouches for nothing, but for one.
+#
+# `refs/remotes/origin/main` vouches too (change 388): what it reaches has
+# landed, and CI judges every landing (scripts/check-landing.sh --landed).
+# Refusing it here takes nothing back. It only stops this machine: one pull
+# request merged on GitHub with a commit this gate refuses, and no pull of main
+# and no new branch from it went through again until the hook was turned off by
+# hand. .claude/hooks/gate-stop.sh trusts the same ref, and like there a local
+# write to it is not checked.
 #
 # What is not judged: a commit this branch's own reflog remembers — it was on
 # this branch before, through this hook or before it existed — so a reset back
@@ -42,7 +50,7 @@
 # month later is made by hand, with the hook off. An exemption for "history
 # from before the gate" was tried and is vacuous: such a commit is fresh only
 # when no branch reaches it, and then nothing can find the commit that added
-# the gate to anchor the exemption on. REVIEW.md says all of this.
+# the gate to anchor the exemption on.
 #
 # This file is tracked, and a checkout at a branch from before it existed has
 # no copy of it. So .claude/hooks/gate-commit.sh installs the trampoline in
@@ -72,37 +80,52 @@ export GIT_ADVICE=0
 [ "${1:-}" = prepared ] || exit 0
 
 zero=0000000000000000000000000000000000000000
-top=$(git rev-parse --show-toplevel 2>/dev/null) || {
-  echo "review gate: the repository top could not be resolved, so the update is refused" >&2
-  exit 1
-}
+gate=""
+judged=""
+main=""
+vouched=""
+# Whole means the script's last line is the marker: `-s` is one byte deep, and
+# a prefix cut at a statement boundary still parses and exits 0 on everything.
+whole() { [ -s "$1" ] && [ "$(tail -n 1 "$1")" = '# operon: end of scripts/check-review.sh' ]; }
+# What judging needs, looked up when an update first moves a branch: git runs
+# this for every ref it writes, and a fetch, a tag or the stop gate's mark paid
+# for the gate's script being written out and thrown away (change 388).
+#
 # The script is the main branch's own committed copy, or, before that copy
 # exists, the main checkout's working one — never the judged branch's: round
 # 15 stubbed `scripts/check-review.sh` on a side branch, with the marker line,
 # and the branch judged itself; and never a working copy while a committed one
 # exists, since an edit interrupted mid-way can exit 0 early with its last line
 # untouched. The committed copy judges the change that lands its successor.
-common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-main=""
-[ -n "$common" ] && main=$(dirname "$common")
-# Whole means the script's last line is the marker: `-s` is one byte deep, and
-# a prefix cut at a statement boundary still parses and exits 0 on everything.
-whole() { [ -s "$1" ] && [ "$(tail -n 1 "$1")" = '# operon: end of scripts/check-review.sh' ]; }
-gate=""
-if git cat-file -e refs/heads/main:scripts/check-review.sh 2>/dev/null; then
-  # Whole or not at all: a full TMPDIR leaves a truncated script, and a
-  # truncated script that still parses is a gate that decides at random.
-  blob=refs/heads/main:scripts/check-review.sh
-  gate=$(mktemp "${TMPDIR:-/tmp}/operon-check-review.XXXXXX") || exit 1
-  trap 'rm -f "$gate"' EXIT
-  if ! git cat-file blob "$blob" > "$gate" 2>/dev/null \
-    || [ "$(wc -c < "$gate" | tr -d ' ')" -ne "$(git cat-file -s "$blob" 2>/dev/null || echo -1)" ] \
-    || ! whole "$gate"; then
-    echo "review gate: the main branch's scripts/check-review.sh could not be written whole, so the update is refused" >&2
+prepare() {
+  git rev-parse --show-toplevel >/dev/null 2>&1 || {
+    echo "review gate: the repository top could not be resolved, so the update is refused" >&2
     exit 1
+  }
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  main=${common%/*}
+  # By its object: the list of passes below is named after the very script that
+  # gave them, whatever a landing does to main meanwhile.
+  if blob=$(git rev-parse --verify --quiet refs/heads/main:scripts/check-review.sh 2>/dev/null); then
+    # Whole or not at all: a full TMPDIR leaves a truncated script, and a
+    # truncated script that still parses is a gate that decides at random.
+    gate=$(mktemp "${TMPDIR:-/tmp}/operon-check-review.XXXXXX") || exit 1
+    trap 'rm -f "$gate"' EXIT
+    if ! git cat-file blob "$blob" > "$gate" 2>/dev/null \
+      || [ "$(wc -c < "$gate" | tr -d ' ')" -ne "$(git cat-file -s "$blob" 2>/dev/null || echo -1)" ] \
+      || ! whole "$gate"; then
+      echo "review gate: the main branch's scripts/check-review.sh could not be written whole, so the update is refused" >&2
+      exit 1
+    fi
+    # Where a pass is written down, one file for each version of the gate, for
+    # .claude/hooks/gate-stop.sh to read instead of judging the commit again.
+    judged="$common/operon/judged/$blob"
   fi
-fi
-[ -n "$gate" ] || gate="$main/scripts/check-review.sh"
+  [ -n "$gate" ] || gate="$main/scripts/check-review.sh"
+  # What vouches: the commits under a direct branch, and the ones that landed on
+  # origin/main. A symbolic ref (three fields from for-each-ref) is left out.
+  vouched=$(git for-each-ref --format='%(refname) %(objectname) %(symref)' refs/heads refs/remotes/origin/main 2>/dev/null | awk 'NF == 2 { print "^" $2 }')
+}
 judge() {
   # Whole, not merely present: an empty or cut-short script exits 0 and would
   # pass everything.
@@ -112,15 +135,12 @@ judge() {
   }
   if output=$(bash "$gate" --commit "$1" ${2:+--main "$2"} 2>&1 </dev/null); then
     [ -n "$output" ] && printf '%s\n' "$output" >&2
+    [ -z "$judged" ] || { mkdir -p "${judged%/*}" && printf '%s\n' "$1" >> "$judged"; } 2>/dev/null
   else
     printf 'Commit refused by the review gate (%s):\n%s\n' "$(git rev-parse --short "$1" 2>/dev/null)" "$output" >&2
     exit 1
   fi
 }
-
-# What vouches: the commits under a direct branch. A symbolic branch (three
-# fields from for-each-ref) is left out.
-vouched=$(git for-each-ref --format='%(refname) %(objectname) %(symref)' refs/heads 2>/dev/null | awk 'NF == 2 { print "^" $2 }')
 
 while read -r old new ref; do
   case "$ref" in refs/heads/*|HEAD) ;; *) continue ;; esac
@@ -133,6 +153,7 @@ while read -r old new ref; do
     *) target=$new ;;
   esac
   [ "$(git cat-file -t "$target" 2>/dev/null)" = commit ] || continue
+  [ -n "$gate" ] || prepare
   # An update of main lands its commits there, and the gate is told where
   # main is going (change 360): in this state refs/heads/main still names the
   # main before it, so a record from before the branch took main in again read
@@ -157,17 +178,17 @@ while read -r old new ref; do
   fi
   rev_list_status=$?
   if [ "$rev_list_status" -ne 0 ]; then
-    echo "review gate: the commits $ref would make reachable could not be listed (git rev-list exited $rev_list_status; a branch ref whose object is missing will do this), so the update is refused" >&2
+    echo "review gate: the commits $ref would make reachable could not be listed (git rev-list exited $rev_list_status; a branch ref or refs/remotes/origin/main whose object is missing will do this), so the update is refused" >&2
     exit 1
   fi
   [ -n "$fresh" ] || continue
 
-  # Captured whole before it is searched: under `pipefail`, a `grep -q` that
-  # closes the pipe on its first match hands the pipeline git's SIGPIPE status,
-  # and a match reads as a miss. Entry 018 in docs/sdlc/lessons.md.
+  # Captured whole, and searched without a pipe: under `pipefail`, a grep that
+  # stops at its first match hands the pipeline the writer's SIGPIPE status, and a
+  # match reads as a miss.
   remembered=$(git reflog show --format=%H "$ref" 2>/dev/null)
   for sha in $fresh; do
-    printf '%s\n' "$remembered" | grep -xF "$sha" >/dev/null && continue
+    grep -xF "$sha" <<<"$remembered" >/dev/null && continue
     judge "$sha" "$landing_main"
   done
 done
