@@ -1401,7 +1401,7 @@ impl OperonApp {
         changed: bool,
         exited_ids: Vec<Uuid>,
         completed_cancellations: Vec<Uuid>,
-        completed: Vec<String>,
+        completed: Vec<(Uuid, String)>,
         failed: Vec<(Uuid, String)>,
         finished_setups: Vec<(Uuid, Option<i32>)>,
         reopen_shells: Vec<Uuid>,
@@ -1482,15 +1482,18 @@ impl OperonApp {
             self.emit_fallback_shell_toast(&fallback_names);
         }
         if changed && self.store.notifications_enabled {
-            for name in completed {
-                self.send_notification(tf!("セッションが完了しました: {name}", name = name));
+            for (id, name) in completed {
+                self.send_notification(id, tf!("セッションが完了しました: {name}", name = name));
             }
             for (id, name) in failed {
                 // A crash actually undone by auto-relaunch is not news; one
                 // whose relaunch could not proceed (no transcript, busy
                 // worktree, broken store) still notifies the person.
                 if !relaunched_ids.contains(&id) {
-                    self.send_notification(tf!("セッションが失敗しました: {name}", name = name));
+                    self.send_notification(
+                        id,
+                        tf!("セッションが失敗しました: {name}", name = name),
+                    );
                 }
             }
         }

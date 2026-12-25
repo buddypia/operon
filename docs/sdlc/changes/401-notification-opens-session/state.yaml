@@ -1,0 +1,34 @@
+# Change 401. 通知をタップしても、そのセッションのターミナルへ移らない
+#
+# The notification carried no session and nothing in Operon listened for the
+# click, so macOS brought the window forward on whatever it was showing.
+#
+# In the running application, 2026-12-25: the debug build in a bundle of its own
+# (`local.operon.dev`, its own HOME), in the background with two projects of one
+# session each. A debugger gave the delegate that the real
+# UNUserNotificationCenter holds a real UNNotificationResponse for the second
+# session, and Operon switched to that project with that session selected.
+# Not seen: a banner clicked by hand. That needs the notification permission of
+# a person, and the tool that presses controls has no accessibility permission
+# here.
+#
+# unsafe_blocks stays 8, where docs/sdlc/bands.yaml diagnoses: the application
+# has the same six, and the one this change's test adds takes the place of a
+# string in a test of change 388 that the grep had counted as code.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "needs-you app-shell"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:
