@@ -5,7 +5,12 @@ scripts/mutation_sweep.py, and its header holds the seven rules every sweep
 keeps — read it before writing a mutation. Rule 4 is the one a copy forgets:
 mutate the claim, not only the counter. Its line in the change's
 verification.yaml is `empirical-mutation`, and CI runs the sweep itself.
+
+CI has no tmux. There the two guards that move a CLI in a real pane return early,
+and a mutation only they catch would read as uncaught, so those three are swept
+where tmux exists; the other four are swept everywhere.
 """
+import shutil
 import sys
 from pathlib import Path
 
@@ -58,34 +63,37 @@ MUTATIONS = {
         "const JUMP_RETRIES: usize = 0;",
         "jump_402_a_cli_that_slips_is_followed_again",
     ),
-    "two-clicks-on-one-cell": (
-        ROOT / "src/terminal/jump.rs",
-        "CLICKS.fetch_add(1, Ordering::Relaxed)",
-        "CLICKS.load(Ordering::Relaxed)",
-        "jump_402_a_card_moves_the_cli_in_its_pane",
-    ),
-    "typing-does-not-end-a-jump": (
-        ROOT / "src/terminal/manager.rs",
-        """            pane.link.jumps.fetch_add(1, Ordering::AcqRel);
-            pane.input.send(input).is_ok()
-""",
-        """            pane.input.send(input).is_ok()
-""",
-        "jump_402_typing_ends_a_jump",
-    ),
     "the-same-request-again-is-dropped": (
         ROOT / "src/app.rs",
         "last.line == line && !last.completed",
         "last.line == line",
         "jump_402_the_same_request_again_is_listed_again",
     ),
-    "the-report-says-the-prompt-is-there": (
-        ROOT / "src/app/screens.rs",
-        "この入力は、CLI の画面に残っている会話にありません。",
-        "この入力は、CLI の画面に残っている会話にあります。",
-        "jump_402_a_card_moves_the_cli_in_its_pane",
-    ),
 }
+if shutil.which("tmux"):
+    MUTATIONS |= {
+        "two-clicks-on-one-cell": (
+            ROOT / "src/terminal/jump.rs",
+            "CLICKS.fetch_add(1, Ordering::Relaxed)",
+            "CLICKS.load(Ordering::Relaxed)",
+            "jump_402_a_card_moves_the_cli_in_its_pane",
+        ),
+        "typing-does-not-end-a-jump": (
+            ROOT / "src/terminal/manager.rs",
+            """            pane.link.jumps.fetch_add(1, Ordering::AcqRel);
+            pane.input.send(input).is_ok()
+""",
+            """            pane.input.send(input).is_ok()
+""",
+            "jump_402_typing_ends_a_jump",
+        ),
+        "the-report-says-the-prompt-is-there": (
+            ROOT / "src/app/screens.rs",
+            "この入力は、CLI の画面に残っている会話にありません。",
+            "この入力は、CLI の画面に残っている会話にあります。",
+            "jump_402_a_card_moves_the_cli_in_its_pane",
+        ),
+    }
 
 # 5. Nothing below this line is filled in.
 

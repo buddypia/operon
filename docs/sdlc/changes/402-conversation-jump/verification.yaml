@@ -2,7 +2,8 @@
 # tmux pane, by clicks alone, 「最新へ」 brings it back, and a prompt that is gone is
 # reported. F2: typing ends a move. F3: the search itself, for the four CLIs as
 # they draw. F4: the same request sent again has a card of its own. F1 and F2
-# return at once where there is no tmux. I1 undoes the parts in turn.
+# return at once where there is no tmux, as on CI. I1 undoes the parts in turn; the
+# three that only F1 and F2 would notice are swept where there is a tmux.
 digest: "6e1fc85842248d2a"
 
 obligations:
