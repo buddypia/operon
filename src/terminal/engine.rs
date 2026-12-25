@@ -408,9 +408,10 @@ struct SyncedHistory {
     ours: usize,
 }
 
-/// A Shift+drag selection: kept through the program's redraws, which would
+/// A selection made with Shift: kept through the program's redraws, which would
 /// otherwise drop a selection they touch, and copied as it read when the drag
-/// ended.
+/// or the click ended. A plain click pins an empty one, for a Shift+click to
+/// select from.
 struct PinnedSelection {
     selection: Selection,
     text: Option<String>,
@@ -690,7 +691,15 @@ impl TerminalEngine {
     fn selection_moved_by(&self, newest_first: &[Row<Cell>]) -> Option<isize> {
         let pinned = self.pinned.as_ref().map(|pinned| &pinned.selection);
         let selection = self.term.selection.as_ref().or(pinned);
-        let Some(range) = selection.and_then(|selection| selection.to_range(&self.term)) else {
+        let range = selection.and_then(|selection| {
+            selection.to_range(&self.term).or_else(|| {
+                // Nothing is selected yet, but where it starts moves too.
+                let mut line = selection.clone();
+                line.ty = SelectionType::Lines;
+                line.to_range(&self.term)
+            })
+        });
+        let Some(range) = range else {
             return Some(0);
         };
         let mut moves = [range.start.line, range.end.line]
@@ -839,6 +848,33 @@ impl TerminalEngine {
         }
     }
 
+    /// Takes the selection to `point`, as Shift+click does in a native
+    /// terminal: past either end that end moves and the other stays, and within
+    /// it the end that was dragged moves. It is pinned from here on. `false`
+    /// when there is nothing to extend, not even the place of a click.
+    pub(crate) fn extend_selection(&mut self, point: Point, side: Side) -> bool {
+        let point = self.clamp_point(point);
+        self.keep_pinned_selection();
+        let Some(mut selection) = self.term.selection.take() else {
+            return false;
+        };
+        let range = selection.to_range(&self.term);
+        if let Some(range) = range.filter(|range| !range.is_block) {
+            if point < range.start {
+                selection = Selection::new(selection.ty, range.end, Side::Right);
+            } else if point > range.end {
+                selection = Selection::new(selection.ty, range.start, Side::Left);
+            }
+        }
+        selection.update(point, side);
+        self.term.selection = Some(selection.clone());
+        self.pinned = Some(PinnedSelection {
+            selection,
+            text: None,
+        });
+        true
+    }
+
     /// Ends a drag: a pinned selection keeps the text it covers now, so a
     /// later redraw under it does not change what is copied.
     pub(crate) fn finish_selection(&mut self) {
@@ -858,7 +894,6 @@ impl TerminalEngine {
         self.pinned = None;
     }
 
-    #[cfg(test)]
     pub(crate) fn has_selection(&self) -> bool {
         self.term
             .selection

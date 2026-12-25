@@ -2,6 +2,7 @@ use crate::*;
 use alacritty_terminal::index::{Line, Point, Side};
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
+use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use std::sync::OnceLock;
 
@@ -10,6 +11,17 @@ const DOUBLE_CLICK_DISTANCE_SQ: f32 = 16.0;
 /// Twice what a split shows, so a tab switch and back keeps its rows.
 pub(crate) const GRID_CACHE_MAX_PANES: usize = PANE_MAX * 2;
 const SCROLLBAR_STRIP_WIDTH: f32 = 10.0;
+/// Rows a second a drag scrolls by for each row the pointer is past the edge,
+/// and the most rows past it that count.
+const DRAG_SCROLL_ROWS_PER_SECOND: f32 = 30.0;
+const DRAG_SCROLL_MAX_ROWS_PAST: f32 = 8.0;
+/// macOS hands over the click that brings a window to the front right after it
+/// says the window is there.
+const WINDOW_CLICK_SECONDS: f64 = 0.25;
+/// Added to a report's button: Shift was held, or the pointer moved.
+const REPORT_SHIFT: u8 = 4;
+const REPORT_MOTION: u8 = 32;
+const REPORT_NO_BUTTON: u8 = 3;
 
 fn dim_color(color: Color32, bg: Color32) -> Color32 {
     let blend = |fg: u8, b: u8| -> u8 { ((u16::from(fg) * 2 + u16::from(b)) / 3) as u8 };
@@ -208,6 +220,36 @@ pub(crate) struct TerminalClickTracker {
     last_press_pos: Option<egui::Pos2>,
     click_streak: u8,
     drag_selection_type: Option<SelectionType>,
+    /// The left button, while it is down in this pane.
+    press: Option<Press>,
+    /// The cell the program last heard the pointer is on.
+    reported_cell: Option<ReportCell>,
+    window_focused_at: Option<f64>,
+    /// The part of a row a drag past the edge has yet to scroll.
+    drag_scroll_carry: f32,
+}
+
+/// A cell of the screen as a mouse report names it: column and row from 1.
+type ReportCell = (u16, u16);
+
+/// Whose a press of the left button is.
+#[derive(Clone, Copy)]
+enum Press {
+    /// The pane's own: a selection, a link, the keyboard focus.
+    Pane { shift: bool },
+    /// The program's, which was told of it.
+    Program,
+    /// Not decided until it is a click or a drag. With Shift the click is the
+    /// program's and the drag the pane's; without, the press gives the pane the
+    /// keyboard, and only a drag is meant for the program too.
+    Undecided { shift: bool, cell: ReportCell },
+}
+
+/// One mouse report, in the encoding tmux always reads from its client; the
+/// program gets it in the one it asked for.
+fn mouse_report(button: u8, (column, row): ReportCell, down: bool) -> String {
+    let end = if down { 'M' } else { 'm' };
+    format!("\x1b[<{button};{column};{row}{end}")
 }
 
 impl TerminalClickTracker {
@@ -226,6 +268,12 @@ impl TerminalClickTracker {
         self.last_press_at = Some(now);
         self.last_press_pos = Some(pos);
         self.click_streak
+    }
+
+    /// The next press starts no double click.
+    #[cfg(test)]
+    pub(crate) fn forget_last_press(&mut self) {
+        self.last_press_at = None;
     }
 
     pub(crate) fn selection_type_for_press(
@@ -727,6 +775,23 @@ pub(crate) fn paint_terminal_grid(
     }
 }
 
+/// The cell of the screen under `pos`, or the nearest one when it is outside.
+fn report_cell(
+    pos: egui::Pos2,
+    grid_rect: egui::Rect,
+    cell: egui::Vec2,
+    engine: &TerminalEngine,
+) -> ReportCell {
+    let index = |at: f32, size: f32, count: usize| {
+        ((at / size).max(0.0) as usize).min(count.saturating_sub(1)) as u16 + 1
+    };
+    let at = pos - grid_rect.min;
+    (
+        index(at.x, cell.x, engine.columns()),
+        index(at.y, cell.y, engine.screen_lines()),
+    )
+}
+
 fn pointer_to_grid_point(
     pos: egui::Pos2,
     grid_rect: egui::Rect,
@@ -758,6 +823,204 @@ pub(crate) struct TerminalGridInteractionOutcome {
     pub(crate) open_context_menu: Option<egui::Pos2>,
     pub(crate) open_path_menu: Option<(TerminalTargetKind, egui::Pos2)>,
     pub(crate) should_focus: bool,
+    /// What the program is to be told of the mouse.
+    pub(crate) reports: String,
+}
+
+/// Passes the left button and the pointer on to a program that `tracks` the
+/// mouse, as a native terminal does: a full-screen CLI selects, scrolls and
+/// copies by itself, and what a pane of its own could select is one screen
+/// (change 403). Returns whose the button is, with nobody's as the pane's.
+#[allow(clippy::too_many_arguments)]
+fn report_mouse(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    paint: &TerminalGridPaintResult,
+    cell: egui::Vec2,
+    engine: &mut TerminalEngine,
+    tracker: &mut TerminalClickTracker,
+    has_focus: bool,
+    ignored_overlay_rect: Option<egui::Rect>,
+    tracks: bool,
+    outcome: &mut TerminalGridInteractionOutcome,
+) -> Press {
+    let primary = egui::PointerButton::Primary;
+    let tracks = tracks && engine.mode().intersects(TermMode::MOUSE_MODE);
+    // Scrolled back, the pane shows its own history and not the program.
+    let takes_press = tracks && engine.display_offset() == 0;
+    let clicked = response.clicked_by(primary);
+    let pressed_here =
+        clicked || response.is_pointer_button_down_on() || response.drag_stopped_by(primary);
+    let on_text = |pos: egui::Pos2| {
+        response.rect.contains(pos)
+            && ![paint.scrollbar_rect, ignored_overlay_rect]
+                .into_iter()
+                .flatten()
+                .any(|rect| rect.contains(pos))
+    };
+    let (events, now, window_focused, any_down, primary_down) = ui.input(|input| {
+        (
+            input.events.clone(),
+            input.time,
+            input.focused,
+            input.pointer.any_down(),
+            input.pointer.primary_down(),
+        )
+    });
+    let reports = &mut outcome.reports;
+    let mut owner = tracker.press;
+    let mut moved = None;
+    for event in &events {
+        match *event {
+            egui::Event::WindowFocused(true) => tracker.window_focused_at = Some(now),
+            egui::Event::PointerMoved(pos) => {
+                moved = Some(pos);
+                let at = report_cell(pos, paint.grid_rect, cell, engine);
+                if matches!(tracker.press, Some(Press::Program))
+                    && tracks
+                    && tracker.reported_cell != Some(at)
+                {
+                    reports.push_str(&mouse_report(REPORT_MOTION, at, true));
+                    tracker.reported_cell = Some(at);
+                }
+            }
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            } if pressed_here && on_text(pos) => {
+                let at = report_cell(pos, paint.grid_rect, cell, engine);
+                let shift = modifiers.shift;
+                let only_focuses = !has_focus
+                    || tracker
+                        .window_focused_at
+                        .is_some_and(|at| now - at < WINDOW_CLICK_SECONDS);
+                let press = if !takes_press
+                    || modifiers.alt
+                    || modifiers.command
+                    || modifiers.ctrl
+                    || (shift && engine.has_selection())
+                {
+                    Press::Pane { shift }
+                } else if shift || only_focuses {
+                    Press::Undecided { shift, cell: at }
+                } else {
+                    engine.clear_selection();
+                    reports.push_str(&mouse_report(0, at, true));
+                    tracker.reported_cell = Some(at);
+                    Press::Program
+                };
+                tracker.press = Some(press);
+                owner = tracker.press;
+            }
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                pos,
+                ..
+            } => {
+                let at = report_cell(pos, paint.grid_rect, cell, engine);
+                match tracker.press.take() {
+                    Some(Press::Program) => {
+                        if tracks && tracker.reported_cell != Some(at) {
+                            reports.push_str(&mouse_report(REPORT_MOTION, at, true));
+                        }
+                        reports.push_str(&mouse_report(0, at, false));
+                        tracker.reported_cell = Some(at);
+                    }
+                    Some(Press::Undecided { shift: true, cell }) if clicked && has_focus => {
+                        reports.push_str(&mouse_report(REPORT_SHIFT, cell, true));
+                        reports.push_str(&mouse_report(REPORT_SHIFT, cell, false));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if response.dragged_by(primary) {
+        if let Some(Press::Undecided { shift, cell: from }) = tracker.press {
+            let press = if shift {
+                Press::Pane { shift }
+            } else {
+                engine.clear_selection();
+                outcome.should_focus = true;
+                reports.push_str(&mouse_report(0, from, true));
+                let at = response
+                    .interact_pointer_pos()
+                    .map_or(from, |pos| report_cell(pos, paint.grid_rect, cell, engine));
+                if at != from {
+                    reports.push_str(&mouse_report(REPORT_MOTION, at, true));
+                }
+                tracker.reported_cell = Some(at);
+                Press::Program
+            };
+            tracker.press = Some(press);
+            owner = tracker.press;
+        }
+    }
+    // A release that never came here, as when the pane was out of sight.
+    if !primary_down {
+        if let (Some(Press::Program), Some(at)) = (tracker.press.take(), tracker.reported_cell) {
+            reports.push_str(&mouse_report(0, at, false));
+        }
+    }
+
+    // Only a program that asked for every motion hears of one with no button.
+    if let Some(pos) = moved.filter(|_| {
+        takes_press
+            && engine.mode().contains(TermMode::MOUSE_MOTION)
+            && has_focus
+            && window_focused
+            && !any_down
+            && response.hovered()
+    }) {
+        let at = report_cell(pos, paint.grid_rect, cell, engine);
+        if tracker.reported_cell != Some(at) {
+            reports.push_str(&mouse_report(REPORT_MOTION + REPORT_NO_BUTTON, at, true));
+            tracker.reported_cell = Some(at);
+        }
+    }
+    owner.unwrap_or(Press::Pane { shift: false })
+}
+
+/// Scrolls while a drag is held past the first or the last row in sight, faster
+/// the further it is, and as fast at any frame rate.
+fn scroll_with_drag(
+    ui: &egui::Ui,
+    pos: egui::Pos2,
+    shown: egui::Rect,
+    row_height: f32,
+    engine: &mut TerminalEngine,
+    carry: &mut f32,
+) {
+    let past = if pos.y < shown.top() {
+        shown.top() - pos.y
+    } else if pos.y > shown.bottom() {
+        shown.bottom() - pos.y
+    } else {
+        *carry = 0.0;
+        return;
+    };
+    let rows = (past / row_height)
+        .abs()
+        .ceil()
+        .min(DRAG_SCROLL_MAX_ROWS_PAST)
+        .copysign(past);
+    let elapsed = ui.input(|input| input.stable_dt).min(0.1);
+    *carry += rows * DRAG_SCROLL_ROWS_PER_SECOND * elapsed;
+    engine.scroll_lines(carry.trunc() as i32);
+    *carry = carry.fract();
+    let more = if past > 0.0 {
+        engine.display_offset() < engine.history_size()
+    } else {
+        engine.display_offset() > 0
+    };
+    if more {
+        ui.ctx().request_repaint();
+    }
 }
 
 /// A drag's selection. With Shift held — the gesture terminals keep for a
@@ -792,12 +1055,14 @@ pub(crate) fn handle_terminal_grid_interaction(
     has_open_modifier: bool,
     has_focus: bool,
     ignored_overlay_rect: Option<egui::Rect>,
+    program_tracks_mouse: bool,
 ) -> TerminalGridInteractionOutcome {
     let mut outcome = TerminalGridInteractionOutcome {
         open_target: None,
         open_context_menu: None,
         open_path_menu: None,
         should_focus: false,
+        reports: String::new(),
     };
 
     // Scrollbar drag/click sits in the thin right strip and consumes pointer
@@ -819,20 +1084,37 @@ pub(crate) fn handle_terminal_grid_interaction(
         }
     }
 
+    // What began on the text goes on over the overlay, and ends there.
+    let from_text = terminal_response.dragged()
+        || terminal_response.drag_stopped()
+        || terminal_response.clicked();
     let pointer_on_overlay = ignored_overlay_rect.is_some_and(|overlay| {
         ui.input(|input| {
-            input
-                .pointer
-                .hover_pos()
-                .is_some_and(|pos| overlay.contains(pos))
-                || input
-                    .pointer
-                    .press_origin()
-                    .is_some_and(|pos| overlay.contains(pos))
-        }) || terminal_response
-            .interact_pointer_pos()
-            .is_some_and(|pos| overlay.contains(pos))
+            let pointer = &input.pointer;
+            let on_it = |pos: Option<egui::Pos2>| pos.is_some_and(|pos| overlay.contains(pos));
+            on_it(pointer.press_origin()) || (!from_text && on_it(pointer.hover_pos()))
+        })
     });
+
+    let press = report_mouse(
+        ui,
+        terminal_response,
+        paint,
+        cell,
+        engine,
+        click_tracker,
+        has_focus,
+        ignored_overlay_rect,
+        program_tracks_mouse,
+        &mut outcome,
+    );
+    let shift = match press {
+        Press::Program => {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            return outcome;
+        }
+        Press::Pane { shift } | Press::Undecided { shift, .. } => shift,
+    };
 
     if !pointer_on_scrollbar && !pointer_on_overlay {
         if paint.hovered_target.is_some() && has_open_modifier {
@@ -841,7 +1123,10 @@ pub(crate) fn handle_terminal_grid_interaction(
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
 
-        if terminal_response.drag_started_by(egui::PointerButton::Primary) {
+        let dragged = terminal_response.dragged_by(egui::PointerButton::Primary);
+        if terminal_response.drag_started_by(egui::PointerButton::Primary)
+            || (dragged && click_tracker.drag_selection_type.is_none())
+        {
             let start_pos = ui
                 .input(|input| input.pointer.press_origin())
                 .or_else(|| terminal_response.interact_pointer_pos())
@@ -849,37 +1134,27 @@ pub(crate) fn handle_terminal_grid_interaction(
             if paint.scrollbar_rect.is_some_and(|s| s.contains(start_pos)) {
                 return outcome;
             }
+            let modifiers = egui::Modifiers { shift, ..modifiers };
             let sel_type = click_tracker.selection_type_for_press(start_pos, modifiers);
             click_tracker.drag_selection_type = Some(sel_type);
+            click_tracker.drag_scroll_carry = 0.0;
             let (point, side) = pointer_to_grid_point(start_pos, paint.grid_rect, cell, engine);
-            start_drag_selection(engine, point, side, sel_type, modifiers);
-            if !has_focus {
-                outcome.should_focus = true;
-            }
-        }
-
-        if terminal_response.dragged_by(egui::PointerButton::Primary) {
-            if click_tracker.drag_selection_type.is_none() {
-                let start_pos = ui
-                    .input(|input| input.pointer.press_origin())
-                    .or_else(|| terminal_response.interact_pointer_pos())
-                    .unwrap_or(paint.shown.min);
-                let sel_type = click_tracker.selection_type_for_press(start_pos, modifiers);
-                click_tracker.drag_selection_type = Some(sel_type);
-                let (point, side) = pointer_to_grid_point(start_pos, paint.grid_rect, cell, engine);
+            // Over a program that has the mouse, Shift is how the pane selects
+            // at all, so there a drag with it is always a selection of its own.
+            let extended = shift
+                && !program_tracks_mouse
+                && engine.has_selection()
+                && engine.extend_selection(point, side);
+            if !extended {
                 start_drag_selection(engine, point, side, sel_type, modifiers);
             }
+            outcome.should_focus |= !has_focus;
+        }
+
+        if dragged {
             if let Some(pos) = terminal_response.interact_pointer_pos() {
-                if pos.y < paint.shown.top() {
-                    let lines = (((paint.shown.top() - pos.y) / cell.y).ceil() as i32).clamp(1, 5);
-                    engine.scroll_lines(lines);
-                    ui.ctx().request_repaint();
-                } else if pos.y > paint.shown.bottom() {
-                    let lines =
-                        (((pos.y - paint.shown.bottom()) / cell.y).ceil() as i32).clamp(1, 5);
-                    engine.scroll_lines(-lines);
-                    ui.ctx().request_repaint();
-                }
+                let carry = &mut click_tracker.drag_scroll_carry;
+                scroll_with_drag(ui, pos, paint.shown, cell.y, engine, carry);
                 let (point, side) = pointer_to_grid_point(pos, paint.grid_rect, cell, engine);
                 engine.update_selection(point, side);
             }
@@ -901,15 +1176,25 @@ pub(crate) fn handle_terminal_grid_interaction(
                     return outcome;
                 }
             }
-            let sel_type = click_tracker.selection_type_for_press(pos, modifiers);
-            if matches!(sel_type, SelectionType::Semantic | SelectionType::Lines) {
-                let (point, side) = pointer_to_grid_point(pos, paint.grid_rect, cell, engine);
-                engine.start_selection(point, side, sel_type);
-            } else {
+            outcome.should_focus |= !has_open_modifier && !has_focus;
+            let (point, side) = pointer_to_grid_point(pos, paint.grid_rect, cell, engine);
+            if matches!(press, Press::Undecided { .. }) {
                 engine.clear_selection();
-            }
-            if !has_open_modifier && !has_focus {
-                outcome.should_focus = true;
+            } else if shift {
+                if !engine.extend_selection(point, side) {
+                    engine.start_pinned_selection(point, side, SelectionType::Simple);
+                }
+                engine.finish_selection();
+            } else {
+                match click_tracker.selection_type_for_press(pos, modifiers) {
+                    ty @ (SelectionType::Semantic | SelectionType::Lines) => {
+                        engine.start_selection(point, side, ty);
+                    }
+                    // Nothing is selected yet: a Shift+click selects from here.
+                    SelectionType::Simple | SelectionType::Block => {
+                        engine.start_pinned_selection(point, side, SelectionType::Simple);
+                    }
+                }
             }
         }
 

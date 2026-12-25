@@ -1131,6 +1131,16 @@ impl PtyTerminalManager {
         readings.mouse
     }
 
+    /// Whether the program in the pane had asked for the mouse when the pane was
+    /// last read, which every output of it leads to. The modes tmux sets on its
+    /// client do not tell: with its `mouse on` it asks for clicks and drags over
+    /// any program.
+    pub(crate) fn program_tracks_mouse(&self, session_id: Uuid) -> bool {
+        self.live
+            .get(&session_id)
+            .is_some_and(|pane| pane.link.readings().mouse.tracking)
+    }
+
     /// Synchronizes `tmux`'s own scrollback history (`#{history_size}`) into the
     /// live `TerminalEngine` whenever new PTY output arrives or on demand.
     pub(crate) fn maybe_sync_history(&self, session_id: Uuid, force: bool) {
