@@ -133807,3 +133807,636 @@ pub(crate) fn rename_399_the_name_sits_inside_its_field() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A full-screen CLI as Claude Code, Codex, Grok Build and OpenCode draw and
+/// scroll their conversation (change 402).
+struct FullScreenCli402 {
+    provider: CliProvider,
+    /// The rows of the conversation, and the turn whose prompt each starts.
+    lines: Vec<(String, Option<usize>)>,
+    prompts: Vec<String>,
+    /// The prompts of the 会話 list.
+    listed: Vec<String>,
+    size: (u16, usize),
+    top: usize,
+    rows_per_notch: usize,
+    /// How many looks at the screen show it as it was before the last input.
+    lag: usize,
+    stale: (usize, JumpScreen),
+    /// The topmost row that was ever on screen.
+    highest: usize,
+    /// Once here on its way up, it goes far beyond.
+    slips_at: Option<usize>,
+}
+
+impl FullScreenCli402 {
+    /// Each turn is a prompt and how many rows its answer has.
+    fn new(provider: CliProvider, turns: &[(&str, usize)]) -> Self {
+        let mark = match provider {
+            CliProvider::Claude => "❯ ",
+            CliProvider::Codex => "› ",
+            CliProvider::Grok => "    ❯ ",
+            _ => "  ┃  ",
+        };
+        let mut lines = vec![("Welcome".to_owned(), None), (String::new(), None)];
+        for (turn, (prompt, answer)) in turns.iter().enumerate() {
+            for (at, line) in prompt.lines().enumerate() {
+                let first = at == 0;
+                let mark = if first { mark } else { "  " };
+                let time = if first && provider == CliProvider::Grok {
+                    format!("{:40}11:34 PM", "")
+                } else {
+                    String::new()
+                };
+                lines.push((format!("{mark}{line}{time}"), first.then_some(turn)));
+            }
+            lines.push((String::new(), None));
+            for row in 0..*answer {
+                lines.push((format!("  answer {turn}, row {row}"), None));
+            }
+            lines.push((String::new(), None));
+        }
+        let mut cli = Self {
+            provider,
+            lines,
+            prompts: turns
+                .iter()
+                .map(|(prompt, _)| (*prompt).to_owned())
+                .collect(),
+            listed: Vec::new(),
+            size: (100, 30),
+            top: 0,
+            rows_per_notch: 2,
+            lag: 0,
+            stale: (0, JumpScreen::default()),
+            highest: usize::MAX,
+            slips_at: None,
+        };
+        cli.top = cli.end();
+        cli.listed = cli.prompts.clone();
+        cli
+    }
+
+    fn view(&self) -> usize {
+        self.size.1 - 5
+    }
+
+    fn end(&self) -> usize {
+        self.lines.len().saturating_sub(self.view())
+    }
+
+    fn opens(&self) -> bool {
+        matches!(self.provider, CliProvider::Claude | CliProvider::Codex)
+    }
+
+    /// The turn whose answer reaches above the screen, where it is pinned.
+    fn pinned(&self) -> Option<usize> {
+        let claude_at_the_end = self.provider == CliProvider::Claude && self.top == self.end();
+        if claude_at_the_end || self.lines[self.top].1.is_some() {
+            return None;
+        }
+        self.lines[..self.top]
+            .iter()
+            .rev()
+            .find_map(|(_, turn)| *turn)
+    }
+
+    fn drawn(&self) -> JumpScreen {
+        let view = self.view();
+        let mut rows: Vec<String> = (self.top..self.top + view)
+            .map(|line| {
+                self.lines
+                    .get(line)
+                    .map_or(String::new(), |(text, _)| text.clone())
+            })
+            .collect();
+        let pinned = self
+            .pinned()
+            .map(|turn| self.prompts[turn].replace('\n', " "));
+        match (self.provider, pinned) {
+            (CliProvider::Claude, Some(pinned)) => rows[0] = format!("❯ {pinned}"),
+            (CliProvider::Codex, Some(pinned)) => rows[0] = format!("› {pinned}"),
+            (CliProvider::Grok, Some(pinned)) => {
+                rows[..7].fill(String::new());
+                rows[1] = "  branch".into();
+                rows[4] = format!("    ❯ {pinned}{:40}11:34 PM", "");
+            }
+            _ => {}
+        }
+        if self.provider == CliProvider::OpenCode {
+            for (at, row) in rows.iter_mut().enumerate() {
+                let pad = " ".repeat(70usize.saturating_sub(row.chars().count()));
+                *row = format!("{row}{pad}side bar {at}");
+            }
+        }
+        if self.opens() && self.top < self.end() {
+            let text = &mut rows[view - 1];
+            *text = text.chars().take(20).collect::<String>() + "      Jump to bottom (click) ↓";
+        }
+        rows.push(String::new());
+        rows.push("─".repeat(usize::from(self.size.0)));
+        rows.push(match self.provider {
+            CliProvider::Claude => "❯ half typed".into(),
+            CliProvider::Codex => "› half typed".into(),
+            CliProvider::Grok => "  │ ❯ half typed".into(),
+            _ => "  ┃  half typed".into(),
+        });
+        rows.push("─".repeat(usize::from(self.size.0)));
+        rows.push("  status".into());
+        screen_402(&rows, self.size.0)
+    }
+
+    fn screen(&mut self) -> JumpScreen {
+        if self.stale.0 > 0 {
+            self.stale.0 -= 1;
+            return self.stale.1.clone();
+        }
+        self.drawn()
+    }
+
+    /// Takes the wheel and clicks. Anything else would be typed into the CLI.
+    fn take(&mut self, bytes: &[u8]) {
+        self.stale = (self.lag, self.drawn());
+        let text = std::str::from_utf8(bytes).unwrap();
+        for report in text.split("\x1b[<").skip(1) {
+            let (values, pressed) = report.split_at(report.len() - 1);
+            let values: Vec<usize> = values.split(';').map(|it| it.parse().unwrap()).collect();
+            let [button, x, y] = values[..] else {
+                panic!("{report:?}")
+            };
+            match (button, pressed) {
+                (64, "M") => {
+                    self.top = self.top.saturating_sub(self.rows_per_notch);
+                    if self.slips_at.is_some_and(|at| self.top <= at) {
+                        self.top /= 3;
+                        self.slips_at = None;
+                    }
+                }
+                (65, "M") => self.top = (self.top + self.rows_per_notch).min(self.end()),
+                (0, "M") => {
+                    assert!(self.opens(), "{:?} was clicked", self.provider);
+                    let row = self.drawn().rows[y - 1].clone();
+                    let clicked = row.columns.iter().position(|at| usize::from(*at) == x - 1);
+                    if y == 1 {
+                        if let Some(turn) = self.pinned() {
+                            let is_it = |(_, it): &(String, Option<usize>)| *it == Some(turn);
+                            self.top = self.lines.iter().position(is_it).unwrap();
+                            // Codex leaves a row above it.
+                            self.top -= usize::from(self.provider == CliProvider::Codex);
+                        }
+                    } else {
+                        let arrow = clicked.and_then(|at| row.text.chars().nth(at));
+                        assert_eq!(arrow, Some('↓'), "{row:?}");
+                        self.top = self.end();
+                    }
+                }
+                (0, "m") => {}
+                _ => panic!("{report:?} was sent"),
+            }
+            self.highest = self.highest.min(self.top);
+        }
+        assert!(text.starts_with("\x1b[<"), "{text:?} would be typed");
+    }
+
+    /// Does what `jump` says until it is over: whether it landed, and how often
+    /// it moved the screen.
+    fn follow(&mut self, mut jump: PromptJump) -> (bool, usize) {
+        let mut waited = Duration::ZERO;
+        let mut moves = 0;
+        self.highest = self.top;
+        for _ in 0..20_000 {
+            let screen = self.screen();
+            match jump.next(screen, waited) {
+                JumpStep::Landed => return (true, moves),
+                JumpStep::Lost => return (false, moves),
+                JumpStep::Look => waited += Duration::from_millis(200),
+                JumpStep::Wheel(bytes) | JumpStep::Click(bytes) => {
+                    self.take(&bytes);
+                    waited = Duration::ZERO;
+                    moves += 1;
+                }
+            }
+        }
+        panic!("the jump never ends");
+    }
+
+    fn jump_to(&mut self, turn: usize) -> (bool, usize) {
+        let prompts: Vec<&str> = self.listed.iter().map(String::as_str).collect();
+        let jump = PromptJump::new(self.provider, &prompts, Some(turn)).unwrap();
+        self.follow(jump)
+    }
+
+    /// The rows of the screen that show the start of `turn`, top first.
+    fn shown_at(&self, turn: usize) -> Option<usize> {
+        let covered = match (self.provider, self.pinned()) {
+            (CliProvider::Grok, Some(_)) => 7,
+            (_, Some(_)) if self.opens() => 1,
+            _ => 0,
+        };
+        let line = self.lines.iter().position(|(_, it)| *it == Some(turn))?;
+        let row = line.checked_sub(self.top)?;
+        (covered..self.view()).contains(&row).then_some(row)
+    }
+}
+
+fn screen_402(rows: &[String], width: u16) -> JumpScreen {
+    let rows = rows.iter().map(|text| {
+        let mut row = JumpRow::default();
+        let mut column = 0;
+        for char in text.chars() {
+            row.text.push(char);
+            row.columns.push(column);
+            column += if ('\u{2e80}'..'\u{ffe7}').contains(&char) {
+                2
+            } else {
+                1
+            };
+        }
+        row
+    });
+    JumpScreen {
+        rows: rows.collect(),
+        width,
+    }
+}
+
+const FULL_SCREEN_CLIS_402: [CliProvider; 4] = [
+    CliProvider::Claude,
+    CliProvider::Codex,
+    CliProvider::Grok,
+    CliProvider::OpenCode,
+];
+
+/// Requests sent again, over several lines, too long for a row, and with
+/// answers from nothing to several screens.
+const TURNS_402: [(&str, usize); 14] = [
+    ("最初の依頼です", 40),
+    ("続けて", 1),
+    ("続けて", 1),
+    ("a request over\ntwo lines", 9),
+    ("続けて", 90),
+    ("続けて確認してください", 2),
+    ("a request over\nthree\nlines", 1),
+    ("fix the login", 0),
+    ("fix the login page", 200),
+    ("続けて", 1),
+    ("fix the login", 3),
+    ("다음 단계로 진행해줘", 25),
+    ("続けて", 60),
+    ("最後の依頼です", 4),
+];
+
+/// Every prompt of the list is found where it was sent, from the end of the
+/// conversation and from wherever the prompt before it left the screen.
+#[test]
+fn jump_402_every_prompt_is_found_where_it_was_sent() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        for (rows_per_notch, lag) in [(1, 0), (2, 1), (3, 0)] {
+            let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+            (cli.rows_per_notch, cli.lag) = (rows_per_notch, lag);
+            let last = TURNS_402.len() - 1;
+            let order = (0..=last).rev().chain([4, 9, 1, last, 0, 12, 2]);
+            for turn in order {
+                let (landed, _) = cli.jump_to(turn);
+                let shown = cli.shown_at(turn);
+                assert!(
+                    landed && shown.is_some(),
+                    "{provider:?} at {rows_per_notch}: turn {turn} {landed} {shown:?}: {:#?}",
+                    cli.drawn()
+                        .rows
+                        .iter()
+                        .map(|row| &row.text)
+                        .collect::<Vec<_>>()
+                );
+                // Its answer is in view, unless the end of the conversation is.
+                assert!(
+                    shown.unwrap() <= 12 || cli.top + 6 >= cli.end(),
+                    "{provider:?} at {rows_per_notch}: turn {turn} in row {shown:?}"
+                );
+            }
+        }
+    }
+}
+
+/// From one prompt to the one before it, the screen does not go by the end.
+#[test]
+fn jump_402_the_next_prompt_up_is_one_step_away() {
+    for provider in [CliProvider::Claude, CliProvider::Codex] {
+        let turns: Vec<(String, usize)> = (0..30)
+            .map(|turn| (format!("request {turn}"), 70))
+            .collect();
+        let turns: Vec<(&str, usize)> = turns
+            .iter()
+            .map(|(sent, rows)| (sent.as_str(), *rows))
+            .collect();
+        let mut cli = FullScreenCli402::new(provider, &turns);
+        assert!(cli.jump_to(6).0);
+        cli.take(b"\x1b[<64;1;1M".repeat(4).as_slice());
+        let (landed, moves) = cli.jump_to(5);
+        assert!(landed && moves <= 2, "{provider:?}: {moves}");
+        assert_eq!(
+            cli.shown_at(5),
+            Some(usize::from(provider == CliProvider::Codex))
+        );
+    }
+}
+
+/// A prompt the CLI no longer shows leaves the conversation at its end, without
+/// going further up than the prompts sent before it.
+#[test]
+fn jump_402_a_prompt_that_is_gone_leaves_the_end_in_view() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+        cli.listed[11] = "only in the list".into();
+        let (landed, _) = cli.jump_to(11);
+        assert!(!landed, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+        let before = cli
+            .lines
+            .iter()
+            .position(|(_, turn)| *turn == Some(9))
+            .unwrap();
+        assert!(
+            cli.highest >= before.saturating_sub(2 * cli.view()),
+            "{provider:?}: {}",
+            cli.highest
+        );
+
+        cli.listed = vec!["cleared away".into()];
+        assert!(!cli.jump_to(0).0, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+    }
+}
+
+/// 「最新へ」 goes all the way back, however far up a jump went.
+#[test]
+fn jump_402_the_end_is_reached_from_anywhere() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+        cli.rows_per_notch = 1;
+        cli.top = 0;
+        let jump = PromptJump::new(provider, &[], None).unwrap();
+        assert!(cli.follow(jump).0, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+    }
+}
+
+/// A CLI that goes much further up than it was asked to is followed again from
+/// the end of the conversation.
+#[test]
+fn jump_402_a_cli_that_slips_is_followed_again() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        for turn in [1, 4, 6, 9] {
+            let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+            let line = cli.lines.iter().position(|(_, it)| *it == Some(turn + 1));
+            cli.slips_at = line.map(|line| line + 1);
+            assert!(cli.jump_to(turn).0, "{provider:?}: {turn}");
+            assert_eq!(cli.slips_at, None, "{provider:?}: {turn}");
+            assert!(cli.shown_at(turn).is_some(), "{provider:?}: {turn}");
+        }
+    }
+}
+
+/// The CLI may show a request more often than the list has it, as when it was
+/// sent twice while the CLI was busy: what was sent before is still found.
+#[test]
+fn jump_402_a_request_the_list_lacks_does_not_end_the_search() {
+    let turns = [
+        ("first", 30),
+        ("続けて", 30),
+        ("look here", 30),
+        ("続けて", 30),
+        ("続けて", 30),
+    ];
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &turns);
+        cli.listed.pop();
+        assert!(cli.jump_to(2).0, "{provider:?}");
+        assert!(cli.shown_at(2).is_some(), "{provider:?}");
+    }
+}
+
+/// The same request sent again after its answer is a prompt of its own, also
+/// where the terminal has no more lines than before. Said twice, it is one.
+#[test]
+fn jump_402_the_same_request_again_is_listed_again() {
+    let root = temporary_directory("jump-402-again");
+    let mut app = test_app(root.join("store.json"));
+    let id = Uuid::new_v4();
+    app.record_prompt_turn(id, "続けて".into());
+    app.record_prompt_turn(id, "続けて".into());
+    assert_eq!(app.session_prompt_turns[&id].len(), 1);
+    app.mark_prompt_turn_completed(id);
+    app.record_prompt_turn(id, "続けて".into());
+    assert_eq!(app.session_prompt_turns[&id].len(), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A CLI that keeps its conversation itself, as `FullScreenCli402`, for a real
+/// pane. It writes down what it is sent.
+const CLI_402: &str = r#"
+import os, re, signal, sys, time, tty
+
+record = open(sys.argv[1], "w", buffering=1)
+lines, starts = [], []
+for turn in range(60):
+    starts.append(len(lines))
+    lines += ["❯ " + ("again" if turn % 5 == 4 else f"request {turn}"), ""]
+    lines += [f"  answer {turn}, row {row}" for row in range(40)] + [""]
+
+def view(): return os.get_terminal_size().lines - 2
+def end(): return len(lines) - view()
+
+top = end()
+def draw(*_):
+    rows = lines[top:top + view()]
+    above = [start for start in starts if start <= top]
+    if top < end():
+        rows[0] = lines[above[-1]]
+        rows[-1] = " " * 20 + "Jump to bottom (click) ↓"
+    shown = "\r\n".join(row + "\x1b[K" for row in rows + ["❯ half typed", "  status"])
+    os.write(1, ("\x1b[H" + shown).encode())
+
+tty.setraw(0)
+os.write(1, b"\x1b[?1049h\x1b[?1000h\x1b[?1006h")
+signal.signal(signal.SIGWINCH, draw)
+draw()
+last = (0, None)
+while True:
+    sent = os.read(0, 65536).decode()
+    for button, x, y, end_of_it in re.findall(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])", sent):
+        if end_of_it == "m": continue
+        if button == "0":
+            now = (time.time(), (x, y))
+            twice = now[0] - last[0] < 0.5 and now[1] == last[1]
+            record.write("double\n" if twice else "click\n")
+            last = now
+            top = [start for start in starts if start <= top][-1] if y == "1" else end()
+        else:
+            top = min(max(top + (3 if button == "65" else -3), 0), end())
+    typed = re.sub(r"\x1b\[<\d+;\d+;\d+[Mm]", "", sent)
+    if typed: record.write(f"typed {typed}\n")
+    draw()
+"#;
+
+/// An app whose one session runs `CLI_402`, with its prompts in the 会話 list,
+/// and the file the CLI writes to.
+fn cli_in_a_pane_402(root: &Path) -> (OperonApp, Session381, Session, PathBuf) {
+    let (program, record) = (root.join("cli.py"), root.join("record"));
+    fs::write(&program, CLI_402).unwrap();
+    let pane = Session381::running(&format!(
+        "exec /usr/bin/python3 '{}' '{}'",
+        program.display(),
+        record.display()
+    ));
+    pane.wait_for("status");
+    let mut app = test_app(root.join("store.json"));
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.agent = "claude".into();
+    session.tmux_name = pane.0.clone();
+    let id = session.id;
+    app.store.sessions.push(session.clone());
+    app.select_session(id);
+    for turn in 0..60 {
+        let again = turn % 5 == 4;
+        let sent = format!("request {turn}");
+        app.record_prompt_turn(id, if again { "again".into() } else { sent });
+    }
+    assert!(within_381(PATIENCE_381, || app
+        .pty_terminals
+        .attach_live_sync_for_test(id, &pane.0, (100, 30))
+        .is_ok()));
+    assert!(within_381(PATIENCE_381, || {
+        let mouse = app.pty_terminals.probe_inner_mouse(id);
+        let drawn = app.pty_terminals.plain_text(id).unwrap_or_default();
+        mouse.alternate && mouse.sgr && drawn.contains("answer 59")
+    }));
+    (app, pane, session, record)
+}
+
+/// The rows a pane shows, once `is_so` holds for them.
+fn shown_402(app: &OperonApp, id: Uuid, is_so: impl Fn(&[&str]) -> bool) {
+    let mut shown = String::new();
+    let came = within_381(PATIENCE_381, || {
+        shown = app.pty_terminals.plain_text(id).unwrap_or_default();
+        is_so(&shown.lines().collect::<Vec<_>>())
+    });
+    assert!(came, "{shown}");
+}
+
+/// A click on a card has the CLI in the pane show that prompt, 「最新へ」 has it
+/// show the end again, and neither types anything into it or clicks twice.
+#[test]
+fn jump_402_a_card_moves_the_cli_in_its_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("jump-402-card");
+        let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+        let id = session.id;
+        let palette = app.store.theme.palette();
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let click_on = |app: &mut OperonApp, label: &str, in_the_pane: bool| {
+            let mut at = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                if let (Some(pos), Some(pressed)) = (at, pressed) {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let output = ctx.run_ui(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if in_the_pane {
+                            let pane = egui::Id::unique(("terminal-pane", id));
+                            let cell = terminal_cell_size(ui);
+                            app.ui_live_pty_terminal_pane(
+                                ui, &session, false, true, pane, 800.0, 600.0, cell, palette,
+                            );
+                        } else {
+                            app.ui_prompt_timeline(ui, palette, id);
+                        }
+                    });
+                });
+                let labels = drawn_text_rects(&output, |text| text.contains(label));
+                at = at.or(labels.first().map(egui::Rect::center));
+            }
+            assert!(at.is_some(), "{label} was not drawn");
+        };
+
+        let is_at = |rows: &[&str], prompt: &str, answer: &str| {
+            let at = rows.iter().position(|row| row.trim_end() == prompt);
+            at.is_some_and(|at| rows[at + 2].trim_end() == answer)
+        };
+        for (label, prompt, answer) in [
+            ("#59 ターン", "❯ request 58", "  answer 58, row 0"),
+            ("#58 ターン", "❯ request 57", "  answer 57, row 0"),
+            ("#60 ターン", "❯ again", "  answer 59, row 0"),
+        ] {
+            click_on(&mut app, label, false);
+            shown_402(&app, id, |rows| is_at(rows, prompt, answer));
+        }
+        app.show_prompt_turn(id, 4);
+        shown_402(&app, id, |rows| is_at(rows, "❯ again", "  answer 4, row 0"));
+        click_on(&mut app, "最新へ", true);
+        shown_402(&app, id, |rows| {
+            rows.iter().any(|row| row.contains("answer 59, row 39"))
+        });
+        let record = fs::read_to_string(&record).unwrap();
+        assert!(record.lines().all(|line| line == "click"), "{record}");
+        assert!(record.lines().count() > 20, "{record}");
+
+        app.session_prompt_turns.get_mut(&id).unwrap()[30].prompt = "gone".into();
+        app.show_prompt_turn(id, 30);
+        app.notice = None;
+        assert!(within_381(PATIENCE_381, || {
+            app.notice_lost_jump();
+            app.notice.is_some()
+        }));
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("この入力は、CLI の画面に残っている会話にありません。")
+        );
+        app.pty_terminals.shutdown_all();
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// Whoever types while the CLI is on its way has it back at once.
+#[test]
+fn jump_402_typing_ends_a_jump() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("jump-402-typing");
+    let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+    app.show_prompt_turn(session.id, 0);
+    let read = || fs::read_to_string(&record).unwrap();
+    assert!(within_381(PATIENCE_381, || read().contains("click")));
+    app.pty_terminals.write_bytes(session.id, b"x");
+    assert!(within_381(PATIENCE_381, || read().contains("typed x")));
+    thread::sleep(Duration::from_millis(1500));
+    let record = read();
+    let (_, after) = record
+        .split_once(
+            "typed x
+",
+        )
+        .unwrap();
+    // One may have been on its way.
+    assert!(after.lines().count() <= 1, "{record}");
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}

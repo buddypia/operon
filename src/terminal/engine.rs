@@ -959,6 +959,31 @@ impl TerminalEngine {
         out
     }
 
+    /// What the program shows now, however far the reader has scrolled.
+    pub(crate) fn jump_screen(&self) -> JumpScreen {
+        let rows = (0..self.screen_lines()).map(|row| {
+            let mut shown = JumpRow::default();
+            let cells = &self.term.grid()[Line(row as i32)];
+            for column in 0..self.columns() {
+                let cell = &cells[Column(column)];
+                let spacers = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+                if cell.flags.intersects(spacers) {
+                    continue;
+                }
+                for char in std::iter::once(&cell.c).chain(cell.zerowidth().into_iter().flatten()) {
+                    shown.text.push(*char);
+                    shown.columns.push(column as u16);
+                }
+            }
+            shown.text.truncate(shown.text.trim_end().len());
+            shown
+        });
+        JumpScreen {
+            rows: rows.collect(),
+            width: self.size.0,
+        }
+    }
+
     /// The cells of one row of the viewport, `viewport_row < screen_lines()`.
     pub(crate) fn visible_row(&self, viewport_row: usize) -> &Row<Cell> {
         &self.term.grid()[Line(viewport_row as i32 - self.display_offset() as i32)]

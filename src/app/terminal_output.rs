@@ -2220,7 +2220,8 @@ impl OperonApp {
                 .with_engine(session_id, |engine| engine.scroll_to_bottom());
             if is_live && is_active {
                 let mouse = self.pty_terminals.probe_inner_mouse(session_id);
-                if mouse.alternate && mouse.tracking {
+                let cli_goes = mouse.alternate && self.move_full_screen_cli(session_id, None);
+                if mouse.alternate && mouse.tracking && !cli_goes {
                     let cols = ((terminal_rect.width() - 16.0) / cell.x.max(1.0))
                         .floor()
                         .max(1.0) as u16;

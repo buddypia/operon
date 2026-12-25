@@ -1,0 +1,13 @@
+# Change 402's evidence. F1: a click on a card moves a full-screen CLI in a real
+# tmux pane, by clicks alone, 「最新へ」 brings it back, and a prompt that is gone is
+# reported. F2: typing ends a move. F3: the search itself, for the four CLIs as
+# they draw. F4: the same request sent again has a card of its own. F1 and F2
+# return at once where there is no tmux. I1 undoes the parts in turn.
+digest: "d6bfa93156012917"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked jump_402_a_card_moves_the_cli_in_its_pane
+  - F2 empirical-test :: cargo test --locked jump_402_typing_ends_a_jump
+  - F3 empirical-test :: cargo test --locked jump_402_
+  - F4 empirical-test :: cargo test --locked jump_402_the_same_request_again_is_listed_again
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/402-conversation-jump/mutations.py
