@@ -26,7 +26,13 @@ pub(crate) fn workspace_inline_name_editor(
     font_size: Option<f32>,
     hint: &str,
 ) -> Option<bool> {
-    let mut text_edit = egui::TextEdit::singleline(input).hint_text(hint);
+    // A margin of its own: egui 0.37 takes a field's from `button_padding`,
+    // which the tab row zeroes, and the name was painted over the border
+    // (change 399).
+    let mut text_edit = egui::TextEdit::singleline(input)
+        .hint_text(hint)
+        .margin(egui::Margin::symmetric(6, 2))
+        .align(egui::Align2::LEFT_CENTER);
     if let Some(size) = font_size {
         text_edit = text_edit.font(egui::FontId::proportional(size));
     }
@@ -73,8 +79,9 @@ pub(crate) fn rename_decision(ui: &egui::Ui, editor: &egui::Response) -> Option<
     }
 }
 
-/// The same editor at either name; return the save/cancel decision so a caller
-/// can finish borrowing row metadata before changing the store.
+/// The same editor at either name, in the 12px both names are drawn in; return
+/// the save/cancel decision so a caller can finish borrowing row metadata
+/// before changing the store.
 pub(crate) fn workspace_session_name_editor(
     ui: &mut egui::Ui,
     input: &mut String,
@@ -87,7 +94,7 @@ pub(crate) fn workspace_session_name_editor(
         needs_focus,
         width,
         CONTROL_HEIGHT_SMALL,
-        None,
+        Some(12.0),
         tr("セッション名"),
     )
 }

@@ -7716,6 +7716,17 @@ impl OperonApp {
                                 any = true;
                                 let title = row_data.title.clone();
                                 let mut rename_finished = None;
+                                let renaming = self.renaming_session == Some(id)
+                                    && !self.rename_in_workspace_tab;
+                                // The name's field is taller than the mark: the
+                                // padding gives way, not the row (change 399).
+                                let line = if renaming {
+                                    CONTROL_HEIGHT_SMALL
+                                } else {
+                                    COLUMN_SESSION_MARK_SIZE
+                                };
+                                let pad_y =
+                                    SIDEBAR_ROW_PAD_Y - (line - COLUMN_SESSION_MARK_SIZE) / 2.0;
                                 // What the row's marks and × sit on.
                                 let row_surface = if self.selected_session == Some(id) {
                                     palette.row_selected
@@ -7740,12 +7751,12 @@ impl OperonApp {
                                             SIDEBAR_ROW_INDENT as i8
                                         },
                                         right: SPACE_XS as i8,
-                                        top: SIDEBAR_ROW_PAD_Y as i8,
-                                        bottom: SIDEBAR_ROW_PAD_Y as i8,
+                                        top: pad_y as i8,
+                                        bottom: pad_y as i8,
                                     })
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
-                                        ui.spacing_mut().interact_size.y = COLUMN_SESSION_MARK_SIZE;
+                                        ui.spacing_mut().interact_size.y = line;
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = SPACE_XS;
                                             if pinned {
@@ -7840,9 +7851,7 @@ impl OperonApp {
                                                     },
                                                 );
                                             }
-                                            if self.renaming_session == Some(id)
-                                                && !self.rename_in_workspace_tab
-                                            {
+                                            if renaming {
                                                 rename_finished = workspace_session_name_editor(
                                                     ui,
                                                     &mut self.rename_input,
@@ -7885,9 +7894,7 @@ impl OperonApp {
                                     .interact(
                                         row.rect,
                                         egui::Id::unique(("workspace-project-session", id)),
-                                        if self.renaming_session == Some(id)
-                                            && !self.rename_in_workspace_tab
-                                        {
+                                        if renaming {
                                             egui::Sense::hover()
                                         } else {
                                             egui::Sense::click_and_drag()

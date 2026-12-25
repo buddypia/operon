@@ -133723,3 +133723,87 @@ fn ios_395_xcode_clears_a_stuck_app_around_every_run() {
         "xcodegen would drop it from the project"
     );
 }
+
+/// Change 399: a rename field drawn over a name keeps its words inside its own
+/// frame. egui 0.37 takes a field's margin from `button_padding`, which the tab
+/// row zeroes, so the name and its selection were painted over the border.
+#[test]
+pub(crate) fn rename_399_the_name_sits_inside_its_field() {
+    let mut column = ArrangedColumn::new("rename-399-field");
+    let ctx = egui::Context::default();
+    apply_interface_metrics(&ctx);
+    let name = "セッション2";
+    let app = &mut column.app;
+    app.page = Page::Sessions;
+    app.show_session_inspector = false;
+    app.session_arrangement.unfolded = vec![column.alpha, column.beta];
+    app.select_session(column.first);
+    let group = app.create_project_group();
+    app.finish_group_rename(false);
+    let session = app
+        .store
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == column.first)
+        .unwrap();
+    session.name = name.into();
+    let session = session.clone();
+    // The session's name at rest, in the column and on its tab.
+    let at_rest = drawn_text_rects(&sidebar_302_settled(app, &ctx), |text| text == name);
+    let mut wrong = Vec::new();
+    for place in ["tab", "column session", "column project", "group"] {
+        app.finish_group_rename(false);
+        app.cancel_project_rename();
+        app.cancel_session_rename();
+        match place {
+            "column project" => {
+                app.begin_project_rename(column.alpha);
+                app.project_rename_input = name.into();
+            }
+            "group" => {
+                app.begin_group_rename(group);
+                app.group_rename_input = name.into();
+            }
+            _ => {
+                app.begin_session_rename(&session);
+                app.rename_in_workspace_tab = place == "tab";
+            }
+        }
+        let out = sidebar_302_settled(app, &ctx);
+        let inset = app.store.theme.palette().inset;
+        // The field is the one frame of the `inset` fill round the name.
+        let (text, field) = drawn_text_rects(&out, |text| text == name)
+            .into_iter()
+            .find_map(|text| {
+                out.shapes.iter().find_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Rect(rect)
+                        if rect.fill == inset
+                            && rect.rect.height() < 2.0 * CONTROL_HEIGHT
+                            && rect.rect.contains(text.center()) =>
+                    {
+                        Some((text, rect.rect))
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| panic!("{place}: no field is drawn"));
+        let inside = text.left() - field.left() >= SPACE_XS
+            && text.top() > field.top()
+            && text.bottom() < field.bottom();
+        let middle = (text.center().y - field.center().y).abs() <= 1.0;
+        // A session's name keeps its size and its line, moved only by the
+        // field's margin.
+        let still = !matches!(place, "tab" | "column session")
+            || at_rest.iter().any(|rest| {
+                (rest.height() - text.height()).abs() < 0.5
+                    && (rest.center().y - text.center().y).abs() <= 1.0
+                    && (rest.left() - text.left()).abs() <= SPACE_SM
+            });
+        if !(inside && middle && still) {
+            wrong.push(format!(
+                "{place}: inside={inside} middle={middle} still={still} {text:?} in {field:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
