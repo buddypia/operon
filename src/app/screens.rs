@@ -8668,7 +8668,7 @@ impl OperonApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = SPACE_SM;
-                for turn in turns.iter().rev() {
+                for (index, turn) in turns.iter().enumerate().rev() {
                     let is_latest = turn.turn == turns_count;
                     let card_fill = if is_latest && !turn.completed {
                         palette.card
@@ -8681,7 +8681,6 @@ impl OperonApp {
                         egui::Stroke::new(1.0_f32, palette.border_subtle)
                     };
 
-                    let mut jump_target = None;
                     let card_response = egui::Frame::default()
                         .fill(card_fill)
                         .stroke(card_stroke)
@@ -8750,29 +8749,71 @@ impl OperonApp {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if card_interact.clicked() {
-                        jump_target = Some(turn.line);
-                    }
-
-                    if let Some(target_line) = jump_target {
-                        self.pty_terminals.maybe_sync_history(session_id, true);
-                        let total_lines = self.terminal_total_lines(session_id);
-                        // The recorded line is only where the buffer ended at
-                        // send time. Scrollback trimmed at the cap, a tmux
-                        // resync, or a reflow on resize all move it, so the
-                        // prompt's own text is looked for first.
-                        let found = self
-                            .pty_terminals
-                            .plain_lines(session_id)
-                            .and_then(|lines| prompt_turn_line(&lines, &turn.prompt, target_line));
-                        let line = found
-                            .unwrap_or(target_line)
-                            .min(total_lines.saturating_sub(1));
-                        let search = self.terminal_search.entry(session_id).or_default();
-                        search.scroll_to = Some(line);
+                        self.show_prompt_turn(session_id, index);
                         ui.ctx().request_repaint();
                     }
                 }
             });
+    }
+
+    /// Has the terminal show where the prompt `index` of the 会話 list was sent.
+    ///
+    /// A full-screen CLI keeps its conversation itself, so it is the CLI that
+    /// goes there (change 402). Any other pane's history is here to scroll.
+    pub(crate) fn show_prompt_turn(&mut self, session_id: Uuid, index: usize) {
+        let turns = self.session_prompt_turns.get(&session_id);
+        let Some(turn) = turns.and_then(|turns| turns.get(index)).cloned() else {
+            return;
+        };
+        if self.pty_terminals.probe_inner_mouse(session_id).alternate {
+            if !self.move_full_screen_cli(session_id, Some(index)) {
+                self.notice_lost_prompt();
+            }
+            return;
+        }
+        self.pty_terminals.maybe_sync_history(session_id, true);
+        let total_lines = self.terminal_total_lines(session_id);
+        // The recorded line is only where the buffer ended at send time.
+        // Scrollback trimmed at the cap, a tmux resync, or a reflow on resize
+        // all move it, so the prompt's own text is looked for first.
+        let found = self
+            .pty_terminals
+            .plain_lines(session_id)
+            .and_then(|lines| prompt_turn_line(&lines, &turn.prompt, turn.line));
+        let line = found
+            .unwrap_or(turn.line)
+            .min(total_lines.saturating_sub(1));
+        let search = self.terminal_search.entry(session_id).or_default();
+        search.scroll_to = Some(line);
+    }
+
+    /// Has a CLI on the alternate screen go to a prompt of the 会話 list, or to
+    /// the end of its conversation. `false` for one that cannot be moved.
+    pub(crate) fn move_full_screen_cli(&mut self, session_id: Uuid, to: Option<usize>) -> bool {
+        let mut sessions = self.store.sessions.iter();
+        let provider = sessions
+            .find(|session| session.id == session_id)
+            .and_then(|session| cli_provider_for_agent(&session.agent));
+        let turns = self.session_prompt_turns.get(&session_id);
+        let turns = turns.map(Vec::as_slice).unwrap_or_default();
+        let prompts: Vec<&str> = turns.iter().map(|turn| turn.prompt.as_str()).collect();
+        // Without the mouse, what is sent would reach it as keys.
+        let mouse = self.pty_terminals.probe_inner_mouse(session_id);
+        let jump = provider
+            .filter(|_| mouse.tracking && mouse.sgr)
+            .and_then(|provider| PromptJump::new(provider, &prompts, to));
+        jump.is_some_and(|jump| self.pty_terminals.jump(session_id, jump))
+    }
+
+    /// Says so when a CLI was asked for a prompt that it no longer shows.
+    pub(crate) fn notice_lost_jump(&mut self) {
+        if self.pty_terminals.take_lost_jump() {
+            self.notice_lost_prompt();
+        }
+    }
+
+    fn notice_lost_prompt(&mut self) {
+        self.notice_briefly(tr("この入力は、CLI の画面に残っている会話にありません。"));
     }
 }
 
