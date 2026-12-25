@@ -132951,7 +132951,9 @@ pub(crate) fn docs_394_the_manuals_say_which_gates_packaging_runs() {
         match line.trim() {
             "if [[ \"$full_mode\" -eq 1 ]]; then" => in_full = true,
             "fi" => in_full = false,
-            gate if gate.starts_with("cargo ") && !gate.starts_with("cargo build") => {
+            // `cargo rustc` is how the universal app is built (change 400).
+            built if built.starts_with("cargo build ") || built.starts_with("cargo rustc ") => {}
+            gate if gate.starts_with("cargo ") => {
                 let gate = gate.trim_end_matches(" 9>&-");
                 if in_full {
                     only_full.push(gate);
