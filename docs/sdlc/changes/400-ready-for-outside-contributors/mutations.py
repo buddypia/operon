@@ -14,13 +14,15 @@ RELEASE = "outside_400_a_release_is_the_app_ci_built_for_its_tag"
 UNIVERSAL = "outside_400_the_universal_app_is_built_for_every_mac_it_says"
 WORKFLOWS = "outside_400_the_workflows_serve_a_fork_without_trusting_it"
 SETTINGS = "outside_400_nobodys_own_settings_are_shared"
-TESTS = [PUBLIC, ASKED, RERUN, WAIT, RELEASE, UNIVERSAL, WORKFLOWS, SETTINGS]
+LANDED = "outside_400_a_landed_record_is_judged_again_only_with_its_evidence"
+TESTS = [PUBLIC, ASKED, RERUN, WAIT, RELEASE, UNIVERSAL, WORKFLOWS, SETTINGS, LANDED]
 CHECKS = [["cargo", "test", "--locked", "--manifest-path", str(ROOT / "Cargo.toml"), "--", *TESTS]]
 
 CHECK = ROOT / "scripts/check-public.py"
 AGAIN = ROOT / "scripts/rerun-unstarted.py"
 PUBLISH = ROOT / "scripts/publish-release.sh"
 PACKAGE = ROOT / "scripts/package-macos.sh"
+OBLIGATIONS = ROOT / "scripts/run-obligations.sh"
 MUTATIONS = {
     "a-home-folder-is-let-through": (CHECK, "    for found in HOME.finditer(text):", "    for found in ():", PUBLIC),
     "a-private-word-is-let-through": (CHECK, "    if private:", "    if False:", PUBLIC),
@@ -52,6 +54,9 @@ MUTATIONS = {
     "one-persons-bundle-id-is-shared": (
         ROOT / "ios/project.yml", "        CODE_SIGN_STYLE: Automatic\n",
         "        CODE_SIGN_STYLE: Automatic\n        PRODUCT_BUNDLE_IDENTIFIER: dev.operon.remote\n", SETTINGS),
+    "a-name-taken-out-runs-old-evidence": (OBLIGATIONS, "([^/]+\\.md|(state|review)", "((state|review)", LANDED),
+    "a-changed-sweep-is-not-run": (OBLIGATIONS, "([^/]+\\.md|(state|review)", "([^/]+\\.(md|py)|(state|review)", LANDED),
+    "a-changed-claim-is-not-run": (OBLIGATIONS, "([^/]+\\.md|(state|review)", "([^/]+\\.md|(state|review|verification)", LANDED),
 }
 
 # No __pycache__ left in scripts/ beside the runner.

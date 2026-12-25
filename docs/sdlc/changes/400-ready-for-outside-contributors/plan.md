@@ -23,6 +23,7 @@
 | `scripts/check-public.py` | What a tracked file may not name, with this checkout's own private words from its git config |
 | `.claude/hooks/gate-commit.sh`, `scripts/change.py`, `docs/sdlc/risk.yaml` | Ask it before the commit, since a push already publishes; the two new scripts join the gate row |
 | `scripts/rerun-unstarted.py`, `.github/workflows/rerun-unstarted.yml`, `scripts/wait-ci.sh` | Start again a run that never had a runner, and go on waiting for it |
+| `scripts/run-obligations.sh`, `scripts/test-landing-gates.sh` | A record that landed earlier runs its evidence again when the evidence changed, not when its words did |
 | `scripts/publish-release.sh`, `.github/workflows/release.yml` | Publish the artifact of the tagged commit, or refuse |
 | `scripts/package-macos.sh` | `--universal`, and the version of `Cargo.toml` |
 | `Cargo.toml`, `Cargo.lock` | 0.2.0, the first version to be published; no dependency moves |
@@ -38,6 +39,11 @@
   Its landing judgement is advice, because the record it asks for is the maintainer's to write.
 - The merge gate stays as it is and asks about CI on a branch of this repository. So a maintainer reads the diff and
   brings it into a branch here; the green run of a fork lands nothing by itself.
+- CI ran the evidence of the eleven landed records this change takes a name out of, and it fails on today's code: a sweep
+  looks for lines that are gone, one record names a test that is gone. Only their prose, state and log had changed. The
+  rule that already spared a record whose state.yaml alone changed now spares these too, or no name could ever be taken
+  out of a landed record. This loosens a gate, so the pull request says it. A changed verification.yaml, sweep, or any
+  other file in the directory still runs all of its evidence.
 - A release takes the app main's CI has built over building it again. What people download is then what was tested, a
   broken package turns main red at the landing and not at the release, and publishing needs no macOS runner.
 - The version goes to 0.2.0 here, so that publishing the first release is a tag and nothing else. The tag is pushed only

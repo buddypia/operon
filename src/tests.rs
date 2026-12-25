@@ -134341,6 +134341,72 @@ fn outside_400_the_workflows_serve_a_fork_without_trusting_it() {
     assert!(ci.contains("scripts/package-macos.sh --universal\n"));
 }
 
+/// Taking names out of records that landed long ago ran their evidence again, on code
+/// that has moved on since: sweeps found nothing to mutate, and a test one of them named
+/// was gone. Words are not evidence. What the evidence is made of still is.
+#[test]
+fn outside_400_a_landed_record_is_judged_again_only_with_its_evidence() {
+    let (fixture, change) = verification_fixture("outside-400-landed", true);
+    let commit = |message: &str| {
+        run_fixture_git(&fixture, &["add", "-A"]);
+        run_fixture_git(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Operon test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        );
+    };
+    let evidence = "digest: \"0000000000000000\"\nobligations:\n  - I1 empirical-measure :: bash scripts/measure-breaks.sh\n";
+    fs::write(change.join("verification.yaml"), evidence).unwrap();
+    fs::write(change.join("mutations.py"), "# the sweep\n").unwrap();
+    for prose in ["spec.md", "approvals.log"] {
+        fs::write(change.join(prose), "somebody\n").unwrap();
+    }
+    // A route that takes any kind of evidence.
+    let state = "state:\n  route: \"docs\"\n  status: \"reviewing\"\n";
+    fs::write(change.join("state.yaml"), state).unwrap();
+    commit("landed");
+    let judged = |branch: &str, edits: &[(&str, &str)]| {
+        run_fixture_git(&fixture, &["checkout", "-q", "-b", branch, "main"]);
+        for (file, text) in edits {
+            fs::write(change.join(file), text).unwrap();
+        }
+        commit(branch);
+        fixture_script(&fixture, "run-obligations.sh", &["main"])
+    };
+
+    let closed = state.replace("reviewing", "done");
+    let words = [
+        ("spec.md", "nobody\n"),
+        ("approvals.log", "nobody\n"),
+        ("state.yaml", &closed),
+    ];
+    let (code, output) = judged("words", &words);
+    assert!(
+        code == 0 && output.contains("検証の中身は変わっていない") && !output.contains("▶"),
+        "{output}"
+    );
+    for (branch, file, text) in [
+        ("line", "verification.yaml", format!("{evidence}# again\n")),
+        ("sweep", "mutations.py", "# another\n".to_owned()),
+        ("beside", "fixture.txt", "read by the sweep\n".to_owned()),
+    ] {
+        let (code, output) = judged(branch, &[words[0], (file, &text)]);
+        assert!(
+            code == 1 && output.contains("❌ I1"),
+            "{file} changed, and its evidence did not run:\n{output}"
+        );
+    }
+    fs::remove_dir_all(&fixture).unwrap();
+}
+
 /// One person's language, answer style, Apple team and bundle ID were in the files
 /// everybody shares. Each has a file of its own that git does not track.
 #[test]

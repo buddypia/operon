@@ -22,7 +22,7 @@
 #
 # There is no field for a finding nobody reproduced, and no verdict. A worry
 # that cannot be turned into a failing test is not evidence of anything.
-digest: "7ae642b0db1ab775"
+digest: "f8dc150a753ad1d6"
 
 obligations:
   - I1 empirical-test :: cargo test --locked outside_400_a_tracked_file_names_no_person_machine_or_account
@@ -33,4 +33,5 @@ obligations:
   - I6 empirical-test :: cargo test --locked outside_400_the_universal_app_is_built_for_every_mac_it_says
   - I7 empirical-test :: cargo test --locked outside_400_the_workflows_serve_a_fork_without_trusting_it
   - I8 empirical-test :: cargo test --locked outside_400_nobodys_own_settings_are_shared
+  - I10 empirical-test :: cargo test --locked outside_400_a_landed_record_is_judged_again_only_with_its_evidence
   - I9 empirical-mutation :: python3 docs/sdlc/changes/400-ready-for-outside-contributors/mutations.py
