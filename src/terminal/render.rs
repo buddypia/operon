@@ -823,8 +823,10 @@ pub(crate) struct TerminalGridInteractionOutcome {
     pub(crate) open_context_menu: Option<egui::Pos2>,
     pub(crate) open_path_menu: Option<(TerminalTargetKind, egui::Pos2)>,
     pub(crate) should_focus: bool,
-    /// What the program is to be told of the mouse.
+    /// What the program is to be told of the button.
     pub(crate) reports: String,
+    /// The same of the pointer alone, with no button held.
+    pub(crate) hover: String,
 }
 
 /// Passes the left button and the pointer on to a program that `tracks` the
@@ -979,7 +981,7 @@ fn report_mouse(
     }) {
         let at = report_cell(pos, paint.grid_rect, cell, engine);
         if tracker.reported_cell != Some(at) {
-            reports.push_str(&mouse_report(REPORT_MOTION + REPORT_NO_BUTTON, at, true));
+            outcome.hover = mouse_report(REPORT_MOTION + REPORT_NO_BUTTON, at, true);
             tracker.reported_cell = Some(at);
         }
     }
@@ -1063,6 +1065,7 @@ pub(crate) fn handle_terminal_grid_interaction(
         open_path_menu: None,
         should_focus: false,
         reports: String::new(),
+        hover: String::new(),
     };
 
     // Scrollbar drag/click sits in the thin right strip and consumes pointer

@@ -24,6 +24,7 @@ RUN_SECONDS = 1800
 #    a sweep runs this once per mutation.
 TESTS = [
     "native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not",
+    "native_403_the_pointer_alone_ends_no_jump",
     "native_403_what_stays_the_panes_own_over_a_program",
     "native_403_the_click_that_gives_the_keyboard_presses_nothing",
     "native_403_a_program_gets_every_click_once",
@@ -111,10 +112,16 @@ MUTATIONS = {
         "native_403_a_drag_goes_on_over_the_button_at_the_corner",
     ),
 }
-# CI has no tmux. There the guard that runs a real pane returns early, and a
-# mutation only it catches would read as uncaught, so those two are swept where
-# tmux exists.
+# CI has no tmux. There the guards that run a real pane return early, and a
+# mutation only they catch would read as uncaught, so those are swept where tmux
+# exists.
 if shutil.which("tmux"):
+    MUTATIONS["the-pointer-alone-ends-a-jump"] = (
+        PANE,
+        "self.pty_terminals.write_hover(session_id, &outcome.hover);",
+        "self.pty_terminals.write_bytes(session_id, outcome.hover.as_bytes());",
+        "native_403_the_pointer_alone_ends_no_jump",
+    )
     MUTATIONS["the-button-never-reaches-the-program"] = (
         PANE,
         ".write_bytes(session_id, outcome.reports.as_bytes());",

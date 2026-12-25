@@ -72,6 +72,9 @@ pub(crate) struct TerminalSearch {
     pub(crate) scroll_to: Option<usize>,
 }
 
+/// How much of a prompt a `PromptTurn` keeps.
+pub(crate) const PROMPT_TURN_CHARS: usize = 300;
+
 /// One user prompt turn recorded for session navigation.
 #[derive(Debug, Clone)]
 pub(crate) struct PromptTurn {
@@ -4690,7 +4693,9 @@ impl OperonApp {
         let line = self.terminal_total_lines(session_id);
         let turns = self.session_prompt_turns.entry(session_id).or_default();
         if let Some(last) = turns.last_mut() {
-            if last.prompt == prompt && last.line == line {
+            // Said twice of one request. A full-screen CLI never adds a line, so
+            // there only the answer tells the same request sent again.
+            if last.prompt == prompt && last.line == line && !last.completed {
                 return;
             }
             last.completed = true;
@@ -4701,7 +4706,7 @@ impl OperonApp {
         }
         turns.push(PromptTurn {
             turn: turn_number,
-            prompt: prompt.chars().take(300).collect(),
+            prompt: prompt.chars().take(PROMPT_TURN_CHARS).collect(),
             timestamp: Instant::now(),
             line,
             completed: false,
@@ -4749,7 +4754,7 @@ impl OperonApp {
                 .or_default()
                 .push(PromptTurn {
                     turn: 1,
-                    prompt: goal.chars().take(300).collect(),
+                    prompt: goal.chars().take(PROMPT_TURN_CHARS).collect(),
                     timestamp: Instant::now(),
                     line,
                     completed: !is_active,
@@ -7364,6 +7369,7 @@ impl eframe::App for OperonApp {
         if let Some(clip) = self.pty_terminals.take_pending_clipboard() {
             ctx.copy_text(clip);
         }
+        self.notice_lost_jump();
         self.drain_terminal_streams();
         self.ensure_hooks_started(ctx);
         self.ensure_handoff_archive_sweep_started();

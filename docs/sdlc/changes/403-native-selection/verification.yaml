@@ -1,8 +1,9 @@
 # Change 403's evidence. F1: Shift+click and a drag past the edge select across
 # screens in a pane of Operon's own, and a program that asked for the mouse gets
-# the button, in a real tmux pane too. F2: the pinned Shift+drag of change 368
+# the button, in a real tmux pane too, while the pointer alone ends no jump of
+# change 402. F2: the pinned Shift+drag of change 368
 # and the selections of change 359 are as they were. I1 undoes each part in turn.
-digest: "9cc12f116873b3fc"
+digest: "1a03ffeb53a0dd92"
 
 obligations:
   - F1 empirical-test :: cargo test --locked native_403

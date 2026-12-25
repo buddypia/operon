@@ -21,6 +21,12 @@ const PTY_ATTACH_COOLDOWN: Duration = Duration::from_millis(1500);
 const PTY_REPAINT_COALESCE: Duration = Duration::from_millis(16);
 const PTY_MOUSE_PROBE_INTERVAL: Duration = Duration::from_millis(250);
 const PTY_HISTORY_SYNC_INTERVAL: Duration = Duration::from_millis(300);
+/// A screen that has stood still this long is taken to be all of an answer to
+/// a jump, and one that never does is read after the longer time.
+const PTY_JUMP_SETTLED: Duration = Duration::from_millis(25);
+const PTY_JUMP_UNSETTLED: Duration = Duration::from_millis(200);
+/// How long a jump may take.
+const PTY_JUMP_LIMIT: Duration = Duration::from_secs(60);
 /// How long tmux may take nothing of what went into a pane that is let go of
 /// before the rest is given up.
 const PTY_INPUT_STALL_LIMIT: Duration = TMUX_PATIENCE;
@@ -59,6 +65,11 @@ struct PaneLink {
     /// Counts what has been drawn into `engine`.
     output_epoch: AtomicU64,
     exited: AtomicBool,
+    /// Counts the jumps begun and whatever a person sent: a jump goes on for
+    /// as long as this is what it was when the jump began.
+    jumps: AtomicU64,
+    /// Set when a jump did not find its prompt.
+    jump_lost: AtomicBool,
     readings: Mutex<PaneReadings>,
     /// When letting go of the pane last got anywhere.
     got_on_at: Mutex<Instant>,
@@ -481,6 +492,55 @@ fn whole_input(bytes: &[u8], room: usize) -> usize {
     escape.map_or(end, |at| from + at)
 }
 
+/// Moves the pane's program to where `jump` leads, for as long as `link.jumps`
+/// is `mine`. Returns whether the jump failed to find its prompt.
+fn run_jump(link: &PaneLink, input: &Sender<PaneInput>, mut jump: PromptJump, mine: u64) -> bool {
+    let began = Instant::now();
+    let is_over = || {
+        link.exited.load(Ordering::Acquire)
+            || link.jumps.load(Ordering::Acquire) != mine
+            || began.elapsed() > PTY_JUMP_LIMIT
+    };
+    let mut asked_at = began;
+    let mut read = link.output_epoch.load(Ordering::Acquire);
+    loop {
+        let screen = link.engine().jump_screen();
+        let step = jump.next(screen, asked_at.elapsed());
+        if is_over() {
+            return false;
+        }
+        match step {
+            JumpStep::Landed => return false,
+            JumpStep::Lost => return true,
+            JumpStep::Look => {}
+            JumpStep::Wheel(bytes) => {
+                (read, asked_at) = (link.output_epoch.load(Ordering::Acquire), Instant::now());
+                if input.send(PaneInput::Typed(Typed::Keys(bytes))).is_err() {
+                    return false;
+                }
+            }
+            JumpStep::Click(bytes) => {
+                (read, asked_at) = (link.output_epoch.load(Ordering::Acquire), Instant::now());
+                let click = [TerminalInput::Bytes(bytes)];
+                if tmux_send_input_within(&link.tmux_name, &click, TMUX_PATIENCE).is_err() {
+                    return true;
+                }
+            }
+        }
+        let looked_at = Instant::now();
+        let mut drawn_at = None;
+        wait_until(is_over, || {
+            let now = link.output_epoch.load(Ordering::Acquire);
+            if now != read {
+                read = now;
+                drawn_at = Some(Instant::now());
+            }
+            looked_at.elapsed() > PTY_JUMP_UNSETTLED
+                || drawn_at.is_some_and(|at| at.elapsed() > PTY_JUMP_SETTLED)
+        });
+    }
+}
+
 /// The clipboard as text. `pbpaste` takes the encoding from the locale, and an
 /// app started from the Finder has none: it printed Korean and Japanese as
 /// question marks (change 381).
@@ -684,6 +744,8 @@ fn spawn_live_pane(
         engine: Mutex::new(TerminalEngine::new_live(cols, rows)),
         output_epoch: AtomicU64::new(0),
         exited: AtomicBool::new(false),
+        jumps: AtomicU64::new(0),
+        jump_lost: AtomicBool::new(false),
         readings: Mutex::default(),
         got_on_at: Mutex::new(Instant::now()),
     });
@@ -1003,6 +1065,16 @@ impl PtyTerminalManager {
         self.queue_input(session_id, PaneInput::Typed(Typed::Keys(bytes.to_vec())))
     }
 
+    /// Queues a report of the pointer with no button held. It asks nothing of
+    /// the program, so unlike all else that is queued it ends no jump: the
+    /// pointer comes back over the pane from the card that began it.
+    pub(crate) fn write_hover(&self, session_id: Uuid, report: &str) {
+        if let Some(pane) = self.live.get(&session_id) {
+            let report = PaneInput::Typed(Typed::Keys(report.as_bytes().to_vec()));
+            let _ = pane.input.send(report);
+        }
+    }
+
     /// Queues what a person typed, and shows the line it goes to: a pane
     /// scrolled back would take the text out of sight.
     pub(crate) fn type_bytes(&mut self, session_id: Uuid, bytes: &[u8]) -> bool {
@@ -1034,9 +1106,35 @@ impl PtyTerminalManager {
     }
 
     fn queue_input(&self, session_id: Uuid, input: PaneInput) -> bool {
-        self.live
-            .get(&session_id)
-            .is_some_and(|pane| pane.input.send(input).is_ok())
+        self.live.get(&session_id).is_some_and(|pane| {
+            pane.link.jumps.fetch_add(1, Ordering::AcqRel);
+            pane.input.send(input).is_ok()
+        })
+    }
+
+    /// Has the pane's program show what `jump` leads to, on a thread of its own:
+    /// each step waits for the program to draw. `false` when there is no pane.
+    pub(crate) fn jump(&mut self, session_id: Uuid, jump: PromptJump) -> bool {
+        self.with_engine(session_id, TerminalEngine::scroll_to_bottom);
+        let Some(pane) = self.live.get(&session_id) else {
+            return false;
+        };
+        let (link, input) = (Arc::clone(&pane.link), pane.input.clone());
+        let mine = link.jumps.fetch_add(1, Ordering::AcqRel) + 1;
+        let repaint = Arc::clone(&self.repaint);
+        thread::spawn(move || {
+            if run_jump(&link, &input, jump, mine) {
+                link.jump_lost.store(true, Ordering::Release);
+                repaint.request();
+            }
+        });
+        true
+    }
+
+    /// Whether a jump failed to find its prompt since this was last asked.
+    pub(crate) fn take_lost_jump(&self) -> bool {
+        let mut links = self.live.values().map(|pane| &pane.link);
+        links.any(|link| link.jump_lost.swap(false, Ordering::AcqRel))
     }
 
     pub(crate) fn resize(&mut self, session_id: Uuid, size: (u16, u16)) -> bool {
