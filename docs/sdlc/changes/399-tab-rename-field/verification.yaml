@@ -1,0 +1,8 @@
+# Change 399's evidence. F1: the name in a rename field, on a tab, a session's
+# row, a project and a group, stays inside its frame and on its line. I1 undoes
+# the margin, the alignment, the size and the row's height in turn.
+digest: "1d8ced7f794d06e5"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked rename_399_the_name_sits_inside_its_field
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/399-tab-rename-field/mutations.py
