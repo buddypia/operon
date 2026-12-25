@@ -6,6 +6,7 @@ keeps — read it before writing a mutation. Rule 4 is the one a copy forgets:
 mutate the claim, not only the counter. Its line in the change's
 verification.yaml is `empirical-mutation`, and CI runs the sweep itself.
 """
+import shutil
 import sys
 from pathlib import Path
 
@@ -43,18 +44,6 @@ ENGINE = ROOT / "src/terminal/engine.rs"
 MANAGER = ROOT / "src/terminal/manager.rs"
 PANE = ROOT / "src/app/terminal_output.rs"
 MUTATIONS = {
-    "the-button-never-reaches-the-program": (
-        PANE,
-        ".write_bytes(session_id, outcome.reports.as_bytes());",
-        ".write_bytes(session_id, b\"\");",
-        "native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not",
-    ),
-    "a-shell-gets-the-mouse-because-tmux-asked": (
-        MANAGER,
-        ".is_some_and(|pane| pane.link.readings().mouse.tracking)",
-        ".is_some()",
-        "native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not",
-    ),
     "a-program-gets-a-press-meant-for-its-history": (
         RENDER,
         "let takes_press = tracks && engine.display_offset() == 0;",
@@ -122,6 +111,22 @@ MUTATIONS = {
         "native_403_a_drag_goes_on_over_the_button_at_the_corner",
     ),
 }
+# CI has no tmux. There the guard that runs a real pane returns early, and a
+# mutation only it catches would read as uncaught, so those two are swept where
+# tmux exists.
+if shutil.which("tmux"):
+    MUTATIONS["the-button-never-reaches-the-program"] = (
+        PANE,
+        ".write_bytes(session_id, outcome.reports.as_bytes());",
+        ".write_bytes(session_id, b\"\");",
+        "native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not",
+    )
+    MUTATIONS["a-shell-gets-the-mouse-because-tmux-asked"] = (
+        MANAGER,
+        ".is_some_and(|pane| pane.link.readings().mouse.tracking)",
+        ".is_some()",
+        "native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not",
+    )
 
 # 5. Nothing below this line is filled in.
 
