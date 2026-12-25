@@ -3,7 +3,7 @@
 # reported. F2: typing ends a move. F3: the search itself, for the four CLIs as
 # they draw. F4: the same request sent again has a card of its own. F1 and F2
 # return at once where there is no tmux. I1 undoes the parts in turn.
-digest: "d6bfa93156012917"
+digest: "6e1fc85842248d2a"
 
 obligations:
   - F1 empirical-test :: cargo test --locked jump_402_a_card_moves_the_cli_in_its_pane

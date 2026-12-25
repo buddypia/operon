@@ -1223,6 +1223,28 @@ impl OperonApp {
         self.terminal_focus_request = running.then_some(session_id);
     }
 
+    /// Opens the session whose notification was clicked, the last one when
+    /// several were. Behind a sheet that holds typed text the click waits for
+    /// the sheet to close: changing project would throw the text away.
+    pub(crate) fn open_clicked_notification(&mut self, ctx: &egui::Context) {
+        if self.sheet_holds_typing() {
+            return;
+        }
+        let Some(session_id) = self
+            .notification_clicks
+            .as_ref()
+            .and_then(|clicks| clicks.try_iter().last())
+        else {
+            return;
+        };
+        // macOS brings the application forward and leaves a window that was
+        // minimised in the Dock.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.close_command_palette();
+        self.open_waiting_session(session_id);
+    }
+
     /// What a pinned row says under its project line: the words that ended the
     /// agent's turn, or that it is waiting on a permission or an answer.
     pub(crate) fn session_attention_line(&self, session_id: Uuid) -> Option<&str> {

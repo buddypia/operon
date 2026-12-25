@@ -820,6 +820,8 @@ pub(crate) struct OperonApp {
     /// when the mechanism is switched off or the socket cannot be opened.
     pub(crate) hook_listener: Option<HookListener>,
     pub(crate) hook_events: Option<Receiver<HookEvent>>,
+    /// The sessions of the notifications the person clicked (change 401).
+    pub(crate) notification_clicks: Option<Receiver<Uuid>>,
     /// What each managed session's hooks last reported. In memory only: a
     /// state nobody has confirmed since the restart is a state the screen is
     /// better placed to answer for.
@@ -1496,6 +1498,7 @@ impl OperonApp {
             applied_terminal_font: None,
             hook_listener: None,
             hook_events: None,
+            notification_clicks: None,
             hook_status: HashMap::new(),
             awaiting_first_request: HashSet::new(),
             attention_since: HashMap::new(),
@@ -4221,7 +4224,7 @@ impl OperonApp {
                     if !reopen_shell
                         || !matches!(session.agent.as_str(), "terminal" | "existing terminal")
                     {
-                        completed.push(session.name.clone());
+                        completed.push((id, session.name.clone()));
                     }
                     if !reopen_shell && !self.setup_sessions.contains(&id) {
                         exited_ids.push(id);
@@ -4309,9 +4312,9 @@ impl OperonApp {
         // Trackers are folded in either way — they are what the session list
         // reads — but only an enabled notification setting may leave the app.
         let notifications_enabled = self.store.notifications_enabled;
-        for body in self.session_activity_notifications(activities) {
+        for (session, body) in self.session_activity_notifications(activities) {
             if notifications_enabled {
-                self.send_notification(body);
+                self.send_notification(session, body);
             }
         }
     }
@@ -4319,7 +4322,7 @@ impl OperonApp {
     pub(crate) fn session_activity_notifications(
         &mut self,
         activities: Vec<(Uuid, AgentActivity)>,
-    ) -> Vec<String> {
+    ) -> Vec<(Uuid, String)> {
         self.session_activity
             .retain(|id, _| activities.iter().any(|(polled, _)| polled == id));
         // A reading nobody has confirmed for half an hour stops speaking for
@@ -4367,7 +4370,7 @@ impl OperonApp {
             };
             let body = activity_notification_body(notice, &session.name, &session.agent);
             self.note_session_activity_change(id);
-            bodies.push(body);
+            bodies.push((id, body));
         }
         bodies
     }
@@ -4603,7 +4606,7 @@ impl OperonApp {
             return;
         };
         let body = activity_notification_body(notice, &session.name, &session.agent);
-        self.send_notification(body);
+        self.send_notification(session_id, body);
     }
 
     /// The conversation the CLI says this terminal is on.
@@ -4780,12 +4783,13 @@ impl OperonApp {
             })
     }
 
-    pub(crate) fn send_notification(&mut self, body: String) {
+    pub(crate) fn send_notification(&mut self, session: Uuid, body: String) {
         let id = Uuid::new_v4();
         self.spawn_background(BackgroundKey::Notification(id), move || {
             BackgroundResult::Notification {
                 id,
-                result: send_macos_notification(APP_NAME, &body).map_err(|error| error.to_string()),
+                result: send_macos_notification(APP_NAME, &body, session)
+                    .map_err(|error| error.to_string()),
             }
         });
     }
@@ -7370,6 +7374,7 @@ impl eframe::App for OperonApp {
         self.ensure_hooks_started(ctx);
         self.ensure_handoff_archive_sweep_started();
         self.drain_hook_events();
+        self.open_clicked_notification(ctx);
         self.persist_diff_comments();
         let dragging = self.is_any_drag_active();
         if !dragging {
