@@ -53,6 +53,18 @@ extern "C" {
     fn objc_msgSend();
     fn objc_autoreleasePoolPush() -> *mut c_void;
     fn objc_autoreleasePoolPop(pool: *mut c_void);
+    fn objc_allocateClassPair(
+        superclass: *mut c_void,
+        name: *const c_char,
+        extra: usize,
+    ) -> *mut c_void;
+    fn objc_registerClassPair(class: *mut c_void);
+    fn class_addMethod(
+        class: *mut c_void,
+        selector: *mut c_void,
+        implementation: *const c_void,
+        types: *const c_char,
+    ) -> bool;
     static _NSConcreteGlobalBlock: c_void;
 }
 
@@ -78,8 +90,14 @@ type MsgSend4 = unsafe extern "C" fn(
 
 enum NativeNotificationAction<'a> {
     CheckBundle,
+    /// Hands clicks to `notification_clicked`; asks for no permission.
+    WatchClicks,
     RequestAuthorization,
-    Send { title: &'a str, body: &'a str },
+    Send {
+        title: &'a str,
+        body: &'a str,
+        session: Uuid,
+    },
 }
 
 unsafe fn to_nsstring(s: &str) -> *mut c_void {
@@ -98,6 +116,239 @@ unsafe fn to_nsstring(s: &str) -> *mut c_void {
         sel_string_with_utf8,
         c_str.as_ptr() as *mut c_void,
     )
+}
+
+/// Where a notification keeps the session it is about.
+const NOTIFICATION_SESSION_KEY: &str = "session";
+
+/// Who hears about a clicked notification, and the window that then has to
+/// draw. Set once, by `listen_for_notification_clicks`.
+static NOTIFICATION_CLICKS: std::sync::Mutex<
+    Option<(std::sync::mpsc::Sender<Uuid>, egui::Context)>,
+> = std::sync::Mutex::new(None);
+
+/// The request macOS is handed for one notification, autoreleased.
+///
+/// # Safety
+/// Inside an autorelease pool, with UserNotifications loaded; `main_bundle` is
+/// an `NSBundle`.
+pub(crate) unsafe fn notification_request(
+    main_bundle: *mut c_void,
+    title: &str,
+    body: &str,
+    session: Uuid,
+) -> Result<*mut c_void> {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_2: MsgSend2 = std::mem::transmute(objc_msgSend as *const ());
+    let cls_content = objc_getClass(c"UNMutableNotificationContent".as_ptr());
+    if cls_content.is_null() {
+        bail!("UNMutableNotificationContent class not available");
+    }
+    let sel_alloc = sel_registerName(c"alloc".as_ptr());
+    let sel_init = sel_registerName(c"init".as_ptr());
+    let content_alloc = msg_send_0(cls_content, sel_alloc);
+    let content = msg_send_0(content_alloc, sel_init);
+    if content.is_null() {
+        bail!("Failed to allocate UNMutableNotificationContent");
+    }
+    let sel_autorelease = sel_registerName(c"autorelease".as_ptr());
+    msg_send_0(content, sel_autorelease);
+
+    let sel_set_title = sel_registerName(c"setTitle:".as_ptr());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    msg_send_1(content, sel_set_title, to_nsstring(title));
+
+    let sel_set_body = sel_registerName(c"setBody:".as_ptr());
+    msg_send_1(content, sel_set_body, to_nsstring(body));
+
+    let user_info = msg_send_2(
+        objc_getClass(c"NSDictionary".as_ptr()),
+        sel_registerName(c"dictionaryWithObject:forKey:".as_ptr()),
+        to_nsstring(&session.to_string()),
+        to_nsstring(NOTIFICATION_SESSION_KEY),
+    );
+    msg_send_1(
+        content,
+        sel_registerName(c"setUserInfo:".as_ptr()),
+        user_info,
+    );
+
+    let cls_sound = objc_getClass(c"UNNotificationSound".as_ptr());
+    if !cls_sound.is_null() {
+        let sel_default_sound = sel_registerName(c"defaultSound".as_ptr());
+        let sound = msg_send_0(cls_sound, sel_default_sound);
+        if !sound.is_null() {
+            let sel_set_sound = sel_registerName(c"setSound:".as_ptr());
+            msg_send_1(content, sel_set_sound, sound);
+        }
+    }
+
+    let sel_path_for_res = sel_registerName(c"pathForResource:ofType:".as_ptr());
+    let name_str = to_nsstring(concat!("operon", "-icon-1024"));
+    let type_str = to_nsstring("png");
+    let icon_path = msg_send_2(main_bundle, sel_path_for_res, name_str, type_str);
+    if !icon_path.is_null() {
+        let cls_url = objc_getClass(c"NSURL".as_ptr());
+        let sel_file_url = sel_registerName(c"fileURLWithPath:".as_ptr());
+        let file_url = msg_send_1(cls_url, sel_file_url, icon_path);
+        if !file_url.is_null() {
+            let cls_attachment = objc_getClass(c"UNNotificationAttachment".as_ptr());
+            if !cls_attachment.is_null() {
+                let sel_attach =
+                    sel_registerName(c"attachmentWithIdentifier:URL:options:error:".as_ptr());
+                let attach_id = to_nsstring("notification-icon");
+                let msg_send_4: MsgSend4 = std::mem::transmute(objc_msgSend as *const ());
+                let attachment = msg_send_4(
+                    cls_attachment,
+                    sel_attach,
+                    attach_id,
+                    file_url,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                if !attachment.is_null() {
+                    let cls_array = objc_getClass(c"NSArray".as_ptr());
+                    let sel_array_with_obj = sel_registerName(c"arrayWithObject:".as_ptr());
+                    let attachments_array = msg_send_1(cls_array, sel_array_with_obj, attachment);
+                    if !attachments_array.is_null() {
+                        let sel_set_attachments = sel_registerName(c"setAttachments:".as_ptr());
+                        msg_send_1(content, sel_set_attachments, attachments_array);
+                    }
+                }
+            }
+        }
+    }
+
+    let req_id_str = Uuid::new_v4().to_string();
+    let req_id = to_nsstring(&req_id_str);
+    let cls_req = objc_getClass(c"UNNotificationRequest".as_ptr());
+    if cls_req.is_null() {
+        bail!("UNNotificationRequest class not available");
+    }
+    let sel_req_with_id = sel_registerName(c"requestWithIdentifier:content:trigger:".as_ptr());
+    let msg_send_3: MsgSend3 = std::mem::transmute(objc_msgSend as *const ());
+    let request = msg_send_3(
+        cls_req,
+        sel_req_with_id,
+        req_id,
+        content,
+        std::ptr::null_mut(),
+    );
+    if request.is_null() {
+        bail!("Failed to allocate UNNotificationRequest");
+    }
+    Ok(request)
+}
+
+/// The session a clicked notification is about; none for one that an Operon
+/// before change 401 left in Notification Center.
+///
+/// # Safety
+/// `response` is a `UNNotificationResponse`.
+unsafe fn notified_session(response: *mut c_void) -> Option<Uuid> {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let is_kind: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+    // A message to nil answers nil, so one check at the end is enough.
+    let mut object = response;
+    for step in [c"notification", c"request", c"content", c"userInfo"] {
+        object = msg_send_0(object, sel_registerName(step.as_ptr()));
+    }
+    let value = msg_send_1(
+        object,
+        sel_registerName(c"objectForKey:".as_ptr()),
+        to_nsstring(NOTIFICATION_SESSION_KEY),
+    );
+    let is_string = is_kind(
+        value,
+        sel_registerName(c"isKindOfClass:".as_ptr()),
+        objc_getClass(c"NSString".as_ptr()),
+    );
+    is_string
+        .then(|| nsstring_to_string(value))
+        .and_then(|session| Uuid::parse_str(&session).ok())
+}
+
+/// `userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:`.
+/// A notification without buttons has one response: it was clicked.
+unsafe extern "C" fn notification_clicked(
+    _this: *mut c_void,
+    _selector: *mut c_void,
+    _center: *mut c_void,
+    response: *mut c_void,
+    completion: *mut c_void,
+) {
+    if let Some(session) = notified_session(response) {
+        if let Ok(listener) = NOTIFICATION_CLICKS.lock() {
+            if let Some((sender, ctx)) = listener.as_ref() {
+                let _ = sender.send(session);
+                ctx.request_repaint();
+            }
+        }
+    }
+    // macOS waits to be told that the response was handled.
+    if !completion.is_null() {
+        let invoke: unsafe extern "C" fn(*mut c_void) =
+            std::mem::transmute((*completion.cast::<BlockLiteral>()).invoke);
+        invoke(completion);
+    }
+}
+
+/// The object macOS tells about clicks. The notification center holds it
+/// weakly, so it is never released.
+///
+/// # Safety
+/// Main thread only: the class is registered on the first call.
+pub(crate) unsafe fn notification_delegate() -> *mut c_void {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let name = c"OperonNotificationDelegate";
+    let mut class = objc_getClass(name.as_ptr());
+    if class.is_null() {
+        class = objc_allocateClassPair(objc_getClass(c"NSObject".as_ptr()), name.as_ptr(), 0);
+        if class.is_null() {
+            return class;
+        }
+        class_addMethod(
+            class,
+            sel_registerName(
+                c"userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:"
+                    .as_ptr(),
+            ),
+            notification_clicked as *const c_void,
+            c"v@:@@@?".as_ptr(),
+        );
+        objc_registerClassPair(class);
+    }
+    let delegate = msg_send_0(class, sel_registerName(c"alloc".as_ptr()));
+    msg_send_0(delegate, sel_registerName(c"init".as_ptr()))
+}
+
+/// Where the sessions of clicked notifications arrive.
+pub(crate) fn listen_for_notification_clicks(
+    ctx: &egui::Context,
+) -> std::sync::mpsc::Receiver<Uuid> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Ok(mut listener) = NOTIFICATION_CLICKS.lock() {
+        *listener = Some((sender, ctx.clone()));
+    }
+    receiver
+}
+
+/// Starts hearing which notification was clicked. Called while the application
+/// is still launching: macOS drops the click that launched it when nobody
+/// listens by the end of that. None outside the bundle, which has no
+/// notifications of its own.
+pub(crate) fn watch_notification_clicks(
+    ctx: &egui::Context,
+) -> Option<std::sync::mpsc::Receiver<Uuid>> {
+    if !is_bundled_app() {
+        return None;
+    }
+    let clicks = listen_for_notification_clicks(ctx);
+    match dispatch_macos_notification_native(NativeNotificationAction::WatchClicks) {
+        Ok(true) => Some(clicks),
+        _ => None,
+    }
 }
 
 unsafe fn dispatch_macos_notification_native_impl(
@@ -138,6 +389,15 @@ unsafe fn dispatch_macos_notification_native_impl(
         if center.is_null() {
             bail!("currentNotificationCenter returned nil");
         }
+        if matches!(action, NativeNotificationAction::WatchClicks) {
+            let delegate = notification_delegate();
+            if delegate.is_null() {
+                bail!("Failed to create the notification delegate");
+            }
+            let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+            msg_send_1(center, sel_registerName(c"setDelegate:".as_ptr()), delegate);
+            return Ok(true);
+        }
 
         let sel_request_auth =
             sel_registerName(c"requestAuthorizationWithOptions:completionHandler:".as_ptr());
@@ -159,101 +419,16 @@ unsafe fn dispatch_macos_notification_native_impl(
         );
 
         match action {
-            NativeNotificationAction::CheckBundle => unreachable!(),
+            NativeNotificationAction::CheckBundle | NativeNotificationAction::WatchClicks => {
+                unreachable!()
+            }
             NativeNotificationAction::RequestAuthorization => Ok(true),
-            NativeNotificationAction::Send { title, body } => {
-                let cls_content = objc_getClass(c"UNMutableNotificationContent".as_ptr());
-                if cls_content.is_null() {
-                    bail!("UNMutableNotificationContent class not available");
-                }
-                let sel_alloc = sel_registerName(c"alloc".as_ptr());
-                let sel_init = sel_registerName(c"init".as_ptr());
-                let content_alloc = msg_send_0(cls_content, sel_alloc);
-                let content = msg_send_0(content_alloc, sel_init);
-                if content.is_null() {
-                    bail!("Failed to allocate UNMutableNotificationContent");
-                }
-                let sel_autorelease = sel_registerName(c"autorelease".as_ptr());
-                msg_send_0(content, sel_autorelease);
-
-                let sel_set_title = sel_registerName(c"setTitle:".as_ptr());
-                let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
-                msg_send_1(content, sel_set_title, to_nsstring(title));
-
-                let sel_set_body = sel_registerName(c"setBody:".as_ptr());
-                msg_send_1(content, sel_set_body, to_nsstring(body));
-
-                let cls_sound = objc_getClass(c"UNNotificationSound".as_ptr());
-                if !cls_sound.is_null() {
-                    let sel_default_sound = sel_registerName(c"defaultSound".as_ptr());
-                    let sound = msg_send_0(cls_sound, sel_default_sound);
-                    if !sound.is_null() {
-                        let sel_set_sound = sel_registerName(c"setSound:".as_ptr());
-                        msg_send_1(content, sel_set_sound, sound);
-                    }
-                }
-
-                let sel_path_for_res = sel_registerName(c"pathForResource:ofType:".as_ptr());
-                let name_str = to_nsstring(concat!("operon", "-icon-1024"));
-                let type_str = to_nsstring("png");
-                let icon_path = msg_send_2(main_bundle, sel_path_for_res, name_str, type_str);
-                if !icon_path.is_null() {
-                    let cls_url = objc_getClass(c"NSURL".as_ptr());
-                    let sel_file_url = sel_registerName(c"fileURLWithPath:".as_ptr());
-                    let file_url = msg_send_1(cls_url, sel_file_url, icon_path);
-                    if !file_url.is_null() {
-                        let cls_attachment = objc_getClass(c"UNNotificationAttachment".as_ptr());
-                        if !cls_attachment.is_null() {
-                            let sel_attach = sel_registerName(
-                                c"attachmentWithIdentifier:URL:options:error:".as_ptr(),
-                            );
-                            let attach_id = to_nsstring("notification-icon");
-                            let msg_send_4: MsgSend4 =
-                                std::mem::transmute(objc_msgSend as *const ());
-                            let attachment = msg_send_4(
-                                cls_attachment,
-                                sel_attach,
-                                attach_id,
-                                file_url,
-                                std::ptr::null_mut(),
-                                std::ptr::null_mut(),
-                            );
-                            if !attachment.is_null() {
-                                let cls_array = objc_getClass(c"NSArray".as_ptr());
-                                let sel_array_with_obj =
-                                    sel_registerName(c"arrayWithObject:".as_ptr());
-                                let attachments_array =
-                                    msg_send_1(cls_array, sel_array_with_obj, attachment);
-                                if !attachments_array.is_null() {
-                                    let sel_set_attachments =
-                                        sel_registerName(c"setAttachments:".as_ptr());
-                                    msg_send_1(content, sel_set_attachments, attachments_array);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let req_id_str = Uuid::new_v4().to_string();
-                let req_id = to_nsstring(&req_id_str);
-                let cls_req = objc_getClass(c"UNNotificationRequest".as_ptr());
-                if cls_req.is_null() {
-                    bail!("UNNotificationRequest class not available");
-                }
-                let sel_req_with_id =
-                    sel_registerName(c"requestWithIdentifier:content:trigger:".as_ptr());
-                let msg_send_3: MsgSend3 = std::mem::transmute(objc_msgSend as *const ());
-                let request = msg_send_3(
-                    cls_req,
-                    sel_req_with_id,
-                    req_id,
-                    content,
-                    std::ptr::null_mut(),
-                );
-                if request.is_null() {
-                    bail!("Failed to allocate UNNotificationRequest");
-                }
-
+            NativeNotificationAction::Send {
+                title,
+                body,
+                session,
+            } => {
+                let request = notification_request(main_bundle, title, body, session)?;
                 let sel_add_req =
                     sel_registerName(c"addNotificationRequest:withCompletionHandler:".as_ptr());
                 msg_send_2(center, sel_add_req, request, std::ptr::null_mut());
@@ -711,11 +886,14 @@ pub(crate) fn request_notification_authorization() {
     }
 }
 
-pub(crate) fn send_macos_notification(title: &str, body: &str) -> Result<()> {
+/// A click on it opens `session`, unless AppleScript had to send it.
+pub(crate) fn send_macos_notification(title: &str, body: &str, session: Uuid) -> Result<()> {
     if is_bundled_app() {
-        if let Ok(true) =
-            dispatch_macos_notification_native(NativeNotificationAction::Send { title, body })
-        {
+        if let Ok(true) = dispatch_macos_notification_native(NativeNotificationAction::Send {
+            title,
+            body,
+            session,
+        }) {
             return Ok(());
         }
     }

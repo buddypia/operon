@@ -410,7 +410,8 @@ only the CLI's "do you trust this folder" question; it approves nothing else.
 
 **Settings → Notifications → Notify when a turn finishes, input is needed, or a session exits**
 shows a macOS notification when an agent finishes a turn, stops on a prompt, or
-exits. macOS asks for permission the first time you turn it on.
+exits. macOS asks for permission the first time you turn it on. Clicking a
+notification opens that session's terminal.
 
 ### Other indicators
 

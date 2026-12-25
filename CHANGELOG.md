@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-25
+## [0.2.0] - 2026-12-26
 
 ### Added
 - A ready-to-run app for Apple Silicon and Intel on the [Releases](https://github.com/buddypia/operon/releases) page (change 400): pushing a version tag publishes the app CI built and checked for that commit. It is not notarized, so the first launch needs System Settings → Privacy & Security → Open Anyway.
@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cleaned up redundant `.tmp/` entry in `.gitignore`.
 
 ### Fixed
+- Clicking a macOS notification opens the terminal of the session it is about (change 401). The notification did not say which session it was for and Operon did not listen for the click, so macOS only brought the window forward on whatever it was showing.
 - Renaming a tab shows the name inside its field (change 399). The name and its selection were drawn over the field's top-left border, because the field took its margin from the tab row, which has none. In the session column, the name also keeps its size and the row its height while it is being renamed.
 - The guides give commands and names that work (change 394). The relay guide's commands for Web Push secrets were refused by `cf` ("Unknown argument: secret") and it gave none for `RELAY_DEPLOY_TOKEN`; the iPhone app and its guide named a pairing button Operon does not have; and the manuals said `scripts/package-macos.sh` runs the test suite, which it does only with `--full`. The relay's tests now dry-run every `cf` command the documents give against the locked `cf`.
 - A paired iPhone lists its projects again when the Mac holds hundreds of sessions (change 390). The workspace snapshot had grown past the relay's 64 KiB frame limit, was refused before it was sent, and the error went nowhere, so the phone said it was connected over an empty list. The snapshot now keeps to 48,000 bytes: every project and group, running sessions first, and the oldest ended ones left out. An event that could not be sent shows its error in Settings → リモート接続, and each line of the remote audit log says when it happened.
