@@ -2,7 +2,7 @@
 # screens in a pane of Operon's own, and a program that asked for the mouse gets
 # the button, in a real tmux pane too. F2: the pinned Shift+drag of change 368
 # and the selections of change 359 are as they were. I1 undoes each part in turn.
-digest: "10aac985399e8014"
+digest: "9cc12f116873b3fc"
 
 obligations:
   - F1 empirical-test :: cargo test --locked native_403

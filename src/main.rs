@@ -145,11 +145,10 @@ fn main() -> eframe::Result<()> {
             if !sys::install_text_input(&creation.egui_ctx) {
                 eprintln!("Operon: the keyboard is read through winit (view not recognised)");
             }
-            Ok(Box::new(OperonApp::new_with_instance_locks(
-                instance_locks,
-                migration,
-                command_path_notice,
-            )))
+            let mut app =
+                OperonApp::new_with_instance_locks(instance_locks, migration, command_path_notice);
+            app.notification_clicks = watch_notification_clicks(&creation.egui_ctx);
+            Ok(Box::new(app))
         }),
     );
     // `on_exit` already did this when eframe ran it; a second call is a no-op.

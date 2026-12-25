@@ -6036,7 +6036,7 @@ pub(crate) fn detects_unbundled_environment_for_macos_notifications() {
 }
 #[test]
 pub(crate) fn notification_dispatch_succeeds_in_unbundled_environment_via_fallback() {
-    let res = send_macos_notification("Operon Test", "Notification fallback test");
+    let res = send_macos_notification("Operon Test", "Notification fallback test", Uuid::nil());
     assert!(res.is_ok(), "Notification failed: {:?}", res.err());
 }
 /// Screens captured from the three supported CLIs running in tmux. Each
@@ -9897,7 +9897,13 @@ pub(crate) fn announces_a_finished_turn_once_per_managed_session() {
     ] {
         announced.extend(app.session_activity_notifications(vec![(session_id, activity)]));
     }
-    assert_eq!(announced, vec!["Claude Code が完了しました: auth refactor"]);
+    assert_eq!(
+        announced,
+        vec![(
+            session_id,
+            "Claude Code が完了しました: auth refactor".to_owned()
+        )]
+    );
     // A session that is gone stops being tracked rather than accumulating.
     app.session_activity_notifications(Vec::new());
     assert!(app.session_activity.is_empty());
@@ -33329,7 +33335,9 @@ pub(crate) fn an_unsafe_early_in_a_long_diff_is_seen_by_a_grep_that_stops_there(
     fs::set_permissions(&grep, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let long = "// a line that adds nothing\n".repeat(20_000);
-    let raw = "fn raw() { unsafe {} }\n";
+    // The brace is an escape so that `unsafe_blocks` in harness-metrics.sh,
+    // which greps the source, counts code alone (change 401).
+    let raw = "fn raw() { unsafe \u{7b}} }\n";
     for (first, broken, wanted) in [
         ("fn sound() {}\n", "", Some(0)),
         (raw, "", Some(1)),
@@ -133806,6 +133814,221 @@ pub(crate) fn rename_399_the_name_sits_inside_its_field() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// --- change 401: a clicked notification opens its session ---------------------
+
+/// A block as clang lays it out, with the flag its call sets.
+#[repr(C)]
+struct Notification401Block {
+    isa: *const std::ffi::c_void,
+    flags: i32,
+    reserved: i32,
+    invoke: unsafe extern "C" fn(*mut Notification401Block),
+    descriptor: *const std::ffi::c_void,
+    called: bool,
+}
+
+unsafe extern "C" fn notification_401_called(block: *mut Notification401Block) {
+    (*block).called = true;
+}
+
+/// The request inside the response below.
+static NOTIFICATION_401_REQUEST: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn notification_401_itself(
+    response: TextInput391Object,
+    _: TextInput391Object,
+) -> TextInput391Object {
+    response
+}
+
+extern "C" fn notification_401_request(
+    _: TextInput391Object,
+    _: TextInput391Object,
+) -> TextInput391Object {
+    NOTIFICATION_401_REQUEST.load(Ordering::SeqCst) as TextInput391Object
+}
+
+/// The request Operon hands to macOS comes back in a click, through the object
+/// macOS calls: the click reports the session, wakes the window, and tells
+/// macOS that it was handled. Only the response is this test's own, because
+/// macOS alone can make one.
+#[test]
+pub(crate) fn notification_401_a_click_reports_the_session_it_was_sent_for() {
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> TextInput391Object;
+        fn objc_autoreleasePoolPop(pool: TextInput391Object);
+    }
+    type Get = unsafe extern "C" fn(TextInput391Object, TextInput391Object) -> TextInput391Object;
+    type Click = unsafe extern "C" fn(
+        TextInput391Object,
+        TextInput391Object,
+        TextInput391Object,
+        TextInput391Object,
+        *mut Notification401Block,
+    );
+    let session = Uuid::new_v4();
+    let ctx = egui::Context::default();
+    let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wakes = Arc::clone(&woken);
+    ctx.set_request_repaint_callback(move |_| wakes.store(true, Ordering::SeqCst));
+    let clicks = sys::listen_for_notification_clicks(&ctx);
+    let mut handled = Notification401Block {
+        isa: std::ptr::null(),
+        flags: 0,
+        reserved: 0,
+        invoke: notification_401_called,
+        descriptor: std::ptr::null(),
+        called: false,
+    };
+    // SAFETY: the framework is loaded before its classes are asked for, and the
+    // pool holds what they return. The response's class is made here, once,
+    // under a name of its own, and its two methods take what `objc_msgSend`
+    // passes them. The block outlives the call that is handed it.
+    unsafe {
+        let framework = c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
+        assert!(!libc::dlopen(framework.as_ptr(), libc::RTLD_LAZY).is_null());
+        let pool = objc_autoreleasePoolPush();
+        let get: Get = std::mem::transmute(objc_msgSend as *const ());
+        let click: Click = std::mem::transmute(objc_msgSend as *const ());
+        let bundle = get(
+            objc_getClass(c"NSBundle".as_ptr()),
+            sel_registerName(c"mainBundle".as_ptr()),
+        );
+        let request = sys::notification_request(bundle, "Operon", "body", session).unwrap();
+        NOTIFICATION_401_REQUEST.store(request as usize, Ordering::SeqCst);
+
+        let class = objc_allocateClassPair(
+            objc_getClass(c"NSObject".as_ptr()),
+            c"OperonNotification401Response".as_ptr(),
+            0,
+        );
+        assert!(!class.is_null());
+        for (name, implementation) in [
+            (
+                c"notification",
+                notification_401_itself as *const std::ffi::c_void,
+            ),
+            (
+                c"request",
+                notification_401_request as *const std::ffi::c_void,
+            ),
+        ] {
+            let selector = sel_registerName(name.as_ptr());
+            assert!(class_addMethod(
+                class,
+                selector,
+                implementation,
+                c"@@:".as_ptr()
+            ));
+        }
+        objc_registerClassPair(class);
+        let response = class_createInstance(class, 0);
+        let clicked =
+            c"userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:";
+        click(
+            sys::notification_delegate(),
+            sel_registerName(clicked.as_ptr()),
+            std::ptr::null_mut(),
+            response,
+            &mut handled,
+        );
+        object_dispose(response);
+        objc_autoreleasePoolPop(pool);
+    }
+    assert_eq!(clicks.try_iter().collect::<Vec<_>>(), vec![session]);
+    assert!(woken.load(Ordering::SeqCst), "the window was not woken");
+    assert!(handled.called, "macOS was not told the click was handled");
+
+    // Only macOS can call the object, once the bundled app has registered it.
+    let source = include_str!("sys.rs");
+    assert!(source
+        .contains(r#"msg_send_1(center, sel_registerName(c"setDelegate:".as_ptr()), delegate);"#));
+    assert!(include_str!("main.rs")
+        .contains("app.notification_clicks = watch_notification_clicks(&creation.egui_ctx);"));
+}
+
+/// The click opens the session wherever the person was: another project, a page
+/// without terminals, the palette open, the window minimised.
+#[test]
+pub(crate) fn notification_401_a_click_opens_the_sessions_terminal() {
+    let root = temporary_directory("notification-401");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let other = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other,
+        path: root.join("other"),
+        name: "other".to_owned(),
+        added_at: now(),
+    });
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == second)
+        .unwrap()
+        .project_id = other;
+    app.open_session_in_terminal(first);
+    app.page = Page::Home;
+    app.open_command_palette();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.notification_clicks = Some(receiver);
+    let frame = |app: &mut OperonApp| {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.open_clicked_notification(ui.ctx());
+        });
+        // egui asks for its theme on a context's first frame.
+        let mut commands = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone();
+        commands.retain(|command| !matches!(command, egui::ViewportCommand::SetTheme(_)));
+        commands
+    };
+
+    // No click moves nothing.
+    assert_eq!(frame(&mut app), vec![]);
+    assert_eq!((app.page, app.selected_session), (Page::Home, Some(first)));
+
+    sender.send(first).unwrap();
+    sender.send(second).unwrap();
+    let commands = frame(&mut app);
+    assert!(app.is_session_on_screen(second), "the last click wins");
+    assert_eq!(app.workspace_project, Some(other));
+    assert_eq!(app.terminal_focus_request, Some(second));
+    assert!(!app.command_palette_open, "the palette covers the terminal");
+    assert_eq!(
+        commands,
+        vec![
+            egui::ViewportCommand::Minimized(false),
+            egui::ViewportCommand::Focus
+        ]
+    );
+
+    // A request being typed is not thrown away: the click waits for the sheet.
+    app.launch_sheet_open = true;
+    sender.send(first).unwrap();
+    assert_eq!(frame(&mut app), vec![]);
+    assert!(app.is_session_on_screen(second));
+    app.launch_sheet_open = false;
+    frame(&mut app);
+    assert!(app.is_session_on_screen(first));
+
+    // A session whose record is gone leaves the screen as it was.
+    sender.send(Uuid::new_v4()).unwrap();
+    frame(&mut app);
+    assert!(app.is_session_on_screen(first));
+
+    let logic = include_str!("app.rs")
+        .split_once("fn logic(&mut self, ctx: &egui::Context")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .map(|(body, _)| body)
+        .expect("the frame's logic");
+    assert!(logic.contains("self.open_clicked_notification(ctx);"));
+    fs::remove_dir_all(&root).ok();
 }
 
 // --- change 403: a pane selects the way a native terminal does ---------------
