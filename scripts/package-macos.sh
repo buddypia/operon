@@ -102,9 +102,17 @@ if [[ "$universal_mode" -eq 1 ]]; then
   # Both name their target, so they build in target/<target>/ and the setting
   # below leaves this Mac's own target/release as it is.
   export MACOSX_DEPLOYMENT_TARGET="$minimum_macos"
+  # Compiled for an older macOS than its SDK, llama.cpp asks at run time which
+  # one it is on, and the function it asks is in clang's own runtime. rustc
+  # links without that, so the link names it.
+  clang_runtime="$(cc --print-resource-dir)/lib/darwin/libclang_rt.osx.a"
+  if [[ ! -f "$clang_runtime" ]]; then
+    echo "clang's runtime is not at $clang_runtime" >&2
+    exit 1
+  fi
   slices=()
   for target in "${universal_targets[@]}"; do
-    cargo build --release --locked --target "$target" 9>&-
+    cargo rustc --release --locked --target "$target" -- -C "link-arg=$clang_runtime" 9>&-
     slices+=("$repo_root/target/$target/release/operon")
   done
   binary="$staging_root/operon"

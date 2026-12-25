@@ -44,6 +44,8 @@ MUTATIONS = {
     "a-dry-run-publishes": (PUBLISH, 'if [ "$dry_run" -eq 1 ]; then', "if false; then", RELEASE),
     "the-app-needs-the-runners-macos": (
         PACKAGE, '  export MACOSX_DEPLOYMENT_TARGET="$minimum_macos"\n', "", UNIVERSAL),
+    "the-app-is-linked-without-clangs-runtime": (
+        PACKAGE, ' -- -C "link-arg=$clang_runtime"', "", UNIVERSAL),
     "a-strangers-code-gets-our-token": (
         ROOT / ".github/workflows/outside-pr.yml", "  pull_request:\n", "  pull_request_target:\n", WORKFLOWS),
     "ci-does-not-ask": (

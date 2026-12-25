@@ -134251,14 +134251,27 @@ fn outside_400_the_universal_app_is_built_for_every_mac_it_says() {
     let (code, said) = outside_400_run(&root, &bin, "bash", &["-c", &command]);
     assert_eq!(code, Some(42), "{said}");
     let calls = fs::read_to_string(root.join("calls")).unwrap();
+    // Without clang's runtime the link of what llama.cpp asks an older macOS fails.
+    let clang = Command::new("cc")
+        .arg("--print-resource-dir")
+        .output()
+        .unwrap()
+        .stdout;
+    let runtime = format!(
+        "{}/lib/darwin/libclang_rt.osx.a",
+        String::from_utf8(clang).unwrap().trim()
+    );
+    let built = |target: &str| {
+        format!("rustc --release --locked --target {target} -- -C link-arg={runtime}|12.0")
+    };
     assert_eq!(
         calls
             .lines()
-            .skip_while(|call| !call.starts_with("build"))
+            .skip_while(|call| !call.starts_with("rustc"))
             .collect::<Vec<_>>(),
         [
-            "build --release --locked --target aarch64-apple-darwin|12.0",
-            "build --release --locked --target x86_64-apple-darwin|12.0",
+            &built("aarch64-apple-darwin"),
+            &built("x86_64-apple-darwin"),
             "slice aarch64-apple-darwin/release/operon",
             "slice x86_64-apple-darwin/release/operon",
         ]
