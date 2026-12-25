@@ -31273,6 +31273,7 @@ fn change_record_fixture(label: &str) -> PathBuf {
             "state:\n  route: \"docs\"\n  status: \"done\"\n",
         ),
         ("scripts/check-bands.sh", "exit 0\n"),
+        ("scripts/check-public.py", ""),
         ("src/i18n.rs", "// lost\n"),
         ("src/tests.rs", &suite),
     ] {
@@ -38939,7 +38940,7 @@ trust_level = \"trusted\"
     // looks for, and the hook is registered, never trusted and never fires.
     // Measured with the crate the suite uses before this was written.
     for (label, key) in [
-        ("引用符", "/home/say \"hi\"/hooks.json:stop:1:0"),
+        ("引用符", "/home/me \"hi\"/hooks.json:stop:1:0"),
         ("バックスラッシュ", "/home/a\\bc/hooks.json:stop:1:0"),
         ("改行", "/home/a\nb/hooks.json:stop:1:0"),
     ] {
@@ -59882,7 +59883,7 @@ pub(crate) fn ci_runs_on_the_branches_the_merge_gate_asks_about() {
     assert!(
         package_job
             .lines()
-            .any(|line| line == "    if: github.ref == 'refs/heads/main'"),
+            .any(|line| line == "    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'"),
         "ci.yml の package ジョブが main 以外のブランチでも走り、並列 worktree の macOS ランナー枠を消費しています:\n{package_job}"
     );
     let script = fs::read_to_string(root.join("scripts/ci-verified.sh")).unwrap();
@@ -60261,9 +60262,9 @@ pub(crate) fn ci_and_weekly_scan_minimize_macos_runner_demand() {
     assert!(
         package
             .iter()
-            .any(|line| line == "if: github.ref == 'refs/heads/main'")
+            .any(|line| line == "if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'")
             && package.iter().any(|line| line == "needs: test"),
-        "ci.yml の package ジョブは main 限定かつ needs: test で直列化する必要があります: {package:?}"
+        "ci.yml の package ジョブは main か手動の起動に限り、 needs: test で直列化する必要があります: {package:?}"
     );
 
     let test_job = job_lines(&ci, "test");
@@ -133806,4 +133807,584 @@ pub(crate) fn rename_399_the_name_sits_inside_its_field() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Change 400. A script of `scripts/` as someone outside runs it: from `root`,
+/// with `bin` before everything else and none of this session's git pointers.
+fn outside_400_run(
+    root: &Path,
+    bin: &Path,
+    program: &str,
+    arguments: &[&str],
+) -> (Option<i32>, String) {
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = forget_inherited_repository(&mut Command::new(program))
+        .args(arguments)
+        .current_dir(root)
+        .env("PATH", path)
+        .env("OUTSIDE_400", root)
+        .env("OPERON_CI_POLL_SECONDS", "0")
+        .env_remove("MACOSX_DEPLOYMENT_TARGET")
+        .output()
+        .unwrap();
+    (output.status.code(), both_streams(&output))
+}
+
+fn outside_400_tool(bin: &Path, name: &str, body: &str) {
+    fs::create_dir_all(bin).unwrap();
+    fs::write(bin.join(name), body).unwrap();
+    fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Change 105 took a user name out of this public repository by hand, and 46
+/// later changes put it back. The names below are put together here, or this
+/// file would be what the script refuses.
+#[test]
+fn outside_400_a_tracked_file_names_no_person_machine_or_account() {
+    let root = temporary_directory("outside-400-public");
+    let script = "scripts/check-public.py";
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(script),
+        root.join(script),
+    )
+    .unwrap();
+    git_in(&root, &["init", "-q", "--initial-branch=main"]);
+    let ask = || {
+        git_in(&root, &["add", "-A"]);
+        outside_400_run(&root, &root.join("none"), "python3", &[script])
+    };
+    let notice = ["Copyright taro", "@fonts.co.jp"].concat();
+    for (path, text) in [
+        (
+            "paths.md",
+            "/Users/me/dev ~/dev /home/runner/work /Users/<name>/x",
+        ),
+        (
+            "mail.md",
+            "a@example.com test@example.invalid git@github.com icon@2x.png",
+        ),
+        ("prompt.md", "person@mac dev % ls"),
+        (
+            "relay.md",
+            "https://operon-remote-relay.<subdomain>.workers.dev https://relay.example.workers.dev",
+        ),
+        ("LICENSE-font.txt", notice.as_str()),
+        ("project.yml", "DEVELOPMENT_TEAM: \"\""),
+    ] {
+        fs::write(root.join(path), text).unwrap();
+    }
+    assert_eq!(ask(), (Some(0), String::new()));
+
+    let team = ["DEVELOPMENT_", "TEAM"].concat();
+    let leaks = [
+        ("home.py", ["/Us", "ers/taro/dev"].concat()),
+        ("linux.md", ["see /ho", "me/taro/dev"].concat()),
+        (
+            "terminal.txt",
+            ["taro", "@Taros-MacBook-Pro dev %"].concat(),
+        ),
+        ("author.md", ["taro.y", "@gmail.com"].concat()),
+        ("config.md", ["https://relay.taro", ".workers.dev"].concat()),
+        ("project.pbxproj", format!("{team} = AB12CD34EF;")),
+    ];
+    for (path, text) in &leaks {
+        fs::write(root.join(path), text).unwrap();
+    }
+    let (code, said) = ask();
+    assert_eq!(code, Some(1), "{said}");
+    for (path, _) in &leaks {
+        assert_eq!(
+            said.matches(&format!("{path}:1: ")).count(),
+            1,
+            "{path}: {said}"
+        );
+        fs::remove_file(root.join(path)).unwrap();
+    }
+
+    // A word only this clone knows, which the answer must not publish either.
+    fs::write(root.join("notes.md"), "as in Secret-Client/app\n").unwrap();
+    assert_eq!(ask().0, Some(0));
+    git_in(
+        &root,
+        &["config", "--add", "operon.privateWord", "secret-client"],
+    );
+    let (code, said) = ask();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("notes.md:1") && !said.to_lowercase().contains("secret-client"),
+        "{said}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A push makes a branch public, so what CI refuses is refused before the commit
+/// too, and named by the check a session runs before it.
+#[test]
+fn outside_400_a_commit_and_the_change_check_ask_what_may_be_public() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = change_record_fixture("outside-400-commit");
+    for path in [
+        "scripts/check-public.py",
+        ".githooks/reference-transaction",
+        ".githooks/installed/reference-transaction",
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::copy(source.join(path), root.join(path)).unwrap();
+    }
+    fs::write(root.join("notes.md"), ["/Us", "ers/taro/dev\n"].concat()).unwrap();
+    git_in(&root, &["add", "-A"]);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let (code, said) = bash_guard_answer(
+        &source.join(".claude/hooks/gate-commit.sh"),
+        &root,
+        &path,
+        &bash_call("git commit -m notes"),
+    );
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("scripts/check-public.py") && said.contains("notes.md:1"),
+        "{said}"
+    );
+    let (code, said) = run_change(&root, &["check"]);
+    assert!(code != 0 && said.contains("notes.md:1"), "{code}: {said}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A `gh` that answers the API from files and says a rerun has begun once it was
+/// asked for one. Run 7 is the one judged; `jobs` are its jobs.
+fn outside_400_github(label: &str, jobs: serde_json::Value, attempt: u32, tip: &str) -> PathBuf {
+    let root = temporary_directory(label);
+    outside_400_tool(
+        &root.join("bin"),
+        "gh",
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> \"$OUTSIDE_400/calls\"\n\
+         case \"$*\" in\n\
+         *'-X POST') touch \"$OUTSIDE_400/begun\"; echo '{}'; exit 0 ;;\n\
+         'run list '*) echo 7; exit 0 ;;\n\
+         'run watch '*) [ -e \"$OUTSIDE_400/begun\" ]; exit ;;\n\
+         esac\n\
+         name=$(printf '%s' \"$2\" | sed 's,^repos/{owner}/{repo}/,,; s,?.*,,' | tr / _)\n\
+         [ -e \"$OUTSIDE_400/begun\" ] && [ -e \"$OUTSIDE_400/$name.begun\" ] && name=$name.begun\n\
+         cat \"$OUTSIDE_400/$name\"\n",
+    );
+    let run = |id: u32, attempt: u32, status: &str| {
+        serde_json::json!({
+            "id": id, "name": "CI", "status": status, "conclusion": "failure",
+            "run_attempt": attempt, "head_branch": "main", "head_sha": "abc",
+            "head_repository": { "full_name": "someone/operon" },
+        })
+    };
+    let failed = serde_json::json!([{ "name": "test", "conclusion": "failure", "runner_id": 5, "steps": [{}] }]);
+    for (name, answer) in [
+        (
+            "actions_runs",
+            serde_json::json!({ "workflow_runs": [run(8, 1, "completed"), run(7, attempt, "completed")] }),
+        ),
+        ("actions_runs_7", run(7, attempt, "completed")),
+        ("actions_runs_7.begun", run(7, attempt + 1, "in_progress")),
+        ("actions_runs_7_jobs", serde_json::json!({ "jobs": jobs })),
+        ("actions_runs_8_jobs", serde_json::json!({ "jobs": failed })),
+        (
+            "repos_someone_operon_git_matching-refs_heads_main",
+            serde_json::json!([
+                { "ref": "refs/heads/main", "object": { "sha": tip } },
+                { "ref": "refs/heads/main-2", "object": { "sha": "other" } },
+            ]),
+        ),
+    ] {
+        fs::write(root.join(name), answer.to_string()).unwrap();
+    }
+    root
+}
+
+/// Twelve red runs of main had ended without a runner and nobody started them
+/// again. A run is started again only for that, and never one whose own job failed.
+#[test]
+fn outside_400_only_a_run_without_a_runner_is_started_again() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/rerun-unstarted.py");
+    let script = script.to_str().unwrap();
+    let dropped = serde_json::json!({ "name": "test", "conclusion": "cancelled", "runner_id": 0, "steps": [] });
+    let waiting = serde_json::json!({ "name": "package", "conclusion": "skipped", "runner_id": 0, "steps": [] });
+    let passed = serde_json::json!({ "name": "checks", "conclusion": "success", "runner_id": 5, "steps": [{}] });
+    let failed = serde_json::json!({ "name": "audit", "conclusion": "failure", "runner_id": 6, "steps": [{}] });
+    let unstarted = serde_json::json!([dropped, waiting, passed]);
+    let asked = |root: &Path, arguments: &[&str]| {
+        let mut all = vec![script];
+        all.extend(arguments);
+        let (code, said) = outside_400_run(root, &root.join("bin"), "python3", &all);
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        let begun: Vec<String> = calls
+            .lines()
+            .filter(|call| call.contains("POST"))
+            .map(str::to_owned)
+            .collect();
+        (code, begun, said)
+    };
+    let again = "api repos/{owner}/{repo}/actions/runs/7/rerun-failed-jobs -X POST";
+    for (case, jobs, attempt, tip, begins) in [
+        ("no runner", unstarted.clone(), 1, "abc", true),
+        (
+            "a job ran and failed",
+            serde_json::json!([dropped, failed]),
+            1,
+            "abc",
+            false,
+        ),
+        ("main has moved on", unstarted.clone(), 1, "def", false),
+        ("tried long enough", unstarted.clone(), 20, "abc", false),
+    ] {
+        let root = outside_400_github("outside-400-rerun", jobs, attempt, tip);
+        let (code, begun, said) = asked(&root, &["--run", "7"]);
+        let due: &[&str] = if begins { &[again] } else { &[] };
+        assert_eq!(begun, due, "{case}: {said}");
+        assert_eq!(code, Some(i32::from(!begins)), "{case}: {said}");
+        fs::remove_dir_all(root).unwrap();
+    }
+    // The sweep: run 8 failed on its own, and run 7 beside it is started again.
+    let root = outside_400_github("outside-400-sweep", unstarted, 1, "abc");
+    let (code, begun, said) = asked(&root, &[]);
+    assert_eq!((code, begun), (Some(0), vec![again.to_owned()]), "{said}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Who waits for CI on this machine is not told that it failed when it only had
+/// no runner: the wait starts it again and watches the same run.
+#[test]
+fn outside_400_the_ci_wait_goes_on_when_there_was_no_runner() {
+    let dropped = serde_json::json!([{ "name": "test", "conclusion": "cancelled", "runner_id": 0, "steps": [] }]);
+    let root = outside_400_github("outside-400-wait", dropped, 1, "abc");
+    git_in(&root, &["init", "-q", "--initial-branch=main"]);
+    git_in(
+        &root,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    );
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let bounded = scripts.join("run-bounded.sh");
+    let wait = scripts.join("wait-ci.sh");
+    let (code, said) = outside_400_run(
+        &root,
+        &root.join("bin"),
+        "bash",
+        &[
+            bounded.to_str().unwrap(),
+            "300",
+            "bash",
+            wait.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(0), "{said}");
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert_eq!(calls.matches("run watch 7 ").count(), 2, "{calls}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A release is the app CI built for the commit the tag names, or nothing.
+#[test]
+fn outside_400_a_release_is_the_app_ci_built_for_its_tag() {
+    let root = temporary_directory("outside-400-release");
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/publish-release.sh"),
+        root.join("scripts/publish-release.sh"),
+    )
+    .unwrap();
+    outside_400_tool(
+        &root.join("bin"),
+        "gh",
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> \"$OUTSIDE_400/calls\"\n\
+         case \"$1 $2\" in\n\
+         'run list') cat \"$OUTSIDE_400/run\" ;;\n\
+         'run download') cp \"$OUTSIDE_400/app.zip\" \"$7/$5.zip\" ;;\n\
+         'release create') for last; do :; done; cp \"$last\" \"$OUTSIDE_400/published\" ;;\n\
+         esac\n",
+    );
+    git_in(&root, &["init", "-q", "--initial-branch=main"]);
+    fs::write(
+        root.join(".git/info/exclude"),
+        "bin\ncalls\nrun\napp.zip\nOperon.app\npublished\n",
+    )
+    .unwrap();
+    let commit = |version: &str, notes: &str| {
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("[package]\nversion = \"{version}\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("CHANGELOG.md"),
+            format!("# Changelog\n\n## [Unreleased]\n\n- later\n\n{notes}## [0.1.0] - 2026-10-05\n\n- first\n"),
+        )
+        .unwrap();
+        git_in(&root, &["add", "-A"]);
+        git_in(
+            &root,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                version,
+            ],
+        );
+        git_in(&root, &["tag", &format!("v{version}")]);
+        git_in(&root, &["rev-parse", "HEAD"])
+    };
+    let build = |commit: &str, version: &str| {
+        let contents = root.join("Operon.app/Contents");
+        fs::create_dir_all(&contents).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
+                 <key>OperonSourceCommit</key><string>{commit}</string>\
+                 <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"
+            ),
+        )
+        .unwrap();
+        fs::remove_file(root.join("app.zip")).ok();
+        assert!(Command::new("/usr/bin/zip")
+            .args(["-qr", "app.zip", "Operon.app"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+    };
+    let publish = |arguments: &[&str]| {
+        fs::write(root.join("calls"), "").unwrap();
+        let mut all = vec!["scripts/publish-release.sh"];
+        all.extend(arguments);
+        let (code, said) = outside_400_run(&root, &root.join("bin"), "bash", &all);
+        (code, said, fs::read_to_string(root.join("calls")).unwrap())
+    };
+    let refused = |tag: &str, why: &str| {
+        let (code, said, calls) = publish(&[tag]);
+        assert_eq!(code, Some(1), "{tag}: {said}");
+        assert!(
+            said.contains(why) && !calls.contains("release create"),
+            "{tag}: {said}\n{calls}"
+        );
+    };
+
+    let head = commit("0.2.0", "## [0.2.0] - 2026-12-25\n\n- the relay\n\n");
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fs::write(root.join("run"), "7\n").unwrap();
+    build(&head, "0.2.0");
+
+    let (code, said, calls) = publish(&["v0.2.0", "--dry-run"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("- the relay") && !calls.contains("release create"),
+        "{said}\n{calls}"
+    );
+    let (code, said, calls) = publish(&["v0.2.0"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        calls.contains(&format!("--branch main --commit {head} --status success"))
+            && calls.contains("/Operon-0.2.0-macos-universal.zip --verify-tag"),
+        "{calls}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("published")).unwrap().trim(),
+        "- the relay"
+    );
+
+    git_in(&root, &["tag", "v9.9.9"]);
+    refused("v9.9.9", "says version 0.2.0");
+    refused("v8.8.8", "no such tag");
+    build("0000000000000000000000000000000000000000", "0.2.0");
+    refused("v0.2.0", "is not this commit's");
+    fs::write(root.join("run"), "").unwrap();
+    refused("v0.2.0", "CI has not passed");
+    commit("0.3.0", "## [0.3.0]\n\n- not landed\n\n");
+    refused("v0.3.0", "is not on origin/main");
+    commit("0.4.0", "");
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    refused("v0.4.0", "CHANGELOG.md has nothing");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The app CI publishes runs on every Mac README.md names, whatever built it:
+/// one build for each processor, compiled for the oldest macOS. A cargo that only
+/// writes down what it was asked, and a lipo that ends it there.
+#[test]
+fn outside_400_the_universal_app_is_built_for_every_mac_it_says() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory("outside-400-universal");
+    let bin = root.join("bin");
+    outside_400_tool(
+        &bin,
+        "cargo",
+        "#!/bin/sh\necho \"$*|$MACOSX_DEPLOYMENT_TARGET\" >> \"$OUTSIDE_400/calls\"\n",
+    );
+    outside_400_tool(
+        &bin,
+        "lipo",
+        "#!/bin/sh\nshift 3; for slice; do echo \"slice ${slice##*/target/}\" >> \"$OUTSIDE_400/calls\"; done; exit 42\n",
+    );
+    let packager = manifest.join("scripts/package-macos.sh");
+    let dist = root.join("dist");
+    let command = format!(
+        "OPERON_DIST_DIR='{}' bash '{}' --universal",
+        dist.display(),
+        packager.display()
+    );
+    let (code, said) = outside_400_run(&root, &bin, "bash", &["-c", &command]);
+    assert_eq!(code, Some(42), "{said}");
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .skip_while(|call| !call.starts_with("build"))
+            .collect::<Vec<_>>(),
+        [
+            "build --release --locked --target aarch64-apple-darwin|12.0",
+            "build --release --locked --target x86_64-apple-darwin|12.0",
+            "slice aarch64-apple-darwin/release/operon",
+            "slice x86_64-apple-darwin/release/operon",
+        ]
+    );
+    let script = fs::read_to_string(packager).unwrap();
+    assert!(
+        script.contains("CFBundleShortVersionString -string \"${version:?")
+            && script.contains("LSMinimumSystemVersion -string \"$minimum_macos\""),
+        "the bundle says another version or macOS than it was built for"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The workflows that serve people outside name one another and what they run, and
+/// a stranger's code meets neither a secret nor a token that writes.
+#[test]
+fn outside_400_the_workflows_serve_a_fork_without_trusting_it() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let read = |name: &str| -> String {
+        let text = fs::read_to_string(directory.join(name)).unwrap();
+        let lines = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'));
+        lines.map(|line| format!("{line}\n")).collect()
+    };
+    let ci = read("ci.yml");
+    let outside = read("outside-pr.yml");
+    assert!(
+        ci.contains("\n  workflow_call:\n")
+            && outside.contains("    uses: ./.github/workflows/ci.yml\n")
+    );
+    assert!(outside.contains("head.repo.full_name != github.repository"));
+    assert!(outside.contains("permissions:\n  contents: read\n  actions: read\n"));
+    for name in fs::read_dir(&directory).unwrap() {
+        let name = name.unwrap().file_name().into_string().unwrap();
+        assert!(!read(&name).contains("pull_request_target"), "{name}");
+    }
+    assert!(!outside.contains("write") && !outside.contains("secrets"));
+
+    // Asked of everything CI runs on: the step has no condition of its own.
+    let step = ci
+        .split("      - ")
+        .find(|step| step.contains("python3 scripts/check-public.py"))
+        .expect("ci.yml does not run scripts/check-public.py");
+    assert!(
+        !step.contains("if:") && !step.contains("continue-on-error"),
+        "{step}"
+    );
+
+    let rerun = read("rerun-unstarted.yml");
+    let watched = rerun
+        .split_once("workflows: [")
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0;
+    for (name, file) in watched.split(", ").zip([
+        "ci.yml",
+        "outside-pr.yml",
+        "release.yml",
+        "scheduled-scan.yml",
+    ]) {
+        assert!(
+            read(file).starts_with(&format!("name: {name}\n")),
+            "{name} is not {file}"
+        );
+    }
+    assert!(
+        !rerun.contains("ref:") && !rerun.contains("head_"),
+        "it runs what the judged run brought"
+    );
+
+    let publisher = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/publish-release.sh");
+    let publisher = fs::read_to_string(publisher).unwrap();
+    assert!(
+        publisher.contains("\nartifact=Operon-macos\n")
+            && ci.contains("          name: Operon-macos\n")
+    );
+    assert!(ci.contains("scripts/package-macos.sh --universal\n"));
+}
+
+/// One person's language, answer style, Apple team and bundle ID were in the files
+/// everybody shares. Each has a file of its own that git does not track.
+#[test]
+fn outside_400_nobodys_own_settings_are_shared() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    let shared: Vec<&str> = settings
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(shared, ["hooks", "permissions"]);
+
+    for file in [
+        "ios/project.yml",
+        "ios/OperonRemote.xcodeproj/project.pbxproj",
+    ] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        assert!(
+            text.contains("App.xcconfig"),
+            "{file} does not read ios/Config/App.xcconfig"
+        );
+        for own in ["DEVELOPMENT_TEAM", "PRODUCT_BUNDLE_IDENTIFIER"] {
+            assert!(
+                !text.contains(own),
+                "{file} sets {own}, which wins over ios/Config/Local.xcconfig"
+            );
+        }
+    }
+    let shared = fs::read_to_string(root.join("ios/Config/App.xcconfig")).unwrap();
+    assert!(
+        shared.contains("\nDEVELOPMENT_TEAM =\n")
+            && shared.trim_end().ends_with("#include? \"Local.xcconfig\"")
+    );
+    let ignored = fs::read_to_string(root.join(".gitignore")).unwrap();
+    for own in ["ios/Config/Local.xcconfig", ".claude/settings.local.json"] {
+        assert!(
+            ignored
+                .lines()
+                .any(|line| line.trim_start_matches('/') == own),
+            "{own} is not ignored"
+        );
+    }
 }

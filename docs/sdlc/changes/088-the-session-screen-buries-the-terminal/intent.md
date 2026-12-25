@@ -11,7 +11,7 @@ screenshot:
 
 - A notice saying a file was opened ("ファイルを開く: 完了") spans the window and
   stays until it is closed by hand, pushing everything else down.
-- The two sessions in the list read the same ("design-lookbook · Antigr…"), so
+- The two sessions in the list read the same ("example-gallery · Antigr…"), so
   they cannot be told apart, and each takes about 130px of mostly empty space.
 - The four status filters take two rows, and each project repeats its full path
   on a line of its own.

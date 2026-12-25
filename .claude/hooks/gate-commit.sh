@@ -526,6 +526,16 @@ else
   needs_cargo=0
 fi
 
+# --- what may not become public -------------------------------------------------
+#
+# CI asks the same of every push (change 400), and by then the branch is on
+# GitHub for all to read. A checkout from before that change has no such script.
+if [ -f scripts/check-public.py ]; then
+  output=$(python3 scripts/check-public.py 2>&1) || block "python3 scripts/check-public.py" \
+"Write what it names as it says, stage it, then commit again. This repository is public.
+$output"
+fi
+
 # --- the gates ----------------------------------------------------------------
 #
 # The three are `cargo fmt --check`, `cargo test --locked`, and

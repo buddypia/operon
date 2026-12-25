@@ -1,0 +1,43 @@
+name: Rerun unstarted CI
+
+# Change 400. A run that is red because GitHub had no runner for it says nothing
+# about the code, and somebody had to notice and press "Re-run failed jobs".
+# scripts/rerun-unstarted.py holds the rule for which runs those are.
+#
+# When a run ends, because that is when it can be told; and every two hours,
+# because a shortage outlasts the first attempts.
+#
+# `workflow_run` takes this file and the script from main, with a token that may
+# write, also when what ended came from a fork. So nothing of that run is checked
+# out or put into a command here.
+
+on:
+  workflow_run:
+    workflows: [CI, Outside pull request, Release, Scheduled scan]
+    types: [completed]
+  schedule:
+    - cron: '41 */2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: rerun-unstarted
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    name: rerun what never had a runner
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 scripts/rerun-unstarted.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

@@ -663,6 +663,9 @@ def check(options):
         if TIERS.index(risk) > TIERS.index(field(state, "risk") or "low"):
             problems.append(("触れた面は risk %s ですが、記録は %s です。" % (risk, field(state, "risk")),
                              '%s/state.yaml に risk: "%s" と autonomy: "%s" を書く' % (folder, risk, autonomy)))
+    status, said = run(sys.executable, "scripts/check-public.py")
+    if status:
+        problems.append((said, "書かれたとおりに直す (このリポジトリは公開です)"))
     status, said = run("bash", "scripts/check-bands.sh")
     if status == 1:
         problems += [(line.strip(), "この変更で動いた数を戻すか、docs/sdlc/bands.yaml の帯を理由と一緒に直す")

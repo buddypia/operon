@@ -1,13 +1,13 @@
-# Change 315. The person asked (2026-11-23) for learn_korean's feature map to be
+# Change 315. The person asked (2026-11-23) for sample_notes's feature map to be
 # brought into Operon: domains, a glossary, per-feature documents and the screen
 # flow, built from the BRIEF/SPEC documents so the map can be used as the single
 # source of truth. Operon's map (changes 312, 313) has the per-feature documents
 # and progress; this change adds what it lacks.
 #
 # Decisions taken by the managing session (recoverable by a revert, so not put
-# to the person): learn_korean's CONTEXT.json is not ported, because Operon
+# to the person): sample_notes's CONTEXT.json is not ported, because Operon
 # derives a feature's state from the change records (change 313) and a second
-# record of position is what feature-pilot forbids; learn_korean has no PRD
+# record of position is what feature-pilot forbids; sample_notes has no PRD
 # either (merged into SPEC/CONTEXT), so the brief stays the person's document.
 
 state:

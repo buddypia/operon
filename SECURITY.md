@@ -15,7 +15,7 @@ Report privately through GitHub's *Security → Report a vulnerability*
 (private vulnerability reporting) for this repository. Include:
 
 - affected component (e.g. session index store, tmux stop path, restore,
-  packaging script),
+  remote access, packaging script),
 - steps or a proof of concept,
 - your assessment of impact.
 
@@ -24,9 +24,13 @@ coordinate disclosure timing with you.
 
 ## Scope notes
 
-Operon is local-first software: it has no server, no accounts, and no
-telemetry. Areas of particular interest include:
+Operon is local-first software: this project runs no server, and Operon has no
+accounts and no telemetry. Remote access is off until you turn it on, and then it
+reaches only the relay you deployed yourself. Areas of particular interest include:
 
+- remote access: pairing, the permission modes, and the end-to-end encryption
+  between the Mac, the [relay](relay/README.md), and the iPhone and web clients
+  ([protocol](docs/REMOTE_PROTOCOL.md));
 - the local session metadata store and its migration/rollback behaviour;
 - durability of cancellation records relative to tmux state changes;
 - single-instance locking of the session index;

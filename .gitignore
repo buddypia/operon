@@ -60,5 +60,8 @@ relay/.cloudflare/
 ios/OperonRemoteKit/.build/
 ios/.build/
 ios/DerivedData/
+
+# Who signs the iPhone app on this machine (ios/Config/App.xcconfig).
+ios/Config/Local.xcconfig
 *.xcuserdata
 *.xcworkspace/xcuserdata/

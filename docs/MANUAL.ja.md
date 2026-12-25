@@ -42,6 +42,14 @@ OpenCode、Grok Build、または任意のコマンド）を実行・監督す�
 | エージェント CLI を 1 つ以上 | `claude`・`codex`・`agy`（Antigravity）・`opencode`・`grok` のどれかが `PATH` 上にあること。任意のコマンドでも可 |
 | `gh`（任意） | **PR** タブ、PR の作成、Issue からのセッション開始に使います |
 
+### アプリをダウンロードする
+
+[Releases](https://github.com/buddypia/operon/releases) から `Operon-<version>-macos-universal.zip` を
+ダウンロードして展開し、`Operon.app` を `/Applications` に移します。公証（notarization）を受けて
+いないため、初回の起動は macOS に止められます。*システム設定 → プライバシーとセキュリティ* を開き、
+*このまま開く* を押してください。Operon は自動では更新されません。新しい版を使うときは、
+ダウンロードし直して置き換えます。
+
 ### ソースからビルドして起動
 
 ```sh
@@ -65,10 +73,10 @@ bash scripts/package-macos.sh
 必要なら bundle を自分でコピーしてください。
 
 この bundle は **ad-hoc 署名** です。ビルドした Mac では動きますが、Developer ID での
-署名も公証（notarization）もされていません。別の Mac では Gatekeeper に最初は
-拒否されます。*右クリック →「開く」*、または *システム設定 → プライバシーとセキュリティ →
-「このまま開く」* で開いてください。他の人に正式に配布するには、Apple Developer ID
-証明書と公証が必要です。
+署名も公証（notarization）もされていません。別の Mac で初めて開くときは、
+[アプリをダウンロードする](#アプリをダウンロードする)の手順に従ってください。プロセッサが
+違うかもしれない Mac に渡すときは `--universal` を付けます。この手順なしで開けるように
+するには、Apple Developer ID 証明書と公証が必要です。
 
 ### 初回起動
 

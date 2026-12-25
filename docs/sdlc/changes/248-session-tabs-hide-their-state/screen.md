@@ -4,10 +4,10 @@
 
 Existing horizontal scrolling tab strip, about 760 logical pixels at the screenshot width.
 
-Before: [○ design-lookbook · Antigravity ×] [◌ design-lookbook · Antigravity ×]
-After:  [pause-circle 指示待ち design-lookbook · Antigr… ×]
-        [circular-arrows 実行中 design-lookbook · Antigr… ×]
-        [check-circle 終了 design-lookbook · Antigravity ×]
+Before: [○ example-gallery · Antigravity ×] [◌ example-gallery · Antigravity ×]
+After:  [pause-circle 指示待ち example-gallery · Antigr… ×]
+        [circular-arrows 実行中 example-gallery · Antigr… ×]
+        [check-circle 終了 example-gallery · Antigravity ×]
 
 The lines above describe adjacent tabs in the same horizontal strip, not stacked rows. Only state within the existing strip changes. State text is 12.5px in the current status tone, title remains 160px and truncates, hover keeps its explanation.
 

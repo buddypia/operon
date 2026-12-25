@@ -310,7 +310,7 @@ read once at load inside `try`, written on change.
 
 - A second page for the new views — two maps to keep current, and the left
   column could not span both.
-- Feature stages as learn_korean has them — an Operon feature has no stage;
+- Feature stages as sample_notes has them — an Operon feature has no stage;
   inventing one would be a second record of position.
 - Writing verdicts or basket entries to the repository — the map writes
   nothing back.

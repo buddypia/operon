@@ -6,7 +6,7 @@ scripts/mutation_sweep.py; `state.yaml` records the result as
 import sys
 from pathlib import Path
 
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/fix/206-a-diff-note-overflows-and-keeps-focus")
+ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 1800
 

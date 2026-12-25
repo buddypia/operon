@@ -5,7 +5,7 @@
 # Decisions taken by the managing session (recoverable by a revert, so not put
 # to the person): the screen flow shows real pictures of the application taken
 # apart from the person's data (change 314's isolation), not drawn wireframes as
-# learn_korean does, because a picture cannot drift from the application the way
+# sample_notes does, because a picture cannot drift from the application the way
 # a drawing does; pictures are committed at window size so the map works from a
 # fresh checkout. Found while photographing and left out (not asked for): icon-
 # only buttons have no accessible name; reported to the person as a candidate.

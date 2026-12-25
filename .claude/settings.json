@@ -141,7 +141,5 @@
       "Bash(bash scripts/harness-metrics.sh:*)",
       "Bash(bash scripts/check-bands.sh:*)"
     ]
-  },
-  "outputStyle": "Concise",
-  "language": "japanese"
+  }
 }

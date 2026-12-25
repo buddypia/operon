@@ -6,9 +6,7 @@ main.
 import sys
 from pathlib import Path
 
-ROOT = Path(
-    "/Users/a13973/dev/buddypia/operon/.worktrees/fix/217-parallel-worktrees-repeat-hook-and-ci-work"
-)
+ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 1800
 

@@ -13,7 +13,7 @@ CLI
 [すべて] [承認・回答待ち] [要対応]
 [実行中] [指示待ち] [終了]
 ──────────────────────────────────
-▾ design-lookbook                ⏸2 ＋
+▾ example-gallery                ⏸2 ＋
 ```
 
 After, nothing filtered:

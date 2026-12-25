@@ -43,6 +43,13 @@ Operon은 AI 코딩 에이전트(Claude Code, Codex CLI, Antigravity CLI, OpenCo
 | 에이전트 CLI 1개 이상 | `claude`, `codex`, `agy`(Antigravity), `opencode`, `grok` 중 하나가 `PATH`에 있어야 함. 사용자 지정 명령도 가능 |
 | `gh`(선택) | **PR** 탭, PR 생성, Issue에서 세션 시작에 사용합니다 |
 
+### 앱 내려받기
+
+[Releases](https://github.com/buddypia/operon/releases)에서 `Operon-<version>-macos-universal.zip`을
+내려받아 압축을 풀고 `Operon.app`을 `/Applications`로 옮깁니다. 공증(notarization)을 받지 않아 첫 실행은
+macOS가 막습니다. *시스템 설정 → 개인정보 보호 및 보안*을 열고 *그래도 열기*를 누르세요. Operon은
+스스로 업데이트하지 않습니다. 새 버전을 쓰려면 다시 내려받아 교체하세요.
+
 ### 소스에서 빌드하고 실행
 
 ```sh
@@ -65,9 +72,9 @@ bash scripts/package-macos.sh
 `cargo test --locked`도 먼저 실행합니다. `/Applications`는 건드리지 않으므로 필요하면 번들을 직접 복사하세요.
 
 이 번들은 **ad-hoc 서명**입니다. 빌드한 Mac에서는 실행되지만 Developer ID로 서명되거나 공증
-(notarization)되지 않았습니다. 다른 Mac에서는 Gatekeeper가 처음에 실행을 거부합니다.
-*우클릭 → 열기* 또는 *시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기*를 사용하세요.
-다른 사람에게 제대로 배포하려면 Apple Developer ID 인증서와 공증이 필요합니다.
+(notarization)되지 않았습니다. 다른 Mac에서 처음 열 때는 [앱 내려받기](#앱-내려받기)의 절차를
+따르세요. 프로세서가 다를 수 있는 Mac에 줄 때는 `--universal`을 붙입니다. 이 절차 없이 열리게
+하려면 Apple Developer ID 인증서와 공증이 필요합니다.
 
 ### 첫 실행
 

@@ -13,7 +13,7 @@ line that shows where a release lands. At rest it is drawn exactly as on main.
 │ 終了 2                                │
 │ ───────────────────────────────────── │
 │ ╭───────────────────────────────────╮ │
-│ │ ▭ design-lookbook  3 件      [＋] │ │  ← projects by name
+│ │ ▭ example-gallery  3 件      [＋] │ │  ← projects by name
 │ │ ● 新しい依頼          3分前   ···│ │  ← sessions newest first
 │ │   Codex · 待機中 · main           │ │
 │ │ ───────────────────────────────── │ │
@@ -41,7 +41,7 @@ the release lands in.
 
 ```
 │ ╭───────────────────────────────────╮ │
-│ │ ▭ design-lookbook  3 件      [＋] │ │
+│ │ ▭ example-gallery  3 件      [＋] │ │
 │ │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │ │  ← accent, 2px: lands here
 │ │ ● 新しい依頼          3分前   ···│ │
 │ │   Codex · 待機中 · main      ✊    │ │  ← pointer (grabbing)
@@ -61,7 +61,7 @@ already sits in: no line, and a release moves nothing.
 
 ```
 │ ╭───────────────────────────────────╮ │
-│ │ ▭ design-lookbook  3 件      [＋] │ │
+│ │ ▭ example-gallery  3 件      [＋] │ │
 │ │ ● 常駐セッション      3日前   ···│ │  ← kept here across a restart
 │ │   Claude · 待機中 · main          │ │
 │ │ ───────────────────────────────── │ │
@@ -84,7 +84,7 @@ column in the gap between cards.
 │ ───────────────────────────────────── │
 │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │  ← accent, 2px: lands here
 │ ╭───────────────────────────────────╮ │
-│ │ ▭ design-lookbook  3 件      [＋] │ │
+│ │ ▭ example-gallery  3 件      [＋] │ │
 │ │ …                                 │ │
 │ ╰───────────────────────────────────╯ │
 │ ╭───────────────────────────────────╮ │

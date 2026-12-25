@@ -227,7 +227,7 @@ Parts:
 
 ## Rejected alternatives
 
-- Drawn wireframes from a per-screen model, as learn_korean — a second
+- Drawn wireframes from a per-screen model, as sample_notes — a second
   description of every screen to keep true by hand.
 - Pictures made only locally and not committed — a fresh checkout's map
   would have no screens.

@@ -1,0 +1,40 @@
+name: Outside pull request
+
+# Change 400. CI (ci.yml) runs on pushes to this repository, and a contributor's
+# push goes to their fork: until this workflow, an outside pull request was asked
+# for the same checks by the template and got no run at all.
+#
+# It calls ci.yml itself, so there is one list of jobs and no second copy to
+# fall behind. It runs:
+#
+# - for a pull request from a fork, at every push to it. A pull request between
+#   two branches of this repository is left alone: its push has already run CI.
+# - for any pull request when somebody with write access puts the label
+#   `outside-ci` on it. That is how a change to CI tries this path before an
+#   outsider meets it; take the label off and on to run it again.
+#
+# `pull_request`, and never `pull_request_target`: the code of a stranger runs
+# here, so it gets what GitHub gives a fork, a token that only reads and no
+# secret. GitHub holds a first-time contributor's run until a maintainer allows
+# it. A green run lets nothing land by itself: CONTRIBUTING.md says how a
+# maintainer lands it.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+concurrency:
+  group: outside-pr-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ci:
+    name: CI
+    if: >-
+      github.event.action == 'labeled' && github.event.label.name == 'outside-ci' ||
+      github.event.action != 'labeled' && github.event.pull_request.head.repo.full_name != github.repository
+    uses: ./.github/workflows/ci.yml

@@ -54,12 +54,18 @@ Operon에는 텔레메트리도, 계정도, 클라우드 서비스도 없습니�
 | 요구 사항 | 비고 |
 | --- | --- |
 | macOS 12 이상 | Apple Silicon 또는 Intel |
-| Rust 툴체인 | `cargo`가 없으면 [rustup](https://rustup.rs/)으로 설치 |
+| Rust 툴체인 | 소스에서 빌드할 때만 필요: [rustup](https://rustup.rs/)으로 설치 |
 | tmux | 세션 시작에 필수: `brew install tmux` |
 | 에이전트 CLI 하나 이상 | `PATH`에 있는 `claude`·`codex`·`agy`·`opencode`·`grok`, 또는 임의의 명령 |
 | gh(선택) | PR과 Issue 기능에 사용 |
 
 ## 시작하기
+
+[Releases](https://github.com/buddypia/operon/releases)에서 `Operon-<version>-macos-universal.zip`을
+내려받아 압축을 풀고 `Operon.app`을 `/Applications`로 옮깁니다. 아직 Apple 공증을 받지 않아 첫 실행은
+macOS가 막습니다. **시스템 설정 → 개인정보 보호 및 보안**을 열고 **그래도 열기**를 누르세요.
+
+소스에서 실행할 수도 있습니다.
 
 ```sh
 git clone https://github.com/buddypia/operon.git
@@ -193,8 +199,10 @@ bash scripts/package-macos.sh
 ```
 
 사용 중인 Mac의 아키텍처에 맞춰 `dist/Operon.app`을 빌드하고, 검증한 뒤 한 번에 교체합니다. 직전의 정상
-빌드는 되돌릴 수 있도록 남겨 둡니다. 번들은 로컬 사용을 위한 ad-hoc 서명입니다. 다른 사람에게 제대로
-배포하려면 Apple Developer ID 인증서와 공증이 필요합니다.
+빌드는 되돌릴 수 있도록 남겨 둡니다. `--universal`을 붙이면 Apple Silicon과 Intel에서 모두 실행되는 앱이
+됩니다. 내려받는 앱은 변경을 반영할 때마다 CI가 이 방법으로 만듭니다
+([릴리스 절차](CONTRIBUTING.ko.md#메인테이너용)). 번들은 ad-hoc 서명입니다. 다른 Mac에서 경고 없이 열리게
+하려면 Apple Developer ID 인증서와 공증이 필요합니다.
 
 ### canary와 stable 전환
 

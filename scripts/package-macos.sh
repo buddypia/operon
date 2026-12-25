@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: bash scripts/package-macos.sh [--full] [--dev]
+# Usage: bash scripts/package-macos.sh [--full] [--dev] [--universal]
 # Produces a self-contained .app bundle under dist/.
 # --full or OPERON_FULL_PACKAGE=1 also runs cargo test --locked, which otherwise
 # runs in CI before the merge into main (change 128).
 # --dev produces dist/Operon Dev.app instead: the development install, which
 # keeps its own data and its own tmux server and runs beside the stable one
 # (change 362).
+# --universal builds for Apple silicon and Intel in one binary, for every macOS
+# the bundle says it runs on, instead of for this Mac alone. CI builds what a
+# release publishes with it (change 400).
 
 full_mode=0
 dev_mode=0
+universal_mode=0
 for arg in "$@"; do
   if [[ "$arg" == "--full" ]]; then
     full_mode=1
   fi
   if [[ "$arg" == "--dev" ]]; then
     dev_mode=1
+  fi
+  if [[ "$arg" == "--universal" ]]; then
+    universal_mode=1
   fi
 done
 if [[ "${OPERON_FULL_PACKAGE:-0}" == "1" ]]; then
@@ -44,6 +51,10 @@ if [[ "$dev_mode" -eq 1 ]]; then
 fi
 bundle="$dist_dir/$app_name.app"
 binary="$repo_root/target/release/operon"
+# The oldest macOS the bundle opens on. README.md names it, and --universal
+# compiles for it.
+minimum_macos="12.0"
+universal_targets=(aarch64-apple-darwin x86_64-apple-darwin)
 lock_file="$dist_dir/.operon-package.lockfile"
 
 cd "$repo_root"
@@ -86,8 +97,21 @@ if [[ "$full_mode" -eq 1 ]]; then
   cargo test --locked 9>&-
 fi
 cargo clippy --locked -- -D warnings 9>&-
-cargo build --release --locked 9>&-
 staging_root="$(mktemp -d "$dist_dir/.operon-package.XXXXXX")"
+if [[ "$universal_mode" -eq 1 ]]; then
+  # Both name their target, so they build in target/<target>/ and the setting
+  # below leaves this Mac's own target/release as it is.
+  export MACOSX_DEPLOYMENT_TARGET="$minimum_macos"
+  slices=()
+  for target in "${universal_targets[@]}"; do
+    cargo build --release --locked --target "$target" 9>&-
+    slices+=("$repo_root/target/$target/release/operon")
+  done
+  binary="$staging_root/operon"
+  lipo -create -output "$binary" "${slices[@]}"
+else
+  cargo build --release --locked 9>&-
+fi
 staged_bundle="$staging_root/$app_name.app"
 mkdir -p "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources"
 cp "$binary" "$staged_bundle/Contents/MacOS/$executable_name"
@@ -108,9 +132,12 @@ plutil -insert CFBundleIdentifier -string "$bundle_identifier" "$plist"
 plutil -insert CFBundleIconFile -string "Operon" "$plist"
 plutil -insert CFBundleName -string "$app_name" "$plist"
 plutil -insert CFBundlePackageType -string "APPL" "$plist"
-plutil -insert CFBundleShortVersionString -string "0.1.0" "$plist"
+# The version is Cargo.toml's: a second copy here would have said 0.1.0 for ever
+# (change 400). scripts/publish-release.sh holds the tag to it.
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$repo_root/Cargo.toml" | head -n 1)"
+plutil -insert CFBundleShortVersionString -string "${version:?Cargo.toml has no version line}" "$plist"
 plutil -insert CFBundleVersion -string "1" "$plist"
-plutil -insert LSMinimumSystemVersion -string "12.0" "$plist"
+plutil -insert LSMinimumSystemVersion -string "$minimum_macos" "$plist"
 plutil -insert NSHighResolutionCapable -bool true "$plist"
 
 # What macOS shows under its own question when something asks for these
@@ -128,8 +155,8 @@ plutil -insert NSNetworkVolumesUsageDescription -string "$folder_access_reason" 
 
 # Which commit this bundle was built from, so the installed application can be
 # compared against the repository instead of guessed at from a diff.
-# `CFBundleShortVersionString` cannot answer that: it has read 0.1.0 since the
-# first build, and a stamp that does not move cannot say whether one is behind.
+# `CFBundleShortVersionString` cannot answer that: it moves only with a release,
+# and a stamp that does not move cannot say whether one is behind.
 #
 # This key is spelled HERE and nowhere else. scripts/check-installed-build.sh
 # reads the name out of the line below rather than repeating it, and

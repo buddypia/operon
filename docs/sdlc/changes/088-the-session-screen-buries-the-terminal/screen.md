@@ -10,12 +10,12 @@ this change builds, drawn at the width in the owner's screenshot (window
 ```
 ┌ ⓘ ファイルを開く: 完了 ────────────────────────────────────────────────── ✕ ┐
 ├──────────────────────┬──────────────────────────────────────────────────────┤
-│プロジェクト別セッション 2件+ 🔍│ design-lookbook · Antigravity ○IDLE   ··· 💬 📂 [■停止]│
-│ ⚠要対応0   ○空き2      │ A Antigravity · 📁design-lookbook · ⎇develop · ↗11ポート│
+│プロジェクト別セッション 2件+ 🔍│ example-gallery · Antigravity ○IDLE   ··· 💬 📂 [■停止]│
+│ ⚠要対応0   ○空き2      │ A Antigravity · 📁example-gallery · ⎇develop · ↗11ポート│
 │ ◌実行中0   ✓終了0      │ ┌terminal──────────────┐┌会話履歴 最新へ移動┐┌📂 tree ↻┐│
-│📁 design-lookbook 2件 +│ │                      ││プロンプトの入力を ││上限付きの…│
-│/Users/…/design-lookbook│ │                      ││待っています…     ││(4 lines)  │
-│┌design-lookbook·Antigr…┐│ │                      │└──────────────┘│› $R       │
+│📁 example-gallery 2件 +│ │                      ││プロンプトの入力を ││上限付きの…│
+│/Users/…/example-gallery│ │                      ││待っています…     ││(4 lines)  │
+│┌example-gallery·Antigr…┐│ │                      │└──────────────┘│› $R       │
 ││○IDLE  A               ││ │                      │                 │› .agents  │
 ││                       ││ │                      │                 │› …(10 dot)│
 ││⎇ develop              ││ └──────────────────────┘                 └──────────┘│
@@ -26,12 +26,12 @@ this change builds, drawn at the width in the owner's screenshot (window
 
 ```
 ├──────────────────────┬──────────────────────────────────────────────────────┤
-│プロジェクト別セッション 2件  + 🔍│ A .tmpにテスト生成 ○IDLE · design-lookbook / ⎇develop · ↗11ポート   ···  [■ 停止] │
+│プロジェクト別セッション 2件  + 🔍│ A .tmpにテスト生成 ○IDLE · example-gallery / ⎇develop · ↗11ポート   ···  [■ 停止] │
 │[すべて 2][要対応][空き 2][実行中][終了]│ ┌terminal─────────────────────────┐┌ファイル│会話 1│変更 1  ⟩┐│
-│📁 design-lookbook 2件   +│ │                                 ││[ファイルを絞り込む   ]│
+│📁 example-gallery 2件   +│ │                                 ││[ファイルを絞り込む   ]│
 │● .tmpにテスト生成   3分前│ │                                 ││ターミナルに出たファイル│
 │  A Antigravity · IDLE   │ │                                 ││ .tmp/test-output.txt │
-│● design-lookbook·Antig… │ │                                 ││› api  › assets …     │
+│● example-gallery·Antig… │ │                                 ││› api  › assets …     │
 │  A Antigravity · IDLE   │ │                                 ││› 隠しフォルダ 10 件   │
 │                        │ │                      [↓ 最新へ]  ││ⓘ 一部のファイルを省略 │
 │                        │ └─────────────────────────────────┘└──────────────────┘│

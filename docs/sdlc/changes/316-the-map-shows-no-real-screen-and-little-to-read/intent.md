@@ -9,13 +9,13 @@ The person, on the product map after change 315 landed (2026-11-24):
 
 > これだけでは物足りないよ。画面の流れは本物に近いUI/UXにしたいとわかんないよ。他も色々機能不足で使い勝手やそもそも情報量が少ない
 
-Set beside learn_korean's feature map, which the person asked Operon's map to
+Set beside sample_notes's feature map, which the person asked Operon's map to
 match (change 315's intent), the map falls short in three ways:
 
 - **The screen flow is boxes, not screens.** Each screen is a rectangle with
   its name and a line to the next. Nobody can tell from it what the screen
   looks like, where on it the button that leads on sits, or what a person sees
-  after pressing it. learn_korean draws every screen inside a device frame and
+  after pressing it. sample_notes draws every screen inside a device frame and
   lets a person press its buttons to walk to the next screen. Operon is a
   desktop application that can be launched apart from the person's data and
   photographed (change 314), so its map can show the real screens rather than
@@ -51,7 +51,7 @@ What the person's words ask for — 「画面の流れは本物に近いUI/UX」
   taken.
 
 What the session reads 「機能不足で使い勝手やそもそも情報量が少ない」 as, by setting
-the map beside learn_korean's (change 315's request asked for that map), each
+the map beside sample_notes's (change 315's request asked for that map), each
 observable on the page:
 
 - Views that exist afterwards and not now: 概要 (the product's state in counts),
@@ -101,5 +101,5 @@ reported to the person when the change is offered for landing:
   needs typed input, a running agent, or a second window): it gets a reason in
   place of a picture.
 - Recording a video or an animated walkthrough.
-- Editing documents from the map (it stays read-only, like learn_korean's
+- Editing documents from the map (it stays read-only, like sample_notes's
   except its review packet, which change 315's work basket already covers).

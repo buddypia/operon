@@ -1,0 +1,18 @@
+# Change 400. 外部の参加者が自分の環境だけでビルド・検査・配布でき、作者の個人環境が入り込まない
+
+state:
+  route: "modify"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "none"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

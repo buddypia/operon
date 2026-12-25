@@ -6,17 +6,17 @@
 ## Problem
 
 The person's request (2026-11-23), about the feature map of another project of
-theirs, learn_korean:
+theirs, sample_notes:
 
-> ~/dev/buddypia/learn_korean <- ここの機能地図でSPEC/BRIEF/PRD/CONTEXTなど文章からドメイン、用語集、機能別、画面の流れなど全て実装してSSOTとして活用できるように時間をかけて完璧に作る必要がある。
+> ~/dev/buddypia/sample_notes <- ここの機能地図でSPEC/BRIEF/PRD/CONTEXTなど文章からドメイン、用語集、機能別、画面の流れなど全て実装してSSOTとして活用できるように時間をかけて完璧に作る必要がある。
 
-and, when that was first read as work inside learn_korean:
+and, when that was first read as work inside sample_notes:
 
-> learn_koreanの機能地図を今のプロジェクトへ移行してってことだよ
+> sample_notesの機能地図を今のプロジェクトへ移行してってことだよ
 
 Operon's product map (changes 312 and 313) shows the product by screen, each
 feature with a Japanese brief, an English spec and its change history. Set
-beside learn_korean's map, four things a person and a session lean on there
+beside sample_notes's map, four things a person and a session lean on there
 are missing here:
 
 - **Domains.** Features are grouped only by the screen they appear on. Nothing
@@ -50,7 +50,7 @@ be written once and silently go stale.
   behaviour it needs the domain the work belongs to, the words already in use,
   and the screens and ways in it will touch.
 - The person handing work to a session: today they name files and documents by
-  hand; in learn_korean they pick items on the map and copy an instruction.
+  hand; in sample_notes they pick items on the map and copy an instruction.
 
 ## Desired outcome
 
@@ -89,16 +89,16 @@ sdlc skills, `docs/sdlc/README.md`.
 ## Open questions
 
 None put to the person. Two readings of the request are decided by the managing
-session and recorded in `state.yaml`: learn_korean's per-feature state file is
+session and recorded in `state.yaml`: sample_notes's per-feature state file is
 not ported (Operon derives state from change records), and there is no separate
-PRD (learn_korean merged its PRD into SPEC and CONTEXT; the brief is the
+PRD (sample_notes merged its PRD into SPEC and CONTEXT; the brief is the
 person's document here).
 
 ## Not in scope
 
-- learn_korean's Flutter-specific parts: ARB keys, widget mock-ups drawn from a
+- sample_notes's Flutter-specific parts: ARB keys, widget mock-ups drawn from a
   component catalogue, GoRouter route extraction, RICE priorities.
-- A review-freshness ledger per feature (learn_korean's spec-hash review packets):
+- A review-freshness ledger per feature (sample_notes's spec-hash review packets):
   approvals stay per change in `approvals.log`.
 - Changing the application, its manuals, or any user-facing string.
 - Translating the briefs or the glossary into English or Korean.

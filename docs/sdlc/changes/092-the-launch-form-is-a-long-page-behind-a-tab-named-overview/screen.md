@@ -9,7 +9,7 @@ change builds.
 ## Launch sheet (over any page)
 
 ```
-┌ 新しいセッション  [design-lookbook ▾]                               ✕ ┐
+┌ 新しいセッション  [example-gallery ▾]                               ✕ ┐
 │ エージェント                                                          │
 │ [◉ Codex ●] [◉ Claude Code ●] [◉ Antigravity ●]   別のコマンドを使う   │
 │ アカウント [このマシン ▾]            (Codex / Claude only, as today)   │
