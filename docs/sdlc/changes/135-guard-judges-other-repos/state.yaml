@@ -3,10 +3,10 @@
 #
 # Bug report (it is the intent on this route):
 # 1. 2026-10-07: the person asked this session (project: operon) to fix the
-#    Supabase token that nichenext's .mcp.json put on a process's command
-#    line. Every step in nichenext was refused by operon's guards: the trunk
-#    allowlist judged `cd <nichenext worktree> && python3 …` as trunk work,
-#    and the session owner guard called nichenext's worktree "a different
+#    Supabase token that another repository's .mcp.json put on a process's command
+#    line. Every step in that repository was refused by operon's guards: the trunk
+#    allowlist judged `cd <its worktree> && python3 …` as trunk work,
+#    and the session owner guard called that worktree "a different
 #    worktree" of this repository. The person chose to fix the guard
 #    (「ガードを直してから進める」) over handing the work to another session.
 # 2. Cause: isWorktreeSegment exempts only this repository's `.worktrees/`;
@@ -61,7 +61,7 @@ state:
   readiness: "go"
   screen: "n/a"
 
-resume: "Done. Landed 27360dc after CI passed (run 37654549945); installed. Next: the nichenext .mcp.json token fix this change unblocked."
+resume: "Done. Landed 27360dc after CI passed (run 37654549945); installed. Next: the .mcp.json token fix in the other repository that this change unblocked."
 
 contract:
   three-gates: "machine passed CI test suite on 5059785 (run 37654549945); fmt and clippy at commit"

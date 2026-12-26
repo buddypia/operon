@@ -39,13 +39,13 @@ mockup listed at the end.
 │   spec.md の Requirements を │ │                                            │ │   AGENTS.md           │
 │   5 件にまとめました。この方… │ │                                            │ │   CLAUDE.md           │
 │ ● 決済 webhook 修正       6分 │ │                                            │ │                       │
-│   trip-jarvis · fix/stripe… │ │                                            │ │                       │
+│   travel-plan · fix/stripe… │ │                                            │ │                       │
 │   許可または回答を待っています │ │                                            │ │                       │
 │ ● PDF 書き出し高速化   たった今│ │                                            │ │                       │
-│   slide-studio · perf/pdf…  │ │                                            │ │                       │
+│   deck-builder · perf/pdf…  │ │                                            │ │                       │
 │ □ operon 2件             ＋ │ │                                            │ │                       │
 │ ● tmux 再接続のリトライ    … │ │                                            │ │                       │
-│ □ trip-jarvis 2件        ＋ │ │                                            │ │                       │
+│ □ travel-plan 2件        ＋ │ │                                            │ │                       │
 │ ● 旅程 PDF の多言語化     … │ └────────────────────────────────────────────┘ │                       │
 └────────────────────────┴────────────────────────────────────────────────┴───────────────────────┘
    268 (drag-resizable)            terminal (the rest)                          240–300 (⌘⌥B folds)

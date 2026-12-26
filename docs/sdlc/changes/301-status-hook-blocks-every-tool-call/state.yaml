@@ -2,8 +2,8 @@
 #
 # Every Claude Code tool call waits for Operon's status hook. Hooks of one
 # event run in parallel and the slowest sets the wait; over 14 days and 96
-# sessions in another repository (trip-jarvis ledger
-# docs/audit/harness-review-2026-11-16-claude-mods-efficiency.md, F1 and F2)
+# sessions in another repository (its harness review of
+# 2026-11-16, F1 and F2)
 # Operon's claude-hook.sh was the slowest PreToolUse hook 508 times (708 s)
 # and the slowest PostToolUse hook 284 times (497 s). The hook decides nothing
 # on those events, yet it is registered synchronously with timeout 60. The
