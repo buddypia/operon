@@ -132465,6 +132465,7 @@ fn remote_390_deliver(
     });
     let mut last_error = None;
     let mut session = E2eeSession::new_host(channel, h2c, c2h, 0);
+    let host_stream = crate::remote::relay_link::RelayStream::new(host_stream, None);
     let mut ws = WebSocket::from_raw_socket(MaybeTlsStream::Plain(host_stream), Role::Client, None);
     crate::remote::bridge::send_encrypted_event(
         &mut ws,
@@ -136055,4 +136056,269 @@ fn native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not() {
     assert_eq!(told, [(true, false), (false, true)]);
     app.pty_terminals.shutdown_all();
     fs::remove_dir_all(root).ok();
+}
+
+/// Times short enough to watch a relay being given up.
+const REMOTE_404_TIMING: crate::remote::relay_link::LinkTiming =
+    crate::remote::relay_link::LinkTiming {
+        open_within: Duration::from_millis(600),
+        write_within: Duration::from_millis(600),
+        ping_after: Duration::from_millis(200),
+        pong_within: Duration::from_millis(600),
+    };
+
+/// A bridge calling the relay at `address`, with nothing in its store.
+fn remote_404_bridge(address: std::net::SocketAddr, name: &str) -> RemoteBridgeHandle {
+    let data_file = temporary_directory(name).join("store.json");
+    let app = test_app(data_file.clone());
+    RemoteBridgeHandle::start_timed(
+        data_file,
+        HostIdentity::generate(),
+        RemoteSettings {
+            enabled: true,
+            relay_url: format!("http://{address}"),
+            ..RemoteSettings::default()
+        },
+        app.agent_snapshot(crate::now()),
+        REMOTE_404_TIMING,
+    )
+}
+
+/// The next connection the bridge makes, or `None` once `within` has passed.
+fn remote_404_call(
+    listener: &std::net::TcpListener,
+    within: Duration,
+) -> Option<std::net::TcpStream> {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if let Ok((stream, _)) = listener.accept() {
+            stream.set_nonblocking(false).unwrap();
+            return Some(stream);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+/// What the bridge says went wrong while it is not connected.
+fn remote_404_trouble(bridge: &RemoteBridgeHandle, within: Duration) -> Option<String> {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        for event in bridge.drain_events() {
+            if let BridgeEvent::Status(status) = event {
+                if !status.connected_to_relay && status.last_error.is_some() {
+                    return status.last_error;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+/// The Mac kept a connection the relay had dropped for hours, showing "ready",
+/// while the relay told every phone that the Mac was offline.
+#[test]
+pub(crate) fn remote_404_a_relay_that_goes_silent_is_called_again() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-silent");
+    let first = remote_404_call(&listener, Duration::from_secs(20)).expect("the first connection");
+    // Held open and never read again: what the Mac sees of a connection that
+    // died on the way.
+    let silent = tungstenite::accept(first).expect("handshake");
+    assert_eq!(
+        remote_404_trouble(&bridge, Duration::from_secs(20)).as_deref(),
+        Some("リレーからの応答が途絶えたため、接続し直しています。")
+    );
+    assert!(
+        remote_404_call(&listener, Duration::from_secs(20)).is_some(),
+        "the Mac never came back"
+    );
+    drop(silent);
+}
+
+/// The other half: a relay with nothing to say is asked, answers, and is kept.
+/// The live times leave room for several questions before Cloudflare's five
+/// minutes, and give a dead connection up within one.
+#[test]
+pub(crate) fn remote_404_a_quiet_relay_that_answers_is_kept() {
+    use crate::remote::relay_link::LinkTiming;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-quiet");
+    let stream = remote_404_call(&listener, Duration::from_secs(20)).expect("the connection");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut relay = tungstenite::accept(stream).expect("handshake");
+    let mut asked = 0;
+    while asked < 5 {
+        // Reading answers a ping, as Cloudflare does.
+        match relay.read().expect("the Mac asks, and stays") {
+            tungstenite::Message::Ping(_) => asked += 1,
+            tungstenite::Message::Close(_) => panic!("the Mac hung up on a relay that answers"),
+            _ => {}
+        }
+    }
+    let live = LinkTiming::LIVE;
+    assert!(live.ping_after * 4 < Duration::from_secs(300));
+    assert!(live.ping_after + live.pong_within <= Duration::from_secs(60));
+}
+
+/// The clock the wait is measured on runs through the Mac's sleep.
+#[test]
+pub(crate) fn remote_404_time_asleep_counts_as_silence() {
+    use crate::remote::relay_link::Moment;
+    let slept = Moment {
+        running: Instant::now(),
+        wall: SystemTime::now() - Duration::from_secs(3600),
+    };
+    assert!(slept.elapsed() >= Duration::from_secs(3600));
+    // A wall clock that was set back says nothing about how long it has been.
+    let set_back = Moment {
+        running: Instant::now() - Duration::from_secs(5),
+        wall: SystemTime::now() + Duration::from_secs(3600),
+    };
+    assert!(set_back.elapsed() >= Duration::from_secs(5));
+}
+
+/// The headers that open the connection are the host's token and the relay's.
+/// A redirect used to carry both to whatever address it named.
+#[test]
+pub(crate) fn remote_404_a_redirect_does_not_get_the_hosts_token() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-redirect");
+    let mut stream = remote_404_call(&listener, Duration::from_secs(20)).expect("the connection");
+    let mut request = [0u8; 4096];
+    let read = std::io::Read::read(&mut stream, &mut request).unwrap();
+    assert!(String::from_utf8_lossy(&request[..read])
+        .to_lowercase()
+        .contains("authorization: bearer "));
+    let answer = format!(
+        "HTTP/1.1 302 Found\r\nLocation: ws://{}/\r\nContent-Length: 0\r\n\r\n",
+        elsewhere.local_addr().unwrap()
+    );
+    std::io::Write::write_all(&mut stream, answer.as_bytes()).unwrap();
+    let trouble = remote_404_trouble(&bridge, Duration::from_secs(20)).expect("a refusal");
+    assert!(trouble.contains("302"), "{trouble}");
+    assert!(
+        remote_404_call(&elsewhere, Duration::from_millis(50)).is_none(),
+        "the Mac followed the redirect"
+    );
+}
+
+/// A relay that takes the connection and then says nothing held the bridge,
+/// and the application's quit with it, for as long as it liked. Under TLS a
+/// time limit set on the socket itself is a panic in tungstenite.
+#[test]
+pub(crate) fn remote_404_a_relay_that_never_opens_is_given_up() {
+    use crate::remote::relay_link::open_relay_link;
+    use tungstenite::client::IntoClientRequest;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    for scheme in ["ws", "wss"] {
+        let started = Instant::now();
+        let request = format!("{scheme}://{address}/")
+            .into_client_request()
+            .unwrap();
+        let opened = open_relay_link(request, &REMOTE_404_TIMING, Duration::from_millis(80));
+        assert!(opened.is_err(), "{scheme}");
+        assert!(started.elapsed() >= Duration::from_millis(500), "{scheme}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{scheme}");
+    }
+}
+
+/// A relay that stops taking data ends the connection after one wait: every
+/// later write and read says so at once instead of waiting again.
+#[test]
+pub(crate) fn remote_404_a_relay_that_takes_no_more_data_is_given_up() {
+    use crate::remote::relay_link::open_relay_link;
+    use tungstenite::{client::IntoClientRequest, Error, Message};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let request = format!("ws://{}/", listener.local_addr().unwrap())
+        .into_client_request()
+        .unwrap();
+    let relay = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        tungstenite::accept(stream).expect("handshake")
+    });
+    let mut ws = open_relay_link(request, &REMOTE_404_TIMING, Duration::from_millis(80)).unwrap();
+    let full = relay.join().unwrap();
+    let frame = "x".repeat(60_000);
+    let refused = (0..2_000).find_map(|_| ws.send(Message::Text(frame.clone().into())).err());
+    assert!(refused.is_some(), "every write was taken");
+    let started = Instant::now();
+    assert!(ws.send(Message::Text("more".into())).is_err());
+    assert!(
+        !matches!(ws.read(), Err(Error::Io(err)) if err.kind() == std::io::ErrorKind::WouldBlock),
+        "a connection that is stuck reads as one that is quiet"
+    );
+    assert!(started.elapsed() < REMOTE_404_TIMING.write_within);
+    drop(full);
+}
+
+/// A phone that outlived the Mac's last connection has keys the Mac no longer
+/// holds. It is sent away to come back; its frames used to vanish while it
+/// said it was connected.
+#[test]
+pub(crate) fn remote_404_a_phone_the_mac_has_no_keys_for_is_sent_back() {
+    use crate::remote::crypto::E2eeSession;
+    use crate::remote::protocol::{RelayFrame, RemoteCommand};
+    use tungstenite::Message;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-stale-phone");
+    let stream = remote_404_call(&listener, Duration::from_secs(20)).expect("the connection");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut relay = tungstenite::accept(stream).expect("handshake");
+    let mut phone = E2eeSession::new_client("c".repeat(64), [1u8; 32], [2u8; 32], 0);
+    let command = phone.encrypt_json(&RemoteCommand::Ping { ts: 1 }).unwrap();
+    let frame = RelayFrame::PeerFrame {
+        peer_id: "phone-from-before".to_owned(),
+        frame: serde_json::to_value(command).unwrap(),
+    };
+    relay
+        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut sent_back = None;
+    while sent_back.is_none() && Instant::now() < deadline {
+        if let Message::Text(text) = relay.read().expect("the bridge is still there") {
+            if let Ok(RelayFrame::DisconnectPeer { peer_id }) = serde_json::from_str(&text) {
+                sent_back = Some(peer_id);
+            }
+        }
+    }
+    assert_eq!(sent_back.as_deref(), Some("phone-from-before"));
+}
+
+/// Two Macs on one channel end each other's connection. Each waits longer
+/// every time, or they would spend the relay's daily allowance in hours. The
+/// relay's reason is shown.
+#[test]
+pub(crate) fn remote_404_a_relay_that_keeps_hanging_up_is_called_less_and_less() {
+    use tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-replaced");
+    let mut ended = Vec::new();
+    for _ in 0..3 {
+        let stream = remote_404_call(&listener, Duration::from_secs(20)).expect("a connection");
+        let mut relay = tungstenite::accept(stream).expect("handshake");
+        relay
+            .close(Some(CloseFrame {
+                code: CloseCode::from(4000),
+                reason: "Replaced by new host connection".into(),
+            }))
+            .unwrap();
+        while relay.read().is_ok() {}
+        ended.push(Instant::now());
+    }
+    assert_eq!(
+        remote_404_trouble(&bridge, Duration::from_secs(20)).as_deref(),
+        Some("Replaced by new host connection")
+    );
+    let wait = ended[2] - ended[1];
+    assert!(wait >= Duration::from_millis(1_900), "{wait:?}");
 }

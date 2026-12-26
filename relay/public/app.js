@@ -10,6 +10,7 @@ import {
   startClientHandshake,
   toBase64Url,
 } from "/crypto.js";
+import { ConnectionWatch, closeEndsPairing } from "/connection-watch.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -72,6 +73,7 @@ const state = {
   subscribedSessionId: null,
   reqCounter: 0,
   reconnectTimer: null,
+  watch: null,
   destroyed: false,
 };
 
@@ -328,6 +330,7 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
   const wsUrl = `${wsBase}/ws/client/${hostRecord.channelId}?${query}`;
   const ws = new WebSocket(wsUrl);
   state.ws = ws;
+  state.watch = new ConnectionWatch(Date.now());
 
   ws.addEventListener("open", async () => {
     try {
@@ -373,6 +376,7 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
       }
       if (msg.type === "enc" && state.session) {
         const ev = await state.session.decryptJson(msg);
+        if (state.ws === ws) state.watch.heardFromMac(Date.now());
         await handleRemoteEvent(ev);
       }
     } catch (err) {
@@ -381,39 +385,55 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
     }
   });
 
-  ws.addEventListener("close", async (ev) => {
-    if (state.ws !== ws || state.destroyed) return;
-    state.ws = null;
-    state.session = null;
-    if (ev.code === 4001) {
-      setStatus("error", "Access revoked by Mac");
-      return;
-    }
-    try {
-      const authRes = await fetch("/api/auth/status", { cache: "no-store" });
-      if (authRes.ok) {
-        const authData = await authRes.json();
-        if (authData.authRequired && !authData.authenticated) {
-          location.reload();
-          return;
-        }
-      }
-    } catch {
-      // Ignore offline check failures and fall through to reconnect.
-    }
-    setStatus("offline", "Reconnecting…");
-    if (state.host) {
-      state.reconnectTimer = setTimeout(() => {
-        if (state.host && !state.destroyed) {
-          connectToHost({
-            hostRecord: state.host,
-            mode: "session",
-            deviceName: state.host.deviceName || "Mobile Browser",
-          });
-        }
-      }, 2500);
-    }
+  ws.addEventListener("close", (ev) => {
+    if (state.ws === ws && !state.destroyed) connectionEnded(ev.code, ev.reason);
   });
+}
+
+/** Sends a ping when the Mac has been quiet, and connects again when it owes one. */
+async function watchConnection(verdict) {
+  if (verdict === "ask") {
+    await sendEncryptedCommand({ type: "ping", ts: Math.floor(Date.now() / 1000) });
+  } else if (verdict === "lost") {
+    // Not the socket's own close event: a dead one may take minutes to send it.
+    const ws = state.ws;
+    const ended = connectionEnded(1006, "");
+    ws.close();
+    await ended;
+  }
+}
+
+async function connectionEnded(code, reason) {
+  state.ws = null;
+  state.session = null;
+  if (closeEndsPairing(code, reason)) {
+    setStatus("error", "Access revoked by Mac");
+    return;
+  }
+  try {
+    const authRes = await fetch("/api/auth/status", { cache: "no-store" });
+    if (authRes.ok) {
+      const authData = await authRes.json();
+      if (authData.authRequired && !authData.authenticated) {
+        location.reload();
+        return;
+      }
+    }
+  } catch {
+    // Ignore offline check failures and fall through to reconnect.
+  }
+  setStatus("offline", "Reconnecting…");
+  if (state.host) {
+    state.reconnectTimer = setTimeout(() => {
+      if (state.host && !state.destroyed) {
+        connectToHost({
+          hostRecord: state.host,
+          mode: "session",
+          deviceName: state.host.deviceName || "Mobile Browser",
+        });
+      }
+    }, 2500);
+  }
 }
 
 async function beginPairingFromUri(uri, deviceName) {
@@ -646,6 +666,12 @@ function wireEvents() {
 async function boot() {
   const fragmentUri = stripPairFragmentIfPresent();
   wireEvents();
+  setInterval(() => {
+    if (state.ws && !document.hidden) watchConnection(state.watch.check(Date.now()));
+  }, 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (state.ws && state.session && !document.hidden) watchConnection(state.watch.ask(Date.now()));
+  });
   try {
     const authRes = await fetch("/api/auth/status", { cache: "no-store" });
     if (authRes.ok) {

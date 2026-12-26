@@ -5,6 +5,7 @@ pub(crate) mod bridge;
 mod config;
 pub(crate) mod crypto;
 pub(crate) mod protocol;
+pub(crate) mod relay_link;
 mod ui;
 
 pub(crate) use bridge::*;

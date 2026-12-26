@@ -7,7 +7,8 @@ enum ConnectionPhase: Equatable {
     case checkingAuth
     case connecting(HandshakeMode)
     case online
-    case reconnecting(Int)
+    /// The attempt, and why the last connection did not hold when that is known.
+    case reconnecting(Int, String?)
     case revoked(String)
     case error(String)
 
@@ -21,8 +22,9 @@ enum ConnectionPhase: Equatable {
             return mode == .pair ? "ペアリング中 (E2EE)…" : "接続中 (E2EE)…"
         case .online:
             return "E2EE 接続中"
-        case .reconnecting(let attempt):
-            return "再接続中 (#\(attempt))…"
+        case .reconnecting(let attempt, let reason):
+            let label = "再接続中 (#\(attempt))…"
+            return reason.map { "\($0)。\(label)" } ?? label
         case .revoked(let reason):
             return "アクセス取消 (\(reason))"
         case .error(let msg):
@@ -97,6 +99,8 @@ final class RemoteConnectionManager: ObservableObject {
     private var e2eeSession: E2eeSession?
     private var reqCounter: Int = 0
     private var reconnectAttempt: Int = 0
+    private var watch: ConnectionWatch?
+    private var watchTask: Task<Void, Never>?
     private var intentionalDisconnect = false
     /// Workspace actions waiting for the host's answer, by request id.
     private var pendingResults: [String: (Result<String?, RemoteActionError>) -> Void] = [:]
@@ -118,6 +122,9 @@ final class RemoteConnectionManager: ObservableObject {
         // Appearing and becoming active both land here; one connect is enough.
         if let pairedHost, wsTask == nil, phase != .checkingAuth {
             connectPairedHost(host: pairedHost)
+        } else if phase.isOnline {
+            // The socket may have died while the app was away.
+            askMac()
         }
     }
 
@@ -666,6 +673,7 @@ final class RemoteConnectionManager: ObservableObject {
         )
         self.wsTask = task
         self.outbox = outbox
+        startWatch(task: task, host: host)
         task.resume()
         // A send that fails ends the socket, and the receive loop reports it.
         outbox.enqueue(helloText)
@@ -726,11 +734,18 @@ final class RemoteConnectionManager: ObservableObject {
                 if msgType == "enc", let session = e2eeSession {
                     let envelope = try JSONDecoder().decode(EncryptedEnvelope.self, from: data)
                     let event = try session.decryptJSON(envelope, as: RemoteEvent.self)
+                    watch?.heardFromMac(at: Date())
                     handleRemoteEvent(event, hostRecord: &workingHost)
                 }
             } catch {
                 if !Task.isCancelled && self.wsTask === task {
-                    handleSocketEnded(host: workingHost, task: task, error: error)
+                    let status = (task.response as? HTTPURLResponse)?.statusCode
+                    handleSocketEnded(
+                        host: workingHost,
+                        task: task,
+                        reason: status.flatMap(RelayRefusal.message),
+                        error: error
+                    )
                 }
                 break
             }
@@ -832,6 +847,43 @@ final class RemoteConnectionManager: ObservableObject {
         }
     }
 
+    // MARK: - Watching the connection (change 404)
+
+    private func startWatch(task: URLSessionWebSocketTask, host: PairedHostRecord) {
+        watch = ConnectionWatch(openedAt: Date())
+        watchTask?.cancel()
+        watchTask = Task { [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.wsTask === task else { return }
+                switch self.watch?.check(at: Date()) {
+                case .ask:
+                    self.sendPing()
+                case .lost:
+                    // Not the socket's own close: a dead one may take minutes.
+                    task.cancel(with: .goingAway, reason: nil)
+                    self.handleSocketEnded(
+                        host: self.pairedHost ?? host,
+                        task: task,
+                        reason: "Mac からの応答がありません"
+                    )
+                    return
+                case .fine, nil:
+                    break
+                }
+            }
+        }
+    }
+
+    private func askMac() {
+        guard watch?.ask(at: Date()) == .ask else { return }
+        sendPing()
+    }
+
+    private func sendPing() {
+        sendCommand(.ping(ts: UInt64(Date().timeIntervalSince1970)))
+    }
+
     private func failPendingResults() {
         let pending = pendingResults
         pendingResults = [:]
@@ -843,9 +895,13 @@ final class RemoteConnectionManager: ObservableObject {
     private func handleSocketEnded(
         host: PairedHostRecord,
         task: URLSessionWebSocketTask,
-        error: Error
+        reason: String?,
+        error: Error? = nil
     ) {
         wsTask = nil
+        watch = nil
+        watchTask?.cancel()
+        watchTask = nil
         outbox?.cancel()
         outbox = nil
         e2eeSession = nil
@@ -865,7 +921,7 @@ final class RemoteConnectionManager: ObservableObject {
         }
 
         guard let activeHost = pairedHost ?? (host.hostId != nil ? host : nil) else {
-            phase = .error(error.localizedDescription)
+            phase = .error(reason ?? error?.localizedDescription ?? "接続が切れました")
             return
         }
 
@@ -886,14 +942,14 @@ final class RemoteConnectionManager: ObservableObject {
                 )
                 return
             }
-            scheduleReconnect(host: activeHost)
+            scheduleReconnect(host: activeHost, reason: reason)
         }
     }
 
-    private func scheduleReconnect(host: PairedHostRecord) {
+    private func scheduleReconnect(host: PairedHostRecord, reason: String?) {
         reconnectAttempt += 1
         let delaySec = min(15, reconnectAttempt <= 1 ? 2 : (reconnectAttempt == 2 ? 5 : 10))
-        phase = .reconnecting(reconnectAttempt)
+        phase = .reconnecting(reconnectAttempt, reason)
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
@@ -914,6 +970,9 @@ final class RemoteConnectionManager: ObservableObject {
         receiveLoopTask = nil
         wsTask?.cancel(with: .normalClosure, reason: nil)
         wsTask = nil
+        watch = nil
+        watchTask?.cancel()
+        watchTask = nil
         outbox?.cancel()
         outbox = nil
         e2eeSession = nil
