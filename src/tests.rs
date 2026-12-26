@@ -6044,7 +6044,7 @@ pub(crate) fn notification_dispatch_succeeds_in_unbundled_environment_via_fallba
 #[test]
 pub(crate) fn reads_running_and_finished_screens_of_every_agent_cli() {
     let codex_working = "\
-⚠ MCP startup incomplete (failed: ai-banzuke)
+⚠ MCP startup incomplete (failed: team-board)
 › Reply with exactly the word PONG and nothing else.
 • Working (4s • esc to interrupt)
 › Ask Codex to do anything
@@ -6160,7 +6160,7 @@ Opus 5 (1M context)  ⚡xhigh  🌿 master  📁 operon-prob…
     );
 
     let codex = "\
-⚠ MCP startup incomplete (failed: ai-banzuke, chiebukuro, notion)
+⚠ MCP startup incomplete (failed: team-board, wiki-pages, notion)
 
 
 › alpha.txt と beta.txt を読んで、それぞれの中身と、このリポジトリの構成について日本語で3文で説明し
@@ -41660,7 +41660,7 @@ fn app_with_palette_content(root: &Path) -> (OperonApp, Uuid, Uuid) {
     app.store.projects.push(Project {
         id: project_id,
         path: root.join("checkout"),
-        name: "nichenext".to_owned(),
+        name: "storefront".to_owned(),
         added_at: now(),
     });
     let session_id = Uuid::new_v4();
@@ -41719,7 +41719,7 @@ pub(crate) fn the_palette_finds_a_session_by_its_request_and_its_project() {
     let root = temporary_directory("palette-find");
     let (mut app, project_id, session_id) = app_with_palette_content(&root);
 
-    for query in ["ログ", "二重", "claude", "fix/logging", "nichenext"] {
+    for query in ["ログ", "二重", "claude", "fix/logging", "storefront"] {
         app.command_search = query.to_owned();
         let (entries, _) = app.palette_visible_entries();
         assert!(
@@ -41730,7 +41730,7 @@ pub(crate) fn the_palette_finds_a_session_by_its_request_and_its_project() {
         );
     }
     // The project is found by its own name and by its path.
-    app.command_search = "nichenext".to_owned();
+    app.command_search = "storefront".to_owned();
     let (entries, _) = app.palette_visible_entries();
     assert!(entries
         .iter()
@@ -41741,7 +41741,7 @@ pub(crate) fn the_palette_finds_a_session_by_its_request_and_its_project() {
         .find(|entry| entry.kind == PaletteKind::Session(session_id))
         .unwrap();
     assert!(session_row.detail.contains("Claude"));
-    assert!(session_row.detail.contains("nichenext"));
+    assert!(session_row.detail.contains("storefront"));
 
     app.command_search = "まったく一致しない語".to_owned();
     let (entries, _) = app.palette_visible_entries();
@@ -41774,7 +41774,7 @@ pub(crate) fn the_palette_ranks_a_name_match_above_a_word_match_above_anywhere()
         Some(PaletteScore::Word)
     );
     assert_eq!(
-        palette_rank("x", "RUNNING · Claude · nichenext", "claude"),
+        palette_rank("x", "RUNNING · Claude · storefront", "claude"),
         Some(PaletteScore::Word)
     );
     // Case does not matter on either side.
