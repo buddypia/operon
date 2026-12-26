@@ -1,7 +1,7 @@
 # Change 379's evidence. R1-R5 are spec.md's requirements; I1-I4 are the
 # other tests the change adds or adjusts; I5 shows each guard going red when
 # its part is undone. CI re-runs all of them on the branch head.
-digest: "2d66b66c07fe36d6"
+digest: "26a41b1e059cdad5"
 obligations:
   - R1 empirical-test :: cargo test --locked safer_defaults_fresh_store_leaves_folder_trust_to_the_person
   - R2 formal-model :: cargo test --locked model_check_379_auto_trust_only_for_projects_first_added_at_the_mac
