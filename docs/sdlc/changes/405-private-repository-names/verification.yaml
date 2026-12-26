@@ -1,0 +1,11 @@
+# Change 405's evidence. F1, F2 and F3: the tests whose data was renamed pass on
+# it. F4: the rule that refuses such a name. I1: the palette's test, where the
+# name decides the result, still goes red when the code it judges is broken.
+digest: "9859e77f6d4bf413"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked the_palette_
+  - F2 empirical-test :: cargo test --locked reads_running_and_finished_screens_of_every_agent_cli
+  - F3 empirical-test :: cargo test --locked quotes_the_last_exchange_from_every_agent_cli_screen
+  - F4 empirical-test :: cargo test --locked outside_400_a_tracked_file_names_no_person_machine_or_account
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/405-private-repository-names/mutations.py

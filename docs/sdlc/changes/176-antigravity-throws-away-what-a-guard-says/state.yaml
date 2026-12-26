@@ -16,7 +16,7 @@
 # keeps ask, prints nothing for allow, notices and PostToolUse, and turns a
 # Stop block into `{decision: "continue", reason}`; `executionNum > 0` is
 # stop_hook_active and a Stop the person cancelled (USER_CANCELED) is not run.
-# The change is brief2dev's (fix/antigravity-hooks-contract, 19b79774), applied
+# The change was made in another repository first and is applied here
 # as a patch: .claude/.bundle-receipt.json's reapply command does not run here,
 # and a re-transplant would undo this copy's wording. The Stop entry runs the
 # trunk checkout's dispatcher and names its hook, as the others do.

@@ -12,13 +12,15 @@ function createMockDurableEnv(initialNow = 1_000) {
     const sock = {
       sent: [],
       closed: null,
+      readyState: 1,
       tags: [],
       send(data) {
         this.sent.push(JSON.parse(data));
       },
       close(code, reason) {
-        this.closed = { code, reason };
-        sockets.delete(this);
+        // Still listed, as Cloudflare lists a socket until its peer is gone.
+        this.closed ??= { code, reason };
+        this.readyState = 2;
       },
       serializeAttachment(val) {
         attachment = val;
@@ -63,6 +65,12 @@ function createMockDurableEnv(initialNow = 1_000) {
     relay,
     ctx,
     createdPairs,
+    /** The peer is gone: the socket is no longer listed and the object is told. */
+    async gone(ws) {
+      ws.readyState = 3;
+      sockets.delete(ws);
+      await relay.webSocketClose(ws);
+    },
     setNow(next) {
       nowSec = next;
     },
@@ -241,4 +249,52 @@ test("Worker router checks deploy token on /ws/host and sets strict CSP headers"
   );
   assert.equal(allowed.status, 200);
   assert.equal(forwardedUrl, `https://relay.test/ws/host/${ch}`);
+});
+
+/** A channel whose host has let one phone in. */
+async function connectedChannel() {
+  const ch = "ab".repeat(32);
+  const allow = "33".repeat(32);
+  const env = createMockDurableEnv();
+  const connectHost = async () => {
+    const res = await env.relay.fetch(
+      wsReq(`https://relay.test/ws/host/${ch}`, { Authorization: `Bearer ${"a".repeat(64)}` }),
+    );
+    assert.equal(res.status, 200);
+    return env.createdPairs.at(-1);
+  };
+  const connectClient = () =>
+    env.relay.fetch(wsReq(`https://relay.test/ws/client/${ch}?allow=${allow}`));
+  const host = await connectHost();
+  await env.relay.webSocketMessage(
+    host,
+    JSON.stringify({ type: "relay_policy", allowed_client_hashes: [allow] }),
+  );
+  assert.equal((await connectClient()).status, 200);
+  return { ...env, host, phone: env.createdPairs.at(-1), connectHost, connectClient };
+}
+
+test("a host that comes back sends its old clients to reconnect, and only those", async () => {
+  const { host, phone, connectHost, connectClient, createdPairs, gone } = await connectedChannel();
+  const next = await connectHost();
+  assert.equal(host.closed?.code, 4000);
+  // Not 4001: that is the code of a client the host sent away.
+  assert.equal(phone.closed?.code, 1012);
+
+  assert.equal((await connectClient()).status, 200);
+  const back = createdPairs.at(-1);
+  assert.equal(next.sent.at(-1).type, "peer_connected");
+  // The old connection is reported gone only now, after its replacement.
+  await gone(host);
+  assert.equal(back.closed, null);
+});
+
+test("a host connection that is closing is not the host", async () => {
+  const { relay, host, phone, connectClient } = await connectedChannel();
+  host.close(1000, "bye");
+  assert.equal((await connectClient()).status, 503);
+  const sent = host.sent.length;
+  await relay.webSocketMessage(phone, JSON.stringify({ type: "enc", v: 1 }));
+  assert.equal(host.sent.length, sent);
+  assert.equal(phone.closed?.code, 1013);
 });

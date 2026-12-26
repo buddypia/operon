@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Custom icons and accent colours for projects and groups in the session column and project detail header (change 406): pick from 144 original bundled soft-3D icons across 12 genres, 168 tintable Phosphor vector symbols, or upload a PNG/JPEG/WebP/GIF image (up to 10 MiB, cropped to a 128×128 rounded square), paired with 16 preset colours, custom `#RRGGBB`, or none. Newly added projects and groups automatically pick an unused icon and colour when available. Saved in `project-appearance.json` and `custom-icons/` beside the store.
 
+### Fixed
+- The iPhone could not reach a Mac that said it was ready (change 404). Cloudflare closes a connection nobody speaks on after five minutes; the Mac did not notice, for hours at a time, and the relay turned every phone away. The Mac now asks the relay for an answer every 25 seconds and connects again when none comes, also after sleep or a change of network. The phone asks the Mac the same way, says why it cannot connect, and no longer stays on 「接続中」 with a Mac that is gone. The relay sends phones to reconnect when the Mac's connection is replaced; deploy it again to get that part.
+
+### Security
+- The Mac no longer follows a redirect when it connects to its relay (change 404): the host token and the deploy token went along to whatever address the redirect named.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

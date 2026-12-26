@@ -1,6 +1,6 @@
 # Verification obligations for change 406 (left-pane project/group icons and colours).
 # Digest is written exclusively by `python3 scripts/change.py verify`.
-digest: "e0d8efbd55203172"
+digest: "b381511ae1110cb8"
 
 obligations:
   - R1 empirical-test :: cargo test --locked project_appearance_art_catalog_has_144_decodable_128px_webps
