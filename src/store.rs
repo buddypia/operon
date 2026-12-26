@@ -37,6 +37,11 @@ pub(crate) struct Store {
     /// unknown values from a newer build fall back field-by-field.
     #[serde(default, deserialize_with = "lenient_folder_picker_view")]
     pub(crate) folder_picker_view: FolderPickerView,
+    /// Projects a paired phone registered with `AddProject`. A folder nobody
+    /// chose at this Mac never has its trust question answered automatically,
+    /// whatever `auto_approve_workspace_prompts` says.
+    #[serde(default)]
+    pub(crate) remote_added_projects: Vec<Uuid>,
 }
 
 impl Default for Store {
@@ -57,6 +62,7 @@ impl Default for Store {
             search_engine_mode: SearchEngineMode::default(),
             diff_layout: DiffLayout::default(),
             folder_picker_view: FolderPickerView::default(),
+            remote_added_projects: Vec::new(),
         }
     }
 }
@@ -110,8 +116,12 @@ pub(crate) fn store_schema_version() -> u32 {
     STORE_SCHEMA_VERSION
 }
 
+/// Off unless the person turns it on. Answering a CLI's folder-trust question
+/// for them lets a cloned repository's own settings (its hooks, environment and
+/// MCP servers) run without anyone having read them, so a fresh install asks.
+/// A store that already holds the field keeps the person's choice.
 pub(crate) fn default_auto_approve_workspace_prompts() -> bool {
-    true
+    false
 }
 
 #[derive(Debug)]

@@ -6978,6 +6978,8 @@ impl OperonApp {
         // Every registered folder, the session's own first: a session moved
         // to another project still runs where it started (change 330).
         let launch_roots = session_launch_roots(&self.store.projects, session.project_id);
+        // A folder a phone registered is never trusted on the person's behalf.
+        let remote_added_roots = remote_added_project_paths(&self.store);
         // A launch token per launch, not per session: a retried pane replaces
         // the process that held the previous one, and the events still in
         // flight from that process must not land on the new turn.
@@ -7035,6 +7037,8 @@ impl OperonApp {
             );
             // A key kept in the keychain is read by a process of its own.
             let account = account_variables(&accounts, account);
+            let auto_approve = auto_approve
+                && !launches_in_remote_added_project(&remote_added_roots, &project_path);
             let result = launch_stored_session(
                 &session,
                 &project_path,

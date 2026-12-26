@@ -36,6 +36,8 @@ cd relay
 npm run deploy
 ```
 
+> **The relay refuses to run without owner authentication.** Until both `SITE_AUTH_PASSWORD_HASH` and `SITE_AUTH_SESSION_SECRET` are set (`npm run auth:set-password`, below), every route answers `503` and `/ws/host/*` answers `403`, so a fresh deploy is never an open relay. For local development only, `SITE_AUTH_ALLOW_OPEN=true` restores the open behaviour; never set it on a deployed Worker.
+
 `npm run deploy` builds `.cloudflare/output/v1` via `scripts/build.mjs` (compiling TypeScript and bundling `public/` assets with `cloudflare.config.ts`) and deploys it using `npx cf deploy --prebuilt`.
 
 The deployed URL (`https://operon-remote-relay.<your-subdomain>.workers.dev`) serves both:
@@ -72,7 +74,7 @@ npm run auth:set-password
    - **Durable Object brute-force lockout** (`__auth_gate__`): 5 failed logins per IP (or 20 globally) within 15 minutes triggers a `429` lockout for 15 minutes.
    - **Strict `RELAY_DEPLOY_TOKEN` requirement**: while owner authentication is active, `/ws/host/*` fails closed (`403`) unless `RELAY_DEPLOY_TOKEN` is configured and matched via `X-Operon-Relay-Token`.
 
-> If `SITE_AUTH_LOCKED=true` is set or `SITE_AUTH_*` secrets are partial/malformed, the Worker fails closed with HTTP `503`.
+> If `SITE_AUTH_LOCKED=true` is set, or the `SITE_AUTH_*` secrets are missing, partial or malformed (and `SITE_AUTH_ALLOW_OPEN=true` is not set for local development), the Worker fails closed with HTTP `503`.
 
 ### 2. Protect `/ws/host/*` with a Deploy Token (`RELAY_DEPLOY_TOKEN`)
 

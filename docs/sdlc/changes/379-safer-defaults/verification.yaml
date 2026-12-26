@@ -1,0 +1,15 @@
+# Change 379's evidence. R1-R5 are spec.md's requirements; I1-I4 are the
+# other tests the change adds or adjusts; I5 shows each guard going red when
+# its part is undone. CI re-runs all of them on the branch head.
+digest: "26a41b1e059cdad5"
+obligations:
+  - R1 empirical-test :: cargo test --locked safer_defaults_fresh_store_leaves_folder_trust_to_the_person
+  - R2 formal-model :: cargo test --locked model_check_379_auto_trust_only_for_projects_first_added_at_the_mac
+  - R3 empirical-test :: cargo test --locked safer_defaults_hook_endpoint_outside_operon_data_is_ignored
+  - R4 empirical-test :: cargo test --locked safer_defaults_remote_permission_starts_read_only
+  - R5 empirical-test :: cargo test --locked safer_defaults_secret_masking_covers_more_token_shapes
+  - I1 empirical-test :: cargo test --locked safer_defaults_remote_added_project_is_never_auto_trusted
+  - I2 empirical-test :: cargo test --locked safer_defaults_remote_add_project_marks_only_new_remote_folders
+  - I3 empirical-test :: cargo test --locked safer_defaults_handoff_bundle_masks_secrets
+  - I4 empirical-test :: cargo test --locked dev_362_a_hook_script_hands_the_event_to_the_install_that_started_the_pane
+  - I5 empirical-mutation :: python3 docs/sdlc/changes/379-safer-defaults/mutations.py

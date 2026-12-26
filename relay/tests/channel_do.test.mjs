@@ -213,6 +213,7 @@ test("Worker router checks deploy token on /ws/host and sets strict CSP headers"
   const ch = "01".repeat(32);
   let forwardedUrl = null;
   const mockEnv = {
+    SITE_AUTH_ALLOW_OPEN: "true",
     RELAY_DEPLOY_TOKEN: "secret-deploy-token",
     VAPID_PUBLIC_KEY: "test-vapid-key",
     CHANNELS: {
