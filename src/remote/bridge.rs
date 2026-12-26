@@ -2,14 +2,12 @@ use crate::remote::agent_view::{approval_inputs, extract_agent_digest, redact_re
 use crate::remote::config::*;
 use crate::remote::crypto::*;
 use crate::remote::protocol::*;
+use crate::remote::relay_link::*;
 use crate::terminal_output::terminal_output_fingerprint;
 use crate::*;
 
 use std::sync::mpsc::{self, Receiver, Sender};
-use tungstenite::{
-    client::IntoClientRequest, http::HeaderValue, stream::MaybeTlsStream, Error as WsError,
-    Message, WebSocket,
-};
+use tungstenite::{client::IntoClientRequest, http::HeaderValue, Error as WsError, Message};
 
 const BRIDGE_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const TERMINAL_STREAM_INTERVAL: Duration = Duration::from_millis(180);
@@ -118,6 +116,24 @@ impl RemoteBridgeHandle {
         initial_settings: RemoteSettings,
         initial_snapshot: AgentSnapshot,
     ) -> Self {
+        Self::start_timed(
+            data_file,
+            identity,
+            initial_settings,
+            initial_snapshot,
+            LinkTiming::LIVE,
+        )
+    }
+
+    /// `start`, with how long the relay may take over things: the tests have
+    /// no minute to wait for a connection to be given up.
+    pub(crate) fn start_timed(
+        data_file: PathBuf,
+        identity: HostIdentity,
+        initial_settings: RemoteSettings,
+        initial_snapshot: AgentSnapshot,
+        timing: LinkTiming,
+    ) -> Self {
         let (control_tx, control_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let thread = thread::spawn(move || {
@@ -126,6 +142,7 @@ impl RemoteBridgeHandle {
                 identity,
                 initial_settings,
                 initial_snapshot,
+                timing,
                 control_rx,
                 event_tx,
             );
@@ -255,6 +272,7 @@ fn run_bridge_loop(
     identity: HostIdentity,
     initial_settings: RemoteSettings,
     initial_snapshot: AgentSnapshot,
+    timing: LinkTiming,
     control_rx: Receiver<BridgeControl>,
     event_tx: Sender<BridgeEvent>,
 ) {
@@ -311,9 +329,14 @@ fn run_bridge_loop(
             }
         };
 
-        match connect_relay(&ws_url, &rt.identity, &rt.settings.relay_deploy_token) {
+        match connect_relay(
+            &ws_url,
+            &rt.identity,
+            &rt.settings.relay_deploy_token,
+            &timing,
+        ) {
             Ok(mut ws) => {
-                backoff_secs = 1;
+                let opened = Instant::now();
                 rt.last_error = None;
                 let now_secs = crate::now();
                 let _ = send_relay_frame(&mut ws, &rt.build_policy(now_secs));
@@ -325,12 +348,19 @@ fn run_bridge_loop(
                     &control_rx,
                     &event_tx,
                     &mut target_host,
+                    &timing,
                 );
                 rt.peers.clear();
                 let _ = ws.close(None);
                 rt.emit_status(false, &event_tx, crate::now());
                 if should_exit {
                     return;
+                }
+                // One that held is worth calling again at once. One the relay
+                // keeps ending is not: a second Mac on the same channel would
+                // otherwise take turns with this one every second.
+                if opened.elapsed() >= Duration::from_secs(MAX_BACKOFF_SECS) {
+                    backoff_secs = 1;
                 }
             }
             Err(err) => {
@@ -353,7 +383,8 @@ fn connect_relay(
     ws_url: &str,
     identity: &HostIdentity,
     deploy_token: &str,
-) -> Result<WebSocket<MaybeTlsStream<std::net::TcpStream>>> {
+    timing: &LinkTiming,
+) -> Result<RelaySocket> {
     let mut request = ws_url.into_client_request()?;
     let bearer = format!("Bearer {}", identity.host_token);
     request
@@ -366,30 +397,10 @@ fn connect_relay(
             HeaderValue::from_str(trimmed_token)?,
         );
     }
-    let (mut ws, _) = tungstenite::connect(request)?;
-    configure_ws_read_timeout(&mut ws, BRIDGE_POLL_INTERVAL);
-    Ok(ws)
+    open_relay_link(request, timing, BRIDGE_POLL_INTERVAL)
 }
 
-fn configure_ws_read_timeout(
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
-    timeout: Duration,
-) {
-    match ws.get_mut() {
-        MaybeTlsStream::Plain(stream) => {
-            let _ = stream.set_read_timeout(Some(timeout));
-        }
-        MaybeTlsStream::NativeTls(tls) => {
-            let _ = tls.get_mut().set_read_timeout(Some(timeout));
-        }
-        _ => {}
-    }
-}
-
-fn send_relay_frame(
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
-    frame: &RelayFrame,
-) -> Result<()> {
+fn send_relay_frame(ws: &mut RelaySocket, frame: &RelayFrame) -> Result<()> {
     let json = serde_json::to_string(frame)?;
     if json.len() > REMOTE_MAX_FRAME_BYTES {
         return Err(anyhow!("outgoing relay frame exceeds size limit"));
@@ -482,12 +493,14 @@ fn wait_interruptible(
 
 fn run_connected_session(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     control_rx: &Receiver<BridgeControl>,
     event_tx: &Sender<BridgeEvent>,
     target_host: &mut dyn RemoteTargetHost,
+    timing: &LinkTiming,
 ) -> bool {
     let mut last_stream_tick = Instant::now();
+    let mut heartbeat = Heartbeat::new();
     loop {
         while let Ok(ctrl) = control_rx.try_recv() {
             match ctrl {
@@ -602,7 +615,11 @@ fn run_connected_session(
             rt.emit_status(true, event_tx, now_secs);
         }
 
-        match ws.read() {
+        let incoming = ws.read();
+        if incoming.is_ok() {
+            heartbeat.heard();
+        }
+        match incoming {
             Ok(Message::Text(text)) => {
                 if text.len() > REMOTE_MAX_FRAME_BYTES {
                     rt.last_error = Some("incoming relay frame exceeded 64 KiB limit".to_owned());
@@ -616,11 +633,20 @@ fn run_connected_session(
             Ok(Message::Ping(payload)) => {
                 let _ = ws.send(Message::Pong(payload));
             }
-            Ok(Message::Close(_)) => return false,
+            Ok(Message::Close(frame)) => {
+                rt.last_error = frame
+                    .filter(|frame| !frame.reason.is_empty())
+                    .map(|frame| frame.reason.to_string());
+                return false;
+            }
             Ok(_) => {}
-            Err(WsError::Io(ref err))
-                if err.kind() == std::io::ErrorKind::WouldBlock
-                    || err.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(WsError::Io(ref err)) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                if !heartbeat.still_there(ws, timing) {
+                    rt.last_error =
+                        Some(tr("リレーからの応答が途絶えたため、接続し直しています。").to_owned());
+                    return false;
+                }
+            }
             Err(err) => {
                 rt.last_error = Some(err.to_string());
                 return false;
@@ -636,7 +662,7 @@ fn run_connected_session(
 
 fn handle_relay_frame(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     frame: RelayFrame,
     event_tx: &Sender<BridgeEvent>,
     target_host: &mut dyn RemoteTargetHost,
@@ -664,7 +690,7 @@ fn handle_relay_frame(
 
 fn handle_peer_frame(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     peer_id: &str,
     frame: serde_json::Value,
     event_tx: &Sender<BridgeEvent>,
@@ -934,7 +960,17 @@ fn handle_peer_frame(
             rt.peers
                 .insert(peer_id.to_owned(), PeerState::Established(peer));
         }
-        None => {}
+        // A phone from before this connection. Its keys went with the old one,
+        // so it is told to come back and make new ones; dropping its frames in
+        // silence left it on "connected" with nothing it did arriving.
+        None => {
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: peer_id.to_owned(),
+                },
+            );
+        }
     }
 }
 
@@ -1429,7 +1465,7 @@ fn command_outcome_with_audit(
 
 fn poll_subscribed_terminals(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     target_host: &mut dyn RemoteTargetHost,
 ) {
     let mut subscriptions: HashSet<Uuid> = HashSet::new();
@@ -1546,7 +1582,7 @@ pub(crate) fn build_waiting_inbox(
 
 fn broadcast_waiting_inbox(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     target_host: &mut dyn RemoteTargetHost,
 ) {
     let has_established = rt
@@ -1577,7 +1613,7 @@ fn broadcast_waiting_inbox(
 /// reply, and records it in the audit log.
 fn answer_workspace_request(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     event_tx: &Sender<BridgeEvent>,
     request: &RemoteWorkspaceRequest,
     result: std::result::Result<Option<Uuid>, String>,
@@ -1646,10 +1682,7 @@ fn answer_workspace_request(
     );
 }
 
-fn broadcast_snapshot(
-    rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
-) {
+fn broadcast_snapshot(rt: &mut BridgeRuntime, ws: &mut RelaySocket) {
     let ev = snapshot_event(None, rt.settings.permission_mode, &rt.snapshot, &rt.layout);
     for (peer_id, peer) in &mut rt.peers {
         if let PeerState::Established(est) = peer {
@@ -1740,7 +1773,7 @@ fn json_len<T: Serialize>(value: &T) -> usize {
 /// Sends `event` to one client. What could not be sent is left in `last_error`
 /// for Settings to show: the client has no way to tell that it missed it.
 pub(crate) fn send_encrypted_event(
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     last_error: &mut Option<String>,
     peer_id: &str,
     session: &mut E2eeSession,
@@ -1763,11 +1796,7 @@ pub(crate) fn send_encrypted_event(
     }
 }
 
-fn disconnect_all_peers(
-    rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
-    reason: &str,
-) {
+fn disconnect_all_peers(rt: &mut BridgeRuntime, ws: &mut RelaySocket, reason: &str) {
     let peer_ids: Vec<String> = rt.peers.keys().cloned().collect();
     for peer_id in peer_ids {
         if let Some(PeerState::Established(mut est)) = rt.peers.remove(&peer_id) {
@@ -1787,7 +1816,7 @@ fn disconnect_all_peers(
 
 fn disconnect_client_by_id(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     client_id: Uuid,
     reason: &str,
 ) {

@@ -194,8 +194,16 @@ Every encrypted application frame (`"t": "enc"`) carries:
 Sent plaintext ONLY between authenticated Host WS (`/ws/host/:ch`) and its `ChannelRelay` DO:
 - `control.pairing`: `{ t: "control.pairing", open: bool, gateHash?: hex64, expiresAtEpochSec?: u64 }`
 - `control.allowlist`: `{ t: "control.allowlist", allowHashes: hex64[] }` (relay closes evicted clients with WebSocket close code `4001`, `"Client access revoked"`)
-- `disconnect_peer`: `{ type: "disconnect_peer", peer_id }` (relay closes that client with `4001`, `"Disconnected by host"`). The host sends it when it quits, when remote access is switched off, and when a frame fails its checks, so a client MUST NOT read close code `4001` alone as revocation: only the `"Client access revoked"` reason, or a decrypted `revoked` event whose `reason` is `"revoked"`, ends the pairing. Anything else is a disconnect to reconnect from.
+- `disconnect_peer`: `{ type: "disconnect_peer", peer_id }` (relay closes that client with `4001`, `"Disconnected by host"`). The host sends it when it quits, when remote access is switched off, when a frame fails its checks, and for a client it holds no session keys for, so a client MUST NOT read close code `4001` alone as revocation: only the `"Client access revoked"` reason, or a decrypted `revoked` event whose `reason` is `"revoked"`, ends the pairing. Anything else is a disconnect to reconnect from.
 - `control.push_notify`: `{ t: "control.push_notify", kind: "approval" | "error" | "completed" }` (triggers empty zero-payload VAPID Web Push tickles, cooldown `15s`)
+
+### Keeping a Connection (change 404)
+Cloudflare closes a WebSocket nothing passes over for about 300 seconds, and a network that changes closes nothing at all: the side that was dropped sees an open, silent connection. Each side therefore finds out for itself.
+
+- **Host → relay**: after 25 seconds with nothing received the host sends a WebSocket ping, which Cloudflare answers without waking the Durable Object. 15 seconds without an answer, a write that takes 10 seconds, or 15 seconds to connect and finish the handshake end the connection, and the host connects again. The delay between attempts doubles from 1 to 30 seconds and starts over only after a connection that held for 30.
+- **Client → host**: a client gives the host 20 seconds to answer the handshake with `welcome`. After 25 seconds with nothing received, and whenever it returns to the foreground, it sends the encrypted `ping` and expects `pong` within 10.
+- **A new host connection** replaces the one before (`4000`, `"Replaced by new host connection"`) and closes every client with `1012`, `"Host reconnected"`: their session keys belong to the connection that ended. `1012` is a disconnect to reconnect from.
+- The host MUST NOT follow an HTTP redirect when it connects: the request carries its bearer token.
 
 ### Decrypted Host → Client Messages (`dir: "h2c"`)
 - `snapshot`: `{ kind: "snapshot", mode, hostName, sessions, selectedSessionId?, terminal?: { sessionId, text, cols, rows, waitingReason? } }`. Its JSON stays within `MAX_SNAPSHOT_BYTES` so that the encrypted frame passes the relay's limit. Projects and groups are always complete; when the sessions do not all fit, the host leaves out ended ones (`lost`, `failed`) before running ones, archived before open, and oldest first.
