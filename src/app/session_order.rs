@@ -345,6 +345,7 @@ impl OperonApp {
         self.session_arrangement.sessions.hash(&mut h);
         self.session_arrangement.pinned.hash(&mut h);
         self.session_arrangement.groups.hash(&mut h);
+        self.appearance.hash_for_sidebar(&mut h);
         let mut unfolded_hash = UnorderedHash::default();
         for id in &self.session_arrangement.unfolded {
             unfolded_hash.insert(id);

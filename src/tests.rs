@@ -136056,3 +136056,638 @@ fn native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not() {
     app.pty_terminals.shutdown_all();
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn project_appearance_art_catalog_has_144_decodable_128px_webps() {
+    use std::collections::{HashMap, HashSet};
+
+    assert_eq!(ART_ICON_CATALOG.len(), 144);
+    let mut ids = HashSet::new();
+    let mut per_genre: HashMap<AppearanceGenre, usize> = HashMap::new();
+    for entry in ART_ICON_CATALOG {
+        assert!(ids.insert(entry.id), "duplicate art icon id: {}", entry.id);
+        *per_genre.entry(entry.genre).or_insert(0) += 1;
+        let decoded = decode_webp_mark(entry.bytes)
+            .unwrap_or_else(|| panic!("art icon {} failed to decode as WebP", entry.id));
+        assert_eq!(
+            decoded.size,
+            [
+                CUSTOM_ICON_NORMALIZED_SIZE as usize,
+                CUSTOM_ICON_NORMALIZED_SIZE as usize
+            ],
+            "art icon {} must be 128x128",
+            entry.id
+        );
+        assert_eq!(
+            decoded.pixels[0].a(),
+            0,
+            "art icon {} must have transparent rounded corners",
+            entry.id
+        );
+        let center_idx = 64 * 128 + 64;
+        assert!(
+            decoded.pixels[center_idx].a() > 200,
+            "art icon {} center pixel should be opaque",
+            entry.id
+        );
+    }
+    assert_eq!(per_genre.len(), AppearanceGenre::ALL.len());
+    for genre in AppearanceGenre::ALL {
+        assert_eq!(
+            per_genre.get(&genre).copied().unwrap_or(0),
+            12,
+            "genre {:?} must have 12 art icons",
+            genre
+        );
+    }
+}
+
+#[test]
+fn project_appearance_glyph_catalog_has_168_bundled_unshadowed_icons() {
+    use ab_glyph::Font;
+    use std::collections::{HashMap, HashSet};
+
+    let phosphor = ab_glyph::FontRef::try_from_slice(egui_phosphor::Variant::Regular.font_bytes())
+        .expect("the bundled icon font should parse");
+    let sarasa = ab_glyph::FontRef::try_from_slice(
+        include_bytes!("../assets/fonts/SarasaUiJ-Regular.ttf").as_slice(),
+    )
+    .expect("the bundled UI font should parse");
+
+    assert_eq!(GLYPH_ICON_CATALOG.len(), 168);
+    let mut ids = HashSet::new();
+    let mut per_genre: HashMap<AppearanceGenre, usize> = HashMap::new();
+    for entry in GLYPH_ICON_CATALOG {
+        assert!(
+            ids.insert(entry.id),
+            "duplicate glyph icon id: {}",
+            entry.id
+        );
+        *per_genre.entry(entry.genre).or_insert(0) += 1;
+        let mut chars = entry.glyph.chars();
+        let ch = chars
+            .next()
+            .unwrap_or_else(|| panic!("glyph {} is empty", entry.id));
+        assert!(
+            chars.next().is_none(),
+            "glyph {} must be a single character",
+            entry.id
+        );
+        assert_ne!(
+            phosphor.glyph_id(ch).0,
+            0,
+            "glyph {} missing from Phosphor",
+            entry.id
+        );
+        assert_eq!(
+            sarasa.glyph_id(ch).0,
+            0,
+            "glyph {} shadowed by Sarasa UI font",
+            entry.id
+        );
+    }
+    assert_eq!(per_genre.len(), AppearanceGenre::ALL.len());
+    for genre in AppearanceGenre::ALL {
+        assert_eq!(
+            per_genre.get(&genre).copied().unwrap_or(0),
+            14,
+            "genre {:?} must have 14 glyph icons",
+            genre
+        );
+    }
+}
+
+#[test]
+fn project_appearance_random_assignment_prefers_unused_and_falls_back() {
+    use std::collections::{BTreeMap, HashSet};
+
+    let mut existing: BTreeMap<Uuid, ItemAppearance> = BTreeMap::new();
+    let mut seen_art = HashSet::new();
+    let mut seen_colors = HashSet::new();
+    let mut counter: u64 = 0;
+    let mut rng = || {
+        counter = counter.wrapping_add(1);
+        counter.wrapping_mul(6364136223846793005).wrapping_add(1)
+    };
+
+    for idx in 0..16 {
+        let picked = pick_random_unused_appearance(&existing, None, &mut rng);
+        assert!(
+            matches!(&picked.icon, Some(ItemIcon::Art(_))),
+            "slot {idx} should pick an art icon"
+        );
+        assert!(
+            seen_colors.insert(picked.color),
+            "slot {idx} repeated colour before all 16 presets were used"
+        );
+        if let Some(icon) = picked.icon.clone() {
+            assert!(seen_art.insert(icon), "slot {idx} repeated art icon");
+        }
+        existing.insert(Uuid::new_v4(), picked);
+    }
+    assert_eq!(seen_colors.len(), ProjectColor::PRESETS.len());
+
+    // 17th item reuses a preset colour (least-used) while still picking unique art.
+    let seventeenth = pick_random_unused_appearance(&existing, None, &mut rng);
+    assert!(!seventeenth.color.is_none());
+    assert!(matches!(&seventeenth.icon, Some(ItemIcon::Art(_))));
+    if let Some(icon) = seventeenth.icon.clone() {
+        assert!(seen_art.insert(icon));
+    }
+    existing.insert(Uuid::new_v4(), seventeenth);
+
+    // Exhaust remaining art icons; the 145th item must fall back to a glyph.
+    while seen_art.len() < ART_ICON_CATALOG.len() {
+        let picked = pick_random_unused_appearance(&existing, None, &mut rng);
+        let icon = picked.icon.clone().expect("picked icon");
+        assert!(matches!(icon, ItemIcon::Art(_)));
+        assert!(seen_art.insert(icon));
+        existing.insert(Uuid::new_v4(), picked);
+    }
+    let fallback_glyph = pick_random_unused_appearance(&existing, None, &mut rng);
+    assert!(
+        matches!(&fallback_glyph.icon, Some(ItemIcon::Glyph(_))),
+        "after all 144 art icons are used, next pick must use a glyph icon"
+    );
+
+    // Verify lifecycle integration: register_project_folder, create_named_project_group,
+    // persistence to project-appearance.json, and removal cleanup.
+    let root = temporary_directory("appearance-lifecycle");
+    let proj_dir = root.join("alpha");
+    fs::create_dir_all(&proj_dir).unwrap();
+    let (mut app, _p, _q, _ids) = move_330_app(&root);
+    let project_id = match app.register_project_folder(proj_dir).unwrap() {
+        RegisteredProject::New(id) => id,
+        RegisteredProject::Existing(_) => panic!("expected new project"),
+    };
+    let group_id = app.create_named_project_group("Design".to_owned());
+    let proj_appearance = app.appearance.store.items.get(&project_id).cloned();
+    let group_appearance = app.appearance.store.items.get(&group_id).cloned();
+    assert!(proj_appearance.is_some());
+    assert!(group_appearance.is_some());
+    assert_ne!(proj_appearance, group_appearance);
+
+    let (reloaded, aside) = load_project_appearance_reporting(&app.data_file);
+    assert!(aside.is_none());
+    assert_eq!(reloaded.items.get(&project_id), proj_appearance.as_ref());
+    assert_eq!(reloaded.items.get(&group_id), group_appearance.as_ref());
+
+    app.delete_project_group(group_id);
+    assert!(!app.appearance.store.items.contains_key(&group_id));
+    app.remove_project(project_id);
+    assert!(!app.appearance.store.items.contains_key(&project_id));
+    let (after_remove, _) = load_project_appearance_reporting(&app.data_file);
+    assert!(!after_remove.items.contains_key(&group_id));
+    assert!(!after_remove.items.contains_key(&project_id));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn project_appearance_custom_icon_upload_normalizes_validates_and_cleans_up() {
+    use std::io::Cursor;
+
+    let root = temporary_directory("appearance-upload");
+    let (mut app, project_id, _other, _ids) = move_330_app(&root);
+
+    // Non-square PNG, JPEG, and WebP all normalize to 128x128 PNG with rounded alpha corners.
+    let rect_img = image::RgbaImage::from_pixel(240, 120, image::Rgba([64, 156, 255, 255]));
+    for (ext, format) in [
+        ("png", image::ImageFormat::Png),
+        ("jpg", image::ImageFormat::Jpeg),
+        ("webp", image::ImageFormat::WebP),
+    ] {
+        let mut buf = Cursor::new(Vec::new());
+        let dynamic = if format == image::ImageFormat::Jpeg {
+            image::DynamicImage::ImageRgb8(
+                image::DynamicImage::ImageRgba8(rect_img.clone()).to_rgb8(),
+            )
+        } else {
+            image::DynamicImage::ImageRgba8(rect_img.clone())
+        };
+        dynamic.write_to(&mut buf, format).unwrap();
+        let src = root.join(format!("sample.{ext}"));
+        fs::write(&src, buf.into_inner()).unwrap();
+
+        let normalized = read_and_normalize_custom_icon(&src).expect("normalize custom icon");
+        let decoded = image::load_from_memory_with_format(&normalized, image::ImageFormat::Png)
+            .expect("normalized bytes must be PNG")
+            .into_rgba8();
+        assert_eq!(decoded.dimensions(), (128, 128));
+        assert_eq!(
+            decoded.get_pixel(0, 0)[3],
+            0,
+            "{ext}: corner must be transparent"
+        );
+        assert!(
+            decoded.get_pixel(64, 64)[3] > 240,
+            "{ext}: center must be opaque"
+        );
+    }
+
+    // Validation failures return clear Japanese error messages.
+    let bad_path = root.join("not-an-image.bin");
+    fs::write(&bad_path, b"not an image at all").unwrap();
+    let bad_err = read_and_normalize_custom_icon(&bad_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_err.contains("PNG"),
+        "unexpected format error: {bad_err}"
+    );
+
+    let big_path = root.join("too-big.png");
+    let file = fs::File::create(&big_path).unwrap();
+    file.set_len(CUSTOM_ICON_UPLOAD_MAX_BYTES + 1).unwrap();
+    let big_err = read_and_normalize_custom_icon(&big_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        big_err.contains("10 MB"),
+        "unexpected size error: {big_err}"
+    );
+
+    // Filename traversal guard.
+    assert!(is_safe_custom_icon_file_name("abc123-deadbeef.png"));
+    for unsafe_name in [
+        "",
+        "../secret.png",
+        "dir/file.png",
+        "dir\\file.png",
+        "bad\0name.png",
+        "image.jpg",
+        ".hidden.png",
+    ] {
+        assert!(
+            !is_safe_custom_icon_file_name(unsafe_name),
+            "must reject unsafe name: {unsafe_name:?}"
+        );
+    }
+
+    // Apply a custom icon and verify texture loading + Cancel preserves saved icon
+    // while removing unapplied staged uploads.
+    let png_a = root.join("a.png");
+    let img_a = image::RgbaImage::from_pixel(160, 160, image::Rgba([240, 100, 50, 255]));
+    img_a.save(&png_a).unwrap();
+    let saved_file = app.apply_custom_icon_path(project_id, &png_a).unwrap();
+    let ctx = egui::Context::default();
+    let tex = custom_icon_texture(
+        &ctx,
+        &saved_file,
+        app.appearance.custom_icon_revision,
+        app.appearance.custom_icon_bytes.get(&saved_file).unwrap(),
+    );
+    assert!(tex.is_some());
+    app.apply_appearance_picker(
+        project_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Custom(saved_file.clone())),
+            color: ProjectColor::Orange,
+        },
+    );
+    let icons_dir = custom_icons_directory(&app.data_file);
+    assert!(icons_dir.join(&saved_file).exists());
+
+    // Open picker, stage a replacement upload, then press Escape to cancel.
+    app.open_appearance_picker(project_id, AppearanceTargetKind::Project, "p".to_owned());
+    let png_b = root.join("b.png");
+    let img_b = image::RgbaImage::from_pixel(160, 160, image::Rgba([40, 200, 120, 255]));
+    img_b.save(&png_b).unwrap();
+    let staged_file = app.apply_custom_icon_path(project_id, &png_b).unwrap();
+    assert_ne!(staged_file, saved_file);
+    assert!(icons_dir.join(&staged_file).exists());
+    if let Some(picker) = app.appearance.picker.as_mut() {
+        picker.staged_uploads.push(staged_file.clone());
+        picker.draft.icon = Some(ItemIcon::Custom(staged_file.clone()));
+    }
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 768.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ctx| app.ui_appearance_picker(ctx),
+    );
+    assert!(app.appearance.picker.is_none());
+    assert!(
+        icons_dir.join(&saved_file).exists(),
+        "cancelling picker must keep the already-saved custom icon"
+    );
+    assert!(
+        app.appearance.custom_icon_bytes.contains_key(&saved_file),
+        "cancelling picker must keep cached bytes of saved custom icon"
+    );
+    assert!(
+        !icons_dir.join(&staged_file).exists(),
+        "cancelling picker must delete unapplied staged upload"
+    );
+
+    // Switching away from custom icon removes the unreferenced file.
+    app.apply_appearance_picker(
+        project_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("dev_terminal".to_owned())),
+            color: ProjectColor::Blue,
+        },
+    );
+    assert!(!icons_dir.join(&saved_file).exists());
+    assert!(!app.appearance.custom_icon_bytes.contains_key(&saved_file));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn project_appearance_sidecar_roundtrip_and_lenient_unknown_values() {
+    assert_eq!(
+        ProjectColor::parse_hex("#4c8df6"),
+        Some(ProjectColor::Custom {
+            r: 0x4C,
+            g: 0x8D,
+            b: 0xF6,
+        })
+    );
+    assert_eq!(
+        ProjectColor::parse_hex("00ff88"),
+        Some(ProjectColor::Custom {
+            r: 0x00,
+            g: 0xFF,
+            b: 0x88,
+        })
+    );
+    assert_eq!(ProjectColor::parse_hex("#xyz"), None);
+    assert_eq!(
+        ProjectColor::Custom {
+            r: 0x4C,
+            g: 0x8D,
+            b: 0xF6,
+        }
+        .to_hex(),
+        "#4C8DF6"
+    );
+    assert_eq!(ProjectColor::None.to_hex(), "");
+
+    for theme in [AppTheme::Dark, AppTheme::Light, AppTheme::HighContrast] {
+        let palette = theme.palette();
+        assert!(ProjectColor::None.accent_bar(&palette).is_none());
+        assert!(ProjectColor::Blue.accent_bar(&palette).is_some());
+        let _ = ProjectColor::Yellow.swatch_check_ink(&palette);
+        let _ = ProjectColor::Indigo.badge_fill(&palette);
+        let _ = ProjectColor::Indigo.badge_stroke(&palette);
+    }
+
+    // Unknown future colour deserializes leniently as None rather than dropping the whole item.
+    let parsed: ItemAppearance = serde_json::from_str(
+        r#"{"icon":{"kind":"art","value":"dev_terminal"},"color":"future_ultraviolet"}"#,
+    )
+    .expect("lenient deserialization must accept unknown colour");
+    assert_eq!(parsed.color, ProjectColor::None);
+    assert_eq!(parsed.icon, Some(ItemIcon::Art("dev_terminal".to_owned())));
+
+    let root = temporary_directory("appearance-sidecar");
+    let data_file = root.join("store-v2.json");
+    let mut store = ProjectAppearanceStore::default();
+    let id = Uuid::new_v4();
+    store.items.insert(
+        id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Glyph("dev_g_code".to_owned())),
+            color: ProjectColor::Teal,
+        },
+    );
+    save_project_appearance(&data_file, &store).unwrap();
+    let (loaded, aside) = load_project_appearance_reporting(&data_file);
+    assert!(aside.is_none());
+    assert_eq!(loaded, store);
+
+    // Corrupt sidecar is set aside safely.
+    fs::write(project_appearance_path(&data_file), b"{not-json").unwrap();
+    let (fallback, aside) = load_project_appearance_reporting(&data_file);
+    assert!(aside.is_some());
+    assert!(fallback.items.is_empty());
+
+    // EN/KO labels resolve through i18n tables.
+    crate::i18n::with_test_language(Language::En, || {
+        assert_eq!(AppearanceGenre::Dev.label(), "Dev & Tech");
+        assert_eq!(ProjectColor::Orange.label(), "Orange");
+        assert_eq!(tr("アイコンと色を変更…"), "Change Icon & Colour…");
+    });
+    crate::i18n::with_test_language(Language::Ko, || {
+        assert_eq!(AppearanceGenre::Dev.label(), "개발·테크");
+        assert_eq!(ProjectColor::Orange.label(), "오렌지");
+        assert_eq!(tr("アイコンと色を変更…"), "아이콘 및 색상 변경…");
+    });
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn project_appearance_sidebar_and_picker_ui_flow() {
+    use std::hash::Hasher;
+
+    let root = temporary_directory("appearance-ui-flow");
+    let (mut app, p_id, q_id, _ids) = move_330_app(&root);
+    let group_id = app.create_named_project_group("AlphaGroup".to_owned());
+    app.apply_appearance_picker(
+        p_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("dev_terminal".to_owned())),
+            color: ProjectColor::Blue,
+        },
+    );
+    app.apply_appearance_picker(
+        q_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Glyph("animals_g_cat".to_owned())),
+            color: ProjectColor::Orange,
+        },
+    );
+    app.apply_appearance_picker(
+        group_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("space_rocket".to_owned())),
+            color: ProjectColor::Purple,
+        },
+    );
+    app.page = Page::Sessions;
+
+    // 「未分類」 never opens the appearance picker.
+    app.open_appearance_picker(
+        UNSORTED_PROJECT_ID,
+        AppearanceTargetKind::Project,
+        tr("未分類").to_owned(),
+    );
+    assert!(app.appearance.picker.is_none());
+
+    // Render sidebar and confirm project art icon, group art icon, glyph, and unsorted badge.
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let dev_tex = webp_texture(
+        &ctx,
+        "dev_terminal",
+        find_art_icon("dev_terminal").unwrap().bytes,
+    )
+    .unwrap();
+    let rocket_tex = webp_texture(
+        &ctx,
+        "space_rocket",
+        find_art_icon("space_rocket").unwrap().bytes,
+    )
+    .unwrap();
+    assert!(!sidebar_251_mesh_rects(&output, dev_tex.id()).is_empty());
+    assert!(!sidebar_251_mesh_rects(&output, rocket_tex.id()).is_empty());
+    let has_unsorted_glyph = output.shapes.iter().any(|s| match &s.shape {
+        egui::Shape::Text(text) => text.galley.job.text.contains(ICON_UNSORTED),
+        _ => false,
+    });
+    assert!(
+        has_unsorted_glyph,
+        "unsorted badge should render ICON_UNSORTED"
+    );
+
+    // Clicking the group icon opens the picker targeting that group.
+    let group_icon_pos = sidebar_251_mesh_rects(&output, rocket_tex.id())[0].center();
+    sidebar_302_click(&mut app, &ctx, group_icon_pos, egui::PointerButton::Primary);
+    let _ = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let picker = app
+        .appearance
+        .picker
+        .as_ref()
+        .expect("group icon should open picker");
+    assert_eq!(picker.target_id, group_id);
+    assert_eq!(picker.target_kind, AppearanceTargetKind::Group);
+    menu_331_escape(&mut app, &ctx);
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 768.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ctx| app.ui_appearance_picker(ctx),
+    );
+    assert!(app.appearance.picker.is_none());
+
+    // Project heading context menu places 「アイコンと色を変更…」 between rename and remove.
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let heading = column_rect(&output, "q").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, heading, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let tops = menu_370_tops(
+        &menu,
+        &[
+            tr("セッションを開始"),
+            tr("プロジェクトを追加…"),
+            tr("名前を変更"),
+            tr("アイコンと色を変更…"),
+            tr("プロジェクトを削除"),
+        ],
+    );
+    assert!(menu_370_in_order(&tops), "project menu order: {tops:?}");
+    menu_331_escape(&mut app, &ctx);
+
+    // Project detail header icon badge opens the picker for that project.
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == p_id)
+        .unwrap()
+        .clone();
+    let header_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_project_detail_header(ui, &project);
+            });
+        },
+    );
+    let header_icon_pos = sidebar_251_mesh_rects(&header_out, dev_tex.id())
+        .into_iter()
+        .find(|r| r.width() >= PROJECT_DETAIL_ICON_SIZE - 4.0)
+        .expect("detail header must draw 28px icon badge")
+        .center();
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(header_icon_pos),
+                egui::Event::PointerButton {
+                    pos: header_icon_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: header_icon_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_project_detail_header(ui, &project);
+            });
+        },
+    );
+    let picker = app
+        .appearance
+        .picker
+        .as_ref()
+        .expect("detail header icon should open picker");
+    assert_eq!(picker.target_id, p_id);
+    assert_eq!(picker.target_kind, AppearanceTargetKind::Project);
+
+    // Changing appearance alters the sidebar hash and persists.
+    let mut h1 = FastHasher::new();
+    app.appearance.hash_for_sidebar(&mut h1);
+    app.apply_appearance_picker(
+        p_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("food_ramen".to_owned())),
+            color: ProjectColor::Emerald,
+        },
+    );
+    let mut h2 = FastHasher::new();
+    app.appearance.hash_for_sidebar(&mut h2);
+    assert_ne!(h1.finish(), h2.finish());
+
+    let (reloaded, _) = load_project_appearance_reporting(&app.data_file);
+    assert_eq!(
+        reloaded.items.get(&p_id).and_then(|i| i.icon.as_ref()),
+        Some(&ItemIcon::Art("food_ramen".to_owned()))
+    );
+    assert_eq!(
+        reloaded.items.get(&p_id).map(|i| i.color),
+        Some(ProjectColor::Emerald)
+    );
+
+    fs::remove_dir_all(&root).ok();
+}

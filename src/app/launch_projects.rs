@@ -99,6 +99,7 @@ impl OperonApp {
             self.store = previous_store;
             return Err(ProjectAddition::NotSaved);
         }
+        self.ensure_item_appearance(project_id);
         Ok(RegisteredProject::New(project_id))
     }
 

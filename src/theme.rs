@@ -734,3 +734,260 @@ impl TerminalFont {
         }
     }
 }
+
+/// Accent colour chosen for a project or group heading and icon badge (change 406).
+///
+/// Lives in `src/theme.rs` so drawing code outside this module never constructs
+/// `Color32` literals directly, and `Palette`'s 64 fixed design tokens remain
+/// unchanged.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProjectColor {
+    #[default]
+    None,
+    Red,
+    Coral,
+    Orange,
+    Amber,
+    Yellow,
+    Lime,
+    Green,
+    Emerald,
+    Teal,
+    Cyan,
+    Sky,
+    Blue,
+    Indigo,
+    Purple,
+    Pink,
+    Slate,
+    Custom {
+        r: u8,
+        g: u8,
+        b: u8,
+    },
+}
+
+impl ProjectColor {
+    pub(crate) const PRESETS: [Self; 16] = [
+        Self::Red,
+        Self::Coral,
+        Self::Orange,
+        Self::Amber,
+        Self::Yellow,
+        Self::Lime,
+        Self::Green,
+        Self::Emerald,
+        Self::Teal,
+        Self::Cyan,
+        Self::Sky,
+        Self::Blue,
+        Self::Indigo,
+        Self::Purple,
+        Self::Pink,
+        Self::Slate,
+    ];
+
+    pub(crate) const ALL_SWATCHES: [Self; 17] = [
+        Self::None,
+        Self::Red,
+        Self::Coral,
+        Self::Orange,
+        Self::Amber,
+        Self::Yellow,
+        Self::Lime,
+        Self::Green,
+        Self::Emerald,
+        Self::Teal,
+        Self::Cyan,
+        Self::Sky,
+        Self::Blue,
+        Self::Indigo,
+        Self::Purple,
+        Self::Pink,
+        Self::Slate,
+    ];
+
+    pub(crate) fn is_none(self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub(crate) fn rgb(self) -> Option<(u8, u8, u8)> {
+        match self {
+            Self::None => None,
+            Self::Red => Some((0xE5, 0x48, 0x4D)),
+            Self::Coral => Some((0xE8, 0x66, 0x5A)),
+            Self::Orange => Some((0xF0, 0x7A, 0x2B)),
+            Self::Amber => Some((0xE6, 0x9F, 0x2B)),
+            Self::Yellow => Some((0xE0, 0xB8, 0x26)),
+            Self::Lime => Some((0x86, 0xC2, 0x32)),
+            Self::Green => Some((0x3B, 0xB2, 0x73)),
+            Self::Emerald => Some((0x1F, 0xB6, 0x8A)),
+            Self::Teal => Some((0x2B, 0xB5, 0xB0)),
+            Self::Cyan => Some((0x25, 0xB2, 0xD4)),
+            Self::Sky => Some((0x3B, 0x9E, 0xF0)),
+            Self::Blue => Some((0x4C, 0x8D, 0xF6)),
+            Self::Indigo => Some((0x6E, 0x74, 0xE8)),
+            Self::Purple => Some((0x9B, 0x6B, 0xE6)),
+            Self::Pink => Some((0xE2, 0x63, 0x9E)),
+            Self::Slate => Some((0x7C, 0x8B, 0x9E)),
+            Self::Custom { r, g, b } => Some((r, g, b)),
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::None => tr("なし"),
+            Self::Red => tr("レッド"),
+            Self::Coral => tr("コーラル"),
+            Self::Orange => tr("オレンジ"),
+            Self::Amber => tr("アンバー"),
+            Self::Yellow => tr("イエロー"),
+            Self::Lime => tr("ライム"),
+            Self::Green => tr("グリーン"),
+            Self::Emerald => tr("エメラルド"),
+            Self::Teal => tr("ティール"),
+            Self::Cyan => tr("シアン"),
+            Self::Sky => tr("スカイ"),
+            Self::Blue => tr("ブルー"),
+            Self::Indigo => tr("インディゴ"),
+            Self::Purple => tr("パープル"),
+            Self::Pink => tr("ピンク"),
+            Self::Slate => tr("スレート"),
+            Self::Custom { .. } => tr("カスタム"),
+        }
+    }
+
+    pub(crate) fn parse_hex(text: &str) -> Option<Self> {
+        let trimmed = text.trim();
+        let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(Self::Custom { r, g, b })
+    }
+
+    pub(crate) fn to_hex(self) -> String {
+        match self.rgb() {
+            Some((r, g, b)) => format!("#{r:02X}{g:02X}{b:02X}"),
+            None => String::new(),
+        }
+    }
+
+    /// Resolves this colour adapted for Dark, Light, or HighContrast legibility.
+    pub(crate) fn resolve(self, palette: &Palette) -> Color32 {
+        let Some((r, g, b)) = self.rgb() else {
+            return palette.text_muted;
+        };
+        let luma = relative_luma(r, g, b);
+        if !palette.dark {
+            // Pull very bright hues down slightly on light surfaces.
+            if luma > 0.55 {
+                return Color32::from_rgb(
+                    (f32::from(r) * 0.72) as u8,
+                    (f32::from(g) * 0.72) as u8,
+                    (f32::from(b) * 0.72) as u8,
+                );
+            }
+            if luma > 0.42 {
+                return Color32::from_rgb(
+                    (f32::from(r) * 0.84) as u8,
+                    (f32::from(g) * 0.84) as u8,
+                    (f32::from(b) * 0.84) as u8,
+                );
+            }
+        } else if luma < 0.08 {
+            // Lift near-black custom colours so they remain visible on dark surfaces.
+            return Color32::from_rgb(
+                r.saturating_add(96),
+                g.saturating_add(96),
+                b.saturating_add(96),
+            );
+        } else if luma < 0.16 {
+            return Color32::from_rgb(
+                r.saturating_add(52),
+                g.saturating_add(52),
+                b.saturating_add(52),
+            );
+        }
+        Color32::from_rgb(r, g, b)
+    }
+
+    /// Subtle translucent background tint for glyph icon badges.
+    pub(crate) fn badge_fill(self, palette: &Palette) -> Color32 {
+        if self.is_none() {
+            return palette.control;
+        }
+        let ink = self.resolve(palette);
+        let alpha = if palette.dark { 0.22 } else { 0.16 };
+        blend_over(palette.panel, ink, alpha)
+    }
+
+    /// Outline colour for art, custom, and glyph icon badges.
+    pub(crate) fn badge_stroke(self, palette: &Palette) -> Color32 {
+        if self.is_none() {
+            return palette.border_subtle;
+        }
+        let ink = self.resolve(palette);
+        blend_over(palette.panel, ink, if palette.dark { 0.72 } else { 0.78 })
+    }
+
+    /// Accent bar colour along the left edge of a project or group heading.
+    pub(crate) fn accent_bar(self, palette: &Palette) -> Option<Color32> {
+        (!self.is_none()).then(|| self.resolve(palette))
+    }
+
+    /// Neutral white tint used when painting pre-coloured raster icon textures.
+    pub(crate) fn image_tint() -> Color32 {
+        Color32::from_rgb(0xFF, 0xFF, 0xFF)
+    }
+
+    /// High-contrast ink for a checkmark painted on top of a filled swatch.
+    pub(crate) fn swatch_check_ink(self, palette: &Palette) -> Color32 {
+        let Some((r, g, b)) = self.rgb() else {
+            return palette.text_strong;
+        };
+        let resolved = self.resolve(palette);
+        let luma = relative_luma(resolved.r(), resolved.g(), resolved.b());
+        let _ = (r, g, b);
+        if luma > 0.45 {
+            Color32::from_rgb(0x16, 0x18, 0x1D)
+        } else {
+            Color32::from_rgb(0xFA, 0xFB, 0xFC)
+        }
+    }
+}
+
+fn relative_luma(r: u8, g: u8, b: u8) -> f32 {
+    let channel = |v: u8| {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+fn blend_over(base: Color32, top: Color32, alpha: f32) -> Color32 {
+    let inv = 1.0 - alpha;
+    Color32::from_rgb(
+        (f32::from(base.r()) * inv + f32::from(top.r()) * alpha).round() as u8,
+        (f32::from(base.g()) * inv + f32::from(top.g()) * alpha).round() as u8,
+        (f32::from(base.b()) * inv + f32::from(top.b()) * alpha).round() as u8,
+    )
+}
+
+/// Deserializes `ProjectColor` leniently so unknown future colour names fall
+/// back to `ProjectColor::None` instead of failing the whole sidecar file.
+pub(crate) fn lenient_project_color<'de, D>(deserializer: D) -> Result<ProjectColor, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or(ProjectColor::None))
+}

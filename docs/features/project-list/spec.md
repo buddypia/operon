@@ -20,6 +20,7 @@
 16. The picker opens beside the most recently added project, or at `~/` when there is none or macOS guards that folder; it does not open while a launch or restore progress modal shows. Pinned by `folder_317_opens_at_home_rather_than_in_a_guarded_folder`, `folder_317_opens_over_no_other_modal`.
 17. The session page's column opens the picker with `FolderPickerTarget::SessionColumn` (its + menu, a right-click on its empty space or a project name, and its empty state's 「プロジェクトを追加…」). A folder opened there is registered as behaviour 7 does, but the page stays the session page, and the project is unfolded in the column and made the workspace's project (`apply_column_project_folder`, `docs/features/session-column/spec.md` behaviour 16). A group heading's 「プロジェクトを追加…」 opens it with `FolderPickerTarget::Group` instead: the folder is handled the same way, then filed into that group (`apply_group_project_folder`, change 370; session-column behaviour 23). Pinned by `column_319_a_project_added_from_the_column_stays_on_the_session_page`, `column_319_a_registered_folder_is_unfolded_and_chosen`, `change_370_a_project_added_from_a_group_joins_it`.
 18. The 「未分類」 project of the session column (change 330, `UNSORTED_PROJECT_ID`) is a store record at the home folder but no project here: `registered_projects` leaves it out of the first-launch check, the folder picker's start and places, the launch sheet's project choices, ⌘N and ⌘2 fallbacks, port ownership and orphan-terminal adoption, and it opens no detail. Adding the home folder by hand registers a real project beside it. Pinned by `unsorted_330_is_left_out_of_every_project_list`.
+19. Change 406. The project detail header shows the project's 28×28 icon badge (`PROJECT_DETAIL_ICON_SIZE`) beside its name and offers 「アイコンと色を変更…」 (clicking the badge, its toolbar button, or its context menu) to open the shared appearance picker.
 
 ## States
 - Empty: first-run view above, in the centre of the session page beside the column's 「プロジェクトがありません」.
@@ -79,6 +80,7 @@
 - `src/app.rs::remove_project`: guarded removal of a project's records.
 - `src/app.rs::ProjectTab`: tab order, labels, `project_tab_count`.
 - `src/app/launch_projects.rs::register_project_folder`: shared folder registration (`RegisteredProject`).
+- `src/app/project_rename.rs::ui_project_detail_header` and `src/app/project_appearance.rs::open_appearance_picker`: project detail header 28×28 icon badge and appearance picker trigger (change 406).
 - `src/app/folder_picker.rs::ui_folder_picker`: the picker sheet; `list_folder`, `split_folder_input`, `folder_completion`, `folder_picker_start` are its pure parts; `submit_folder_picker` and `confirm_folder_creation` its two presses.
 - `src/config.rs::FOLDER_PICKER_ENTRY_LIMIT`: listing ceiling.
 - `src/git.rs::scan_git_repositories_with_limit`: the bounded repository walk.
@@ -101,6 +103,7 @@
 - `launch_294_not_a_folder_leaves_the_sheet_as_it_was`: a non-folder changes nothing.
 - `backlog_346_column_scan_opens_picker_and_imports_workspace`: column scan opens the in-app folder picker and imports the workspace.
 - `model_check_backlog_346_folder_picker_view_survives_saves_downgrades_and_relaunches`: folder picker sort and show-hidden preferences persist across restarts.
+- `project_appearance_sidebar_and_picker_ui_flow`: clicking the project detail header icon opens the appearance picker for that project (change 406).
 
 ## Decisions inherited
 - Change 044: delete was confirmed in place on the card; since change 329 it is confirmed in the detail, which the column's 「プロジェクトを削除」 opens.
