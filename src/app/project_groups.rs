@@ -306,12 +306,8 @@ pub(crate) fn group_name_editor(
         editor.request_focus();
         *needs_focus = false;
         None
-    } else if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-        Some(false)
-    } else if editor.lost_focus() {
-        Some(true)
     } else {
-        None
+        rename_decision(ui, &editor)
     }
 }
 
@@ -371,6 +367,7 @@ impl OperonApp {
         );
         write_column_tree(&mut arrangement, &tree);
         self.commit_session_arrangement(arrangement);
+        self.ensure_item_appearance(id);
         id
     }
 
@@ -420,6 +417,7 @@ impl OperonApp {
         arrangement.groups.retain(|group| group.id != id);
         write_column_tree(&mut arrangement, &tree);
         self.commit_session_arrangement(arrangement);
+        self.remove_item_appearance(id);
         if self.renaming_group == Some(id) {
             self.renaming_group = None;
         }
@@ -467,6 +465,7 @@ impl OperonApp {
         let dragging = self.workspace_column_drag.is_some();
         let mut fold = false;
         let mut rename = false;
+        let mut open_appearance = false;
         let mut delete = false;
         let mut add = None;
         let mut finished = None;
@@ -487,7 +486,8 @@ impl OperonApp {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().interact_size.y = CONTROL_HEIGHT_SMALL;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().button_padding.y = SPACE_XS;
+                    ui.spacing_mut().button_padding = egui::vec2(SPACE_XS, SPACE_XS);
+                    ui.spacing_mut().item_spacing.x = SPACE_XS;
                     let (icon, tip) = if filtering {
                         (ICON_DISCLOSURE_OPEN, tr("フィルタ中はすべて表示されます"))
                     } else if folded {
@@ -498,11 +498,9 @@ impl OperonApp {
                     if small_icon_button(ui, palette, icon, tip).clicked() && !filtering {
                         fold = true;
                     }
-                    ui.label(
-                        RichText::new(ICON_GROUP)
-                            .size(14.0)
-                            .color(palette.text_muted),
-                    );
+                    if self.ui_group_heading_icon(ui, palette, id) {
+                        open_appearance = true;
+                    }
                     if self.renaming_group == Some(id) {
                         finished = group_name_editor(
                             ui,
@@ -556,6 +554,18 @@ impl OperonApp {
                                     rename = true;
                                     ui.close();
                                 }
+                                if menu_item(
+                                    ui,
+                                    palette,
+                                    ICON_APPEARANCE,
+                                    tr("アイコンと色を変更…"),
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    open_appearance = true;
+                                    ui.close();
+                                }
                                 ui.separator();
                                 if menu_item(ui, palette, ICON_DELETE, tr("グループを削除"), true)
                                     .on_hover_text(tr("プロジェクトはグループの外に残ります"))
@@ -580,6 +590,12 @@ impl OperonApp {
                     });
                 });
             });
+        paint_heading_color_bar(
+            ui,
+            frame.response.rect,
+            self.item_appearance(id).color,
+            palette,
+        );
         match finished {
             Some(save) => self.finish_group_rename(save),
             None if fold => self.toggle_group_fold(id),
@@ -587,6 +603,9 @@ impl OperonApp {
         }
         if rename {
             self.begin_group_rename(id);
+        }
+        if open_appearance {
+            self.open_appearance_picker(id, AppearanceTargetKind::Group, name.to_owned());
         }
         if delete {
             self.delete_project_group(id);
@@ -696,7 +715,14 @@ impl OperonApp {
         let stroke = egui::Stroke::new(2.0_f32, palette.accent);
         match mark {
             Some(DropMark::Line(y)) => {
-                ui.painter().hline(view.x_range(), y, stroke);
+                // Set in as the members are: below a group's last member,
+                // its last place and the one after the group are one height.
+                let indent = match drop {
+                    ColumnDrop::Group { .. } => PROJECT_GROUP_INDENT,
+                    ColumnDrop::Top { .. } => 0.0,
+                };
+                let span = egui::Rangef::new(view.left() + indent, view.right());
+                ui.painter().hline(span, y, stroke);
             }
             Some(DropMark::Outline(rect)) => {
                 ui.painter()

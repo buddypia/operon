@@ -305,3 +305,10 @@ rounded:
 # Operon Design Tokens
 
 Machine-checked token SSOT for `src/theme.rs` and typography/control-height tests in `src/tests.rs`.
+
+The native iOS workspace uses the dark palette. The selected session uses
+`dark-row-selected` (#383838) with an orange leading bar, and the active tab
+uses an orange underline. The idle label uses `dark-calm` (#7EC4B0). Pair
+each status colour with a label or symbol and keep the working indicator
+still when Reduce Motion is on. Project accents decorate the mark and edge,
+leaving the text readable with any custom colour.

@@ -59,16 +59,14 @@ steering_bytes=$( ( cat CLAUDE.md AGENTS.md DESIGN.md CONTRIBUTING.md \
 # What an agent pays only when it opens a file the rule governs. Deliberately a
 # separate number from `steering_bytes`: a path-scoped rule is a different kind
 # of cost, and folding the two together would collapse the distinction the
-# mechanism exists to create. `every_rule_declares_the_paths_it_applies_to`
-# keeps it true — a rule with no `paths:` frontmatter loads on every turn, which
-# would make `always_loaded_bytes` under-report by exactly this amount.
+# mechanism exists to create.
 conditional_steering_bytes=$( ( cat .claude/rules/*.md 2>/dev/null || true ) \
   | wc -c | tr -d ' ')
 
 # A third tier: a skill's SKILL.md is injected when the skill is invoked, but a
 # file under its references/ is read only if the skill reaches for it. Counted
-# separately for the same reason as conditional_steering_bytes — reference prose
-# that nothing counts is hidden cost, and change 008 is mostly reference prose.
+# separately for the same reason as conditional_steering_bytes: reference prose
+# that nothing counts is hidden cost.
 reference_bytes=$( ( cat .claude/skills/*/references/*.md 2>/dev/null || true ) \
   | wc -c | tr -d ' ')
 

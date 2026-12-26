@@ -607,7 +607,26 @@ fn wake_visible_session(
 }
 
 impl OperonApp {
+    /// Shows the panes that are ready, in turn with what was typed into their
+    /// sessions while they were not.
+    pub(crate) fn drain_ready_terminals(&mut self) {
+        let queued = |app: &Self| -> Vec<Uuid> {
+            let queues = app.terminal_input_queue.iter();
+            queues
+                .filter(|(_, input)| !input.is_empty())
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        for session_id in queued(self) {
+            self.flush_terminal_input(session_id);
+        }
+        let still_queued = queued(self).into_iter().collect();
+        self.pty_terminals.set_queued_around(still_queued);
+        self.pty_terminals.drain_ready();
+    }
+
     pub(crate) fn sync_pty_terminals(&mut self) {
+        self.drain_ready_terminals();
         if self.is_layout_dragging() {
             return;
         }
@@ -633,7 +652,9 @@ impl OperonApp {
             Vec::new()
         };
         let ctx = self.repaint.clone();
-        self.pty_terminals.sync_visible(&visible, ctx);
+        for session_id in self.pty_terminals.sync_visible(&visible, ctx) {
+            self.request_session_output(session_id);
+        }
     }
 
     pub(crate) fn sync_terminal_streams(&mut self, focused: bool) {
@@ -1225,6 +1246,12 @@ impl OperonApp {
         {
             return;
         }
+        let session = self.store.sessions.iter().find(|s| s.id == session_id);
+        if session.is_some_and(|session| self.pty_terminals.is_letting_go(&session.tmux_name)) {
+            // What its last pane is still writing was typed before this.
+            // `drain_ready_terminals` comes back for it.
+            return;
+        }
         let input = self
             .terminal_input_queue
             .get_mut(&session_id)
@@ -1233,20 +1260,18 @@ impl OperonApp {
         if input.is_empty() {
             return;
         }
-        let Some(tmux_name) = self
-            .store
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id && session.status == SessionStatus::Active)
+        let Some(tmux_name) = session
+            .filter(|session| session.status == SessionStatus::Active)
             .map(|session| session.tmux_name.clone())
         else {
             return;
         };
+        let sending = self.pty_terminals.sending_around(session_id);
         self.spawn_background(BackgroundKey::TerminalInput(session_id), move || {
-            BackgroundResult::TerminalInputSent {
-                session_id,
-                result: tmux_send_input(&tmux_name, &input).map_err(|error| error.to_string()),
-            }
+            let result = tmux_send_input_within(&tmux_name, &input, TMUX_PATIENCE)
+                .map_err(|error| error.to_string());
+            drop(sending);
+            BackgroundResult::TerminalInputSent { session_id, result }
         });
     }
 
@@ -1394,6 +1419,16 @@ impl OperonApp {
             .min(cursor.pane_rows.saturating_sub(1));
         let input = terminal_wheel_input(cursor.mouse, notches as i32, column, row);
         self.queue_terminal_input(session_id, input);
+    }
+
+    /// Asks the pane drawn from captured text to show its last line: the 「最新へ」
+    /// button, and typing, which answers there and not where a reader scrolled to.
+    pub(crate) fn show_newest_terminal_line(&mut self, session_id: Uuid) {
+        let last = self.terminal_total_lines(session_id).saturating_sub(1);
+        self.terminal_search
+            .entry(session_id)
+            .or_default()
+            .scroll_to = Some(last);
     }
 
     pub(crate) fn queue_terminal_input(&mut self, session_id: Uuid, input: Vec<TerminalInput>) {
@@ -1560,6 +1595,72 @@ pub(crate) fn terminal_search_overlay_from<'a>(
 }
 
 impl OperonApp {
+    /// Puts `text` into a session as a paste, after whatever is half typed in
+    /// its pane.
+    pub(crate) fn paste_into_terminal(&mut self, session_id: Uuid, text: &str) {
+        self.send_what_is_half_typed();
+        if !self.pty_terminals.paste_text(session_id, text) {
+            self.queue_terminal_input(session_id, vec![TerminalInput::Paste(text.to_owned())]);
+        }
+    }
+
+    /// Whatever is pasted next was meant to come after it.
+    fn send_what_is_half_typed(&mut self) {
+        crate::text_input::with(crate::text_input::TextInput::interrupt_pane);
+        self.send_abandoned_compositions();
+    }
+
+    /// Sends a composition a pane lost the keyboard with to that pane. A
+    /// session closed in the meantime has nowhere to take it.
+    pub(crate) fn send_abandoned_compositions(&mut self) {
+        for (session_id, text) in crate::text_input::take_abandoned() {
+            self.terminal_preedits.remove(&session_id);
+            if self.pty_terminals.has_live(session_id) {
+                self.pty_terminals.type_bytes(session_id, text.as_bytes());
+            } else if self
+                .store
+                .sessions
+                .iter()
+                .any(|s| s.id == session_id && s.status == SessionStatus::Active)
+            {
+                self.queue_terminal_input(session_id, vec![TerminalInput::Text(text)]);
+            }
+        }
+    }
+
+    /// A live pane's output never passes through the app, so an open find bar
+    /// looks for itself: at most twice a second, and only when something was
+    /// drawn. The rows on screen do not tell: scrolled back at the history's
+    /// limit, they stay the same while every line number moves.
+    pub(crate) fn follow_terminal_search(&mut self, ctx: &egui::Context, session_id: Uuid) {
+        const EVERY: f64 = 0.5;
+        if !self
+            .terminal_search
+            .get(&session_id)
+            .is_some_and(|search| search.open && !search.query.is_empty())
+        {
+            return;
+        }
+        let id = egui::Id::unique(("terminal-search-stamp", session_id));
+        let now = ctx.input(|input| input.time);
+        let last = ctx.data(|data| data.get_temp::<((u64, u64), f64)>(id));
+        if let Some(wait) = last.map(|(_, at)| at + EVERY - now).filter(|w| *w > 0.0) {
+            // So that the last of a burst of output is still looked at.
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+            return;
+        }
+        let Some(stamp) = self.pty_terminals.with_engine(session_id, |engine| {
+            (engine.id(), engine.content_generation())
+        }) else {
+            return;
+        };
+        ctx.data_mut(|data| data.insert_temp(id, (stamp, now)));
+        if last.is_some_and(|(seen, _)| seen == stamp) {
+            return;
+        }
+        self.refresh_terminal_search(session_id);
+    }
+
     #[allow(dead_code)]
     pub(crate) fn terminal_search_overlay<'a>(
         &'a self,
@@ -1567,6 +1668,20 @@ impl OperonApp {
         palette: &'a Palette,
     ) -> TerminalSearchOverlay<'a> {
         terminal_search_overlay_from(self.terminal_search.get(&session_id), palette)
+    }
+
+    /// The room the find bar takes at the end of the pane, which the terminal
+    /// above it leaves free.
+    pub(crate) fn terminal_find_bar_height(&self, ui: &egui::Ui, session_id: Uuid) -> f32 {
+        let open = self
+            .terminal_search
+            .get(&session_id)
+            .is_some_and(|search| search.open);
+        if open {
+            2.0 * SPACE_XS + ui.spacing().item_spacing.y + CONTROL_HEIGHT_SMALL
+        } else {
+            0.0
+        }
     }
 
     /// The bar: one row, under the pane, the way a browser does it.
@@ -1592,7 +1707,12 @@ impl OperonApp {
         let mut close = false;
 
         ui.add_space(SPACE_XS);
-        ui.horizontal(|ui| {
+        let row = egui::vec2(ui.available_width(), CONTROL_HEIGHT_SMALL);
+        let across = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(row, across, |ui| {
+            // A split pane can be too narrow for the whole field and the count,
+            // the steps and the close button beside it.
+            let field_width = (ui.available_width() - 190.0).clamp(60.0, 240.0);
             ui.label(
                 RichText::new(ICON_SEARCH)
                     .size(13.5)
@@ -1602,7 +1722,7 @@ impl OperonApp {
             // Enter by default, and here Enter means "next", again and again.
             let field = ui.add(
                 egui::TextEdit::singleline(&mut query)
-                    .desired_width(240.0)
+                    .desired_width(field_width)
                     .hint_text(tr("スクロールバックを検索"))
                     .return_key(None),
             );
@@ -1737,14 +1857,22 @@ impl OperonApp {
         let is_live = self.pty_terminals.has_live(session_id);
         let use_static_vt = !is_live && session.status != SessionStatus::Active;
         if use_static_vt {
-            if let Some(output) = self.session_output.get(&session_id).cloned() {
+            if let Some(last) = self.session_observer.take_last_screen(session_id) {
+                self.set_session_output(session_id, last.output, last.cursor);
+            }
+            if let Some(output) = self.session_output.get(&session_id) {
                 let viewport = egui::vec2(
                     (terminal_w - 16.0).max(1.0),
                     (terminal_height - 18.0).max(1.0),
                 );
                 let grid_size = terminal_grid_size(viewport, cell);
+                let revision = self
+                    .terminal_output_generations
+                    .get(&session_id)
+                    .copied()
+                    .unwrap_or_default();
                 self.pty_terminals
-                    .ensure_static(session_id, &output, grid_size);
+                    .ensure_static(session_id, revision, output, grid_size);
             }
         }
         if !is_live && !(use_static_vt && self.session_output.contains_key(&session_id)) {
@@ -1780,7 +1908,11 @@ impl OperonApp {
         let session_id = session.id;
         let is_active = session.status == SessionStatus::Active;
         let is_live = self.pty_terminals.has_live(session_id);
-        let pane = egui::vec2(terminal_w, terminal_height);
+        // The grid is as large as without the find bar, which only covers it.
+        let find_bar = self.terminal_find_bar_height(ui, session_id);
+        let shown_height = terminal_height - find_bar;
+        let grid_shown = (shown_height - 18.0).max(1.0);
+        let pane = egui::vec2(terminal_w, shown_height);
         let mut pty_normal_scroll_notches: i32 = 0;
         let pane_rect = egui::Rect::from_min_size(ui.cursor().min, pane);
         if ui.rect_contains_pointer(pane_rect) {
@@ -1798,9 +1930,7 @@ impl OperonApp {
                 let notch_i = notches as i32;
                 if notch_i != 0 {
                     if is_live && is_active {
-                        let mouse = self
-                            .pty_terminals
-                            .probe_inner_mouse(session_id, &session.tmux_name);
+                        let mouse = self.pty_terminals.probe_inner_mouse(session_id);
                         if mouse.alternate {
                             let pointer = ui
                                 .input(|input| input.pointer.hover_pos())
@@ -1808,9 +1938,17 @@ impl OperonApp {
                             let column =
                                 ((pointer.x - pane_rect.min.x - 8.0) / cell.x).max(0.0) as u16;
                             let max_rows =
-                                (pane_rect.height() / cell.y.max(1.0)).floor().max(1.0) as u16;
-                            let row = (((pointer.y - pane_rect.min.y - 8.0) / cell.y).max(0.0)
-                                as u16)
+                                (terminal_height / cell.y.max(1.0)).floor().max(1.0) as u16;
+                            let search = terminal_search_overlay_from(
+                                self.terminal_search.get(&session_id),
+                                palette,
+                            );
+                            let behind = self.pty_terminals.with_engine(session_id, |engine| {
+                                rows_behind_find_bar(engine, &search, grid_shown, cell.y)
+                            });
+                            let behind = behind.filter(|_| find_bar > 0.0).unwrap_or_default();
+                            let top = pane_rect.min.y + 8.0 - behind;
+                            let row = (((pointer.y - top) / cell.y).max(0.0) as u16)
                                 .min(max_rows.saturating_sub(1));
                             let bytes = terminal_vt_wheel_bytes(mouse, notch_i, column, row);
                             self.pty_terminals.write_bytes(session_id, &bytes);
@@ -1827,6 +1965,7 @@ impl OperonApp {
             self.pty_terminals
                 .maybe_sync_history(session_id, pty_normal_scroll_notches > 0);
         }
+        self.follow_terminal_search(ui.ctx(), session_id);
 
         let search_overlay =
             terminal_search_overlay_from(self.terminal_search.get(&session_id), palette);
@@ -1840,6 +1979,13 @@ impl OperonApp {
             &no_paths
         };
         let theme = self.store.theme;
+        // Read this frame's composition before painting it.
+        let was_preediting = sync_terminal_preedit(
+            ui.ctx(),
+            terminal_id,
+            &mut self.terminal_preedits,
+            session_id,
+        );
         let preedit_for_paint = if ui.ctx().memory(|m| m.has_focus(terminal_id)) {
             self.terminal_preedits
                 .get(&session_id)
@@ -1870,7 +2016,7 @@ impl OperonApp {
             .stroke(border)
             .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
-                let viewport = egui::vec2(ui.available_width(), (terminal_height - 18.0).max(1.0));
+                let viewport = egui::vec2(ui.available_width(), grid_shown);
                 ui.set_min_size(viewport);
                 let mut unresolved = Vec::new();
                 let paint = self.pty_terminals.with_engine(session_id, |engine| {
@@ -1880,10 +2026,20 @@ impl OperonApp {
                     if pty_normal_scroll_notches != 0 {
                         engine.scroll_lines(pty_normal_scroll_notches);
                     }
+                    // What is being composed is drawn at the cursor.
+                    if !was_preediting && !preedit_for_paint.is_empty() {
+                        engine.scroll_to_bottom();
+                    }
+                    let behind_find_bar = if find_bar > 0.0 {
+                        rows_behind_find_bar(engine, &search_overlay, viewport.y, cell.y)
+                    } else {
+                        0.0
+                    };
                     paint_terminal_grid(
                         ui,
                         engine,
                         viewport,
+                        behind_find_bar,
                         cell,
                         pane_focused_for_cursor,
                         draw_cursor,
@@ -1914,8 +2070,9 @@ impl OperonApp {
         }
         self.ui_terminal_search(ui, palette, session_id);
         if is_live {
-            if let Some(wait) = self
-                .request_terminal_resize(session_id, terminal_grid_size(terminal_rect.size(), cell))
+            let whole = terminal_rect.size() + egui::vec2(0.0, find_bar);
+            if let Some(wait) =
+                self.request_terminal_resize(session_id, terminal_grid_size(whole, cell))
             {
                 ui.ctx().request_repaint_after(wait);
             }
@@ -1934,6 +2091,11 @@ impl OperonApp {
         let has_focus = terminal_response.has_focus();
 
         if let Some(paint) = live_paint.as_ref() {
+            // A click that closes a menu is meant for nothing else.
+            let menu_open =
+                self.terminal_context_menu.is_some() || self.terminal_path_menu.is_some();
+            let program_tracks_mouse =
+                is_active && !menu_open && self.pty_terminals.program_tracks_mouse(session_id);
             let tracker = self.terminal_click_trackers.entry(session_id).or_default();
             let outcome = self.pty_terminals.with_engine(session_id, |engine| {
                 handle_terminal_grid_interaction(
@@ -1948,9 +2110,23 @@ impl OperonApp {
                     has_open_modifier,
                     has_focus,
                     Some(jump),
+                    program_tracks_mouse,
                 )
             });
             if let Some(outcome) = outcome {
+                if !outcome.reports.is_empty() {
+                    // The program may take a click as a move of its cursor.
+                    if ui.input(|input| {
+                        input.pointer.primary_pressed() || input.pointer.primary_released()
+                    }) {
+                        self.send_what_is_half_typed();
+                    }
+                    self.pty_terminals
+                        .write_bytes(session_id, outcome.reports.as_bytes());
+                }
+                if !outcome.hover.is_empty() {
+                    self.pty_terminals.write_hover(session_id, &outcome.hover);
+                }
                 if let Some(kind) = outcome.open_target {
                     self.open_clicked_terminal_target(&modifiers, kind);
                 }
@@ -1987,9 +2163,6 @@ impl OperonApp {
             .and_then(|paint| paint.caret_anchor)
             .unwrap_or(fallback);
 
-        if !terminal_response.has_focus() || terminal_response.gained_focus() {
-            self.terminal_preedits.remove(&session_id);
-        }
         let preedit = self
             .terminal_preedits
             .get(&session_id)
@@ -1998,6 +2171,9 @@ impl OperonApp {
 
         if terminal_response.has_focus() {
             if is_active {
+                crate::text_input::claim_pane(terminal_id, session_id);
+                // The candidate window follows the clause being converted.
+                let anchor = terminal_preedit_anchor(ui.ctx(), padded, anchor, cell, &preedit);
                 ui.ctx().output_mut(|output| {
                     output.ime = Some(egui::output::IMEOutput {
                         purpose: egui::IMEPurpose::Normal,
@@ -2017,18 +2193,9 @@ impl OperonApp {
                         },
                     );
                 });
-                let is_preediting = !preedit.is_empty();
                 let mode = self.pty_terminals.live_mode(session_id).unwrap_or_default();
-                let vt_input = terminal_vt_events(ui.ctx(), is_preediting, mode);
-                match vt_input.preedit_update {
-                    TerminalPreeditUpdate::Set(text) => {
-                        self.terminal_preedits.insert(session_id, text);
-                    }
-                    TerminalPreeditUpdate::Clear => {
-                        self.terminal_preedits.remove(&session_id);
-                    }
-                    TerminalPreeditUpdate::Unchanged => {}
-                }
+                let prefixes = self.pty_terminals.prefixes(session_id);
+                let vt_input = terminal_vt_events(ui.ctx(), was_preediting, mode, prefixes);
                 if vt_input.copy_requested {
                     if let Some(selected) = self.pty_terminals.selected_text(session_id) {
                         if !selected.is_empty() {
@@ -2037,9 +2204,7 @@ impl OperonApp {
                         }
                     }
                 }
-                if !vt_input.bytes.is_empty() {
-                    self.pty_terminals.write_bytes(session_id, &vt_input.bytes);
-                }
+                self.pty_terminals.type_all(session_id, vt_input.typed);
             } else if ui.input(|input| {
                 input
                     .events
@@ -2073,10 +2238,9 @@ impl OperonApp {
                 .pty_terminals
                 .with_engine(session_id, |engine| engine.scroll_to_bottom());
             if is_live && is_active {
-                let mouse = self
-                    .pty_terminals
-                    .probe_inner_mouse(session_id, &session.tmux_name);
-                if mouse.alternate && mouse.tracking {
+                let mouse = self.pty_terminals.probe_inner_mouse(session_id);
+                let cli_goes = mouse.alternate && self.move_full_screen_cli(session_id, None);
+                if mouse.alternate && mouse.tracking && !cli_goes {
                     let cols = ((terminal_rect.width() - 16.0) / cell.x.max(1.0))
                         .floor()
                         .max(1.0) as u16;
@@ -2141,6 +2305,7 @@ impl OperonApp {
                     && self.pty_terminals.has_live(session_id)
                     && ui.button(tr("貼り付け")).clicked()
                 {
+                    self.send_what_is_half_typed();
                     self.pty_terminals.paste_clipboard(session_id);
                     action_taken = true;
                 }

@@ -146,9 +146,10 @@ impl OperonApp {
     /// writer thread. Nothing here touches the disk; the heartbeat is the
     /// writer's.
     pub(crate) fn track_agent_snapshot(&mut self, now: Instant) {
-        if self.agent_snapshot_checked.is_some_and(|at| {
+        self.agent_snapshot_held = self.agent_snapshot_checked.is_some_and(|at| {
             now.duration_since(at) < Duration::from_secs(AGENTS_SNAPSHOT_CHECK_SECONDS)
-        }) {
+        });
+        if self.agent_snapshot_held {
             return;
         }
         self.agent_snapshot_checked = Some(now);

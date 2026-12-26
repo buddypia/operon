@@ -32,7 +32,7 @@
 #   manual    the heading in docs/MANUAL.ja.md that describes it
 #   image     a file in docs/images/ that shows it; omitted when none does
 #
-# Screens (`every_feature_names_a_screen_of_the_set` holds entries to this set):
+# Screens (`feature_catalogue_is_complete_and_every_entry_resolves` holds entries to this set):
 #   home         ホーム
 #   projects     プロジェクト
 #   session      セッション
@@ -43,7 +43,7 @@
 #   app          アプリ全体 (起動・保存・ウィンドウ)
 #
 # Not claimed by any feature: the development process (scripts/, .claude/,
-# .githooks/, .github/, docs/sdlc/, evals/, Makefile). It is not something
+# .githooks/, .github/, docs/sdlc/, Makefile). It is not something
 # Operon's user sees; its own record is docs/sdlc/.
 
 features:
@@ -72,7 +72,7 @@ features:
     screen: session
     domain: sessions
     summary: プロジェクトごとの稼働中セッションを、対応する順に並べ、状態や CLI で絞り込み、ピン留めと並べ替えができる左列。
-    paths: src/app/session_order.rs src/app/column_add.rs src/app/project_groups.rs src/app/session_crumb.rs src/app/project_rename.rs src/ui/session_tree.rs src/ui/widgets.rs src/app/screens.rs src/app.rs
+    paths: src/app/session_order.rs src/app/column_add.rs src/app/project_groups.rs src/app/project_appearance.rs src/app/session_crumb.rs src/app/project_rename.rs src/ui/session_tree.rs src/ui/widgets.rs src/app/screens.rs src/app.rs
     keywords: column pin sidebar session-order sessions 一覧 filter search group グループ crumb 現在地
     manual: 状態
     image: 07-split.png
@@ -92,8 +92,8 @@ features:
     screen: session
     domain: sessions
     summary: セッションを停止・再試行・会話 ID から再開・削除・順番待ちにし、アプリを再起動しても tmux の作業を失わない。
-    paths: src/tmux.rs src/app/relaunch.rs src/cli.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs
-    keywords: stop retry resume restart tmux queue lifecycle relaunch 停止 再試行 再開
+    paths: src/tmux.rs src/app/relaunch.rs src/app/idle_stop.rs src/cli.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs
+    keywords: stop retry resume restart tmux queue lifecycle relaunch idle unused 停止 再試行 再開 一括停止
     manual: 停止・再試行・再開・閉じる
 
   - id: status-detection
@@ -101,7 +101,7 @@ features:
     screen: session
     domain: sessions
     summary: CLI のフックと画面の読み取りで、各セッションの作業中・待機・完了を判定し、作業時間と通知につなぐ。
-    paths: src/tmux/hooks.rs src/tmux.rs src/meter.rs src/meter/plan_usage.rs src/app/meter_view.rs src/app/account_usage.rs src/app/working_time.rs src/app/agent_snapshot.rs src/app.rs
+    paths: src/tmux/hooks.rs src/tmux.rs src/tmux/connection.rs src/tmux/observer.rs src/meter.rs src/meter/plan_usage.rs src/app/meter_view.rs src/app/account_usage.rs src/app/working_time.rs src/app/agent_snapshot.rs src/app.rs
     keywords: hook status idle working state detection 状態 notification
     manual: 状態の取得元
 
@@ -128,7 +128,7 @@ features:
     screen: projects
     domain: code
     summary: 手元のフォルダをプロジェクトとして追加・スキャン・削除し、一覧から開く。初回は不足している準備を案内する。
-    paths: src/app/folder_picker.rs src/app/launch_projects.rs src/app/project_rename.rs src/models.rs src/app/screens.rs src/app.rs
+    paths: src/app/folder_picker.rs src/app/launch_projects.rs src/app/project_rename.rs src/app/project_appearance.rs src/models.rs src/app/screens.rs src/app.rs
     keywords: project projects プロジェクト scan add onboarding first-launch
     manual: プロジェクトを追加する
 

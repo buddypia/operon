@@ -1,0 +1,18 @@
+# Change 398. plan usage refresh detail
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "app-shell status-detection"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

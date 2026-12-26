@@ -193,7 +193,107 @@ pub(crate) fn project_display_name(project: &Project) -> String {
     }
 }
 
+/// A project's rows in the session list: where each sits in the store, and how
+/// many more of its sessions the 要対応 section draws instead.
+#[derive(Default)]
+pub(crate) struct ColumnRows {
+    pub(crate) rows: Vec<(usize, Uuid)>,
+    pub(crate) pinned: usize,
+}
+
+struct IndexedSession<'a>(usize, &'a Session);
+
+impl std::borrow::Borrow<Session> for IndexedSession<'_> {
+    fn borrow(&self) -> &Session {
+        self.1
+    }
+}
+
+/// How far past the view a row is still drawn, so keyboard focus can walk on
+/// to it and the scroll that follows has it ready.
+const SESSION_ROW_OVERSCAN: f32 = 200.0;
+
+fn session_row_height_id(session_id: Uuid) -> egui::Id {
+    egui::Id::unique(("session-row-height", session_id))
+}
+
+pub(crate) fn remember_session_row_height(ui: &egui::Ui, session_id: Uuid, height: f32) {
+    ui.data_mut(|data| data.insert_temp(session_row_height_id(session_id), height));
+}
+
 impl OperonApp {
+    /// Every project's rows from one pass over the matching sessions, each
+    /// project's in the column's order.
+    pub(crate) fn column_rows_by_project(
+        &self,
+        matching: &[usize],
+        pinning: bool,
+    ) -> HashMap<Uuid, ColumnRows> {
+        let mut grouped: HashMap<Uuid, (Vec<IndexedSession<'_>>, usize)> = HashMap::new();
+        for &at in matching {
+            let session = &self.store.sessions[at];
+            if !self.session_matches_filters(session) {
+                continue;
+            }
+            let (rows, pinned) = grouped.entry(session.project_id).or_default();
+            if pinning && self.attention_since.contains_key(&session.id) {
+                *pinned += 1;
+            } else {
+                rows.push(IndexedSession(at, session));
+            }
+        }
+        grouped
+            .into_iter()
+            .map(|(project, (mut rows, pinned))| {
+                sort_column_sessions(&mut rows, &self.session_arrangement);
+                let rows = rows.into_iter().map(|row| (row.0, row.1.id)).collect();
+                (project, ColumnRows { rows, pinned })
+            })
+            .collect()
+    }
+
+    /// The session `id`, looked for first where it was when the list was
+    /// built: a row's own action may have moved the store since.
+    pub(crate) fn session_at(&self, at: usize, id: Uuid) -> Option<&Session> {
+        self.store
+            .sessions
+            .get(at)
+            .filter(|session| session.id == id)
+            .or_else(|| self.store.sessions.iter().find(|session| session.id == id))
+    }
+
+    /// Stands in for a row out of sight with the room it took when last drawn,
+    /// so a long list costs what it shows. A row that is hovered, being
+    /// renamed, or asking to be removed is always drawn.
+    pub(crate) fn skip_unseen_session_row(
+        &self,
+        ui: &mut egui::Ui,
+        id: Uuid,
+    ) -> Option<egui::Rect> {
+        if [
+            self.hovered_session_row,
+            self.renaming_session,
+            self.pending_session_close,
+        ]
+        .contains(&Some(id))
+        {
+            return None;
+        }
+        let height = ui.data(|data| data.get_temp::<f32>(session_row_height_id(id)))?;
+        let top = ui.cursor().top();
+        let view = ui.clip_rect();
+        if top <= view.bottom() + SESSION_ROW_OVERSCAN
+            && top + height >= view.top() - SESSION_ROW_OVERSCAN
+        {
+            return None;
+        }
+        // One auto id, as the row's own scope takes, so later ids do not move.
+        Some(
+            ui.allocate_space(egui::vec2(ui.available_width(), height))
+                .1,
+        )
+    }
+
     fn compute_workspace_sync_fingerprint(&self) -> u64 {
         let mut h = FastHasher::new();
         self.workspace_project.hash(&mut h);
@@ -245,6 +345,7 @@ impl OperonApp {
         self.session_arrangement.sessions.hash(&mut h);
         self.session_arrangement.pinned.hash(&mut h);
         self.session_arrangement.groups.hash(&mut h);
+        self.appearance.hash_for_sidebar(&mut h);
         let mut unfolded_hash = UnorderedHash::default();
         for id in &self.session_arrangement.unfolded {
             unfolded_hash.insert(id);
@@ -1121,6 +1222,28 @@ impl OperonApp {
             .iter()
             .any(|session| session.id == session_id && session.status == SessionStatus::Active);
         self.terminal_focus_request = running.then_some(session_id);
+    }
+
+    /// Opens the session whose notification was clicked, the last one when
+    /// several were. Behind a sheet that holds typed text the click waits for
+    /// the sheet to close: changing project would throw the text away.
+    pub(crate) fn open_clicked_notification(&mut self, ctx: &egui::Context) {
+        if self.sheet_holds_typing() {
+            return;
+        }
+        let Some(session_id) = self
+            .notification_clicks
+            .as_ref()
+            .and_then(|clicks| clicks.try_iter().last())
+        else {
+            return;
+        };
+        // macOS brings the application forward and leaves a window that was
+        // minimised in the Dock.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.close_command_palette();
+        self.open_waiting_session(session_id);
     }
 
     /// What a pinned row says under its project line: the words that ended the

@@ -31,7 +31,7 @@ Before the quit:
 │ │ agy …                          │ ┊ │ claude …                     │ │
 │ └───────────────────────────────┘ ┊ └──────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────────┘
-  (design-lookbook: セッション2 and セッション3 in tabs, セッション1's tab closed)
+  (example-gallery: セッション2 and セッション3 in tabs, セッション1's tab closed)
 ```
 Before this change, after relaunch — one group, every live session of one project:
 ```
@@ -43,7 +43,7 @@ Before this change, after relaunch — one group, every live session of one proj
 └─────────────────────────────────────────────────────────────────────┘
 ```
 After this change, after relaunch — identical to "before the quit", including
-the split, its share, the front tabs, and design-lookbook's tabs when that
+the split, its share, the front tabs, and example-gallery's tabs when that
 project is opened. No notice.
 
 ## Relaunch after the tmux server is gone (Mac restarted)

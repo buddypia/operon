@@ -11,6 +11,7 @@ pub(crate) mod compare;
 pub(crate) use compare::*;
 pub(crate) mod dock_badge;
 pub(crate) mod folder_picker;
+pub(crate) mod idle_stop;
 mod keymap;
 pub(crate) mod knowledge;
 pub(crate) mod launch_menu;
@@ -19,6 +20,8 @@ pub(crate) mod meter_view;
 pub(crate) mod model_picker;
 mod panicked_job;
 pub(crate) mod ports_view;
+pub(crate) mod project_appearance;
+pub(crate) use project_appearance::*;
 pub(crate) mod project_groups;
 pub(crate) use project_groups::*;
 pub(crate) mod project_rename;
@@ -43,8 +46,8 @@ pub(crate) use launch_menu::LaunchPlace;
 pub(crate) use launch_projects::*;
 pub(crate) use relaunch::*;
 pub(crate) use session_order::{
-    registered_projects, session_can_move, session_runs_at_home, SidebarGroupCount, SidebarLine,
-    StatusChipCycle,
+    registered_projects, remember_session_row_height, session_can_move, session_runs_at_home,
+    ColumnRows, SidebarGroupCount, SidebarLine, StatusChipCycle,
 };
 #[cfg(test)]
 pub(crate) use terminal_output::{stream_coalesce_delay, terminal_echo_poll_wait};
@@ -70,6 +73,9 @@ pub(crate) struct TerminalSearch {
     /// so scrolling by hand afterwards is not undone on the next frame.
     pub(crate) scroll_to: Option<usize>,
 }
+
+/// How much of a prompt a `PromptTurn` keeps.
+pub(crate) const PROMPT_TURN_CHARS: usize = 300;
 
 /// One user prompt turn recorded for session navigation.
 #[derive(Debug, Clone)]
@@ -108,6 +114,9 @@ pub(crate) enum BackgroundKey {
     SessionStart(Uuid),
     EmptySessionStart(Uuid),
     SessionStop(Uuid),
+    /// Ending the terminals of sessions whose CLI stopped answering, before
+    /// they are restored (change 381).
+    HungSessionsEnd(Vec<Uuid>),
     SessionOutput(Uuid),
     TerminalInput(Uuid),
     TerminalResize(Uuid),
@@ -170,8 +179,11 @@ pub(crate) enum BackgroundKey {
     /// Reading local session logs for live token/cost telemetry (change 333).
     MeterRefresh,
     PlanUsageRefresh,
+    PlanUsageCacheSave,
     /// A click's text for one agent's pane (change 342).
     AgentSend(Uuid),
+    /// Stopping the unused sessions the person confirmed (change 392).
+    IdleStop,
 }
 
 impl BackgroundKey {
@@ -307,14 +319,12 @@ pub(crate) enum BackgroundResult {
         scan: FileScanSnapshot,
     },
     SessionPoll {
-        states: Vec<(Uuid, TmuxObservation)>,
-        activities: Vec<(Uuid, AgentActivity)>,
-        previews: Vec<(Uuid, ConversationPreview)>,
+        readings: SessionReadings,
         output: Vec<(Uuid, UiResult<TerminalCapture>)>,
         laid_out: Vec<(Uuid, terminal_output::LaidOutTerminal)>,
-        clis: Vec<(Uuid, CliProvider)>,
-        hang_samples: Vec<(Uuid, HangSample)>,
     },
+    /// tmux gave the poll no listing to go by.
+    SessionPollUnanswered,
     CliSessions {
         project_id: Uuid,
         scan: CliSessionScan,
@@ -336,6 +346,7 @@ pub(crate) enum BackgroundResult {
         session_id: Uuid,
         result: UiResult<()>,
     },
+    IdleSessionsStopped(Vec<(Uuid, UiResult<()>)>),
     ClosedTerminalProbed {
         session_id: Uuid,
         idle: bool,
@@ -426,6 +437,7 @@ pub(crate) enum BackgroundResult {
     },
     MeterRefreshed(MeterSnapshot),
     PlanUsageRefreshed(HashMap<UsageOwner, PlanFacts>),
+    PlanUsageCacheSaved,
     OrphanedTmuxSessions(UiResult<Vec<OrphanedTmuxSession>>),
     OrphanAdopted {
         orphan: OrphanedTmuxSession,
@@ -442,7 +454,7 @@ pub(crate) enum BackgroundResult {
     },
     CheckpointCaptured {
         session_id: Uuid,
-        turn_index: usize,
+        turn: usize,
         result: UiResult<Checkpoint>,
     },
     CheckpointsLoaded {
@@ -492,6 +504,8 @@ pub(crate) enum BackgroundResult {
         key: BackgroundKey,
         state: ModelState,
     },
+    /// The terminals of these sessions — id and name — were asked to end.
+    HungSessionsEnded(Vec<(Uuid, String)>),
     /// A job panicked before it had a result. Its key comes back so the work
     /// can be asked for again (change 336).
     JobPanicked {
@@ -645,6 +659,8 @@ pub(crate) struct OperonApp {
     pub(crate) terminal_incremental_layouts: HashMap<Uuid, Arc<IncrementalTerminalLayout>>,
     pub(crate) terminal_line_ids: HashMap<Uuid, Vec<u64>>,
     pub(crate) terminal_streams: TerminalStreamManager,
+    /// Each session's last reading, so the poll can tell what has changed.
+    pub(crate) session_observer: Arc<SessionObserver>,
     pub(crate) negative_path_probed_at: HashMap<String, Instant>,
     /// The fingerprint of each terminal's text whose rows a capture thread
     /// laid out, which lets the next capture skip an unchanged one.
@@ -763,7 +779,7 @@ pub(crate) struct OperonApp {
     pub(crate) orphaned_tmux_sessions: Vec<OrphanedTmuxSession>,
     pub(crate) tools: ToolStatus,
     pub(crate) meter: MeterSnapshot,
-    pub(crate) last_meter_poll: Option<Instant>,
+    pub(crate) meter_jobs: meter_view::MeterJobs,
     pub(crate) notice: Option<String>,
     /// A success that only needs to be seen, and when it was set. While
     /// `notice` still holds this text it is drawn as a toast and cleared after
@@ -777,6 +793,7 @@ pub(crate) struct OperonApp {
     /// Which logins are registered, and which session ran under which. Beside
     /// the store rather than in it, because the store is a paused surface.
     pub(crate) accounts: AgentAccounts,
+    pub(crate) appearance: ProjectAppearanceRuntime,
     /// The restore currently on screen. `Some` puts the modal up; sending it to
     /// the background clears this and leaves the import thread alone, so the
     /// result still arrives in the ordinary notice.
@@ -806,6 +823,8 @@ pub(crate) struct OperonApp {
     /// when the mechanism is switched off or the socket cannot be opened.
     pub(crate) hook_listener: Option<HookListener>,
     pub(crate) hook_events: Option<Receiver<HookEvent>>,
+    /// The sessions of the notifications the person clicked (change 401).
+    pub(crate) notification_clicks: Option<Receiver<Uuid>>,
     /// What each managed session's hooks last reported. In memory only: a
     /// state nobody has confirmed since the restart is a state the screen is
     /// better placed to answer for.
@@ -828,6 +847,8 @@ pub(crate) struct OperonApp {
     pub(crate) dock_badge_shown: usize,
     /// When `track_agent_snapshot` last looked (change 309).
     pub(crate) agent_snapshot_checked: Option<Instant>,
+    /// A frame came too soon after that check, so what it changed waits.
+    pub(crate) agent_snapshot_held: bool,
     /// The snapshot content last handed to the writer, without its time.
     pub(crate) agent_snapshot_written: Option<String>,
     pub(crate) agent_snapshot_writer: Option<agent_snapshot::AgentSnapshotWriter>,
@@ -838,13 +859,13 @@ pub(crate) struct OperonApp {
     pub(crate) remote_relay_url_draft: String,
     pub(crate) remote_deploy_token_draft: String,
     pub(crate) remote_audit_entries: Vec<AuditEntry>,
-    pub(crate) remote_snapshot_written: Option<String>,
-    /// The layout last handed to the bridge (change 358).
-    pub(crate) remote_layout_sent: Option<crate::remote::protocol::RemoteLayout>,
+    pub(crate) remote_published: crate::remote::RemotePublished,
     pub(crate) remote_last_waiting_count: usize,
     pub(crate) remote_error: Option<String>,
     /// The sheet that sends one instruction to every idle agent (change 282).
     pub(crate) broadcast_sheet: Option<broadcast::BroadcastSheet>,
+    /// The sheet that stops the sessions unused for a day (change 392).
+    pub(crate) idle_stop_sheet: Option<idle_stop::IdleStopSheet>,
     /// The in-app folder picker, while it shows (change 317).
     pub(crate) folder_picker: Option<FolderPicker>,
     /// The picker's order and hidden-folder choice, kept while the
@@ -920,15 +941,15 @@ pub(crate) struct OperonApp {
     /// Looking through one session's scrollback. Per session, and not
     /// persisted: a search is a question being asked right now.
     pub(crate) terminal_search: HashMap<Uuid, TerminalSearch>,
-    /// What each account's CLI last said about its limits through the status
-    /// line, and when it said it. Keyed by account so two logins of one CLI
-    /// never overwrite each other. Not persisted: a percentage is true for
-    /// minutes, and one read from a previous run would be drawn as current.
-    pub(crate) account_limits: HashMap<UsageOwner, (RateLimits, Instant)>,
-    /// What each login's files say about its plan (name, credits, Codex
-    /// windows), refreshed on a background worker.
+    /// What each account's CLI last said about its limits (epoch seconds),
+    /// cached on disk so restarts keep recent readings visible.
+    pub(crate) account_limits: HashMap<UsageOwner, (RateLimits, u64)>,
     pub(crate) plan_facts: HashMap<UsageOwner, PlanFacts>,
     pub(crate) last_plan_poll: Option<Instant>,
+    pub(crate) last_plan_refreshed_at: Option<u64>,
+    pub(crate) usage_popover_open: bool,
+    pub(crate) usage_popover_focus: Option<UsageOwner>,
+    pub(crate) usage_strip_rect: Option<egui::Rect>,
     /// Where a path seen in output actually is, once. `None` means it was
     /// looked for and is not a file, which is as worth remembering as a hit:
     /// output repeats itself, and the answer does not change while a session
@@ -1145,6 +1166,7 @@ impl OperonApp {
     ) -> Self {
         let mut app = Self::new();
         app._instance_locks = instance_locks;
+        use_shared_tmux_connection();
         // The real app only: a test's store has no model to look for.
         app.check_model_readiness();
         app.refresh_agent_models();
@@ -1311,6 +1333,8 @@ impl OperonApp {
         let setup_trust = load_setup_trust(&data_file);
         let (session_arrangement, aside) = load_session_arrangement_reporting(&data_file);
         set_aside.extend(aside);
+        let (appearance, aside) = ProjectAppearanceRuntime::load(&data_file);
+        set_aside.extend(aside);
         for aside in set_aside {
             notice = with_set_aside_notice(notice, &aside);
         }
@@ -1323,6 +1347,7 @@ impl OperonApp {
         let remote_settings = load_remote_settings(&data_file);
         let remote_audit_entries = read_recent_audit_entries(&data_file, 20);
         let remote_relay_url_draft = remote_settings.relay_url.clone();
+        let account_limits = load_plan_usage_cache(&data_file);
         let mut app = Self {
             _instance_locks: Vec::new(),
             store,
@@ -1396,6 +1421,7 @@ impl OperonApp {
             terminal_incremental_layouts: HashMap::new(),
             terminal_line_ids: HashMap::new(),
             terminal_streams: TerminalStreamManager::default(),
+            session_observer: Arc::default(),
             negative_path_probed_at: HashMap::new(),
             terminal_output_fingerprints: HashMap::new(),
             terminal_pane_render_cache: TerminalPaneRenderCache::default(),
@@ -1460,11 +1486,12 @@ impl OperonApp {
             orphaned_tmux_sessions: Vec::new(),
             tools,
             meter: MeterSnapshot::default(),
-            last_meter_poll: None,
+            meter_jobs: meter_view::MeterJobs::default(),
             notice,
             brief_notice: None,
             keymap,
             accounts,
+            appearance,
             restore_progress: None,
             launch_progress: None,
             launch_sheet_open: false,
@@ -1477,6 +1504,7 @@ impl OperonApp {
             applied_terminal_font: None,
             hook_listener: None,
             hook_events: None,
+            notification_clicks: None,
             hook_status: HashMap::new(),
             awaiting_first_request: HashSet::new(),
             attention_since: HashMap::new(),
@@ -1484,6 +1512,7 @@ impl OperonApp {
             working_since_epoch: HashMap::new(),
             dock_badge_shown: 0,
             agent_snapshot_checked: None,
+            agent_snapshot_held: false,
             agent_snapshot_written: None,
             agent_snapshot_writer: None,
             remote_settings,
@@ -1493,11 +1522,11 @@ impl OperonApp {
             remote_relay_url_draft,
             remote_deploy_token_draft: String::new(),
             remote_audit_entries,
-            remote_snapshot_written: None,
-            remote_layout_sent: None,
+            remote_published: Default::default(),
             remote_last_waiting_count: 0,
             remote_error: None,
             broadcast_sheet: None,
+            idle_stop_sheet: None,
             folder_picker: None,
             folder_picker_view,
             waiting_reply_drafts: HashMap::new(),
@@ -1524,9 +1553,13 @@ impl OperonApp {
             ports_generation: 0,
             pending_port_stop: None,
             terminal_search: HashMap::new(),
-            account_limits: HashMap::new(),
+            account_limits,
             plan_facts: HashMap::new(),
             last_plan_poll: None,
+            last_plan_refreshed_at: None,
+            usage_popover_open: false,
+            usage_popover_focus: None,
+            usage_strip_rect: None,
             resolved_paths: HashMap::new(),
             resolved_paths_generation: 0,
             touched_files_cache: None,
@@ -1624,6 +1657,7 @@ impl OperonApp {
         app.reopen_exited_workspace_tabs_on_load();
         app.reopen_lost_workspace_tabs_on_load();
         app.saved_workspace_layout = app.workspace_layout_snapshot();
+        app.sync_project_appearances();
         app
     }
 
@@ -2157,22 +2191,26 @@ impl OperonApp {
                         .remove(&BackgroundKey::Rules(project_id));
                     self.rule_cache.insert(project_id, scan);
                 }
+                BackgroundResult::SessionPollUnanswered => {
+                    self.background_tasks.remove(&BackgroundKey::SessionPoll);
+                }
                 BackgroundResult::SessionPoll {
-                    states,
-                    activities,
-                    previews,
+                    readings,
                     output,
                     laid_out,
-                    clis,
-                    hang_samples,
                 } => {
                     self.background_tasks.remove(&BackgroundKey::SessionPoll);
-                    for (session_id, provider) in clis {
+                    for (session_id, provider) in readings.clis {
                         self.adopt_terminal_cli(session_id, provider);
                     }
                     self.terminal_prelaid.extend(laid_out);
-                    self.apply_session_poll(states, activities, previews, output);
-                    self.apply_hang_observations(hang_samples, Instant::now());
+                    self.apply_session_poll(
+                        readings.states,
+                        readings.activities,
+                        readings.previews,
+                        output,
+                    );
+                    self.apply_hang_observations(readings.hang_samples, Instant::now());
                     // A capture the poll skipped must not lend its rows to a
                     // later one.
                     self.terminal_prelaid.clear();
@@ -2425,6 +2463,10 @@ impl OperonApp {
                             }
                         }
                     }
+                }
+                BackgroundResult::IdleSessionsStopped(results) => {
+                    self.background_tasks.remove(&BackgroundKey::IdleStop);
+                    self.finish_idle_stop(results);
                 }
                 BackgroundResult::SessionStopped { session_id, result } => {
                     self.background_tasks
@@ -2961,7 +3003,11 @@ impl OperonApp {
                 BackgroundResult::PlanUsageRefreshed(facts) => {
                     self.background_tasks
                         .remove(&BackgroundKey::PlanUsageRefresh);
-                    self.plan_facts = facts;
+                    self.merge_plan_facts(facts);
+                }
+                BackgroundResult::PlanUsageCacheSaved => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::PlanUsageCacheSave);
                 }
                 BackgroundResult::OrphanedTmuxSessions(result) => {
                     self.background_tasks.remove(&BackgroundKey::RecoveryScan);
@@ -3078,16 +3124,17 @@ impl OperonApp {
                 }
                 BackgroundResult::CheckpointCaptured {
                     session_id,
-                    turn_index,
+                    turn,
                     result,
                 } => {
                     self.background_tasks
-                        .remove(&BackgroundKey::CheckpointCapture(session_id, turn_index));
-                    if let Ok(checkpoint) = result {
-                        self.session_checkpoints
-                            .entry(session_id)
-                            .or_default()
-                            .push(checkpoint);
+                        .remove(&BackgroundKey::CheckpointCapture(session_id, turn));
+                    // A list not read yet is left unread: seeding it with this
+                    // one would hide the refs already in the repository.
+                    if let (Ok(checkpoint), Some(list)) =
+                        (result, self.session_checkpoints.get_mut(&session_id))
+                    {
+                        list.push(checkpoint);
                     }
                 }
                 BackgroundResult::CheckpointsLoaded { session_id, result } => {
@@ -3158,6 +3205,12 @@ impl OperonApp {
                             ));
                         }
                     }
+                }
+                BackgroundResult::HungSessionsEnded(sessions) => {
+                    let ids = sessions.iter().map(|(id, _)| *id).collect();
+                    self.background_tasks
+                        .remove(&BackgroundKey::HungSessionsEnd(ids));
+                    self.restore_hung_sessions(sessions, Instant::now());
                 }
                 BackgroundResult::JobPanicked { key, message } => {
                     self.background_tasks.remove(&key);
@@ -3972,129 +4025,39 @@ impl OperonApp {
                             .background_tasks
                             .contains(&BackgroundKey::EmptySessionStart(session.id)))
             })
-            .map(|session| {
-                (
-                    session.id,
-                    session.tmux_name.clone(),
-                    session.agent.clone(),
-                    terminal_provenance(session).is_some(),
-                    session.native_session_path.clone(),
-                )
+            .map(|session| PolledSession {
+                id: session.id,
+                tmux_name: session.tmux_name.clone(),
+                agent: session.agent.clone(),
+                from_terminal: terminal_provenance(session).is_some(),
+                transcript: session.native_session_path.clone(),
+                working: self.session_activity_for(session.id) == Some(AgentActivity::Working),
             })
             .collect::<Vec<_>>();
         if active.is_empty() {
             return;
         }
-        // Every terminal on screen not already streamed by a live `tmux -C`
+        // Every terminal on screen not already followed by a live `tmux -C`
         // watcher, at most `PANE_MAX` (changes 226, 292).
-        let on_screen = self
+        let shown = self
             .terminals_on_screen()
             .into_iter()
             .filter(|shown| {
                 !self.terminal_streams.is_watching(*shown)
                     || !self.terminal_layouts.contains_key(shown)
             })
-            .filter_map(|shown| active.iter().find(|(id, ..)| *id == shown))
-            .map(|(id, name, ..)| {
-                let known = self.terminal_output_fingerprints.get(id).copied();
-                (*id, name.clone(), known)
+            .filter_map(|shown| active.iter().find(|session| session.id == shown))
+            .map(|session| ShownTerminal {
+                id: session.id,
+                tmux_name: session.tmux_name.clone(),
+                known: self.terminal_output_fingerprints.get(&session.id).copied(),
+                streamed: self.pty_terminals.has_live(session.id),
             })
             .collect::<Vec<_>>();
         let theme = self.store.theme;
+        let observer = Arc::clone(&self.session_observer);
         self.spawn_background(BackgroundKey::SessionPoll, move || {
-            let mut states = Vec::with_capacity(active.len());
-            let mut activities = Vec::new();
-            let mut previews = Vec::new();
-            let mut clis = Vec::new();
-            let mut hang_samples = Vec::new();
-            // One listing answers for every session's liveness and device
-            // (change 344); only a screen is read per session.
-            let panes = &tmux_panes();
-            for batch in active.chunks(16) {
-                thread::scope(|scope| {
-                    let workers = batch
-                        .iter()
-                        .map(|(id, name, agent, from_terminal, transcript_path)| {
-                            // A plain terminal has no agent turn to finish and
-                            // no conversation to quote, so its screen is never
-                            // read. Every managed agent's is, whether or not
-                            // notifications are on: the session list shows both
-                            // readings, and a status nobody can see is a status
-                            // that cannot be trusted.
-                            let read_screen = agent != "terminal";
-                            let is_cli = cli_provider_for_agent(agent).is_some();
-                            scope.spawn(move || {
-                                let observation = panes.observation(name.as_str());
-                                let screen = (read_screen && observation.state == TmuxState::Alive)
-                                    .then(|| tmux_capture_screen(name.as_str()).ok())
-                                    .flatten();
-                                let activity = screen.as_deref().map(detect_agent_activity);
-                                let preview = screen
-                                    .as_deref()
-                                    .map(|screen| read_conversation_preview(agent, screen));
-                                // One `/bin/ps` per live device answers both
-                                // adopted CLI detection (change 271) and hang
-                                // health (change 346, #10).
-                                let (cli, process_health) = if (*from_terminal || is_cli)
-                                    && observation.state == TmuxState::Alive
-                                {
-                                    panes
-                                        .device(name.as_str())
-                                        .map(|dev| inspect_pane_device(dev, *from_terminal))
-                                        .unwrap_or((None, None))
-                                } else {
-                                    (None, None)
-                                };
-                                let hang = (is_cli && observation.state == TmuxState::Alive)
-                                    .then(|| {
-                                        screen.as_deref().map(|text| HangSample {
-                                            screen_hash: screen_content_hash(text),
-                                            process: process_health,
-                                            transcript_stamp: transcript_path
-                                                .as_deref()
-                                                .and_then(transcript_file_stamp),
-                                        })
-                                    })
-                                    .flatten();
-                                (*id, observation, activity, preview, cli, hang)
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                    for (id, observation, activity, preview, cli, hang) in
-                        workers.into_iter().filter_map(|worker| worker.join().ok())
-                    {
-                        states.push((id, observation));
-                        if let Some(cli) = cli {
-                            clis.push((id, cli));
-                        }
-                        if let Some(activity) = activity {
-                            activities.push((id, activity));
-                        }
-                        if let Some(preview) = preview {
-                            previews.push((id, preview));
-                        }
-                        if let Some(hang) = hang {
-                            hang_samples.push((id, hang));
-                        }
-                    }
-                });
-            }
-            let mut output = Vec::with_capacity(on_screen.len());
-            let mut laid_out = Vec::with_capacity(on_screen.len());
-            for (id, name, known) in on_screen {
-                let (capture, rows) = terminal_output::capture_laid_out(&name, theme, known);
-                output.push((id, capture));
-                laid_out.extend(rows.map(|rows| (id, rows)));
-            }
-            BackgroundResult::SessionPoll {
-                states,
-                activities,
-                previews,
-                output,
-                laid_out,
-                clis,
-                hang_samples,
-            }
+            poll_sessions(&observer, &active, &shown, theme)
         });
     }
 
@@ -4121,7 +4084,7 @@ impl OperonApp {
         let mut exited_looked = Vec::new();
         let mut lost_looked = Vec::new();
         for (id, observation) in states {
-            if self.session_launch_running(id) {
+            if self.session_launch_running(id) || self.hung_session_ending(id) {
                 continue;
             }
             let cancellation_pending = self.cancellation_pending(id);
@@ -4268,7 +4231,7 @@ impl OperonApp {
                     if !reopen_shell
                         || !matches!(session.agent.as_str(), "terminal" | "existing terminal")
                     {
-                        completed.push(session.name.clone());
+                        completed.push((id, session.name.clone()));
                     }
                     if !reopen_shell && !self.setup_sessions.contains(&id) {
                         exited_ids.push(id);
@@ -4356,9 +4319,9 @@ impl OperonApp {
         // Trackers are folded in either way — they are what the session list
         // reads — but only an enabled notification setting may leave the app.
         let notifications_enabled = self.store.notifications_enabled;
-        for body in self.session_activity_notifications(activities) {
+        for (session, body) in self.session_activity_notifications(activities) {
             if notifications_enabled {
-                self.send_notification(body);
+                self.send_notification(session, body);
             }
         }
     }
@@ -4366,7 +4329,7 @@ impl OperonApp {
     pub(crate) fn session_activity_notifications(
         &mut self,
         activities: Vec<(Uuid, AgentActivity)>,
-    ) -> Vec<String> {
+    ) -> Vec<(Uuid, String)> {
         self.session_activity
             .retain(|id, _| activities.iter().any(|(polled, _)| polled == id));
         // A reading nobody has confirmed for half an hour stops speaking for
@@ -4414,7 +4377,7 @@ impl OperonApp {
             };
             let body = activity_notification_body(notice, &session.name, &session.agent);
             self.note_session_activity_change(id);
-            bodies.push(body);
+            bodies.push((id, body));
         }
         bodies
     }
@@ -4486,8 +4449,16 @@ impl OperonApp {
         let accounts = self.accounts.clone();
         let desired = self.hook_settings.clone();
         self.spawn_background(BackgroundKey::HookApply, move || {
-            let (installs, _) =
-                apply_hooks_with_settings(&data_file, &home, &socket, &tools, &desired, &accounts);
+            let command_path = current_command_path();
+            let (installs, _) = apply_hooks_with_settings(
+                &data_file,
+                &home,
+                &socket,
+                &tools,
+                &desired,
+                &accounts,
+                command_path.as_deref(),
+            );
             BackgroundResult::HooksApplied { installs }
         });
     }
@@ -4541,19 +4512,7 @@ impl OperonApp {
         // it is not gated on a launch token — a pane that outlived this process
         // still knows the true numbers.
         if event.event == STATUSLINE_EVENT {
-            if let Some(limits) = parse_rate_limits(&event.payload) {
-                let account = self
-                    .store
-                    .sessions
-                    .iter()
-                    .find(|session| session.tmux_name == event.session)
-                    .and_then(|session| self.accounts.account_of_session(session.id));
-                let owner = UsageOwner {
-                    agent: event.source.agent().to_owned(),
-                    account,
-                };
-                self.account_limits.insert(owner, (limits, Instant::now()));
-            }
+            self.record_statusline_limits(&event);
             if let Some(hint) = extract_hook_workspace_hint(&event) {
                 if let Some(session_id) = self
                     .store
@@ -4595,7 +4554,13 @@ impl OperonApp {
             return;
         }
         if let Some(hint) = workspace_hint {
+            if event.event == "Stop" {
+                self.meter_jobs.recheck_workspace(session_id);
+                self.last_plan_poll = None;
+            }
             self.request_session_workspace_sync(session_id, hint);
+        } else if event.event == "Stop" {
+            self.last_plan_poll = None;
         }
         let Some(reading) = normalise_hook_event(&event) else {
             return;
@@ -4648,7 +4613,7 @@ impl OperonApp {
             return;
         };
         let body = activity_notification_body(notice, &session.name, &session.agent);
-        self.send_notification(body);
+        self.send_notification(session_id, body);
     }
 
     /// The conversation the CLI says this terminal is on.
@@ -4664,24 +4629,21 @@ impl OperonApp {
             return;
         }
         let path = reading.transcript_path.as_ref().map(PathBuf::from);
-        let previous_store = self.store.clone();
-        let Some(session) = self
-            .store
-            .sessions
-            .iter_mut()
-            .find(|session| session.id == session_id)
-        else {
+        // Asked before the store is cloned: every hook event repeats the reading.
+        let Some(index) = self.store.sessions.iter().position(|session| {
+            // The kind changes even when the reported ID is the one already
+            // recorded (change 270).
+            session.id == session_id
+                && (session.agent != reading.source.agent()
+                    && terminal_provenance(session).is_some()
+                    || session.native_session_id.as_deref() != Some(native_id.as_str())
+                    || path.is_some() && session.native_session_path != path)
+        }) else {
             return;
         };
-        // The kind changes even when the reported ID is the one already
-        // recorded (change 270).
-        let took_kind = take_cli_kind(session, reading.source);
-        if !took_kind
-            && session.native_session_id.as_deref() == Some(native_id.as_str())
-            && (path.is_none() || session.native_session_path == path)
-        {
-            return;
-        }
+        let previous_store = self.store.clone();
+        let session = &mut self.store.sessions[index];
+        take_cli_kind(session, reading.source);
         session.native_session_id = Some(native_id);
         if path.is_some() {
             session.native_session_path = path;
@@ -4738,7 +4700,9 @@ impl OperonApp {
         let line = self.terminal_total_lines(session_id);
         let turns = self.session_prompt_turns.entry(session_id).or_default();
         if let Some(last) = turns.last_mut() {
-            if last.prompt == prompt && last.line == line {
+            // Said twice of one request. A full-screen CLI never adds a line, so
+            // there only the answer tells the same request sent again.
+            if last.prompt == prompt && last.line == line && !last.completed {
                 return;
             }
             last.completed = true;
@@ -4749,7 +4713,7 @@ impl OperonApp {
         }
         turns.push(PromptTurn {
             turn: turn_number,
-            prompt: prompt.chars().take(300).collect(),
+            prompt: prompt.chars().take(PROMPT_TURN_CHARS).collect(),
             timestamp: Instant::now(),
             line,
             completed: false,
@@ -4797,7 +4761,7 @@ impl OperonApp {
                 .or_default()
                 .push(PromptTurn {
                     turn: 1,
-                    prompt: goal.chars().take(300).collect(),
+                    prompt: goal.chars().take(PROMPT_TURN_CHARS).collect(),
                     timestamp: Instant::now(),
                     line,
                     completed: !is_active,
@@ -4826,12 +4790,13 @@ impl OperonApp {
             })
     }
 
-    pub(crate) fn send_notification(&mut self, body: String) {
+    pub(crate) fn send_notification(&mut self, session: Uuid, body: String) {
         let id = Uuid::new_v4();
         self.spawn_background(BackgroundKey::Notification(id), move || {
             BackgroundResult::Notification {
                 id,
-                result: send_macos_notification(APP_NAME, &body).map_err(|error| error.to_string()),
+                result: send_macos_notification(APP_NAME, &body, session)
+                    .map_err(|error| error.to_string()),
             }
         });
     }
@@ -4921,6 +4886,7 @@ impl OperonApp {
         };
         self.open_project_detail(project_id);
         self.project_tab = ProjectTab::Overview;
+        self.show_added_project(project_id);
         self.notice = Some(tr("プロジェクトを追加しました。").into());
         ProjectAddition::Added
     }
@@ -5010,7 +4976,7 @@ impl OperonApp {
         let was_empty = registered_projects(&previous_store.projects)
             .next()
             .is_none();
-        let mut imported = 0;
+        let (mut imported, mut first) = (0, None);
         for path in repositories {
             let path = path.canonicalize().unwrap_or(path);
             if self
@@ -5032,17 +4998,25 @@ impl OperonApp {
                         .map(ToOwned::to_owned)
                 })
                 .unwrap_or_else(|| "Project".into());
+            let id = Uuid::new_v4();
             self.store.projects.push(Project {
-                id: Uuid::new_v4(),
+                id,
                 path,
                 name,
                 added_at: now(),
             });
+            first.get_or_insert(id);
             imported += 1;
         }
         if imported > 0 && !self.persist() {
             self.store = previous_store;
             return;
+        }
+        if imported > 0 {
+            self.sync_project_appearances();
+        }
+        if let Some(first) = first {
+            self.show_added_project(first);
         }
         self.workspace_scan_input.clear();
         if was_empty {
@@ -5109,6 +5083,7 @@ impl OperonApp {
             self.store = previous_store;
             return;
         }
+        self.remove_item_appearance(project_id);
         // Capture this before select_project clears selected_session: project
         // selection follows terminal focus as well as the project detail.
         let selected_removed = self
@@ -5744,22 +5719,21 @@ impl OperonApp {
         let Some(wt_path) = session.worktree_path.clone() else {
             return;
         };
-        let turn_index = self
+        // Only keeps one turn from being captured twice at once; the ref's
+        // number comes from the repository.
+        let turn = self
             .session_prompt_turns
             .get(&session_id)
-            .map(|turns| turns.len())
-            .unwrap_or(0);
+            .and_then(|turns| turns.last())
+            .map_or(0, |last| last.turn);
         let summary = summary.to_owned();
         self.spawn_background(
-            BackgroundKey::CheckpointCapture(session_id, turn_index),
-            move || {
-                let result = git_create_checkpoint(&wt_path, session_id, turn_index, &summary)
-                    .map_err(|e| e.to_string());
-                BackgroundResult::CheckpointCaptured {
-                    session_id,
-                    turn_index,
-                    result,
-                }
+            BackgroundKey::CheckpointCapture(session_id, turn),
+            move || BackgroundResult::CheckpointCaptured {
+                session_id,
+                turn,
+                result: git_create_checkpoint(&wt_path, session_id, &summary)
+                    .map_err(|e| e.to_string()),
             },
         );
     }
@@ -7011,7 +6985,7 @@ impl OperonApp {
         // flight from that process must not land on the new turn.
         let hooks = self.mint_hook_environment(session_id);
         let account_unset = account_unset_variables(&self.accounts, account);
-        let account = account_variables(&self.accounts, account);
+        let accounts = self.accounts.clone();
         if focus == LaunchFocus::Keep {
             self.quiet_launches.insert(session_id);
         } else if let Some(progress) = self
@@ -7061,6 +7035,8 @@ impl OperonApp {
                 project_path,
                 auto_approve_workspace_prompts,
             );
+            // A key kept in the keychain is read by a process of its own.
+            let account = account_variables(&accounts, account);
             let auto_approve = auto_approve
                 && !launches_in_remote_added_project(&remote_added_roots, &project_path);
             let result = launch_stored_session(
@@ -7103,6 +7079,7 @@ impl OperonApp {
         if self
             .background_tasks
             .contains(&BackgroundKey::SessionStop(session_id))
+            || (self.idle_stop_running() && self.cancellation_pending(session_id))
         {
             return;
         }
@@ -7336,6 +7313,7 @@ impl OperonApp {
         self.terminal_cursors.remove(&session_id);
         self.terminal_preedits.remove(&session_id);
         self.pty_terminals.detach(session_id);
+        self.session_observer.take_last_screen(session_id);
         self.terminal_click_trackers.remove(&session_id);
         if self.terminal_context_menu.as_ref().map(|(id, _)| *id) == Some(session_id) {
             self.terminal_context_menu = None;
@@ -7403,14 +7381,15 @@ impl eframe::App for OperonApp {
         let focused = ctx.input(|input| input.focused);
         self.apply_appearance(ctx);
         self.sync_visible_sessions_and_streams(focused);
-        self.pty_terminals.drain_ready();
         if let Some(clip) = self.pty_terminals.take_pending_clipboard() {
             ctx.copy_text(clip);
         }
+        self.notice_lost_jump();
         self.drain_terminal_streams();
         self.ensure_hooks_started(ctx);
         self.ensure_handoff_archive_sweep_started();
         self.drain_hook_events();
+        self.open_clicked_notification(ctx);
         self.persist_diff_comments();
         let dragging = self.is_any_drag_active();
         if !dragging {
@@ -7439,7 +7418,7 @@ impl eframe::App for OperonApp {
             self.poll_meter_when_due(focused, Instant::now());
             self.poll_plan_usage_when_due(focused, Instant::now());
         }
-        ctx.request_repaint_after(Duration::from_secs(2));
+        ctx.request_repaint_after(self.next_wake(focused, Instant::now()));
         // A toast leaves on time even when nothing else would wake the frame.
         if let Some(remaining) = self.expire_brief_notice(Instant::now()) {
             ctx.request_repaint_after(remaining);
@@ -7456,6 +7435,9 @@ impl eframe::App for OperonApp {
         self.handle_app_shortcuts(ctx);
         if self.command_palette_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.close_command_palette();
+        } else if self.usage_popover_open && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            self.usage_popover_open = false;
         }
         // The pane drawn last frame; this frame's panes name it again.
         let terminal_drop_target = self.terminal_drop_target.take();
@@ -7502,10 +7484,13 @@ impl eframe::App for OperonApp {
             );
         }
         self.ui_brief_notice_toast(ctx, palette);
+        self.ui_account_usage_popover(ctx, palette);
         self.ui_command_palette(ctx);
         self.ui_launch_sheet(ctx);
         self.ui_folder_picker(ctx);
         self.ui_broadcast_sheet(ctx);
+        self.ui_idle_stop_sheet(ctx);
+        self.ui_appearance_picker(ctx);
         self.ui_restore_modal(ctx);
         self.ui_launch_modal(ctx);
         self.ui_land_worktree_modal(ctx, palette);
@@ -7513,15 +7498,13 @@ impl eframe::App for OperonApp {
         self.ui_run_script_modal(ctx, palette);
         self.ui_port_stop_modal(ctx, palette);
         self.sync_visible_sessions_and_streams(focused);
-        // Read last, once every field has had its say: whether the next key
-        // press is the input method's to see first (change 367).
-        text_input::set_ime_allowed(ctx.output(|output| output.ime.is_some()));
     }
 
     /// What the keyboard produced since the last frame, which winit no longer
     /// reports once `sys::install_text_input` has taken it over (change 367).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        text_input::drain_into(&mut raw_input.events);
+        self.send_abandoned_compositions();
+        text_input::drain_into(&mut raw_input.events, &self.keymap);
     }
 }
 

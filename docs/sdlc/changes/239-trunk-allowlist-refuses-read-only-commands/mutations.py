@@ -6,7 +6,7 @@ must refuse to pass. The runner is scripts/mutation_sweep.py.
 import sys
 from pathlib import Path
 
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/feature/239-trunk-allowlist-refuses-read-only-commands")
+ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 1800
 

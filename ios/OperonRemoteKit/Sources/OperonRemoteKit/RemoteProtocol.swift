@@ -261,20 +261,55 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     }
 }
 
+/// Optional display hints. Ignore unsupported hints independently, so an
+/// unfamiliar icon cannot make the whole workspace disappear.
+public struct RemoteAppearance: Codable, Equatable, Sendable {
+    public let art: String?
+    public let glyph: String?
+    public let rgb: [UInt8]?
+    public let thumbnail: String?
+
+    private enum CodingKeys: CodingKey { case art, glyph, rgb, thumbnail }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let key = try? c.decode(String.self, forKey: .art)
+        art = key.flatMap { name in
+            // This will be looked up only in the app's project-icons folder.
+            guard (1...64).contains(name.utf8.count),
+                  name.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 95 })
+            else { return nil }
+            return name
+        }
+        let mark = try? c.decode(String.self, forKey: .glyph)
+        glyph = mark.flatMap { text in
+            guard text.unicodeScalars.count == 1, let scalar = text.unicodeScalars.first,
+                  (0xE000...0xF8FF).contains(scalar.value) else { return nil }
+            return text
+        }
+        let color = try? c.decode([UInt8].self, forKey: .rgb)
+        rgb = color?.count == 3 ? color : nil
+        let png = try? c.decode(String.self, forKey: .thumbnail)
+        thumbnail = png.flatMap { $0.utf8.count <= 8192 ? $0 : nil }
+    }
+}
+
 public struct RemoteProjectEntry: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     /// The host's 「未分類」 project (change 358).
     public let unsorted: Bool
+    public let appearance: RemoteAppearance?
 
-    public init(id: String, name: String, unsorted: Bool = false) {
+    public init(id: String, name: String, unsorted: Bool = false, appearance: RemoteAppearance? = nil) {
         self.id = id
         self.name = name
         self.unsorted = unsorted
+        self.appearance = unsorted ? nil : appearance
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, unsorted
+        case id, name, unsorted, appearance
     }
 
     public init(from decoder: Decoder) throws {
@@ -282,6 +317,7 @@ public struct RemoteProjectEntry: Codable, Equatable, Identifiable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         unsorted = try c.decodeIfPresent(Bool.self, forKey: .unsorted) ?? false
+        appearance = unsorted ? nil : try? c.decode(RemoteAppearance.self, forKey: .appearance)
     }
 }
 
@@ -290,15 +326,19 @@ public struct RemoteGroupEntry: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let projects: [String]
+    public let position: Int?
+    public let appearance: RemoteAppearance?
 
-    public init(id: String, name: String, projects: [String]) {
+    public init(id: String, name: String, projects: [String], position: Int? = nil, appearance: RemoteAppearance? = nil) {
         self.id = id
         self.name = name
         self.projects = projects
+        self.position = position
+        self.appearance = appearance
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, projects
+        case id, name, projects, position, appearance
     }
 
     public init(from decoder: Decoder) throws {
@@ -306,6 +346,8 @@ public struct RemoteGroupEntry: Codable, Equatable, Identifiable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         projects = try c.decodeIfPresent([String].self, forKey: .projects) ?? []
+        position = try? c.decode(Int.self, forKey: .position)
+        appearance = try? c.decode(RemoteAppearance.self, forKey: .appearance)
     }
 }
 
@@ -319,6 +361,8 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
     public let working_since: UInt64?
     public let context_percent: UInt8?
     public let archived: Bool
+    public let pinned: Bool
+    public let unread: Bool
 
     public init(
         id: String,
@@ -329,7 +373,9 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
         state: String,
         working_since: UInt64? = nil,
         context_percent: UInt8? = nil,
-        archived: Bool = false
+        archived: Bool = false,
+        pinned: Bool = false,
+        unread: Bool = false
     ) {
         self.id = id
         self.project_id = project_id
@@ -340,10 +386,12 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
         self.working_since = working_since
         self.context_percent = context_percent
         self.archived = archived
+        self.pinned = pinned
+        self.unread = unread
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, project_id, name, agent, branch, state, working_since, context_percent, archived
+        case id, project_id, name, agent, branch, state, working_since, context_percent, archived, pinned, unread
     }
 
     public init(from decoder: Decoder) throws {
@@ -357,6 +405,8 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
         working_since = try c.decodeIfPresent(UInt64.self, forKey: .working_since)
         context_percent = try c.decodeIfPresent(UInt8.self, forKey: .context_percent)
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        pinned = (try? c.decode(Bool.self, forKey: .pinned)) ?? false
+        unread = (try? c.decode(Bool.self, forKey: .unread)) ?? false
     }
 }
 

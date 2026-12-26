@@ -1,13 +1,19 @@
 import LocalAuthentication
+import OperonRemoteKit
 import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.verticalSizeClass) private var heightClass
     @AppStorage("operon.biometric_lock") private var biometricLockEnabled: Bool = false
     @State private var isUnlocked: Bool = false
     @State private var biometricError: String?
     @StateObject private var router = AppRouter()
+    @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var filter = WorkspaceFilter()
+    @State private var search = ""
 
     var body: some View {
         ZStack {
@@ -20,23 +26,9 @@ struct RootView: View {
                     PairingView()
                 }
             } else {
-                NavigationStack(path: $router.path) {
-                    HomeView()
-                        .navigationDestination(for: Route.self) { route in
-                            switch route {
-                            case .group(let id):
-                                GroupView(groupId: id)
-                            case .project(let id):
-                                ProjectView(projectId: id)
-                            case .session(let id):
-                                SessionView(sessionId: id).id(id)
-                            case .settings:
-                                SettingsView()
-                            }
-                        }
-                }
-                .environmentObject(router)
-                .tint(OperonPalette.accent)
+                workspace
+                    .environmentObject(router)
+                    .tint(OperonPalette.accent)
             }
 
             if scenePhase != .active {
@@ -46,6 +38,11 @@ struct RootView: View {
         .sheet(item: $manager.authChallenge) { challenge in
             OwnerLoginView(challenge: challenge)
                 .environmentObject(manager)
+        }
+        .onChange(of: manager.pairedHost?.channelId) { _, _ in
+            router.reset()
+            filter = WorkspaceFilter()
+            search = ""
         }
         .sheet(isPresented: $manager.showingScanner) {
             QRScannerSheet { scannedUri in
@@ -71,6 +68,40 @@ struct RootView: View {
                     authenticateBiometrics()
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var workspace: some View {
+        if widthClass == .regular && heightClass != .compact {
+            NavigationSplitView(columnVisibility: $columns) {
+                HomeView(filter: $filter)
+                    .navigationSplitViewColumnWidth(min: 320, ideal: 350, max: 460)
+            } detail: {
+                NavigationStack(path: $router.path) {
+                    SessionPickerList(currentSessionId: nil, filter: $filter, search: $search, showFilters: false) { id in
+                        router.open(.session(id))
+                    }
+                    .navigationTitle("開いているセッション")
+                    .navigationDestination(for: Route.self, destination: destination)
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            NavigationStack(path: $router.path) {
+                HomeView(filter: $filter)
+                    .navigationDestination(for: Route.self, destination: destination)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ route: Route) -> some View {
+        switch route {
+        case .group(let id): GroupView(groupId: id)
+        case .project(let id): ProjectView(projectId: id)
+        case .session(let id): SessionView(sessionId: id).id(id)
+        case .settings: SettingsView()
         }
     }
 

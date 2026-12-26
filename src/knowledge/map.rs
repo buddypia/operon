@@ -1,7 +1,7 @@
 //! The knowledge map (change 171): which entries are near in meaning, how they
 //! group, and where each one sits in 2D.
 //!
-//! Modelled on `~/dev/buddypia/personal-knowledge`'s atlas, which projects
+//! Modelled on `~/dev/buddypia/an-earlier-project`'s atlas, which projects
 //! nothing: near neighbours become springs, Louvain finds the groups, and a
 //! force simulation places the points. This one is deterministic and keeps its
 //! positions, so the same knowledge stays where it was. Everything here is a

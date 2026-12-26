@@ -25,7 +25,13 @@
 # that one too is a loop rather than a gate.
 #
 #   OPERON_SKIP_STOP_GATE=1   finish without the check (say why)
+#   OPERON_STOP_AUDIT_SECONDS=<n>   when the branch audit stops reading
 set -uo pipefail
+# The seconds since this hook began, read by the branch audit. Claude Code cuts
+# the hook off at the limit in .claude/settings.json, and a hook cut off has
+# said nothing, the contract and the approvals included: 158 of 205 stops ended
+# that way before change 388. So the audit ends itself well before that limit.
+SECONDS=0
 # `git replace` rewrites what every later `git` call sees: a replacement object
 # can give a commit a different tree, so the diff this gate judges is not the
 # diff the repository keeps. The refs live in `refs/replace/*` and a clone
@@ -40,11 +46,16 @@ export GIT_GRAFT_FILE=/dev/null
 # The graft deprecation hint git 2.56 prints on every call; scripts/check-review.sh.
 export GIT_ADVICE=0
 
-payload=$(cat)
+# Every process below is waited for at every stop, 0.15 seconds each on the
+# machine this was measured on, so what bash can do itself it does, and git is
+# asked for what only a refusal needs once there is one (change 388). `read`
+# returns 0 only at a NUL byte, and `cat` then takes the rest.
+IFS= read -r -d '' payload && payload+=$(cat)
+answers=$(printf '%s' "$payload" | jq -r '.stop_hook_active // false, .cwd // empty')
 
 # Claude Code sets this when a Stop hook has already fired for this stop. Its own
 # loop guard; respected here rather than duplicated.
-[ "$(printf '%s' "$payload" | jq -r '.stop_hook_active // false')" = "true" ] && exit 0
+[ "${answers%%$'\n'*}" = "true" ] && exit 0
 [ "${OPERON_SKIP_STOP_GATE:-0}" = "1" ] && exit 0
 
 # --- which tree is this session working in? -----------------------------------
@@ -81,15 +92,18 @@ payload=$(cat)
 # checkout — and that is precisely the case being detected, so resolving it
 # afterwards would answer with the tree under suspicion. `$0` rather than
 # `CLAUDE_PROJECT_DIR` for the same reason: the variable is the thing in doubt.
-hook_directory=$(cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
+hook_directory=.
+case $0 in */*) hook_directory=${0%/*}/ ;; esac
+hook_directory=$(cd -- "$hook_directory" 2>/dev/null && pwd)
 
-running_in=$(printf '%s' "$payload" | jq -r '.cwd // empty')
+running_in=""
+case $answers in *$'\n'*) running_in=${answers#*$'\n'} ;; esac
 [ -n "$running_in" ] && [ -d "$running_in" ] || running_in=.
 # `cd --`, because a directory named `-P` passes the `-d` test above and would
 # otherwise be read as an option, sending `cd` to $HOME.
 working_tree=$(cd -- "$running_in" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)
 cd -- "${working_tree:-${CLAUDE_PROJECT_DIR:-.}}" || exit 0
-git rev-parse --git-dir >/dev/null 2>&1 || exit 0
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
 
 # The stamp path is written here and nowhere else.
 # `the_stop_gate_stamp_is_spelled_in_exactly_one_place` reads the literal out of
@@ -97,30 +111,6 @@ git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 # script, because a guard that retypes the value it guards survives the rename
 # that breaks the thing it was watching.
 stamp="target/.operon-stop-gate"
-
-# Is this hook the tree's own copy? The repository's reference-transaction hook
-# reads the review gate out of `refs/heads/main`, and a worktree session runs
-# whatever the main checkout's configuration points at:
-#
-# (The path to that hook is deliberately not written here.
-# `the_review_gate_is_still_not_installed_by_anything_committed` looks for a
-# file in this directory that names both that directory and a git hooks
-# destination, and cannot tell a sentence about a mechanism from a line that
-# runs it — the same trap `shell_code` was written for one file over.)
-# the fix for a defect found here does nothing for anyone until the merge lands,
-# and until then every finding below is about a tree this file does not live in.
-# That was survivable; what was not is that nothing said so. Three stops were
-# spent diagnosing a refusal that named change directories which do not exist in
-# the tree being worked in, and the output looks exactly like a real finding.
-#
-# It does not refuse on a mismatch — that would stop every worktree session on
-# this machine until main takes the merge, which is worse than the defect. The
-# whole cost was not knowing.
-hook_repository=$(cd -- "${hook_directory:-.}" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)
-# Asked here rather than reusing `working_tree`, so the answer covers all three
-# resolution paths above — the reported cwd, the inherited pointers, and the
-# fallback to `CLAUDE_PROJECT_DIR` — with one question instead of three.
-judged_tree=$(git rev-parse --show-toplevel 2>/dev/null)
 
 # --- what has this change promised that is still unsettled? --------------------
 #
@@ -145,12 +135,13 @@ judged_tree=$(git rev-parse --show-toplevel 2>/dev/null)
 # (sdlc 083). `--no-renames`, because a detected rename is printed by its new
 # path alone, and a file moved out of one change into another would drop the
 # change it left.
+forked_from=$(git merge-base refs/heads/main HEAD 2>/dev/null)
 in_play=$(
   {
     git diff -z --no-renames --name-only HEAD -- docs/sdlc/changes 2>/dev/null
     git ls-files -z --others --exclude-standard -- docs/sdlc/changes 2>/dev/null
-    git diff -z --no-renames --name-only "$(git merge-base refs/heads/main HEAD 2>/dev/null)" HEAD -- docs/sdlc/changes 2>/dev/null
-  } | tr '\0' '\n' | sed -n 's|^docs/sdlc/changes/\([^/]*\)/.*|\1|p' | sort -u
+    [ -z "$forked_from" ] || git diff -z --no-renames --name-only "$forked_from" HEAD -- docs/sdlc/changes 2>/dev/null
+  } | perl -0 -ne '$c{$1} = 1 if m|^docs/sdlc/changes/([^/]*)/|; END { print map { "$_\n" } sort keys %c }'
 )
 # With no `main` to fork from, nothing can say what this branch committed, so
 # every open change is read, as before 081: an unread contract is the failure
@@ -161,34 +152,35 @@ in_play=$(
 # 290 changes a stop took 6 to 13 seconds idle, and under load it ran into the
 # hook's timeout, was cancelled, and checked nothing. Lines, not words, so a
 # name git quotes is read whole.
-every_change=0
-git merge-base refs/heads/main HEAD >/dev/null 2>&1 || every_change=1
-open_contract=$(
-  {
-    if [ "$every_change" = 0 ]; then
-      printf '%s\n' "$in_play" | while IFS= read -r change; do
-        [ -n "$change" ] && printf 'docs/sdlc/changes/%s/state.yaml\n' "$change"
-      done
-    else
-      printf '%s\n' docs/sdlc/changes/*/state.yaml
-    fi
-  } | while IFS= read -r state_file; do
-    [ -f "$state_file" ] || continue
-    status=$(sed -n 's/^  status: "\(.*\)"$/\1/p' "$state_file" | head -1)
-    # `if`, not a one-line `case`: macOS's stock /bin/bash 3.2 rejects a
-    # `case … ;; esac` written on one line inside a command substitution, and
-    # the whole audit below would be unreachable on the machine it ships to.
-    if [ "$status" = done ] || [ "$status" = archived ]; then continue; fi
-    awk -v change="$(dirname "$state_file")" '
-      /^contract:/ { inside = 1; next }
-      inside && /^[a-z]/ { inside = 0 }
-      inside && /"machine pending / {
-        item = $1; sub(/:$/, "", item)
-        how = $0; sub(/.*"machine pending /, "", how); sub(/"$/, "", how)
-        print "  " change " → " item ": " how
-      }' "$state_file"
-  done
+state_files=()
+while IFS= read -r state_file; do
+  [ -f "$state_file" ] && state_files+=("$state_file")
+done < <(
+  if [ -z "$forked_from" ]; then
+    printf '%s\n' docs/sdlc/changes/*/state.yaml
+  else
+    printf '%s\n' "$in_play" | while IFS= read -r change; do
+      printf 'docs/sdlc/changes/%s/state.yaml\n' "$change"
+    done
+  fi
 )
+open_contract=""
+[ "${#state_files[@]}" = 0 ] || open_contract=$(LC_ALL=C awk '
+  function settle() {
+    if (status != "done" && status != "archived") printf "%s", pending
+    pending = ""; status = ""; named = 0; inside = 0
+  }
+  FNR == 1 { settle(); change = FILENAME; sub(/\/state\.yaml$/, "", change) }
+  !named && /^  status: ".*"$/ { named = 1; status = $0; sub(/^  status: "/, "", status); sub(/"$/, "", status) }
+  /^contract:/ { inside = 1; next }
+  inside && /^[a-z]/ { inside = 0 }
+  inside && /"machine pending / {
+    item = $1; sub(/:$/, "", item)
+    how = $0; sub(/.*"machine pending /, "", how); sub(/"$/, "", how)
+    pending = pending "  " change " → " item ": " how "\n"
+  }
+  END { settle() }' "${state_files[@]}") || open_contract="$open_contract
+  docs/sdlc/changes: a state.yaml could not be read, so its contract is unchecked"
 
 # --- and is every approval those changes claim written down? ------------------
 #
@@ -201,34 +193,47 @@ open_contract=$(
 # time; `the_stop_gate_reports_automatic_approvals_in_one_line`.
 approval_findings=""
 approval_summary=""
-approval_dirs=$(
-  printf '%s\n' "$in_play" | while IFS= read -r change; do
-    [ -n "$change" ] && [ -d "docs/sdlc/changes/$change" ] && printf 'docs/sdlc/changes/%s\n' "$change"
-  done
-)
-if [ -f scripts/check-approvals.sh ] && [ -n "$approval_dirs" ]; then
-  # One name per line and no glob or space in a change name, so the split is
-  # the list.
-  # shellcheck disable=SC2086
-  approval_findings=$(bash scripts/check-approvals.sh $approval_dirs 2>/dev/null)
-  [ "$?" = 1 ] || approval_findings=""
-  # shellcheck disable=SC2086
-  approval_summary=$(bash scripts/check-approvals.sh --summary $approval_dirs 2>/dev/null)
+approval_dirs=()
+while IFS= read -r change; do
+  [ -n "$change" ] && [ -d "docs/sdlc/changes/$change" ] && approval_dirs+=("docs/sdlc/changes/$change")
+done < <(printf '%s\n' "$in_play")
+if [ -f scripts/check-approvals.sh ] && [ "${#approval_dirs[@]}" != 0 ]; then
+  # The summary is the first line, empty when there is none, and the findings
+  # are the rest: one run reads the ledgers for both.
+  approvals=$(bash scripts/check-approvals.sh --stop "${approval_dirs[@]}" 2>/dev/null)
+  status=$?
+  if [ "$status" = 64 ]; then
+    # A checkout from before change 388, whose script has no --stop.
+    approval_findings=$(bash scripts/check-approvals.sh "${approval_dirs[@]}" 2>/dev/null)
+    [ "$?" = 1 ] || approval_findings=""
+    approval_summary=$(bash scripts/check-approvals.sh --summary "${approval_dirs[@]}" 2>/dev/null)
+  elif [ "$status" -le 1 ]; then
+    approval_summary=${approvals%%$'\n'*}
+    [ "$status" = 0 ] || approval_findings=${approvals#*$'\n'}
+  fi
 fi
 
-# Once per summary: the same count at the next stop is not news.
-say_approvals() {
-  [ -n "$approval_summary" ] || return 0
-  mark="approvals $(printf '%s' "$approval_summary" | shasum | cut -d' ' -f1)"
-  [ -f "$stamp" ] && grep -xF "$mark" "$stamp" >/dev/null && return 0
-  mkdir -p "$(dirname "$stamp")" 2>/dev/null && printf '%s\n' "$mark" >> "$stamp"
-  jq -n --arg m "$approval_summary" '{systemMessage: $m}'
+# What a stop that is let through says: how far the audit below got when it did
+# not finish, and the approvals, once per summary, since the same count at the
+# next stop is not news. One message, because Claude Code reads one JSON object.
+say() {
+  message=$audit_note
+  if [ -n "$approval_summary" ]; then
+    mark="approvals $(printf '%s' "$approval_summary" | shasum | cut -d' ' -f1)"
+    if ! { [ -f "$stamp" ] && grep -xF "$mark" "$stamp" >/dev/null; }; then
+      mkdir -p "$(dirname "$stamp")" 2>/dev/null && printf '%s\n' "$mark" >> "$stamp"
+      message="$approval_summary${message:+
+$message}"
+    fi
+  fi
+  [ -n "$message" ] || return 0
+  jq -n --arg m "$message" '{systemMessage: $m}'
 }
 
 # --- and is every commit on the branch one the review gate judged? -------------
 #
-# .githooks/reference-transaction judges a commit as git makes it, and REVIEW.md
-# lists the ways a commit can reach the branch around it: a hooks path
+# .githooks/reference-transaction judges a commit as git makes it, and there are
+# ways for a commit to reach the branch around it: a hooks path
 # overridden for one command in a spelling gate-commit.sh does not read, a hook
 # removed by hand, a clone before its first commit here. None of those leaves a
 # trace at the time. This reads the commits themselves: every commit on HEAD
@@ -239,12 +244,23 @@ say_approvals() {
 #
 # The mark is one ref per branch, refs/operon/audited/<branch>, so a stop on a
 # side branch does not pin main's mark at the fork and make every later stop
-# on main re-read everything since. It advances as each commit passes, so an
-# audit the Stop hook's budget cuts short resumes where it stopped rather than
-# starting over, and only forward: a detached checkout of an old commit audits
-# nothing and must not drag it back. A branch with no mark starts from main's
-# when that is an ancestor, else from the commit that added the hook; a branch
-# whose history has neither has no anchor here and is guarded by the git hook.
+# on main re-read everything since. It moves only forward: a detached checkout
+# of an old commit audits nothing and must not drag it back. A branch with no
+# mark starts from main's when that is an ancestor, else from the commit that
+# added the hook; a branch whose history has neither has no anchor here and is
+# guarded by the git hook.
+#
+# Change 388: two kinds of commit past the mark are not judged here. What
+# GitHub's main already carries was judged as the landing it was, by CI
+# (scripts/check-landing.sh), and nothing done here can change it: two landed
+# commits this gate does not pass held the mark of main 169 commits back, and
+# every stop judged all of them again and was cut off before it could answer.
+# And what this version of the gate has passed once, in the git hook as the
+# commit was made or in an earlier stop, is read from the list both write,
+# <git directory>/operon/judged/<version>. When the time is up the rest is
+# counted and said, never passed: the mark stays before the first unread
+# commit, and the next stop goes on from the list. A judgement cut off then is
+# asked again last, or a slow one would keep those behind it unread for good.
 #
 # The script is the main branch's committed copy, or the main checkout's
 # working one only before a committed one exists — never this checkout's when
@@ -255,36 +271,29 @@ say_approvals() {
 branch=$(git symbolic-ref --short -q HEAD 2>/dev/null || echo HEAD)
 # One ref per branch, the branch's slashes flattened so `feature/sub`'s mark
 # cannot sit where `feature`'s would have to be written.
-audited="refs/operon/audited/$(printf '%s' "$branch" | tr '/' '-')"
+audited="refs/operon/audited/${branch//\//-}"
 unjudged=""
+unread=0
+audit_note=""
+audit_seconds=${OPERON_STOP_AUDIT_SECONDS:-18}
 audit_failure=""
 # Whole means the script's last line is the marker: `-s` is one byte deep, and
 # a prefix cut at a statement boundary still parses and exits 0 on everything.
 whole() { [ -s "$1" ] && [ "$(tail -n 1 "$1")" = '# operon: end of scripts/check-review.sh' ]; }
-common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-main=""
-[ -n "$common" ] && main=$(dirname "$common")
+main=${common%/*}
 gate="$main/scripts/check-review.sh"
 gate_tmp=""
-# The commit that added the git hook, asked before anything else here. A branch
-# whose history has none, and that no mark anchors, is the exemption described
-# above — the git hook's to watch, not this — and asking for the script first
-# turned that exemption into a refusal at every stop, never stamped, in any
-# repository without one. Since the tree judged is the one the session reports
-# it is working in, that was any repository a session happened to be in.
-gate_commit=$(git log --diff-filter=A --format=%H -- .githooks/reference-transaction 2>/dev/null | tail -1)
-anchored=$gate_commit
-[ -n "$anchored" ] || anchored=$(git rev-parse --verify --quiet "$audited" 2>/dev/null) \
-  || anchored=$(git rev-parse --verify --quiet refs/operon/audited/main 2>/dev/null) \
-  || anchored=""
-if [ -n "$anchored" ]; then
-  if git cat-file -e refs/heads/main:scripts/check-review.sh 2>/dev/null || [ -z "$main" ] || ! whole "$gate"; then
-    blob=refs/heads/main:scripts/check-review.sh
-    if git cat-file -e "$blob" 2>/dev/null; then
+gate_version=""
+judged=""
+cut_off="$common/operon/audit-cut-off"
+# Asked once there is a commit to judge, so a stop with none writes no script.
+find_gate() {
+  if [ -n "$gate_version" ] || [ -z "$main" ] || ! whole "$gate"; then
+    if [ -n "$gate_version" ]; then
       if gate_tmp=$(mktemp "${TMPDIR:-/tmp}/operon-check-review.XXXXXX" 2>/dev/null); then
         trap 'rm -f "$gate_tmp"' EXIT
-        if git cat-file blob "$blob" > "$gate_tmp" 2>/dev/null \
-          && [ "$(wc -c < "$gate_tmp" | tr -d ' ')" -eq "$(git cat-file -s "$blob" 2>/dev/null || echo -1)" ] \
+        if git cat-file blob "$gate_version" > "$gate_tmp" 2>/dev/null \
+          && [ "$(wc -c < "$gate_tmp" | tr -d ' ')" -eq "$(git cat-file -s "$gate_version" 2>/dev/null || echo -1)" ] \
           && whole "$gate_tmp"; then
           gate=$gate_tmp
         else
@@ -297,13 +306,27 @@ if [ -n "$anchored" ]; then
       audit_failure="scripts/check-review.sh is missing or cut short in the main checkout and the main branch does not carry it"
     fi
   fi
+}
+# The tip is fixed before the walk: a commit that reaches the branch while
+# the walk runs is not in the list, and a mark advanced to a re-read HEAD
+# would name it as audited without anyone having read it.
+head=$(git rev-parse HEAD 2>/dev/null)
+mark=$(git rev-parse --verify --quiet "$audited" 2>/dev/null)
+anchored=""
+# A mark at the tip has seen it all: the usual stop, with nothing committed
+# since the one before.
+if [ -z "$mark" ] || [ "$mark" != "$head" ]; then
+  # The commit that added the git hook. A branch whose history has none, and
+  # that no mark anchors, is the exemption described above — the git hook's to
+  # watch, not this — and a refusal there would come at every stop, never
+  # stamped, in any repository a session happened to be in.
+  gate_commit=$(git log --diff-filter=A --format=%H -- .githooks/reference-transaction 2>/dev/null | tail -1)
+  anchored=$gate_commit$mark
+  [ -n "$anchored" ] || anchored=$(git rev-parse --verify --quiet refs/operon/audited/main 2>/dev/null)
 fi
-if [ -z "$audit_failure" ] && [ -n "$anchored" ]; then
-  # The tip is fixed before the walk: a commit that reaches the branch while
-  # the walk runs is not in the list, and a mark advanced to a re-read HEAD
-  # would name it as audited without anyone having read it.
-  head=$(git rev-parse HEAD 2>/dev/null)
-  since=$(git rev-parse --verify --quiet "$audited" 2>/dev/null) \
+if [ -n "$anchored" ]; then
+  since=$mark
+  [ -n "$since" ] \
     || { since=$(git rev-parse --verify --quiet refs/operon/audited/main 2>/dev/null) \
          && git merge-base --is-ancestor "$since" "$head" 2>/dev/null; } \
     || since=$gate_commit
@@ -341,11 +364,45 @@ if [ -z "$audit_failure" ] && [ -n "$anchored" ]; then
     audit_failure="the mark $audited points at history this branch does not share, so nothing could be audited — remove it with: git update-ref -d $audited"
   fi
   if [ -n "$since" ] && [ -n "$head" ]; then
-    for sha in $(git rev-list --reverse --topo-order "$head" "^$since" 2>/dev/null); do
-      if verdict=$(bash "$gate" --commit "$sha" 2>&1 </dev/null); then
-        if [ -z "$unjudged" ] && git merge-base --is-ancestor "$since" "$sha" 2>/dev/null; then
-          git update-ref -m "operon stop gate: audited" "$audited" "$sha" 2>/dev/null
-        fi
+    # refs/remotes/origin/main is trusted as what CI judges; a local write to it is not checked.
+    landed=""
+    git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null 2>&1 && landed="^refs/remotes/origin/main"
+    # The status is read: a list git could not make is not an empty one.
+    # shellcheck disable=SC2086
+    commits=$(git rev-list --reverse --topo-order "$head" "^$since" $landed 2>/dev/null) \
+      || audit_failure="git could not list the commits after the mark $audited"
+    if [ -n "$commits" ]; then
+      gate_version=$(git rev-parse --verify --quiet refs/heads/main:scripts/check-review.sh 2>/dev/null)
+      [ -z "$gate_version" ] || judged="$common/operon/judged/$gate_version"
+      if [ -s "$judged" ]; then
+        # 0 and 1 are grep's answers; on anything else every commit is judged.
+        unpassed=$(printf '%s\n' "$commits" | grep -vxFf "$judged")
+        case $? in 0 | 1) commits=$unpassed ;; esac
+      fi
+      if [ -s "$cut_off" ]; then
+        reordered=$(awk 'NR == FNR { cut[$0] = NR; next }
+          $0 in cut { last[cut[$0]] = $0; next }
+          { print }
+          END { for (i = 1; i < NR; i++) if (i in last) print last[i] }' "$cut_off" - <<<"$commits") \
+          && commits=$reordered
+      fi
+    fi
+    [ -z "$commits" ] || find_gate
+    [ -z "$audit_failure" ] || commits=""
+    for sha in $commits; do
+      left=$((audit_seconds - SECONDS))
+      if [ "$left" -le 0 ]; then
+        unread=$((unread + 1))
+        continue
+      fi
+      verdict=$(bash "$hook_directory/../../scripts/run-bounded.sh" "$left" \
+        bash "$gate" --commit "$sha" 2>&1 </dev/null)
+      status=$?
+      if [ "$status" = 0 ]; then
+        [ -z "$judged" ] || { mkdir -p "${judged%/*}" && printf '%s\n' "$sha" >> "$judged"; } 2>/dev/null
+      elif [ "$status" = 124 ]; then
+        unread=$((unread + 1))
+        { mkdir -p "${cut_off%/*}" && printf '%s\n' "$sha" >> "$cut_off"; } 2>/dev/null
       else
         # Capped, the way the script caps itself: a message nobody reads is
         # no message.
@@ -354,7 +411,9 @@ if [ -z "$audit_failure" ] && [ -n "$anchored" ]; then
 $(printf '%s\n' "$verdict" | head -8 | sed 's/^/      /')"
       fi
     done
-    if [ -z "$unjudged" ] && git merge-base --is-ancestor "$since" "$head" 2>/dev/null; then
+    if [ "$unread" != 0 ]; then
+      audit_note="Stop gate: $unread commit(s) on this branch are not judged yet. The audit ends after ${audit_seconds} seconds; the next stop goes on from there."
+    elif [ -z "$unjudged$audit_failure" ] && git merge-base --is-ancestor "$since" "$head" 2>/dev/null; then
       git update-ref -m "operon stop gate: audited" "$audited" "$head" 2>/dev/null
     fi
   fi
@@ -362,7 +421,7 @@ fi
 
 if [ -z "$open_contract" ] && [ -z "$unjudged" ] && [ -z "$audit_failure" ] &&
   [ -z "$approval_findings" ]; then
-  say_approvals
+  say
   exit 0
 fi
 
@@ -377,7 +436,7 @@ state=$( { printf '%s\n' "$open_contract"; printf '%s\n' "$approval_findings"; \
          | shasum | cut -d' ' -f1 )
 
 if [ -z "$unjudged" ] && [ -z "$audit_failure" ]; then
-  [ -f "$stamp" ] && grep -qxF "$state" "$stamp" && { say_approvals; exit 0; }
+  [ -f "$stamp" ] && grep -qxF "$state" "$stamp" && { say; exit 0; }
   mkdir -p "$(dirname "$stamp")" 2>/dev/null || exit 0
   printf '%s\n' "$state" >> "$stamp"
 fi
@@ -416,6 +475,30 @@ if [ -f scripts/check-installed-build.sh ]; then
   [ "$?" = 1 ] || installed_report=""
 fi
 
+# Is this hook the tree's own copy? The repository's reference-transaction hook
+# reads the review gate out of `refs/heads/main`, and a worktree session runs
+# whatever the main checkout's configuration points at:
+#
+# (The path to that hook is deliberately not written here.
+# `the_review_gate_is_still_not_installed_by_anything_committed` looks for a
+# file in this directory that names both that directory and a git hooks
+# destination, and cannot tell a sentence about a mechanism from a line that
+# runs it — the same trap `shell_code` was written for one file over.)
+# the fix for a defect found here does nothing for anyone until the merge lands,
+# and until then every finding below is about a tree this file does not live in.
+# That was survivable; what was not is that nothing said so. Three stops were
+# spent diagnosing a refusal that named change directories which do not exist in
+# the tree being worked in, and the output looks exactly like a real finding.
+#
+# It does not refuse on a mismatch — that would stop every worktree session on
+# this machine until main takes the merge, which is worse than the defect. The
+# whole cost was not knowing.
+hook_repository=$(cd -- "${hook_directory:-.}" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)
+# Asked here rather than reusing `working_tree`, so the answer covers all three
+# resolution paths above — the reported cwd, the inherited pointers, and the
+# fallback to `CLAUDE_PROJECT_DIR` — with one question instead of three.
+judged_tree=$(git rev-parse --show-toplevel 2>/dev/null)
+
 {
   # First, because it changes how everything under it should be read.
   if [ -n "$hook_repository" ] && [ -n "$judged_tree" ] && [ "$hook_repository" != "$judged_tree" ]; then
@@ -448,6 +531,7 @@ demoted/paused surfaces named in docs/sdlc/risk.yaml.
 APPROVALS
   fi
   [ -n "$approval_summary" ] && printf '%s\n\n' "$approval_summary"
+  [ -n "$audit_note" ] && printf '%s\n\n' "$audit_note"
 
   if [ -n "$unjudged" ]; then
     printf 'Stop gate: the branch carries a commit the review gate did not pass (mark: %s).\n%s\n\n' "$audited" "$unjudged"

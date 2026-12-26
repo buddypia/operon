@@ -7,7 +7,7 @@
 
 The person asked (2026-10-16), in the request change 157 answered in part:
 
-> 各Claude Code/Codex CLI/Antigravity CLIなどのセッションの会話から重要なものを判定AIなどしてEmbeddingGemma2を利用してナレッジ基盤としてプロジェクト別に利用するようにオプトイン機能を作りたい。セッション検索も素早くできるし、プロジェクト内でナレッジ鮮度や参照回数などで自動的に消えたり増えたりするようにしたい。そして2Dなどでナレッジ同士が可視化されたのをみたい。可視化に関してはこのプロジェクトを参照(~/dev/buddypia/personal-knowledge)
+> 各Claude Code/Codex CLI/Antigravity CLIなどのセッションの会話から重要なものを判定AIなどしてEmbeddingGemma2を利用してナレッジ基盤としてプロジェクト別に利用するようにオプトイン機能を作りたい。セッション検索も素早くできるし、プロジェクト内でナレッジ鮮度や参照回数などで自動的に消えたり増えたりするようにしたい。そして2Dなどでナレッジ同士が可視化されたのをみたい。可視化に関してはこのプロジェクトを参照(~/dev/buddypia/an-earlier-project)
 
 and decided that the work is split in two: change 157 collects the knowledge,
 and a later change draws it in 2D. 157 has landed. This is the second half; the
@@ -68,7 +68,7 @@ else.
 
 - How the reference project lays out and groups its knowledge, and which of that
   fits ≤2 000 entries of 768 dimensions in-process — answered by reading
-  `~/dev/buddypia/personal-knowledge` and measuring.
+  `~/dev/buddypia/an-earlier-project` and measuring.
 - How the map is arranged on the tab — answered by the person at the screen.
 
 ## Not in scope

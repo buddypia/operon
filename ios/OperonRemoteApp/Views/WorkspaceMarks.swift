@@ -1,0 +1,181 @@
+import ImageIO
+import OperonRemoteKit
+import SwiftUI
+
+/// These are the exact assets the Mac embeds. Never use an agent or project
+/// name from the wire as an arbitrary file path.
+struct AgentMark: View {
+    let agent: String
+    var size: CGFloat = 26
+
+    private var asset: String? {
+        switch agent {
+        case "codex": return "agent-icons/codex"
+        case "claude": return "agent-icons/claude-code"
+        case "gemini": return "agent-icons/antigravity"
+        case "opencode": return "agent-icons/opencode"
+        case "grok": return "agent-icons/grok"
+        case "terminal", "existing terminal": return "terminal-mark-128"
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let asset, let image = UIImage(named: asset) {
+                Image(uiImage: image).renderingMode(.original).resizable()
+            } else {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: size * 0.65, weight: .medium))
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+extension RemoteAppearance {
+    var accent: Color? {
+        guard let rgb, rgb.count == 3 else { return nil }
+        return Color(red: Double(rgb[0]) / 255, green: Double(rgb[1]) / 255, blue: Double(rgb[2]) / 255)
+    }
+}
+
+struct WorkspaceMark: View {
+    let appearance: RemoteAppearance?
+    let fallback: String
+    var size: CGFloat = 30
+
+    private static let previews: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 128
+        return cache
+    }()
+
+    private var picture: UIImage? {
+        if let name = appearance?.art {
+            return UIImage(named: "project-icons/\(name).webp")
+        }
+        guard let png = appearance?.thumbnail else { return nil }
+        if let cached = Self.previews.object(forKey: png as NSString) { return cached }
+        guard let data = try? Data(base64UrlEncoded: png),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.png",
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              properties[kCGImagePropertyPixelWidth] as? Int == 36,
+              properties[kCGImagePropertyPixelHeight] as? Int == 36,
+              let image = UIImage(data: data) else { return nil }
+        Self.previews.setObject(image, forKey: png as NSString)
+        return image
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+        let accent = appearance?.accent
+        Group {
+            if let picture {
+                Image(uiImage: picture).renderingMode(.original).resizable()
+            } else if let glyph = appearance?.glyph, UIFont(name: "Phosphor", size: size) != nil {
+                Text(glyph).font(.custom("Phosphor", fixedSize: size * 0.68))
+            } else {
+                Image(systemName: fallback)
+                    .font(.system(size: size * 0.56, weight: .medium))
+            }
+        }
+        .foregroundStyle(accent ?? OperonPalette.textMuted)
+        .frame(width: size, height: size)
+        .background((accent ?? OperonPalette.textMuted).opacity(accent == nil ? 0.1 : 0.22), in: shape)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(accent?.opacity(0.8) ?? .clear, lineWidth: 1.5) }
+        .accessibilityHidden(true)
+    }
+}
+
+extension RemoteProjectEntry {
+    var fallbackIcon: String { unsorted ? "tray" : "chevron.left.forwardslash.chevron.right" }
+}
+
+extension SessionStatusBucket {
+    var label: String {
+        switch self {
+        case .waiting: return "承認待ち"
+        case .error: return "エラー"
+        case .working: return "実行中"
+        case .done: return "アイドル"
+        case .notStarted: return "未開始"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .waiting: return "exclamationmark.triangle"
+        case .error: return "xmark.circle"
+        case .working: return "arrow.triangle.2.circlepath"
+        case .done: return "pause.circle"
+        case .notStarted: return "record.circle"
+        }
+    }
+}
+
+extension RemoteSessionEntry {
+    var bucket: SessionStatusBucket { SessionStatusBucket(state: state) }
+
+    var stateLabel: String {
+        switch state {
+        case "blocked": return "要対応"
+        case "starting": return "起動中"
+        case "stopping": return "停止中"
+        case "queued": return "順番待ち"
+        case "checking": return "確認中"
+        case "lost": return "切断"
+        default: return bucket.label
+        }
+    }
+}
+
+/// Only a turn actually in progress moves. A plain shell marked "running"
+/// can sit at its prompt all day and has no status dot on the Mac either.
+struct SessionMark: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    let session: RemoteSessionEntry
+    var size: CGFloat = 26
+
+    var body: some View {
+        AgentMark(agent: session.agent, size: size)
+            .overlay(alignment: .bottomTrailing) {
+                if session.state != "running" || !["terminal", "existing terminal"].contains(session.agent) {
+                    let side = max(13, size * 0.62)
+                    Group {
+                        if session.state == "working" && !reduceMotion && scenePhase == .active {
+                            TurningArrows()
+                        } else {
+                            Image(systemName: session.bucket.symbol)
+                        }
+                    }
+                    .font(.system(size: side * 0.66, weight: .bold))
+                    .foregroundStyle(OperonPalette.bgWindow)
+                    .frame(width: side, height: side)
+                    .background(OperonPalette.bucketColor(session.bucket), in: Circle())
+                    .overlay { Circle().stroke(OperonPalette.bgWindow, lineWidth: 1.5) }
+                    .offset(x: 3, y: 3)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+private struct TurningArrows: View {
+    @State private var rotating = false
+
+    var body: some View {
+        Image(systemName: SessionStatusBucket.working.symbol)
+            .rotationEffect(.degrees(rotating ? 360 : 0))
+            .onAppear {
+                withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false)) {
+                    rotating = true
+                }
+            }
+    }
+}

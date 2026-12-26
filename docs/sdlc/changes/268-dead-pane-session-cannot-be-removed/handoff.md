@@ -43,7 +43,7 @@ Observed on the person's machine (read-only, 2026-11-09 ~18:30):
   started ~16:24, main thread idle in `NSApplication run`.
 - tmux: `operon-8e932ebf dead=1 status=0`; the pane shows
   `Pane is dead (status 0, Mon Nov  9 01:34:11 2026)`.
-- Store: that session is `セッション1`, `Exited`, project design-lookbook, beside
+- Store: that session is `セッション1`, `Exited`, project example-gallery, beside
   `セッション2` (Active, gemini) and `セッション3` (Active, terminal).
 - Window screenshot: tabs 「セッション2」「セッション3」「セッション1」, the last
   one active, header 「セッション1 ⊘ 終了 · main · 5 ポート稼働中」 with

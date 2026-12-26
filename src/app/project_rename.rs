@@ -4,6 +4,7 @@ pub(crate) enum ProjectHeadingMenuAction {
     StartSession,
     Rename,
     ResetName,
+    Appearance,
     AddProject,
     /// Into a group, or out of one with `None` (change 353).
     Regroup(Option<Uuid>),
@@ -26,7 +27,13 @@ pub(crate) fn workspace_inline_name_editor(
     font_size: Option<f32>,
     hint: &str,
 ) -> Option<bool> {
-    let mut text_edit = egui::TextEdit::singleline(input).hint_text(hint);
+    // A margin of its own: egui 0.37 takes a field's from `button_padding`,
+    // which the tab row zeroes, and the name was painted over the border
+    // (change 399).
+    let mut text_edit = egui::TextEdit::singleline(input)
+        .hint_text(hint)
+        .margin(egui::Margin::symmetric(6, 2))
+        .align(egui::Align2::LEFT_CENTER);
     if let Some(size) = font_size {
         text_edit = text_edit.font(egui::FontId::proportional(size));
     }
@@ -44,30 +51,38 @@ pub(crate) fn workspace_inline_name_editor(
         *needs_focus = false;
         return None;
     }
-    let ime_event = ui.input(|i| {
-        i.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Ime(egui::ImeEvent::Preedit { .. } | egui::ImeEvent::Commit(_))
-            )
-        })
+    rename_decision(ui, &editor)
+}
+
+/// The one rule every rename editor ends by: `Some(true)` saves, `Some(false)`
+/// cancels. Leaving the field saves, so a typed name is not lost to a click.
+/// An Esc beside the input method's own events ends a conversion, not the
+/// rename, and the field asks for the keyboard egui took back.
+pub(crate) fn rename_decision(ui: &egui::Ui, editor: &egui::Response) -> Option<bool> {
+    let (escape, ime) = ui.input(|input| {
+        (
+            input.key_pressed(egui::Key::Escape),
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Ime(egui::ImeEvent::Preedit { .. } | egui::ImeEvent::Commit(_))
+                )
+            }),
+        )
     });
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if ime_event {
-            editor.request_focus();
-            None
-        } else {
-            Some(false)
-        }
-    } else if editor.lost_focus() {
-        Some(true)
-    } else {
+    if escape && ime {
+        editor.request_focus();
         None
+    } else if escape {
+        Some(false)
+    } else {
+        editor.lost_focus().then_some(true)
     }
 }
 
-/// The same editor at either name; return the save/cancel decision so a caller
-/// can finish borrowing row metadata before changing the store.
+/// The same editor at either name, in the 12px both names are drawn in; return
+/// the save/cancel decision so a caller can finish borrowing row metadata
+/// before changing the store.
 pub(crate) fn workspace_session_name_editor(
     ui: &mut egui::Ui,
     input: &mut String,
@@ -80,7 +95,7 @@ pub(crate) fn workspace_session_name_editor(
         needs_focus,
         width,
         CONTROL_HEIGHT_SMALL,
-        None,
+        Some(12.0),
         tr("セッション名"),
     )
 }
@@ -108,6 +123,18 @@ pub(crate) fn ui_project_heading_menu(
     if custom_named && menu_item(ui, palette, ICON_RESUME, tr("フォルダ名に戻す"), false).clicked()
     {
         action = Some(ProjectHeadingMenuAction::ResetName);
+        ui.close();
+    }
+    if menu_item(
+        ui,
+        palette,
+        ICON_APPEARANCE,
+        tr("アイコンと色を変更…"),
+        false,
+    )
+    .clicked()
+    {
+        action = Some(ProjectHeadingMenuAction::Appearance);
         ui.close();
     }
     if let Some(choice) = OperonApp::ui_project_group_items(ui, palette, groups, in_group) {
@@ -222,10 +249,26 @@ impl OperonApp {
         let mut remove_requested = false;
         let mut rename_requested = false;
         let mut reset_name_requested = false;
+        let mut appearance_requested = false;
         let mut rename_finished = None;
         let renaming_here =
             self.renaming_project == Some(project.id) && self.project_rename_in_detail;
         ui.horizontal(|ui| {
+            let appearance = self.item_appearance(project.id);
+            if self
+                .ui_item_icon_badge(
+                    ui,
+                    palette,
+                    &appearance,
+                    PROJECT_DETAIL_ICON_SIZE,
+                    false,
+                    true,
+                )
+                .clicked()
+            {
+                appearance_requested = true;
+            }
+            ui.add_space(SPACE_XS);
             let max_title_width = (ui.available_width() - 200.0).max(160.0);
             ui.vertical(|ui| {
                 ui.set_max_width(max_title_width);
@@ -269,6 +312,18 @@ impl OperonApp {
                             reset_name_requested = true;
                             ui.close();
                         }
+                        if menu_item(
+                            ui,
+                            palette,
+                            ICON_APPEARANCE,
+                            tr("アイコンと色を変更…"),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            appearance_requested = true;
+                            ui.close();
+                        }
                     });
                 }
                 ui.label(
@@ -292,6 +347,10 @@ impl OperonApp {
                 {
                     rename_requested = true;
                 }
+                if icon_button(ui, palette, ICON_APPEARANCE, tr("アイコンと色を変更")).clicked()
+                {
+                    appearance_requested = true;
+                }
             });
         });
         ui.add_space(SPACE_MD);
@@ -307,6 +366,13 @@ impl OperonApp {
         }
         if reset_name_requested {
             self.reset_project_name_to_folder(project.id);
+        }
+        if appearance_requested {
+            self.open_appearance_picker(
+                project.id,
+                AppearanceTargetKind::Project,
+                project.name.clone(),
+            );
         }
         if remove_requested {
             self.pending_project_removal = Some(project.id);

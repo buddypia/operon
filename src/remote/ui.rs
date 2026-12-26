@@ -2,10 +2,29 @@ use crate::launch_menu::{LaunchPlace, PaneAgentLaunch, WORKSPACE_LAUNCH_CHOICES}
 use crate::prelude::*;
 use crate::remote::bridge::*;
 use crate::remote::config::*;
-use crate::remote::protocol::{RemoteGroupEntry, RemoteLayout, RemoteWorkspaceAction};
+use crate::remote::protocol::{
+    RemoteAppearance, RemoteGroupEntry, RemoteLayout, RemoteWorkspaceAction,
+};
 use crate::*;
 
 use qrcode::QrCode;
+
+/// The most often the remote client is brought up to date: building the
+/// snapshot and layout costs every session, and frames can come at 125 Hz.
+pub(crate) const REMOTE_PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
+
+/// What the remote client was last told, and when it was last looked at.
+#[derive(Default)]
+pub(crate) struct RemotePublished {
+    pub(crate) at: Option<Instant>,
+    /// The snapshot without its time, so only a change is sent.
+    pub(crate) snapshot: Option<String>,
+    /// The layout last handed to the bridge (change 358).
+    pub(crate) layout: Option<RemoteLayout>,
+    // Uploads have unique names. Keep only the small, re-encoded previews of
+    // the ones still loaded, so a terminal update never resizes them again.
+    pub(crate) thumbnails: HashMap<String, Option<String>>,
+}
 
 impl OperonApp {
     pub(crate) fn sync_remote_bridge(&mut self) {
@@ -24,8 +43,10 @@ impl OperonApp {
             }
             if let Some(identity) = self.remote_identity.clone() {
                 let snapshot = self.agent_snapshot(crate::now());
-                self.remote_snapshot_written = serde_json::to_string(&snapshot).ok();
-                self.remote_layout_sent = None;
+                self.remote_published = RemotePublished {
+                    snapshot: serde_json::to_string(&snapshot).ok(),
+                    ..Default::default()
+                };
                 self.remote_bridge = Some(RemoteBridgeHandle::start(
                     self.data_file.clone(),
                     identity,
@@ -84,38 +105,62 @@ impl OperonApp {
                     if let Some(bridge) = &self.remote_bridge {
                         bridge.send(BridgeControl::WorkspaceReply { request, result });
                     }
+                    // The client is waiting to see what its request did.
+                    self.remote_published.at = None;
                 }
             }
         }
 
-        if let Some(bridge) = &self.remote_bridge {
-            let mut snapshot = self.agent_snapshot(0);
-            if let Ok(serialized) = serde_json::to_string(&snapshot) {
-                if self.remote_snapshot_written.as_deref() != Some(serialized.as_str()) {
-                    snapshot.written_at = crate::now();
-                    bridge.send(BridgeControl::UpdateSnapshot(snapshot));
-                    self.remote_snapshot_written = Some(serialized);
-                }
-            }
-            let layout = self.remote_layout();
-            if self.remote_layout_sent.as_ref() != Some(&layout) {
-                bridge.send(BridgeControl::UpdateLayout(layout.clone()));
-                self.remote_layout_sent = Some(layout);
-            }
-            let waiting_count = self.attention_order.len();
-            if waiting_count > self.remote_last_waiting_count {
-                bridge.send(BridgeControl::NotifyWaiting(waiting_count));
-            }
-            self.remote_last_waiting_count = waiting_count;
+        self.publish_remote_state(Instant::now());
+    }
+
+    /// Sends the client what changed. A look that comes too soon after the last
+    /// one asks for a frame when it is due, so the final change always arrives.
+    pub(crate) fn publish_remote_state(&mut self, now: Instant) {
+        if self.remote_bridge.is_none() {
+            return;
         }
+        let too_soon = self.remote_published.at.and_then(|at| {
+            REMOTE_PUBLISH_INTERVAL
+                .checked_sub(now.saturating_duration_since(at))
+                .filter(|wait| !wait.is_zero())
+        });
+        if let Some(wait) = too_soon {
+            if let Some(repaint) = &self.repaint {
+                repaint.request_repaint_after(wait);
+            }
+            return;
+        }
+        self.remote_published.at = Some(now);
+        let layout = self.remote_layout();
+        let Some(bridge) = &self.remote_bridge else {
+            return;
+        };
+        let mut snapshot = self.agent_snapshot(0);
+        if let Ok(serialized) = serde_json::to_string(&snapshot) {
+            if self.remote_published.snapshot.as_deref() != Some(serialized.as_str()) {
+                snapshot.written_at = crate::now();
+                bridge.send(BridgeControl::UpdateSnapshot(snapshot));
+                self.remote_published.snapshot = Some(serialized);
+            }
+        }
+        if self.remote_published.layout.as_ref() != Some(&layout) {
+            bridge.send(BridgeControl::UpdateLayout(layout.clone()));
+            self.remote_published.layout = Some(layout);
+        }
+        let waiting_count = self.attention_order.len();
+        if waiting_count > self.remote_last_waiting_count {
+            bridge.send(BridgeControl::NotifyWaiting(waiting_count));
+        }
+        self.remote_last_waiting_count = waiting_count;
     }
 
     /// The column as a remote client draws it (change 358): groups with their
     /// members, every project in column order, and what can be started now.
-    pub(crate) fn remote_layout(&self) -> RemoteLayout {
+    pub(crate) fn remote_layout(&mut self) -> RemoteLayout {
         let tree = self.project_column_tree();
         let mut layout = RemoteLayout::default();
-        for item in &tree {
+        for (position, item) in tree.iter().enumerate() {
             match item {
                 ColumnItem::Project(id) => layout.project_order.push(*id),
                 ColumnItem::Group { id, members } => {
@@ -131,8 +176,56 @@ impl OperonApp {
                         id: *id,
                         name,
                         projects: members.clone(),
+                        position: Some(position),
+                        appearance: None,
                     });
                 }
+            }
+        }
+        self.remote_published
+            .thumbnails
+            .retain(|name, _| self.appearance.custom_icon_bytes.contains_key(name));
+        for id in layout
+            .project_order
+            .iter()
+            .copied()
+            .chain(layout.groups.iter().map(|g| g.id))
+        {
+            let Some(item) = self.appearance.store.items.get(&id) else {
+                continue;
+            };
+            let mut appearance = RemoteAppearance {
+                rgb: item
+                    .color
+                    .accent_bar(AppTheme::Dark.palette())
+                    .map(|color| [color.r(), color.g(), color.b()]),
+                ..Default::default()
+            };
+            match &item.icon {
+                Some(ItemIcon::Art(key)) => {
+                    appearance.art = find_art_icon(key).map(|icon| icon.id.to_owned());
+                }
+                Some(ItemIcon::Glyph(key)) => {
+                    appearance.glyph =
+                        find_glyph_icon(key).and_then(|icon| icon.glyph.chars().next());
+                }
+                Some(ItemIcon::Custom(name)) => {
+                    if let Some(bytes) = self.appearance.custom_icon_bytes.get(name) {
+                        appearance.thumbnail = self
+                            .remote_published
+                            .thumbnails
+                            .entry(name.clone())
+                            .or_insert_with(|| {
+                                remote_icon_thumbnail(bytes)
+                                    .map(|png| crate::remote::crypto::encode_b64url(&png))
+                            })
+                            .clone();
+                    }
+                }
+                None => {}
+            }
+            if appearance != RemoteAppearance::default() {
+                layout.appearances.insert(id, appearance);
             }
         }
         layout.launch_choices = WORKSPACE_LAUNCH_CHOICES
@@ -166,6 +259,22 @@ impl OperonApp {
             .map(|session| session.id)
             .collect();
         layout.archived_sessions.sort_unstable();
+        let mut tabs: Vec<_> = self
+            .store
+            .sessions
+            .iter()
+            .filter(|session| open_tabs.contains(&session.id))
+            .collect();
+        sort_workspace_sessions(&mut tabs, &self.session_arrangement);
+        for (rank, session) in tabs.into_iter().enumerate() {
+            layout.session_order.insert(session.id, rank);
+            if self.is_session_pinned(session.id) {
+                layout.pinned.insert(session.id);
+            }
+            if self.is_session_unread(session.id) {
+                layout.unread.insert(session.id);
+            }
+        }
         layout
     }
 
@@ -777,7 +886,7 @@ impl OperonApp {
         });
     }
 
-    fn ui_settings_remote_audit_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+    pub(crate) fn ui_settings_remote_audit_card(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         card_frame(palette).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -815,6 +924,12 @@ impl OperonApp {
                     meta_separator(ui, palette);
                     ui.label(
                         RichText::new(&entry.device_name)
+                            .small()
+                            .color(palette.text_muted),
+                    );
+                    meta_separator(ui, palette);
+                    ui.label(
+                        RichText::new(relative_time(entry.timestamp))
                             .small()
                             .color(palette.text_muted),
                     );

@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/feature/171-knowledge-cannot-be-seen-as-a-whole")
+ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 1800
 

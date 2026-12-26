@@ -126,7 +126,7 @@ Placement: `NEW_IN_MODULE` — the map is a view of 157's knowledge
 tab). Evidence: `git grep -n "entry_vectors\|KnowledgeView"` finds the only
 readers of knowledge vectors and the tab state.
 
-**What the reference does** (read from `~/dev/buddypia/personal-knowledge`,
+**What the reference does** (read from `~/dev/buddypia/an-earlier-project`,
 `viewer/server.py` and `viewer/static/app.js`, 2026-10-17): no projection at
 all. Each item's top-4 neighbours with cosine ≥ 0.74 become edges; a k-NN graph
 (k = 8, weight cosine − 0.5) is grouped by Louvain (resolution 1.6, seeded);

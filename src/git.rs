@@ -21,7 +21,7 @@ pub(crate) use setup::*;
 /// `no_git_command_in_the_crate_can_inherit_the_session_repository` fails on a
 /// raw git `Command` built anywhere under `src/` but here.
 pub(crate) fn git_command(path: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = on_command_path(Command::new("git"));
     forget_inherited_repository(&mut command).current_dir(path);
     command
 }
@@ -2554,10 +2554,12 @@ pub(crate) fn git_create_pull_request(
 /// Create a snapshot checkpoint of the worktree state at the current turn.
 /// Uses an isolated temporary index file to capture all working tree edits
 /// without modifying the user's active .git/index staging area.
+///
+/// The number is taken from the refs themselves: nothing in memory survives a
+/// relaunch, and a reused number would move an earlier rollback point.
 pub(crate) fn git_create_checkpoint(
     worktree: &Path,
     session_id: Uuid,
-    turn_index: usize,
     summary: &str,
 ) -> Result<Checkpoint> {
     let safe_summary: String = summary
@@ -2567,7 +2569,7 @@ pub(crate) fn git_create_checkpoint(
         .collect();
 
     let temp_index_path =
-        std::env::temp_dir().join(format!("operon_checkpoint_idx_{session_id}_{turn_index}"));
+        std::env::temp_dir().join(format!("operon_checkpoint_idx_{}", Uuid::new_v4()));
 
     struct TempIndexGuard<'a>(&'a Path);
     impl<'a> Drop for TempIndexGuard<'a> {
@@ -2598,34 +2600,53 @@ pub(crate) fn git_create_checkpoint(
     }
     let tree_sha = String::from_utf8_lossy(&write_out.stdout).trim().to_owned();
 
-    let commit_msg = if safe_summary.is_empty() {
-        format!("Checkpoint turn {turn_index}")
-    } else {
-        format!("Checkpoint turn {turn_index}: {safe_summary}")
-    };
-    let mut commit_cmd = git_command(worktree);
-    commit_cmd.args(["commit-tree", &tree_sha, "-p", "HEAD", "-m", &commit_msg]);
-    let commit_out = run_command_with_timeout(&mut commit_cmd, Duration::from_secs(30))
-        .map_err(|e| anyhow!("{e}"))?;
-    if !commit_out.status.success() {
-        let err = String::from_utf8_lossy(&commit_out.stderr)
+    let prefix = format!("{CHECKPOINTS_REF_PREFIX}{session_id}/");
+    let mut attempts = 0;
+    let (commit_sha, turn_index) = loop {
+        let turn_index = git_output(
+            worktree,
+            &["for-each-ref", "--format=%(refname)", "--", &prefix],
+        )?
+        .lines()
+        .filter_map(|name| name.strip_prefix(&prefix)?.parse::<usize>().ok())
+        .max()
+        .unwrap_or(0)
+            + 1;
+        let commit_msg = if safe_summary.is_empty() {
+            format!("Checkpoint turn {turn_index}")
+        } else {
+            format!("Checkpoint turn {turn_index}: {safe_summary}")
+        };
+        let mut commit_cmd = git_command(worktree);
+        commit_cmd.args(["commit-tree", &tree_sha, "-p", "HEAD", "-m", &commit_msg]);
+        let commit_out = run_command_with_timeout(&mut commit_cmd, Duration::from_secs(30))
+            .map_err(|e| anyhow!("{e}"))?;
+        if !commit_out.status.success() {
+            let err = String::from_utf8_lossy(&commit_out.stderr)
+                .trim()
+                .to_owned();
+            anyhow::bail!("Failed to commit tree for checkpoint: {err}");
+        }
+        let commit_sha = String::from_utf8_lossy(&commit_out.stdout)
             .trim()
             .to_owned();
-        anyhow::bail!("Failed to commit tree for checkpoint: {err}");
-    }
-    let commit_sha = String::from_utf8_lossy(&commit_out.stdout)
-        .trim()
-        .to_owned();
 
-    let ref_name = format!("{CHECKPOINTS_REF_PREFIX}{session_id}/{turn_index}");
-    let mut ref_cmd = git_command(worktree);
-    ref_cmd.args(["update-ref", "--", &ref_name, &commit_sha]);
-    let ref_out = run_command_with_timeout(&mut ref_cmd, Duration::from_secs(30))
-        .map_err(|e| anyhow!("{e}"))?;
-    if !ref_out.status.success() {
-        let err = String::from_utf8_lossy(&ref_out.stderr).trim().to_owned();
-        anyhow::bail!("Failed to update ref for checkpoint: {err}");
-    }
+        // The empty old value means "only if this ref does not exist yet", so
+        // a capture running beside this one cannot be overwritten.
+        let ref_name = format!("{prefix}{turn_index}");
+        let mut ref_cmd = git_command(worktree);
+        ref_cmd.args(["update-ref", "--", &ref_name, &commit_sha, ""]);
+        let ref_out = run_command_with_timeout(&mut ref_cmd, Duration::from_secs(30))
+            .map_err(|e| anyhow!("{e}"))?;
+        if ref_out.status.success() {
+            break (commit_sha, turn_index);
+        }
+        attempts += 1;
+        if attempts >= 8 {
+            let err = String::from_utf8_lossy(&ref_out.stderr).trim().to_owned();
+            anyhow::bail!("Failed to update ref for checkpoint: {err}");
+        }
+    };
 
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

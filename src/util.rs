@@ -1,4 +1,9 @@
 use crate::prelude::*;
+use crate::{
+    ItemIcon, ProjectAppearanceStore, CUSTOM_ICONS_DIRECTORY, CUSTOM_ICON_MAX_DIMENSION,
+    CUSTOM_ICON_NORMALIZED_SIZE, CUSTOM_ICON_UPLOAD_MAX_BYTES, PROJECT_APPEARANCE_FILE_MAX_BYTES,
+    PROJECT_APPEARANCE_FILE_NAME,
+};
 use std::hash::{Hash, Hasher};
 
 #[inline]
@@ -357,22 +362,7 @@ pub(crate) fn relative_time(timestamp: u64) -> String {
 
 /// How long until a moment in the future, said the way a person would.
 ///
-/// Relative rather than a wall clock on purpose. A wall clock needs the local
-/// offset, and this crate has neither a date library — a dependency is a paused
-/// surface — nor a reason to reach `localtime_r` through `unsafe`. "In two
-/// hours" is also the answer to the question actually being asked, which is
-/// whether to keep working or to stop.
-pub(crate) fn time_until(timestamp: u64) -> String {
-    let seconds = timestamp.saturating_sub(now());
-    match seconds {
-        0 => tr("まもなく").into(),
-        1..=3599 => tf!("あと {p0} 分", p0 = seconds.div_ceil(60)),
-        3600..=86399 => tf!("あと {p0} 時間", p0 = seconds / 3600),
-        _ => tf!("あと {p0} 日", p0 = seconds / 86400),
-    }
-}
-
-/// `time_until` cut to fit a toolbar chip: `15分`, `2時間`, `3日`.
+/// `time_until_detailed_from` cut to fit a toolbar chip: `15分`, `2時間`, `3日`.
 pub(crate) fn time_until_compact(timestamp: u64) -> String {
     let seconds = timestamp.saturating_sub(now());
     match seconds {
@@ -381,6 +371,162 @@ pub(crate) fn time_until_compact(timestamp: u64) -> String {
         3600..=86399 => tf!("{p0}時間", p0 = seconds / 3600),
         _ => tf!("{p0}日", p0 = seconds / 86400),
     }
+}
+
+/// Relative rather than a wall clock on purpose. A wall clock needs the local
+/// offset, and this crate has neither a date library — a dependency is a paused
+/// surface — nor a reason to reach `localtime_r` through `unsafe`. "In two
+/// hours" is also the answer to the question actually being asked, which is
+/// whether to keep working or to stop. Includes seconds under a minute, minutes
+/// under a day, and hours under a week for the usage popover and tooltips.
+pub(crate) fn time_until_detailed_from(timestamp: u64, current: u64) -> String {
+    let seconds = timestamp.saturating_sub(current);
+    match seconds {
+        0 => tr("まもなく").into(),
+        1..=59 => tf!("あと {p0} 秒", p0 = seconds),
+        60..=3599 => tf!("あと {p0} 分", p0 = seconds.div_ceil(60)),
+        3600..=86399 => {
+            let hours = seconds / 3600;
+            let mins = (seconds % 3600) / 60;
+            if mins > 0 {
+                tf!("あと {p0} 時間 {p1} 分", p0 = hours, p1 = mins)
+            } else {
+                tf!("あと {p0} 時間", p0 = hours)
+            }
+        }
+        _ => {
+            let days = seconds / 86400;
+            let hours = (seconds % 86400) / 3600;
+            if hours > 0 {
+                tf!("あと {p0} 日 {p1} 時間", p0 = days, p1 = hours)
+            } else {
+                tf!("あと {p0} 日", p0 = days)
+            }
+        }
+    }
+}
+
+/// Parse an ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM|±HHMM)`)
+/// into Unix epoch seconds without external date crates or `unsafe`.
+pub(crate) fn parse_iso8601_epoch(text: &str) -> Option<u64> {
+    let s = text.trim();
+    let bytes = s.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    if bytes[10] != b'T' && bytes[10] != b't' && bytes[10] != b' ' {
+        return None;
+    }
+    let digits = |start: usize, len: usize| -> Option<i64> {
+        let slice = bytes.get(start..start + len)?;
+        if !slice.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let mut val = 0i64;
+        for &b in slice {
+            val = val * 10 + i64::from(b - b'0');
+        }
+        Some(val)
+    };
+    let year = digits(0, 4)?;
+    let month = digits(5, 2)?;
+    let day = digits(8, 2)?;
+    let hour = digits(11, 2)?;
+    let minute = digits(14, 2)?;
+    let second = digits(17, 2)?;
+    if !(1..=12).contains(&month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
+        return None;
+    }
+    let mut rest = bytes.get(19..)?;
+    if rest.first() == Some(&b'.') {
+        rest = &rest[1..];
+        let frac_len = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if frac_len == 0 {
+            return None;
+        }
+        rest = &rest[frac_len..];
+    }
+    let offset_secs: i64 = match rest {
+        [b'Z'] | [b'z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] | [sign @ (b'+' | b'-'), h1, h2, m1, m2]
+            if h1.is_ascii_digit()
+                && h2.is_ascii_digit()
+                && m1.is_ascii_digit()
+                && m2.is_ascii_digit() =>
+        {
+            let oh = i64::from(h1 - b'0') * 10 + i64::from(h2 - b'0');
+            let om = i64::from(m1 - b'0') * 10 + i64::from(m2 - b'0');
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let mag = oh * 3600 + om * 60;
+            if *sign == b'+' {
+                mag
+            } else {
+                -mag
+            }
+        }
+        _ => return None,
+    };
+    let days = days_from_civil(year, month, day);
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?
+        .checked_sub(offset_secs)?;
+    u64::try_from(secs).ok()
+}
+
+/// Howard Hinnant's civil-from-days inverse: days since 1970-01-01.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = month;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Parse a reset timestamp from JSON: accepts positive epoch seconds (number or
+/// numeric string) or ISO-8601 strings. Zero is treated as absent (`None`).
+pub(crate) fn parse_reset_timestamp(value: &serde_json::Value) -> Option<u64> {
+    if let Some(secs) = value.as_u64() {
+        return (secs > 0).then_some(secs);
+    }
+    if let Some(secs) = value.as_f64() {
+        if secs.is_finite() && secs >= 1.0 && secs < u64::MAX as f64 {
+            return Some(secs as u64);
+        }
+        return None;
+    }
+    let text = value.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = text.parse::<u64>() {
+        return (secs > 0).then_some(secs);
+    }
+    parse_iso8601_epoch(text)
 }
 
 pub(crate) fn open_in_external_editor(
@@ -616,18 +762,20 @@ pub(crate) fn extract_recent_terminal_error(scrollback: &str) -> Option<String> 
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// The agents a parallel run can be made of: every one a session can start
+/// with. The sheet ticks and the launch runs this one list, so an agent on
+/// offer is never left out of the run (change 393).
+pub(crate) fn arena_candidates() -> impl Iterator<Item = crate::CliProvider> {
+    crate::launch_menu::WORKSPACE_LAUNCH_CHOICES
+        .into_iter()
+        .filter_map(crate::cli_provider_for_agent)
+}
+
 /// Canonical deduplicated list of providers for parallel arena launch (empty if < 2).
 pub(crate) fn parallel_arena_agents(selected: &[crate::CliProvider]) -> Vec<crate::CliProvider> {
-    let mut out = Vec::new();
-    for candidate in [
-        crate::CliProvider::Claude,
-        crate::CliProvider::Codex,
-        crate::CliProvider::Gemini,
-    ] {
-        if selected.contains(&candidate) {
-            out.push(candidate);
-        }
-    }
+    let out: Vec<_> = arena_candidates()
+        .filter(|candidate| selected.contains(candidate))
+        .collect();
     if out.len() < 2 {
         Vec::new()
     } else {
@@ -706,4 +854,182 @@ pub(crate) fn with_set_aside_notice(notice: Option<String>, aside: &Path) -> Opt
         Some(existing) => format!("{existing} {warning}"),
         None => warning,
     })
+}
+
+/// Path to `project-appearance.json` beside `store-v2.json` (change 406).
+pub(crate) fn project_appearance_path(data_file: &Path) -> PathBuf {
+    data_file
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(PROJECT_APPEARANCE_FILE_NAME)
+}
+
+/// Directory beside `store-v2.json` storing normalized custom uploaded icons.
+pub(crate) fn custom_icons_directory(data_file: &Path) -> PathBuf {
+    data_file
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(CUSTOM_ICONS_DIRECTORY)
+}
+
+/// Accepts only flat, safe ASCII `.png` file names inside `custom-icons/`.
+pub(crate) fn is_safe_custom_icon_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name.len() <= 80
+        && name.ends_with(".png")
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub(crate) fn load_project_appearance_reporting(
+    data_file: &Path,
+) -> (ProjectAppearanceStore, Option<PathBuf>) {
+    let path = project_appearance_path(data_file);
+    let (loaded, aside) = read_sidecar_or_set_aside::<ProjectAppearanceStore>(
+        &path,
+        PROJECT_APPEARANCE_FILE_MAX_BYTES,
+    );
+    (loaded.unwrap_or_default(), aside)
+}
+
+pub(crate) fn save_project_appearance(
+    data_file: &Path,
+    store: &ProjectAppearanceStore,
+) -> Result<()> {
+    let path = project_appearance_path(data_file);
+    let json = serde_json::to_vec_pretty(store)?;
+    crate::store::write_file_atomically(&path, &json)?.accept_best_effort_dir_sync();
+    Ok(())
+}
+
+pub(crate) fn load_custom_icon_bytes_map(
+    data_file: &Path,
+    store: &ProjectAppearanceStore,
+) -> HashMap<String, Vec<u8>> {
+    let dir = custom_icons_directory(data_file);
+    let mut map = HashMap::new();
+    for item in store.items.values() {
+        let Some(ItemIcon::Custom(name)) = &item.icon else {
+            continue;
+        };
+        if !is_safe_custom_icon_file_name(name) || map.contains_key(name) {
+            continue;
+        }
+        let path = dir.join(name);
+        let Ok(file) = fs::File::open(&path) else {
+            continue;
+        };
+        let mut raw = Vec::new();
+        if file
+            .take(CUSTOM_ICON_UPLOAD_MAX_BYTES.saturating_add(1))
+            .read_to_end(&mut raw)
+            .is_ok()
+            && (raw.len() as u64) <= CUSTOM_ICON_UPLOAD_MAX_BYTES
+            && !raw.is_empty()
+        {
+            map.insert(name.clone(), raw);
+        }
+    }
+    map
+}
+
+/// Reads an image file (PNG/JPEG/WebP/GIF, <= 10 MiB), center-crops it to a
+/// square, resizes to 128×128, applies an antialiased rounded-square alpha
+/// mask matching bundled icons, and returns encoded PNG bytes.
+pub(crate) fn read_and_normalize_custom_icon(source: &Path) -> Result<Vec<u8>> {
+    let file = fs::File::open(source)?;
+    let mut raw = Vec::new();
+    file.take(CUSTOM_ICON_UPLOAD_MAX_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)?;
+    if (raw.len() as u64) > CUSTOM_ICON_UPLOAD_MAX_BYTES {
+        anyhow::bail!(tr("画像ファイルは 10 MB 以下にしてください。"));
+    }
+    let decoded = image::load_from_memory(&raw).map_err(|_| {
+        anyhow!(tr(
+            "対応していない画像形式です（PNG / JPEG / WebP / GIF）。"
+        ))
+    })?;
+    let (w, h) = (decoded.width(), decoded.height());
+    if w == 0 || h == 0 || w > CUSTOM_ICON_MAX_DIMENSION || h > CUSTOM_ICON_MAX_DIMENSION {
+        anyhow::bail!(tr("画像のサイズが大きすぎます。"));
+    }
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    let cropped = decoded.crop_imm(x, y, side, side);
+    let mut rgba = cropped
+        .resize_exact(
+            CUSTOM_ICON_NORMALIZED_SIZE,
+            CUSTOM_ICON_NORMALIZED_SIZE,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .into_rgba8();
+    apply_rounded_square_mask(&mut rgba, 28.6);
+    let mut out = Vec::new();
+    let dynamic = image::DynamicImage::ImageRgba8(rgba);
+    dynamic.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)?;
+    Ok(out)
+}
+
+/// Only the pixels of a normalized icon, with no file metadata. Reject a
+/// replaced or malformed sidecar before allocating a full-size pixel buffer.
+pub(crate) fn remote_icon_thumbnail(png: &[u8]) -> Option<Vec<u8>> {
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    if reader.into_dimensions().ok()? != (CUSTOM_ICON_NORMALIZED_SIZE, CUSTOM_ICON_NORMALIZED_SIZE)
+    {
+        return None;
+    }
+    let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    icon.thumbnail(36, 36)
+        .into_rgba8()
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(out.into_inner())
+}
+
+fn apply_rounded_square_mask(img: &mut image::RgbaImage, radius: f32) {
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let half_w = w * 0.5;
+    let half_h = h * 0.5;
+    let inner_w = (half_w - radius).max(0.0);
+    let inner_h = (half_h - radius).max(0.0);
+    for (px, py, pixel) in img.enumerate_pixels_mut() {
+        let dx = (px as f32 + 0.5 - half_w).abs() - inner_w;
+        let dy = (py as f32 + 0.5 - half_h).abs() - inner_h;
+        let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
+        let inside = dx.max(dy).min(0.0);
+        let sdf = outside + inside - radius;
+        let coverage = (0.5 - sdf).clamp(0.0, 1.0);
+        let next_alpha = (f32::from(pixel[3]) * coverage).round().clamp(0.0, 255.0) as u8;
+        pixel[3] = next_alpha;
+    }
+}
+
+pub(crate) fn save_custom_icon_bytes(
+    data_file: &Path,
+    item_id: Uuid,
+    png_bytes: &[u8],
+) -> Result<String> {
+    let dir = custom_icons_directory(data_file);
+    fs::create_dir_all(&dir)?;
+    let digest = sha256_hex(png_bytes);
+    let file_name = format!("{}-{}.png", item_id.simple(), &digest[..8]);
+    let path = dir.join(&file_name);
+    crate::store::write_file_atomically(&path, png_bytes)?.accept_best_effort_dir_sync();
+    Ok(file_name)
+}
+
+pub(crate) fn remove_custom_icon_file(data_file: &Path, file_name: &str) {
+    if !is_safe_custom_icon_file_name(file_name) {
+        return;
+    }
+    let path = custom_icons_directory(data_file).join(file_name);
+    let _ = fs::remove_file(path);
 }

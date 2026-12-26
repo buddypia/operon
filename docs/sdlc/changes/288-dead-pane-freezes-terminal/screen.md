@@ -8,7 +8,7 @@ No new modals, panels, or layout changes are introduced. Existing session tabs, 
 
 ```
 ┌─ Sessions workspace ──────────────────────────────────────────────── 760px ─┐
-│ [Agy design-lookbook ×]  [Claude api-refactor ×]                      [ + ] │
+│ [Agy example-gallery ×]  [Claude api-refactor ×]                      [ + ] │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ ✓ Done. Updated 3 files in src/components/.                                 │
 │                                                                             │
@@ -22,10 +22,10 @@ No new modals, panels, or layout changes are introduced. Existing session tabs, 
 
 ```
 ┌─ Sessions workspace ──────────────────────────────────────────────── 760px ─┐
-│ [>_ design-lookbook ×]  [Claude api-refactor ×]                       [ + ] │
+│ [>_ example-gallery ×]  [Claude api-refactor ×]                       [ + ] │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ ✓ Done. Updated 3 files in src/components/.                                 │
-│ a13973@mac design-lookbook % █                                              │
+│ person@mac example-gallery % █                                              │
 │                                                                             │
 │                                                                             │
 │                                                                             │
@@ -42,7 +42,7 @@ No new modals, panels, or layout changes are introduced. Existing session tabs, 
 
 ```
 ┌─ Sessions workspace ──────────────────────────────────────────────── 760px ─┐
-│ [● Claude api-refactor ×]  [>_ design-lookbook ×]                     [ + ] │
+│ [● Claude api-refactor ×]  [>_ example-gallery ×]                     [ + ] │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ Resuming conversation 7f3c9a12…                                             │
 │ > █                                                                         │

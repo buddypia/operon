@@ -7,6 +7,99 @@
 //! filesystem.
 
 use crate::*;
+use std::sync::{Mutex, PoisonError};
+
+/// A branch can change without any hint saying so, so an unchanged hint is
+/// resolved again after this long.
+pub(crate) const WORKSPACE_SYNC_TTL: Duration = Duration::from_secs(30);
+
+/// What the jobs in this module keep between runs.
+#[derive(Default)]
+pub(crate) struct MeterJobs {
+    last_poll: Option<Instant>,
+    /// Shared with the one meter job in flight; the UI thread never locks it.
+    index: Arc<Mutex<MeterIndex>>,
+    pub(crate) workspace_syncs: HashMap<Uuid, WorkspaceSyncMemo>,
+}
+
+/// The last workspace hint resolved for a session, and the one that arrived
+/// while it was still being resolved.
+#[derive(Default)]
+pub(crate) struct WorkspaceSyncMemo {
+    at: Option<Instant>,
+    directory: Option<PathBuf>,
+    branch: Option<String>,
+    worktree_mention: Option<String>,
+    pub(crate) pending: Option<HookWorkspaceHint>,
+}
+
+/// Status lines repeat the same place many times a minute. Only the fields that
+/// can change the answer are compared.
+fn hint_directory(hint: &HookWorkspaceHint) -> Option<&Path> {
+    hint.explicit_path.as_deref().or(hint.cwd.as_deref())
+}
+
+fn worktree_mention(hint: &HookWorkspaceHint) -> Option<&str> {
+    hint.mentions_worktree
+        .then(|| hint.command.as_deref().unwrap_or_default())
+}
+
+fn switches_branch(hint: &HookWorkspaceHint) -> bool {
+    hint.command.as_deref().is_some_and(|command| {
+        command.contains("git ") && (command.contains(" switch ") || command.contains(" checkout "))
+    })
+}
+
+impl MeterJobs {
+    /// A turn can change the branch in ways no hint tells — `gh pr checkout`, a
+    /// script — so the last hint of a turn is always resolved.
+    pub(crate) fn recheck_workspace(&mut self, session_id: Uuid) {
+        if let Some(memo) = self.workspace_syncs.get_mut(&session_id) {
+            memo.at = None;
+        }
+    }
+
+    pub(crate) fn force_refresh(&mut self) {
+        self.last_poll = None;
+    }
+}
+
+impl WorkspaceSyncMemo {
+    pub(crate) fn needs_sync(&self, hint: &HookWorkspaceHint, now: Instant) -> bool {
+        self.at
+            .is_none_or(|at| now.saturating_duration_since(at) >= WORKSPACE_SYNC_TTL)
+            || self.directory.as_deref() != hint_directory(hint)
+            || self.branch != hint.explicit_branch
+            || worktree_mention(hint)
+                .is_some_and(|mention| self.worktree_mention.as_deref() != Some(mention))
+            || switches_branch(hint)
+    }
+
+    pub(crate) fn record(&mut self, hint: &HookWorkspaceHint, now: Instant) {
+        self.at = Some(now);
+        self.directory = hint_directory(hint).map(Path::to_path_buf);
+        self.branch = hint.explicit_branch.clone();
+        if let Some(mention) = worktree_mention(hint) {
+            self.worktree_mention = Some(mention.to_owned());
+        }
+        self.pending = None;
+    }
+
+    /// Keep the newest hint that says something the running one does not. A
+    /// repeat of the running one means an older pending move was undone, unless
+    /// that one announced a worktree or branch change.
+    pub(crate) fn defer(&mut self, hint: HookWorkspaceHint, now: Instant) {
+        if self.needs_sync(&hint, now) {
+            self.pending = Some(hint);
+        } else if !self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.mentions_worktree || switches_branch(pending))
+        {
+            self.pending = None;
+        }
+    }
+}
 
 impl OperonApp {
     /// Schedule a local-only meter refresh when its interval has elapsed.
@@ -20,12 +113,13 @@ impl OperonApp {
             METER_POLL_INTERVAL_UNFOCUSED
         };
         if self
-            .last_meter_poll
+            .meter_jobs
+            .last_poll
             .is_some_and(|last| now.saturating_duration_since(last) < interval)
         {
             return;
         }
-        self.last_meter_poll = Some(now);
+        self.meter_jobs.last_poll = Some(now);
         let targets: Vec<MeterTarget> = self
             .store
             .sessions
@@ -58,8 +152,10 @@ impl OperonApp {
                 })
             })
             .collect();
+        let index = Arc::clone(&self.meter_jobs.index);
         self.spawn_background(BackgroundKey::MeterRefresh, move || {
-            BackgroundResult::MeterRefreshed(refresh_meter_snapshot(&targets))
+            let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
+            BackgroundResult::MeterRefreshed(refresh_meter_snapshot(&mut index, &targets))
         });
     }
 
@@ -268,12 +364,23 @@ impl OperonApp {
         {
             return;
         }
-        if self
+        let now = Instant::now();
+        let in_flight = self
             .background_tasks
-            .contains(&BackgroundKey::SessionWorkspaceSync(session_id))
-        {
+            .contains(&BackgroundKey::SessionWorkspaceSync(session_id));
+        let memo = self
+            .meter_jobs
+            .workspace_syncs
+            .entry(session_id)
+            .or_default();
+        if in_flight {
+            memo.defer(hint, now);
             return;
         }
+        if !memo.needs_sync(&hint, now) {
+            return;
+        }
+        memo.record(&hint, now);
         let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
@@ -289,13 +396,12 @@ impl OperonApp {
         };
         let tmux_name = session.tmux_name.clone();
         let current_worktree = session.worktree_path.clone();
-        let claimed_worktrees: HashSet<PathBuf> = self
+        let sibling_worktrees: Vec<PathBuf> = self
             .store
             .sessions
             .iter()
             .filter(|s| s.project_id == project_id && s.id != session_id)
-            .filter_map(|s| s.worktree_path.as_ref())
-            .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
+            .filter_map(|s| s.worktree_path.clone())
             .collect();
         self.spawn_background(BackgroundKey::SessionWorkspaceSync(session_id), move || {
             let normalized_project = project_path
@@ -321,7 +427,7 @@ impl OperonApp {
                     &tmux_name,
                     "#{pane_current_path}",
                 ]);
-                run_command_with_timeout(&mut command, Duration::from_secs(2))
+                run_tmux(&mut command, Duration::from_secs(2))
                     .ok()
                     .filter(|out| out.status.success())
                     .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -348,6 +454,10 @@ impl OperonApp {
             // matching unclaimed linked worktree when unambiguous.
             if hint.mentions_worktree && resolved.as_deref() == Some(normalized_project.as_path()) {
                 if let Ok(worktrees) = list_worktrees(&project_path) {
+                    let claimed_worktrees: HashSet<PathBuf> = sibling_worktrees
+                        .into_iter()
+                        .map(|p| p.canonicalize().unwrap_or(p))
+                        .collect();
                     let unclaimed: Vec<Worktree> = worktrees
                         .into_iter()
                         .filter(|wt| !wt.is_main && !claimed_worktrees.contains(&wt.path))
@@ -426,6 +536,31 @@ impl OperonApp {
         is_mainline: bool,
         is_linked_worktree: bool,
     ) {
+        self.apply_session_workspace_sync(
+            session_id,
+            worktree_path,
+            branch,
+            is_mainline,
+            is_linked_worktree,
+        );
+        let pending = self
+            .meter_jobs
+            .workspace_syncs
+            .get_mut(&session_id)
+            .and_then(|memo| memo.pending.take());
+        if let Some(hint) = pending {
+            self.request_session_workspace_sync(session_id, hint);
+        }
+    }
+
+    fn apply_session_workspace_sync(
+        &mut self,
+        session_id: Uuid,
+        worktree_path: Option<PathBuf>,
+        branch: Option<String>,
+        is_mainline: bool,
+        is_linked_worktree: bool,
+    ) {
         let Some(ref resolved_path) = worktree_path else {
             return;
         };
@@ -478,6 +613,10 @@ impl OperonApp {
         }
         if changed && !self.persist() {
             self.store = previous_store;
+            // Nothing was applied, so the next hint must be resolved again.
+            if let Some(memo) = self.meter_jobs.workspace_syncs.get_mut(&session_id) {
+                memo.at = None;
+            }
             return;
         }
         if workspace_changed && self.selected_session == Some(session_id) {
@@ -658,7 +797,12 @@ impl OperonApp {
             ui.separator();
             ui.add_space(SPACE_XS);
             ui.label(RichText::new(tr("Worktree・ブランチ連動")).strong());
-            let mut prefs_changed = false;
+            let mut prefs_changed = ui
+                .checkbox(
+                    &mut self.hook_settings.inherit_tab_folder,
+                    tr("新しいタブをプロジェクト直下ではなく現在のセッションのフォルダで開く"),
+                )
+                .changed();
             if ui
                 .checkbox(
                     &mut self.hook_settings.auto_rename_tab_on_worktree,

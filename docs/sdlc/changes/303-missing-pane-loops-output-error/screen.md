@@ -53,7 +53,7 @@ Every redraw frame re-requests tmux capture and re-triggers the persistent botto
 │ operon / broken-tab                                                         │
 │ >_ ターミナル  broken-tab  実行中  ⎇ main                    [ 停止 ] [ ··· ] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ a13973@mac broken-tab % █                                                   │
+│ person@mac broken-tab % █                                                   │
 │                                                                             │
 │                                      ┌────────────────────────────────────┐ │
 │                                      │ ✓ 会話を復元できなかったため、       ✕ │ │
@@ -148,7 +148,7 @@ Clicking `···` -> 「今すぐ同期」 issues one explicit capture request a
 │ operon / very-long-session-title-that-keeps-going-and-gets-truncated…       │
 │ >_ ターミナル  very-long-session-title-that-ke…  実行中      [ 停止 ] [ ··· ] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ a13973@mac very-long-session % █                                            │
+│ person@mac very-long-session % █                                            │
 │                                                                             │
 │                                      ┌────────────────────────────────────┐ │
 │                                      │ ✓ 会話を復元できなかったため、       ✕ │ │

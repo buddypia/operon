@@ -45,6 +45,29 @@ cargo test --locked -- --ignored
 Please keep `Cargo.lock` changes intentional and separate from unrelated
 edits when possible.
 
+This repository is public, so CI also refuses a tracked file that names a person's
+home folder, machine, mail address, relay, or Apple team. Ask before you push with
+`python3 scripts/check-public.py`. To keep a private word of your own out as well,
+run `git config --add operon.privateWord <word>`; it stays in your clone.
+
+## What runs on its own
+
+- **CI on your pull request.** A pull request from a fork runs the same jobs as a
+  push here, with a token that only reads. GitHub holds your first run until a
+  maintainer allows it. The step *Judge the landing merge* is only advice there: a
+  maintainer writes the change record it asks for. A run that failed because GitHub
+  had no runner for it is started again by itself.
+- **Hooks, if you use Claude Code or Codex.** Opening this folder in Claude Code
+  loads `.claude/settings.json`, and Codex loads `.codex/hooks.json`. The hooks need
+  `node`, `jq`, and `python3`. They ask for work in a git worktree
+  (`make wt.new BR=feature/<task>`) and refuse writes to generated files. In Claude
+  Code they also run checks before a commit, and put a review gate in
+  `.git/hooks/reference-transaction`. That gate refuses a larger commit without a
+  change record (`python3 scripts/change.py new`); delete the file to be rid of it.
+- **Nothing else.** With an editor and git alone, none of this runs on your machine.
+  Settings that are only yours, such as a language, go in
+  `.claude/settings.local.json`, which git ignores.
+
 ## Pull request process
 
 1. Create a branch for your change; do not commit to `main`.
@@ -101,6 +124,36 @@ message.
 
 By submitting a contribution, you agree that it is licensed under the
 [MIT License](LICENSE), the same license as the rest of the project.
+
+## For maintainers
+
+**Landing an outside pull request.** Read the whole diff first, above all what CI and
+the hooks would run: `.github/`, `.claude/`, `.cli/`, `scripts/`, and any `build.rs`.
+Then bring it into a branch here, because the merge gate asks about CI on that branch:
+
+```sh
+make wt.new BR=feature/<NNN-name>
+# in that worktree
+git fetch origin pull/<number>/head
+git merge --squash FETCH_HEAD
+```
+
+Add the change record, commit with `--author` naming the contributor, and land it as
+any other change, with `Closes #<number>` in the pull request.
+
+**Publishing a release.** Land a change that raises `version` in `Cargo.toml` and
+`Cargo.lock` and gives that version its section in [CHANGELOG.md](CHANGELOG.md). Once
+CI has passed on `main`, push a tag:
+
+```sh
+git fetch origin
+git tag v<version> origin/main
+git push origin v<version>
+```
+
+The *Release* workflow publishes the app CI built for that commit, and refuses a tag
+that does not match it. `gh workflow run release.yml -f tag=v<version>` asks all of
+that without publishing.
 
 ## Reporting bugs and vulnerabilities
 

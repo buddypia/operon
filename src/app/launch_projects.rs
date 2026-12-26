@@ -121,6 +121,7 @@ impl OperonApp {
             self.store = previous_store;
             return Err(ProjectAddition::NotSaved);
         }
+        self.ensure_item_appearance(project_id);
         Ok(RegisteredProject::New(project_id))
     }
 
@@ -139,6 +140,7 @@ impl OperonApp {
             return;
         };
         self.point_launch_sheet_at(registered.id());
+        self.show_added_project(registered.id());
         self.notice_briefly(match registered {
             RegisteredProject::New(_) => tr("プロジェクトを追加しました。"),
             RegisteredProject::Existing(_) => tr("登録済みのプロジェクトに切り替えました。"),
@@ -177,7 +179,7 @@ impl OperonApp {
             return;
         };
         if let Some(text) = terminal_drop_text(dropped.iter().map(|file| file.path())) {
-            self.queue_terminal_input(session_id, vec![TerminalInput::Paste(text)]);
+            self.paste_into_terminal(session_id, &text);
         }
     }
 
@@ -215,6 +217,7 @@ impl OperonApp {
             return;
         };
         self.point_launch_sheet_at(first);
+        self.show_added_project(first);
         if failed {
             // The failure's notice stays: it is the one to read.
             return;

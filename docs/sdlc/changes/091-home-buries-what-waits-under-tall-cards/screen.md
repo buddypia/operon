@@ -16,8 +16,8 @@ change builds; the tiles were built by change 090.
 [⚠ 要対応 0] [◌ 実行中 0] [○ 待機中 2] [✓ 終了 5]
 
 最近のセッション                    すべて表示 │ プロジェクトから始める
-○ 待機中  .tmpにテスト生成  A  design-lookbook  ⎇ develop  3分前 [開く] ··· │ ▢ design-lookbook  [＋ セッション]
-○ 待機中  新しいセッション   A  design-lookbook  ⎇ develop 12分前 [開く] ··· │ ▢ operon           [＋ セッション]
+○ 待機中  .tmpにテスト生成  A  example-gallery  ⎇ develop  3分前 [開く] ··· │ ▢ example-gallery  [＋ セッション]
+○ 待機中  新しいセッション   A  example-gallery  ⎇ develop 12分前 [開く] ··· │ ▢ operon           [＋ セッション]
 ✓ 終了    Command+click…    C  operon          ⎇ feature…  2時間前 [再開] ··· │
 ```
 

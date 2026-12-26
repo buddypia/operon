@@ -43,6 +43,29 @@ cargo test --locked -- --ignored
 
 `Cargo.lock` の変更は意図したものに限り、可能な限り無関係な変更とは分けてください。
 
+このリポジトリは公開なので、個人のホームフォルダ、マシン名、メールアドレス、リレー、
+Apple の Team を示すファイルも CI が拒否します。push の前に
+`python3 scripts/check-public.py` で確かめられます。自分だけが知る非公開の語も防ぎたい
+ときは `git config --add operon.privateWord <語>` を実行してください。設定は手元の
+clone にだけ残ります。
+
+## 自動で動くもの
+
+- **Pull Request の CI。** fork からの PR では、このリポジトリへの push と同じジョブが、
+  読み取り専用のトークンで動きます。初めての方の実行は、メンテナーが許可するまで GitHub が
+  保留します。*Judge the landing merge* の結果は、この場合は助言です。求められる変更記録は
+  メンテナーが書きます。GitHub のランナー不足で失敗した実行は、自動でやり直されます。
+- **Claude Code と Codex のフック。** このフォルダを開くと、Claude Code は
+  `.claude/settings.json` を、Codex は `.codex/hooks.json` を読み込みます。フックには
+  `node`・`jq`・`python3` が必要です。作業を git worktree で行うこと
+  （`make wt.new BR=feature/<task>`）を求め、生成物への書き込みを拒否します。Claude Code
+  では、commit の前に検査を実行し、レビューゲートを
+  `.git/hooks/reference-transaction` に置きます。このゲートは、規模のある commit に
+  変更記録（`python3 scripts/change.py new`）がなければ拒否します。不要なら、この
+  ファイルを消してください。
+- **それ以外にはありません。** エディタと git だけを使う場合、手元では何も動きません。
+  言語など自分だけの設定は、git が無視する `.claude/settings.local.json` に書いてください。
+
 ## Pull request の進め方
 
 1. 変更用の branch を作成します。`main` に直接 commit しないでください。
@@ -98,6 +121,35 @@ commit メッセージにそう書いてください。
 
 コントリビューションを提出することで、それがプロジェクトの他の部分と同じ
 [MIT License](LICENSE) でライセンスされることに同意したものとみなします。
+
+## メンテナー向け
+
+**外部の Pull Request を取り込む。** 先に差分をすべて読みます。特に、CI やフックが実行する
+`.github/`・`.claude/`・`.cli/`・`scripts/`・`build.rs` に注意してください。merge ゲートは
+このリポジトリの branch での CI を確かめるので、続いて branch に取り込みます。
+
+```sh
+make wt.new BR=feature/<NNN-name>
+# その worktree の中で
+git fetch origin pull/<number>/head
+git merge --squash FETCH_HEAD
+```
+
+変更記録を加え、`--author` にコントリビューターを指定して commit します。あとは通常の変更と
+同じ手順で取り込み、PR の本文に `Closes #<number>` と書きます。
+
+**リリースを公開する。** `Cargo.toml` と `Cargo.lock` の `version` を上げ、
+[CHANGELOG.md](CHANGELOG.md) にその版の節を作る変更を、先に取り込みます。`main` の CI が
+通ったら、タグを push します。
+
+```sh
+git fetch origin
+git tag v<version> origin/main
+git push origin v<version>
+```
+
+*Release* workflow が、その commit で CI が作ったアプリを公開します。タグと中身が合わなければ
+拒否します。`gh workflow run release.yml -f tag=v<version>` は、公開せずに同じ条件を確かめます。
 
 ## バグと脆弱性の報告
 

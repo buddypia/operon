@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Is this change's spec filled in well enough to implement from?
+# Is this change's plan or spec filled in well enough to implement from?
 #
 # Stage 2's gate, and the answer to a question the pipeline used to ask only of a
-# reader's diligence. `docs/sdlc/templates/spec.md` says "never write n/a to a row
-# you did not check" and "flagged concerns are answered before stage 3". Both were
-# prose, and change 007's own spec reached `approved` carrying five stale paths.
+# reader's diligence: that no row is left unanswered and every flagged concern is
+# answered before stage 3. Both were prose, and change 007's own spec reached
+# `approved` carrying five stale paths.
 #
 # Structure, links, and completeness are all checked here, in one script rather
 # than prose an agent checks against itself. Funnel and paywall analysis is left
@@ -15,6 +15,9 @@
 # quality verdict would be worse than not having it at all.
 #
 #   bash scripts/check-readiness.sh docs/sdlc/changes/NNN-slug
+#   bash scripts/check-readiness.sh --record docs/sdlc/changes/NNN-slug
+#                         and write the verdict into its state.yaml, where
+#                         .claude/hooks/guard-stage.sh and gate-merge.sh read it
 #   bash scripts/check-readiness.sh --all
 #
 #   exit 0  Go            — no blocking finding, no warning
@@ -36,11 +39,42 @@ warn() { warning+=("$1"); }
 # The whole checker rests on this. Committed specs legitimately contain
 # `Vec<Range<usize>>`, `<uuid>`, `<provider>/unparsable-line`, and
 # `<stages> <attempts> <gate>` — all of them code or shapes being *discussed*.
-# A checker that flagged those would be a checker people learn to skip, which is
-# lesson 003's rule applied one document over: a name being discussed is not a
-# name being pointed at.
+# A checker that flagged those would be a checker people learn to skip: a name
+# being discussed is not a name being pointed at.
 prose() {
   sed -e '/^ *```/,/^ *```/d' -e 's/`[^`]*`//g' "$1"
+}
+
+# What a template leaves behind when nobody filled it in.
+unfilled() {
+  local file="$1" text left_over markers
+  text=$(prose "$file")
+
+  left_over=$(printf '%s\n' "$text" | grep -nE '<[a-z][a-z0-9 ,._/-]*>' | head -5)
+  if [ -n "$left_over" ]; then
+    block "$file: 雛形のプレースホルダが残っています:
+$(printf '%s\n' "$left_over" | sed 's/^/      /')"
+  fi
+
+  markers=$(printf '%s\n' "$text" | grep -nE '\b(TODO|TBD|FIXME|XXX)\b' | head -5)
+  if [ -n "$markers" ]; then
+    block "$file: 未決マーカーが残っています:
+$(printf '%s\n' "$markers" | sed 's/^/      /')"
+  fi
+}
+
+# A change planned in plan.md alone (change 388). Seven of the fifteen changes
+# from 345 to 373 whose route has a design stage were written that way. Each was a
+# No-Go here, for having no intent.md, and five recorded `go` over it, so the
+# verdict stopped nothing. The plan is judged for what it is: a goal and the files
+# that change. A change with an intent or a spec is still held to both.
+check_plan() {
+  local plan="$1/plan.md"
+  awk '$0 == "## Goal" { f = 1; next } /^## / { f = 0 } f && NF { n++ } END { exit !n }' "$plan" ||
+    block "$plan: \`## Goal\` が空か、ありません"
+  awk '$0 == "## Files that change" { f = 1; next } /^## / { f = 0 } f && /`[^`]+`/ { n++ } END { exit !n }' "$plan" ||
+    block "$plan: \`## Files that change\` にファイルが 1 つもありません"
+  unfilled "$plan"
 }
 
 check_change() {
@@ -63,6 +97,10 @@ check_change() {
 
   # --- phase 1: is there an upstream at all -----------------------------------
 
+  if [ ! -f "$intent" ] && [ ! -f "$spec" ] && [ -f "$dir/plan.md" ]; then
+    check_plan "$dir"
+    return
+  fi
   if [ ! -f "$intent" ]; then
     block "$dir: intent.md がありません"
     return
@@ -81,24 +119,9 @@ check_change() {
     block "$dir/intent.md: Desired outcome が空です"
   fi
 
-  local text
-  text=$(prose "$spec")
-
   # --- phase 0: is it filled in ------------------------------------------------
 
-  local left_over
-  left_over=$(printf '%s\n' "$text" | grep -nE '<[a-z][a-z0-9 ,._/-]*>' | head -5)
-  if [ -n "$left_over" ]; then
-    block "$dir/spec.md: 雛形のプレースホルダが残っています:
-$(printf '%s\n' "$left_over" | sed 's/^/      /')"
-  fi
-
-  local markers
-  markers=$(printf '%s\n' "$text" | grep -nE '\b(TODO|TBD|FIXME|XXX)\b' | head -5)
-  if [ -n "$markers" ]; then
-    block "$dir/spec.md: 未決マーカーが残っています:
-$(printf '%s\n' "$markers" | sed 's/^/      /')"
-  fi
+  unfilled "$spec"
 
   # `- **Status**: draft | approved | superseded` unedited still holds the bars.
   if grep -qE '^\- \*\*Status\*\*:.*\|' "$spec"; then
@@ -194,6 +217,8 @@ $(printf '%s\n' "$stubs" | sed 's/^/      /')"
 
 # --- what to check --------------------------------------------------------------
 
+record=0
+[ "${1:-}" = --record ] && [ "${2:-}" != --all ] && { record=1; shift; }
 targets=()
 case "${1:-}" in
   --all)
@@ -201,7 +226,7 @@ case "${1:-}" in
       < <(find docs/sdlc/changes -mindepth 1 -maxdepth 1 -type d | sort)
     ;;
   "")
-    echo "usage: check-readiness.sh <change-dir> | --all" >&2
+    echo "usage: check-readiness.sh [--record] <change-dir> | --all" >&2
     exit 2
     ;;
   *)
@@ -233,16 +258,30 @@ count() { local n=0; for i in "$@"; do [ -n "$i" ] && n=$((n + 1)); done; echo "
 blocking_count=$(count "${blocking[@]:-}")
 warning_count=$(count "${warning[@]:-}")
 
+# Written, not typed: a verdict copied by hand is how five No-Gos became `go`.
+record_verdict() {
+  [ "$record" -eq 1 ] || return 0
+  local state="${targets[0]}/state.yaml" text
+  grep -q '^  readiness: ".*"$' "$state" 2>/dev/null ||
+    { echo "readiness を記録していません: $state に \`  readiness: \"…\"\` の行がありません"; return 0; }
+  text=$(sed "s/^  readiness: \".*\"\$/  readiness: \"$1\"/" "$state" 2>/dev/null) || return 0
+  printf '%s\n' "$text" >"$state"
+  echo "recorded readiness: \"$1\" in $state"
+}
+
 echo
 if [ "$blocking_count" -gt 0 ]; then
+  record_verdict no-go
   echo "readiness: No-Go — $blocking_count blocking, $warning_count warning"
   echo "stage 3 may not begin. Answer these in the spec, not in the implementation."
   exit 1
 fi
 if [ "$warning_count" -gt 0 ]; then
+  record_verdict conditional
   echo "readiness: Conditional Go — 0 blocking, $warning_count warning"
   exit 2
 fi
+record_verdict go
 echo "readiness: Go — ${#targets[@]} change(s), 0 blocking, 0 warning"
 echo "This says the documents are filled in. It does not say the design is right."
 exit 0

@@ -1,15 +1,13 @@
-use crate::remote::agent_view::{extract_agent_digest, redact_remote_secrets};
+use crate::remote::agent_view::{approval_inputs, extract_agent_digest, redact_remote_secrets};
 use crate::remote::config::*;
 use crate::remote::crypto::*;
 use crate::remote::protocol::*;
+use crate::remote::relay_link::*;
 use crate::terminal_output::terminal_output_fingerprint;
 use crate::*;
 
 use std::sync::mpsc::{self, Receiver, Sender};
-use tungstenite::{
-    client::IntoClientRequest, http::HeaderValue, stream::MaybeTlsStream, Error as WsError,
-    Message, WebSocket,
-};
+use tungstenite::{client::IntoClientRequest, http::HeaderValue, Error as WsError, Message};
 
 const BRIDGE_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const TERMINAL_STREAM_INTERVAL: Duration = Duration::from_millis(180);
@@ -118,6 +116,24 @@ impl RemoteBridgeHandle {
         initial_settings: RemoteSettings,
         initial_snapshot: AgentSnapshot,
     ) -> Self {
+        Self::start_timed(
+            data_file,
+            identity,
+            initial_settings,
+            initial_snapshot,
+            LinkTiming::LIVE,
+        )
+    }
+
+    /// `start`, with how long the relay may take over things: the tests have
+    /// no minute to wait for a connection to be given up.
+    pub(crate) fn start_timed(
+        data_file: PathBuf,
+        identity: HostIdentity,
+        initial_settings: RemoteSettings,
+        initial_snapshot: AgentSnapshot,
+        timing: LinkTiming,
+    ) -> Self {
         let (control_tx, control_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let thread = thread::spawn(move || {
@@ -126,6 +142,7 @@ impl RemoteBridgeHandle {
                 identity,
                 initial_settings,
                 initial_snapshot,
+                timing,
                 control_rx,
                 event_tx,
             );
@@ -255,6 +272,7 @@ fn run_bridge_loop(
     identity: HostIdentity,
     initial_settings: RemoteSettings,
     initial_snapshot: AgentSnapshot,
+    timing: LinkTiming,
     control_rx: Receiver<BridgeControl>,
     event_tx: Sender<BridgeEvent>,
 ) {
@@ -311,9 +329,14 @@ fn run_bridge_loop(
             }
         };
 
-        match connect_relay(&ws_url, &rt.identity, &rt.settings.relay_deploy_token) {
+        match connect_relay(
+            &ws_url,
+            &rt.identity,
+            &rt.settings.relay_deploy_token,
+            &timing,
+        ) {
             Ok(mut ws) => {
-                backoff_secs = 1;
+                let opened = Instant::now();
                 rt.last_error = None;
                 let now_secs = crate::now();
                 let _ = send_relay_frame(&mut ws, &rt.build_policy(now_secs));
@@ -325,12 +348,19 @@ fn run_bridge_loop(
                     &control_rx,
                     &event_tx,
                     &mut target_host,
+                    &timing,
                 );
                 rt.peers.clear();
                 let _ = ws.close(None);
                 rt.emit_status(false, &event_tx, crate::now());
                 if should_exit {
                     return;
+                }
+                // One that held is worth calling again at once. One the relay
+                // keeps ending is not: a second Mac on the same channel would
+                // otherwise take turns with this one every second.
+                if opened.elapsed() >= Duration::from_secs(MAX_BACKOFF_SECS) {
+                    backoff_secs = 1;
                 }
             }
             Err(err) => {
@@ -353,7 +383,8 @@ fn connect_relay(
     ws_url: &str,
     identity: &HostIdentity,
     deploy_token: &str,
-) -> Result<WebSocket<MaybeTlsStream<std::net::TcpStream>>> {
+    timing: &LinkTiming,
+) -> Result<RelaySocket> {
     let mut request = ws_url.into_client_request()?;
     let bearer = format!("Bearer {}", identity.host_token);
     request
@@ -366,30 +397,10 @@ fn connect_relay(
             HeaderValue::from_str(trimmed_token)?,
         );
     }
-    let (mut ws, _) = tungstenite::connect(request)?;
-    configure_ws_read_timeout(&mut ws, BRIDGE_POLL_INTERVAL);
-    Ok(ws)
+    open_relay_link(request, timing, BRIDGE_POLL_INTERVAL)
 }
 
-fn configure_ws_read_timeout(
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
-    timeout: Duration,
-) {
-    match ws.get_mut() {
-        MaybeTlsStream::Plain(stream) => {
-            let _ = stream.set_read_timeout(Some(timeout));
-        }
-        MaybeTlsStream::NativeTls(tls) => {
-            let _ = tls.get_mut().set_read_timeout(Some(timeout));
-        }
-        _ => {}
-    }
-}
-
-fn send_relay_frame(
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
-    frame: &RelayFrame,
-) -> Result<()> {
+fn send_relay_frame(ws: &mut RelaySocket, frame: &RelayFrame) -> Result<()> {
     let json = serde_json::to_string(frame)?;
     if json.len() > REMOTE_MAX_FRAME_BYTES {
         return Err(anyhow!("outgoing relay frame exceeds size limit"));
@@ -482,12 +493,14 @@ fn wait_interruptible(
 
 fn run_connected_session(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     control_rx: &Receiver<BridgeControl>,
     event_tx: &Sender<BridgeEvent>,
     target_host: &mut dyn RemoteTargetHost,
+    timing: &LinkTiming,
 ) -> bool {
     let mut last_stream_tick = Instant::now();
+    let mut heartbeat = Heartbeat::new();
     loop {
         while let Ok(ctrl) = control_rx.try_recv() {
             match ctrl {
@@ -602,7 +615,11 @@ fn run_connected_session(
             rt.emit_status(true, event_tx, now_secs);
         }
 
-        match ws.read() {
+        let incoming = ws.read();
+        if incoming.is_ok() {
+            heartbeat.heard();
+        }
+        match incoming {
             Ok(Message::Text(text)) => {
                 if text.len() > REMOTE_MAX_FRAME_BYTES {
                     rt.last_error = Some("incoming relay frame exceeded 64 KiB limit".to_owned());
@@ -616,11 +633,20 @@ fn run_connected_session(
             Ok(Message::Ping(payload)) => {
                 let _ = ws.send(Message::Pong(payload));
             }
-            Ok(Message::Close(_)) => return false,
+            Ok(Message::Close(frame)) => {
+                rt.last_error = frame
+                    .filter(|frame| !frame.reason.is_empty())
+                    .map(|frame| frame.reason.to_string());
+                return false;
+            }
             Ok(_) => {}
-            Err(WsError::Io(ref err))
-                if err.kind() == std::io::ErrorKind::WouldBlock
-                    || err.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(WsError::Io(ref err)) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                if !heartbeat.still_there(ws, timing) {
+                    rt.last_error =
+                        Some(tr("リレーからの応答が途絶えたため、接続し直しています。").to_owned());
+                    return false;
+                }
+            }
             Err(err) => {
                 rt.last_error = Some(err.to_string());
                 return false;
@@ -636,7 +662,7 @@ fn run_connected_session(
 
 fn handle_relay_frame(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     frame: RelayFrame,
     event_tx: &Sender<BridgeEvent>,
     target_host: &mut dyn RemoteTargetHost,
@@ -664,7 +690,7 @@ fn handle_relay_frame(
 
 fn handle_peer_frame(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     peer_id: &str,
     frame: serde_json::Value,
     event_tx: &Sender<BridgeEvent>,
@@ -801,10 +827,10 @@ fn handle_peer_frame(
                         permission_mode: rt.settings.permission_mode,
                         protocol_version: PROTOCOL_VERSION,
                     };
-                    send_encrypted_event(ws, peer_id, &mut session, &welcome);
+                    send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut session, &welcome);
                     let snap =
                         snapshot_event(None, rt.settings.permission_mode, &rt.snapshot, &rt.layout);
-                    send_encrypted_event(ws, peer_id, &mut session, &snap);
+                    send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut session, &snap);
                     let inbox_items = build_waiting_inbox(
                         &rt.snapshot,
                         &rt.layout,
@@ -816,7 +842,7 @@ fn handle_peer_frame(
                             request_id: None,
                             items: inbox_items,
                         };
-                        send_encrypted_event(ws, peer_id, &mut session, &inbox);
+                        send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut session, &inbox);
                     }
 
                     rt.peers.insert(
@@ -862,7 +888,7 @@ fn handle_peer_frame(
                     message: Some("Too many remote commands".to_owned()),
                     created_id: None,
                 };
-                send_encrypted_event(ws, peer_id, &mut peer.session, &err_ev);
+                send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &err_ev);
                 rt.peers
                     .insert(peer_id.to_owned(), PeerState::Established(peer));
                 return;
@@ -919,18 +945,72 @@ fn handle_peer_frame(
                     target_host,
                 );
                 for ev in events {
-                    send_encrypted_event(ws, peer_id, &mut peer.session, &ev);
+                    send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &ev);
                 }
                 if let Some(entry) = audit {
                     let _ = append_audit_entry(&rt.data_file, &entry);
                     let _ = event_tx.send(BridgeEvent::AuditLogged(entry));
                 }
+            } else {
+                let (event, entry) =
+                    refuse_unreadable_command(&plaintext, &peer.client_id, &peer.device_name);
+                send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &event);
+                rt.record_audit(event_tx, entry);
             }
             rt.peers
                 .insert(peer_id.to_owned(), PeerState::Established(peer));
         }
-        None => {}
+        // A phone from before this connection. Its keys went with the old one,
+        // so it is told to come back and make new ones; dropping its frames in
+        // silence left it on "connected" with nothing it did arriving.
+        None => {
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: peer_id.to_owned(),
+                },
+            );
+        }
     }
+}
+
+/// The answer to a command this host cannot read, and its audit entry. Dropping
+/// it in silence is how every choice made on a phone went missing with nothing
+/// to see on either side (change 396). Only the command's type is logged: the
+/// rest may hold what the person typed.
+pub(crate) fn refuse_unreadable_command(
+    plaintext: &[u8],
+    client_id: &Uuid,
+    device_name: &str,
+) -> (RemoteEvent, AuditEntry) {
+    let command: serde_json::Value = serde_json::from_slice(plaintext).unwrap_or_default();
+    let field = |name: &str| command[name].as_str().unwrap_or_default();
+    let kind: String = field("type")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect();
+    (
+        RemoteEvent::CommandResult {
+            request_id: field("request_id").to_owned(),
+            ok: false,
+            code: Some("UNREADABLE_COMMAND".to_owned()),
+            message: Some(
+                tr("Mac の Operon がこの操作を読み取れませんでした。Mac と iPhone の両方を最新版にしてください")
+                    .to_owned(),
+            ),
+            created_id: None,
+        },
+        AuditEntry {
+            timestamp: crate::now(),
+            client_id: client_id.to_string(),
+            device_name: device_name.to_owned(),
+            action: "unreadable_command".to_owned(),
+            target_session: None,
+            allowed: false,
+            detail: format!("Could not read a command of type {kind:?}"),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1198,7 +1278,14 @@ pub(crate) fn execute_remote_command_with_redaction(
                     device_name,
                 );
             };
-            let result = target_host.send_input(&entry.tmux_name, &action.to_terminal_inputs());
+            // Read again now: the screen the client chose from may be gone.
+            let result = target_host
+                .capture_with_cursor(&entry.tmux_name)
+                .and_then(|screen| {
+                    approval_inputs(&screen.output, &entry.state, *action)
+                        .map_err(|reason| anyhow!(reason))
+                })
+                .and_then(|inputs| target_host.send_input(&entry.tmux_name, &inputs));
             command_outcome_with_audit(
                 request_id,
                 *session_id,
@@ -1378,7 +1465,7 @@ fn command_outcome_with_audit(
 
 fn poll_subscribed_terminals(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     target_host: &mut dyn RemoteTargetHost,
 ) {
     let mut subscriptions: HashSet<Uuid> = HashSet::new();
@@ -1432,7 +1519,7 @@ fn poll_subscribed_terminals(
                 cursor: *cursor,
                 digest: digest.clone(),
             };
-            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+            send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
     }
 }
@@ -1495,7 +1582,7 @@ pub(crate) fn build_waiting_inbox(
 
 fn broadcast_waiting_inbox(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     target_host: &mut dyn RemoteTargetHost,
 ) {
     let has_established = rt
@@ -1517,7 +1604,7 @@ fn broadcast_waiting_inbox(
     };
     for (peer_id, peer) in &mut rt.peers {
         if let PeerState::Established(est) = peer {
-            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+            send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
     }
 }
@@ -1526,7 +1613,7 @@ fn broadcast_waiting_inbox(
 /// reply, and records it in the audit log.
 fn answer_workspace_request(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     event_tx: &Sender<BridgeEvent>,
     request: &RemoteWorkspaceRequest,
     result: std::result::Result<Option<Uuid>, String>,
@@ -1569,7 +1656,13 @@ fn answer_workspace_request(
     };
     if let Some(PeerState::Established(peer)) = rt.peers.get_mut(&request.peer_id) {
         if peer.client_id == request.client_id {
-            send_encrypted_event(ws, &request.peer_id, &mut peer.session, &event);
+            send_encrypted_event(
+                ws,
+                &mut rt.last_error,
+                &request.peer_id,
+                &mut peer.session,
+                &event,
+            );
         }
     }
     rt.record_audit(
@@ -1589,21 +1682,19 @@ fn answer_workspace_request(
     );
 }
 
-fn broadcast_snapshot(
-    rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
-) {
+fn broadcast_snapshot(rt: &mut BridgeRuntime, ws: &mut RelaySocket) {
     let ev = snapshot_event(None, rt.settings.permission_mode, &rt.snapshot, &rt.layout);
     for (peer_id, peer) in &mut rt.peers {
         if let PeerState::Established(est) = peer {
-            send_encrypted_event(ws, peer_id, &mut est.session, &ev);
+            send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
     }
 }
 
 /// The snapshot a client draws (change 358): projects in the column's order —
 /// any the layout does not list yet keep the store's order after it — with
-/// the column's groups and what can be started.
+/// the column's groups and what can be started. A workspace too big for one
+/// frame leaves out sessions, never projects (`fit_snapshot_sessions`).
 pub(crate) fn snapshot_event(
     request_id: Option<String>,
     permission_mode: RemotePermissionMode,
@@ -1627,46 +1718,177 @@ pub(crate) fn snapshot_event(
             dto
         })
         .collect();
-    RemoteEvent::Snapshot {
+    let mut event = RemoteEvent::Snapshot {
         request_id,
         permission_mode,
         projects: projects.into_iter().map(Into::into).collect(),
-        sessions,
-        groups: layout.groups.clone(),
+        sessions: Vec::new(),
+        groups: layout
+            .groups
+            .iter()
+            .map(|group| RemoteGroupEntry {
+                position: None,
+                appearance: None,
+                ..group.clone()
+            })
+            .collect(),
         launch_choices: layout.launch_choices.clone(),
         launch_models: layout.launch_models.clone(),
+    };
+    let mut room = REMOTE_MAX_SNAPSHOT_BYTES.saturating_sub(json_len(&event));
+    if let RemoteEvent::Snapshot {
+        projects,
+        groups,
+        sessions: kept,
+        ..
+    } = &mut event
+    {
+        // Fit in store order (newest first for retention), then display in
+        // the Mac's tab order. A decoration must never displace a session.
+        *kept = fit_snapshot_sessions(sessions, &mut room);
+        kept.sort_by_key(|session| {
+            layout
+                .session_order
+                .get(&session.id)
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        for session in kept {
+            session.pinned = layout.pinned.contains(&session.id)
+                && reserve_bytes(&mut room, r#","pinned":true"#.len());
+            session.unread = layout.unread.contains(&session.id)
+                && reserve_bytes(&mut room, r#","unread":true"#.len());
+        }
+        // Send positions as a set. A partial order would move groups past
+        // their neighbours on a phone using the legacy fallback.
+        let positions = layout
+            .groups
+            .iter()
+            .filter_map(|group| group.position)
+            .map(|index| r#","position":"#.len() + json_len(&index))
+            .sum();
+        if reserve_bytes(&mut room, positions) {
+            for (group, source) in groups.iter_mut().zip(&layout.groups) {
+                group.position = source.position;
+            }
+        }
+        let items = groups.iter_mut().map(|g| (g.id, &mut g.appearance)).chain(
+            projects
+                .iter_mut()
+                .filter(|p| !p.unsorted)
+                .map(|p| (p.id, &mut p.appearance)),
+        );
+        let mut previews = Vec::new();
+        for (id, slot) in items {
+            let Some(source) = layout.appearances.get(&id) else {
+                continue;
+            };
+            if source.thumbnail.is_none() {
+                fit_appearance(slot, source, &mut room);
+                continue;
+            }
+            if source.rgb.is_some() {
+                let accent = RemoteAppearance {
+                    rgb: source.rgb,
+                    ..Default::default()
+                };
+                fit_appearance(slot, &accent, &mut room);
+            }
+            previews.push((slot, source));
+        }
+        // The larger previews go last. Keep the accent even when the image
+        // would push the encrypted snapshot over the relay's frame limit.
+        for (slot, style) in previews {
+            fit_appearance(slot, style, &mut room);
+        }
+    }
+    event
+}
+
+fn reserve_bytes(room: &mut usize, size: usize) -> bool {
+    let Some(remaining) = room.checked_sub(size) else {
+        return false;
+    };
+    *room = remaining;
+    true
+}
+
+fn fit_appearance(slot: &mut Option<RemoteAppearance>, style: &RemoteAppearance, room: &mut usize) {
+    let size = match slot {
+        Some(old) => json_len(style).saturating_sub(json_len(old)),
+        None => json_len(style).saturating_add(r#","appearance":"#.len()),
+    };
+    if reserve_bytes(room, size) {
+        *slot = Some(style.clone());
     }
 }
 
-fn send_encrypted_event(
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+/// The sessions that fit in `room` bytes of JSON, in the order given. Running
+/// ones go first, then those that ended (`lost`, `failed`); within each, open
+/// tabs before archived ones and the newest, which the store keeps last, before
+/// older ones.
+fn fit_snapshot_sessions(
+    sessions: Vec<RemoteSessionEntry>,
+    room: &mut usize,
+) -> Vec<RemoteSessionEntry> {
+    let mut by_need: Vec<usize> = (0..sessions.len()).rev().collect();
+    by_need.sort_by_key(|&index| {
+        let session = &sessions[index];
+        let ended = matches!(session.state.as_str(), "lost" | "failed");
+        (ended, session.archived)
+    });
+    let kept: HashSet<usize> = by_need
+        .into_iter()
+        .take_while(|&index| {
+            // One more for the comma between entries.
+            let size = json_len(&sessions[index]).saturating_add(1);
+            reserve_bytes(room, size)
+        })
+        .collect();
+    sessions
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, session)| kept.contains(&index).then_some(session))
+        .collect()
+}
+
+fn json_len<T: Serialize>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
+}
+
+/// Sends `event` to one client. What could not be sent is left in `last_error`
+/// for Settings to show: the client has no way to tell that it missed it.
+pub(crate) fn send_encrypted_event(
+    ws: &mut RelaySocket,
+    last_error: &mut Option<String>,
     peer_id: &str,
     session: &mut E2eeSession,
     event: &RemoteEvent,
 ) {
-    if let Ok(env) = session.encrypt_json(event) {
-        if let Ok(val) = serde_json::to_value(env) {
-            let _ = send_relay_frame(
+    let sent = session
+        .encrypt_json(event)
+        .and_then(|env| Ok(serde_json::to_value(env)?))
+        .and_then(|frame| {
+            send_relay_frame(
                 ws,
                 &RelayFrame::PeerFrame {
                     peer_id: peer_id.to_owned(),
-                    frame: val,
+                    frame,
                 },
-            );
-        }
+            )
+        });
+    if let Err(err) = sent {
+        *last_error = Some(err.to_string());
     }
 }
 
-fn disconnect_all_peers(
-    rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
-    reason: &str,
-) {
+fn disconnect_all_peers(rt: &mut BridgeRuntime, ws: &mut RelaySocket, reason: &str) {
     let peer_ids: Vec<String> = rt.peers.keys().cloned().collect();
     for peer_id in peer_ids {
         if let Some(PeerState::Established(mut est)) = rt.peers.remove(&peer_id) {
             send_encrypted_event(
                 ws,
+                &mut rt.last_error,
                 &peer_id,
                 &mut est.session,
                 &RemoteEvent::Revoked {
@@ -1680,7 +1902,7 @@ fn disconnect_all_peers(
 
 fn disconnect_client_by_id(
     rt: &mut BridgeRuntime,
-    ws: &mut WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    ws: &mut RelaySocket,
     client_id: Uuid,
     reason: &str,
 ) {
@@ -1697,6 +1919,7 @@ fn disconnect_client_by_id(
         if let Some(PeerState::Established(mut est)) = rt.peers.remove(&peer_id) {
             send_encrypted_event(
                 ws,
+                &mut rt.last_error,
                 &peer_id,
                 &mut est.session,
                 &RemoteEvent::Revoked {

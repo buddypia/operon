@@ -1,0 +1,151 @@
+import XCTest
+@testable import OperonRemoteKit
+
+final class WorkspaceColumnTests: XCTestCase {
+    private let projects = [
+        RemoteProjectEntry(id: "a", name: "A"),
+        RemoteProjectEntry(id: "b", name: "B"),
+        RemoteProjectEntry(id: "c", name: "C"),
+        RemoteProjectEntry(id: "misc", name: "未分類", unsorted: true),
+    ]
+    private let groups = [
+        RemoteGroupEntry(id: "work", name: "仕事", projects: ["missing", "c", "b"], position: 1),
+        RemoteGroupEntry(id: "empty", name: "空", projects: [], position: 2),
+    ]
+
+    private func session(_ id: String, _ state: String, project: String = "a",
+                         agent: String = "codex", unread: Bool = false) -> RemoteSessionEntry {
+        RemoteSessionEntry(id: id, project_id: project, name: id, agent: agent, branch: nil,
+                           state: state, working_since: 1000, unread: unread)
+    }
+
+    func testWireAppearanceAndLegacyRows() throws {
+        let json = #"""
+        {"type":"snapshot","permission_mode":"read_only",
+         "projects":[{"id":"a","name":"A","appearance":{"art":"animals_fox","rgb":[76,141,246]}},
+                     {"id":"b","name":"B"},
+                     {"id":"misc","name":"未分類","unsorted":true,"appearance":{"art":"dev_code"}}],
+         "groups":[{"id":"g","name":"G","projects":["b"],"position":1,"appearance":{"glyph":"\ue0a2"}}],
+         "sessions":[{"id":"s","project_id":"a","name":"S","agent":"codex","state":"idle","pinned":true,"unread":true},
+                     {"id":"t","project_id":"b","name":"T","agent":"claude","state":"working"}]}
+        """#
+        let event = try JSONDecoder().decode(RemoteEvent.self, from: Data(json.utf8))
+        guard case .snapshot(_, _, let projects, let sessions, let groups, _, _) = event else {
+            return XCTFail("Expected a snapshot")
+        }
+        XCTAssertEqual(projects[0].appearance?.art, "animals_fox")
+        XCTAssertEqual(projects[0].appearance?.rgb, [76, 141, 246])
+        XCTAssertNil(projects[1].appearance)
+        XCTAssertNil(projects[2].appearance)
+        XCTAssertEqual(groups[0].position, 1)
+        XCTAssertEqual(groups[0].appearance?.glyph, "\u{e0a2}")
+        XCTAssertTrue(sessions[0].pinned && sessions[0].unread)
+        XCTAssertFalse(sessions[1].pinned || sessions[1].unread)
+        XCTAssertEqual(try JSONDecoder().decode(RemoteEvent.self, from: JSONEncoder().encode(event)), event)
+    }
+
+    func testBadArtAndUnknownHintsAreNotPathsOrFatal() throws {
+        let bad = #"{"id":"p","name":"P","appearance":{"art":"../private","glyph":"hi","rgb":[300],"thumbnail":42}}"#
+        let project = try JSONDecoder().decode(RemoteProjectEntry.self, from: Data(bad.utf8))
+        XCTAssertEqual(project.id, "p")
+        XCTAssertNil(project.appearance?.art)
+        XCTAssertNil(project.appearance?.glyph)
+        XCTAssertNil(project.appearance?.rgb)
+        XCTAssertNil(project.appearance?.thumbnail)
+        let future = #"{"id":"p","name":"P","appearance":42}"#
+        XCTAssertNil(try JSONDecoder().decode(RemoteProjectEntry.self, from: Data(future.utf8)).appearance)
+    }
+
+    func testInvalidPresentationHintsDoNotHideTheProjectOrSession() throws {
+        let preview = String(repeating: "A", count: 8193)
+        let json = """
+        {"type":"snapshot","permission_mode":"read_only",
+         "projects":[{"id":"a","name":"A","appearance":{"thumbnail":"\(preview)","rgb":[1,2,3]}}],
+         "groups":[{"id":"g","name":"G","projects":["a"],"appearance":{"glyph":"x"},"position":-1}],
+         "sessions":[{"id":"s","project_id":"a","name":"S","agent":"terminal","state":"running",
+                      "pinned":1,"unread":"no"}]}
+        """
+        let event = try JSONDecoder().decode(RemoteEvent.self, from: Data(json.utf8))
+        guard case .snapshot(_, _, let projects, let sessions, let groups, _, _) = event else {
+            return XCTFail("Expected a snapshot")
+        }
+        XCTAssertNil(projects.first?.appearance?.thumbnail)
+        XCTAssertEqual(projects.first?.appearance?.rgb, [1, 2, 3])
+        XCTAssertNil(groups.first?.appearance?.glyph)
+        let column = WorkspaceColumn(projects: projects, groups: groups, openSessions: sessions, filter: WorkspaceFilter())
+        XCTAssertEqual(column.orderedProjects, projects)
+        XCTAssertEqual(column.sessions["a"]?.first?.pinned, false)
+        XCTAssertEqual(column.sessions["a"]?.first?.unread, false)
+    }
+
+    func testClearingFiltersRestoresGroupsAndHostOrder() {
+        let sessions = [
+            session("one", "working", project: "b", agent: "claude"),
+            session("two", "waiting", project: "c"),
+            session("three", "working", project: "c", unread: true)
+        ]
+        var filter = WorkspaceFilter()
+        func list() -> WorkspaceColumn {
+            WorkspaceColumn(projects: projects, groups: groups, openSessions: sessions, filter: filter)
+        }
+        let original = list()
+        filter.statuses = [.busy, .needsYou]
+        filter.agents = [.codex]
+        XCTAssertEqual(list().orderedProjects.map(\.id), ["c"])
+        XCTAssertEqual(list().sessions["c"]?.map(\.id), ["two", "three"])
+        XCTAssertEqual(list().matchCount, 2, "An unread working session still has only one row")
+        filter.statuses = [.idle]
+        XCTAssertTrue(list().items.isEmpty)
+        filter = WorkspaceFilter()
+        XCTAssertEqual(list().items, original.items)
+        XCTAssertEqual(list().sessions, original.sessions)
+    }
+
+    func testColumnHonoursHostOrderAndKeepsEmptyGroupsUntilFiltering() {
+        let sessions = [session("first", "working", project: "c"), session("next", "idle", project: "c")]
+        let column = WorkspaceColumn(projects: projects, groups: groups, openSessions: sessions, filter: WorkspaceFilter())
+        XCTAssertEqual(column.items.map(\.id), ["misc", "a", "work", "empty"])
+        XCTAssertEqual(column.orderedProjects.map(\.id), ["misc", "a", "c", "b"])
+        XCTAssertEqual(column.items[2], .group(groups[0], [projects[2], projects[1]]))
+        XCTAssertEqual(column.sessions["c"]?.map(\.id), ["first", "next"])
+        let old = [RemoteGroupEntry(id: "old", name: "Old", projects: ["b"])]
+        let legacy = WorkspaceColumn(projects: projects, groups: old, openSessions: [], filter: WorkspaceFilter())
+        XCTAssertEqual(legacy.items.map(\.id), ["misc", "old", "a", "c"])
+    }
+
+    func testStatusCountsFollowAgentsAndFiltersExposeOnlyMatchingBranches() {
+        let sessions = [
+            session("first", "working", project: "c"), session("next", "idle", project: "c", unread: true),
+            session("failed", "failed", agent: "claude"), session("queued", "queued", agent: "terminal"),
+        ]
+        var filter = WorkspaceFilter()
+        filter.agents = [.codex]
+        filter.statuses = [.needsYou]
+        let column = WorkspaceColumn(projects: projects, groups: groups, openSessions: sessions, filter: filter)
+        XCTAssertEqual(column.counts, [.needsYou: 1, .busy: 1, .idle: 1])
+        XCTAssertEqual(column.matchCount, 1)
+        XCTAssertEqual(column.items, [.group(groups[0], [projects[2]])])
+        XCTAssertEqual(column.sessions["c"]?.map(\.id), ["next"])
+        filter.agents.insert(.other)
+        filter.statuses.insert(.busy)
+        XCTAssertEqual(sessions.filter(filter.matches).map(\.id), ["first", "next", "queued"])
+        filter.agents.removeAll()
+        XCTAssertTrue(filter.matches(sessions[2]))
+        for state in ["starting", "working", "stopping", "running", "ready", "queued", "checking"] {
+            XCTAssertTrue(WorkspaceStatus.busy.includes(session("s", state)), state)
+        }
+        for state in ["blocked", "lost", "failed", "waiting"] {
+            XCTAssertTrue(WorkspaceStatus.needsYou.includes(session("s", state)), state)
+        }
+        XCTAssertTrue(WorkspaceStatus.idle.includes(session("s", "not-started")))
+    }
+
+    func testWorkingTimeFollowsTheMacAndStopsWithTheTurn() {
+        let working = session("s", "working")
+        XCTAssertNil(working.workingTime(at: Date(timeIntervalSince1970: 900)))
+        XCTAssertNil(working.workingTime(at: Date(timeIntervalSince1970: 1059)))
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 1060)), "1分")
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 4600)), "1時間")
+        XCTAssertNil(session("s", "idle").workingTime(at: Date(timeIntervalSince1970: 4600)))
+    }
+}

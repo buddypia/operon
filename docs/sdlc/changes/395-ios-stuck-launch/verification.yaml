@@ -1,0 +1,10 @@
+# Change 395's evidence. F1: the list the iPhone gave on 2026-12-24, on which every
+# launch was a black screen, is cleared by stopping one debugserver. I1: nothing
+# else is ever stopped. I2: Xcode runs it around every run. I3 undoes each in turn.
+digest: "12a5536077771bc1"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked ios_395_the_debugserver_that_holds_an_ended_app_is_stopped
+  - I1 empirical-test :: cargo test --locked ios_395_nothing_else_is_ever_stopped
+  - I2 empirical-test :: cargo test --locked ios_395_xcode_clears_a_stuck_app_around_every_run
+  - I3 empirical-mutation :: python3 docs/sdlc/changes/395-ios-stuck-launch/mutations.py

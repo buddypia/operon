@@ -4,9 +4,12 @@ use crate::prelude::*;
 use crate::remote::agent_view::{AgentDigestDto, PendingPromptDto};
 use crate::remote::config::*;
 use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const REMOTE_MAX_FRAME_BYTES: usize = 65_536;
+/// The most a snapshot may hold before encryption: Base64 grows it by a third,
+/// and what no longer fits `REMOTE_MAX_FRAME_BYTES` is not sent at all.
+pub(crate) const REMOTE_MAX_SNAPSHOT_BYTES: usize = 48_000;
 pub(crate) const REMOTE_MAX_PROMPT_BYTES: usize = 16_384;
 pub(crate) const REMOTE_MAX_RAW_BYTES: usize = 4_096;
 pub(crate) const REMOTE_MAX_TAIL_LINES: usize = 400;
@@ -53,9 +56,16 @@ pub(crate) enum ApprovalAction {
     Down,
     Tab,
     BackTab,
+    // `snake_case` puts no underscore before a digit: without these names the
+    // host read only `digit1`, and dropped every choice a client sent
+    // (change 396).
+    #[serde(rename = "digit_1")]
     Digit1,
+    #[serde(rename = "digit_2")]
     Digit2,
+    #[serde(rename = "digit_3")]
     Digit3,
+    #[serde(rename = "digit_4")]
     Digit4,
 }
 
@@ -272,6 +282,10 @@ impl RemoteWorkspaceAction {
 pub(crate) struct RemoteLayout {
     pub(crate) groups: Vec<RemoteGroupEntry>,
     pub(crate) project_order: Vec<Uuid>,
+    pub(crate) appearances: BTreeMap<Uuid, RemoteAppearance>,
+    pub(crate) session_order: BTreeMap<Uuid, usize>,
+    pub(crate) pinned: BTreeSet<Uuid>,
+    pub(crate) unread: BTreeSet<Uuid>,
     pub(crate) launch_choices: Vec<String>,
     pub(crate) launch_models: BTreeMap<String, Vec<AgentModelOption>>,
     pub(crate) archived_sessions: Vec<Uuid>,
@@ -283,6 +297,26 @@ pub(crate) struct RemoteGroupEntry {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) projects: Vec<Uuid>,
+    /// Position among groups and standalone projects, excluding Unsorted.
+    /// Even an empty group has a place in the column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) position: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) appearance: Option<RemoteAppearance>,
+}
+
+/// Only display data crosses the wire. In particular, a custom icon is never
+/// the sidecar's filename or the original uploaded image.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteAppearance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) art: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) glyph: Option<char>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rgb: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thumbnail: Option<String>,
 }
 
 impl RemoteCommand {
@@ -364,6 +398,10 @@ pub(crate) struct RemoteSessionEntry {
     pub(crate) context_percent: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unread: bool,
 }
 
 impl From<&AgentEntry> for RemoteSessionEntry {
@@ -378,6 +416,8 @@ impl From<&AgentEntry> for RemoteSessionEntry {
             working_since: entry.working_since,
             context_percent: entry.context_percent,
             archived: false,
+            pinned: false,
+            unread: false,
         }
     }
 }
@@ -389,6 +429,8 @@ pub(crate) struct RemoteProjectEntry {
     /// The 「未分類」 project of change 330 (change 358).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unsorted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) appearance: Option<RemoteAppearance>,
 }
 
 impl From<&AgentProject> for RemoteProjectEntry {
@@ -397,6 +439,7 @@ impl From<&AgentProject> for RemoteProjectEntry {
             id: project.id,
             name: project.name.clone(),
             unsorted: project.id == crate::UNSORTED_PROJECT_ID,
+            appearance: None,
         }
     }
 }

@@ -11,9 +11,9 @@
  *   1) `git fetch origin <base>` (network failure → fail-loud + hint)
  *   2) In main worktree and base can FF to origin/<base> → attempt `git merge --ff-only`
  *      (SKIP if identical or ahead). non-FF → STOP + guide manual reconcile.
- *   3) `git worktree add <path> -b <branch> <base or origin/base, whichever contains the other>`
- *      (idempotent SKIP if same
- *      path/branch registered; STOP on conflicting branch/path)
+ *   3) `git branch <branch> <base or origin/base, whichever contains the other>`, then
+ *      `git worktree add <path> <branch>` (idempotent SKIP if same path/branch registered; STOP on
+ *      conflicting branch/path). If the add fails, the branch and directory this run made go again.
  *   4) Chain `node .claude/scripts/worktree-init.mjs --worktree <path>` (symlink + PLAN.md)
  *   5) JSON report: { ok, branch, base, base_sha, worktree_path, plan_path,
  *                   actions: [...], warnings: [...] }
@@ -25,7 +25,7 @@
  *
  * Exit codes:
  *   0 — Success (created or idempotent SKIP)
- *   1 — Git failure (fetch / non-FF / conflict)
+ *   1 — Git failure (fetch / non-FF / conflict), or a step that reached its time limit
  *   2 — User/argument error
  *
  * Standard entry point for internal-rule Rules 4-6 + worktree freshness requirements.
@@ -33,7 +33,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, realpathSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readConfiguredShipBaseBranch, resolveShipBaseBranchStrict } from '../../.cli/lib/ship-base-branch.mjs';
@@ -44,6 +44,24 @@ const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '../..');
 
 const KNOWN_BRANCH_PREFIXES = ['feature', 'fix', 'hotfix', 'chore', 'refactor', 'docs', 'test'];
+
+// Time limits, there to end a command that hangs, not a slow one. `git worktree add` takes 1-2 s, and
+// on a stalled disk it was ended at 60 s with 5 % of the files written, another time with 94 %
+// (change 388). Each is also cut from one deadline: an AI CLI ends the whole command at ten minutes,
+// and then nothing is reported and nothing is cleaned up.
+const QUICK_LIMIT_MS = 60_000;
+const FETCH_LIMIT_MS = 120_000;
+const CHECKOUT_LIMIT_MS = 420_000;
+const INIT_LIMIT_MS = 30_000;
+const DEADLINE_MS = 540_000;
+// The long steps stop this much earlier, to leave time for taking back what they made.
+const UNDO_RESERVE_MS = 60_000;
+
+// `limitMs`, or what this process has left of the deadline; never 0, which would mean no limit.
+function within(limitMs, reserveMs = 0) {
+  const left = Math.floor(DEADLINE_MS - reserveMs - process.uptime() * 1000);
+  return Math.max(1000, Math.min(limitMs, left));
+}
 
 /* ============================================================
  * CLI parsing
@@ -95,7 +113,7 @@ export function defaultGitFn(args, opts = {}) {
     cwd: opts.cwd || REPO_ROOT,
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: opts.timeout || 60_000,
+    timeout: opts.timeout || within(QUICK_LIMIT_MS),
     // The repository is `cwd`'s; an inherited pointer would override it.
     env: withoutInheritedRepository(),
   });
@@ -106,7 +124,7 @@ export function defaultNodeFn(args, opts = {}) {
     cwd: opts.cwd || REPO_ROOT,
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: opts.timeout || 60_000,
+    timeout: opts.timeout || within(QUICK_LIMIT_MS),
     // worktree-init.mjs runs git of its own.
     env: withoutInheritedRepository(),
   });
@@ -114,6 +132,22 @@ export function defaultNodeFn(args, opts = {}) {
 
 export function defaultExistsFn(p) {
   return existsSync(p);
+}
+
+/**
+ * Why a command failed: what it said, without the progress git rewrites in place. One that this
+ * script ended at its limit had said nothing but progress ("Updating files: 5%"), which reads like
+ * a git failure without a reason, so the limit is named first.
+ */
+export function failureReason(e, limitMs) {
+  const lines = (e.stderr || '')
+    .toString()
+    .split('\n')
+    .map((line) => line.split('\r').filter((state) => state.trim()).pop())
+    .filter(Boolean);
+  if (e.code !== 'ETIMEDOUT') return lines.join('\n').trim() || (e.message || '').toString().trim();
+  const reached = lines.length > 0 ? `It had got to: ${lines.pop().trim()}` : 'It had printed nothing yet.';
+  return `timed out, ended by this script at its ${Math.round(limitMs / 1000)} s limit. ${reached}`;
 }
 
 /* ============================================================
@@ -339,14 +373,18 @@ export function ffLocalBaseIfPossible({ base, originExists, cwd, gitFn, dryRun, 
     return true;
   }
   if (localAhead === 0) {
+    const limit = within(CHECKOUT_LIMIT_MS, UNDO_RESERVE_MS);
     try {
-      gitFn(['merge', '--ff-only', `origin/${base}`], { cwd });
+      gitFn(['merge', '--ff-only', `origin/${base}`], { cwd, timeout: limit });
       result.actions.push(`fast-forwarded local ${base} by ${localBehind} commits`);
       return true;
     } catch (e) {
       result.errors.push(
-        `fast-forward local ${base} failed: ${(e.stderr || e.message || '').toString().trim()}`,
+        `fast-forward local ${base} failed: ${failureReason(e, limit)}`,
       );
+      if (e.code === 'ETIMEDOUT') {
+        result.errors.push(`hint: files of ${base} may be half updated; see git -C ${cwd} status.`);
+      }
       return false;
     }
   }
@@ -365,6 +403,69 @@ export function ffLocalBaseIfPossible({ base, originExists, cwd, gitFn, dryRun, 
       `5) /create-pr ship-worktree.`,
   );
   return false;
+}
+
+/** Whether the checkout of a registered worktree is finished: git writes its index last. */
+function isCheckedOut(path, gitFn) {
+  try {
+    const index = gitFn(['rev-parse', '--git-path', 'index'], { cwd: path }).trim();
+    return existsSync(resolve(path, index));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether git can put a worktree at `path`: nothing is there, or an empty directory. */
+function isFree(path) {
+  try {
+    return readdirSync(path).length === 0;
+  } catch (e) {
+    return e.code === 'ENOENT';
+  }
+}
+
+/**
+ * Step 3 helper: `git worktree add` on an existing branch. When it fails, the error says why, and
+ * what this run made is taken back.
+ *
+ * git takes its directory back itself and leaves the branch. Ended in the middle it does not manage
+ * the directory either: the checkout is a child process that goes on writing, and in 5 of 10 tries a
+ * part of the tree stayed (change 388), which the next `git worktree add` refuses. After any other
+ * failure the directory is not touched here: what is in it then is not this run's.
+ *
+ * @param {boolean} branchMade This run created the branch; one that was there before is kept.
+ * @returns {boolean} true=continue, false=STOP
+ */
+function addWorktree({ path, branch, branchMade, cwd, gitFn, result }) {
+  const pathWasFree = isFree(path);
+  const limit = within(CHECKOUT_LIMIT_MS, UNDO_RESERVE_MS);
+  try {
+    gitFn(['worktree', 'add', path, branch], { cwd, timeout: limit });
+    return true;
+  } catch (e) {
+    const timedOut = e.code === 'ETIMEDOUT';
+    result.errors.push(`git worktree add failed: ${failureReason(e, limit)}`);
+    const attempt = (undo) => {
+      try {
+        undo();
+      } catch {
+        // What is still there is reported below.
+      }
+    };
+    if (pathWasFree && timedOut) {
+      attempt(() => gitFn(['worktree', 'remove', '--force', '--force', path], { cwd }));
+      // Retried while the child still writes: without its directory it can create nothing more.
+      attempt(() => rmSync(path, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }));
+    }
+    if (branchMade) attempt(() => gitFn(['branch', '-D', branch], { cwd }));
+    const left = [
+      pathWasFree && !isFree(path) && path,
+      branchMade && localBranchExists(branch, cwd, gitFn) && `branch ${branch}`,
+    ].filter(Boolean);
+    if (left.length > 0) result.errors.push(`left behind: ${left.join(', ')}. Remove before retrying.`);
+    else if (timedOut) result.errors.push('hint: nothing is left behind; run the same command again.');
+    return false;
+  }
 }
 
 /* ============================================================
@@ -453,8 +554,9 @@ export function runWorktreeNew(opts) {
     if (shouldFetch) {
       result.actions.push(`fetch origin ${base}`);
       if (!dryRun) {
+        const limit = within(FETCH_LIMIT_MS, UNDO_RESERVE_MS);
         try {
-          gitFn(['fetch', 'origin', base], { cwd, timeout: 60_000 });
+          gitFn(['fetch', 'origin', base], { cwd, timeout: limit });
           try {
             if (!existsSync(cacheDir)) {
               mkdirSync(cacheDir, { recursive: true });
@@ -465,7 +567,7 @@ export function runWorktreeNew(opts) {
           }
         } catch (e) {
           result.errors.push(
-            `fetch origin ${base} failed: ${(e.stderr || e.message || '').toString().trim()}`,
+            `fetch origin ${base} failed: ${failureReason(e, limit)}`,
           );
           result.errors.push('hint: check network / origin configuration and retry. (git remote -v)');
           return result;
@@ -513,6 +615,14 @@ export function runWorktreeNew(opts) {
   const matchingWtForBranch = existingWorktrees.find((w) => w.branch === branch);
 
   if (matchingWtForPath && matchingWtForPath.branch === branch) {
+    if (!isCheckedOut(wtPathAbs, gitFn)) {
+      result.errors.push(
+        `worktree ${wtPathRel} is registered, but its checkout is not finished: another run of this ` +
+          `command is at it, or one was killed. Wait for it; if none is running, remove it with ` +
+          `git worktree remove --force --force ${wtPathRel} and retry.`,
+      );
+      return result;
+    }
     // Idempotent: same path + same branch — already registered, proceed to init.
     result.warnings.push(
       `worktree already registered at ${wtPathRel} on branch ${branch} (skipped add — idempotent).`,
@@ -539,30 +649,26 @@ export function runWorktreeNew(opts) {
       );
     }
     result.actions.push(`git worktree add ${wtPathRel} (existing branch ${branch})`);
-    if (!dryRun) {
-      try {
-        gitFn(['worktree', 'add', wtPathAbs, branch], { cwd, timeout: 60_000 });
-      } catch (e) {
-        result.errors.push(
-          `git worktree add failed: ${(e.stderr || e.message || '').toString().trim()}`,
-        );
-        return result;
-      }
+    if (
+      !dryRun &&
+      !addWorktree({ path: wtPathAbs, branch, branchMade: false, cwd, gitFn, result })
+    ) {
+      return result;
     }
   } else {
-    result.actions.push(
-      `git worktree add ${wtPathRel} -b ${branch} ${baseRef}`,
-    );
+    // Two commands rather than `add -b`: git creates a branch or refuses it, so once this one
+    // succeeds the branch is this run's own and a failed add may delete it. After a failed `add -b`
+    // it could as well be the one a parallel run has just made.
+    result.actions.push(`git branch ${branch} ${baseRef}`, `git worktree add ${wtPathRel} ${branch}`);
     if (!dryRun) {
+      const limit = within(QUICK_LIMIT_MS);
       try {
-        gitFn(['worktree', 'add', wtPathAbs, '-b', branch, baseRef], {
-          cwd,
-          timeout: 60_000,
-        });
+        gitFn(['branch', branch, baseRef], { cwd, timeout: limit });
       } catch (e) {
-        result.errors.push(
-          `git worktree add failed: ${(e.stderr || e.message || '').toString().trim()}`,
-        );
+        result.errors.push(`git branch ${branch} failed: ${failureReason(e, limit)}`);
+        return result;
+      }
+      if (!addWorktree({ path: wtPathAbs, branch, branchMade: true, cwd, gitFn, result })) {
         return result;
       }
     }
@@ -577,8 +683,9 @@ export function runWorktreeNew(opts) {
   } else {
     result.actions.push(`node worktree-init.mjs --worktree ${wtPathRel}`);
     if (!dryRun) {
+      const limit = within(INIT_LIMIT_MS, UNDO_RESERVE_MS);
       try {
-        const out = nodeFn([initScript, '--worktree', wtPathAbs], { cwd, timeout: 30_000 });
+        const out = nodeFn([initScript, '--worktree', wtPathAbs], { cwd, timeout: limit });
         // worktree-init prints PLAN.md path on creation — parse for reporting.
         const planMatch = out.match(/PLAN\.md (?:Automatically created|already exists[^:]*): (.+)/);
         if (planMatch) {
@@ -586,8 +693,10 @@ export function runWorktreeNew(opts) {
         }
       } catch (e) {
         result.errors.push(
-          `worktree-init.mjs failed: ${(e.stderr || e.message || '').toString().trim()}`,
+          `worktree-init.mjs failed: ${failureReason(e, limit)}`,
         );
+        // The checkout is complete, so it stays: the same command skips the add and starts here.
+        result.errors.push(`hint: ${wtPathRel} is checked out; run the same command again to finish it.`);
         return result;
       }
     }
@@ -606,7 +715,7 @@ export function runWorktreeNew(opts) {
 export function listSiblingWorktrees(cwd, selfPathAbs, gitFn = defaultGitFn) {
   let out;
   try {
-    out = gitFn(['worktree', 'list', '--porcelain'], { cwd, timeout: 15_000 });
+    out = gitFn(['worktree', 'list', '--porcelain'], { cwd, timeout: within(15_000) });
   } catch {
     return [];
   }

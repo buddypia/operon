@@ -16,6 +16,9 @@ pub(crate) fn working_time_label(worked: Duration) -> Option<String> {
     }
 }
 
+/// Keeps a deadline that has just passed from asking for frames back to back.
+const NEXT_WAKE_FLOOR: Duration = Duration::from_millis(100);
+
 impl OperonApp {
     /// Keeps the working clocks in step with the sessions, once per frame
     /// before anything draws, in the shape of `track_attention`: the map is
@@ -43,6 +46,41 @@ impl OperonApp {
         }
         self.working_since = since;
         self.working_since_epoch = since_epoch;
+    }
+
+    /// How long `logic` may wait for its next frame when nothing happens: the
+    /// nearest thing that only time brings due. Meter, plan usage, port and
+    /// knowledge intervals are all longer than the session reading's, so its
+    /// wake covers them; a toast asks for its own.
+    pub(crate) fn next_wake(&self, focused: bool, now: Instant) -> Duration {
+        // In front the sessions are read this often anyway. A store retry
+        // keeps its cadence behind other windows, and the remote bridge's
+        // requests are only taken in by a frame.
+        if focused || self.store_retry_pending || self.remote_bridge.is_some() {
+            return SESSION_POLL_INTERVAL;
+        }
+        let until = |at: Instant| at.saturating_duration_since(now);
+        let mut wake = until(self.last_session_poll + SESSION_POLL_INTERVAL_UNFOCUSED);
+        // A restore already due is waiting on a launch, whose end wakes a frame.
+        if let Some(at) = self
+            .scheduled_auto_restore
+            .values()
+            .filter(|at| **at > now)
+            .min()
+        {
+            wake = wake.min(until(*at));
+        }
+        // A frame that came too soon for the agent snapshot leaves its change
+        // to the next one, or to the end of a drag.
+        if let Some(at) = self
+            .agent_snapshot_checked
+            .filter(|_| self.agent_snapshot_held && !self.is_any_drag_active())
+        {
+            wake = wake.min(until(
+                at + Duration::from_secs(AGENTS_SNAPSHOT_CHECK_SECONDS),
+            ));
+        }
+        wake.max(NEXT_WAKE_FLOOR)
     }
 
     pub(crate) fn working_time(&self, session_id: Uuid, now: Instant) -> Option<Duration> {

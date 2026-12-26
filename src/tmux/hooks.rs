@@ -192,6 +192,14 @@ pub(crate) fn hook_stdout_answer(provider: CliProvider, event: &str) -> Option<&
     }
 }
 
+/// The shell every generated script runs in, named so that starting it costs one
+/// start. On macOS `/bin/sh` is a launcher that starts the shell
+/// `/private/var/select/sh` names, bash 3.2 in POSIX mode, and an agent waits
+/// for its prompt, stop and permission hooks. On the machine change 381 was
+/// measured on, the launcher took 818–1112 ms (median) and this 58–92 ms; the
+/// shell and its mode are the same.
+const HOOK_SHELL: &str = "/bin/bash --posix";
+
 /// The first thing each generated script does: when the pane was started by
 /// another install, run that install's copy instead (change 362).
 ///
@@ -209,7 +217,7 @@ pub(crate) fn hook_handoff(script_name: &str) -> String {
     // reads this file.
     let parent = ["%/", "*"].concat();
     format!(
-        "{guard}own=\"${{{HOOK_ENDPOINT_ENV}{parent}}}/{script_name}\"\nif [ -n \"${HOOK_ENDPOINT_ENV}\" ] && [ \"$own\" != \"$0\" ] && [ -x \"$own\" ]; then\n  exec /bin/sh \"$own\"\nfi\n",
+        "{guard}own=\"${{{HOOK_ENDPOINT_ENV}{parent}}}/{script_name}\"\nif [ -n \"${HOOK_ENDPOINT_ENV}\" ] && [ \"$own\" != \"$0\" ] && [ -x \"$own\" ]; then\n  exec {HOOK_SHELL} \"$own\"\nfi\n",
         guard = hook_endpoint_guard(),
     )
 }
@@ -321,10 +329,13 @@ esac
     };
     let handoff = hook_handoff(&hook_script_name(provider));
     format!(
-        r#"#!/bin/sh
+        r#"#!{HOOK_SHELL}
 # Operon agent status hook — generated file, rewritten on every launch.
 # Reports this pane's agent state to the Operon that started it. Never fails,
 # never blocks: every path exits 0 and the post is capped at 1.5 seconds.
+if [ -n "$1" ]; then
+  export {HOOK_EVENT_ENV}="$1"
+fi
 {handoff}{foreign}{answer}payload=$({{ command -p cat 2>/dev/null || cat; }})
 if [ -z "$payload" ]; then
 {empty_payload}fi
@@ -386,7 +397,7 @@ exit 0
 /// is not — a settings file that survives Operon being deleted must not break
 /// the agent.
 pub(crate) fn hook_managed_command(script: &Path, provider: CliProvider, event: &str) -> String {
-    let script = script.display();
+    let script = shell_quote(&script.display().to_string());
     let fallback = match hook_stdout_answer(provider, event) {
         Some(answer) => format!(
             "{{ command -p cat 2>/dev/null || cat; }} >/dev/null 2>&1 || :; printf '%s\\n' '{answer}'"
@@ -394,8 +405,53 @@ pub(crate) fn hook_managed_command(script: &Path, provider: CliProvider, event: 
         None => "{ command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :".to_owned(),
     };
     format!(
-        "if [ -x '{script}' ]; then {HOOK_EVENT_ENV}='{event}' /bin/sh '{script}'; else {fallback}; fi"
+        "if [ -x {script} ]; then {HOOK_EVENT_ENV}='{event}' {HOOK_SHELL} {script}; else {fallback}; fi"
     )
+}
+
+/// The first Claude Code that starts a hook's program itself when its entry has
+/// `args`. An older one gives `command` to `/bin/sh`, for which the space in the
+/// data directory's path ends the program's name.
+const CLAUDE_HOOK_ARGS_SINCE: [u32; 3] = [2, 1, 139];
+
+/// Whether every Claude Code on the path is known to take `args`: they share one
+/// settings file, and which of them a pane starts is the person's shell's to say.
+fn claudes_take_hook_args(path: &std::ffi::OsStr) -> bool {
+    let mut found = std::env::split_paths(path)
+        .map(|directory| directory.join(CliProvider::Claude.executable()))
+        .filter(|program| is_executable_file(program))
+        .peekable();
+    found.peek().is_some() && found.all(|program| claude_takes_hook_args(&program))
+}
+
+/// Read off where the program is installed, without starting it: npm keeps a
+/// `package.json` beside it, and every other installer names the file or its
+/// folder after the version. One that says neither is taken for an old one,
+/// since every version understands the shell's form.
+pub(crate) fn claude_takes_hook_args(program: &Path) -> bool {
+    let Ok(program) = fs::canonicalize(program) else {
+        return false;
+    };
+    let version_of = |text: &str| -> Option<[u32; 3]> {
+        let parts: Option<Vec<u32>> = text.split('.').map(|part| part.parse().ok()).collect();
+        parts?.try_into().ok()
+    };
+    let package = program.ancestors().skip(1).take(2).find_map(|folder| {
+        let raw = fs::read(folder.join("package.json")).ok()?;
+        let package: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        let ours = package["name"]
+            .as_str()?
+            .starts_with("@anthropic-ai/claude-code");
+        ours.then(|| package["version"].as_str().and_then(version_of))
+    });
+    let version = package.unwrap_or_else(|| {
+        program
+            .ancestors()
+            .take(2)
+            .filter_map(|path| path.file_name()?.to_str())
+            .find_map(version_of)
+    });
+    version.is_some_and(|version| version >= CLAUDE_HOOK_ARGS_SINCE)
 }
 
 // ── what a settings file looks like after an install ────────────────────────
@@ -467,6 +523,8 @@ pub(crate) struct HookSettings {
     pub(crate) auto_rename_tab_on_worktree: bool,
     #[serde(default = "default_true")]
     pub(crate) auto_sync_worktree_path: bool,
+    #[serde(default)]
+    pub(crate) inherit_tab_folder: bool,
     #[serde(default = "default_true")]
     pub(crate) shorten_branch_tab_name: bool,
     #[serde(default)]
@@ -481,6 +539,7 @@ impl Default for HookSettings {
             setup_completed: false,
             auto_rename_tab_on_worktree: true,
             auto_sync_worktree_path: true,
+            inherit_tab_folder: false,
             shorten_branch_tab_name: true,
             statusline_mode: StatusLineMode::TelemetrySilent,
         }
@@ -525,6 +584,23 @@ fn ensure_hook_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Puts a script in place with its execute bit already on. An agent starts these
+/// by their path at any moment, so one that lands first and is made executable
+/// after is a hook that fails to start in between.
+pub(crate) fn write_script_atomically(path: &Path, content: &str) -> Result<()> {
+    write_file_atomically_with_sync(
+        path,
+        content.as_bytes(),
+        |file| {
+            file.set_permissions(fs::Permissions::from_mode(0o755))?;
+            file.sync_all()
+        },
+        |directory| directory.sync_all(),
+    )?
+    .accept_best_effort_dir_sync();
+    Ok(())
+}
+
 /// Writes the managed script, its endpoint file, and the directory that holds
 /// them. The script is rewritten unconditionally: it is generated, and a stale
 /// copy from an older build is exactly what the file name match cannot catch.
@@ -540,24 +616,18 @@ pub(crate) fn write_hook_runtime(
     let _ = fs::set_permissions(&endpoint, fs::Permissions::from_mode(0o600));
     for provider in providers {
         let script = hook_script_path(data_file, *provider);
-        write_file_atomically(&script, hook_script(*provider).as_bytes())?
-            .accept_best_effort_dir_sync();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        write_script_atomically(&script, &hook_script(*provider))?;
     }
     if providers.contains(&CliProvider::Claude) {
         let reader = statusline_script_path(data_file);
-        write_file_atomically(&reader, statusline_script().as_bytes())?
-            .accept_best_effort_dir_sync();
-        fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
+        write_script_atomically(&reader, &statusline_script())?;
     }
     if providers.contains(&CliProvider::Gemini) {
         let reader = antigravity_statusline_script_path(data_file);
-        write_file_atomically(
+        write_script_atomically(
             &reader,
-            antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None).as_bytes(),
-        )?
-        .accept_best_effort_dir_sync();
-        fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
+            &antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None),
+        )?;
     }
     Ok(())
 }
@@ -778,11 +848,15 @@ fn stable_hooks_enabled(stable_data_file: &Path) -> bool {
 /// The Claude Code and Codex shape: `hooks.<Event>` is an array of groups, and a
 /// group holds handlers. Ours goes on the end, so no existing group's index
 /// moves — which matters to Codex, whose trust keys are indexed.
+///
+/// With `takes_args` the entry names the script and its event, and the CLI
+/// starts it with no shell in between.
 fn install_event_groups(
     settings: &mut serde_json::Map<String, serde_json::Value>,
     provider: CliProvider,
     script: &Path,
     remove_only: bool,
+    takes_args: bool,
 ) -> Vec<(String, usize, usize)> {
     let marker = hook_command_marker(provider);
     let mut events = match settings.remove("hooks") {
@@ -793,10 +867,15 @@ fn install_event_groups(
     let mut written = Vec::new();
     if !remove_only {
         for (event, needs_matcher) in hook_events(provider) {
-            let handler = managed_handler(
-                hook_managed_command(script, provider, event),
-                hook_runs_async(provider, event),
-            );
+            let command = if takes_args {
+                script.display().to_string()
+            } else {
+                hook_managed_command(script, provider, event)
+            };
+            let mut handler = managed_handler(command, hook_runs_async(provider, event));
+            if takes_args {
+                handler["args"] = serde_json::json!([event]);
+            }
             let group = if *needs_matcher {
                 serde_json::json!({ "matcher": "*", "hooks": [handler] })
             } else {
@@ -993,6 +1072,7 @@ pub(crate) fn install_claude_hooks(data_file: &Path, root: &Path, remove_only: b
         remove_only,
         StatusLineMode::TelemetrySilent,
         true,
+        true,
     )?;
     Ok(())
 }
@@ -1003,6 +1083,7 @@ pub(crate) fn install_claude_hooks_with_mode(
     remove_only: bool,
     mode: StatusLineMode,
     write_script: bool,
+    takes_args: bool,
 ) -> Result<StatusLineInstallState> {
     let path = claude_settings_in(root);
     if remove_only && !path.exists() {
@@ -1013,7 +1094,13 @@ pub(crate) fn install_claude_hooks_with_mode(
     }
     let script = hook_script_path(data_file, CliProvider::Claude);
     let mut settings = read_json_object(&path)?;
-    install_event_groups(&mut settings, CliProvider::Claude, &script, remove_only);
+    install_event_groups(
+        &mut settings,
+        CliProvider::Claude,
+        &script,
+        remove_only,
+        takes_args,
+    );
     // The usage reader rides in the same file, in a slot of its own, and is
     // never put back once the person has taken it out. What says it was ever
     // here is a marker for this file alone: one marker for every folder kept
@@ -1038,8 +1125,7 @@ pub(crate) fn install_claude_hooks_with_mode(
         if let Some((script_mode, wrapped_cmd)) = script_to_write {
             let content = statusline_script_for(script_mode, wrapped_cmd.as_deref());
             ensure_hook_directory(&reader)?;
-            write_file_atomically(&reader, content.as_bytes())?.accept_best_effort_dir_sync();
-            fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
+            write_script_atomically(&reader, &content)?;
         }
     }
     write_json_object(&path, &settings)?;
@@ -1078,8 +1164,11 @@ fn command_is_operon_statusline(command: &str) -> bool {
         || command.contains(&format!("{HOOK_DIRECTORY}/"))
 }
 
-fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+/// Claude Code and Antigravity give the command to a shell, and the data
+/// directory's path has a space in it (`Application Support`): bare, it names a
+/// program that is not there, and the reader never runs.
+pub(crate) fn statusline_command(script: &Path) -> String {
+    shell_quote(&script.display().to_string())
 }
 
 /// Manages one `statusLine` JSON slot (Claude Code or Antigravity) across all
@@ -1118,7 +1207,7 @@ fn manage_statusline_slot(
             obj.insert("type".to_owned(), serde_json::json!("command"));
             obj.insert(
                 "command".to_owned(),
-                serde_json::json!(script.display().to_string()),
+                serde_json::json!(statusline_command(script)),
             );
             obj.entry("enabled".to_owned())
                 .or_insert(serde_json::json!(true));
@@ -1134,7 +1223,7 @@ fn manage_statusline_slot(
         } else {
             serde_json::json!({
                 "type": "command",
-                "command": script.display().to_string(),
+                "command": statusline_command(script),
             })
         }
     };
@@ -1149,6 +1238,28 @@ fn manage_statusline_slot(
             settings.remove("statusLine");
         }
         return (StatusLineInstallState::Off, None);
+    }
+    // An older build wrote the path bare.
+    if slot == StatusLineSlot::Ours {
+        settings["statusLine"]["command"] = statusline_command(script).into();
+    } else if let Some(line) = existing_cmd
+        .as_ref()
+        .filter(|line| command_is_operon_statusline(line))
+    {
+        // The person's own line has the reader in it, which goes on saying what
+        // the mode has it say.
+        let wrapped = saved_original
+            .as_ref()
+            .and_then(|original| original["command"].as_str())
+            .map(str::to_owned);
+        let mode = match (mode, &wrapped) {
+            (StatusLineMode::WrapExisting, None) => StatusLineMode::TelemetrySilent,
+            _ => mode,
+        };
+        return (
+            StatusLineInstallState::UserOwned(line.clone()),
+            Some((mode, wrapped)),
+        );
     }
 
     match mode {
@@ -1166,7 +1277,7 @@ fn manage_statusline_slot(
                     return (StatusLineInstallState::UserOwned(cmd), None);
                 }
                 if is_antigravity {
-                    settings.insert("statusLine".to_owned(), make_entry(None, true));
+                    settings["statusLine"]["stack_with_default"] = true.into();
                 }
                 return (
                     StatusLineInstallState::Installed,
@@ -1201,7 +1312,7 @@ fn manage_statusline_slot(
                     return (StatusLineInstallState::UserOwned(cmd), None);
                 }
                 if is_antigravity {
-                    settings.insert("statusLine".to_owned(), make_entry(None, false));
+                    settings["statusLine"]["stack_with_default"] = false.into();
                 }
                 return (
                     StatusLineInstallState::Installed,
@@ -2485,7 +2596,13 @@ pub(crate) fn install_codex_hooks(
     }
     let script = hook_script_path(data_file, CliProvider::Codex);
     let mut settings = read_json_object(&hooks_path)?;
-    let written = install_event_groups(&mut settings, CliProvider::Codex, &script, remove_only);
+    let written = install_event_groups(
+        &mut settings,
+        CliProvider::Codex,
+        &script,
+        remove_only,
+        false,
+    );
     write_json_object(&hooks_path, &settings)?;
 
     let mut keys = Vec::new();
@@ -2646,8 +2763,7 @@ pub(crate) fn install_antigravity_hooks_with_mode(
     if let Some((script_mode, wrapped_cmd)) = script_to_write {
         let content = antigravity_statusline_script_for(script_mode, wrapped_cmd.as_deref());
         ensure_hook_directory(&reader)?;
-        write_file_atomically(&reader, content.as_bytes())?.accept_best_effort_dir_sync();
-        fs::set_permissions(&reader, fs::Permissions::from_mode(0o755))?;
+        write_script_atomically(&reader, &content)?;
     }
     write_json_object(&agy_settings_path, &agy_settings)?;
     if statusline_slot(&agy_settings, &reader, false) == StatusLineSlot::Ours {
@@ -2681,7 +2797,7 @@ pub(crate) fn install_grok_hooks(data_file: &Path, root: &Path, remove_only: boo
     }
     let script = hook_script_path(data_file, CliProvider::Grok);
     let mut settings = serde_json::Map::new();
-    install_event_groups(&mut settings, CliProvider::Grok, &script, false);
+    install_event_groups(&mut settings, CliProvider::Grok, &script, false, false);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -2718,7 +2834,7 @@ pub(crate) fn apply_hooks(
 ) -> (Vec<HookInstall>, Vec<String>) {
     let mut settings = load_hook_settings(data_file);
     settings.enabled = enabled;
-    apply_hooks_with_settings(data_file, home, socket, tools, &settings, accounts)
+    apply_hooks_with_settings(data_file, home, socket, tools, &settings, accounts, None)
 }
 
 pub(crate) fn apply_hooks_with_settings(
@@ -2728,11 +2844,13 @@ pub(crate) fn apply_hooks_with_settings(
     tools: &ToolStatus,
     desired: &HookSettings,
     accounts: &AgentAccounts,
+    command_path: Option<&std::ffi::OsStr>,
 ) -> (Vec<HookInstall>, Vec<String>) {
     if suite_would_touch_the_real_home(home) {
         return (Vec::new(), Vec::new());
     }
     let enabled = desired.enabled;
+    let claude_takes_args = command_path.is_some_and(claudes_take_hook_args);
     let providers = [
         CliProvider::Codex,
         CliProvider::Claude,
@@ -2796,6 +2914,7 @@ pub(crate) fn apply_hooks_with_settings(
                         remove_only,
                         desired.statusline_mode,
                         root_index == 0,
+                        claude_takes_args,
                     ) {
                         Ok(sl_state) => {
                             if root_index == 0 {
@@ -3614,7 +3733,7 @@ pub(crate) fn hooked_turn_ended_on_screen(
 }
 
 /// One of Claude's usage windows, as its status line reports it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct UsageWindow {
     /// How much of the window is spent, 0 to 100.
     pub(crate) used_percent: f32,
@@ -3622,11 +3741,24 @@ pub(crate) struct UsageWindow {
     pub(crate) resets_at: Option<u64>,
 }
 
-/// What Claude Code has said about the account's limits.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One named quota bucket (e.g. Antigravity's `gemini-5h`, `gemini-weekly`, `3p-weekly`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QuotaBucket {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    pub(crate) pool: Option<String>,
+    pub(crate) window: UsageWindow,
+}
+
+/// What a CLI has said about the account's limits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RateLimits {
     pub(crate) five_hour: Option<UsageWindow>,
     pub(crate) seven_day: Option<UsageWindow>,
+    #[serde(default)]
+    pub(crate) buckets: Vec<QuotaBucket>,
+    #[serde(default)]
+    pub(crate) plan_tier: Option<String>,
 }
 
 /// Read the limits out of a status-line payload.
@@ -3648,6 +3780,8 @@ pub(crate) fn parse_rate_limits(payload: &serde_json::Value) -> Option<RateLimit
             return Some(RateLimits {
                 five_hour,
                 seven_day,
+                buckets: Vec::new(),
+                plan_tier: None,
             });
         }
     }
@@ -3655,53 +3789,130 @@ pub(crate) fn parse_rate_limits(payload: &serde_json::Value) -> Option<RateLimit
 }
 
 /// Read Antigravity CLI's `quota` map into `RateLimits`.
-/// Each bucket reports `remaining_fraction` (0.0..=1.0) and optional
-/// `reset_in_seconds` / `reset_time`.
+/// Each bucket reports `remaining_fraction` (0.0..=1.0) or `used_percentage`,
+/// plus optional `reset_in_seconds` (`> 0`) / `reset_time` (epoch or ISO-8601).
 pub(crate) fn parse_antigravity_quota(payload: &serde_json::Value) -> Option<RateLimits> {
     let quota = payload.get("quota")?.as_object()?;
-    let mut five_hour: Option<UsageWindow> = None;
-    let mut seven_day: Option<UsageWindow> = None;
-    let mut unnamed: Vec<UsageWindow> = Vec::new();
     let current = now();
+    let plan_tier = payload
+        .get("plan_tier")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .map(str::to_owned);
+
+    let mut buckets: Vec<QuotaBucket> = Vec::new();
+    let mut primary_five: Option<UsageWindow> = None;
+    let mut primary_seven: Option<UsageWindow> = None;
+    let mut primary_other: Vec<UsageWindow> = Vec::new();
+    let mut fallback_five: Option<UsageWindow> = None;
+    let mut fallback_seven: Option<UsageWindow> = None;
+    let mut fallback_other: Vec<UsageWindow> = Vec::new();
+
     for (bucket_name, bucket) in quota {
         if bucket.get("disabled").and_then(serde_json::Value::as_bool) == Some(true) {
             continue;
         }
-        let Some(remaining) = bucket
+        let used_percent = if let Some(remaining) = bucket
             .get("remaining_fraction")
             .and_then(serde_json::Value::as_f64)
-        else {
+        {
+            ((1.0 - remaining) * 100.0).clamp(0.0, 100.0) as f32
+        } else if let Some(used) = bucket
+            .get("used_percentage")
+            .and_then(serde_json::Value::as_f64)
+        {
+            used.clamp(0.0, 100.0) as f32
+        } else {
             continue;
         };
-        let used_percent = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0) as f32;
+        // Antigravity sends `reset_in_seconds: 0` when no countdown is active;
+        // turning 0 into `Some(now)` would mark the bucket as already reset.
         let resets_at = bucket
             .get("reset_in_seconds")
             .and_then(serde_json::Value::as_u64)
+            .filter(|secs| *secs > 0)
             .map(|secs| current.saturating_add(secs))
-            .or_else(|| {
-                bucket.get("reset_time").and_then(|value| {
-                    value
-                        .as_u64()
-                        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-                })
-            });
+            .or_else(|| bucket.get("reset_time").and_then(parse_reset_timestamp));
         let window = UsageWindow {
             used_percent,
             resets_at,
         };
-        let key = bucket_name.to_ascii_lowercase();
-        if key.contains("5h") || key.contains("five") || key.contains("hour") {
-            if five_hour.is_none_or(|prev| window.used_percent > prev.used_percent) {
-                five_hour = Some(window);
+        let key_lower = bucket_name.to_ascii_lowercase();
+        let is_3p = key_lower.starts_with("3p-");
+        let pool = Some(if is_3p { "Claude/GPT" } else { "Gemini" }.to_owned());
+        let label = match key_lower.as_str() {
+            "gemini-5h" | "3p-5h" | "five-hour" | "five_hour" => "5h".to_owned(),
+            "gemini-weekly" | "3p-weekly" | "seven-day" | "seven_day" => "7d".to_owned(),
+            _ => {
+                if let Some(rest) = bucket_name.strip_prefix("gemini-") {
+                    rest.to_owned()
+                } else if let Some(rest) = bucket_name.strip_prefix("3p-") {
+                    rest.to_owned()
+                } else {
+                    bucket_name.clone()
+                }
             }
-        } else if key.contains("7d") || key.contains("week") || key.contains("seven") {
-            if seven_day.is_none_or(|prev| window.used_percent > prev.used_percent) {
-                seven_day = Some(window);
+        };
+        buckets.push(QuotaBucket {
+            key: bucket_name.clone(),
+            label,
+            pool,
+            window,
+        });
+        let is_five =
+            key_lower.contains("5h") || key_lower.contains("five") || key_lower.contains("hour");
+        let is_seven =
+            key_lower.contains("7d") || key_lower.contains("week") || key_lower.contains("seven");
+        if is_3p {
+            if is_five {
+                if fallback_five.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                    fallback_five = Some(window);
+                }
+            } else if is_seven {
+                if fallback_seven.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                    fallback_seven = Some(window);
+                }
+            } else {
+                fallback_other.push(window);
+            }
+        } else if is_five {
+            if primary_five.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                primary_five = Some(window);
+            }
+        } else if is_seven {
+            if primary_seven.is_none_or(|prev| window.used_percent > prev.used_percent) {
+                primary_seven = Some(window);
             }
         } else {
-            unnamed.push(window);
+            primary_other.push(window);
         }
     }
+    if buckets.is_empty() {
+        return None;
+    }
+    fn bucket_rank(b: &QuotaBucket) -> (u8, u8, &str) {
+        let pool_rank = if b.pool.as_deref() == Some("Claude/GPT") {
+            1u8
+        } else {
+            0u8
+        };
+        let slot_rank = match b.label.as_str() {
+            "5h" => 0u8,
+            "7d" => 1u8,
+            _ => 2u8,
+        };
+        (pool_rank, slot_rank, b.key.as_str())
+    }
+    buckets.sort_by(|a, b| bucket_rank(a).cmp(&bucket_rank(b)));
+
+    let has_primary =
+        primary_five.is_some() || primary_seven.is_some() || !primary_other.is_empty();
+    let (mut five_hour, mut seven_day, mut unnamed) = if has_primary {
+        (primary_five, primary_seven, primary_other)
+    } else {
+        (fallback_five, fallback_seven, fallback_other)
+    };
     if five_hour.is_none() && seven_day.is_none() {
         unnamed.sort_by(|a, b| b.used_percent.total_cmp(&a.used_percent));
         five_hour = unnamed.first().copied();
@@ -3713,6 +3924,8 @@ pub(crate) fn parse_antigravity_quota(payload: &serde_json::Value) -> Option<Rat
     Some(RateLimits {
         five_hour,
         seven_day,
+        buckets,
+        plan_tier,
     })
 }
 
@@ -3722,12 +3935,8 @@ fn parse_usage_window(window: Option<&serde_json::Value>) -> Option<UsageWindow>
         .get("used_percentage")
         .or_else(|| window.get("utilization"))
         .and_then(serde_json::Value::as_f64)?;
-    // `resets_at` is epoch seconds today and was a string in older versions.
-    let resets_at = window.get("resets_at").and_then(|value| {
-        value
-            .as_u64()
-            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-    });
+    // Accept epoch seconds (number or numeric string) and ISO-8601 strings.
+    let resets_at = window.get("resets_at").and_then(parse_reset_timestamp);
     Some(UsageWindow {
         used_percent: used.clamp(0.0, 100.0) as f32,
         resets_at,
@@ -3870,8 +4079,8 @@ pub(crate) fn statusline_script_for(mode: StatusLineMode, wrapped_command: Optio
     let output_block = match (mode, wrapped_command) {
         (StatusLineMode::OperonDisplay, _) => posix_statusline_display_block(false),
         (StatusLineMode::WrapExisting, Some(cmd)) if !cmd.is_empty() => {
-            let quoted = shell_single_quote(cmd);
-            format!("printf '%s' \"$payload\" | /bin/sh -c {quoted}\n")
+            let quoted = shell_quote(cmd);
+            format!("printf '%s' \"$payload\" | {HOOK_SHELL} -c {quoted}\n")
         }
         _ => String::new(),
     };
@@ -3881,7 +4090,7 @@ pub(crate) fn statusline_script_for(mode: StatusLineMode, wrapped_command: Optio
         "--connect-timeout 0.5 --max-time 1.5"
     };
     format!(
-        r#"#!/bin/sh
+        r#"#!{HOOK_SHELL}
 # Operon usage reader — generated file, rewritten on every launch.
 # Reads the rate limits and worktree context Claude Code already reports and
 # forwards them to the Operon that started this pane. Never fails, never blocks.
@@ -3918,6 +4127,24 @@ if [ "$should_post" -eq 1 ]; then
         printf '%s\n' "$wt_sig" > "$wt_stamp" 2>/dev/null || :
       fi
     fi
+    # Bypass the throttle whenever rate_limits changes so plan updates arrive promptly.
+    rl_sig=''
+    case "$payload" in
+      *'"rate_limits"'*)
+        rl_sec=${{payload#*\"rate_limits\":}}
+        rl_sig=${{rl_sec%%\}}\}}*}}
+        ;;
+    esac
+    rl_stamp="${{TMPDIR:-/tmp}}/operon-statusline-${HOOK_SESSION_ENV}.rl"
+    rl_changed=0
+    if [ -n "$rl_sig" ]; then
+      old_rl=''
+      [ -r "$rl_stamp" ] && read -r old_rl < "$rl_stamp" 2>/dev/null
+      if [ "$rl_sig" != "$old_rl" ]; then
+        rl_changed=1
+        printf '%s\n' "$rl_sig" > "$rl_stamp" 2>/dev/null || :
+      fi
+    fi
     # The clock comes out of the payload, so the throttle spawns nothing.
     now=${{payload#*\"total_duration_ms\":}}
     if [ "$now" = "$payload" ]; then
@@ -3933,7 +4160,7 @@ if [ "$should_post" -eq 1 ]; then
       case "$last" in ''|*[!0-9]*) last=0 ;; esac
     fi
     do_post=1
-    if [ "$wt_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ "$now" -ge "$last" ] && [ $((now - last)) -lt {STATUSLINE_MIN_POST_INTERVAL_MS} ]; then
+    if [ "$wt_changed" -eq 0 ] && [ "$rl_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ "$now" -ge "$last" ] && [ $((now - last)) -lt {STATUSLINE_MIN_POST_INTERVAL_MS} ]; then
       do_post=0
     fi
     if [ "$do_post" -eq 1 ]; then
@@ -3960,8 +4187,8 @@ pub(crate) fn antigravity_statusline_script_for(
     let output_block = match (mode, wrapped_command) {
         (StatusLineMode::OperonDisplay, _) => posix_statusline_display_block(true),
         (StatusLineMode::WrapExisting, Some(cmd)) if !cmd.is_empty() => {
-            let quoted = shell_single_quote(cmd);
-            format!("printf '%s' \"$payload\" | /bin/sh -c {quoted}\n")
+            let quoted = shell_quote(cmd);
+            format!("printf '%s' \"$payload\" | {HOOK_SHELL} -c {quoted}\n")
         }
         _ => String::new(),
     };
@@ -3971,7 +4198,7 @@ pub(crate) fn antigravity_statusline_script_for(
         "--connect-timeout 0.5 --max-time 1.5"
     };
     format!(
-        r#"#!/bin/sh
+        r#"#!{HOOK_SHELL}
 # Operon Antigravity statusLine reader — generated file, rewritten on launch.
 # Reads quota, context, and cwd reported by Antigravity CLI and forwards them
 # to the Operon that started this pane. Never fails, never blocks.
@@ -4003,6 +4230,24 @@ if [ "$should_post" -eq 1 ]; then
         printf '%s\n' "$cwd_sig" > "$cwd_stamp" 2>/dev/null || :
       fi
     fi
+    # Bypass the throttle whenever quota changes so plan updates arrive promptly.
+    q_sig=''
+    case "$payload" in
+      *'"quota"'*)
+        q_sec=${{payload#*\"quota\":}}
+        q_sig=${{q_sec%%\}}\}}*}}
+        ;;
+    esac
+    q_stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}.q"
+    q_changed=0
+    if [ -n "$q_sig" ]; then
+      old_q=''
+      [ -r "$q_stamp" ] && read -r old_q < "$q_stamp" 2>/dev/null
+      if [ "$q_sig" != "$old_q" ]; then
+        q_changed=1
+        printf '%s\n' "$q_sig" > "$q_stamp" 2>/dev/null || :
+      fi
+    fi
     stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}"
     now=$(command -p date +%s 2>/dev/null || date +%s 2>/dev/null || printf '0')
     case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -4012,7 +4257,7 @@ if [ "$should_post" -eq 1 ]; then
       case "$last" in ''|*[!0-9]*) last=0 ;; esac
     fi
     do_post=1
-    if [ "$cwd_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ $((now - last)) -lt 15 ]; then
+    if [ "$cwd_changed" -eq 0 ] && [ "$q_changed" -eq 0 ] && [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ $((now - last)) -lt 15 ]; then
       do_post=0
     fi
     if [ "$do_post" -eq 1 ]; then
@@ -4044,7 +4289,8 @@ pub(crate) fn antigravity_statusline_script_path(data_file: &Path) -> PathBuf {
 /// Three answers, and the third is the one worth having: a slot holding
 /// somebody else's command is never taken, and an **empty** slot that Operon
 /// has filled before means the person emptied it deliberately. Without that
-/// second fact, every launch would put back what they had just removed.
+/// second fact, every launch would put back what they had just removed. A line
+/// of the person's own that has the reader in it is somebody else's too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatusLineSlot {
     Free,
@@ -4066,7 +4312,9 @@ pub(crate) fn statusline_slot(
     };
     let command = entry.get("command").and_then(serde_json::Value::as_str);
     match command {
-        Some(command) if command.contains(&script.display().to_string()) => StatusLineSlot::Ours,
+        Some(command) if command == statusline_command(script) => StatusLineSlot::Ours,
+        // What an older build wrote.
+        Some(command) if command == script.display().to_string() => StatusLineSlot::Ours,
         Some(_) => StatusLineSlot::Theirs,
         None => {
             if installed_before {
@@ -4099,7 +4347,7 @@ pub(crate) fn apply_statusline(
                 "statusLine".to_owned(),
                 serde_json::json!({
                     "type": "command",
-                    "command": script.display().to_string(),
+                    "command": statusline_command(script),
                 }),
             );
             true

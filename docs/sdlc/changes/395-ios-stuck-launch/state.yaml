@@ -1,0 +1,27 @@
+# Change 395. 終了しきれないアプリが iPhone での次の起動を塞ぐ
+#
+# Reported by the person (2026-12-24): the iPhone app is a black screen without a
+# log. Two Runs started at 17:15:50 and 17:15:51 and took process 80279; the second
+# was refused, "tried to attach to process already being debugged". The process
+# ended and debugserver 80283 kept it, so four launches from 18:04 to 18:15 were
+# never answered. Stopping 80283 let the waiting launch through at once.
+#
+# Not changed: the double Run itself, which is Xcode's. The run after it, or the
+# end of the one before, now clears what it leaves.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "settings"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

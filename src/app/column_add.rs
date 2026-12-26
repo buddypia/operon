@@ -217,11 +217,26 @@ impl OperonApp {
             self.select_workspace_project(project_id);
         }
         self.notice_briefly(notice);
-        if !self.session_arrangement.unfolded.contains(&project_id) {
-            // Says so itself when the order file cannot be written.
-            self.toggle_project_fold(project_id);
-        }
+        self.show_added_project(project_id);
+        // Unfolds it, and the group a registered one is filed in. Says so
+        // itself when the order file cannot be written.
+        self.reveal_in_column(session_crumb::CrumbStep::Project(project_id));
         Some(project_id)
+    }
+
+    /// Puts a project just added on screen in the column (change 384): a
+    /// filter lists only projects with a matching session, so one that leaves
+    /// this project out is cleared, and the column scrolls to it.
+    pub(crate) fn show_added_project(&mut self, project: Uuid) {
+        if self.has_session_filters()
+            && !self
+                .project_tab_sessions(project)
+                .iter()
+                .any(|session| self.session_matches_filters(session))
+        {
+            self.clear_session_filters();
+        }
+        self.column_reveal = Some(project);
     }
 }
 

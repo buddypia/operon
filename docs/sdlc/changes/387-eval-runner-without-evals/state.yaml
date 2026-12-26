@@ -1,0 +1,46 @@
+# The state of change 387. The template, with every field's meaning, is
+# docs/sdlc/templates/state.yaml.
+#
+# Commit b27e4b7 (2026-12-04) removed the evals and most of the agents'
+# documents, and left what ran or named them.
+#
+# 1. scripts/run-evals.sh had no evals/ to read and ended at once, while 13
+#    tests of it and part of a fourteenth ran on every push. They are gone, with
+#    its places on the trunk allowlist and the permission list. It can be read
+#    back with `git show 2f7668f:scripts/run-evals.sh`.
+# 2. Some sixty comments still cite the removed documents. They say why a line
+#    is there, so they stay, and AGENTS.md says where to read what they cite.
+#
+# Not here: the `evals` metric and its band, which count nothing and stay at 0.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "1 3"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "none"
+  remaining: "none"
+
+resume: "Written in PR #98, and landed on top of change 388 by the pull request that joins #98 and #99."
+
+contract:
+  three-gates: "machine passed fmt, clippy, the suite and the landing check passed in CI on 3f51832 (PR #98); on top of change 388, fmt and clippy are clean and CI runs the suite on the head that lands"
+  bands: "machine passed bash scripts/check-bands.sh exits 0"
+  release-binary: "machine passed no: only a script, two allowlists, documents, src/tests.rs and this directory change"
+  guards-verified-by-mutation: "machine passed 2 of 2 caught on Linux, and on macOS on top of change 388: python3 docs/sdlc/changes/387-eval-runner-without-evals/mutations.py"
+  approval: "human passed Jun, 2026-12-24, answering the list of open changes that named this pull request (#98) and said it touches the paused gate configuration: '다 진행해줘'"
+
+sets:
+  status: "planning ready in-progress reviewing done awaiting-user blocked failed archived"
+  autonomy: "full supervised paused"
+  risk: "high medium low"
+  readiness: "go conditional no-go pending"
+  screen: "approved pending n/a"
+  remaining: "pending none filed"
+  kind: "machine human"
+  verdict: "pending passed waived"

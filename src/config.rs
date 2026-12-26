@@ -154,8 +154,13 @@ pub(crate) const SIDEBAR_ROW_GAP: f32 = 4.0;
 /// the row is `CONTROL_HEIGHT` tall (change 320).
 pub(crate) const SIDEBAR_ROW_PAD_Y: f32 = 6.0;
 /// How far a session row's mark sits from its project block's left edge: under
-/// the project's name, past the disclosure (change 320).
-pub(crate) const SIDEBAR_ROW_INDENT: f32 = 42.0;
+/// the project's name, past the disclosure (24px), gap (4px), icon badge (18px),
+/// and gap (4px) (change 320, updated for change 406).
+pub(crate) const SIDEBAR_ROW_INDENT: f32 = 50.0;
+/// Edge of a project or group icon badge in the left session column (change 406).
+pub(crate) const PROJECT_ICON_SIZE: f32 = 18.0;
+/// Edge of a project icon badge in the project detail header (change 406).
+pub(crate) const PROJECT_DETAIL_ICON_SIZE: f32 = 28.0;
 /// Width of the pin slot drawn in the left gutter before a pinned session's
 /// mark, keeping every row's agent mark aligned at `SIDEBAR_ROW_INDENT` (change 321).
 pub(crate) const SESSION_PIN_SLOT_W: f32 = 14.0;
@@ -556,6 +561,10 @@ pub(crate) const COLUMN_DRAG_EDGE: f32 = 32.0;
 /// How far the session column scrolls per frame while a drag is held at its
 /// edge.
 pub(crate) const COLUMN_DRAG_SCROLL_STEP: f32 = 12.0;
+/// The least room the session page's column keeps below its last row, so a
+/// full one still has a place to drop below the last project or group, and
+/// for the empty space's menu (change 384).
+pub(crate) const COLUMN_TAIL_H: f32 = 24.0;
 /// How tall a note is in the review pane, in multiples of one monospace line.
 /// The pane's rows are no longer all one height, and this is the other one.
 pub(crate) const DIFF_COMMENT_ROW_LINES: f32 = 5.0;
@@ -896,3 +905,16 @@ pub(crate) const MAX_CACHED_DIFF_ROW_GALLEYS: usize = 4096;
 /// blocks outside the scroll viewport instead of laying out and painting the
 /// entire file on every frame (change 322).
 pub(crate) const MARKDOWN_VIEWPORT_CULL_THRESHOLD: usize = 32;
+
+/// Sidecar storing per-project and per-group icon & colour choices (change 406).
+pub(crate) const PROJECT_APPEARANCE_FILE_NAME: &str = "project-appearance.json";
+/// Maximum bytes read from `project-appearance.json` before treating it as unreadable.
+pub(crate) const PROJECT_APPEARANCE_FILE_MAX_BYTES: u64 = 512 * 1024;
+/// Directory beside the store holding normalized user-uploaded icon PNGs.
+pub(crate) const CUSTOM_ICONS_DIRECTORY: &str = "custom-icons";
+/// Upper bound on a user-uploaded icon image file (10 MiB).
+pub(crate) const CUSTOM_ICON_UPLOAD_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Reject absurdly large pixel dimensions before decoding/resizing.
+pub(crate) const CUSTOM_ICON_MAX_DIMENSION: u32 = 8_192;
+/// Normalized edge length (px) for uploaded icon PNGs and bundled art icons.
+pub(crate) const CUSTOM_ICON_NORMALIZED_SIZE: u32 = 128;

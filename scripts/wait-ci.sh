@@ -17,9 +17,13 @@
 #
 # The workflow is the one scripts/ci-verified.sh and the merge gate ask about.
 #
+# A run that failed only because GitHub had no runner for a job is started again
+# and watched on (change 400); scripts/rerun-unstarted.py says which those are.
+#
 #   OPERON_CI_APPEAR_SECONDS  how long a run may take to appear (default 180)
 #   OPERON_CI_POLL_SECONDS    pause between asks while it has not (default 5)
-#   OPERON_CI_WATCH_SECONDS   how long the run may take once it has (default 3600)
+#   OPERON_CI_WATCH_SECONDS   how long one attempt of the run may take once it has
+#                             (default 3600)
 set -uo pipefail
 
 workflow=ci.yml
@@ -55,11 +59,18 @@ while :; do
 done
 
 echo "watching $workflow run $run on ${sha:0:12}"
-bash "$here/run-bounded.sh" "$watch" gh run watch "$run" --exit-status >/dev/null 2>&1
-status=$?
-case "$status" in
-  0) echo "CI passed on ${sha:0:12} (run $run)"; exit 0 ;;
-  124) echo "CI run $run did not finish in ${watch}s"; exit 1 ;;
-  *) echo "CI failed on ${sha:0:12} (run $run): gh run view $run --log-failed"; exit 1 ;;
-esac
+while :; do
+  bash "$here/run-bounded.sh" "$watch" gh run watch "$run" --exit-status >/dev/null 2>&1
+  case "$?" in
+    0) echo "CI passed on ${sha:0:12} (run $run)"; exit 0 ;;
+    124) echo "CI run $run did not finish in ${watch}s"; exit 1 ;;
+  esac
+  # Ends: the script stops starting a run again after a number of attempts.
+  why=$(bash "$here/run-bounded.sh" 120 python3 "$here/rerun-unstarted.py" --run "$run" 2>&1)
+  again=$?
+  [ -z "$why" ] || printf '%s\n' "$why" | tail -n 3
+  [ "$again" -eq 0 ] && { sleep "$poll"; continue; }
+  echo "CI failed on ${sha:0:12} (run $run): gh run view $run --log-failed"
+  exit 1
+done
 # operon: end of scripts/wait-ci.sh

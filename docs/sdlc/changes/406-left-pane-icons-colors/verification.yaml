@@ -1,0 +1,12 @@
+# Verification obligations for change 406 (left-pane project/group icons and colours).
+# Digest is written exclusively by `python3 scripts/change.py verify`.
+digest: "b381511ae1110cb8"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked project_appearance_art_catalog_has_144_decodable_128px_webps
+  - R2 empirical-test :: cargo test --locked project_appearance_glyph_catalog_has_168_bundled_unshadowed_icons
+  - R3 empirical-test :: cargo test --locked project_appearance_random_assignment_prefers_unused_and_falls_back
+  - R4 empirical-test :: cargo test --locked project_appearance_custom_icon_upload_normalizes_validates_and_cleans_up
+  - R5 empirical-test :: cargo test --locked project_appearance_sidecar_roundtrip_and_lenient_unknown_values
+  - R6 empirical-test :: cargo test --locked project_appearance_sidebar_and_picker_ui_flow
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/406-left-pane-icons-colors/mutations.py

@@ -16,26 +16,32 @@
  * this Hook (L2) independently blocks destructive commands.
  *
  * Block targets (working tree destructive commands only):
- * - git reset --hard/--merge/--keep (destroys working tree — any option order within the segment)
+ * - git reset --hard/--merge (destroys working tree — any option order within the segment)
  * - git checkout . / unbounded pathspec / -f · git switch -f/--discard-changes (destroys working tree;
  *   bounded explicit-file checkout passes — mirrors the restore relaxation below)
  * - git restore . / glob / <dir>/ / :magic / missing pathspec (broad working tree destruction)
- * - git clean -f/-d (deletes untracked files)
+ * - git clean -f/-d/-x (deletes untracked files), unless -n makes it a dry run
  * - git stash clear (deletes all stash snapshots in batch — unrecoverable)
  * - git push --force / -f / +<refspec> (destroys remote history)
- * - git rebase (modifies history)
+ * - git rebase (modifies history), except --abort, which puts the branch back
  * - git push --no-verify (bypasses pre-push verification hook)
  * - raw git worktree add/remove (bypasses standard entry points)
  * - rm -rf <.worktrees/...> (forced deletion of worktree directories via tokenizer classifyRmWorktree)
  *
  * Permitted (inherently safe — preserves working tree):
  * - git reset --soft (moves HEAD only)
+ * - git reset --keep (change 388: moves the branch and the files its commits changed, and stops, with
+ *   nothing moved, where one of those files carries an uncommitted change)
  * - git reset HEAD <files> / git reset HEAD -- <files> (unstage, index only)
  * - git reset (bare, --mixed) (full unstage, index only)
  * - git restore --staged (unstage, index only)
  * - git restore <explicit file> (bounded blast radius — user decision 2026-06-16)
  * - git stash push/save/drop/apply/pop/list/show/branch / git stash with no args (all stashes except clear)
  * - git checkout <branch-name> (branch switching)
+ *
+ * A refusal says what was refused and why on its first line and what to run instead on its second,
+ * with the refused command's own commit, branch or path filled in (change 388). It names no way
+ * around the guard: asking the user changes nothing here, so it no longer says to.
  */
 
 import { readStdin, output, safeHookMainWithProfile, isDirectInvocation } from '../lib/utils.mjs';
@@ -51,26 +57,74 @@ import { stripHeredocData } from '../lib/heredoc-strip.mjs';
 import { anchoredPattern, stripGitGlobalOptions, joinLineContinuations } from '../lib/hook-anchors.mjs';
 
 /**
- * Destructive git command patterns definition.
- * Each pattern follows { regex, description, allowIf? }
+ * The rest of one simple command: a quoted string or a substitution is one piece, and a separator
+ * ends it. A `.*` here read on into the next command: `git push origin x && rm -f y` was refused as
+ * a forced push. A comment ends it too: `-n` written there makes no dry run.
+ */
+const ARG = String.raw`(?:${[
+  String.raw`(?!\$\()(?!(?<=(?<!\\)[ \t])#)[^\n;&|"'\x60\\]`,
+  String.raw`\\.|>\||>&|&>`,
+  String.raw`"(?:[^"\\]|\\.)*"|'[^']*'|\x60[^\x60]*\x60`,
+  String.raw`\$\((?:[^()]|\([^()]*\))*\)`,
+].join('|')})`;
+const ARGS = `${ARG}*`;
+/** `ARGS` as far as a `--` of its own: after that there are no options. */
+const OPTIONS = String.raw`(?:(?!\s["']?--["']?(?:\s|$))${ARG})*`;
+const option = (src) => String.raw`${ARGS}\s(?:\$?["'])?\\?${src}`;
+
+/** Each `$( … )` as one word, so that nesting deeper than `ARGS` reads cannot end a command early. */
+function collapseSubstitutions(text) {
+  let out = text;
+  for (let prev; prev !== out; ) {
+    prev = out;
+    out = out.replace(/\$\([^()]*\)/g, '_');
+  }
+  return out;
+}
+
+/** A refused command's words past the first `skip`, for its advice: no option, redirect or computed word. */
+const operands = (own, skip = 2) =>
+  shellishTokens(own.split(/\$\(|`/, 1)[0]).slice(skip).filter((w) => /^[\w.~@^/][\w.~@^{}/-]*$/.test(w));
+
+const cleanupWorktree = (path = '<path>') =>
+  `node .claude/scripts/create-pr/ops.mjs cleanup-worktree --worktree "${path}" (it refuses while the worktree holds unlanded work)`;
+
+const PUSH_FORCE = {
+  description: 'rewrites the branch on the remote, where CI and other clones already have its commits',
+  instead: (own, git) => {
+    const name = operands(own)[1] ?? '<branch>';
+    return `${git} fetch origin && ${git} merge --no-edit origin/${name}, then ${git} push origin ${name}`;
+  },
+};
+
+/**
+ * Destructive git command patterns: { regex, description, instead }. `description` continues
+ * "`<command>` …"; `instead(own, git)` gets the refused command's own text and `git`, with its
+ * `-C <directory>` when it had one.
  */
 const DESTRUCTIVE_PATTERNS = [
   {
     // git reset --hard (HEAD + index + working tree reset = data destruction)
-    // git reset --merge, --keep (conditional working tree mutation = dangerous)
+    // git reset --merge (drops staged changes)
     //
     // Permitted (preserves working tree, inherently safe):
     //   --soft             → moves HEAD only
+    //   --keep             → refuses by itself where an uncommitted change would be lost
     //   --mixed (default)  → resets index, preserves working tree
     //   HEAD <files>       → unstages specific files (index only)
     //   HEAD -- <files>    → same as above (-- delimiter)
     //   (bare)             → unstages all (index only)
-    // Anywhere within the command segment — git accepts free option order, so requiring adjacency
+    // Anywhere within the command — git accepts free option order, so requiring adjacency
     // (`reset --hard`) let `git reset -q --hard` / `git reset HEAD~1 --hard` pass unblocked
-    // (empirical reproduction 2026-08-26). The char class stops at segment separators.
-    regex: anchoredPattern('git\\s+reset\\b(?:[^\\n;&|]*\\s)?--(hard|merge|keep)\\b', 'i'),
-    description: 'git reset --hard/--merge/--keep deletes uncommitted changes in the working tree',
-    allowIf: null,
+    // (empirical reproduction 2026-08-26).
+    regex: anchoredPattern(`git\\s+reset\\b${option('--(?:hard|merge)\\b')}`, 'i'),
+    description: 'throws away uncommitted changes',
+    instead: (own, git) => {
+      const [commit] = operands(own).filter((w) => w !== 'HEAD');
+      return commit
+        ? `${git} reset --keep ${commit} (it stops where an uncommitted change would be lost)`
+        : `${git} restore <file> …, naming each file (git status --short lists them); to leave a stopped merge: ${git} merge --abort`;
+    },
   },
   // git checkout / git switch working-tree discards are handled by tokenizer-based
   // classifyCheckoutDiscard() below — the former regex (`checkout (\.|--\s)`) required the discard
@@ -80,55 +134,63 @@ const DESTRUCTIVE_PATTERNS = [
   // regex over the command text false-blocked `+` inside quoted push-option values.
   // git restore is handled by tokenizer-based classifyRestore() below.
   {
-    // git clean -f, -fd, -fx, etc.
-    regex: anchoredPattern('git\\s+clean\\s+.*-[fdxX]', 'i'),
-    description: 'git clean permanently deletes untracked files',
-    allowIf: null,
+    // git clean -f, -fd, -qfx, etc.; with -n it deletes nothing. `-e` takes a value: neither `-en` nor
+    // `-e -n` is -n, and what follows a `--` is a file. `--no-dry-run` takes a -n back.
+    regex: anchoredPattern(
+      `git\\s+clean\\b(?:(?=${option('--no-d')})|(?!${OPTIONS}(?<!\\s(?:-[a-z]*e|--e[a-z]*)\\s*)\\s["']?(?:-[a-df-z]*n|--dry-run\\b))` +
+        `(?=${option('(?:--force\\b|-[a-z]*[fdx])')}))`,
+      'i',
+    ),
+    description: 'deletes untracked files, which git cannot bring back',
+    instead: (own, git) => `${git} clean -nd to list them, then rm <path> for each one that is yours`,
   },
   {
     // git stash clear (deletes all stash entries — unrecoverable without reflogs).
     // All other stash subcommands permitted.
     regex: anchoredPattern('git\\s+stash\\s+clear\\b', 'i'),
-    description: 'git stash clear deletes all stash snapshots in batch (unrecoverable)',
-    allowIf: null,
+    description: 'deletes every stash entry, and all worktrees share one stash list',
+    instead: (own, git) => `${git} stash drop stash@{<n>} for your own entry (git stash list)`,
   },
-  {
-    // git push --force, git push -f
-    regex: anchoredPattern('git\\s+push\\s+.*(-f\\b|--force\\b)', 'i'),
-    description: 'git push --force destroys history on the remote repository',
-    allowIf: null,
-  },
+  // git push --force, --force-with-lease, -f, -uf. `-o` takes a value: `-of` is not -f.
+  { regex: anchoredPattern(`git\\s+push\\b${option('(?:--force\\b|-[a-np-z]*f)')}`, 'i'), ...PUSH_FORCE },
   {
     // git rebase
-    regex: anchoredPattern('git\\s+rebase\\b', 'i'),
-    description: 'git rebase modifies commit history',
-    allowIf: null,
+    regex: anchoredPattern('git\\s+rebase\\b(?!\\s+--abort\\b)', 'i'),
+    description: 'rewrites commits, and a branch that is already pushed then needs a forced push',
+    instead: (own, git) => {
+      const [onto = 'origin/main'] = operands(own);
+      if (/^(?:HEAD|@)/.test(onto)) return `${git} reset --soft ${onto}, then ${git} commit, before the branch is pushed`;
+      const leave = /\s--(?:continue|skip|edit-todo)\b/.test(own) ? `${git} rebase --abort, then ` : '';
+      return `${leave}${git} merge --no-edit ${onto}`;
+    },
   },
   {
     // git push --no-verify (bypasses pre-push/pre-commit verification hooks)
-    regex: anchoredPattern('git\\s+push\\s+.*--no-veri(?:f(?:y)?)?\\b', 'i'),
-    description: 'git push --no-verify bypasses pre-push verification hooks',
-    allowIf: null,
+    regex: anchoredPattern(`git\\s+push\\b${option('--no-veri(?:f(?:y)?)?\\b')}`, 'i'),
+    description: 'skips the checks that run before a push',
+    instead: () => 'fix what the hook reports, then run the same push without --no-verify',
   },
   // git config core.hooksPath / core.worktree writes are decided by classifyProtectedConfigWrite
   // (argv parsing), not a regex here — a lookahead for `--get` was satisfied by a value or a
   // comment (`git config core.hooksPath /dev/null # --get`).
+  // raw git worktree add/remove (bypasses standard entry points)
   {
-    // raw git worktree add/remove (bypasses standard entry points)
-    //
-    // Naming ship-worktree alone left a real gap: it removes a worktree only as the tail of a
-    // merge, so a worktree with zero unmerged commits — already shipped, or abandoned empty —
-    // has no path in that sentence. Observed 2026-08-25: two such husks sat in .worktrees/ and
-    // the AI, told only about ship-worktree, escalated the raw command to the human instead of
-    // reaching for cleanup-worktree, which had existed all along (ops.mjs#cmdCleanupWorktree).
-    // A deny that names no applicable alternative reads as "no alternative exists".
-    regex: anchoredPattern('git\\s+worktree\\s+(add|remove)\\b', 'i'),
-    description:
-      'raw git worktree add/remove is blocked — creation: make wt.new BR=<branch> · ' +
-      'removal with unmerged commits: /create-pr ship-worktree · ' +
-      'removal of an already-merged or abandoned worktree: ' +
-      'node .claude/scripts/create-pr/ops.mjs cleanup-worktree --worktree <path>',
-    allowIf: null,
+    regex: anchoredPattern('git\\s+worktree\\s+add\\b', 'i'),
+    description: "skips this repository's setup of a worktree (base, number check, seeded target/)",
+    instead: (own) => {
+      const branch = operands(own, 3).find(isWorkBranch) ?? own.match(/\.worktrees\/([\w.-]+\/[\w.-]+)/)?.[1];
+      return `make wt.new BR=${branch ?? 'feature/<task>'}${
+        branch ? '' : '; only to read another revision: mkdir -p .tmp/<name> && git archive <revision> | tar -x -C .tmp/<name>'
+      }`;
+    },
+  },
+  {
+    // The advice has to fit a worktree with nothing left to merge too. Observed 2026-08-25: told
+    // only how to ship one, the AI escalated the raw command to the human instead of reaching for
+    // cleanup-worktree, which had existed all along (ops.mjs#cmdCleanupWorktree).
+    regex: anchoredPattern('git\\s+worktree\\s+remove\\b', 'i'),
+    description: 'removes a worktree without checking that its work has landed',
+    instead: (own) => cleanupWorktree(operands(own, 3)[0]),
   },
 ];
 
@@ -279,8 +341,12 @@ export function isDirectWorktreeShippingMerge(command) {
   const target = extractFastForwardMergeTarget(command);
   if (!target) return false;
 
-  const normalized = normalizeBranchTarget(target);
-  return WORKTREE_SHIPPING_BRANCH_PREFIXES.some(prefix => normalized.startsWith(`${prefix}/`));
+  return isWorkBranch(normalizeBranchTarget(target));
+}
+
+/** Is it named like a branch of this repository's work: `feature/…`, `fix/…`? */
+function isWorkBranch(name) {
+  return WORKTREE_SHIPPING_BRANCH_PREFIXES.some(prefix => name.startsWith(`${prefix}/`));
 }
 
 /**
@@ -516,21 +582,27 @@ export function classifyRmWorktree(command) {
 }
 
 /**
- * Config keys whose mutation disables or misroutes the harness, with the reason shown on denial.
+ * Config keys whose mutation disables or misroutes the harness, with what a refusal says.
  *
- * - `core.hookspath`: changing/unsetting it permanently disables verification hooks for all
- *   subsequent commits/pushes (use worktree-init.mjs if normalization is needed).
+ * - `core.hookspath`: set, it points git away from the review gate, which gate-commit.sh installs in
+ *   the repository's own hooks directory. Unsetting it is what that gate asks for, and passes (388).
  * - `core.worktree` (sdlc 058): set on the shared repository config it redirects
  *   the main checkout's working tree, so every later git command in the root operates elsewhere.
  */
 const PROTECTED_CONFIG_KEYS = new Map([
   [
     'core.hookspath',
-    'Changing/unsetting git config core.hooksPath permanently disables verification hooks for all subsequent commits/pushes (use worktree-init.mjs if normalization is needed)',
+    {
+      description: "points git away from the review gate, which lives in the repository's own hooks directory",
+      instead: 'leave it unset; if it is set: git config --unset core.hooksPath',
+    },
   ],
   [
     'core.worktree',
-    'Mutating git config core.worktree corrupts repository routing and redirects the main checkout to a worktree',
+    {
+      description: 'corrupts repository routing and redirects the main checkout to a worktree',
+      instead: 'git -C <directory> <command>; if the key is set already, ask the user to run: git config --unset core.worktree',
+    },
   ],
 ]);
 
@@ -584,9 +656,10 @@ function configArgsWriteKey(args) {
   let [first, ...rest] = positional;
   if (CONFIG_READ_SUBCOMMANDS.has(first)) return null;
   const subcommandWrite = CONFIG_WRITE_SUBCOMMANDS.has(first);
+  const unset = first === 'unset' || flags.some((f) => /^--unset(?:-all)?$/.test(f));
   if (subcommandWrite) [first, ...rest] = rest;
   const key = (first ?? '').toLowerCase();
-  if (!PROTECTED_CONFIG_KEYS.has(key)) return null;
+  if (!PROTECTED_CONFIG_KEYS.has(key) || (unset && key === 'core.hookspath')) return null;
   if (subcommandWrite || flags.some((f) => CONFIG_WRITE_FLAGS.test(f))) return key;
   if (flags.some((f) => CONFIG_READ_FLAGS.test(f))) return null;
   return rest.length > 0 ? key : null;
@@ -608,16 +681,27 @@ export function classifyProtectedConfigWrite(command) {
     const tokens = segmentWordsUntilComment(segment);
     const idx = findSubcommandIndex(tokens, ['config']);
     if (idx < 0) continue;
-    const key = configArgsWriteKey(tokens.slice(idx + 1));
+    // `xargs` adds the value: what reads as a lookup writes.
+    const added = tokens.slice(0, idx).some((w) => /(?:^|\/)xargs$/.test(w)) ? ['$_'] : [];
+    const key = configArgsWriteKey([...tokens.slice(idx + 1), ...added]);
     if (key) return key;
   }
   return null;
 }
 
+/** `git`, or `git -C <directory>` when the refused `sub` command had it: the advice is for the same checkout. */
+function gitFor(inspectable, sub) {
+  const dir = inspectable.match(
+    new RegExp(String.raw`\bgit\s+-C\s+("[^"]+"|'[^']+'|[^\s"'$\x60]+)\s+${sub}\b`, 'i'),
+  )?.[1];
+  return dir ? `git -C ${dir}` : 'git';
+}
+
 /**
  * Inspects command for destructive git patterns.
  * @param {string} command - Bash command string
- * @returns {{ blocked: boolean, description?: string, matched?: string }}
+ * @returns {{ blocked: boolean, matched?: string, description?: string, instead?: string }}
+ *   `matched` is the refused command, `description` continues it, `instead` is what to run.
  */
 export function checkDestructiveGit(command) {
   if (!command || typeof command !== 'string') {
@@ -625,84 +709,71 @@ export function checkDestructiveGit(command) {
   }
 
   const inspectable = inspectableCommand(command);
+  const refuse = (matched, description, instead) => ({ blocked: true, matched, description, instead });
 
   if (isDirectWorktreeShippingMerge(command)) {
-    return {
-      blocked: true,
-      kind: 'worktree-shipping',
-      description: 'worktree branch fast-forward merge must only be performed via the create-pr ship-worktree path',
-      matched: extractFastForwardMergeTarget(command),
-    };
+    const branch = extractFastForwardMergeTarget(command);
+    return refuse(
+      `git merge --ff-only ${branch}`,
+      'moves this branch onto a work branch, which comes in with a merge commit here',
+      `${gitFor(inspectable, 'merge')} merge --no-ff --no-edit ${branch}`,
+    );
   }
 
   if (classifyRestore(command) === 'block') {
-    return {
-      blocked: true,
-      description:
-        'git restore . / glob / directory / substitution / broad pathspec broadly deletes working tree changes (explicit single file restore is permitted)',
-      matched: 'git restore',
-    };
+    return refuse(
+      'git restore',
+      'without a spelled-out file throws away changes across the tree',
+      'git restore <file> …, naming each file (git status --short lists them)',
+    );
   }
 
   if (classifyCheckoutDiscard(command)) {
-    return {
-      blocked: true,
-      description:
-        'git checkout with unbounded pathspec (./glob/dir) or -f, and git switch -f/--discard-changes, delete uncommitted changes in the working tree (branch switching and bounded explicit-file checkout are permitted)',
-      matched: 'git checkout/switch (working-tree discard form)',
-    };
+    return refuse(
+      'git checkout/switch',
+      'with -f, a directory or a pattern throws away uncommitted changes across the tree',
+      'git switch <branch> (it stops where a change would be lost), or git restore <file> …, naming each file',
+    );
   }
 
   if (classifyForcePushRefspec(command)) {
-    return {
-      blocked: true,
-      description: 'git push +<refspec> force-updates the remote ref (equivalent to --force)',
-      matched: 'git push +<refspec>',
-    };
+    return refuse('git push +<refspec>', PUSH_FORCE.description, PUSH_FORCE.instead('', gitFor(inspectable, 'push')));
   }
 
   if (classifyRmWorktree(command)) {
-    return {
-      blocked: true,
-      description:
-        'Deleting worktree directories with rm -rf is blocked (removal: /create-pr ship-worktree cleanup or git worktree remove in create-pr flow)',
-      matched: 'rm -rf .worktrees',
-    };
+    const [, root, inside] = inspectable.match(/([\w./~-]*\.worktrees\/[\w.-]+(?:\/[\w.-]+)?)(?:\/([\w./-]+))?/) ?? [];
+    return refuse(
+      'rm -rf .worktrees/…',
+      'can remove a worktree without checking that its work has landed',
+      inside ? `cd ${root} && rm -r ${inside}` : cleanupWorktree(root),
+    );
   }
 
   const protectedKey = classifyProtectedConfigWrite(command);
   if (protectedKey) {
-    return {
-      blocked: true,
-      description: PROTECTED_CONFIG_KEYS.get(protectedKey),
-      matched: `git config ${protectedKey}`,
-    };
+    const { description, instead } = PROTECTED_CONFIG_KEYS.get(protectedKey);
+    return refuse(`git config ${protectedKey}`, description, instead);
   }
 
   const hooksPathOverride = inspectable.match(
     anchoredPattern('git\\b[^\\n;&|]*\\s-c\\s*core\\.hooksPath\\s*=', 'i'),
   );
   if (hooksPathOverride) {
-    return {
-      blocked: true,
-      description: 'git -c core.hooksPath=... disables pre-push/pre-commit verification hooks',
-      matched: hooksPathOverride[0],
-    };
+    return refuse('git -c core.hooksPath=…', 'turns the verification hooks off', 'the same command without that -c option');
   }
 
   const normalized = stripGitGlobalOptions(inspectable);
-  for (const pattern of DESTRUCTIVE_PATTERNS) {
-    const match = normalized.match(pattern.regex);
-    if (match) {
-      if (pattern.allowIf && pattern.allowIf(command)) {
-        continue;
-      }
-      return {
-        blocked: true,
-        description: pattern.description,
-        matched: match[0],
-      };
-    }
+  // As written, for the commands inside a substitution; collapsed, for the one around it.
+  const texts = [normalized, collapseSubstitutions(normalized)];
+  for (const { regex, description, instead } of DESTRUCTIVE_PATTERNS) {
+    const text = texts.find((t) => regex.test(t));
+    if (text === undefined) continue;
+    const match = text.match(regex);
+    // From its `git` to the next separator: the match starts at the anchor and may end mid-command.
+    const from = match.index + match[0].search(/git\s/i);
+    const own = text.slice(from).split(/[\n;&|]/, 1)[0].replace(/\s*\d*[<>]+$/, '').trimEnd();
+    const shown = own.length > 60 ? `${own.slice(0, 60)}…` : own;
+    return refuse(shown, description, instead(own, gitFor(inspectable, own.split(/\s+/, 2)[1])));
   }
 
   return { blocked: false };
@@ -728,22 +799,9 @@ export async function run(data) {
     const result = checkDestructiveGit(command);
 
     if (result.blocked) {
-      if (result.kind === 'worktree-shipping') {
-        return HookOutput.deny(
-          `[Destructive Git Guard] Direct worktree branch fast-forward merge has been blocked.\n\n` +
-          `Blocked merge target: ${result.matched}\n` +
-          `Reason: ${result.description}\n\n` +
-          `For worktree shipping, use only /create-pr ship-worktree or ` +
-          `node .claude/scripts/create-pr/ops.mjs ship-worktree --worktree <path>.`
-        );
-      }
-
       return HookOutput.deny(
-        `[Destructive Git Guard] Destructive git command detected and blocked.\n\n` +
-        `Blocked command: ${result.matched}\n` +
-        `Reason: ${result.description}\n\n` +
-        `This command can permanently destroy uncommitted work.\n` +
-        `Please obtain user confirmation before proceeding.`
+        `[Destructive Git Guard] Refused: \`${result.matched}\` ${result.description}.\n` +
+          `Instead: ${result.instead}`,
       );
     }
 

@@ -6,35 +6,35 @@
 ## Problem
 
 The person, on 2026-11-28, with Operon's product map (changes 312–316) beside
-learn_korean's feature map:
+sample_notes's feature map:
 
-> ~/dev/buddypia/learn_korean <- 의 기능지도처럼 확실하게 요구사항, 스펙, 문서 상세 내용을 볼 수 있도 전체적인 UI프레임과 어느방식으로 진행되는지 가시화 등 전반적으로 learn_korean처럼 기능지도의 기능을 대부분만들어줘. flutter라서 모바일이 아닌 웹과 내 프로젝트(operon)에 맞게 변형해서 최대한 기능을 알맞게 이식하고 싶어.
+> ~/dev/buddypia/sample_notes <- 의 기능지도처럼 확실하게 요구사항, 스펙, 문서 상세 내용을 볼 수 있도 전체적인 UI프레임과 어느방식으로 진행되는지 가시화 등 전반적으로 sample_notes처럼 기능지도의 기능을 대부분만들어줘. flutter라서 모바일이 아닌 웹과 내 프로젝트(operon)에 맞게 변형해서 최대한 기능을 알맞게 이식하고 싶어.
 
-learn_korean's map was opened on this machine the same day and set beside
+sample_notes's map was opened on this machine the same day and set beside
 Operon's, view by view. Operon's map already has an overview of counts, a page
 per feature, real pictures of the screens that can be walked, domains, a
 glossary, a requirement table, the change list and a basket. What
-learn_korean's has and Operon's does not:
+sample_notes's has and Operon's does not:
 
-- **Where things stand, on one screen.** learn_korean opens on 현황: how many
+- **Where things stand, on one screen.** sample_notes opens on 현황: how many
   features are done, moving, waiting for a person or stuck; a row of stages
   with how many sit in each; cards of what a person must handle, most urgent
   first; what is under way with its next step; progress by domain; who is
   working on which branch. Operon's overview counts things but does not say
   where the open work is or what the person has to do.
-- **Finding by state.** learn_korean's feature tiles carry chips (stage,
+- **Finding by state.** sample_notes's feature tiles carry chips (stage,
   review, release) with a count on each; pressing one leaves only those
   features, several can be combined, and the choice is in the link. Operon's
   feature list cannot be narrowed at all.
-- **A frame to move in.** learn_korean keeps a list of every feature down the
+- **A frame to move in.** sample_notes keeps a list of every feature down the
   left, grouped by domain with its progress, so a person steps from feature to
   feature without going back to a list. Operon has no such list.
-- **A work board.** learn_korean shows what is left to do, what is being
+- **A work board.** sample_notes shows what is left to do, what is being
   done, what waits for the person's check and what was finished this week, as
   columns of cards. Operon keeps the same facts (the backlog of change 323,
   the changes under way, the ones waiting for a person) and shows none of them
   as a board.
-- **Depth on a feature's page.** learn_korean's page has a rail of which
+- **Depth on a feature's page.** sample_notes's page has a rail of which
   documents exist, the requirements as cards, the design (states, errors), a
   code map by layer where a file can be picked, the review state and the
   decisions. Operon's page shows the brief, the requirement lines and a list
@@ -44,16 +44,16 @@ learn_korean's has and Operon's does not:
   Operon's pipeline (which kinds of request pass which stages, how many
   attempts, what evidence, which files make a session stop and ask) is written
   in three tables nobody sees on the map.
-- **Handing a selection to a CLI session.** learn_korean's basket keeps what
+- **Handing a selection to a CLI session.** sample_notes's basket keeps what
   was picked across reloads, takes a sentence of what to do, offers kinds of
   work, lists the files to read and shows the text before it is copied; a
   verdict (fine, fix, hold) and a note per feature are collected and copied as
   one packet. Operon's basket forgets on reload, takes no sentence, and there
   is no verdict.
-- **The design system.** learn_korean has a component and an icon catalogue.
+- **The design system.** sample_notes has a component and an icon catalogue.
   Operon's colours, marks and keys are tables in the source that the map does
   not show.
-- **Always current.** learn_korean's map is served by a local server that
+- **Always current.** sample_notes's map is served by a local server that
   rebuilds it from the documents on every load. Operon's is a file that is as
   old as the last time a session ran the script.
 
@@ -128,16 +128,16 @@ reported to the person when the change is offered:
   screen models (Operon's map shows real pictures since change 316), Flutter
   component goldens, localisation files, and the server-side sections (edge
   functions, tables, row policies) Operon has no counterpart for.
-- learn_korean's stages of a feature (briefing … released) have no
+- sample_notes's stages of a feature (briefing … released) have no
   counterpart: an Operon feature is described as it is on main, and what moves
   is a change. The stage row therefore counts changes, and a feature's state
   stays 安定 / 変更中 / 判断待ち with its tested share.
-- learn_korean's board plans by week through GitHub milestones and writes to
+- sample_notes's board plans by week through GitHub milestones and writes to
   GitHub from the page. Operon's backlog is ordered by score and has no weeks,
   and the page stays read-only: a card offers the instruction to copy for a
   session, which does the writing through the backlog script.
 - What the person picks on the page — the basket, a verdict and its note, the
-  chosen theme — is kept in the browser only, as learn_korean keeps it. It is
+  chosen theme — is kept in the browser only, as sample_notes keeps it. It is
   never written to the repository or to a change record, says nothing about a
   change's position, and is lost with the browser's profile. A revert removes
   the code that reads it and leaves a few unused entries in the browser.

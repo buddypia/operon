@@ -137,6 +137,14 @@ pub(crate) const KEYMAP_ACTIONS: &[KeymapAction] = &[
 /// matching rule and the dispatch that depends on it are read together
 /// (change 272, lesson 112).
 impl OperonApp {
+    /// Whether a sheet with something being typed in it is open.
+    pub(crate) fn sheet_holds_typing(&self) -> bool {
+        self.launch_sheet_open
+            || self.broadcast_sheet.is_some()
+            || self.idle_stop_sheet.is_some()
+            || self.folder_picker.is_some()
+    }
+
     /// The app-wide chords, read once per frame before anything draws.
     pub(crate) fn handle_app_shortcuts(&mut self, ctx: &egui::Context) {
         // The launch sheet holds a request being typed. ⌘K opens a palette
@@ -144,9 +152,7 @@ impl OperonApp {
         // would throw the request away, so neither is live while it is open.
         // The sheet that sends to idle agents holds a line being typed too
         // (change 282).
-        let sheet_open = self.launch_sheet_open
-            || self.broadcast_sheet.is_some()
-            || self.folder_picker.is_some();
+        let sheet_open = self.sheet_holds_typing();
         if !sheet_open && self.chord_pressed(ctx, "palette.open") {
             self.open_command_palette();
         }

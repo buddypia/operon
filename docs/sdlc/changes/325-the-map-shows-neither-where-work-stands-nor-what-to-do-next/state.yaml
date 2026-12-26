@@ -1,8 +1,8 @@
-# Change 325. The person, on 2026-11-28 (/goal): 「learn_korean 의 기능지도처럼
+# Change 325. The person, on 2026-11-28 (/goal): 「sample_notes 의 기능지도처럼
 # … 전체적인 UI프레임과 어느방식으로 진행되는지 가시화 등 … 기능지도의 기능을
 # 대부분만들어줘 … 웹과 내 프로젝트(operon)에 맞게 변형해서 최대한 기능을 알맞게
 # 이식하고 싶어」. The product map (changes 312-316) grows the views
-# learn_korean's has and Operon's lacks; nothing in the application changes.
+# sample_notes's has and Operon's lacks; nothing in the application changes.
 #
 # Decisions taken by the session (recoverable by a revert, so not put to the
 # person; listed in intent.md "Open questions"): the stage row counts changes,

@@ -22,6 +22,6 @@ The person asked for the problems met on the way to be fixed permanently
   `.claude/skills/sdlc/references/approval.md` gives to a person. Proposed to the
   person, not changed.
 - **The Supabase access token in a process's arguments** was outside this
-  repository: `nichenext/.envrc` held it, with two other secrets, in plain text.
+  repository: the `.envrc` of another one held it in plain text.
   Moved to the macOS Keychain the same day; rotation needs the person's
   Supabase and Cloudflare logins.

@@ -378,6 +378,17 @@ pub(crate) fn drop_slot(y: f32, rects: &[egui::Rect]) -> usize {
         .unwrap_or(rects.len())
 }
 
+/// Where a drag held at `pointer` is over a column shown in `view`: level
+/// with it, and past its top or bottom, where the column scrolls, at that
+/// edge — so a release below the last row lands last (change 384). Beside the
+/// column is nowhere.
+pub(crate) fn column_drag_pos(pointer: egui::Pos2, view: egui::Rect) -> Option<egui::Pos2> {
+    view.x_range().contains(pointer.x).then(|| {
+        // Not `clamp`, which panics on a view squeezed to nothing.
+        egui::pos2(pointer.x, pointer.y.min(view.bottom()).max(view.top()))
+    })
+}
+
 /// The height of the line that marks `slot` among `rects`: halfway across
 /// the gap between two rows, or `gap / 2` outside the first or the last.
 pub(crate) fn slot_line_y(rects: &[egui::Rect], slot: usize, gap: f32) -> Option<f32> {
@@ -1779,9 +1790,10 @@ impl OperonApp {
             .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
             .show(ui, |ui| {
                 ui.set_width((width - 16.0).max(100.0));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = SPACE_XS;
-                    for which in offered.into_iter().flatten() {
+                let tabs: Vec<(InspectorTab, String)> = offered
+                    .into_iter()
+                    .flatten()
+                    .map(|which| {
                         let label = match which {
                             InspectorTab::Conversation if turns > 0 => {
                                 tf!("会話 {count}", count = turns)
@@ -1791,30 +1803,76 @@ impl OperonApp {
                             }
                             _ => which.label().to_owned(),
                         };
-                        let selected = shown == which;
-                        let text = RichText::new(format!("{ICON_DRAG_HANDLE} {label}"))
-                            .size(12.5)
-                            .color(if selected {
-                                palette.text_strong
-                            } else {
-                                palette.text_muted
-                            });
-                        let response = ui
-                            .add(
-                                egui::Button::new(text)
-                                    .selected(selected)
-                                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                                    .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL))
-                                    .sense(egui::Sense::click_and_drag()),
-                            )
-                            .on_hover_text(tr("ドラッグして移動"));
-                        paint_button_focus(ui, &response, palette);
-                        if response.clicked() {
-                            self.dock.select(which);
-                        }
-                        self.dock_grip(ui, &response, DockPanel::View(which));
+                        (which, label)
+                    })
+                    .collect();
+                // The tabs are given what the two buttons beside them leave.
+                // In a narrow panel they drop their grip mark and tighten, and
+                // past that wrap onto a second row (change 393).
+                let tab_text = |label: &str, compact: bool| {
+                    if compact {
+                        label.to_owned()
+                    } else {
+                        format!("{ICON_DRAG_HANDLE} {label}")
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                };
+                let tabs_width = |pad: f32| {
+                    let button = (16.0 + 2.0 * pad).max(CONTROL_HEIGHT);
+                    ui.available_width() - 2.0 * (button + SPACE_XS)
+                };
+                let pad = ui.spacing().button_padding.x;
+                let wanted: f32 = tabs
+                    .iter()
+                    .map(|(_, label)| {
+                        let text = ui.painter().layout_no_wrap(
+                            tab_text(label, false),
+                            FontId::proportional(12.5),
+                            palette.text_muted,
+                        );
+                        text.size().x + 2.0 * pad + SPACE_XS
+                    })
+                    .sum();
+                let compact = wanted > tabs_width(pad);
+                let pad = if compact { SPACE_XS } else { pad };
+                let tabs_width = tabs_width(pad);
+                let tab_row = ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_XS;
+                    ui.spacing_mut().button_padding.x = pad;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(tabs_width, CONTROL_HEIGHT),
+                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                        |ui| {
+                            ui.set_width(tabs_width);
+                            ui.spacing_mut().item_spacing.y = SPACE_XS;
+                            for (which, label) in &tabs {
+                                let which = *which;
+                                let selected = shown == which;
+                                let text = RichText::new(tab_text(label, compact))
+                                    .size(12.5)
+                                    .color(if selected {
+                                        palette.text_strong
+                                    } else {
+                                        palette.text_muted
+                                    });
+                                let response = ui
+                                    .add(
+                                        egui::Button::new(text)
+                                            .truncate()
+                                            .selected(selected)
+                                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                                            .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL))
+                                            .sense(egui::Sense::click_and_drag()),
+                                    )
+                                    .on_hover_text(tr("ドラッグして移動"));
+                                paint_button_focus(ui, &response, palette);
+                                if response.clicked() {
+                                    self.dock.select(which);
+                                }
+                                self.dock_grip(ui, &response, DockPanel::View(which));
+                            }
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         if icon_button(
                             ui,
                             palette,
@@ -1846,10 +1904,12 @@ impl OperonApp {
                         paint_button_focus(ui, &placement, palette);
                     });
                 });
+                // What a wrapped tab row takes comes off the view below it.
+                let wrapped = (tab_row.response.rect.height() - CONTROL_HEIGHT).max(0.0);
                 ui.add_space(SPACE_XS);
                 hairline(ui, palette);
                 ui.add_space(SPACE_XS);
-                let body_height = (height - 56.0).max(100.0);
+                let body_height = (height - 56.0 - wrapped).max(100.0);
                 match (shown, project_id) {
                     (InspectorTab::Files, Some(project_id)) => self.ui_session_files_tab(
                         ui,

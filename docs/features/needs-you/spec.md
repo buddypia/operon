@@ -11,7 +11,7 @@
 8. ⌘J (`attention.next`, rebindable) calls `open_next_waiting_session`: the queued session after the selected one, wrapping, or the head when the selection is not queued; it works on every page and with a terminal focused. With an empty queue it shows 「返事を待っているセッションはありません」 and changes nothing. Pinned by `the_next_waiting_chord_opens_the_next_session_in_the_queue`, `the_next_waiting_chord_with_an_empty_queue_changes_nothing`.
 9. The toolbar shows a secondary button 「要対応 {n}」 (with the chord appended when bound, hover 「次の要対応セッションへ移動します」) only while the queue is not empty; it does what ⌘J does. It is a title-bar control and does not drag or maximise the window. Pinned by `the_title_bar_offers_the_next_waiting_session_while_one_waits`.
 10. The Dock icon badge reads the queue length as text, and is removed at 0. `track_dock_badge` runs once per frame after `track_attention` and tells the Dock only when the number changed. Pinned by `dock_281_badge_says_how_many_wait`, `dock_281_badge_changes_only_when_the_count_does`, `dock_281_frame_keeps_the_badge`.
-11. With 「設定 → 通知」 on, a macOS notification is sent when an agent finishes a turn or needs input: 「{agent} が完了しました: {session}」 / 「{agent} が入力を待っています: {session}」 (agent named Codex CLI, Claude Code, Antigravity CLI, or カスタム CLI); a session that completes or fails without being relaunched notifies 「セッションが完了しました: {name}」 / 「セッションが失敗しました: {name}」. Pinned by `names_the_agent_and_session_in_activity_notifications`.
+11. With 「設定 → 通知」 on, a macOS notification is sent when an agent finishes a turn or needs input: 「{agent} が完了しました: {session}」 / 「{agent} が入力を待っています: {session}」 (agent named Codex CLI, Claude Code, Antigravity CLI, or カスタム CLI); a session that completes or fails without being relaunched notifies 「セッションが完了しました: {name}」 / 「セッションが失敗しました: {name}」. A click on it brings Operon forward, out of the Dock when the window was minimised, closes the command palette and opens that session as ⌘J would (`open_clicked_notification`); of several clicks the last one counts. While a sheet that holds typed text is open the click waits for it to close. Pinned by `names_the_agent_and_session_in_activity_notifications`, `notification_401_a_click_reports_the_session_it_was_sent_for`, `notification_401_a_click_opens_the_sessions_terminal`.
 12. A turn that ends or a question that arrives while the session is not on screen marks it unread (`note_session_activity_change`) whether or not notifications are on; opening it clears the mark unless it was marked by hand (`mark_session_unread` holds it until another session is looked at).
 13. Corner notices (`ui_brief_notice_toast`): a brief notice is a card at the bottom-right of every page with `ICON_STATUS_DONE`, gone after `NOTICE_TOAST_SECONDS` (4 s) or on 「この通知を閉じる」. On the Sessions page a persistent notice (`ICON_NOTICE`) and the durability warning (`ICON_ATTENTION`, no close button) also float there, warning above notice, so nothing is inserted above the terminal workspace. Off the Sessions page they stay top banners. Pinned by `session_notice_289_terminal_workspace_never_shifts_on_notices_or_warnings`, `session_notice_289_persistent_notice_floats_stays_past_toast_timeout_and_closes`, `session_notice_289_durability_warning_floats_without_close_button`, `session_notice_289_other_pages_keep_top_banner_without_duplicate_toast`.
 14. 「未読にする」 in a session row's menu marks that session unread.
@@ -24,6 +24,8 @@
 - A filter hiding a queued row keeps its draft while the session still waits.
 - Not the bundled app (`cargo run`, tests): the badge call returns without touching AppKit.
 - A send tmux refuses reports through the existing 「ターミナルに入力を送れませんでした: …」 notice.
+- A clicked notification whose session record is deleted, or that was sent before change 401, brings Operon forward and opens nothing.
+- Not the bundled app: AppleScript sends the notification, and a click on it does not reach Operon.
 - Notifications off: the unread mark and the queue still work; nothing leaves the app.
 - A hook report older than 30 minutes (`HOOK_STALE_AFTER_SECONDS`) no longer speaks for the session, so the row shows no line and the screen reading takes over.
 
@@ -32,6 +34,7 @@
 - Queue order is by entry time, never by state; it is not changed by filters.
 - A reply is typed text then Enter, exactly as from the terminal pane; the row never sends a bare Enter.
 - `track_attention` and `track_dock_badge` do no allocation unless the membership changed; the Dock is not messaged per frame.
+- Drawing the queue looks each session of the list up once and copies none (`attention_rows`, change 381). Under it a long history list builds only the rows in sight and keeps the room of the others (`skip_unseen_session_row`). Pinned by `the_session_list_builds_only_the_rows_in_sight`.
 - A restart drops wait timing, unread marks and drafts.
 - A terminal on its way out (stop pending) is not waiting on anybody and leaves the queue.
 - The notice overlay never changes the height or top of the terminal workspace (`dock_area`).
@@ -46,6 +49,7 @@
 - `src/app.rs::next_in_attention_queue` and `attention_wait_label` are the pure helpers.
 - `src/app/screens.rs` draws the toolbar button 「要対応 {p0}」 and the Sessions page tiles.
 - `src/tmux.rs::activity_notification_body` words the macOS notification.
+- `src/sys.rs::notification_request` keeps the session in the notification, `notification_clicked` reads it back when macOS reports the click, and `watch_notification_clicks` registers for that at launch; `src/app/session_order.rs::open_clicked_notification` opens it.
 - Tests: `the_attention_queue_orders_waiting_sessions_by_how_long_they_have_waited` pins the order.
 - `a_session_that_stops_needing_a_person_leaves_the_attention_queue` pins leaving the queue.
 - `the_next_waiting_chord_opens_the_next_session_in_the_queue` pins wrapping.
@@ -63,6 +67,7 @@
 - `the_attention_count_counts_a_waiting_unread_session_once` and `an_unread_session_is_counted_as_needing_a_person` pin membership.
 - `status_291_unrestorable_failure_stays_in_needs_you_only_while_tab_open_or_unread` pins failed sessions.
 - `names_the_agent_and_session_in_activity_notifications` pins the notification text.
+- `notification_401_a_click_reports_the_session_it_was_sent_for` and `notification_401_a_click_opens_the_sessions_terminal` pin the click.
 
 ## Decisions inherited
 - Change 139: one queue, longest-waiting first, shared by the list, ⌘J, the toolbar and Home; a session pinned there is not repeated under its project.

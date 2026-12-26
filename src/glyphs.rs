@@ -157,6 +157,8 @@ pub(crate) const ICON_DELETE: &str = icons::TRASH;
 pub(crate) const ICON_GROUP: &str = icons::FOLDERS;
 /// 「グループを作成」 (change 353).
 pub(crate) const ICON_ADD_GROUP: &str = icons::FOLDER_SIMPLE_PLUS;
+/// 「アイコンと色を変更…」 (change 406).
+pub(crate) const ICON_APPEARANCE: &str = icons::PALETTE;
 /// 「全体を表示」 on the knowledge map: fit every point in view.
 pub(crate) const ICON_FIT: &str = icons::ARROWS_OUT;
 
@@ -248,6 +250,7 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_ADD_PROJECT", ICON_ADD_PROJECT),
     ("ICON_GROUP", ICON_GROUP),
     ("ICON_ADD_GROUP", ICON_ADD_GROUP),
+    ("ICON_APPEARANCE", ICON_APPEARANCE),
     ("ICON_DELETE", ICON_DELETE),
     ("ICON_FIT", ICON_FIT),
 ];

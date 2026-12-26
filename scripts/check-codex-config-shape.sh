@@ -26,7 +26,7 @@
 # not-wired: no hook or workflow calls this, and none should — the same reason
 # scripts/check-codex-rollout-shape.sh is not wired. It reads the config on THIS
 # machine and asks the installed `codex` to load it; CI has neither, so an
-# automated caller could only ever pass, and lesson 007 is that a check which
+# automated caller could only ever pass, and a check which
 # can only pass is not a check. Run it by hand after updating Codex, and after
 # any change to src/tmux/hooks.rs.
 #
@@ -46,7 +46,7 @@
 # the second: `hooks = true` on its own is perfectly valid TOML. The only thing
 # that knows the type is Codex, so the authority here is Codex itself, started
 # against a copy of the file. Operon does not own this format and cannot hold an
-# opinion about it that stays true — which is the whole of lesson 007.
+# opinion about it that stays true.
 #
 # Non-destructive: the config is copied into a temporary CODEX_HOME and the real
 # ~/.codex is never written to.
@@ -112,7 +112,7 @@ fi
 # header and this reader still demanded an exact one, and answered "not set" for
 # a file that plainly set it. Anything changed in `opens_table` or
 # `assignment_of` has to be changed here in the same commit — the two are one
-# rule with two implementations, which is lesson 001, and the only thing holding
+# rule with two implementations, and the only thing holding
 # them together is this paragraph and the fixtures in src/tests.rs.
 
 # TWO header patterns, mirroring `looks_like_table_header` and

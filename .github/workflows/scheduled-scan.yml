@@ -4,7 +4,7 @@ name: Scheduled scan
 # header said otherwise; change 192). A failure reaches the next session that
 # starts a change: `make wt.new` runs scripts/scan-notice.sh (change 195).
 
-# Stage 6 of docs/sdlc/README.md: a breach that no commit caused is still a
+# A breach that no commit caused is still a
 # breach. A deterministic script watches the repository, and what it finds
 # re-enters the pipeline at stage 1 as an intent.md — it does not fix anything on
 # its own.
@@ -19,17 +19,41 @@ on:
 permissions:
   contents: read
 
+# As in ci.yml, whose cache `bands` restores: the setting is part of its key.
+env:
+  CMAKE_DISABLE_FIND_PACKAGE_OpenSSL: ON
+
+# By name `bash` runs with pipefail, and without a name it does not. Until change
+# 388 `check-bands.sh … | tee` ended as `tee` did: the six scans up to 2026-12-21
+# all reached a propose threshold, and `bands` was green in every one.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   bands:
     name: control bands
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
+      # The cache of ci.yml's `test` job on main, read and never saved. Until
+      # change 388 this job kept one of its own that expired before the next
+      # Monday: every scan built from nothing, saved 1.3 GB nobody read, and
+      # reported that build as the gate's seconds.
+      - name: Name the runner's own toolchain
+        id: native
+        run: echo "key=$ImageOS-$({ cc --version; xcrun --show-sdk-path; xcrun --show-sdk-version; } | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-${{ steps.native.outputs.key }}-no-openssl
+          save-if: false
+      - name: Reset restored native CMake caches
+        run: bash scripts/seed-target.sh --reset-only .
 
       - name: Metrics, with the gate run timed
         run: bash scripts/harness-metrics.sh --gates | tee metrics.json
@@ -51,14 +75,23 @@ jobs:
             cat metrics.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          status=0
           if [ '${{ steps.check.outcome }}' = 'failure' ]; then
             echo 'A metric reached its propose threshold. Stage 6 says: write an intent.md under docs/sdlc/changes/ and re-enter the pipeline at stage 1.' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
+            status=1
           fi
+          # harness-metrics.sh times the gates and only reports how they ended.
+          # This is the one run of the suite on main that nothing lets off.
+          if ! grep '"gates_pass": true' metrics.json >/dev/null; then
+            echo 'fmt, clippy or the test suite failed on main. Start the CI workflow by hand to see which.' | tee -a "$GITHUB_STEP_SUMMARY"
+            status=1
+          fi
+          exit "$status"
 
   audit:
     name: dependency audit
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 # 1. WHERE.
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/feature/215-switching-between-canary-and-stable-builds-is-manual")
+ROOT = Path(__file__).resolve().parents[4]
 
 # 2. HOW LONG one check may take before the sweep stops waiting for it.
 RUN_SECONDS = 1800

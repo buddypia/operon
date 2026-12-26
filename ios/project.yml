@@ -13,14 +13,29 @@ targets:
     platform: iOS
     sources:
       - path: OperonRemoteApp
+      # Share the Mac's original marks and catalog, including their notices.
+      - path: ../assets/agent-icons
+        type: folder
+        buildPhase: resources
+      - path: ../assets/project-icons
+        type: folder
+        buildPhase: resources
+      - path: ../assets/terminal-mark-128.png
+      - path: ../assets/operon-mark-128.png
+      - path: ../assets/fonts/Phosphor.ttf
+        buildPhase: resources
+      - path: ../assets/fonts/LICENSE-PHOSPHOR.txt
+        buildPhase: resources
+    # The team and the bundle ID are here, and not below: they are the builder's.
+    configFiles:
+      Debug: Config/App.xcconfig
+      Release: Config/App.xcconfig
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.operon.remote
         INFOPLIST_FILE: OperonRemoteApp/Info.plist
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: VW23ZG6595
         GENERATE_INFOPLIST_FILE: NO
     dependencies:
       - package: OperonRemoteKit
@@ -30,3 +45,12 @@ schemes:
     build:
       targets:
         OperonRemote: all
+    # An app that ended but is still held by a debugserver keeps iOS from starting
+    # it again: a black screen, no log (change 395). Cleared before each launch,
+    # and after each run ends.
+    run:
+      preActions: &clear-stuck
+        - name: Clear a stuck run
+          settingsTarget: OperonRemote
+          script: /usr/bin/python3 "$SRCROOT/../scripts/ios-clear-stuck.py" --notify >>"$HOME/Library/Logs/operon-ios-clear-stuck.log" 2>&1
+      postActions: *clear-stuck

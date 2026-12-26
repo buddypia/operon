@@ -41,8 +41,8 @@ either can look inside a protected folder nobody pointed Operon at.
    Projects are canonicalized when registered (`src/app.rs` `canonicalize` on
    add) and `project_and_worktree_paths` canonicalizes again; Operon starts
    agents with `cd` into that path; the records on this machine spell the same
-   path (`"cwd":"/Users/a13973/dev/buddypia/learn_korean"`,
-   `"workspace":"/Users/a13973/dev/buddypia/design-lookbook"`).
+   path (`"cwd":"~/dev/buddypia/sample_notes"`,
+   `"workspace":"~/dev/buddypia/example-gallery"`).
 4. **The dangerous-launch warning names the reach.** 「警告: 確認もサンドボックスも
    なしにファイルを変更できます。」 becomes 「警告: 確認もサンドボックスもなしに、
    プロジェクトの外（書類・ダウンロード・デスクトップなど）のファイルも読み書き

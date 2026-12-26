@@ -194,11 +194,19 @@ Every encrypted application frame (`"t": "enc"`) carries:
 Sent plaintext ONLY between authenticated Host WS (`/ws/host/:ch`) and its `ChannelRelay` DO:
 - `control.pairing`: `{ t: "control.pairing", open: bool, gateHash?: hex64, expiresAtEpochSec?: u64 }`
 - `control.allowlist`: `{ t: "control.allowlist", allowHashes: hex64[] }` (relay closes evicted clients with WebSocket close code `4001`, `"Client access revoked"`)
-- `disconnect_peer`: `{ type: "disconnect_peer", peer_id }` (relay closes that client with `4001`, `"Disconnected by host"`). The host sends it when it quits, when remote access is switched off, and when a frame fails its checks, so a client MUST NOT read close code `4001` alone as revocation: only the `"Client access revoked"` reason, or a decrypted `revoked` event whose `reason` is `"revoked"`, ends the pairing. Anything else is a disconnect to reconnect from.
+- `disconnect_peer`: `{ type: "disconnect_peer", peer_id }` (relay closes that client with `4001`, `"Disconnected by host"`). The host sends it when it quits, when remote access is switched off, when a frame fails its checks, and for a client it holds no session keys for, so a client MUST NOT read close code `4001` alone as revocation: only the `"Client access revoked"` reason, or a decrypted `revoked` event whose `reason` is `"revoked"`, ends the pairing. Anything else is a disconnect to reconnect from.
 - `control.push_notify`: `{ t: "control.push_notify", kind: "approval" | "error" | "completed" }` (triggers empty zero-payload VAPID Web Push tickles, cooldown `15s`)
 
+### Keeping a Connection (change 404)
+Cloudflare closes a WebSocket nothing passes over for about 300 seconds, and a network that changes closes nothing at all: the side that was dropped sees an open, silent connection. Each side therefore finds out for itself.
+
+- **Host → relay**: after 25 seconds with nothing received the host sends a WebSocket ping, which Cloudflare answers without waking the Durable Object. 15 seconds without an answer, a write that takes 10 seconds, or 15 seconds to connect and finish the handshake end the connection, and the host connects again. The delay between attempts doubles from 1 to 30 seconds and starts over only after a connection that held for 30.
+- **Client → host**: a client gives the host 20 seconds to answer the handshake with `welcome`. After 25 seconds with nothing received, and whenever it returns to the foreground, it sends the encrypted `ping` and expects `pong` within 10.
+- **A new host connection** replaces the one before (`4000`, `"Replaced by new host connection"`) and closes every client with `1012`, `"Host reconnected"`: their session keys belong to the connection that ended. `1012` is a disconnect to reconnect from.
+- The host MUST NOT follow an HTTP redirect when it connects: the request carries its bearer token.
+
 ### Decrypted Host → Client Messages (`dir: "h2c"`)
-- `snapshot`: `{ kind: "snapshot", mode, hostName, sessions, selectedSessionId?, terminal?: { sessionId, text, cols, rows, waitingReason? } }`
+- `snapshot`: `{ kind: "snapshot", mode, hostName, sessions, selectedSessionId?, terminal?: { sessionId, text, cols, rows, waitingReason? } }`. Its JSON stays within `MAX_SNAPSHOT_BYTES` so that the encrypted frame passes the relay's limit. Projects and groups are always complete; when the sessions do not all fit, the host leaves out ended ones (`lost`, `failed`) before running ones, archived before open, and oldest first.
 - `terminal_delta`: `{ kind: "terminal_delta", sessionId, text, cols, rows, waitingReason? }`
 - `ack`: `{ kind: "ack", id, ok, message? }`
 - `mode_changed`: `{ kind: "mode_changed", mode }`
@@ -213,13 +221,16 @@ Sent plaintext ONLY between authenticated Host WS (`/ws/host/:ch`) and its `Chan
 
 ### Workspace Tree & Actions (change 358)
 The reference host (`src/remote/protocol.rs`) adds, all optional on the wire:
+- Change 407 adds display hints inside the encrypted snapshot. A group may carry a zero-based `position` among top-level groups and standalone projects, excluding 「未分類」. A group or project may carry `appearance` with an optional `rgb` (three sRGB bytes for the dark theme) and at most one of `art` (bundled icon ID), `glyph` (one Phosphor character), or `thumbnail` (base64url of a 36 × 36 PNG re-encoded on the Mac). Never interpret a display hint as a file path. Unknown or missing marks use a default icon.
+- Open sessions follow the Mac's tab order and may have `pinned: true` or `unread: true`. Missing flags default to false. The host enforces pins when archiving, including for older clients. Within the 48,000-byte snapshot budget the host fits session records first, then flags, group positions, colours and bundled marks, and finally custom thumbnails. No new command or permission is needed.
 - `snapshot.groups`: `[{ id, name, projects: [project_id…] }]` in the session column's order; `snapshot.projects` are listed in column order and carry `unsorted: true` for the 「未分類」 project; `snapshot.sessions` carry `archived: true` when the session's workspace tab is closed on the Mac host; `snapshot.launch_choices`: the launch choices the host can start now (`terminal`, `claude`, `codex`, `gemini`, `opencode`, `grok`).
 - `create_session`: `{ type, request_id, project_id, agent }`, `create_group`: `{ type, request_id, name }`, `add_project`: `{ type, request_id, path, group_id? }` (`path` absolute or `~/`), `set_session_archived`: `{ type, request_id, session_id, archived }` (closes or reopens the Mac workspace tab without stopping tmux), `stop_session`: `{ type, request_id, session_id }`, `restart_session`: `{ type, request_id, session_id }`. `FullControl` only. The host window carries them out and answers with `command_result`, whose optional `created_id` names what was created.
 - `send_raw_input.data` is read as what a terminal writes to its pane: CSI/SS3 cursor, editing and function keys (with xterm modifiers, e.g. `ESC[1;5C` = Ctrl+Right), control characters (`0x01`–`0x1a` = Ctrl+A–Z), `ESC` + printable (Meta), CR/LF (Enter), DEL/BS (Backspace); printable text is typed literally.
 - **Agent Digest & Waiting Inbox**:
   - `terminal_frame` carries an optional `digest`: `{ messages: [{ role, text }], pending_prompt?: { title, detail?, options: [{ index, label, selected?, action }] }, activity_line?, waiting_summary? }`.
   - `get_waiting_inbox` (`ReadOnly`+) requests, and `waiting_inbox` pushes, `{ request_id?, items: [{ session_id, project_id, project_name, session_name, agent, state, summary?, pending_prompt? }] }` across all open (non-archived) waiting sessions.
-  - `send_approval.action` (`ChatAndApprove`+) accepts `approve`, `deny`, `enter`, `escape`, `ctrl_c`, `up`, `down`, `tab`, `back_tab`, and `digit_1`..`digit_4` so numbered CLI approval prompts and mode toggles work without requiring `FullControl`.
+  - `send_approval.action` (`ChatAndApprove`+) accepts `approve`, `deny`, `enter`, `escape`, `ctrl_c`, `up`, `down`, `tab`, `back_tab`, and `digit_1`..`digit_4` so numbered CLI approval prompts and mode toggles work without requiring `FullControl`. The host reads the screen when the action arrives (change 396): `digit_N`, `approve` and `deny` move the list's cursor to option N, to the option that says yes this once, or to the one that says no, and press Enter; `y` / `n` + Enter is sent only when no list is open. An option that is no longer on screen, or a list with no plain yes, answers `command_result` with `ok: false` and presses nothing.
+  - A command the host cannot read answers `command_result` with `code: "UNREADABLE_COMMAND"` and is audited by its type alone.
   - **Host-side Secret Redaction**: enabled by default (`redact_secrets: true`). High-confidence API keys, JWTs, bearer tokens, PEM private keys, and sensitive `KEY=VALUE` assignments are replaced with `[REDACTED]` on the Mac host before encryption and transmission.
 
 ### Host Permission Modes

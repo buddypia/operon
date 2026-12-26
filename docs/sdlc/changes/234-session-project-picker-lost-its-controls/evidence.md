@@ -156,14 +156,14 @@ moved to Trash; no rollback bundle was requested or retained in dist.
 
 Actual installed native verification through CUA:
 
-1. The app reached Home, then Sessions. Left project cards show design-lookbook
+1. The app reached Home, then Sessions. Left project cards show example-gallery
    with1live session and EmbeddingGemma2-ultrafast with0, both with local+controls.
 2. Files→CONTRIBUTING.md opened centrally beside the existing session tab while
    Sessions remained active; Preview was selected and Save disabled.
 3. Selecting the empty project showed its own セッションを選択 state, without
    the other project's document or terminal. Its+opened the launch form; Escape
    closed that form without starting any agent.
-4. Selecting design-lookbook again restored the same CONTRIBUTING.md tab and
+4. Selecting example-gallery again restored the same CONTRIBUTING.md tab and
    Preview selection beside its retained session tab. Left selection, live
    counts and project-local launch controls remain visible.
 

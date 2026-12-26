@@ -1,0 +1,19 @@
+# Change 392. Stop the sessions unused for a day, all at once
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "1 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "approved"
+  features: "session-lifecycle palette status-detection"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:
+  seen-in-the-application: "human pending the person approved the screen and the merge from the two pictures on 2026-12-24, not from the built application; the sheet was drawn offscreen from the real UI code (dark and light, three languages, empty, 20 rows, 760x540) and looked at; scripts/verify-app.py could not drive the built application, accessibility permission denied in the session that wrote it"

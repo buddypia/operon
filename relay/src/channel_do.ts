@@ -24,6 +24,8 @@ export interface SocketAttachment {
 
 export const MAX_RELAY_FRAME_BYTES = 65_536;
 export const MAX_CLIENTS_PER_CHANNEL = 8;
+/** `WebSocket.OPEN`. A socket that is closing is still listed by its object. */
+const SOCKET_OPEN = 1;
 const PUSH_COOLDOWN_SEC = 15;
 const STORAGE_HOST_TOKEN_HASH = "host_token_hash";
 const STORAGE_ALLOWED_HASHES = "allowed_client_hashes";
@@ -96,6 +98,7 @@ function utf8ByteLength(text: string): number {
 }
 
 export interface DurableSocketHandle {
+  readonly readyState: number;
   accept?: () => void;
   send(data: string): void;
   close(code?: number, reason?: string): void;
@@ -149,7 +152,17 @@ export class ChannelRelay {
   }
 
   private getSocketsByRole(role: "host" | "client"): DurableSocketHandle[] {
-    return this.ctx.getWebSockets(role);
+    return this.ctx.getWebSockets(role).filter((ws) => ws.readyState === SOCKET_OPEN);
+  }
+
+  private closeClients(code: number, reason: string): void {
+    for (const clientWs of this.getSocketsByRole("client")) {
+      try {
+        clientWs.close(code, reason);
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
   }
 
   private findHostSocket(): DurableSocketHandle | null {
@@ -216,6 +229,9 @@ export class ChannelRelay {
         // Ignore already-closed sockets.
       }
     }
+    // A client's keys are between it and the connection the host had before.
+    // Left open it would go on saying "connected" to a host that cannot read it.
+    this.closeClients(1012, "Host reconnected");
 
     const { serverSocket, response } = this.upgradeFactory();
     const attachment: SocketAttachment = { role: "host" };
@@ -630,13 +646,7 @@ export class ChannelRelay {
     } else if (attachment.role === "host") {
       // Notify connected clients cleanly if no replacement host is attached.
       if (!this.findHostSocket()) {
-        for (const clientWs of this.getSocketsByRole("client")) {
-          try {
-            clientWs.close(1001, "Host disconnected");
-          } catch {
-            // Ignore already-closed sockets.
-          }
-        }
+        this.closeClients(1001, "Host disconnected");
       }
     }
   }

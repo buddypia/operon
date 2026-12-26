@@ -1,0 +1,29 @@
+# Change 396. iPhone で選んだ承認と選択肢が Mac に届かない
+#
+# Reported by the person (2026-12-24): approving or choosing on the iPhone does
+# not count, and Enter and the arrows are used most, so mind where they sit.
+#
+# The phone sends `digit_1`; the host read only `digit1` and dropped the rest
+# without a word, so the audit log never held one choice. 「承認」 was `y` + Enter,
+# which a list does not understand: it confirmed whatever the cursor was on.
+#
+# Seen on the CLIs themselves: one move and Enter in one send chose `No` in
+# Antigravity 1.6.4. Not seen: Antigravity's own tool approval, which its auto
+# mode never showed, and more than one move in a list of three.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "settings"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

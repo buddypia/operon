@@ -1,4 +1,5 @@
 use crate::i18n_tables::{catalog_keys, translation_for, EN_TABLE, KO_TABLE};
+use crate::idle_stop::IDLE_STOP_AFTER_SECONDS;
 use crate::prelude::*;
 use crate::*;
 
@@ -73,6 +74,15 @@ pub(crate) fn codex_item_for_record(
 /// restore actually wrote, so the tests hand them the same thing.
 pub(crate) fn turns_in(path: &Path, provider: CliProvider) -> Vec<(&'static str, String)> {
     read_transcript_conversation_turns(path, provider).unwrap()
+}
+
+/// Ends the tmux session of every session `app` holds (change 382, #59). A
+/// launch the test waited for leaves its terminal running on the run's server,
+/// and the test that asked for it is the one to end it.
+pub(crate) fn end_app_sessions(app: &OperonApp) {
+    for session in &app.store.sessions {
+        kill_tmux_session(&session.tmux_name);
+    }
 }
 
 pub(crate) fn wait_for_background_task(
@@ -6026,7 +6036,7 @@ pub(crate) fn detects_unbundled_environment_for_macos_notifications() {
 }
 #[test]
 pub(crate) fn notification_dispatch_succeeds_in_unbundled_environment_via_fallback() {
-    let res = send_macos_notification("Operon Test", "Notification fallback test");
+    let res = send_macos_notification("Operon Test", "Notification fallback test", Uuid::nil());
     assert!(res.is_ok(), "Notification failed: {:?}", res.err());
 }
 /// Screens captured from the three supported CLIs running in tmux. Each
@@ -6034,7 +6044,7 @@ pub(crate) fn notification_dispatch_succeeds_in_unbundled_environment_via_fallba
 #[test]
 pub(crate) fn reads_running_and_finished_screens_of_every_agent_cli() {
     let codex_working = "\
-⚠ MCP startup incomplete (failed: ai-banzuke)
+⚠ MCP startup incomplete (failed: team-board)
 › Reply with exactly the word PONG and nothing else.
 • Working (4s • esc to interrupt)
 › Ask Codex to do anything
@@ -6150,7 +6160,7 @@ Opus 5 (1M context)  ⚡xhigh  🌿 master  📁 operon-prob…
     );
 
     let codex = "\
-⚠ MCP startup incomplete (failed: ai-banzuke, chiebukuro, notion)
+⚠ MCP startup incomplete (failed: team-board, wiki-pages, notion)
 
 
 › alpha.txt と beta.txt を読んで、それぞれの中身と、このリポジトリの構成について日本語で3文で説明し
@@ -6186,7 +6196,7 @@ Opus 5 (1M context)  ⚡xhigh  🌿 master  📁 operon-prob…
     // so the answer is found by sitting indented after something else.
     let antigravity = "\
   ▄▀▀▄        Antigravity CLI 1.1.19
- ▀▀▀▀▀▀       shori1123@gmail.com (Google AI Ultra)
+ ▀▀▀▀▀▀       person1@example.com (Google AI Ultra)
    ▄▀▀    ▀▀▄     /tmp/operon-probe
 
 ────────────────────────────────────────────────────────────
@@ -6225,7 +6235,7 @@ ctx:3% used/97% left | left:1M/1M | idle | Gemini 3.7 Flash (High)";
 pub(crate) fn quotes_nothing_from_a_screen_where_nobody_has_spoken() {
     let antigravity = "\
   ▄▀▀▄        Antigravity CLI 1.1.19
- ▀▀▀▀▀▀       shori1123@gmail.com (Google AI Ultra)
+ ▀▀▀▀▀▀       person1@example.com (Google AI Ultra)
    ▄▀▀    ▀▀▄     /tmp/operon-probe
 
 ────────────────────────────────────────────────────────────
@@ -9888,7 +9898,13 @@ pub(crate) fn announces_a_finished_turn_once_per_managed_session() {
     ] {
         announced.extend(app.session_activity_notifications(vec![(session_id, activity)]));
     }
-    assert_eq!(announced, vec!["Claude Code が完了しました: auth refactor"]);
+    assert_eq!(
+        announced,
+        vec![(
+            session_id,
+            "Claude Code が完了しました: auth refactor".to_owned()
+        )]
+    );
     // A session that is gone stops being tracked rather than accumulating.
     app.session_activity_notifications(Vec::new());
     assert!(app.session_activity.is_empty());
@@ -14864,6 +14880,18 @@ pub(crate) fn retry_preparation_preserves_live_tmux_and_removes_dead_tmux() {
     prepare_tmux_for_retry(&gone_name).unwrap();
 }
 
+/// `active, dead, status, device, name` rows with the two fields the pane
+/// listing carries in between, on a pane that never changes.
+fn pane_listing_381(rows: &str) -> String {
+    rows.lines()
+        .map(|row| {
+            let mut fields: Vec<&str> = row.splitn(5, '\t').collect();
+            fields.insert(4, "1700000000\t%1:1:80x24:0:0,0:0");
+            fields.join("\t") + "\n"
+        })
+        .collect()
+}
+
 /// Change 344. The session poll reads every session's liveness and terminal
 /// device from one `tmux list-panes -a`, as `tmux_observation` reads one
 /// session, instead of asking tmux once or twice per session.
@@ -14874,7 +14902,7 @@ pub(crate) fn poll_344_one_listing_reads_every_session() {
                    0\t0\t\t/dev/ttys005\toperon-two\n\
                    1\t1\t0\t/dev/ttys006\toperon-two\n\
                    1\t0\t\t/dev/ttys007\tname\twith a tab\n";
-    let panes = tmux_panes_result(true, listing, "");
+    let panes = tmux_panes_result(true, &pane_listing_381(listing), "");
     let seen = |name: &str| panes.observation(name);
     assert_eq!(
         seen("operon-alive"),
@@ -14924,18 +14952,24 @@ pub(crate) fn poll_344_one_listing_reads_every_session() {
     );
 
     // The poll asks this listing, not tmux per session.
-    let app =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app.rs")).unwrap();
-    let poll = app
+    let source = |path: &str| {
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
+    };
+    let app = source("src/app.rs");
+    let request = app
         .split("pub(crate) fn request_session_poll(")
         .nth(1)
         .and_then(|rest| rest.split("\n    pub(crate) fn ").next())
         .expect("request_session_poll がありません");
-    assert_eq!(poll.matches("tmux_panes()").count(), 1);
-    assert!(
-        !poll.contains("tmux_observation(") && !poll.contains("tmux_foreground_cli("),
-        "セッションの poll がセッションごとに tmux を呼んでいます"
-    );
+    assert_eq!(request.matches("poll_sessions(").count(), 1);
+    let observer = source("src/tmux/observer.rs");
+    assert_eq!(observer.matches("tmux_panes()").count(), 1);
+    for poll in [request, observer.as_str()] {
+        assert!(
+            !poll.contains("tmux_observation(") && !poll.contains("tmux_foreground_cli("),
+            "セッションの poll がセッションごとに tmux を呼んでいます"
+        );
+    }
 }
 
 /// Change 344, against a real tmux: the listing reads a live, a dead and a
@@ -14969,6 +15003,2732 @@ pub(crate) fn poll_344_the_listing_agrees_with_tmux_per_session() {
     assert_eq!(panes.device(&live), pane_device(&listing));
     kill_tmux_session(&live);
     kill_tmux_session(&dead);
+}
+/// A tmux session a test owns.
+struct Session381(String);
+
+/// Starting a shell takes seconds on a busy machine, and says nothing about
+/// what is tested.
+const PATIENCE_381: Duration = Duration::from_secs(90);
+
+impl Session381 {
+    /// A program that keeps every byte it reads in `record`, as it came.
+    fn reading(record: &Path) -> Self {
+        let session = Self::running(&format!(
+            "stty raw -echo; printf READY; exec cat > '{}'",
+            record.display()
+        ));
+        session.wait_for("READY");
+        session
+    }
+
+    fn running(command: &str) -> Self {
+        let name = format!("operon-test-381-{}", Uuid::new_v4().simple());
+        Self::named(name, command)
+    }
+
+    fn named(name: String, command: &str) -> Self {
+        let mut start = tmux_381(&["new-session", "-d", "-s", &name, "-x", "80", "-y", "24"]);
+        // Not `/bin/sh`: it took up to 37 seconds to start on a machine where
+        // the bash it stands for took a fifth of one.
+        start.args(["/bin/bash", "--posix", "-c", command]);
+        let started = run_command_with_timeout(&mut start, PATIENCE_381).unwrap();
+        assert!(started.status.success(), "{started:?}");
+        Self(name)
+    }
+
+    fn screen(&self) -> String {
+        tmux_capture_with_cursor(&self.0).map_or_else(|_| String::new(), |shown| shown.output)
+    }
+
+    fn wait_for(&self, text: &str) {
+        assert!(
+            within_381(PATIENCE_381, || self.screen().contains(text)),
+            "{text:?} never came: {:?}",
+            self.screen()
+        );
+    }
+}
+
+impl Drop for Session381 {
+    fn drop(&mut self) {
+        kill_tmux_session(&self.0);
+    }
+}
+
+fn within_381(limit: Duration, mut is_so: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    while !is_so() {
+        if Instant::now() > until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// The next number of a sequence that is the same on every run.
+fn random_381(state: &mut u64) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 11) as usize
+}
+
+/// The listing, once tmux has answered for all of `sessions`.
+fn panes_381(sessions: &[Session381]) -> TmuxPanes {
+    let mut panes = tmux_panes();
+    assert!(within_381(PATIENCE_381, || {
+        panes = tmux_panes();
+        sessions
+            .iter()
+            .all(|session| panes.device(&session.0).is_some())
+    }));
+    panes
+}
+
+fn tmux_381(arguments: &[&str]) -> Command {
+    let mut command = tmux_command();
+    command.args(arguments);
+    command
+}
+
+/// `None` from a server that is too old to be given a control client.
+fn connection_381() -> Option<Arc<TmuxConnection>> {
+    connection_sending_on_to_381(|_| false)
+}
+
+/// A connection for which the sessions named so are the person's.
+fn connection_sending_on_to_381(is_a_persons: fn(&str) -> bool) -> Option<Arc<TmuxConnection>> {
+    let connection = Arc::new(TmuxConnection::sending_on_to(is_a_persons));
+    let mut takes_them = None;
+    within_381(PATIENCE_381, || {
+        takes_them = server_takes_control_clients().ok();
+        takes_them.is_some()
+    });
+    if !takes_them.expect("a version") {
+        assert!(!connection.open());
+        assert!(tmux_spawn_output_watcher("operon-381").is_err());
+        return None;
+    }
+    assert!(
+        within_381(PATIENCE_381, || connection.open()),
+        "no connection to a running server"
+    );
+    Some(connection)
+}
+
+/// Before 3.7 a control client that comes or goes at the wrong moment takes
+/// the server down, and every session with it.
+#[test]
+pub(crate) fn runtime_381_an_old_server_gets_no_control_client() {
+    for version in ["3.7", "3.7a", "3.8a", "3.10", "4.0", "next-3.8", "3.8a\n"] {
+        assert!(takes_control_clients(version), "{version}");
+    }
+    for version in [
+        "3.6b", "3.6", "3.2a", "2.9", "next-3.7", "3.7-rc", "master", "",
+    ] {
+        assert!(!takes_control_clients(version), "{version}");
+    }
+}
+
+/// Change 381. One connection answers what a child answered, also for a pane
+/// that shows the protocol's own lines.
+#[test]
+pub(crate) fn runtime_381_the_connection_answers_as_a_child_does() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("connection");
+    let fake = root.join("fake.txt");
+    fs::write(
+        &fake,
+        "%begin 1 2 1\nnot an answer\n%end 1 2 1\n%error 1 2 1\n%exit\n\
+         operon-0-1\n한국어 日本語 English\n\x1b[1;31mred\x1b[0m\n",
+    )
+    .unwrap();
+    let session = Session381::running(&format!("cat '{}'; exec sleep 600", fake.display()));
+    session.wait_for("English");
+    let name = session.0.as_str();
+    let Some(connection) = connection_381() else {
+        return;
+    };
+    let limit = PATIENCE_381;
+    // Named, or it is the prefix of whichever session was used last.
+    let unset = format!("set-option -u -t {name} prefix");
+    let questions: [&[&str]; 10] = [
+        &["capture-pane", "-p", "-e", "-t", name],
+        &[
+            "display-message",
+            "-p",
+            "-t",
+            name,
+            "#{session_name} $HOME ~ \"q\" \\ '",
+        ],
+        &["has-session", "-t", name],
+        &["has-session", "-t", "operon-nobody"],
+        &["capture-pane", "-p", "-t", "operon-nobody"],
+        &["show-options", "-t", name, "status"],
+        &[
+            "display-message",
+            "-p",
+            "-t",
+            name,
+            "one",
+            ";",
+            "capture-pane",
+            "-p",
+            "-t",
+            name,
+        ],
+        &["list-panes", "-t", name, "-F", "#{pane_tty}\t#{pane_dead}"],
+        &["set-option", "-t", name, "prefix", "None"],
+        &[
+            "if-shell",
+            "-F",
+            "-t",
+            name,
+            "#{==:#{prefix},None}",
+            unset.as_str(),
+            ";",
+            "display-message",
+            "-p",
+            "-t",
+            name,
+            "#{prefix} #{prefix2}",
+        ],
+    ];
+    for question in questions {
+        let child = run_command_with_timeout(&mut tmux_381(question), limit).unwrap();
+        let answer = connection
+            .run(&tmux_381(question), limit, 1 << 20, 1 << 16)
+            .expect("the connection is open")
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert_eq!(
+            answer.output.status.success(),
+            child.status.success(),
+            "{question:?}"
+        );
+        assert_eq!(
+            text(&answer.output.stdout),
+            text(&child.stdout),
+            "{question:?}"
+        );
+        assert_eq!(
+            text(&answer.output.stderr),
+            text(&child.stderr),
+            "{question:?}"
+        );
+    }
+    let short = connection
+        .run(&tmux_381(questions[0]), limit, 20, 100)
+        .unwrap()
+        .unwrap();
+    assert!(short.stdout_truncated && short.output.stdout.len() <= 20);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Every character a person can type or paste reaches tmux as itself: the
+/// connection speaks tmux's command language, where many of them mean something.
+#[test]
+pub(crate) fn runtime_381_no_character_means_anything_to_the_connection() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let session = Session381::running("sleep 600");
+    let Some(connection) = connection_381() else {
+        return;
+    };
+    let limit = PATIENCE_381;
+    let pieces = [
+        "~",
+        "$HOME",
+        "${x}",
+        ";",
+        "\\;",
+        "\\",
+        "\"",
+        "'",
+        "#{session_name}",
+        "#(date)",
+        "%end 1 2 1",
+        "\n",
+        "\r",
+        "\t",
+        "\x1b[A",
+        "\x7f",
+        "\x01",
+        " ",
+        "  ",
+        "-l",
+        "--",
+        "{",
+        "}",
+        "한글",
+        "ㅎㅏㄴ",
+        "日本語",
+        "が",
+        "é",
+        "👨‍👩‍👧",
+        "a",
+        "Z",
+        "0",
+        "|",
+        "&",
+        "*",
+        "?",
+        "`id`",
+        "!",
+        "=",
+        "\u{a0}",
+    ];
+    let buffer = format!("operon-381-{}", Uuid::new_v4().simple());
+    let mut state = 0x381_u64;
+    for round in 0..150 {
+        let text: String = (0..1 + random_381(&mut state) % 12)
+            .map(|_| pieces[random_381(&mut state) % pieces.len()])
+            .collect();
+        // As `tmux_send_text` writes it: a final `;` ends a command.
+        let argument = match text.strip_suffix(';') {
+            Some(head) => format!("{head}\\;"),
+            None => text.clone(),
+        };
+        let stored = connection
+            .run(
+                &tmux_381(&["set-buffer", "-b", &buffer, "--", &argument]),
+                limit,
+                1024,
+                1024,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            stored.output.status.success(),
+            "round {round}: {text:?} {stored:?}"
+        );
+        let read =
+            run_command_with_timeout(&mut tmux_381(&["save-buffer", "-b", &buffer, "-"]), limit)
+                .unwrap();
+        assert_eq!(String::from_utf8_lossy(&read.stdout), text, "round {round}");
+    }
+    let _ = run_command_with_timeout(&mut tmux_381(&["delete-buffer", "-b", &buffer]), limit);
+    drop(session);
+}
+
+/// Typed text arrives in order and never twice, though the connection is taken
+/// away in the middle, and a new one is opened for what comes after.
+#[test]
+pub(crate) fn runtime_381_a_lost_connection_types_nothing_twice() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("lost-connection");
+    let record = root.join("typed");
+    let session = Session381::reading(&record);
+    let Some(connection) = connection_381() else {
+        return;
+    };
+    let limit = PATIENCE_381;
+    let hidden = |connection: &Arc<TmuxConnection>| {
+        let answer = connection
+            .run(
+                &tmux_381(&["display-message", "-p", "#{client_session}"]),
+                limit,
+                1024,
+                1024,
+            )?
+            .ok()?;
+        Some(
+            String::from_utf8_lossy(&answer.output.stdout)
+                .trim()
+                .to_owned(),
+        )
+    };
+    let own = hidden(&connection).unwrap();
+    assert!(own.starts_with("_operon_"), "{own}");
+    // Typed, and gone before it could say so.
+    let last_words = [
+        "send-keys",
+        "-t",
+        &session.0,
+        "-l",
+        "<once>",
+        ";",
+        "kill-session",
+        "-t",
+        &own,
+        ";",
+        "run-shell",
+        "sleep 2",
+    ];
+    let answer = connection.run(&tmux_381(&last_words), limit, 1024, 1024);
+    let Some(Err(unsure)) = answer else {
+        panic!("asked to type it again");
+    };
+    // It is for the person to look: neither sent nor lost would be true.
+    let unsure = unsure.to_string();
+    assert!(
+        unsure.contains("操作が届いたか確認できませんでした"),
+        "{unsure}"
+    );
+    assert!(within_381(limit, || connection.open()));
+    let own = hidden(&connection).unwrap();
+    let mut unsure = Vec::new();
+    for index in 0..120 {
+        if index == 40 {
+            kill_tmux_session(&own);
+        }
+        let text = format!("<{index}가あ>");
+        let mut typed = tmux_381(&["send-keys", "-t", &session.0, "-l", "--", &text]);
+        match connection.run(&typed, limit, 1024, 1024) {
+            Some(Ok(answer)) => assert!(answer.output.status.success()),
+            Some(Err(_)) => unsure.push(index),
+            None => {
+                run_command_with_timeout(&mut typed, limit).unwrap();
+            }
+        }
+    }
+    let last = "<119가あ>";
+    let read = || fs::read_to_string(&record).unwrap_or_default();
+    assert!(within_381(limit, || read().ends_with(last)), "{}", read());
+    let typed = read();
+    assert_eq!(typed.matches("<once>").count(), 1);
+    let arrived: Vec<usize> = typed
+        .split(['<', '>'])
+        .filter_map(|piece| piece.strip_suffix("가あ")?.parse().ok())
+        .collect();
+    assert!(arrived.is_sorted_by(|one, next| one < next), "{arrived:?}");
+    assert!(unsure.len() <= 1, "{unsure:?}");
+    for index in 0..120 {
+        assert!(
+            arrived.contains(&index) || unsure.contains(&index),
+            "{index} was lost"
+        );
+    }
+    assert!(
+        within_381(PATIENCE_381, || hidden(&connection)
+            .is_some_and(|name| name != own)),
+        "the connection did not come back"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A command that never answers costs its caller the time it allowed, and the
+/// next caller nothing.
+#[test]
+pub(crate) fn runtime_381_a_silent_server_is_given_up_on() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let session = Session381::running("sleep 600");
+    let Some(connection) = connection_381() else {
+        return;
+    };
+    let asked = Instant::now();
+    let answer = connection.run(
+        &tmux_381(&["run-shell", "sleep 8"]),
+        Duration::from_millis(300),
+        1024,
+        1024,
+    );
+    assert!(answer.unwrap().is_err());
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        asked.elapsed()
+    );
+    let question = tmux_381(&["has-session", "-t", &session.0]);
+    let asked = Instant::now();
+    assert!(connection
+        .run(&question, Duration::from_secs(5), 1024, 1024)
+        .is_none());
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "a child answers meanwhile"
+    );
+    assert!(within_381(PATIENCE_381, || connection
+        .run(&question, Duration::from_secs(5), 1024, 1024)
+        .is_some_and(
+            |answer| answer.is_ok_and(|answer| answer.output.status.success())
+        )));
+}
+
+fn polled_381(id: Uuid, session: &Session381) -> PolledSession {
+    PolledSession {
+        id,
+        tmux_name: session.0.clone(),
+        agent: "claude".into(),
+        from_terminal: false,
+        transcript: None,
+        working: false,
+    }
+}
+
+/// A session in which nothing happened is not read again, and one in which
+/// something did is, at the next poll.
+#[test]
+pub(crate) fn runtime_381_a_quiet_session_is_not_read_again() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("quiet");
+    let gate = root.join("gate");
+    let command = |line: &str| {
+        format!(
+            "echo first; while [ ! -e '{}' ]; do sleep 0.1; done; echo {line}; exec sleep 600",
+            gate.display()
+        )
+    };
+    let sessions = [
+        Session381::running(&command("second")),
+        Session381::running("echo first; exec sleep 600"),
+    ];
+    for session in &sessions {
+        session.wait_for("first");
+    }
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let polled = [
+        polled_381(ids[0], &sessions[0]),
+        polled_381(ids[1], &sessions[1]),
+    ];
+    let observer = SessionObserver::default();
+    let poll = || observer.observe(&polled, &panes_381(&sessions));
+    let asked = Instant::now();
+    let mut read = 0;
+    assert!(within_381(PATIENCE_381, || {
+        read += poll().screens_read;
+        read >= 2
+    }));
+    // The second in which a session last wrote has to be over.
+    let mut quiet = poll();
+    assert!(within_381(PATIENCE_381, || {
+        quiet = poll();
+        quiet.screens_read == 0
+            && quiet
+                .states
+                .iter()
+                .all(|(_, seen)| seen.state == TmuxState::Alive)
+    }));
+    assert_eq!(
+        quiet.activities.len(),
+        2,
+        "a remembered answer is an answer"
+    );
+    assert_eq!(quiet.hang_samples.len(), 2);
+
+    fs::write(&gate, "").unwrap();
+    sessions[0].wait_for("second");
+    let mut after = poll();
+    // A machine this slow has let the readings grow old.
+    let in_time = asked.elapsed() < Duration::from_secs(25);
+    assert!(
+        after.screens_read <= 1 || !in_time,
+        "only the one that wrote"
+    );
+    let hash = |found: &SessionReadings, id: Uuid| {
+        let sample = found.hang_samples.iter().find(|(of, _)| *of == id);
+        sample.map(|(_, sample)| sample.screen_hash)
+    };
+    assert!(within_381(PATIENCE_381, || {
+        let changed = hash(&after, ids[0]) != hash(&quiet, ids[0]);
+        if !changed {
+            after = poll();
+        }
+        changed
+    }));
+    assert_eq!(hash(&after, ids[1]), hash(&quiet, ids[1]));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn runtime_381_when_a_reading_stands() {
+    let mark = |last_output| PaneMark {
+        last_output,
+        shape: "%1:1:80x24:0:0,0:0".into(),
+    };
+    let reading = SessionReading {
+        agent: "claude".into(),
+        mark: mark(Some(100)),
+        at: 102,
+        screen: None,
+        cli: None,
+        process: None,
+    };
+    assert!(reading.stands("claude", &mark(Some(100)), 103));
+    assert!(
+        !reading.stands("codex", &mark(Some(100)), 103),
+        "another CLI"
+    );
+    assert!(
+        !reading.stands("claude", &mark(Some(101)), 103),
+        "new output"
+    );
+    assert!(!reading.stands("claude", &mark(Some(100)), 132), "too old");
+    assert!(
+        !reading.stands("claude", &mark(Some(100)), 50),
+        "the clock was set back"
+    );
+    let same_second = SessionReading {
+        at: 100,
+        ..reading.clone()
+    };
+    assert!(!same_second.stands("claude", &mark(Some(100)), 103));
+    let undated = SessionReading {
+        mark: mark(None),
+        ..reading.clone()
+    };
+    assert!(!undated.stands("claude", &mark(None), 103));
+    let mut moved = mark(Some(100));
+    moved.shape = "%1:1:80x24:0:4,0:0".into();
+    assert!(!reading.stands("claude", &moved, 103), "the cursor moved");
+}
+
+/// What a streamed terminal showed is still there to show once its session is
+/// gone and tmux has nothing left to capture.
+#[test]
+pub(crate) fn runtime_381_the_last_screen_outlives_its_session() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let session = Session381::running("echo 마지막 화면 最後の画面; exec sleep 600");
+    session.wait_for("最後の画面");
+    let id = Uuid::new_v4();
+    let observer = SessionObserver::default();
+    let poll = |streamed| {
+        let shown = [ShownTerminal {
+            id,
+            tmux_name: session.0.clone(),
+            known: None,
+            streamed,
+        }];
+        let mut found = None;
+        assert!(
+            within_381(PATIENCE_381, || {
+                // A busy machine may take longer than a poll waits.
+                if let BackgroundResult::SessionPoll {
+                    output, laid_out, ..
+                } = poll_sessions(&observer, &[], &shown, AppTheme::Dark)
+                {
+                    found = Some((output, laid_out.len()));
+                }
+                found.is_some()
+            }),
+            "tmux answered no poll"
+        );
+        found.unwrap()
+    };
+    assert!(within_381(PATIENCE_381, || {
+        assert!(poll(true).0.is_empty(), "the stream shows it");
+        observer.keeps_last_screen(id)
+    }));
+    kill_tmux_session(&session.0);
+    let (output, laid_out) = poll(false);
+    let kept = output
+        .iter()
+        .filter_map(|(of, result)| result.as_ref().ok().filter(|_| *of == id))
+        .collect::<Vec<_>>();
+    assert_eq!(kept.len(), 1);
+    assert!(
+        kept[0].output.contains("마지막 화면 最後の画面"),
+        "{:?}",
+        kept[0].output
+    );
+    assert_eq!(laid_out, 1);
+    assert!(observer.take_last_screen(id).is_none(), "handed over once");
+}
+
+/// One `ps` reads every terminal, and one that is gone spoils no other.
+#[test]
+pub(crate) fn runtime_381_one_ps_reads_every_terminal() {
+    let split = split_by_device("ttys001  10 1 10 10 S+ 0:00.01 claude\n  ttys002  20 1 20 20 S 0:00.01 zsh\nttys001 11 10 10 10 S+ 0:00.00 node\n");
+    assert_eq!(split.len(), 2);
+    assert_eq!(split["ttys001"].lines().count(), 2);
+    assert!(split["ttys002"].contains("zsh"));
+    if !tool_available("tmux") {
+        return;
+    }
+    let sessions = [
+        Session381::running("echo READY; exec sleep 611"),
+        Session381::running("echo READY; exec sleep 612"),
+    ];
+    for session in &sessions {
+        session.wait_for("READY");
+    }
+    let panes = panes_381(&sessions);
+    let mut devices: Vec<&str> = sessions
+        .iter()
+        .filter_map(|session| panes.device(&session.0))
+        .collect();
+    assert_eq!(devices.len(), 2);
+    devices.push("ttys99999");
+    assert!(within_381(PATIENCE_381, || {
+        let read = devices_processes(&devices);
+        read.values().filter(|rows| rows.contains("sleep")).count() == 2
+    }));
+    let read = devices_processes(&devices);
+    for device in &devices[..2] {
+        assert_eq!(
+            read[*device].lines().count(),
+            pane_device_processes(device).unwrap().lines().count()
+        );
+    }
+    assert!(!read.contains_key("ttys99999"));
+}
+
+#[test]
+pub(crate) fn runtime_381_what_tmux_says_about_a_pane() {
+    let state = parse_pane_state("120,80,1,0,1\n").unwrap();
+    assert_eq!((state.history, state.width), (120, 80));
+    assert!(state.mouse.alternate && !state.mouse.tracking && state.mouse.sgr);
+    for broken in ["", "120,80,1,0", "120,80,1,0,1,2", "x,80,1,0,1"] {
+        assert!(parse_pane_state(broken).is_none(), "{broken:?}");
+    }
+    let bytes = |name: &str| tmux_prefix_bytes(name);
+    assert_eq!(bytes("C-b"), Some(vec![2]));
+    assert_eq!(bytes("C-A"), Some(vec![1]));
+    assert_eq!(bytes("C-Space"), Some(vec![0]));
+    assert_eq!(bytes("C-]"), Some(vec![0x1d]));
+    assert_eq!(bytes("`"), Some(b"`".to_vec()));
+    assert_eq!(bytes("M-a"), Some(b"\x1ba".to_vec()));
+    assert_eq!(bytes("Space"), Some(b" ".to_vec()));
+    assert_eq!(bytes("F1"), None);
+    assert_eq!(bytes("C-F1"), None);
+
+    let bound = "bind-key    -T prefix C-b   send-prefix -t other\n\
+                 bind-key    -T prefix F2    send-prefix\n\
+                 bind-key    -T prefix b     display-message \"send-prefix\"\n\
+                 bind-key    -T prefix \\$    send-prefix\n\
+                 bind-key -r -T prefix C-q   send-prefix -2\n";
+    assert_eq!(key_bound_to("send-prefix", bound), Some(b"$".to_vec()));
+    assert_eq!(key_bound_to("send-prefix -2", bound), Some(vec![0x11]));
+    assert_eq!(key_bound_to("send-prefix", ""), None);
+}
+
+/// Rows tmux prints for its history, newest first, as the engine takes them.
+fn history_381(rows: &[String], last: usize, cols: u16) -> Vec<Row381> {
+    let from = rows.len().saturating_sub(last);
+    let text: String = rows[from..].iter().map(|row| format!("{row}\n")).collect();
+    parse_history_rows(&text, cols)
+}
+
+type Row381 = alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Cell>;
+
+/// Change 381. Only the new end of a pane's history is read. However much of it
+/// the stream had already drawn, the result is tmux's history, and what is
+/// scrolled to and what is selected stay on the same text.
+#[test]
+pub(crate) fn runtime_381_history_grows_as_tmux_grew_it() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    const COLS: u16 = 24;
+    const SCREEN: usize = 4;
+    let rows_of = |engine: &TerminalEngine| -> Vec<String> {
+        (1..=engine.history_size())
+            .rev()
+            .map(|above| engine.row_plain_text(Line(-(above as i32))))
+            .collect()
+    };
+    let mut state = 0x3810_u64;
+    let mut engine = TerminalEngine::new_live(COLS, SCREEN as u16);
+    let mut history: Vec<String> = (0..40).map(|row| format!("old {row} 가あ")).collect();
+    assert!(engine.replace_history(
+        (COLS, SCREEN as u16),
+        history.len(),
+        history_381(&history, 5000, COLS)
+    ));
+    assert_eq!(rows_of(&engine), history);
+
+    engine.scroll_to_offset(10);
+    engine.start_selection(
+        Point::new(Line(-30), Column(0)),
+        Side::Left,
+        SelectionType::Simple,
+    );
+    engine.update_selection(Point::new(Line(-30), Column(5)), Side::Right);
+    let selected = engine.selected_text();
+    assert_eq!(selected.as_deref(), Some("old 10"));
+    let top =
+        |engine: &TerminalEngine| engine.row_plain_text(Line(-(engine.display_offset() as i32)));
+    let shown = top(&engine);
+    assert_eq!(shown, "old 30 가あ");
+
+    for round in 0..60 {
+        let gained = random_381(&mut state) % 9;
+        let mut drawn = String::new();
+        for row in 0..gained {
+            history.push(format!("new {round}.{row} 한국"));
+            // tmux skips what nobody could have read.
+            if random_381(&mut state) % 3 > 0 {
+                drawn.push_str(&format!("new {round}.{row} 한국\r\n"));
+            }
+        }
+        engine.feed(b"\x1b[4;1H");
+        engine.feed(drawn.as_bytes());
+        engine.feed(b"\x1b[1;1Hscreen\x1b[4;1H");
+        let screen = (0..SCREEN as i32)
+            .map(|row| engine.row_plain_text(Line(row)))
+            .collect::<Vec<_>>();
+        let before = engine.content_generation();
+        assert!(
+            engine.extend_history(history.len(), history_381(&history, gained + 24, COLS)),
+            "round {round}"
+        );
+        assert_ne!(
+            engine.content_generation(),
+            before,
+            "the view is drawn again"
+        );
+        assert_eq!(rows_of(&engine), history, "round {round}");
+        assert_eq!(selected, engine.selected_text(), "round {round}");
+        assert_eq!(top(&engine), shown, "round {round}");
+        let after = (0..SCREEN as i32)
+            .map(|row| engine.row_plain_text(Line(row)))
+            .collect::<Vec<_>>();
+        assert_eq!(after, screen, "the screen is the stream's");
+        assert_eq!(engine.history_since_sync(), Some((history.len(), 0)));
+    }
+
+    // Ends that do not meet change nothing.
+    let mut cleared = history.clone();
+    let len = cleared.len();
+    cleared[len - 3] = "someone else".into();
+    cleared.push("after".into());
+    assert!(!engine.extend_history(cleared.len(), history_381(&cleared, 25, COLS)));
+    assert!(
+        !engine.extend_history(3, history_381(&history[..3], 24, COLS)),
+        "cleared"
+    );
+    assert_eq!(rows_of(&engine), history);
+    assert!(engine.replace_history((COLS, 4), 3, history_381(&history[..3], 5000, COLS)));
+    assert_eq!(rows_of(&engine), history[..3]);
+    // Another width is another history.
+    engine.resize(COLS + 4, 4);
+    assert_eq!(engine.history_since_sync(), None);
+    assert!(!engine.replace_history((COLS, 4), 3, history_381(&history[..3], 5000, COLS)));
+}
+
+/// The history stops growing at its limit and still follows tmux's.
+#[test]
+pub(crate) fn runtime_381_history_keeps_its_limit() {
+    use alacritty_terminal::index::Line;
+    let mut engine = TerminalEngine::new_live(20, 2);
+    let mut history: Vec<String> = (0..TERMINAL_SCROLLBACK_LINES + 30)
+        .map(|row| format!("r{row}"))
+        .collect();
+    assert!(engine.replace_history(
+        (20, 2),
+        history.len(),
+        history_381(&history, TERMINAL_SCROLLBACK_LINES, 20)
+    ));
+    assert_eq!(engine.history_size(), TERMINAL_SCROLLBACK_LINES);
+    for round in 0..3 {
+        let lines: Vec<String> = (0..700).map(|row| format!("n{round}.{row}")).collect();
+        engine.feed(b"\x1b[2;1H");
+        engine.feed((lines.join("\r\n") + "\r\n").as_bytes());
+        history.extend(lines);
+        assert!(engine.extend_history(history.len(), history_381(&history, 724, 20)));
+        assert_eq!(engine.history_size(), TERMINAL_SCROLLBACK_LINES);
+        assert_eq!(engine.row_plain_text(Line(-1)), history[history.len() - 1]);
+        let oldest = &history[history.len() - TERMINAL_SCROLLBACK_LINES];
+        assert_eq!(
+            engine.row_plain_text(Line(-(TERMINAL_SCROLLBACK_LINES as i32))),
+            *oldest
+        );
+    }
+    // A flood past the spare rows cannot be counted, and says so.
+    let flood: String = (0..1_500).map(|row| format!("f{row}\r\n")).collect();
+    engine.feed(flood.as_bytes());
+    assert_eq!(engine.history_since_sync(), None);
+}
+
+fn attached_381(session: &Session381, size: (u16, u16)) -> (PtyTerminalManager, Uuid) {
+    let id = Uuid::new_v4();
+    let mut manager = PtyTerminalManager::default();
+    assert!(within_381(PATIENCE_381, || manager
+        .attach_live_sync_for_test(id, &session.0, size)
+        .is_ok()));
+    assert!(within_381(PATIENCE_381, || manager
+        .plain_text(id)
+        .is_some_and(|text| !text.trim().is_empty())));
+    (manager, id)
+}
+
+/// A pane's history after a flood is tmux's own, row for row.
+#[test]
+pub(crate) fn runtime_381_a_flooded_pane_ends_with_tmuxs_history() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("flood");
+    let gate = root.join("gate");
+    let session = Session381::running(&format!(
+        "echo READY; n=0; while :; do if [ -e '{0}' ]; then rm '{0}'; n=$((n+1)); \
+         /usr/bin/seq -f \"$n 한국어 日本語 %g\" 1 900; echo DONE$n; fi; sleep 0.05; done",
+        gate.display()
+    ));
+    session.wait_for("READY");
+    let (mut manager, id) = attached_381(&session, (60, 12));
+    for round in 1..=3 {
+        fs::write(&gate, "").unwrap();
+        session.wait_for(&format!("DONE{round}"));
+        let expected = || {
+            let output = run_command_with_timeout(
+                &mut tmux_381(&["capture-pane", "-p", "-t", &session.0, "-S", "-5000"]),
+                PATIENCE_381,
+            )
+            .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.trim_end()
+                .lines()
+                .map(|line| line.trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let expected = expected();
+        assert!(expected.len() > 900 * round);
+        let same = within_381(PATIENCE_381, || {
+            manager.maybe_sync_history(id, false);
+            thread::sleep(Duration::from_millis(30));
+            manager
+                .plain_lines(id)
+                .is_some_and(|lines| lines == expected)
+        });
+        let lines = manager.plain_lines(id).unwrap();
+        let first = lines
+            .iter()
+            .zip(&expected)
+            .position(|(one, other)| one != other);
+        let from = first.unwrap_or(0).saturating_sub(3);
+        assert!(
+            same,
+            "round {round}: {} of {} rows, first difference {first:?}\n{:?}\n{:?}",
+            lines.len(),
+            expected.len(),
+            &lines[from..],
+            &expected[from..]
+        );
+    }
+    manager.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 381. What is typed into a live pane is what its program reads: Esc at
+/// once and as nothing but Esc, the tmux prefix like any other key, and three
+/// languages in the order they were typed.
+#[test]
+pub(crate) fn runtime_381_every_key_reaches_the_program() {
+    use alacritty_terminal::term::TermMode;
+
+    if !tool_available("tmux") {
+        return;
+    }
+    let _owns = TextInput367Owns::new();
+    let root = temporary_directory("keys");
+    let record = root.join("typed");
+    let session = Session381::reading(&record);
+    let (mut manager, id) = attached_381(&session, (80, 24));
+    let read = || fs::read(&record).unwrap_or_default();
+    let key = |key| text_input_367_press(key, egui::Modifiers::NONE);
+    let chord = |key, modifiers| text_input_367_press(key, modifiers);
+    let commit = |text: &str| egui::Event::Ime(egui::ImeEvent::Commit(text.into()));
+    let type_in = |manager: &mut PtyTerminalManager, events: Vec<egui::Event>, expected: &[u8]| {
+        let before = read().len();
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| input.events = events.clone());
+        let typed = terminal_vt_events(&ctx, false, TermMode::empty(), manager.prefixes(id));
+        assert!(manager.type_all(id, typed.typed));
+        let sent = Instant::now();
+        within_381(Duration::from_secs(5), || {
+            read().len() >= before + expected.len()
+        });
+        let took = sent.elapsed();
+        let arrived = read()[before..].to_vec();
+        assert_eq!(
+            String::from_utf8_lossy(&arrived),
+            String::from_utf8_lossy(expected),
+            "{events:?}"
+        );
+        took
+    };
+    // The client asks the terminal about itself first, and until then holds
+    // input back.
+    let until = Instant::now() + PATIENCE_381;
+    while type_in(&mut manager, vec![egui::Event::Text("x".into())], b"x")
+        > Duration::from_millis(100)
+    {
+        assert!(Instant::now() < until);
+    }
+    let none = egui::Modifiers::NONE;
+    let ctrl = egui::Modifiers::CTRL;
+    let alt = egui::Modifiers::ALT;
+    // Ctrl+[ is Esc by another name, and as quick.
+    for escape in [key(egui::Key::Escape), chord(egui::Key::OpenBracket, ctrl)] {
+        let quickest = (0..10)
+            .map(|_| type_in(&mut manager, vec![escape.clone()], b"\x1b"))
+            .min()
+            .unwrap();
+        assert!(
+            quickest < Duration::from_millis(200),
+            "{escape:?} took {quickest:?}"
+        );
+    }
+    let cases: Vec<(Vec<egui::Event>, &[u8])> = vec![
+        (
+            vec![key(egui::Key::Escape), egui::Event::Text("j".into())],
+            b"\x1bj",
+        ),
+        (
+            vec![key(egui::Key::Escape), commit("한")],
+            "\x1b한".as_bytes(),
+        ),
+        (vec![chord(egui::Key::B, ctrl)], b"\x02"),
+        (vec![egui::Event::Text("x".into())], b"x"),
+        (
+            vec![
+                commit("한국어"),
+                chord(egui::Key::B, ctrl),
+                commit("日本語"),
+            ],
+            "한국어\x02日本語".as_bytes(),
+        ),
+        (
+            vec![
+                chord(egui::Key::B, ctrl),
+                chord(egui::Key::B, ctrl),
+                egui::Event::Text("d".into()),
+            ],
+            b"\x02\x02d",
+        ),
+        (vec![chord(egui::Key::Enter, ctrl)], b"\r"),
+        (vec![chord(egui::Key::Enter, alt)], b"\x1b\r"),
+        (vec![chord(egui::Key::Tab, alt)], b"\x1b\t"),
+        (vec![chord(egui::Key::Escape, alt)], b"\x1b"),
+        (vec![chord(egui::Key::Escape, ctrl)], b"\x1b"),
+        (
+            vec![chord(egui::Key::Escape, egui::Modifiers::SHIFT)],
+            b"\x1b",
+        ),
+        (
+            vec![chord(egui::Key::Num3, ctrl), egui::Event::Text("k".into())],
+            b"\x1bk",
+        ),
+        (vec![chord(egui::Key::Slash, ctrl)], b"\x1f"),
+        (vec![chord(egui::Key::Num6, ctrl)], b"\x1e"),
+        (vec![chord(egui::Key::Space, ctrl)], b"\0"),
+        (vec![chord(egui::Key::B, alt)], b"\x1bb"),
+        (
+            vec![
+                chord(egui::Key::ArrowUp, none),
+                commit("가"),
+                key(egui::Key::Backspace),
+            ],
+            "\x1b[A가\x7f".as_bytes(),
+        ),
+        (
+            vec![
+                egui::Event::Text("English ".into()),
+                commit("にほんご"),
+                key(egui::Key::Enter),
+            ],
+            "English にほんご\r".as_bytes(),
+        ),
+    ];
+    for (events, expected) in cases {
+        type_in(&mut manager, events, expected);
+    }
+    assert!(manager.has_live(id), "no key was a tmux command");
+    manager.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A person's own prefix is passed on too, whichever key they gave
+/// `send-prefix`. One that tmux has no way to pass on is taken off the session
+/// rather than swallowing the key, and is back once the pane is let go of.
+#[test]
+pub(crate) fn runtime_381_any_prefix_is_a_key() {
+    use alacritty_terminal::term::TermMode;
+
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("prefix");
+    let run = |arguments: &[&str]| {
+        let output = run_command_with_timeout(&mut tmux_381(arguments), PATIENCE_381).unwrap();
+        assert!(output.status.success(), "{arguments:?} {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    // Holds the server, and the keys bound on it, between the sessions below.
+    let _server = Session381::running("exec sleep 600");
+    // tmux itself binds `send-prefix` to Ctrl+B, and nothing to the second.
+    run(&["bind-key", "-T", "prefix", "C-q", "send-prefix", "-2"]);
+    // The prefixes of the session, how many are passed on, and what is left of
+    // the session's own option while the pane is shown and after it.
+    let cases = [
+        (["C-b", "None"], 1, "C-b", "C-b"),
+        (["`", "None"], 1, "`", "`"),
+        (["C-]", "None"], 1, "C-]", "C-]"),
+        (["C-a", "C-b"], 2, "C-a", "C-a"),
+        (["F12", "C-q"], 1, "None", "F12"),
+        // Off by the person's own choice.
+        (["None", "None"], 0, "None", "None"),
+        // As an Operon that did not end in order left them.
+        (["None inherited", "None"], 1, "", ""),
+        (["None F12", "None C-q"], 1, "None", "F12"),
+    ];
+    for (index, (prefixes, passed_on, shown, after)) in cases.into_iter().enumerate() {
+        let record = root.join(format!("typed-{index}"));
+        let session = Session381::reading(&record);
+        for (option, key) in ["prefix", "prefix2"].into_iter().zip(prefixes) {
+            let (key, was) = key.split_once(' ').unwrap_or((key, ""));
+            run(&["set-option", "-t", &session.0, option, key]);
+            if !was.is_empty() {
+                run(&[
+                    "set-option",
+                    "-t",
+                    &session.0,
+                    &format!("@operon_{option}"),
+                    was,
+                ]);
+            }
+        }
+        let own = || run(&["show-options", "-v", "-t", &session.0, "prefix"]);
+        let (mut manager, id) = attached_381(&session, (80, 24));
+        assert_eq!(manager.prefixes(id).len(), passed_on, "{prefixes:?}");
+        assert_eq!(own(), shown, "{prefixes:?}");
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| {
+            input.events = [
+                egui::Key::A,
+                egui::Key::B,
+                egui::Key::Q,
+                egui::Key::CloseBracket,
+            ]
+            .map(|key| text_input_367_press(key, egui::Modifiers::CTRL))
+            .to_vec();
+            input.events.push(egui::Event::Text("a`b`한。".into()));
+        });
+        let typed = terminal_vt_events(&ctx, false, TermMode::empty(), manager.prefixes(id));
+        assert!(manager.type_all(id, typed.typed));
+        let read = || fs::read_to_string(&record).unwrap_or_default();
+        assert!(
+            within_381(PATIENCE_381, || read().ends_with('。')),
+            "{prefixes:?}: {:?}",
+            read()
+        );
+        assert_eq!(read(), "\x01\x02\x11\x1da`b`한。", "{prefixes:?}");
+        manager.shutdown_all();
+        assert_eq!(own(), after, "{prefixes:?}");
+        let remembered = run(&["show-options", "-t", &session.0]);
+        assert!(
+            !remembered.contains("@operon_"),
+            "{prefixes:?}: {remembered}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Whoever comes to the connection's own session goes on in the direction they
+/// came in, back to where they picked it from, or to the session used last.
+#[test]
+pub(crate) fn runtime_381_where_a_client_is_sent_on_to() {
+    // By name: "0", "B", the connection's own, "a", "z". Used last: "z".
+    let sessions = [("$4", "z"), ("$1", "0"), ("$3", "a"), ("$2", "B")]
+        .map(|(id, name)| (id.to_owned(), name.to_owned()));
+    let on = |among: &[(String, String)], came_from: &str| {
+        session_to_send_on_to("_operon_7_0", among, came_from).map(str::to_owned)
+    };
+    for (came_from, to) in [
+        ("B", "$3"),
+        ("a", "$2"),
+        ("0", "$1"),
+        ("z", "$4"),
+        ("", "$4"),
+        ("gone", "$4"),
+        ("_operon_8_0", "$4"),
+    ] {
+        assert_eq!(on(&sessions, came_from).as_deref(), Some(to), "{came_from}");
+    }
+    // The first comes after the last.
+    for (among, came_from, to) in [
+        (&sessions[..2], "0", "$4"),
+        (&sessions[..2], "z", "$1"),
+        (&sessions[1..2], "0", "$1"),
+        (&sessions[1..2], "", "$1"),
+        (&sessions[1..4], "a", "$2"),
+        (&sessions[1..4], "0", "$1"),
+    ] {
+        assert_eq!(on(among, came_from).as_deref(), Some(to), "{came_from}");
+    }
+    assert_eq!(on(&[], "B"), None);
+}
+
+/// tmux prints what it has of a line it has spent too long on. That is no word
+/// about the session on it, nor about one whose line may be missing its name.
+#[test]
+pub(crate) fn runtime_381_a_line_cut_short_says_nothing() {
+    let whole = "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\toperon-one\n";
+    let fields: Vec<_> = whole.trim_end().split('\t').collect();
+    let state =
+        |listing: &str, name: &str| tmux_panes_result(true, listing, "").observation(name).state;
+    assert_eq!(state(whole, "operon-one"), TmuxState::Alive);
+    assert_eq!(state(whole, "operon-two"), TmuxState::Gone);
+    // tmux stops in front of a field.
+    for printed in 0..fields.len() {
+        let cut = fields[..printed].join("\t") + if printed == 0 { "" } else { "\t" };
+        for listing in [format!("{whole}{cut}\n"), format!("{cut}\n{whole}")] {
+            for name in ["operon-one", "operon-two"] {
+                assert_eq!(state(&listing, name), TmuxState::Unknown, "{listing:?}");
+            }
+        }
+    }
+}
+
+/// A poll that tmux did not answer in full takes nothing away: the quotes, the
+/// turns being followed and the last readings are those of the poll before it,
+/// so a turn that ends across it is still announced.
+#[test]
+pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
+    let root = temporary_directory("unanswered-381");
+    let mut app = test_app(root.join("store-v2.json"));
+    let session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    let (id, tmux_name) = (session.id, session.tmux_name.clone());
+    app.store.sessions.push(session);
+    let polled = [PolledSession {
+        id,
+        tmux_name: tmux_name.clone(),
+        agent: "claude".into(),
+        from_terminal: false,
+        transcript: None,
+        working: true,
+    }];
+    let shown = [ShownTerminal {
+        id,
+        tmux_name: tmux_name.clone(),
+        known: None,
+        streamed: true,
+    }];
+    let quote = ConversationPreview {
+        request: Some("한국어 日本語 English".into()),
+        ..ConversationPreview::default()
+    };
+    let now = now();
+    let mark = PaneMark {
+        last_output: Some(now - 5),
+        shape: "%1:1:80x24:0:0,0:0 ".into(),
+    };
+    let observer = SessionObserver::default();
+    observer.remember_for_test(
+        id,
+        SessionReading {
+            agent: "claude".into(),
+            mark: mark.clone(),
+            at: now,
+            screen: Some(ScreenReading {
+                activity: AgentActivity::Working,
+                preview: quote.clone(),
+                hash: 7,
+            }),
+            cli: None,
+            process: None,
+        },
+        TerminalCapture {
+            output: "마지막 화면".into(),
+            cursor: None,
+        },
+    );
+    let line = format!(
+        "1\t0\t\t\t{}\t{}\t{tmux_name}\n",
+        now - 5,
+        mark.shape.trim_end()
+    );
+    let mut poll = |listing: (bool, &str, &str)| {
+        let panes = tmux_panes_result(listing.0, listing.1, listing.2);
+        let result = poll_against(&panes, &observer, &polled, &shown, AppTheme::Dark);
+        app.background_tasks.insert(BackgroundKey::SessionPoll);
+        app.background_sender.send(result).unwrap();
+        app.process_background_results();
+        assert!(!app.background_tasks.contains(&BackgroundKey::SessionPoll));
+        assert_eq!(app.store.sessions[0].status, SessionStatus::Active);
+        assert_eq!(app.session_previews.get(&id), Some(&quote), "{listing:?}");
+        assert_eq!(
+            app.session_activity_for(id),
+            Some(AgentActivity::Working),
+            "{listing:?}"
+        );
+        assert!(observer.keeps_last_screen(id), "{listing:?}");
+    };
+    poll((true, &line, ""));
+    let cut = format!("{line}1\t0\t\t\n");
+    for unanswered in [(true, cut.as_str(), ""), (false, "", "permission denied")] {
+        for _ in 0..3 {
+            poll(unanswered);
+        }
+    }
+    // Neither was read again: there is no such session to read.
+    poll((true, &line, ""));
+    let ended = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    assert!(ended.is_empty(), "one reading is not yet an end");
+    let ended = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    assert_eq!(ended.len(), 1, "the end of the turn was not announced");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The connection's own session has nothing to show, so a person's client that
+/// lands on it — `tmux attach`, or the next one after the last of theirs — is
+/// taken on to one of theirs, and let go when there is none.
+#[test]
+pub(crate) fn runtime_381_nobody_stays_in_the_connections_session() {
+    use std::io::Read as _;
+
+    if !tool_available("tmux") {
+        return;
+    }
+    // By name the hidden one is between the first and the others. Every test
+    // makes sessions on this server, and these alone are the person's.
+    let named = |name: &str| {
+        let name = format!("{name}-arrival-381-{}", Uuid::new_v4().simple());
+        Session381::named(name, "exec sleep 600")
+    };
+    let sessions = ["A", "b", "c"].map(named);
+    let [before, after, further] = &sessions;
+    let at = |session: &Session381| format!("={}:", session.0);
+    let theirs = |name: &str| name.contains("-arrival-381-");
+    let Some(connection) = connection_sending_on_to_381(theirs) else {
+        return;
+    };
+    let answer = |arguments: &[&str]| {
+        let output = connection
+            .run(&tmux_381(arguments), PATIENCE_381, 64 * 1024, 1024)?
+            .ok()?
+            .output;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let hidden = answer(&["display-message", "-p", "#{client_session}"]).unwrap();
+    assert!(hidden.starts_with("_operon_"), "{hidden}");
+
+    let attach = |session: &str| {
+        let person = spawn_pty_streaming(&mut tmux_381(&["attach-session", "-t", session]), 80, 24);
+        let person = person.unwrap();
+        let mut screen = person.clone_master().unwrap();
+        let left = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&left);
+        thread::spawn(move || {
+            let mut drawn = [0_u8; 4096];
+            while matches!(screen.read(&mut drawn), Ok(read) if read > 0) {}
+            seen.store(true, Ordering::Release);
+        });
+        (person, left)
+    };
+    let clients_of = |session: &Session381| {
+        answer(&["list-clients", "-t", &at(session), "-F", "#{client_name}"]).unwrap_or_default()
+    };
+    // Somebody else's client is not the one to move, and is the one used last.
+    let elsewhere = Session381::running("exec sleep 600");
+    let (_other, _) = attach(&elsewhere.0);
+    assert!(within_381(PATIENCE_381, || !clients_of(&elsewhere).is_empty()));
+    let other = clients_of(&elsewhere);
+
+    let (_person, left) = attach(&hidden);
+    assert!(
+        within_381(PATIENCE_381, || sessions
+            .iter()
+            .any(|session| !clients_of(session).is_empty())),
+        "a person's client was not taken to a session of theirs"
+    );
+    let client = sessions
+        .iter()
+        .map(&clients_of)
+        .find(|name| !name.is_empty())
+        .unwrap();
+    for (from, to) in [
+        (before, after),
+        (after, before),
+        (further, further),
+        (before, after),
+    ] {
+        answer(&["switch-client", "-c", &client, "-t", &at(from)]).unwrap();
+        assert!(within_381(PATIENCE_381, || clients_of(from) == client));
+        answer(&["switch-client", "-c", &client, "-t", &hidden]).unwrap();
+        assert!(
+            within_381(PATIENCE_381, || clients_of(to) == client),
+            "from {}: {:?}",
+            from.0,
+            answer(&["list-clients", "-F", "#{client_name} #{client_session}"])
+        );
+        assert_eq!(clients_of(&elsewhere), other);
+    }
+    assert!(!left.load(Ordering::Acquire));
+
+    // Nobody can stay with nowhere to go.
+    drop(sessions);
+    let (_person, left) = attach(&hidden);
+    assert!(
+        within_381(PATIENCE_381, || left.load(Ordering::Acquire)),
+        "a person's client stayed in {hidden}"
+    );
+    let still = answer(&["display-message", "-p", "#{client_session}"]);
+    assert_eq!(still.as_deref(), Some(hidden.as_str()));
+}
+
+/// A turn can change the branch without a word of it in any hint, so the last
+/// hint of a turn is resolved however recent the one before it was.
+#[test]
+pub(crate) fn runtime_381_the_end_of_a_turn_looks_at_the_branch_again() {
+    let hint = HookWorkspaceHint {
+        cwd: Some(PathBuf::from("/repo")),
+        ..HookWorkspaceHint::default()
+    };
+    let root = temporary_directory("turn-381");
+    let mut app = test_app(root.join("store-v2.json"));
+    let session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    let (id, name) = (session.id, session.tmux_name.clone());
+    app.store.sessions.push(session);
+    let mut memo = meter_view::WorkspaceSyncMemo::default();
+    memo.record(&hint, Instant::now());
+    app.meter_jobs.workspace_syncs.insert(id, memo);
+    // A job in flight keeps what arrives, so nothing runs here.
+    app.background_tasks
+        .insert(BackgroundKey::SessionWorkspaceSync(id));
+    for (event, looked_at) in [("PostToolUse", false), ("Stop", true)] {
+        let mut told = hook_event(CliProvider::Claude, event, serde_json::json!({}));
+        told.session = name.clone();
+        told.cwd = Some("/repo".into());
+        app.apply_hook_event(told);
+        let pending = app.meter_jobs.workspace_syncs[&id].pending.is_some();
+        assert_eq!(pending, looked_at, "{event}");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Input of any size arrives whole and in order, a program that reads nothing
+/// holds up nobody, and typing brings a scrolled pane back to its last line.
+#[test]
+pub(crate) fn runtime_381_input_is_queued_in_order_and_never_waits() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("queued");
+    let record = root.join("typed");
+    let session = Session381::reading(&record);
+    let (mut manager, id) = attached_381(&session, (80, 24));
+    let mut expected = String::new();
+    for index in 0..400 {
+        let piece = if index % 50 == 0 {
+            format!("[{index} {}]", "긴 붙여넣기 長い貼り付け ".repeat(120))
+        } else {
+            format!("[{index}가]")
+        };
+        expected.push_str(&piece);
+        assert!(manager.type_bytes(id, piece.as_bytes()));
+        if index % 50 == 1 {
+            assert!(manager.paste_text(id, "두 줄\n二行\n"));
+            expected.push_str("두 줄\r二行\r");
+        }
+    }
+    let read = || fs::read_to_string(&record).unwrap_or_default();
+    assert!(within_381(PATIENCE_381, || read().len() >= expected.len()));
+    assert!(read() == expected, "text was reordered or lost");
+
+    let deaf = Session381::running("stty raw -echo; echo DEAF; exec sleep 600");
+    deaf.wait_for("DEAF");
+    let deaf_id = Uuid::new_v4();
+    assert!(within_381(PATIENCE_381, || manager
+        .attach_live_sync_for_test(deaf_id, &deaf.0, (80, 24))
+        .is_ok()));
+    let asked = Instant::now();
+    for _ in 0..64 {
+        assert!(manager.type_bytes(deaf_id, &[b'z'; 64 * 1024]));
+    }
+    assert!(manager.type_bytes(id, "끝".as_bytes()));
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert!(within_381(PATIENCE_381, || read().ends_with('끝')));
+
+    let rows: String = (0..50).map(|row| format!("h{row}\n")).collect();
+    manager.with_engine(id, |engine| {
+        assert!(engine.replace_history((80, 24), 50, parse_history_rows(&rows, 80)));
+        engine.scroll_to_offset(20);
+        assert_eq!(engine.display_offset(), 20);
+    });
+    manager.type_bytes(id, "ㅎ".as_bytes());
+    let offset = manager.with_engine(id, |engine| engine.display_offset());
+    assert_eq!(offset, Some(0));
+    let asked = Instant::now();
+    manager.shutdown_all();
+    // tmux still takes some of it, which takes its time on a busy machine.
+    assert!(asked.elapsed() < PATIENCE_381, "{:?}", asked.elapsed());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Two captures that end together ask for the same number. The one that is
+/// late takes the next, and neither replaces the other.
+#[test]
+pub(crate) fn runtime_381_rollback_points_made_side_by_side_are_all_kept() {
+    const TOGETHER: usize = 4;
+    let root = temporary_directory("side-by-side");
+    let git = |args: &[&str]| {
+        assert!(git_command(&root).args(args).status().unwrap().success());
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "user.name", "Operon test"]);
+    git(&["commit", "--allow-empty", "-m", "start"]);
+    let session_id = Uuid::new_v4();
+    let start = std::sync::Barrier::new(TOGETHER);
+    let made: Vec<Checkpoint> = thread::scope(|scope| {
+        let captures: Vec<_> = (0..TOGETHER)
+            .map(|index| {
+                let (root, start) = (&root, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    git_create_checkpoint(root, session_id, &format!("依頼 {index}")).unwrap()
+                })
+            })
+            .collect();
+        captures
+            .into_iter()
+            .map(|capture| capture.join().unwrap())
+            .collect()
+    });
+    let kept = git_list_checkpoints(&root, session_id).unwrap();
+    let numbers: Vec<usize> = kept.iter().map(|point| point.turn_index).collect();
+    assert_eq!(numbers, (1..=TOGETHER).collect::<Vec<_>>());
+    for point in &made {
+        let same = |other: &&Checkpoint| other.turn_index == point.turn_index;
+        assert_eq!(
+            kept.iter().find(same).map(|other| &other.commit),
+            Some(&point.commit)
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A bare program name is found before the child is made: std looks it up in
+/// the child otherwise, and for that it forks, which stops every thread.
+#[test]
+pub(crate) fn runtime_381_programs_are_named_by_their_path() {
+    let path = std::ffi::OsStr::new("relative:/nowhere:/bin:/usr/bin");
+    let found = |name: &str| on_path(Command::new(name), path).get_program().to_owned();
+    assert_eq!(found("sh"), "/bin/sh");
+    assert_eq!(found("/usr/bin/true"), "/usr/bin/true");
+    assert_eq!(found("operon-no-such-program"), "operon-no-such-program");
+}
+
+/// An agent waits for its prompt, stop and permission hooks, and `/bin/sh` on
+/// macOS is two starts: the launcher, then the shell it finds.
+#[test]
+pub(crate) fn runtime_381_a_hook_starts_the_shell_itself() {
+    let root = temporary_directory("hook-shell-381");
+    let written = [
+        hook_script(CliProvider::Claude),
+        hook_script(CliProvider::Codex),
+        hook_script(CliProvider::Gemini),
+        hook_script(CliProvider::Grok),
+        statusline_script_for(StatusLineMode::WrapExisting, Some("cat")),
+        antigravity_statusline_script_for(StatusLineMode::WrapExisting, Some("cat")),
+        hook_managed_command(Path::new("/x/hook.sh"), CliProvider::Codex, "Stop"),
+    ];
+    for text in &written {
+        assert!(!text.contains("/bin/sh"), "{text}");
+    }
+    // The first line names a shell with an argument, and the kernel reads it.
+    let script = root.join("claude-hook.sh");
+    fs::write(&script, &written[0]).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = Command::new(&script);
+    command
+        .env(HOOK_EVENT_ENV, "Stop")
+        .env_remove(HOOK_SOCKET_ENV);
+    command.stdin(std::process::Stdio::null());
+    let output = run_command_with_timeout(&mut command, PATIENCE_381).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Claude Code gives a hook's command to `/bin/sh`, unless the entry has `args`:
+/// then it starts the script itself, whatever its path holds, and the script
+/// learns its event from the argument. So does the copy it hands over to, which
+/// may be an older one that knows the environment alone.
+#[test]
+pub(crate) fn runtime_381_claude_starts_the_hook_itself() {
+    let root = temporary_directory("hook args 381");
+    let data_file = root.join("store-v2.json");
+    let claude_root = claude_config_root(&root.join("home"));
+    fs::create_dir_all(&claude_root).unwrap();
+    let socket = hook_socket_path(&data_file);
+    let (_listener, events) = HookListener::bind(&socket, None).unwrap();
+    write_hook_runtime(&data_file, &socket, &[CliProvider::Claude]).unwrap();
+    let handler_of = |event: &str| {
+        let settings = read_json(&claude_settings_in(&claude_root));
+        let groups = settings["hooks"][event].as_array().unwrap().clone();
+        assert_eq!(groups.len(), 1, "{event}: {groups:?}");
+        groups[0]["hooks"][0].clone()
+    };
+    install_claude_hooks(&data_file, &claude_root, false).unwrap();
+    let script = hook_script_path(&data_file, CliProvider::Claude);
+    for (event, _) in hook_events(CliProvider::Claude) {
+        let handler = handler_of(event);
+        assert_eq!(handler["command"], script.display().to_string());
+        assert_eq!(handler["args"], serde_json::json!([event]));
+    }
+
+    let post = |endpoint: PathBuf| {
+        let handler = handler_of("Stop");
+        let mut command = Command::new(handler["command"].as_str().unwrap());
+        command.arg(handler["args"][0].as_str().unwrap());
+        command.env_remove(HOOK_EVENT_ENV);
+        let pane = HookEnvironment {
+            session: "pane-381".to_owned(),
+            launch_token: "tok".to_owned(),
+            endpoint,
+            socket: socket.clone(),
+            executable: None,
+        };
+        command.envs(pane.variables());
+        let payload = root.join("payload.json");
+        fs::write(&payload, r#"{"session_id":"conv-1"}"#).unwrap();
+        command.stdin(fs::File::open(&payload).unwrap());
+        run_command_with_timeout(&mut command, PATIENCE_381).unwrap()
+    };
+    let output = post(hook_endpoint_path(&data_file));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    let event = events.recv_timeout(PATIENCE_381).unwrap();
+    assert_eq!((&*event.event, &*event.session), ("Stop", "pane-381"));
+
+    let other = root.join("another install").join("store-v2.json");
+    let older = hook_script_path(&other, CliProvider::Claude);
+    fs::create_dir_all(older.parent().unwrap()).unwrap();
+    fs::write(&older, format!("printf %s \"${HOOK_EVENT_ENV}\"\n")).unwrap();
+    fs::set_permissions(&older, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = post(hook_endpoint_path(&other));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Stop");
+
+    // An older Claude Code found at a later start gets the shell's form back.
+    install_claude_hooks_with_mode(
+        &data_file,
+        &claude_root,
+        false,
+        StatusLineMode::Off,
+        false,
+        false,
+    )
+    .unwrap();
+    for (event, _) in hook_events(CliProvider::Claude) {
+        let handler = handler_of(event);
+        let shell = hook_managed_command(&script, CliProvider::Claude, event);
+        assert_eq!(handler["command"], shell);
+        assert_eq!(handler.get("args"), None);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// An agent starts the scripts by their path at any moment, also while Operon
+/// writes them again: there is no moment at which one of them cannot be started.
+#[test]
+pub(crate) fn runtime_381_a_script_can_be_started_while_it_is_written_again() {
+    let root = temporary_directory("rewrite 381");
+    let data_file = root.join("store-v2.json");
+    let socket = root.join("hook.sock");
+    let providers = [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini];
+    let write = || write_hook_runtime(&data_file, &socket, &providers).unwrap();
+    write();
+    let scripts = providers
+        .iter()
+        .map(|provider| hook_script_path(&data_file, *provider))
+        .chain([
+            statusline_script_path(&data_file),
+            antigravity_statusline_script_path(&data_file),
+        ])
+        .collect::<Vec<_>>();
+    let done = AtomicBool::new(false);
+    let refused = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut refused = HashSet::new();
+            while !done.load(Ordering::Acquire) {
+                refused.extend(scripts.iter().filter(|script| !is_executable_file(script)));
+            }
+            refused
+        });
+        for _ in 0..30 {
+            write();
+        }
+        done.store(true, Ordering::Release);
+        watcher.join().unwrap()
+    });
+    assert!(refused.is_empty(), "could not be started: {refused:?}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The usage reader's command is a line for a shell, and the data directory's
+/// path has a space in it, or whatever else the person's folder is called. An
+/// entry an older build wrote bare never ran; the next start puts it right and
+/// keeps what the person added to it. A line of the person's own with the reader
+/// in it stays as they wrote it.
+#[test]
+pub(crate) fn runtime_381_a_bare_usage_reader_is_put_right() {
+    let root = temporary_directory("usage reader's 381");
+    let data_file = root.join("store-v2.json");
+    let home = root.join("home");
+    let claude_root = claude_config_root(&home);
+    fs::create_dir_all(&claude_root).unwrap();
+    let antigravity = antigravity_settings_path(&home);
+    fs::create_dir_all(antigravity.parent().unwrap()).unwrap();
+    let run = |settings: &Path| {
+        let line = read_json(settings)["statusLine"]["command"].clone();
+        let mut command = Command::new("/bin/bash");
+        command.args(["--posix", "-c", line.as_str().unwrap()]);
+        command.env_remove(HOOK_ENDPOINT_ENV);
+        command.stdin(std::process::Stdio::null());
+        run_command_with_timeout(&mut command, PATIENCE_381).unwrap()
+    };
+    for mode in [
+        StatusLineMode::TelemetrySilent,
+        StatusLineMode::OperonDisplay,
+        StatusLineMode::WrapExisting,
+    ] {
+        for (settings, script) in [
+            (
+                claude_settings_in(&claude_root),
+                statusline_script_path(&data_file),
+            ),
+            (
+                antigravity.clone(),
+                antigravity_statusline_script_path(&data_file),
+            ),
+        ] {
+            let install = |remove_only: bool| {
+                if settings == antigravity {
+                    install_antigravity_hooks_with_mode(&data_file, &home, remove_only, mode)
+                } else {
+                    install_claude_hooks_with_mode(
+                        &data_file,
+                        &claude_root,
+                        remove_only,
+                        mode,
+                        true,
+                        true,
+                    )
+                }
+                .unwrap()
+            };
+            let entry = |command: &str| {
+                let entry = serde_json::json!({
+                    "statusLine": { "type": "command", "command": command, "padding": 2 }
+                });
+                fs::write(&settings, entry.to_string()).unwrap();
+                entry["statusLine"].clone()
+            };
+            let slot = || read_json(&settings)["statusLine"].clone();
+            entry(&script.display().to_string());
+            assert_eq!(
+                install(false),
+                StatusLineInstallState::Installed,
+                "{mode:?}"
+            );
+            let written = slot();
+            assert_eq!(written["command"], statusline_command(&script), "{mode:?}");
+            assert_eq!(written["padding"], 2, "{mode:?}");
+            let output = run(&settings);
+            assert!(output.status.success(), "{mode:?}: {output:?}");
+            // The path is quoted, and still known for Operon's own.
+            assert_eq!(
+                install(false),
+                StatusLineInstallState::Installed,
+                "{mode:?}"
+            );
+            assert_eq!(slot(), written, "{mode:?}");
+            install(true);
+            assert_eq!(slot(), serde_json::Value::Null, "{mode:?}");
+
+            let own = entry(&format!("tee /dev/null | {}", statusline_command(&script)));
+            fs::write(&script, "").unwrap();
+            for remove_only in [false, true] {
+                install(remove_only);
+                assert_eq!(slot(), own, "{mode:?}, {remove_only}");
+            }
+            // The reader in it says what the mode has it say.
+            let says = match mode {
+                StatusLineMode::WrapExisting => StatusLineMode::TelemetrySilent,
+                mode => mode,
+            };
+            let reader = if settings == antigravity {
+                antigravity_statusline_script_for(says, None)
+            } else {
+                statusline_script_for(says, None)
+            };
+            assert_eq!(fs::read_to_string(&script).unwrap(), reader, "{mode:?}");
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Every Claude Code on the person's path reads the one settings file, so the
+/// oldest of them decides, and the decision reaches the file of every account.
+#[test]
+pub(crate) fn runtime_381_the_oldest_claude_on_the_path_decides() {
+    let root = temporary_directory("claudes-381");
+    let home = root.join("home");
+    let work = root.join("claude-work");
+    fs::create_dir_all(claude_config_root(&home)).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let mut accounts = AgentAccounts::default();
+    register_account(&mut accounts, "claude", "仕事", &work).unwrap();
+    let data_file = root.join("data").join("store-v2.json");
+    let folder = |version: &str| {
+        let folder = root.join("Caskroom").join(version);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("claude"), "").unwrap();
+        fs::set_permissions(folder.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        folder
+    };
+    let (new, old) = (folder("2.1.357"), folder("2.1.100"));
+    let empty = root.join("empty");
+    let tools = ToolStatus {
+        git: true,
+        tmux: true,
+        codex: false,
+        claude: true,
+        antigravity: false,
+        opencode: false,
+        grok: false,
+        gh: false,
+    };
+    for (path, takes_args) in [
+        (vec![&empty, &new], true),
+        (vec![&new, &old], false),
+        (vec![&empty], false),
+    ] {
+        let path = std::env::join_paths(path).unwrap();
+        apply_hooks_with_settings(
+            &data_file,
+            &home,
+            &root.join("hook.sock"),
+            &tools,
+            &HookSettings {
+                enabled: true,
+                ..HookSettings::default()
+            },
+            &accounts,
+            Some(&path),
+        );
+        for directory in [&claude_config_root(&home), &work] {
+            let settings = read_json(&claude_settings_in(directory));
+            let handler = &settings["hooks"]["Stop"][0]["hooks"][0];
+            assert_eq!(
+                handler.get("args").is_some(),
+                takes_args,
+                "{path:?}: {handler}"
+            );
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A Claude Code before 2.1.139 gives `command` to a shell and drops `args`, so
+/// the entry has them only for one that is known to be newer. It is not started
+/// to be asked: a CLI that needs seconds to start would be taken for none.
+#[test]
+pub(crate) fn runtime_381_only_a_claude_known_to_take_args_gets_them() {
+    let root = temporary_directory("claude-version-381");
+    let program = |path: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "").unwrap();
+        path
+    };
+    for (path, takes) in [
+        ("share/claude/versions/2.1.139", true),
+        ("share/claude/versions/2.1.138", false),
+        ("share/claude/versions/2.10.0", true),
+        ("share/claude/versions/1.9.999", false),
+        ("Caskroom/claude-code/2.1.357/claude", true),
+        ("Caskroom/claude-code/2.0.9/claude", false),
+        // The version of something else.
+        ("node/22.3.0/bin/claude", false),
+        ("shims/claude", false),
+    ] {
+        assert_eq!(claude_takes_hook_args(&program(path)), takes, "{path}");
+    }
+    let npm = "node/22.3.0/lib/node_modules/@anthropic-ai/claude-code";
+    let installed = program(&format!("{npm}/bin/claude.exe"));
+    for (package, takes) in [
+        (
+            r#"{"name":"@anthropic-ai/claude-code","version":"2.1.357"}"#,
+            true,
+        ),
+        (
+            r#"{"name":"@anthropic-ai/claude-code","version":"2.1.9"}"#,
+            false,
+        ),
+        (r#"{"name":"someone-elses","version":"9.9.9"}"#, false),
+    ] {
+        fs::write(root.join(npm).join("package.json"), package).unwrap();
+        assert_eq!(claude_takes_hook_args(&installed), takes, "{package}");
+    }
+    let link = root.join("claude");
+    std::os::unix::fs::symlink(root.join("share/claude/versions/2.1.139"), &link).unwrap();
+    assert!(claude_takes_hook_args(&link));
+    assert!(!claude_takes_hook_args(Path::new("operon-no-such-claude")));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Ctrl with a mark is the control code with no letter, also in a pane drawn
+/// from captured text. With Option the mark arrives as text, so naming the key
+/// too would type it twice.
+#[test]
+pub(crate) fn runtime_381_ctrl_with_a_mark_has_a_name_tmux_knows() {
+    use egui::{Key, Modifiers};
+    for (key, name) in [
+        (Key::OpenBracket, "C-["),
+        (Key::Backslash, "C-\\"),
+        (Key::CloseBracket, "C-]"),
+        (Key::Slash, "C-/"),
+        (Key::Minus, "C-/"),
+    ] {
+        assert_eq!(
+            terminal_key_binding(key, Modifiers::CTRL).as_deref(),
+            Some(name)
+        );
+        assert_eq!(terminal_key_binding(key, Modifiers::ALT), None);
+        assert_eq!(terminal_key_binding(key, Modifiers::NONE), None);
+    }
+}
+
+/// Typing answers on the last line, so a pane scrolled away goes back to it.
+#[test]
+pub(crate) fn runtime_381_typing_shows_the_end_of_captured_text() {
+    let (root, mut app, session) = ime_pane_fixture("typing-381");
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let _ = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    app.terminal_focus_request = Some(session.id);
+    let _ = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    let tall: String = (0..200).map(|row| format!("line-{row:03}\n")).collect();
+    app.set_session_output(session.id, tall, None);
+    app.terminal_search.entry(session.id).or_default().scroll_to = Some(0);
+    let _ = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    let shows = |out: &egui::FullOutput, row: &str| {
+        !drawn_text_rects(out, |text| text.contains(row)).is_empty()
+    };
+    let away = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    assert!(shows(&away, "line-000") && !shows(&away, "line-199"));
+
+    let typed = vec![egui::Event::Text("한".into())];
+    let _ = ime_pane_pass(&ctx, &mut app, &session, typed);
+    let first = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    let back = ime_pane_pass(&ctx, &mut app, &session, Vec::new());
+    assert!(shows(&back, "line-199") && !shows(&back, "line-000"));
+    // Never past the end, not even for the frame before egui clamps it.
+    let last = |out: &egui::FullOutput| drawn_text_rects(out, |text| text.contains("line-199"));
+    assert_eq!(last(&first), last(&back));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// ⌘F took the keyboard into a field drawn below the pane, where nobody could
+/// see it: the terminal had already filled the height.
+#[test]
+pub(crate) fn runtime_381_the_find_bar_is_inside_the_pane() {
+    for status in [SessionStatus::Active, SessionStatus::Exited] {
+        for width in [900.0, 340.0] {
+            let (root, mut app, mut session) = ime_pane_fixture("find-bar-381");
+            session.status = status.clone();
+            app.store.sessions[0].status = status.clone();
+            let ctx = egui::Context::default();
+            configure_macos_fonts(&ctx, TerminalFont::default());
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+            let draw = |app: &mut OperonApp| {
+                let input = egui::RawInput {
+                    screen_rect: Some(window),
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| app.ui_terminal_panel(ui, &session));
+                })
+            };
+            let _ = draw(&mut app);
+            let search = app.terminal_search.entry(session.id).or_default();
+            search.open = true;
+            search.needs_focus = true;
+            let _ = draw(&mut app);
+            let shown = draw(&mut app);
+            let field = ctx.memory(|memory| memory.focused()).unwrap();
+            let field = ctx.read_response(field).unwrap().rect;
+            assert!(window.contains_rect(field), "{status:?} {width} {field:?}");
+            let close = drawn_text_rects(&shown, |text| text == ICON_CLOSE);
+            assert!(
+                close
+                    .iter()
+                    .any(|at| window.contains_rect(*at) && at.center().y > field.top()),
+                "{status:?} {width} {close:?}"
+            );
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+}
+
+/// The find bar covers the end of a pane and changes nothing else about it: a
+/// new size has the program draw its screen again, and a finished pane lose
+/// what was scrolled to and selected in it.
+#[test]
+pub(crate) fn runtime_381_the_find_bar_leaves_the_grid_alone() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let rows: String = (0..200).map(|row| format!("row{row}\n")).collect();
+    for status in [SessionStatus::Active, SessionStatus::Exited] {
+        let (root, mut app, mut session) = ime_pane_fixture("find-size-381");
+        let id = session.id;
+        session.status = status.clone();
+        app.store.sessions[0].status = status.clone();
+        app.set_session_output(id, rows.clone(), None);
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let draw = |app: &mut OperonApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.ui_terminal_panel(ui, &session));
+            })
+        };
+        let look = |app: &mut OperonApp| {
+            let grid = app.pty_terminals.with_engine(id, |engine| {
+                (
+                    engine.grid_dimensions(),
+                    engine.display_offset(),
+                    engine.selected_text(),
+                )
+            });
+            (app.terminal_resize_requested.get(&id).copied(), grid)
+        };
+        let _ = draw(&mut app);
+        app.pty_terminals.with_engine(id, |engine| {
+            engine.scroll_to_offset(50);
+            engine.start_selection(
+                Point::new(Line(-40), Column(0)),
+                Side::Left,
+                SelectionType::Simple,
+            );
+            engine.update_selection(Point::new(Line(-40), Column(5)), Side::Right);
+        });
+        let _ = draw(&mut app);
+        let before = look(&mut app);
+        assert_eq!(before.1.is_some(), status == SessionStatus::Exited);
+        app.terminal_search.entry(id).or_default().open = true;
+        for _ in 0..3 {
+            let _ = draw(&mut app);
+        }
+        assert_eq!(look(&mut app), before, "{status:?}");
+
+        // Nothing scrolled back: the last row is above the bar, not under it.
+        app.pty_terminals
+            .with_engine(id, TerminalEngine::scroll_to_bottom);
+        let shown = draw(&mut app);
+        let last = drawn_text_rects(&shown, |text| text.contains("row199"));
+        let close = drawn_text_rects(&shown, |text| text == ICON_CLOSE);
+        let (Some(last), Some(bar)) = (last.last(), close.last()) else {
+            panic!("{status:?}: {last:?} {close:?}");
+        };
+        assert!(last.bottom() <= bar.top(), "{status:?}: {last:?} {bar:?}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    // The top rows come into sight where nothing further back is left to scroll
+    // to, and where the match is among them.
+    let mut engine = TerminalEngine::new(20, 10, 100, false);
+    engine.feed_static_snapshot(&(0..50).map(|row| format!("r{row}\n")).collect::<String>());
+    let palette = AppTheme::default().palette();
+    let nothing_found = usize::MAX;
+    let behind = |engine: &TerminalEngine, line: usize| {
+        let matches = [TerminalMatch {
+            line,
+            column: 0,
+            columns: 1,
+        }];
+        let search = TerminalSearchOverlay {
+            matches: &matches,
+            current: (line != nothing_found).then_some(0),
+            scroll_to: None,
+            palette: &palette,
+        };
+        rows_behind_find_bar(engine, &search, 160.0, 20.0)
+    };
+    let top = engine.history_size();
+    let found = [0, top, top + 1, top + 2];
+    engine.scroll_to_absolute_line(top + 5);
+    assert_eq!(
+        found.map(|line| behind(&engine, line)),
+        [40.0, 0.0, 20.0, 40.0]
+    );
+    // Typing goes to the caret, which is on the last row.
+    engine.scroll_to_bottom();
+    assert_eq!(found.map(|line| behind(&engine, line)), [40.0; 4]);
+    engine.scroll_to_offset(3);
+    assert_eq!(
+        [top - 3, top - 1].map(|line| behind(&engine, line)),
+        [0.0, 40.0]
+    );
+    engine.scroll_to_offset(top);
+    assert_eq!(behind(&engine, 5), 0.0);
+
+    // A caret on the first rows is what a new shell shows, and after a clear.
+    // A match up there does not keep a program that draws its own cursor from
+    // showing where one types.
+    let mut engine = TerminalEngine::new(20, 10, 100, false);
+    for (typed, hidden) in [
+        ("$ ", 0.0),
+        ("\r\n$ ", 20.0),
+        ("\r\n\n\n$ ", 40.0),
+        ("\x1b[H", 0.0),
+        ("\x1b[?25l", 40.0),
+    ] {
+        engine.feed(typed.as_bytes());
+        assert_eq!(behind(&engine, nothing_found), hidden, "{typed:?}");
+    }
+    engine.scroll_to_bottom();
+    assert_eq!(behind(&engine, 0), 40.0);
+}
+
+/// tmux takes the session used last for a command that names none, and a new
+/// connection's is that one. What a person opens from outside tmux belongs in
+/// their own session, not in one that ends with the app.
+#[test]
+pub(crate) fn runtime_381_what_opens_in_the_connections_session_moves_on() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let named = |name: &str| {
+        let name = format!("{name}-opened-381-{}", Uuid::new_v4().simple());
+        Session381::named(name, "exec sleep 600")
+    };
+    let person = named("person");
+    let theirs = |name: &str| name.contains("-opened-381-");
+    let Some(connection) = connection_sending_on_to_381(theirs) else {
+        return;
+    };
+    let answer = |arguments: &[&str]| {
+        let output = connection
+            .run(&tmux_381(arguments), PATIENCE_381, 64 * 1024, 1024)?
+            .ok()?
+            .output;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let hidden = answer(&["display-message", "-p", "#{client_session}"]).unwrap();
+    // The one used last, and the one after it once that is closed.
+    let later = named("later");
+    let programs = |session: &str| {
+        let listed = answer(&[
+            "list-panes",
+            "-s",
+            "-t",
+            session,
+            "-F",
+            "#{pane_start_command}",
+        ]);
+        listed.unwrap_or_default()
+    };
+    let opened_in = |session: &Session381, opened: &[&str], program: &str| {
+        let target = format!("{hidden}:");
+        let mut arguments = opened.to_vec();
+        arguments.extend(["-t", &target, program]);
+        run_command_with_timeout(&mut tmux_381(&arguments), PATIENCE_381).unwrap();
+        assert!(
+            within_381(PATIENCE_381, || programs(&session.0).contains(program)),
+            "{program} stayed: {:?}",
+            programs(&hidden)
+        );
+    };
+    opened_in(&later, &["new-window", "-d"], "sleep 601");
+    opened_in(&later, &["split-window"], "sleep 602");
+    drop(later);
+    opened_in(&person, &["new-window"], "sleep 603");
+    opened_in(&person, &["split-window", "-d"], "sleep 604");
+    // A window that was split at once goes on as it is.
+    let target = format!("{hidden}:");
+    let mut both = tmux_381(&["new-window", "-t", &target, "sleep 605", ";"]);
+    both.args(["split-window", "-t", &target, "sleep 606"]);
+    run_command_with_timeout(&mut both, PATIENCE_381).unwrap();
+    let window_of = |program: &str| {
+        let listed = answer(&[
+            "list-panes",
+            "-s",
+            "-t",
+            &person.0,
+            "-F",
+            "#{window_id} #{pane_start_command}",
+        ])?;
+        let line = listed.lines().find(|line| line.contains(program))?;
+        line.split_once(' ').map(|(window, _)| window.to_owned())
+    };
+    assert!(within_381(PATIENCE_381, || window_of("sleep 606").is_some()));
+    assert_eq!(window_of("sleep 605"), window_of("sleep 606"));
+    assert_eq!(programs(&hidden).lines().count(), 1);
+}
+
+/// What was typed or pasted before a pane is let go of still reaches its
+/// program, all of it: half a paste leaves the program waiting for its end.
+#[test]
+pub(crate) fn runtime_381_a_paste_outlives_its_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("outlives");
+    let pasted = "긴 붙여넣기 長い貼り付け paste ".repeat(40_000);
+    let closed = format!("<{pasted}>끝\r");
+    for ending in ["let go", "quit", "let go, then quit", "shown again"] {
+        let record = root.join(ending);
+        let session = Session381::reading(&record);
+        let (mut manager, id) = attached_381(&session, (80, 24));
+        assert!(manager.type_bytes(id, format!("<{pasted}>").as_bytes()));
+        assert!(manager.type_bytes(id, "끝\r".as_bytes()));
+        let mut whole = closed.clone();
+        if ending != "quit" {
+            manager.detach(id);
+        }
+        if ending.ends_with("quit") {
+            // The process ends right after this, and whatever is still being
+            // written with it.
+            manager.shutdown_all();
+            let mut clients = tmux_381(&["list-clients", "-t", &session.0]);
+            let clients = run_command_with_timeout(&mut clients, PATIENCE_381).unwrap();
+            assert_eq!(String::from_utf8_lossy(&clients.stdout), "", "{ending}");
+        }
+        if ending == "shown again" {
+            let visible = [(id, session.0.clone(), (80, 24))];
+            assert!(within_381(PATIENCE_381, || {
+                manager.sync_visible(&visible, None);
+                manager.has_live(id)
+            }));
+            // Before the client has its terminal ready, too.
+            let next = "다음\x03次\r";
+            assert!(manager.type_bytes(id, next.as_bytes()));
+            whole.push_str(next);
+        }
+        let read = || fs::metadata(&record).map_or(0, |file| file.len() as usize);
+        within_381(PATIENCE_381, || read() >= whole.len());
+        let typed = fs::read_to_string(&record).unwrap_or_default();
+        assert_eq!(typed.len(), whole.len(), "{ending}");
+        let differs = typed
+            .bytes()
+            .zip(whole.bytes())
+            .position(|(one, other)| one != other);
+        assert_eq!(
+            differs,
+            None,
+            "{ending}: {:?}",
+            String::from_utf8_lossy(&typed.as_bytes()[typed.len() - 40..])
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Quitting waits for input for as long as it is getting there, however long that
+/// takes in all: here it first has to wait for what was typed before the pane.
+#[test]
+pub(crate) fn runtime_381_quitting_waits_for_input_on_its_way() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("moving-381");
+    let record = root.join("typed");
+    let session = Session381::reading(&record);
+    let mut manager = PtyTerminalManager::default();
+    let id = Uuid::new_v4();
+    let before = manager.sending_around(id);
+    let visible = [(id, session.0.clone(), (80, 24))];
+    assert!(within_381(PATIENCE_381, || {
+        manager.sync_visible(&visible, None);
+        manager.has_live(id)
+    }));
+    // More than tmux takes in the three seconds that are left of the ten.
+    let typed = "긴 붙여넣기 長い貼り付け paste ".repeat(270_000);
+    assert!(manager.type_bytes(id, typed.as_bytes()));
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(7));
+        drop(before);
+    });
+    manager.shutdown_all();
+    let mut clients = tmux_381(&["list-clients", "-t", &session.0]);
+    let clients = run_command_with_timeout(&mut clients, PATIENCE_381).unwrap();
+    assert_eq!(String::from_utf8_lossy(&clients.stdout), "");
+    let read = || fs::metadata(&record).map_or(0, |file| file.len() as usize);
+    within_381(PATIENCE_381, || read() >= typed.len());
+    assert!(fs::read_to_string(&record).unwrap_or_default() == typed);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// And not for ever for input that does not get there.
+#[test]
+pub(crate) fn runtime_381_quitting_does_not_wait_for_stuck_input() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("stuck-381");
+    let session = Session381::reading(&root.join("typed"));
+    let mut manager = PtyTerminalManager::default();
+    let id = Uuid::new_v4();
+    let stuck = manager.sending_around(id);
+    let visible = [(id, session.0.clone(), (80, 24))];
+    assert!(within_381(PATIENCE_381, || {
+        manager.sync_visible(&visible, None);
+        manager.has_live(id)
+    }));
+    assert!(manager.type_bytes(id, "아직".as_bytes()));
+    let quit = Instant::now();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(25));
+        drop(stuck);
+    });
+    manager.shutdown_all();
+    let waited = quit.elapsed();
+    assert!(waited < Duration::from_secs(20), "{waited:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// tmux drops a character whose rest is not there within its `escape-time`, so
+/// whatever is there to be read ends where a character and a key end.
+#[test]
+pub(crate) fn runtime_381_no_character_is_read_in_two() {
+    use std::io::Read as _;
+
+    let pasted = "긴 붙여넣기 長い貼り付け paste ".repeat(400);
+    let mut typed = format!("\x1b[200~{pasted}\x1b[201~").into_bytes();
+    typed.extend("넣\x1b[27;5;13~".repeat(2_000).bytes());
+    let whole = typed.len();
+    // Not text at all, and written all the same.
+    typed.extend([0x80; 3_000]);
+
+    let ends = rustix_openpty::openpty(None, None).unwrap();
+    let mut raw = rustix_openpty::rustix::termios::tcgetattr(&ends.user).unwrap();
+    raw.make_raw();
+    let now = rustix_openpty::rustix::termios::OptionalActions::Now;
+    rustix_openpty::rustix::termios::tcsetattr(&ends.user, now, &raw).unwrap();
+    let mut terminal = fs::File::from(ends.controller);
+    let mut program = fs::File::from(ends.user);
+    let expected = typed.clone();
+    let reader = thread::spawn(move || {
+        let mut read = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        while read.len() < expected.len() {
+            // Busy with something else, until there is more than fits.
+            thread::sleep(Duration::from_micros(500));
+            let more = program.read(&mut buffer).unwrap();
+            read.extend_from_slice(&buffer[..more]);
+            if read.len() <= whole {
+                let more = std::str::from_utf8(&buffer[..more]);
+                let more = more.expect("no part of a character");
+                let last = more.rfind('\x1b').map_or("~", |at| &more[at..]);
+                assert!(last.contains('~'), "a part of a key: {last:?}");
+            }
+        }
+        assert!(read == expected);
+    });
+    let mut parts = 0;
+    write_whole(&mut terminal, &typed, || false, || parts += 1).unwrap();
+    reader.join().unwrap();
+    assert!(parts < typed.len() / 400, "{parts}");
+    // Nobody reads any more: the client is gone.
+    assert!(write_whole(&mut terminal, &typed, || true, || ()).is_err());
+}
+
+/// How a program wants a paste is known from what it draws. One made in the
+/// moment its pane opens is one paste all the same, not a Return for each line.
+#[test]
+pub(crate) fn runtime_381_a_paste_at_once_is_one_paste() {
+    use alacritty_terminal::term::TermMode;
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("at-once-381");
+    let text = "한 줄\n二行目\nthird";
+    let lines = text.replace('\n', "\r");
+    for (index, (asks, expected)) in [
+        ("\\033[?2004h", format!("가\x1b[200~{lines}\x1b[201~나")),
+        ("", format!("가{lines}나")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record = root.join(index.to_string());
+        // A screen that takes tmux more than one write to draw.
+        let session = Session381::running(&format!(
+            "stty raw -echo; printf '{asks}{}READY'; exec cat > '{}'",
+            "화면 가득 ".repeat(160),
+            record.display()
+        ));
+        session.wait_for("READY");
+        let read = || fs::read_to_string(&record).unwrap_or_default();
+        let mut manager = PtyTerminalManager::default();
+        let mut whole = String::new();
+        for _ in 0..6 {
+            // As ⌘V in the first frame a pane is live in, and as a drop.
+            let ctx = egui::Context::default();
+            ctx.input_mut(|input| {
+                input.events = vec![
+                    egui::Event::Text("가".into()),
+                    egui::Event::Paste(text.into()),
+                    egui::Event::Text("나".into()),
+                ];
+            });
+            let typed = terminal_vt_events(&ctx, false, TermMode::empty(), &[]);
+            let id = Uuid::new_v4();
+            manager.sync_visible(&[(id, session.0.clone(), (80, 24))], None);
+            assert!(within_381(PATIENCE_381, || {
+                manager.sync_visible(&[(id, session.0.clone(), (80, 24))], None);
+                manager.has_live(id)
+            }));
+            assert!(manager.type_all(id, typed.typed));
+            whole.push_str(&expected);
+            manager.detach(id);
+        }
+        within_381(PATIENCE_381, || !manager.is_letting_go(&session.0));
+        manager.shutdown_all();
+        within_381(PATIENCE_381, || read().len() >= whole.len());
+        assert_eq!(read(), whole);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// tmux takes 16 KB of arguments and refuses more. A long paste and a long
+/// first prompt are that, sooner in Korean and Japanese than in English.
+#[test]
+pub(crate) fn runtime_381_no_text_is_too_long_for_tmux() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("long-381");
+    // Twice what goes, as arguments, and no more: tmux types a character at a
+    // time, which a build with the address sanitizer takes long over.
+    let long = "긴 글 長い文 long ~ \"$HOME\" #{pid} \\n '; \n\t".repeat(700);
+    let long = format!("~{long};");
+    assert!(long.len() > 32 * 1024);
+    let written = |record: &Path, expected: &str| {
+        let read = || fs::read_to_string(record).unwrap_or_default();
+        within_381(PATIENCE_381, || read().len() >= expected.len());
+        assert!(read() == expected, "{} bytes", read().len());
+    };
+
+    let typed = root.join("typed");
+    let session = Session381::reading(&typed);
+    let input = [
+        TerminalInput::Text(long.clone()),
+        TerminalInput::Key("Tab".into()),
+        TerminalInput::Paste(long.replace('\n', " ")),
+        TerminalInput::Bytes(b"!".to_vec()),
+    ];
+    tmux_send_input_within(&session.0, &input, PATIENCE_381).unwrap();
+    let expected = format!("{long}\t{}!", long.replace('\n', " "));
+    written(&typed, &expected);
+    // Nor is it too many: tmux refuses more than a thousand arguments as well.
+    let many = vec![TerminalInput::Text("많".into()); 200];
+    let arguments = tmux_send_input_arguments(&session.0, &many);
+    assert!(arguments.len() > 1_000);
+    assert!(arguments.iter().map(|one| one.len() + 1).sum::<usize>() < 16_000);
+    tmux_send_input_within(&session.0, &many, PATIENCE_381).unwrap();
+    written(&typed, &format!("{expected}{}", "많".repeat(many.len())));
+    // The other way there says what went wrong as the first one does.
+    let nobody =
+        tmux_send_input_within("operon-test-381-nobody", &input, PATIENCE_381).unwrap_err();
+    assert!(nobody.to_string().contains("can't find"), "{nobody}");
+
+    let prompted = root.join("prompted");
+    let agent = Session381(format!("operon-test-381-{}", Uuid::new_v4().simple()));
+    let command = format!(
+        "printf %s {} > {}; exec sleep 600",
+        shell_quote(&long),
+        shell_quote(&prompted.to_string_lossy())
+    );
+    // On a busy machine tmux may not have started in the time a start has.
+    let mut started = Ok(());
+    within_381(PATIENCE_381, || {
+        kill_tmux_session(&agent.0);
+        started = start_tmux_agent_session(&agent.0, &root, &command, &[]);
+        started.is_ok()
+    });
+    started.unwrap();
+    written(&prompted, &long);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A session whose CLI hangs has its terminal ended before it is restored. The
+/// frame that finds it hung does not wait for that, what is seen of it meanwhile
+/// decides nothing, and a session the person stopped meanwhile stays stopped.
+#[test]
+pub(crate) fn runtime_381_a_hung_session_is_ended_off_the_frame() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("hung-381");
+    let hung = Session381::running("exec sleep 600");
+    let mut app = test_app(root.join("store-v2.json"));
+    app.tools.tmux = true;
+    let project = relaunch_270_project(&root);
+    let mut session = relaunch_270_session(project.id, "claude", SessionStatus::Active, None);
+    session.tmux_name = hung.0.clone();
+    let (id, name) = (session.id, session.name.clone());
+    app.store.projects.push(project);
+    app.store.sessions.push(session);
+
+    let now = Instant::now();
+    let stopped = HangSample {
+        screen_hash: 7,
+        process: Some(PaneProcessHealth {
+            state: PaneProcessState::Stopped,
+            total_cpu_centis: 10,
+            has_active_child: false,
+        }),
+        transcript_stamp: None,
+    };
+    for _ in 0..HANG_OS_FREEZE_CONFIRMATIONS {
+        assert!(!app.hung_session_ending(id));
+        app.apply_hang_observations(vec![(id, stopped)], now);
+    }
+    assert!(app.hung_session_ending(id), "{:?}", app.notice);
+    let gone = TmuxObservation {
+        state: TmuxState::Gone,
+        exit_status: None,
+    };
+    app.apply_session_poll(vec![(id, gone)], Vec::new(), Vec::new(), Vec::new());
+    assert_eq!(app.store.sessions[0].status, SessionStatus::Active);
+    app.reconcile_observed_tmux_gone(id, now);
+    assert_eq!(app.store.sessions[0].status, SessionStatus::Active);
+
+    assert!(within_381(PATIENCE_381, || {
+        app.process_background_results();
+        !app.hung_session_ending(id)
+    }));
+    assert_eq!(app.store.sessions[0].status, SessionStatus::Lost);
+    let asked =
+        run_command_with_timeout(&mut tmux_381(&["has-session", "-t", &hung.0]), PATIENCE_381)
+            .unwrap();
+    let said = String::from_utf8_lossy(&asked.stderr);
+    assert_eq!(tmux_error_state(&said), TmuxState::Gone, "{asked:?}");
+
+    app.store.sessions[0].status = SessionStatus::Cancelled;
+    app.restore_hung_sessions(vec![(id, name)], now);
+    assert_eq!(app.store.sessions[0].status, SessionStatus::Cancelled);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Until a session's pane is there, what is typed goes to tmux around it. It
+/// arrives in the order it was typed all the same: after what the last pane is
+/// still writing, and before what the next one is given.
+#[test]
+pub(crate) fn runtime_381_typing_keeps_its_order_from_pane_to_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("order-381");
+    let record = root.join("typed");
+    let running = Session381::reading(&record);
+    let mut app = test_app(root.join("store-v2.json"));
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.tmux_name = running.0.clone();
+    let id = session.id;
+    app.store.sessions.push(session);
+    let visible = [(id, running.0.clone(), (80, 24))];
+    let pasted = "긴 붙여넣기 長い貼り付け paste ".repeat(4_000);
+    let mut expected = String::new();
+    for round in 0..4 {
+        let mut turn = 0;
+        assert!(within_381(PATIENCE_381, || {
+            turn += 1;
+            app.process_background_results();
+            if turn % 8 == 1 {
+                let around = format!("[{round}-{turn} 옆길]");
+                app.queue_terminal_input(id, vec![TerminalInput::Text(around.clone())]);
+                expected.push_str(&around);
+            }
+            // As a frame does it.
+            app.drain_ready_terminals();
+            app.pty_terminals.sync_visible(&visible, None);
+            app.pty_terminals.has_live(id)
+        }));
+        let typed = format!("({round} {pasted} 창)");
+        assert!(app.pty_terminals.type_bytes(id, typed.as_bytes()));
+        expected.push_str(&typed);
+        app.pty_terminals.detach(id);
+    }
+    app.pty_terminals.shutdown_all();
+    let read = || fs::read_to_string(&record).unwrap_or_default();
+    within_381(PATIENCE_381, || read().len() >= expected.len());
+    let typed = read();
+    let differs = typed
+        .bytes()
+        .zip(expected.bytes())
+        .position(|(one, other)| one != other);
+    let around = |text: &str| {
+        let from = differs.unwrap_or_default().saturating_sub(40);
+        String::from_utf8_lossy(&text.as_bytes()[from..text.len().min(from + 80)]).into_owned()
+    };
+    let said = &app.notice;
+    assert_eq!(
+        differs,
+        None,
+        "{:?} for {:?}: {said:?}",
+        around(&typed),
+        around(&expected)
+    );
+    assert_eq!(typed.len(), expected.len(), "{said:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A flood past the rows that are kept drops the oldest of them. What is being
+/// read, and what is selected, is still there.
+#[test]
+pub(crate) fn runtime_381_a_flood_leaves_the_reader_where_they_were() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut engine = TerminalEngine::new_live(20, 4);
+    let mut history: Vec<String> = (0..TERMINAL_SCROLLBACK_LINES)
+        .map(|row| format!("r{row}"))
+        .collect();
+    let size = (20, 4);
+    assert!(engine.replace_history(size, history.len(), history_381(&history, 5000, 20)));
+    engine.scroll_to_offset(100);
+    engine.start_selection(
+        Point::new(Line(-90), Column(0)),
+        Side::Left,
+        SelectionType::Simple,
+    );
+    engine.update_selection(Point::new(Line(-90), Column(4)), Side::Right);
+    let top =
+        |engine: &TerminalEngine| engine.row_plain_text(Line(-(engine.display_offset() as i32)));
+    let (shown, selected) = (top(&engine), engine.selected_text());
+    assert_eq!(
+        (shown.as_str(), selected.as_deref()),
+        ("r4900", Some("r4910"))
+    );
+
+    let flood: Vec<String> = (0..3_000).map(|row| format!("f{row}")).collect();
+    engine.feed(b"\x1b[4;1H");
+    engine.feed((flood.join("\r\n") + "\r\n").as_bytes());
+    // The empty screen went first, and the last rows drawn are still on it.
+    history.extend(vec![String::new(); 3]);
+    history.extend(flood);
+    assert_eq!(engine.history_since_sync(), None, "too many to count");
+    let above = history.len() - 3;
+    assert!(engine.replace_history(size, above, history_381(&history[..above], 5000, 20)));
+    assert_eq!(engine.history_size(), TERMINAL_SCROLLBACK_LINES);
+    assert_eq!(top(&engine), shown);
+    assert_eq!(engine.selected_text(), selected);
+
+    // tmux does not draw what nobody could have read: here the first 700 rows
+    // of 800. And at its own limit it drops the oldest tenth at once, so it can
+    // hold fewer rows than before though the text went on.
+    for (theirs, printed, skipped) in [(TERMINAL_SCROLLBACK_LINES + 900, 800, 700), (4_600, 300, 0)]
+    {
+        let more: Vec<String> = (0..printed).map(|row| format!("m{theirs}-{row}")).collect();
+        engine.feed(b"\x1b[4;1H");
+        engine.feed((more[skipped..].join("\r\n") + "\r\n").as_bytes());
+        history.extend(more);
+        let above = history.len() - 3;
+        let rows = history_381(&history[..above], theirs.min(TERMINAL_SCROLLBACK_LINES), 20);
+        assert!(engine.replace_history(size, theirs, rows));
+        assert_eq!(top(&engine), shown, "{theirs}");
+        assert_eq!(engine.selected_text(), selected, "{theirs}");
+    }
+    // What is gone is not selected any more, whatever is in its place.
+    let other: Vec<String> = (0..5_000).map(|row| format!("o{row}")).collect();
+    assert!(engine.replace_history(size, 5_000, history_381(&other, 5_000, 20)));
+    assert_eq!(engine.selected_text(), None);
+
+    // Of rows that come over and over, the ones that were read stay in view.
+    let repeated = |row: usize| format!("p{}", row % 40);
+    let mut engine = TerminalEngine::new_live(20, 4);
+    let mut history: Vec<String> = (0..TERMINAL_SCROLLBACK_LINES).map(repeated).collect();
+    assert!(engine.replace_history(size, history.len(), history_381(&history, 5_000, 20)));
+    engine.scroll_to_offset(100);
+    let flood: Vec<String> = (0..3_000).map(repeated).collect();
+    engine.feed(b"\x1b[4;1H");
+    engine.feed((flood.join("\r\n") + "\r\n").as_bytes());
+    history.extend(vec![String::new(); 3]);
+    history.extend(flood);
+    let read = engine.display_offset();
+    let above = history.len() - 3;
+    assert!(engine.replace_history(size, above, history_381(&history[..above], 5_000, 20)));
+    assert_eq!(engine.display_offset(), read);
+}
+
+/// tmux names a colour once and leaves it on over the lines that follow. The
+/// rest of a row is in it only when the row was.
+#[test]
+pub(crate) fn runtime_381_a_colour_stops_at_the_end_of_its_row() {
+    use alacritty_terminal::index::Column;
+    use alacritty_terminal::vte::ansi::{Color, NamedColor};
+
+    let text = "\x1b[42mgreen   \n\n\nstill green\x1b[49m \nplain\n";
+    let mut rows = parse_history_rows(text, 12);
+    rows.reverse();
+    let green = |row: usize| {
+        (0..12)
+            .filter(|column| rows[row][Column(*column)].bg == Color::Named(NamedColor::Green))
+            .count()
+    };
+    assert_eq!((0..5).map(green).collect::<Vec<_>>(), [8, 0, 0, 11, 0]);
+
+    let mut finished = TerminalEngine::new(12, 2, 100, false);
+    finished.feed_static_snapshot("\x1b[42mgreen\n\n\n\nstill green");
+    let painted = |engine: &TerminalEngine| {
+        let cells = engine.renderable_content().display_iter;
+        cells
+            .filter(|cell| cell.bg == Color::Named(NamedColor::Green))
+            .count()
+    };
+    assert_eq!(painted(&finished), "still green".len());
+    finished.scroll_to_offset(3);
+    assert_eq!(painted(&finished), "green".len());
+}
+
+/// Scrolled back at the history's limit, the rows on screen stay the same while
+/// every line number moves. An open find bar counts again all the same.
+#[test]
+pub(crate) fn runtime_381_the_find_bar_follows_a_scrolled_pane_at_its_limit() {
+    let root = temporary_directory("find-limit");
+    let (mut app, ctx, session_id) = app_with_open_find_bar(&root, &[]);
+    app.pty_terminals
+        .ensure_static(session_id, 1, "start", (40, 4));
+    let mut history: Vec<String> = (0..TERMINAL_SCROLLBACK_LINES)
+        .map(|row| format!("r{row}"))
+        .collect();
+    history[4_800] = "needle".into();
+    let fill = |app: &mut OperonApp, history: &[String]| {
+        app.pty_terminals.with_engine(session_id, |engine| {
+            let rows = history_381(history, 5000, 40);
+            assert!(engine.replace_history((40, 4), history.len(), rows));
+        });
+    };
+    fill(&mut app, &history);
+    app.pty_terminals
+        .with_engine(session_id, |engine| engine.scroll_to_offset(200));
+    app.terminal_search.entry(session_id).or_default().query = "needle".into();
+    let at = |app: &mut OperonApp, time: f64| {
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.follow_terminal_search(ui.ctx(), session_id));
+        let search = &app.terminal_search[&session_id];
+        search.matches.iter().map(|m| m.line).collect::<Vec<_>>()
+    };
+    assert_eq!(at(&mut app, 10.0), [4_800]);
+    history.extend((0..10).map(|row| format!("more {row}")));
+    app.pty_terminals.with_engine(session_id, |engine| {
+        engine.feed(b"\x1b[4;1H");
+        engine.feed((history[5_000..].join("\r\n") + "\r\n").as_bytes());
+    });
+    fill(&mut app, &history);
+    assert_eq!(at(&mut app, 10.7), [4_790]);
+    fs::remove_dir_all(&root).ok();
 }
 #[test]
 pub(crate) fn terminal_cleanup_accepts_a_concurrent_disappearance_but_not_a_live_failure() {
@@ -17069,7 +19829,7 @@ pub(crate) fn test_checkpoints_create_list_restore_diff() {
         .unwrap()
         .success());
 
-    let cp1 = git_create_checkpoint(&root, session_id, 1, "Turn 1 edit").unwrap();
+    let cp1 = git_create_checkpoint(&root, session_id, "Turn 1 edit").unwrap();
     assert_eq!(cp1.turn_index, 1);
     assert_eq!(cp1.summary, "Turn 1 edit");
 
@@ -17090,6 +19850,54 @@ pub(crate) fn test_checkpoints_create_list_restore_diff() {
     assert_eq!(fs::read_to_string(&file_path).unwrap(), "version 2\n");
 
     fs::remove_dir_all(root).unwrap();
+}
+
+/// Checkpoint refs were numbered from the in-memory prompt list, which is empty
+/// after a relaunch and stops growing at 500, so a later prompt moved the ref an
+/// earlier rollback point was saved under.
+#[test]
+pub(crate) fn a_relaunched_app_never_moves_an_existing_checkpoint_ref() {
+    let root = temporary_directory("checkpoint-relaunch");
+    let git = |args: &[&str]| {
+        assert!(git_command(&root).args(args).status().unwrap().success());
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "user.name", "Operon test"]);
+    fs::write(root.join("app.txt"), "v1\n").unwrap();
+    git(&["add", "app.txt"]);
+    git(&["commit", "-m", "v1"]);
+
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.worktree_path = Some(root.clone());
+    let session_id = session.id;
+
+    let mut seen: Vec<Checkpoint> = Vec::new();
+    for (launch, content) in ["v2\n", "v3\n", "v4\n"].into_iter().enumerate() {
+        fs::write(root.join("app.txt"), content).unwrap();
+        let mut app = test_app(root.join("store.json"));
+        app.store.sessions.push(session.clone());
+        app.record_prompt_turn(session_id, format!("prompt {launch}"));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app
+            .background_tasks
+            .iter()
+            .any(|key| matches!(key, BackgroundKey::CheckpointCapture(..)))
+        {
+            assert!(Instant::now() < deadline, "the checkpoint never finished");
+            thread::sleep(Duration::from_millis(20));
+            app.process_background_results();
+        }
+        let refs = git_list_checkpoints(&root, session_id).unwrap();
+        assert_eq!(refs.len(), launch + 1, "each launch adds one checkpoint");
+        for (before, after) in seen.iter().zip(&refs) {
+            assert_eq!(before.commit, after.commit, "an existing ref moved");
+            assert_eq!(before.turn_index, after.turn_index);
+        }
+        assert_eq!(refs[launch].turn_index, launch + 1);
+        seen = refs;
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -17245,7 +20053,7 @@ pub(crate) fn test_adversarial_security_and_resilience_invariants() {
     // 4. Test checkpoints with UNSTAGED working tree edits
     let session_id = Uuid::new_v4();
     fs::write(linked.join("unstaged.txt"), "unstaged content\n").unwrap();
-    let cp = git_create_checkpoint(&linked, session_id, 1, "Unstaged checkpoint").unwrap();
+    let cp = git_create_checkpoint(&linked, session_id, "Unstaged checkpoint").unwrap();
     assert_eq!(cp.turn_index, 1);
 
     // Staging area in worktree should still be clean (not staged into user's index)
@@ -17976,10 +20784,9 @@ pub(crate) fn the_review_gate_is_still_not_installed_by_anything_committed() {
     // Two halves, both required, and that pairing is the whole design.
     //
     // `.claude/scripts` has to be in the window: `worktree-init.mjs` there is
-    // already committed, already moves git's hooks path, and
-    // `.cli/hooks/destructive-git-guard.mjs` tells an operator to use it when
-    // normalization is needed — so it is the natural home for the install and
-    // was the one place this test did not look. But keying on the hooks path
+    // already committed and already moves git's hooks path — so it is the
+    // natural home for the install and was the one place this test did not
+    // look. But keying on the hooks path
     // alone would fire on it today, for a `.husky` line that installs nothing.
     // So a file counts as an installer only when it names the source — the
     // `.githooks` directory — *and* a destination git would read it from. An
@@ -18305,7 +21112,7 @@ pub(crate) fn the_commit_gate_runs_the_gates_in_the_tree_the_commit_lands_in() {
         };
         // Not `unwrap`: a panic between `spawn` and `wait_with_output` drops
         // the `Child` without waiting for it and skips the fixture's removal.
-        // Unreachable today — the hook's first statement is `payload=$(cat)`
+        // Unreachable today — the hook reads its whole input before anything else
         // and the payload is far under a pipe buffer — but there are six spawns
         // here now, and `wait_with_output` reports a hook that read nothing
         // anyway, through the exit status the case is asserting.
@@ -20912,8 +23719,28 @@ pub(crate) fn the_stop_gate_reports_automatic_approvals_in_one_line() {
     )
     .unwrap();
     let unbacked = stop();
+    // The hook is main's and the script is the branch's: one from before change
+    // 388 knows no `--stop`, and is asked for the two answers one by one.
+    let checker = root.join("scripts/check-approvals.sh");
+    let current = fs::read_to_string(&checker).unwrap();
+    let before_388 = current.replace("  --stop) mode=stop; shift ;;\n", "");
+    assert_ne!(before_388, current);
+    fs::write(&checker, before_388).unwrap();
+    fs::write(
+        change.join("spec.md"),
+        "# Spec\n\n- **Status**: approved\n\nnor this\n",
+    )
+    .unwrap();
+    let older_checkout = stop();
     discard_worktree_fixture(&root);
 
+    let (code, _, stderr) = older_checkout;
+    assert!(
+        code == Some(2)
+            && stderr.contains("903-this-branch/spec.md")
+            && stderr.contains("自動承認 2 件"),
+        "388 より前の checkout で承認の結果が出ていません ({code:?}):\n{stderr}"
+    );
     let (code, stdout, stderr) = first;
     assert!(
         code == Some(0) && stdout.contains("systemMessage") && stdout.contains("自動承認 2 件"),
@@ -22113,7 +24940,7 @@ pub(crate) fn the_mutation_sweep_template_ends_a_run_that_will_not_finish() {
         // makes it copyable in the first place.
         let fill_ins = [
             (
-                "ROOT = Path(\"<absolute path to this checkout>\")",
+                "ROOT = Path(__file__).resolve().parents[4]",
                 format!("ROOT = Path({:?})", root.display().to_string()),
             ),
             ("RUN_SECONDS = 1800", "RUN_SECONDS = 1".to_string()),
@@ -22277,7 +25104,7 @@ pub(crate) fn the_mutation_sweep_template_puts_the_tree_back_when_it_is_killed()
     let mut body = template.clone();
     for (old, new) in [
         (
-            "ROOT = Path(\"<absolute path to this checkout>\")".to_string(),
+            "ROOT = Path(__file__).resolve().parents[4]".to_string(),
             format!("ROOT = Path({:?})", root.display().to_string()),
         ),
         // Long enough that the bound never fires: what ends this run is the
@@ -22402,7 +25229,7 @@ pub(crate) fn the_mutation_sweep_template_restores_the_mode_it_found() {
     let mut body = template.clone();
     for (old, new) in [
         (
-            "ROOT = Path(\"<absolute path to this checkout>\")".to_string(),
+            "ROOT = Path(__file__).resolve().parents[4]".to_string(),
             format!("ROOT = Path({:?})", root.display().to_string()),
         ),
         (
@@ -24130,26 +26957,28 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
     );
 
     // Every branch and a detached HEAD, whichever is checked out; within an
-    // update, every commit it makes reachable that no branch reaches yet; and
+    // update, every commit it makes reachable that no branch reaches yet and
+    // that has not landed on origin/main (change 388); and
     // of those, not the ones this branch's own reflog remembers. Rounds eight
     // and nine showed that any
     // narrower reading — the checked-out ref only, "under some other ref" as
     // vouched-for — is an entrance: a refused commit was laundered through
     // `git branch tmp <sha>`, through `git stash`, and through a detached
     // checkout. These are the lines that decide. The reflog reading is
-    // captured before it is searched: a `grep -q` on the pipe would hand it
-    // git's SIGPIPE status under `pipefail`, and a commit being returned to
-    // would read as one being made.
+    // captured, and searched without a pipe: a grep that stops at its first
+    // match would hand the pipe the writer's SIGPIPE status under `pipefail`,
+    // and a commit being returned to would read as one being made.
     for pinned in [
         "case \"$ref\" in refs/heads/*|HEAD) ;; *) continue ;; esac",
-        "vouched=$(git for-each-ref --format='%(refname) %(objectname) %(symref)' refs/heads 2>/dev/null | awk 'NF == 2 { print \"^\" $2 }')",
+        "vouched=$(git for-each-ref --format='%(refname) %(objectname) %(symref)' refs/heads refs/remotes/origin/main 2>/dev/null | awk 'NF == 2 { print \"^\" $2 }')",
         "ref:*) target=$(git rev-parse --verify --quiet \"${new#ref:}^{commit}\" 2>/dev/null) || continue ;;",
         "fresh=$(git rev-list --reverse \"$target\" $vouched 2>/dev/null)",
         "fresh=$(git rev-list --reverse \"$target\" \"^$old\" $vouched 2>/dev/null)",
         "remembered=$(git reflog show --format=%H \"$ref\" 2>/dev/null)",
-        "printf '%s\\n' \"$remembered\" | grep -xF \"$sha\" >/dev/null && continue",
+        "grep -xF \"$sha\" <<<\"$remembered\" >/dev/null && continue",
         "whole() { [ -s \"$1\" ] && [ \"$(tail -n 1 \"$1\")\" = '# operon: end of scripts/check-review.sh' ]; }",
-        "if git cat-file -e refs/heads/main:scripts/check-review.sh 2>/dev/null; then",
+        "if blob=$(git rev-parse --verify --quiet refs/heads/main:scripts/check-review.sh 2>/dev/null); then",
+        "[ -n \"$gate\" ] || prepare",
         "[ -n \"$gate\" ] || gate=\"$main/scripts/check-review.sh\"",
         "|| ! whole \"$gate\"; then",
         "|| [ \"$(wc -c < \"$gate\" | tr -d ' ')\" -ne \"$(git cat-file -s \"$blob\" 2>/dev/null || echo -1)\" ] \\",
@@ -24194,7 +27023,7 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
     );
     assert!(
         trampoline_code.iter().any(|line| line.contains(
-            "&& [ \"$(printf '%s\\n' \"$committed\" | tail -n 1)\" = '# operon: end of .githooks/reference-transaction' ]; then"
+            "&& [ \"${committed##*$'\\n'}\" = '# operon: end of .githooks/reference-transaction' ]; then"
         )),
         "installed/reference-transaction が main branch の tree にある hook を走らせていません — \
          hook を持たない checkout からの commit が門を持ちません"
@@ -24470,21 +27299,20 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
     // whether the command is a commit at all, and apply to every git command.
     let override_refusal = hook_code
         .iter()
-        .position(|line| line.contains("grep -iE 'hooksPath|GIT_CONFIG' >/dev/null"))
+        .position(|line| line.contains("grep -iE 'hooksPath|GIT_CONFIG' <<<\"$1\" >/dev/null"))
         .expect(
             "gate-commit.sh が core.hooksPath の一回限りの上書きを拒否していません — \
              その一回だけ git は門を見ません",
         );
     assert!(
-        hook_code
-            .iter()
-            .any(|line| line.contains("grep -E \"$read_only\" >/dev/null || updates_refs=1")),
+        hook_code.iter().any(|line| line
+            .contains("grep -E \"$read_only\" <<<\"$rest\" >/dev/null || updates_refs=1")),
         "gate-commit.sh が読むだけの git コマンドを上書き拒否から外していません — \
          `git log -S hooksPath` が拒否されます"
     );
     let commit_filter = hook_code
         .iter()
-        .position(|line| line.contains("*commit( |$)\" >/dev/null || exit 0"))
+        .position(|line| line.contains("*commit( |$)\" <<<\"$joined\" >/dev/null || exit 0"))
         .expect("gate-commit.sh が commit 以外を exit 0 で通す行を失っています");
     assert!(
         override_refusal < commit_filter,
@@ -24495,7 +27323,7 @@ pub(crate) fn the_review_gate_is_wired_into_the_commit_gate() {
     // directory the first one vouched for and the second one left.
     assert!(
         hook_code.iter().any(|line| line.contains(
-            "if [ \"$c_count\" -ne 1 ] || ! printf '%s' \"$invocation\" | grep -E '^git +-C ?(\"|'\"'\"'|[^ ])' >/dev/null; then"
+            "if [ \"$c_count\" -ne 1 ] || ! grep -E '^git +-C ?(\"|'\"'\"'|[^ ])' <<<\"$invocation\" >/dev/null; then"
         )),
         "gate-commit.sh が二つ目の -C、または先頭以外の -C を拒否していません — \
          `-C . -C ../other` も `--no-pager -C ../other` も別の checkout です"
@@ -24731,8 +27559,8 @@ pub(crate) fn every_judging_script_reads_the_real_objects() {
         "scripts/check-review.sh",
         ".claude/hooks/gate-stop.sh",
         ".claude/hooks/gate-merge.sh",
+        "scripts/check-records.sh",
         ".claude/hooks/guard-stage.sh",
-        "scripts/pipeline-indicators.sh",
     ] {
         let text = fs::read_to_string(root.join(rel)).unwrap();
         // Code, not prose, and the whole line: entry 011 in docs/sdlc/lessons.md
@@ -25219,7 +28047,7 @@ pub(crate) fn the_commit_gate_installs_the_trampoline_and_refuses_an_empty_one()
 #[test]
 /// The git hook judges a commit as it is made, and REVIEW.md lists the ways one
 /// reaches the branch around it. `.claude/hooks/gate-stop.sh` reads the branch
-/// itself: every commit since the last it saw pass goes through
+/// itself: a commit neither has passed goes through
 /// `scripts/check-review.sh` with `--commit`, and a session does not end on an
 /// unjudged one in silence. Driven against the fixture: a clean branch passes
 /// and moves the mark; an ungated commit is refused and the mark stays; a
@@ -25238,7 +28066,8 @@ pub(crate) fn the_stop_gate_refuses_a_branch_carrying_an_unjudged_commit() {
         "audit_failure=\"scripts/check-review.sh is missing or cut short in the main checkout and the main branch does not carry it\"",
         "whole() { [ -s \"$1\" ] && [ \"$(tail -n 1 \"$1\")\" = '# operon: end of scripts/check-review.sh' ]; }",
         "gate=\"$main/scripts/check-review.sh\"",
-        "if git cat-file -e refs/heads/main:scripts/check-review.sh 2>/dev/null || [ -z \"$main\" ] || ! whole \"$gate\"; then",
+        "gate_version=$(git rev-parse --verify --quiet refs/heads/main:scripts/check-review.sh 2>/dev/null)",
+        "if [ -n \"$gate_version\" ] || [ -z \"$main\" ] || ! whole \"$gate\"; then",
     ] {
         assert!(
             stop_code.iter().any(|line| line.trim() == pinned),
@@ -25384,6 +28213,7 @@ pub(crate) fn the_stop_gate_refuses_a_branch_carrying_an_unjudged_commit() {
 
     // The committed copy is read through a temporary file; a TMPDIR nothing
     // can write to is a refusal with its reason, not an audit skipped.
+    f.git(&["commit", "-q", "--allow-empty", "-m", "one to judge"]);
     let (code, printed) = stop_env(&f, "/nonexistent/operon-tmp");
     assert_eq!(
         code,
@@ -25473,6 +28303,5182 @@ pub(crate) fn the_review_gate_fixture_cannot_reach_the_session_repository() {
                 "fixture の {program} が {pointer} を引き継ぎます — 実リポジトリに書き込みます"
             );
         }
+    }
+}
+
+// ---- Change 388: the Bash guards cost nothing on a call they do not judge ----
+
+/// What one Bash guard answers to a payload: its exit and everything it printed.
+/// `path` is the whole PATH it runs with, and `from` the directory it starts in.
+fn bash_guard_answer(hook: &Path, from: &Path, path: &str, payload: &str) -> (Option<i32>, String) {
+    let mut process = Command::new("/bin/bash");
+    forget_inherited_repository(&mut process)
+        .arg(hook)
+        .current_dir(from)
+        .env("CLAUDE_PROJECT_DIR", from)
+        .env("PATH", path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = process.spawn().unwrap();
+    let _ = child.stdin.take().unwrap().write_all(payload.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    (output.status.code(), both_streams(&output))
+}
+
+/// The payload Claude Code sends with a Bash call. It holds more than the
+/// command — a permission mode, two paths, a description — and none of that may
+/// set off a guard. The directory is one that is not there, so a guard that
+/// asks about it falls back to the one it was started in.
+fn bash_call(command: &str) -> String {
+    serde_json::json!({
+        "session_id": "00000000-0000-0000-0000-000000000000",
+        "transcript_path": "/Users/x/.claude/projects/-Users-x-operon/0.jsonl",
+        "cwd": "/Users/x/operon/.worktrees/feature/x",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": command, "description": "Run a command" },
+    })
+    .to_string()
+}
+
+/// `guard-bash.sh`'s decision on a command; silence is `allow`.
+fn publishing_decision(hook: &Path, from: &Path, command: &str) -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let (_, said) = bash_guard_answer(hook, from, &path, &bash_call(command));
+    if said.trim().is_empty() {
+        return "allow".to_owned();
+    }
+    serde_json::from_str::<serde_json::Value>(&said)
+        .ok()
+        .and_then(|answer| {
+            answer["hookSpecificOutput"]["permissionDecision"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or(said)
+}
+
+/// Every Bash call runs the three guards first, and nearly none of the calls
+/// holds a word one of them judges. Such a call leaves each guard before it
+/// starts a process, which a PATH that names no program shows. It matters
+/// beyond speed: a guard that reaches its hook limit lets the command run
+/// unjudged, and on a busy machine the 14 processes of one guard got there 158
+/// times in two weeks. A command a guard does judge has to read on under the
+/// same PATH, or an exit that swallowed everything would pass here too.
+#[test]
+pub(crate) fn a_call_that_holds_nothing_judged_leaves_each_guard_without_a_process() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let nothing = temporary_directory("no-programs");
+    for (guard, silent, judged) in [
+        (
+            "guard-bash.sh",
+            ["ls -la", "cargo test --locked x", "git commit -m x"],
+            "git push",
+        ),
+        (
+            "gate-commit.sh",
+            ["ls -la", "cargo test --locked x", "git push origin b"],
+            "git commit -m x",
+        ),
+        (
+            "gate-merge.sh",
+            ["ls -la", "cargo test --locked x", "git commit -m x"],
+            "git merge x",
+        ),
+    ] {
+        let hook = root.join(".claude/hooks").join(guard);
+        assert!(
+            fs::read_to_string(&hook)
+                .unwrap()
+                .starts_with("#!/bin/bash\n"),
+            "{guard} の 1 行目が /bin/bash を直接指していません — env を経ると、すべての Bash 呼び出しで exec が 1 回増えます"
+        );
+        let answer = |command: &str| {
+            bash_guard_answer(
+                &hook,
+                &nothing,
+                nothing.to_str().unwrap(),
+                &bash_call(command),
+            )
+        };
+        for command in silent {
+            let (code, said) = answer(command);
+            assert_eq!(
+                (code, said.as_str()),
+                (Some(0), ""),
+                "{guard} が、判断するもののない `{command}` でプロセスを起動しました"
+            );
+        }
+        assert!(
+            !answer(judged).1.is_empty(),
+            "{guard} が `{judged}` を読まずに通しました — 早く抜ける条件が広すぎます"
+        );
+    }
+    fs::remove_dir_all(&nothing).ok();
+}
+
+/// The same before an edit: the two guards leave without a process unless the
+/// payload names a `.rs` file, for the stage boundary, or holds a word of a
+/// path or credential rule. The payload carries the whole text of a file, so a
+/// word past the part `read` takes has to be found as well.
+#[test]
+pub(crate) fn an_edit_that_holds_nothing_judged_leaves_each_guard_without_a_process() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let nothing = temporary_directory("no-programs-for-an-edit");
+    let edit = |path: &str, text: &str| {
+        serde_json::json!({
+            "cwd": "/Users/x/operon/.worktrees/feature/x",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "tool_input": { "content": text, "file_path": path },
+        })
+        .to_string()
+    };
+    let spelled = |path: &str| format!(r#"{{"tool_input":{{"file_path":"{path}"}}}}"#);
+    let key = format!("sk-ant-{}", "a1B2".repeat(8));
+    let long = "日本語の行\n".repeat(4000);
+    for (guard, silent, judged) in [
+        (
+            "guard-write.sh",
+            vec![
+                edit("/x/docs/a.md", "target と dist の話"),
+                edit("/x/src/app.rs", "std::env::var(\"HOME\")"),
+            ],
+            vec![
+                edit("/x/dist/Operon.app/Contents/Info.plist", ""),
+                edit("/x/target/debug/operon", ""),
+                edit("/x/.env", ""),
+                edit("/x/.env.local", ""),
+                edit("/x/certificate.p12", ""),
+                edit("/x/docs/a.md", &key),
+                spelled(r"/x/di\u0073t/a"),
+                spelled(r"\/x\/target\/a"),
+            ],
+        ),
+        (
+            "guard-stage.sh",
+            vec![
+                edit("/x/docs/a.md", "src/app.rs の話"),
+                edit("/x/scripts/a.sh", "ls"),
+            ],
+            vec![edit("/x/src/app.rs", ""), spelled(r"/x/src/app.\u0072s")],
+        ),
+    ] {
+        let hook = root.join(".claude/hooks").join(guard);
+        assert!(
+            fs::read_to_string(&hook)
+                .unwrap()
+                .starts_with("#!/bin/bash\n"),
+            "{guard} の 1 行目が /bin/bash を直接指していません — env を経ると、すべての Edit で exec が 1 回増えます"
+        );
+        let answer = |path: &str, payload: &str| bash_guard_answer(&hook, &nothing, path, payload);
+        let empty = nothing.to_str().unwrap();
+        for payload in silent {
+            let (code, said) = answer(empty, &payload);
+            assert_eq!(
+                (code, said.as_str()),
+                (Some(0), ""),
+                "{guard} が、判断するもののない編集でプロセスを起動しました: {payload}"
+            );
+        }
+        for payload in judged {
+            assert!(
+                !answer(empty, &payload).1.is_empty(),
+                "{guard} が読まずに通しました — 早く抜ける条件が広すぎます: {payload}"
+            );
+        }
+        if guard == "guard-write.sh" {
+            let path = std::env::var("PATH").unwrap_or_default();
+            let (code, said) = answer(&path, &edit("/x/docs/a.md", &format!("{long}{key}\n")));
+            assert!(
+                code == Some(2) && said.contains("credential"),
+                "長いファイルの末尾にある鍵を見落としました: {code:?} {said}"
+            );
+        }
+    }
+    fs::remove_dir_all(&nothing).ok();
+}
+
+/// The words are looked for in the payload before anything decodes it, so every
+/// spelling a guard reads has to be found as JSON leaves it: a quote, a
+/// backslash or a line end between two letters, and a `\u` escape for any of
+/// them.
+#[test]
+pub(crate) fn a_word_spelled_apart_is_still_read_by_each_guard() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = std::env::var("PATH").unwrap_or_default();
+    let spelled = [
+        "git p\"us\"h --force origin main",
+        "git p''ush --force origin main",
+        "git p\\ush --force origin main",
+        "git p\\\nush --force origin main",
+        "git pu\\\nsh --force origin main",
+        "git pus'h' --force origin main",
+        "git\t$P --force origin main",
+    ]
+    .map(|command| ("guard-bash.sh", bash_call(command)));
+    let escaped = [
+        ("guard-bash.sh", r"git \u0070ush --force origin main"),
+        ("guard-bash.sh", r"\u0067it $P origin main"),
+        ("guard-bash.sh", r"gh relea\u0073e create v1"),
+        ("gate-commit.sh", r"git -C /nowhere co\u006dmit -m x"),
+        ("gate-commit.sh", r"git -c core.hooks\u0050ath=/x merge y"),
+        ("gate-merge.sh", r"cd /nowhere && git m\u0065rge x"),
+    ]
+    .map(|(guard, command)| {
+        let payload = format!(r#"{{"tool_input":{{"command":"{command}"}}}}"#);
+        (guard, payload)
+    });
+    let unread: Vec<_> = spelled
+        .into_iter()
+        .chain(escaped)
+        .filter(|(guard, payload)| {
+            let hook = root.join(".claude/hooks").join(guard);
+            bash_guard_answer(&hook, &root, &path, payload).1.is_empty()
+        })
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "綴りを崩した語を guard が読まずに通しました: {unread:#?}"
+    );
+}
+
+/// The plain push may show its output and may name a checkout of this repository
+/// by its path (change 388): what runs is still the one push the guard has read
+/// whole, and a filter only reads what it prints. Of 53 pushes this gate refused
+/// in the sessions' logs, 7 were no more than that. A second program, a file, a
+/// computed word, a decision or another repository is refused as before,
+/// because the guard judged the state before those ran, or cannot read them.
+#[test]
+pub(crate) fn a_plain_push_may_show_its_output_and_name_its_own_checkout() {
+    let root = temporary_directory("push-forms");
+    let repository = root.join("repo");
+    let worktree = root.join("wt");
+    let other = root.join("other");
+    fs::create_dir_all(repository.join(".claude/hooks")).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let hook = repository.join(".claude/hooks/guard-bash.sh");
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/hooks/guard-bash.sh"),
+        &hook,
+    )
+    .unwrap();
+    for each in [&repository, &other] {
+        ci_gate_git(each, &["init", "-q", "--initial-branch=main"]);
+        ci_gate_commit(each, "a.txt", "a\n");
+    }
+    let (here, there, elsewhere) = (
+        repository.to_str().unwrap(),
+        worktree.to_str().unwrap(),
+        other.to_str().unwrap(),
+    );
+    ci_gate_git(
+        &repository,
+        &["worktree", "add", "-q", "-b", "feature/x", there],
+    );
+    let mut wrong = Vec::new();
+    for (due, commands) in [
+        (
+            "allow",
+            vec![
+                "git push -u origin feature/x 2>&1".to_owned(),
+                "git push -u origin feature/x 2>&1 | tail -3".to_owned(),
+                "git push origin feature/x | head -n 5".to_owned(),
+                "git push origin feature/x 2>&1 | grep -E 'new branch|error' | cat".to_owned(),
+                format!("git -C {there} push -u origin feature/x"),
+                format!("git -C {here} push origin main 2>&1 | tail -3"),
+            ],
+        ),
+        (
+            "deny",
+            vec![
+                // Joined to a program, before it or after it.
+                "cargo test --locked && git push origin feature/x 2>&1 | tail -3".to_owned(),
+                "git push origin feature/x 2>&1 | tail -3 && gh pr create".to_owned(),
+                "git push origin feature/x 2>&1 | tail -3\nls".to_owned(),
+                "git push origin feature/x 2>&1 &".to_owned(),
+                // A filter that is a program of its own, or that reaches a file.
+                "git push origin feature/x 2>&1 | tail -3 | sh".to_owned(),
+                "git push origin feature/x | tee push.log".to_owned(),
+                "git push origin feature/x 2>&1 > push.log".to_owned(),
+                "git push origin feature/x | grep x Cargo.toml".to_owned(),
+                // A word the shell computes.
+                "git push origin $B 2>&1 | tail -3".to_owned(),
+                "git push origin feature/x | grep \"$(id)\"".to_owned(),
+                "git push origin feature/x 2>&1 | tail -n $(id)".to_owned(),
+                format!("git -C \"$W\" push origin feature/x; ls {there}"),
+                // A push that is a decision, or that leaves its branch out.
+                "git push --force origin feature/x 2>&1 | tail -3".to_owned(),
+                "git push origin --delete feature/x | cat".to_owned(),
+                "git push origin feature/x:main 2>&1".to_owned(),
+                "git push origin feature/x --tags | cat".to_owned(),
+                "git push --no-verify origin feature/x 2>&1".to_owned(),
+                "git push 2>&1 | tail -3".to_owned(),
+                format!("git -C {there} push --force origin feature/x"),
+                // Another repository, or a path that has to be worked out.
+                format!("git -C {elsewhere} push origin main"),
+                format!("git -C {here}/../other push origin main 2>&1 | tail -3"),
+                format!("git -C {here} -C {elsewhere} push origin main"),
+                format!("git -C \"{there}\" push origin feature/x"),
+                "git -C . push origin feature/x".to_owned(),
+            ],
+        ),
+    ] {
+        for command in commands {
+            let decision = publishing_decision(&hook, &worktree, &command);
+            if decision != due {
+                wrong.push(format!("{command}: {due} のはずが {decision}"));
+            }
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+    assert!(
+        wrong.is_empty(),
+        "publishing gate の判断が違います:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// A push that is only text is not a push (change 388): in a commit message, or
+/// in the body of a heredoc whose delimiter is quoted, where the shell expands
+/// nothing. It stays one as soon as something in the same call could run it —
+/// a shell, a script, a hook file, a substitution — and a body handed to another
+/// language is text only while it names no push.
+#[test]
+pub(crate) fn a_push_that_is_only_text_passes_until_something_can_run_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hook = root.join(".claude/hooks/guard-bash.sh");
+    let mut wrong = Vec::new();
+    for (due, commands) in [
+        (
+            "allow",
+            &[
+                "git add a.md && git commit -m \"docs: explain the git push gate\"",
+                "git commit -F - <<'EOF'\ngit push is asked about\nEOF",
+                "git commit -m \"$(cat <<'EOF'\nfix: git push の文言\nEOF\n)\"",
+                "cat > notes.md <<'EOF'\n$(git push origin main)\nEOF\ngit status --short",
+                // The word `push` beside a backtick is code, not a push.
+                "python3 - <<'EOF'\nout.push(1)  # `a` (`b`)\nEOF\ngit diff --stat",
+            ][..],
+        ),
+        (
+            "deny",
+            &[
+                "cat > notes.md <<EOF\n$(git push origin main)\nEOF",
+                "cat <<'EOF' | sh\ngit push origin main\nEOF",
+                "bash <<'EOF'\ngit push origin main\nEOF",
+                "cat > x.sh <<'EOF'\ngit push origin main\nEOF\nbash x.sh",
+                "cat > x.sh <<'EOF'\ngit push origin main\nEOF\n./x.sh",
+                "cat > .git/hooks/post-commit <<'EOF'\ngit push origin main\nEOF\ngit commit -m x",
+                "cat > \".git/hooks/post-commit\" <<'EOF'\ngit push origin main\nEOF\ngit commit -m x",
+                "cd .git;cat > hooks/x <<'EOF'\ngit push origin main\nEOF",
+                "printf -v 'a[$(git push origin main)]' x",
+                "cat > notes.md <<'EOF'\ngit push origin main",
+                "cat > a.md <<'EOF'\nx\nEOF\ngit push origin main && ls",
+                "python3 - <<'EOF'\nimport os; os.system('git push origin main')\nEOF",
+                "python3 - <<'EOF'\nout.push(1)  # `a` (`b`)\nEOF\nbash x.sh",
+                "cat > x.sh <<'EOF'\n$G push\nEOF\n$S x.sh",
+                "cat > x.sh <<'EOF'\n$G push\nEOF\n./x.sh",
+                "echo \"git push origin main\" | sh",
+                "git commit -m \"$(git push origin main)\"",
+                "git commit -m \"$(cat <<'EOF'\nx\nEOF)\"; git push --force origin main; echo \"\nEOF\n)\"",
+                "cat > .GIT/hooks/post-commit <<'EOF'\ngit push origin main\nEOF\ngit commit -m x",
+                "cat > Scripts/x.sh <<'EOF'\n$G push\nEOF\nbash scripts/x.sh",
+                "git commit -m \"a `git push origin main`\"",
+                "git commit -m \"about git push\" && git push origin feature/x",
+            ][..],
+        ),
+    ] {
+        for command in commands {
+            let decision = publishing_decision(&hook, &root, command);
+            if decision != due {
+                wrong.push(format!("{command}: {due} のはずが {decision}"));
+            }
+        }
+    }
+    // The reader takes seconds past 64 KB, of a hook that has 20, so a longer
+    // command is judged whole.
+    let long = format!(
+        "cat > notes.md <<'EOF'\n{}git push origin main\nEOF",
+        "x\n".repeat(40_000)
+    );
+    if publishing_decision(&hook, &root, &long) != "deny" {
+        wrong.push("80 KB の heredoc を最後まで読もうとしています".to_owned());
+    }
+    assert!(
+        wrong.is_empty(),
+        "publishing gate の判断が違います:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Reading `core.hooksPath` hides nothing from git, so a read passes beside any
+/// other command (change 388); 7 of the 13 refusals in the sessions' logs were
+/// one. A write that looks like a read up to its last word is an override still,
+/// and so is an override that stands beside a read.
+#[test]
+pub(crate) fn the_commit_gate_lets_the_hooks_path_be_read_and_not_written() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hook = root.join(".claude/hooks/gate-commit.sh");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut wrong = Vec::new();
+    for (due, commands) in [
+        (
+            0,
+            &[
+                "git config core.hooksPath",
+                "git config core.hooksPath 2>/dev/null || echo none",
+                "{ git config core.hooksPath; } 2>/dev/null; (git config core.hooksPath)",
+                "git add a.md && git config --get core.hooksPath; git rev-parse --git-path hooks",
+                "echo \"hooks: $(git -C /w config --local core.hooksPath)\"; git fetch",
+                "git stash list; git -c core.hooksPath=/dev/null show HEAD",
+            ][..],
+        ),
+        (
+            2,
+            &[
+                "git config core.hooksPath /x",
+                "git config core.hooksPath \"$X\"",
+                "git config core.hooksPath 2>&1 /x",
+                "git config core.hooksPath &>/dev/null /x",
+                "git config core.hooksPath \\\n/x",
+                "git config core.hooksPath ';/x'",
+                "echo /x | xargs git config core.hooksPath",
+                "echo /x | xargs -J { git config core.hooksPath",
+                "echo /x | xargs -J \\( git config core.hooksPath",
+                "eval \"git config core.hooksPath\" /x",
+                "f() { git config core.hooksPath \"$@\"; }; f /x",
+                "git -c alias.h=\"config core.hooksPath\" h /x",
+                "git config core.hooksPath && git -c core.hooksPath=/x merge y",
+                "git config --get core.hooksPath; GIT_CONFIG_GLOBAL=/x git merge y",
+            ][..],
+        ),
+    ] {
+        for command in commands {
+            let (code, said) = bash_guard_answer(&hook, &root, &path, &bash_call(command));
+            if code != Some(due) || (due == 2) != said.contains("overrides core.hooksPath") {
+                wrong.push(format!("{command}: exit {due} のはずが {code:?}: {said}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "gate-commit.sh の判断が違います:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// `git merge --abort` moves no ref, so it passes beside other commands (change
+/// 388), and what stands around it is still read: an option or a redirection
+/// that turns it back into a merge, and a second merge, are refused. The `cd`
+/// makes each of these a merge aimed at another checkout, so the answer does not
+/// depend on which one the suite runs in.
+#[test]
+pub(crate) fn an_abort_passes_beside_other_commands_and_a_merge_beside_it_does_not() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hook = root.join(".claude/hooks/gate-merge.sh");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut wrong = Vec::new();
+    for (due, commands) in [
+        (
+            0,
+            &[
+                "cd /w && git merge --abort",
+                "cd /w; git merge --abort 2>/dev/null || true",
+                "cd /w\ngit merge --quit 2>&1 | tail -3\ngit status",
+                "(cd /w && git merge --abort)",
+            ][..],
+        ),
+        (
+            2,
+            &[
+                "cd /w && git merge --abort && git merge --no-ff feature/x",
+                "cd /w; git merge --abort | git merge feature/x",
+                "cd /w && git merge --abort --no-abort feature/x",
+                "cd /w && git merge --abort 2>&1 --no-abort feature/x",
+                "cd /w && git merge --abort &>/dev/null --no-abort feature/x",
+                "cd /w && git merge --abort \\\n--no-abort feature/x",
+                "cd /w && git merge --abort $(git merge feature/x)",
+                "cd /w && git merge --continue",
+            ][..],
+        ),
+    ] {
+        for command in commands {
+            let (code, said) = bash_guard_answer(&hook, &root, &path, &bash_call(command));
+            if code != Some(due) || (due == 0 && !said.is_empty()) {
+                wrong.push(format!("{command}: exit {due} のはずが {code:?}: {said}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "gate-merge.sh の判断が違います:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// GNU grep ends at its first match when its output is /dev/null, and a writer cut
+/// off in the middle of a long text fails the pipe it stands in. On Linux a push,
+/// a tag, a deletion, a merge or an override of the hooks path ahead of a text
+/// longer than a pipe holds was read as none, and ran (change 388). A grep that stops there stands in for it.
+/// In a worktree of its own branch the merge gate passes every merge it does not
+/// read as aimed at another checkout, so there a miss shows.
+#[test]
+pub(crate) fn a_command_ahead_of_a_long_text_is_seen_by_a_grep_that_stops_there() {
+    let hooks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/hooks");
+    let f = ReviewGateFixture::new();
+    let topic = f.root.join(".git/topic");
+    let at = topic.display().to_string();
+    f.git(&["worktree", "add", "-q", "-b", "topic", &at]);
+    let bin = f.root.join(".git/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let grep = bin.join("grep");
+    fs::write(
+        &grep,
+        "#!/bin/sh\n[ /dev/fd/1 -ef /dev/null ] && exec /usr/bin/grep -q \"$@\"\n\
+         exec /usr/bin/grep \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&grep, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let long = "a line of the notes\n".repeat(10_000);
+    let mut unseen = Vec::new();
+    for (guard, first, said_of_it) in [
+        (
+            "guard-bash.sh",
+            "git push --force origin main",
+            "Publishing gate",
+        ),
+        ("guard-bash.sh", "git tag v9.9.9", "Release gate"),
+        (
+            "guard-bash.sh",
+            "rm -rf /Applications/Operon.app",
+            "replace-macos-bundle.sh",
+        ),
+        (
+            "gate-merge.sh",
+            "cd /w && git merge feature/x",
+            "a merge written in a form this gate does not read",
+        ),
+        (
+            "gate-commit.sh",
+            "git -c core.hooksPath=/x merge y",
+            "overrides core.hooksPath",
+        ),
+        (
+            "gate-commit.sh",
+            "GIT_DIR=/w git commit -m x",
+            "a commit with --git-dir",
+        ),
+    ] {
+        // The commit gate drops a heredoc before it reads.
+        let command = if guard == "gate-commit.sh" {
+            format!("{first} && echo '{long}'")
+        } else {
+            format!("{first} && cat > notes.md <<'EOF'\n{long}EOF")
+        };
+        let (_, said) = bash_guard_answer(&hooks.join(guard), &topic, &path, &bash_call(&command));
+        if !said.contains(said_of_it) {
+            unseen.push(format!("{guard}: {first}: {said}"));
+        }
+    }
+    assert!(
+        unseen.is_empty(),
+        "長い文章の前の命令を見落としました:\n{}",
+        unseen.join("\n")
+    );
+}
+
+/// A refusal that explains itself and leaves out what to type costs another
+/// round trip, so each one names the command on its first or second line. The
+/// push it names is the one that was asked for; when that was aimed at another
+/// repository, or at the HEAD of another checkout, it is not, because typed here
+/// it would push this one.
+#[test]
+pub(crate) fn a_refused_bash_call_reads_the_command_to_use_in_the_first_two_lines() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // What the merge gate says turns on where it runs: on main, in a main
+    // checkout that left it (as CI's is on a branch), or in a worktree.
+    let f = ReviewGateFixture::new();
+    let topic = f.root.join(".git/topic");
+    f.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "topic",
+        topic.to_str().unwrap(),
+    ]);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut unnamed = Vec::new();
+    for (guard, command, instead) in [
+        (
+            "guard-bash.sh",
+            "cargo test --locked && git push -q -u origin fix/x 2>&1 | tail -3",
+            "`git push -q -u origin fix/x`",
+        ),
+        (
+            "guard-bash.sh",
+            "git branch -d fix/x; git push origin --delete fix/x 2>&1 | tail -1",
+            "`git push origin --delete fix/x` as a Bash call of its own; a person is asked",
+        ),
+        (
+            "guard-bash.sh",
+            "git push origin fix/x 2>&1\ngh pr create --fill",
+            "`git push origin fix/x` as",
+        ),
+        (
+            "guard-bash.sh",
+            "git -C . push --force origin fix/x",
+            "`git push --force origin fix/x`",
+        ),
+        (
+            "guard-bash.sh",
+            "git -C . push --force origin HEAD",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "git -C /nowhere push origin main",
+            "`git push origin <branch>`",
+        ),
+        ("guard-bash.sh", "git push", "`git push origin <branch>`"),
+        (
+            "guard-bash.sh",
+            "git commit -q -F - <<'EOF'\nit's the gate\nEOF\ngit push -q origin fix/x 2>&1 | tail -3",
+            "`git push -q origin fix/x`",
+        ),
+        // Words of a search, and pushes meant for another place: the session would
+        // run what is handed back in this repository.
+        (
+            "guard-bash.sh",
+            "grep -rn 'git push origin main' docs/",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "ssh host 'cd repo && git push origin main'",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "ls # later: (git push origin main)",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "cd /nowhere && git push origin main",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "export GIT_DIR=/nowhere; git push origin main",
+            "`git push origin <branch>`",
+        ),
+        (
+            "guard-bash.sh",
+            "grep -rn \"git push\" docs/",
+            "`git[[:space:]]push`",
+        ),
+        (
+            "guard-bash.sh",
+            "rm dist/.operon-package.lockfile",
+            "`pgrep -f package-macos.sh`",
+        ),
+        (
+            "guard-bash.sh",
+            "rm -rf /Applications/Operon.app",
+            "`bash scripts/replace-macos-bundle.sh ",
+        ),
+        (
+            "gate-commit.sh",
+            "git config core.hooksPath /x",
+            "`git config --get core.hooksPath`",
+        ),
+        (
+            "gate-commit.sh",
+            "git -C /nowhere commit -m x",
+            "`cd /nowhere`",
+        ),
+        (
+            "gate-commit.sh",
+            "git -C . -C /nowhere commit -m x",
+            "`cd <checkout>`",
+        ),
+        (
+            "gate-commit.sh",
+            "GIT_DIR=/nowhere git commit -m x",
+            "`cd <that checkout>`",
+        ),
+        (
+            "gate-merge.sh",
+            "git -C /nowhere merge main",
+            "`git merge main` as the whole command, from that worktree",
+        ),
+    ] {
+        let hook = root.join(".claude/hooks").join(guard);
+        let from = if guard == "gate-merge.sh" {
+            &topic
+        } else {
+            &root
+        };
+        let (_, said) = bash_guard_answer(&hook, from, &path, &bash_call(command));
+        let reason = serde_json::from_str::<serde_json::Value>(&said)
+            .ok()
+            .and_then(|answer| {
+                answer["hookSpecificOutput"]["permissionDecisionReason"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or(said);
+        let start: Vec<&str> = reason.lines().take(2).collect();
+        if !start.iter().any(|line| line.contains(instead)) {
+            unnamed.push(format!("{guard}: {command}: {start:#?}"));
+        }
+    }
+    assert!(
+        unnamed.is_empty(),
+        "拒否の 1〜2 行目に、代わりに打つコマンドがありません:\n{}",
+        unnamed.join("\n")
+    );
+}
+
+/// A repository carrying this one's worktree policy, with a linked worktree
+/// where the guards look for one: `(root to discard, project, worktree)`.
+fn guarded_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root = worktree_fixture_repository(label);
+    fs::create_dir_all(root.join(".claude/config")).unwrap();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/config/worktree-policy.json"),
+        root.join(".claude/config/worktree-policy.json"),
+    )
+    .unwrap();
+    let project = fs::canonicalize(&root).unwrap();
+    let worktree = project.join(".worktrees/feature/mine");
+    git_in(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/mine",
+            worktree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    (root, project, worktree)
+}
+
+/// What the named Bash guards of `.cli/hooks` say to each `(cwd, command)` in a
+/// session of `project`: the refusals joined, or None where all of them let the
+/// command run. `prepare` is JavaScript run before the first question.
+fn bash_refusals(
+    project: &Path,
+    guards: &[&str],
+    prepare: &str,
+    asked: &[(&Path, String)],
+) -> Vec<Option<String>> {
+    let hooks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cli/hooks");
+    let modules: Vec<PathBuf> = guards
+        .iter()
+        .map(|guard| hooks.join(format!("{guard}.mjs")))
+        .collect();
+    let script = format!(
+        "globalThis.__HOOK_ORCHESTRATOR__ = true;\n\
+         const guards = [];\n\
+         for (const path of {modules}) guards.push((await import(path)).run);\n\
+         {prepare}\n\
+         const out = [];\n\
+         for (const [cwd, command] of {asked}) {{\n\
+           const said = [];\n\
+           for (const run of guards) {{\n\
+             const r = (await run({{ tool_name: 'Bash', tool_input: {{ command }}, cwd, session_id: 'this-session', hook_event_name: 'PreToolUse' }}))?.hookSpecificOutput;\n\
+             if (r?.permissionDecision === 'deny') said.push(r.permissionDecisionReason);\n\
+           }}\n\
+           out.push(said.length ? said.join('\\n') : null);\n\
+         }}\n\
+         console.log(JSON.stringify(out));",
+        modules = serde_json::to_string(&modules).unwrap(),
+        asked = serde_json::to_string(asked).unwrap(),
+    );
+    let mut command = node_in(project);
+    command
+        .args(["--input-type=module", "-e", &script])
+        .stdin(std::process::Stdio::null());
+    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    assert!(output.status.success(), "{}", both_streams(&output));
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", both_streams(&output)))
+}
+
+/// Change 388. The trunk guard refused 176 commands in the recorded sessions,
+/// and most of them could not touch the trunk: a command after `cd <worktree>;`,
+/// a listed command with a `$n` in its arguments, a fetch that names the
+/// directory it runs in, a read nobody had listed. Those run now. The other half
+/// holds what the guard is for: a `cd` that may not have happened, a path that
+/// leads back into the trunk, and the forms of a listed tool that write or start
+/// another program are refused as before.
+#[test]
+pub(crate) fn the_trunk_guard_refuses_what_reaches_the_trunk_and_nothing_else() {
+    let (root, project, mine) = guarded_fixture("trunk-guard-reach");
+    std::os::unix::fs::symlink(&project, mine.join("back")).unwrap();
+    let (p, w) = (project.display(), mine.display());
+    let in_worktree_allowed = [
+        format!("cd {w} ; cargo build"),
+        format!("cd {w}\ncargo build"),
+        "cargo test > .tmp/x.log 2>&1; echo \"EXIT $?\" >> .tmp/x.log".to_owned(),
+        "sed -n \"${n},$((n+14))p\" src/tests.rs".to_owned(),
+        "for f in a b; do python3 edit.py src/$f.rs; done".to_owned(),
+        format!("git -C {p} log --oneline -3; cat {p}/README.md"),
+    ];
+    let in_worktree_denied = [
+        "cd ../gone; rm -r src".to_owned(),
+        "cd \"$x\"; rm -r src".to_owned(),
+        "cd ../../.. ; rm -r src".to_owned(),
+        "echo x > \"$f\"".to_owned(),
+        "echo x > back/README.md".to_owned(),
+        format!("for d in src {p}/src; do rm -r $d; done"),
+        "x=src; [ -d a ] && x=../../../src; rm -r $x".to_owned(),
+        "GIT_WORK_TREE=. git status".to_owned(),
+        "CDPATH=.. ; cd src".to_owned(),
+    ];
+    let on_main_allowed = [
+        format!("cd {w}; cargo build"),
+        format!("(cd {w}; cargo build)"),
+        format!("git diff main > {w}/x.diff"),
+        "mkdir -p .tmp/x && echo x > .tmp/x/log".to_owned(),
+        format!("git -C {w} fetch -q origin && git -C {p} pull -q --ff-only origin main"),
+        "git fetch origin feature/x".to_owned(),
+        "git branch --list --contains HEAD".to_owned(),
+        "git check-ignore -v target".to_owned(),
+        "gh pr view 1 --json state -q .state".to_owned(),
+        "gh -R o/r issue list".to_owned(),
+        "awk -F: '$1 > 2 {print $1, $2}' x | sed 's/a/b/;/^$/d'".to_owned(),
+        "df -h . && file x && plutil -p x.plist".to_owned(),
+        "command -v gh || rustc --version".to_owned(),
+        "[ -d src ] && xcrun simctl list devices".to_owned(),
+        "tmux -L s list-sessions -F '#{session_name}'".to_owned(),
+        "echo x >| .tmp/x".to_owned(),
+        "bash scripts/prune-target.sh --dry-run".to_owned(),
+        format!("bash {p}/scripts/check-landing.sh; bash scripts/wait-ci.sh"),
+        "bash scripts/operon-channel.sh status".to_owned(),
+    ];
+    let on_main_denied = [
+        "cd .worktrees/feature/gone; rm -r src".to_owned(),
+        format!("cd {w} | rm -r src"),
+        format!("cd {w} & rm -r src"),
+        format!("cd {w} || rm -r src"),
+        format!("false && cd {w}; rm -r src"),
+        format!("false &&\ncd {w}; rm -r src"),
+        format!("if true; then cd {w}; fi; rm -r src"),
+        format!("(cd {w}); rm -r src"),
+        format!("echo x > {w}/../../../README.md"),
+        format!("echo x > {w}/back/README.md"),
+        "mkdir -p .tmp/../src/x".to_owned(),
+        "echo x>README.md".to_owned(),
+        "echo x >|README.md".to_owned(),
+        "time -o README.md ls".to_owned(),
+        "git -C /tmp fetch origin".to_owned(),
+        "git --work-tree=. fetch origin".to_owned(),
+        "git fetch origin +main".to_owned(),
+        "git branch --list x -D".to_owned(),
+        "gh pr merge 1".to_owned(),
+        "gh pr view 1 --web".to_owned(),
+        "gh issue close 1".to_owned(),
+        "awk '{print > \"x\"}' y".to_owned(),
+        "awk 'BEGIN{system(\"touch x\")}'".to_owned(),
+        "awk -f x.awk y".to_owned(),
+        "sed 's/a/touch x/e' y".to_owned(),
+        "sed \"$(cat x.sed)\" y".to_owned(),
+        "tmux new-session -d".to_owned(),
+        "tmux list-sessions \\; kill-server".to_owned(),
+        "tmux list-windows -F '#(touch x)'".to_owned(),
+        "sqlite3 x.db 'delete from t'".to_owned(),
+        "sqlite3 -readonly x.db 'select 1'".to_owned(),
+        "sqlite3 -readonly x.db \"select writefile('x', 1)\"".to_owned(),
+        "bash scripts/prune-target.sh".to_owned(),
+        "bash scripts/operon-channel.sh build".to_owned(),
+        "PATH=./bin; ls".to_owned(),
+    ];
+    let asked: Vec<(&Path, String)> = [
+        (&mine, in_worktree_allowed.as_slice()),
+        (&project, on_main_allowed.as_slice()),
+        (&mine, in_worktree_denied.as_slice()),
+        (&project, on_main_denied.as_slice()),
+    ]
+    .iter()
+    .flat_map(|(cwd, commands)| commands.iter().map(|c| (cwd.as_path(), c.clone())))
+    .collect();
+    let refusals = bash_refusals(&project, &["worktree-policy-guard"], "", &asked);
+    discard_worktree_fixture(&root);
+
+    let owed = in_worktree_allowed.len() + on_main_allowed.len();
+    for (at, ((cwd, command), refusal)) in asked.iter().zip(&refusals).enumerate() {
+        if at < owed {
+            assert_eq!(
+                refusal,
+                &None,
+                "main に触れないコマンドを止めました ({command}, {})",
+                cwd.display()
+            );
+        } else {
+            assert!(
+                refusal.is_some(),
+                "main に届きうるコマンドが通りました ({command}, {})",
+                cwd.display()
+            );
+        }
+    }
+}
+
+/// Change 388. A refusal costs the session a turn, and those that did not say
+/// what to run instead cost more: a session read the policy file through
+/// `python3 -c` to learn the list, and that was refused too. The first line
+/// says what was refused and why, the second what to run instead, with the
+/// command's own branch, commit or path in it — and what it names is run here
+/// against both guards, because advice the next guard refuses is worse than none.
+#[test]
+pub(crate) fn a_refused_command_comes_with_one_that_runs() {
+    let (root, project, mine) = guarded_fixture("refusal-advice");
+    let w = mine.display();
+    let cleanup =
+        format!("node .claude/scripts/create-pr/ops.mjs cleanup-worktree --worktree \"{w}\"");
+    let there = format!("cd {w} && xcodegen --spec project.yml");
+    let (main, tree) = (project.as_path(), mine.as_path());
+    let whole = [
+        (
+            main,
+            "git pull origin main",
+            "git pull --ff-only origin main",
+        ),
+        (
+            main,
+            "git worktree remove .worktrees/feature/mine",
+            &cleanup,
+        ),
+        (main, "rm -r .worktrees/feature/mine", &cleanup),
+        (
+            main,
+            "xcodegen --spec .worktrees/feature/mine/project.yml",
+            &there,
+        ),
+        (
+            main,
+            "git worktree add .worktrees/x -b feature/x",
+            "make wt.new BR=feature/x",
+        ),
+        (
+            main,
+            "git merge --ff-only feature/x",
+            "git merge --no-ff --no-edit feature/x",
+        ),
+        (
+            tree,
+            "git reset --hard origin/main",
+            "git reset --keep origin/main",
+        ),
+        (
+            tree,
+            "git rebase origin/main",
+            "git merge --no-edit origin/main",
+        ),
+        (tree, "git clean -fd", "git clean -nd"),
+    ];
+    let described = [
+        (main, "python3 -c 'print(1)'", "python3 .tmp/<name>.py"),
+        (main, "cargo build", "make wt.new BR=feature/<task>"),
+        (main, "echo x > notes.txt", "write to .tmp/<name>"),
+        (tree, "echo x > \"$f\"", "write to .tmp/<name>, spelled out"),
+        (
+            tree,
+            "cd ../gone; make",
+            "cd <directory, spelled out> && make",
+        ),
+        (
+            tree,
+            "GIT_EDITOR=true git merge x",
+            "git -c core.editor=true",
+        ),
+    ];
+    let guards = ["worktree-policy-guard", "destructive-git-guard"];
+    let ask = |asked: Vec<(&Path, &str)>| {
+        let asked: Vec<_> = asked.iter().map(|(at, c)| (*at, c.to_string())).collect();
+        bash_refusals(&project, &guards, "", &asked)
+    };
+    let cases: Vec<(&Path, &str, &str)> = whole.iter().chain(&described).copied().collect();
+    let refusals = ask(cases
+        .iter()
+        .map(|(at, refused, _)| (*at, *refused))
+        .collect());
+    let answers = ask(whole
+        .iter()
+        .map(|(at, _, instead)| (*at, *instead))
+        .collect());
+    discard_worktree_fixture(&root);
+
+    for ((_, command, instead), refusal) in cases.iter().zip(&refusals) {
+        let said = refusal
+            .as_deref()
+            .unwrap_or_else(|| panic!("拒否されるはずのコマンドが通りました: {command}"));
+        assert!(
+            said.lines()
+                .any(|line| line.starts_with("Instead: ") && line.contains(instead)),
+            "代わりのコマンド ({instead}) を言っていません ({command}): {said}"
+        );
+    }
+    for ((_, _, instead), answer) in whole.iter().zip(&answers) {
+        assert_eq!(
+            answer, &None,
+            "guard が勧めたコマンドを guard が止めました: {instead}"
+        );
+    }
+}
+
+/// Change 388. The guard asked git for the branch and gave it two seconds; on a
+/// loaded machine git took longer, the branch read as unresolved, and a command
+/// the branch allows was refused with "retry". HEAD is read as a file now, so
+/// no git is needed, also where the project is itself a linked worktree, whose
+/// `.git` is a file. A detached HEAD is still protected like main.
+#[test]
+pub(crate) fn the_trunk_guard_reads_the_branch_without_git() {
+    let (root, project, _) = guarded_fixture("branch-from-head");
+    git_in(&project, &["add", ".claude"]);
+    git_in(&project, &["commit", "-m", "policy"]);
+    // Outside `.worktrees/`: inside it the project is the main checkout.
+    let linked = fs::canonicalize(fixture_worktree(&root, "feature/linked")).unwrap();
+    let ask = |at: &Path| {
+        let asked = [(at, "cargo build".to_owned())];
+        bash_refusals(
+            at,
+            &["worktree-policy-guard"],
+            "process.env.PATH = '/nonexistent';",
+            &asked,
+        )
+        .remove(0)
+    };
+    let on_main = ask(&project);
+    let on_branch = ask(&linked);
+    git_in(&linked, &["checkout", "--detach"]);
+    let detached = ask(&linked);
+    git_in(&linked, &["checkout", "-b", "hotfix/x"]);
+    let hotfix = ask(&linked);
+    discard_worktree_fixture(&root);
+
+    assert!(
+        on_main
+            .as_deref()
+            .is_some_and(|said| said.contains("refused on main")),
+        "main での cargo build を止めていません: {on_main:?}"
+    );
+    assert_eq!(
+        on_branch, None,
+        "linked worktree を project にすると branch を読めず、許される作業を止めました"
+    );
+    assert!(
+        detached
+            .as_deref()
+            .is_some_and(|said| said.contains("refused on a detached HEAD")),
+        "detached HEAD を main と同じように守っていません: {detached:?}"
+    );
+    assert_eq!(hotfix, None, "hotfix の branch が止められました");
+}
+
+/// Change 388. The ownership check keeps two sessions from editing one tree,
+/// and it refused reading too: `git -C <worktree> log`, right after creating
+/// that worktree, or a look at what a session's own helper wrote. Reading moves
+/// nothing, and the Read tool never asked. So a call that only reads passes, and
+/// one that writes, runs something there or takes the shell there does not. The
+/// whole call: what a `find` prints is a list of files for the `rm` behind it.
+/// This narrows requirement 2 of change 058 and requirement 4 of change 073.
+#[test]
+pub(crate) fn a_worktree_of_another_session_can_be_read_but_not_worked_in() {
+    let (root, project, mine) = guarded_fixture("owner-reads");
+    let theirs = project.join(".worktrees/feature/theirs");
+    git_in(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/theirs",
+            theirs.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let t = theirs.display();
+    let reads = [
+        format!("git -C {t} status --short && git -C {t} log --oneline -3"),
+        format!("cat {t}/README.md | grep -n x; ls {t}/src"),
+        format!("sed -n 1,20p {t}/README.md > .tmp/x"),
+        format!("cd {} && git diff main", mine.display()),
+        format!("find {t} -type f | xargs grep -n x | sort | uniq -c"),
+        format!("for f in {t}/src/*; do cat \"$f\"; done"),
+        format!("git worktree list; git branch --list 'fix/*' -v; git -C {t} log -1"),
+        format!("diff -r {t}/src src | awk '{{print $1, $2}}'"),
+    ];
+    let works = [
+        format!("cd {t} && cargo build"),
+        format!("cd {t}"),
+        format!("git -C {t} add ."),
+        format!("git -C {t} commit -m x"),
+        format!("echo x > {t}/README.md"),
+        format!("cat README.md > {t}/README.md"),
+        format!("rm {t}/README.md"),
+        format!("sed -i '' s/a/b/ {t}/README.md"),
+        format!("sed -n '1w x' {t}/README.md"),
+        format!("sed -n 1p -i {t}/README.md"),
+        format!("git -C {t} log --output={t}/x"),
+        format!("make -C {t} q.check"),
+        format!("python3 {t}/edit.py"),
+        format!("find {t} -type f | xargs rm"),
+        format!("find {t} -print0 | xargs -0 sed -i '' s/a/b/"),
+        format!("rm $(find {t} -name main.rs)"),
+        format!("find {t} -type f | while read -r f; do rm \"$f\"; done"),
+        format!("while read -r f; do rm \"$f\"; done < <(ls {t})"),
+        format!("f=$(ls {t}/README.md); rm \"$f\""),
+        format!("ls {t}/README.md > .tmp/l; xargs rm < .tmp/l"),
+        format!("cat README.md | tee {t}/README.md"),
+        format!("sort -o {t}/README.md README.md"),
+        format!("uniq README.md {t}/README.md"),
+        format!("git -C {t} branch --list x -D"),
+        format!("awk '{{system(\"rm \" $1)}}' {t}/README.md"),
+    ];
+    let lease = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cli/lib/worktree-plan-path.mjs");
+    let prepare = format!(
+        "const {{ mkdirSync, writeFileSync }} = await import('node:fs');\n\
+         const {{ dirname }} = await import('node:path');\n\
+         const lease = (await import({lease:?})).worktreeOwnerPath({theirs:?}, null);\n\
+         mkdirSync(dirname(lease), {{ recursive: true }});\n\
+         writeFileSync(lease, 'another-session\\n');",
+        lease = lease.to_str().unwrap(),
+        theirs = theirs.to_str().unwrap(),
+    );
+    let asked: Vec<(&Path, String)> = [&mine, &project]
+        .iter()
+        .flat_map(|cwd| {
+            reads
+                .iter()
+                .chain(&works)
+                .map(|command| (cwd.as_path(), command.clone()))
+        })
+        .collect();
+    let refusals = bash_refusals(
+        &project,
+        &["worktree-session-owner-guard"],
+        &prepare,
+        &asked,
+    );
+    discard_worktree_fixture(&root);
+
+    for ((cwd, command), refusal) in asked.iter().zip(&refusals) {
+        let place = format!("{command}, {}", cwd.display());
+        if reads.contains(command) {
+            assert_eq!(
+                refusal, &None,
+                "他セッションの worktree を読むだけのコマンドを止めました ({place})"
+            );
+            continue;
+        }
+        let said = refusal.as_deref().unwrap_or_else(|| {
+            panic!("他セッションの worktree で作業するコマンドが通りました ({place})")
+        });
+        assert!(
+            said.contains("\nInstead: "),
+            "代わりに何をすればよいかを言っていません ({place}): {said}"
+        );
+    }
+}
+
+/// What `guards` let through of `denied`, and what they stop of `allowed`, each
+/// asked in `cwd`.
+fn bash_guard_misjudged(
+    project: &Path,
+    guards: &[&str],
+    cwd: &Path,
+    denied: &[String],
+    allowed: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let asked: Vec<(&Path, String)> = denied
+        .iter()
+        .chain(allowed)
+        .map(|command| (cwd, command.clone()))
+        .collect();
+    let refusals = bash_refusals(project, guards, "", &asked);
+    let (on_denied, on_allowed) = refusals.split_at(denied.len());
+    let passed = denied
+        .iter()
+        .zip(on_denied)
+        .filter(|(_, refusal)| refusal.is_none())
+        .map(|(command, _)| command.clone())
+        .collect();
+    let stopped = allowed
+        .iter()
+        .zip(on_allowed)
+        .filter(|(_, refusal)| refusal.is_some())
+        .map(|(command, _)| command.clone())
+        .collect();
+    (passed, stopped)
+}
+
+/// A newline after `&&`, `||`, `|` or `&` continues that operator, and a `cd`
+/// whose redirect cannot be opened does not run: neither leaves the shell in the
+/// worktree for certain.
+#[test]
+pub(crate) fn a_cd_the_shell_may_skip_is_not_taken_to_have_run() {
+    let (root, project, mine) = guarded_fixture("trunk-guard-cd");
+    let (p, w) = (project.display(), mine.display());
+    let denied = [
+        format!("test -e nope &&\ncd {w}\nrm -r src"),
+        format!("true ||\ncd {w}\nrm -r src"),
+        format!("cd {w} &\nrm -r src"),
+        format!("cd {w} |\ncat\nrm -r src"),
+        format!("test -e nope || true ||  # then\n\n  cd {w}\nrm -r src"),
+        format!("false && # only then\n  cd {w}\nrm -r src"),
+        format!("d=.tmp &\necho x > $d{p}/README.md"),
+        format!("cd {w} </nonexistent; cargo build"),
+    ];
+    let allowed = [
+        format!("cd {w} &&\ncargo build"),
+        format!("cd {w} 2>/dev/null; cargo build"),
+    ];
+    let (passed, stopped) = bash_guard_misjudged(
+        &project,
+        &["worktree-policy-guard"],
+        &project,
+        &denied,
+        &allowed,
+    );
+    discard_worktree_fixture(&root);
+    assert!(
+        passed.is_empty(),
+        "main に届くコマンドが通りました: {passed:?}"
+    );
+    assert!(
+        stopped.is_empty(),
+        "許されるコマンドを止めました: {stopped:?}"
+    );
+}
+
+/// A round of a loop starts where the one before it ended: `cd src; make; cd ..`
+/// comes back to where it was, and a `cd ..` alone climbs out of the worktree.
+#[test]
+pub(crate) fn a_loop_is_followed_round_after_round() {
+    let (root, project, mine) = guarded_fixture("loop-rounds");
+    fs::create_dir_all(mine.join("src/a")).unwrap();
+    // The first round of each stays inside.
+    let denied = [
+        "cd src/a; for i in 1 2 3; do cd ..; rm -r x; done",
+        "cd src; while true; do cd ..; rm -r x; done",
+        "cd src; for i in 1 2 3; do cd a; cd ..; cd ..; rm -r x; done",
+        "cd src; for i in 1 2 3; do cd a && make; [ -e x ] && cd ..; cd ..; rm -r x; done",
+        "cd src; for i in 1 2 3; do cd a & cd ..; rm -r x; done",
+        "cd src; for i in 1 2 3; do cd a | cat; cd ..; rm -r x; done",
+        "cd src; for i in 1 2 3; do cd gone; cd ..; rm -r x; done",
+        "cd src; for i in 1 2 3; do cd ..; rm -r x; [ -e x ] && continue; cd src; done",
+    ]
+    .map(str::to_owned);
+    let allowed = [
+        "for d in a b; do cd src && make test; cd ..; done",
+        "while read -r d; do cd src && cargo build; cd ..; done < .tmp/list",
+        "for d in a; do cd src/$d && make; cd ../..; done; rm -r src",
+        "for i in 1 2 3; do cd src; [ -e x ] && continue; cd ..; done",
+        "cd src; for i in 1 2 3; do cd ..; rm -r x; cd src; done",
+    ]
+    .map(str::to_owned);
+    let guards = ["worktree-policy-guard", "worktree-session-owner-guard"];
+    let (passed, stopped) = bash_guard_misjudged(&project, &guards, &mine, &denied, &allowed);
+    discard_worktree_fixture(&root);
+    assert!(
+        passed.is_empty(),
+        "worktree の外へ登っていくループが通りました: {passed:?}"
+    );
+    assert!(
+        stopped.is_empty(),
+        "元の場所へ戻るループを止めました: {stopped:?}"
+    );
+}
+
+/// The trunk guard judges what the shell will run. A value another builtin or
+/// the shell itself can change, a program held in a variable, braces that become
+/// options, a `#` the awk reader cannot place and a listed command that the words
+/// `xargs` adds would turn into another are refused.
+#[test]
+pub(crate) fn the_trunk_guard_refuses_a_command_it_cannot_read_whole() {
+    let (root, project, _) = guarded_fixture("trunk-guard-unread");
+    let denied = [
+        "d=.tmp; printf -vd %s src; echo x > $d/a",
+        "d=.tmp; read {d,} <<< src; echo x > $d/a",
+        "d=.tmp; export {d,}=src; echo x > $d/a",
+        "PWD=.tmp; cd .; echo x > $PWD/README.md",
+        "sed {-n,-i.bak} p README.md",
+        "awk {-v,a=1} 'BEGIN{}'",
+        "git config user.name{,x}",
+        "git branch --list {-D,x}",
+        "file {-C,-m} README.md",
+        "c='w README.md'; sed -n \"1p;$c\" .gitignore",
+        "for c in 'w README.md'; do sed -n \"$c\" .gitignore; done",
+        "awk 'BEGIN{if(1) /#/; print 1 > \"README.md\"}'",
+        "awk 'BEGIN{if(1) /\"/; print 1 > \"README.md\"; if(1) /\"/}'",
+        "awk 'BEGIN{if(1) /,/; print 1 > \"README.md\"; if(1) /x/}'",
+        "awk 'BEGIN{print 4 \\\n/ 2 > \"README.md\"; x = 1 / 3}'",
+        "awk '/[[:alpha:]/]{/; {print 1 > \"README.md\"} # /' .gitignore",
+        "sed -n 's/[[:alpha:]/]x/p;/w src/p' .gitignore",
+        "sqlite3 -readonly :memory: 'select 1' --init .tmp/x.sql",
+        "awk 'BEGIN { system \\\n(\"touch x\") }'",
+        "awk 'BEGIN { x = 1 / 2; system \\\n(\"touch x\") }'",
+        "echo /elsewhere | xargs git config core.worktree",
+        "echo x | xargs -n1 git branch",
+        "echo src/x | xargs mkdir -p",
+        "echo README.md x | xargs uniq",
+    ]
+    .map(str::to_owned);
+    let allowed = [
+        "d=.tmp; echo x > $d/a.log",
+        "for n in 1 2; do sed -n \"${n}p\" .gitignore; done",
+        "n=$(wc -l < .gitignore); sed -n \"${n}p\" .gitignore",
+        "n=\"$(wc -l < .gitignore)\"; sed -n \"${n}p\" .gitignore",
+        "d=.tmp; grep -n read README.md > $d/a.log",
+        "awk '{print $1} # first' .gitignore",
+        "awk '/^#/ {print $1 \"/\" NR} # a/b' .gitignore",
+        "awk '/a|b/ && $1 > 2 {print \"a > b\"}' .gitignore",
+        "sed -n 's/[[:alpha:]_]*w/x/p;/w src/p' .gitignore",
+        "awk '{print $1 / 1024 \" KB\"}' .gitignore",
+        "awk '/filesystem/ {print \"system (x)\"}' .gitignore",
+        "git ls-files | xargs grep -n x",
+        "git ls-files | xargs git log --oneline -1 --",
+    ]
+    .map(str::to_owned);
+    let (passed, stopped) = bash_guard_misjudged(
+        &project,
+        &["worktree-policy-guard"],
+        &project,
+        &denied,
+        &allowed,
+    );
+    discard_worktree_fixture(&root);
+    assert!(
+        passed.is_empty(),
+        "main に届くコマンドが通りました: {passed:?}"
+    );
+    assert!(
+        stopped.is_empty(),
+        "許されるコマンドを止めました: {stopped:?}"
+    );
+}
+
+/// A comment, the value of `-e`, a file named after `--` and a later
+/// `--no-dry-run` make no dry run, and an escape, `>|` or a nested substitution
+/// hides no option.
+#[test]
+pub(crate) fn the_destructive_guard_reads_the_options_git_receives() {
+    let (root, project, mine) = guarded_fixture("destructive-options");
+    let denied = [
+        "git clean -fdx  # (dry run: -n)",
+        "git clean -fd # verified with -n first",
+        "git clean -fd -e -n",
+        "git clean -fd --excl  -n",
+        "git clean \\-fd",
+        "git clean -fd --no-dry-run -n",
+        "git clean -n --no-dry-run -fd",
+        "git clean -fd src/ -- -notes",
+        "git clean -f -- -n",
+        "echo x | xargs git config core.hooksPath",
+        "git push >|log --force origin x",
+        "git reset $(echo $(echo $(echo x))) --hard",
+        "git push origin $(echo $(git branch --show-current $(echo))) --force",
+        "echo $(git reset --hard)",
+    ]
+    .map(str::to_owned);
+    let allowed = [
+        "git clean -nd # then -fd",
+        "git clean -n -e x",
+        "git clean -nd -- src",
+        "git push origin x # never -f",
+    ]
+    .map(str::to_owned);
+    let (passed, stopped) = bash_guard_misjudged(
+        &project,
+        &["destructive-git-guard"],
+        &mine,
+        &denied,
+        &allowed,
+    );
+    discard_worktree_fixture(&root);
+    assert!(
+        passed.is_empty(),
+        "取り消せないコマンドが通りました: {passed:?}"
+    );
+    assert!(
+        stopped.is_empty(),
+        "何も失わないコマンドを止めました: {stopped:?}"
+    );
+}
+
+/// Change 388. The destructive guard read `.*` across `&&`, so a push followed
+/// by `rm -f` was a forced push, and it refused what destroys nothing: `reset
+/// --keep`, which stops where an uncommitted change would be lost, a dry-run
+/// clean, `rebase --abort`, and the `--unset core.hooksPath` the commit gate
+/// asks for. The same reading missed `-f` behind another short option.
+#[test]
+pub(crate) fn the_destructive_guard_refuses_only_what_destroys() {
+    let (root, project, mine) = guarded_fixture("destructive-reach");
+    let allowed = [
+        "git reset --keep origin/main".to_owned(),
+        "git reset --soft HEAD~1".to_owned(),
+        "git push origin feature/x && rm -f notes.txt".to_owned(),
+        "git push origin fix/x-f".to_owned(),
+        "git commit -m 'git reset --hard is refused'".to_owned(),
+        "git clean -nd".to_owned(),
+        "git rebase --abort".to_owned(),
+        "git config --unset core.hooksPath".to_owned(),
+        "git restore src/main.rs".to_owned(),
+    ];
+    let denied = [
+        "git reset --hard".to_owned(),
+        "git reset -q HEAD~1 --hard".to_owned(),
+        "git reset --merge".to_owned(),
+        "git push -f origin x".to_owned(),
+        "git push -uf origin x".to_owned(),
+        "git push origin x --force-with-lease".to_owned(),
+        "git push origin +x".to_owned(),
+        "ls && git clean -fd".to_owned(),
+        "git clean -qf".to_owned(),
+        "git clean -en -fd".to_owned(),
+        "git rebase main".to_owned(),
+        "git stash clear".to_owned(),
+        "git checkout -- .".to_owned(),
+        "git config core.hooksPath /dev/null".to_owned(),
+        "bash <<EOF\ngit reset --hard\nEOF".to_owned(),
+    ];
+    let asked: Vec<(&Path, String)> = allowed
+        .iter()
+        .chain(&denied)
+        .map(|command| (mine.as_path(), command.clone()))
+        .collect();
+    let refusals = bash_refusals(&project, &["destructive-git-guard"], "", &asked);
+    discard_worktree_fixture(&root);
+
+    for ((_, command), refusal) in asked.iter().zip(&refusals) {
+        if allowed.contains(command) {
+            assert_eq!(
+                refusal, &None,
+                "何も失わないコマンドを止めました: {command}"
+            );
+            continue;
+        }
+        let said = refusal
+            .as_deref()
+            .unwrap_or_else(|| panic!("取り消せないコマンドが通りました: {command}"));
+        assert!(
+            said.contains("\nInstead: "),
+            "代わりのコマンドを言っていません ({command}): {said}"
+        );
+    }
+}
+
+/// A repository `scripts/ci-reuse.py` can be asked about, and a `gh` that
+/// answers from files. `main` holds code and a closed record; the branch adds
+/// code and a record of its own, and CI passed on that commit.
+struct ReuseFixture {
+    root: PathBuf,
+    repository: PathBuf,
+    passed: String,
+}
+
+impl ReuseFixture {
+    const URL: &'static str = "https://github.com/o/r/actions/runs/7";
+
+    fn new(label: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temporary_directory(label);
+        let mut fixture = Self {
+            repository: root.join("repository"),
+            root,
+            passed: String::new(),
+        };
+        fs::create_dir_all(fixture.root.join("bin")).unwrap();
+        fs::create_dir_all(&fixture.repository).unwrap();
+        // `gh api repos/o/r/actions/workflows/ci.yml/runs?head_sha=<commit>&…`:
+        // the file of that name, or GitHub's answer about a commit it never ran.
+        // `gh api repos/o/r/actions/runs/<id>/jobs?…`: that run's jobs.
+        let gh = fixture.root.join("bin/gh");
+        fs::write(
+            &gh,
+            "#!/bin/bash\n\
+             here=$(dirname \"$0\"); commit=${2#*head_sha=}; commit=${commit%%&*}\n\
+             [ -e \"$here/down\" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }\n\
+             case $2 in\n\
+               *event=*) echo 'gh: runs of another event stay unseen' >&2; exit 1 ;;\n\
+               */actions/runs/*/jobs\\?*) run=${2#*/runs/}; exec cat \"$here/jobs-${run%%/*}\" ;;\n\
+             esac\n\
+             [ -e \"$here/$commit\" ] || { echo '{\"total_count\":0,\"workflow_runs\":[]}'; exit 0; }\n\
+             sed \"s/NOW/$(date -u +%Y-%m-%dT%H:%M:%SZ)/\" \"$here/$commit\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+        git_in(&fixture.repository, &["init", "-q", "-b", "main"]);
+        fixture.commit(&[
+            ("src/main.rs", "fn main() {}\n"),
+            (".github/workflows/ci.yml", "on: push\n"),
+            ("docs/sdlc/changes/001-old/state.yaml", "done\n"),
+        ]);
+        git_in(&fixture.repository, &["checkout", "-q", "-b", "feature/x"]);
+        fixture.passed = fixture.commit(&[
+            ("src/main.rs", "fn main() { new() }\n"),
+            ("docs/sdlc/changes/002-new/state.yaml", "building\n"),
+        ]);
+        fixture.answer("feature/x", "success", "o/r");
+        fixture
+    }
+
+    fn git(&self, arguments: &[&str]) -> String {
+        let identity = [
+            "-c",
+            "user.name=Operon test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        git_in(&self.repository, &[&identity, arguments].concat())
+    }
+
+    fn commit(&self, files: &[(&str, &str)]) -> String {
+        for (path, text) in files {
+            let path = self.repository.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "fixture"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// What GitHub says of the one run on `passed`.
+    fn answer(&self, branch: &str, conclusion: &str, repository: &str) {
+        self.answer_about(&self.passed, branch, repository, &[("push", conclusion)]);
+    }
+
+    /// What GitHub says of the finished runs on `commit`: how each started and
+    /// ended, and after a `/` how its test job did when that is something else.
+    fn answer_about(&self, commit: &str, branch: &str, repository: &str, runs: &[(&str, &str)]) {
+        let first = u32::from_str_radix(&commit[..6], 16).unwrap() * 100;
+        let listed: Vec<String> = runs
+            .iter()
+            .zip(first..)
+            .map(|((event, ended), id)| {
+                let (conclusion, tests) = ended.split_once('/').unwrap_or((ended, ended));
+                let jobs = [
+                    ("fmt / hooks / bands / landing", conclusion),
+                    ("clippy / test suite / obligations", tests),
+                ];
+                let jobs: Vec<String> = jobs
+                    .iter()
+                    .filter(|(_, conclusion)| *conclusion != "missing")
+                    .map(|(name, conclusion)| {
+                        format!("{{\"name\":\"{name}\",\"conclusion\":\"{conclusion}\"}}")
+                    })
+                    .collect();
+                let answer = format!(
+                    "{{\"total_count\":{},\"jobs\":[{}]}}\n",
+                    jobs.len(),
+                    jobs.join(",")
+                );
+                fs::write(self.root.join(format!("bin/jobs-{id}")), answer).unwrap();
+                format!(
+                    "{{\"id\":{id},\"head_sha\":\"{commit}\",\"event\":\"{event}\",\
+                     \"path\":\".github/workflows/ci.yml\",\"head_branch\":\"{branch}\",\
+                     \"status\":\"completed\",\"conclusion\":\"{conclusion}\",\"created_at\":\"NOW\",\
+                     \"html_url\":\"{}\",\"repository\":{{\"full_name\":\"{repository}\"}},\
+                     \"head_repository\":{{\"full_name\":\"{repository}\"}}}}",
+                    Self::URL
+                )
+            })
+            .collect();
+        let answer = format!(
+            "{{\"total_count\":{},\"workflow_runs\":[{}]}}\n",
+            listed.len(),
+            listed.join(",")
+        );
+        fs::write(self.root.join("bin").join(commit), answer).unwrap();
+    }
+
+    /// What the step leaves in `$GITHUB_OUTPUT` for the commit checked out, and
+    /// what it says in the log and in the step summary.
+    fn reuse(&self, branch: &str, cache_hit: &str) -> (String, String) {
+        self.reuse_of("push", branch, cache_hit)
+    }
+
+    fn reuse_of(&self, event: &str, branch: &str, cache_hit: &str) -> (String, String) {
+        let [output, summary] = ["output", "summary"].map(|name| self.root.join(name));
+        for file in [&output, &summary] {
+            fs::write(file, "").unwrap();
+        }
+        let mut command = Command::new("/usr/bin/python3");
+        forget_inherited_repository(&mut command)
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/ci-reuse.py"))
+            .current_dir(&self.repository)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.root.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_REF", format!("refs/heads/{branch}"))
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_RUN_ID", "8")
+            .env("GITHUB_SHA", self.git(&["rev-parse", "HEAD"]))
+            .env("CACHE_HIT", cache_hit)
+            .env("GITHUB_OUTPUT", &output)
+            .env("GITHUB_STEP_SUMMARY", &summary);
+        let ran = run_command_with_timeout(&mut command, Duration::from_secs(120))
+            .expect("scripts/ci-reuse.py が時間内に終わりませんでした");
+        assert!(ran.status.success(), "{}", both_streams(&ran));
+        let (log, summary) = (both_streams(&ran), fs::read_to_string(summary).unwrap());
+        for line in log.lines() {
+            assert!(
+                summary.contains(line),
+                "ログにある理由が step summary にありません: {line}\n{summary}"
+            );
+        }
+        (fs::read_to_string(output).unwrap(), log)
+    }
+}
+
+impl Drop for ReuseFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+/// Change 388. 81 of the 451 pushes CI ran for a branch in two months added
+/// nothing but change records to code it had passed, and each ran the whole
+/// suite and every recorded sweep again. Such a push names the run it relies on
+/// and leaves both out; and when that run is not there, did not pass, is not
+/// this repository's or cannot be asked about, everything runs.
+pub(crate) fn a_push_of_records_reuses_the_run_of_the_code_below_it() {
+    let fixture = ReuseFixture::new("reuse-records");
+    let record = "docs/sdlc/changes/002-new/verification.yaml";
+    fixture.commit(&[(record, "digest: \"1\"\n")]);
+    fixture.commit(&[(record, "digest: \"2\"\n")]);
+    let reused = format!("suite=reused\nverified={}\n", fixture.passed);
+
+    let (output, log) = fixture.reuse("feature/x", "true");
+    assert_eq!(output, reused, "{log}");
+    let said = |what: &str| log.matches(what).count();
+    assert!(
+        said(ReuseFixture::URL) == 2 && said(&fixture.passed[..12]) == 2,
+        "全テストか検証記録について、どの実行の結果を使うかを言っていません:\n{log}"
+    );
+    let (output, log) = fixture.reuse("feature/x", "false");
+    assert!(
+        output.is_empty() && log.contains("すべて実行します"),
+        "キャッシュが無い（runner のコンパイラが違うかもしれない）実行で結果を使い回しました:\n{output}{log}"
+    );
+    // Asked for by hand is asked for in full, and half a history hides a merge.
+    let (output, log) = fixture.reuse_of("workflow_dispatch", "feature/x", "true");
+    assert!(
+        output.is_empty() && log.contains("すべて実行します"),
+        "手で始めた実行で結果を使い回しました:\n{output}{log}"
+    );
+    let shallow = fixture.repository.join(".git/shallow");
+    fs::write(&shallow, format!("{}\n", fixture.passed)).unwrap();
+    let (output, log) = fixture.reuse("feature/x", "true");
+    fs::remove_file(&shallow).unwrap();
+    assert!(
+        output.is_empty() && log.contains("履歴"),
+        "履歴が途中までしか無いのに結果を使い回しました:\n{output}{log}"
+    );
+    // The runner image moves on, so a pass is evidence for a week.
+    let run = fixture.root.join("bin").join(&fixture.passed);
+    let said_now = fs::read_to_string(&run).unwrap();
+    fs::write(&run, said_now.replace("NOW", "2026-01-01T00:00:00Z")).unwrap();
+    let (output, log) = fixture.reuse("feature/x", "true");
+    assert!(
+        output.is_empty(),
+        "一週間より前の実行を証拠に使いました:\n{output}{log}"
+    );
+    for (branch, conclusion, repository) in [
+        ("feature/x", "failure", "o/r"),
+        ("feature/x", "cancelled", "o/r"),
+        ("feature/x", "success", "someone/r"),
+    ] {
+        fixture.answer(branch, conclusion, repository);
+        let (output, log) = fixture.reuse("feature/x", "true");
+        assert!(
+            output.is_empty(),
+            "{repository} の {conclusion} の実行を証拠に使いました:\n{output}{log}"
+        );
+    }
+    // The run of `main` ran the suite and no obligation.
+    fixture.answer("main", "success", "o/r");
+    let (output, log) = fixture.reuse("feature/x", "true");
+    assert_eq!(output, "suite=reused\n", "{log}");
+    fs::write(fixture.root.join("bin/down"), "").unwrap();
+    let (output, log) = fixture.reuse("feature/x", "true");
+    assert!(
+        output.is_empty() && log.contains("HTTP 404"),
+        "GitHub が答えないのに結果を使い回しました:\n{output}{log}"
+    );
+}
+
+#[test]
+/// A run whose tests failed counts however it was started, and also when it ran on
+/// a commit that only added records to the code; only a push run is evidence; one
+/// whose tests were cancelled says nothing, and one cancelled after they had
+/// failed does. What the other jobs said is asked again by every run, so an open
+/// record or a runner that never came takes nothing from tests that passed.
+pub(crate) fn a_failed_run_of_any_event_keeps_a_commit_from_being_reused() {
+    let fixture = ReuseFixture::new("reuse-events");
+    let record = "docs/sdlc/changes/002-new/verification.yaml";
+    let between = fixture.commit(&[(record, "digest: \"1\"\n")]);
+    fixture.commit(&[(record, "digest: \"2\"\n")]);
+    let reused = format!("suite=reused\nverified={}\n", fixture.passed);
+    let (push, by_hand) = ("push", "workflow_dispatch");
+    let good = (push, "success");
+    type Runs<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(Runs, Runs, bool); 16] = [
+        (&[good, (by_hand, "failure")], &[], false),
+        (&[(by_hand, "success")], &[], false),
+        (&[good], &[(by_hand, "failure")], false),
+        (&[good], &[good, (by_hand, "timed_out")], false),
+        (&[good], &[(push, "failure")], true),
+        (&[good, (by_hand, "cancelled")], &[], true),
+        (
+            &[good, (push, "cancelled")],
+            &[(by_hand, "cancelled")],
+            true,
+        ),
+        (&[good, (push, "cancelled/failure")], &[], false),
+        (&[good, (push, "cancelled/missing")], &[], true),
+        (&[(push, "cancelled/success")], &[], true),
+        (&[(push, "failure/success")], &[], true),
+        (&[(push, "failure/cancelled")], &[], false),
+        (&[good, (push, "failure/cancelled")], &[], true),
+        (&[good, (push, "failure/missing")], &[], false),
+        (&[good, (by_hand, "failure/success")], &[], true),
+        (&[(by_hand, "failure/success")], &[], false),
+    ];
+    for (code, records, reuses) in cases {
+        fixture.answer_about(&fixture.passed, "feature/x", "o/r", code);
+        fixture.answer_about(&between, "feature/x", "o/r", records);
+        let (output, log) = fixture.reuse("feature/x", "true");
+        let wanted = if reuses { reused.as_str() } else { "" };
+        assert_eq!(output, wanted, "{code:?}, then {records:?}:\n{log}");
+    }
+}
+
+#[test]
+/// A pending run is cancelled when another queues in its group, and no later run
+/// judges what it had landed: every commit on `main` needs a group of its own.
+pub(crate) fn every_commit_on_main_has_a_ci_group_of_its_own() {
+    let ci = include_str!("../.github/workflows/ci.yml");
+    assert!(
+        ci.contains(
+            "\n  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n"
+        ),
+        "a push to main can be replaced while it waits"
+    );
+    assert_eq!(
+        ci.matches("origin/main").count(),
+        ci.matches("refs/remotes/origin/main").count(),
+        "a tag named origin/main would be read in place of the branch"
+    );
+}
+
+#[test]
+/// Change 388. What decides is whether the two trees are the same, not which
+/// files a push says it changed: code added while merging, code moved out of a
+/// record, and another workflow all reach the suite. After a merge `main` holds
+/// the tree its branch passed with and repeats nothing — unless `main` had moved
+/// on, and then nobody has tested what it holds now.
+pub(crate) fn code_ci_has_not_seen_runs_the_whole_suite() {
+    let fixture = ReuseFixture::new("reuse-code");
+    let passed = fixture.passed.clone();
+    fixture.git(&["checkout", "-q", "main"]);
+    fixture.commit(&[("docs/sdlc/changes/003-other/state.yaml", "done\n")]);
+    fixture.git(&["checkout", "-q", "feature/x"]);
+
+    type Step<'a> = (&'a str, &'a dyn Fn());
+    let cases: [Step; 3] = [
+        ("merge commit に紛れたコード", &|| {
+            fixture.git(&["merge", "-q", "--no-ff", "--no-commit", "main"]);
+            fixture.commit(&[("src/main.rs", "fn main() { hidden() }\n")]);
+        }),
+        ("記録から移されたファイル", &|| {
+            fixture.git(&["mv", "docs/sdlc/changes/002-new/state.yaml", "src/state.rs"]);
+            fixture.git(&["commit", "-q", "-m", "move"]);
+        }),
+        ("変わった workflow", &|| {
+            fixture.commit(&[(".github/workflows/ci.yml", "on: push # less\n")]);
+        }),
+    ];
+    for (label, change) in cases {
+        change();
+        let (output, log) = fixture.reuse("feature/x", "true");
+        assert!(
+            output.is_empty() && log.contains("すべて実行します"),
+            "{label}を試さずに通します:\n{output}{log}"
+        );
+        fixture.git(&["reset", "-q", "--hard", &passed]);
+    }
+
+    let land = |on: &str| {
+        fixture.git(&["checkout", "-q", "-B", "main", on]);
+        fixture.git(&["merge", "-q", "--no-ff", "--no-edit", &passed]);
+        fixture.reuse("main", "true")
+    };
+    let seed = fixture.git(&["rev-parse", &format!("{passed}^")]);
+    let (output, log) = land(&seed);
+    assert_eq!(output, "suite=reused\nrecords=reused\n", "{log}");
+    fixture.git(&["checkout", "-q", "-B", "main", &seed]);
+    let moved_on = fixture.commit(&[("src/lib.rs", "pub fn other() {}\n")]);
+    let (output, log) = land(&moved_on);
+    assert!(
+        output.is_empty(),
+        "main が先に進んでいて誰も試していない木を、試さずに通します:\n{output}{log}"
+    );
+}
+
+#[test]
+/// Change 388. A push that only adds records leaves out the slow tests
+/// `scripts/ci-reuse.py` names; each was read before it was named, and never
+/// looks at a record. A name that is no test any more leaves nothing out, and
+/// those pushes are slow again with nothing to say so. Asked of libtest with the
+/// arguments CI passes, so what is left out is those tests and no other.
+pub(crate) fn the_tests_a_records_run_leaves_out_exist() {
+    let mut named = Command::new("/usr/bin/python3");
+    named
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/ci-reuse.py"))
+        .arg("--skips");
+    let named = run_command_with_timeout(&mut named, Duration::from_secs(60)).unwrap();
+    let skips = String::from_utf8(named.stdout).unwrap();
+    let skips: Vec<&str> = skips.split_whitespace().collect();
+    let listed = |arguments: &[&str]| -> std::collections::BTreeSet<String> {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--list", "--format", "terse"])
+            .args(arguments);
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(60)).unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_suffix(": test"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let left_out: Vec<String> = listed(&[])
+        .difference(&listed(&[&["--exact"], &skips[..]].concat()))
+        .cloned()
+        .collect();
+    let mut wanted: Vec<&str> = skips.into_iter().filter(|word| *word != "--skip").collect();
+    wanted.sort_unstable();
+    assert!(!wanted.is_empty(), "省くテストが 1 つもありません");
+    assert_eq!(
+        left_out, wanted,
+        "scripts/ci-reuse.py の NOT_ABOUT_RECORDS と、実際に省かれるテストが違います"
+    );
+}
+
+/// The steps of one job of a workflow, as trimmed lines.
+fn workflow_steps<'a>(workflow: &'a str, job: &str) -> Vec<Vec<&'a str>> {
+    let (_, rest) = workflow
+        .split_once(&format!("\n  {job}:\n"))
+        .unwrap_or_else(|| panic!("workflow に {job} のジョブがありません"));
+    let end = rest
+        .match_indices("\n  ")
+        .map(|(at, _)| at)
+        .find(|at| rest[at + 3..].starts_with(|c: char| c.is_ascii_lowercase()))
+        .unwrap_or(rest.len());
+    rest[..end]
+        .split("\n      - ")
+        .skip(1)
+        .map(|step| step.lines().map(str::trim).collect())
+        .collect()
+}
+
+/// The one step that has this line.
+fn step_with<'a, 'b>(steps: &'b [Vec<&'a str>], line: &str) -> &'b Vec<&'a str> {
+    let mut found = steps.iter().filter(|step| step.contains(&line));
+    match (found.next(), found.next()) {
+        (Some(step), None) => step,
+        _ => panic!("ci.yml のジョブに、次の行を持つ step がちょうど 1 つではありません: {line}"),
+    }
+}
+
+#[test]
+/// Change 388. No workflow ran the relay's tests or the phone package's. The
+/// relay's are cheap and always run. The phone's leave a run out only when a push
+/// changed nothing in the package: a base that cannot be read, or a run started
+/// by hand, runs them.
+pub(crate) fn ci_tests_the_phone_package_unless_a_push_left_it_alone() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow = fs::read_to_string(source.join(".github/workflows/ci.yml")).unwrap();
+    let relay = workflow_steps(&workflow, "checks");
+    let relay = step_with(&relay, "npm test");
+    assert!(
+        relay.contains(&"working-directory: relay")
+            && relay.contains(&"npm run typecheck")
+            && !relay.iter().any(|line| line.starts_with("if:")),
+        "relay の型検査とテストが、毎回は動きません: {relay:?}"
+    );
+    let steps = workflow_steps(&workflow, "test");
+    let phone = step_with(&steps, "swift test --package-path ios/OperonRemoteKit");
+    assert!(
+        phone.contains(&"if: steps.reuse.outputs.suite != 'reused'")
+            && phone.contains(
+                &"SINCE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'refs/remotes/origin/main' }}"
+            ),
+        "{phone:?}"
+    );
+    let script = phone.iter().position(|line| *line == "run: |").unwrap();
+    let script = phone[script + 1..].join("\n");
+
+    let root = temporary_directory("ci-phone-package");
+    let commit = |file: &str| {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), "changed\n").unwrap();
+        run_fixture_git(&root, &["add", "-A"]);
+        let identity = [
+            "-c",
+            "user.name=Operon test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        let commit = ["commit", "-q", "-m", "fixture"];
+        run_fixture_git(&root, &[&identity[..], &commit].concat());
+        git_in(&root, &["rev-parse", "HEAD"])
+    };
+    git_in(&root, &["init", "-q", "-b", "main"]);
+    let first = commit("ios/OperonRemoteKit/Package.swift");
+    let beside = commit("ios/README.md");
+    commit("ios/OperonRemoteKit/Sources/Frame.swift");
+    let runs = |since: &str, event: &str, head: &str| {
+        run_fixture_git(&root, &["checkout", "-q", "--detach", head]);
+        // `swift` is a function here, as it would be a program on the runner.
+        let script = format!("swift() {{ echo \"swift $*\"; }}\n{script}");
+        let output = Command::new("/bin/bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
+            .current_dir(&root)
+            .env("SINCE", since)
+            .env("GITHUB_EVENT_NAME", event)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", both_streams(&output));
+        both_streams(&output).contains("swift test --package-path ios/OperonRemoteKit")
+    };
+    let answers = [
+        runs(&first, "push", &beside),
+        runs(&first, "push", "main"),
+        runs(&"0".repeat(40), "push", &beside),
+        runs(&first, "workflow_dispatch", &beside),
+    ];
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        answers,
+        [false, true, true, true],
+        "パッケージの外だけを変えた push、中を変えた push、読めない比較元、手で始めた実行"
+    );
+}
+
+#[test]
+/// Change 388. The workflow has to read the reuse script's answer the safe way
+/// round: a step that failed, hung or said nothing leaves its outputs empty, and
+/// then clippy, the whole suite and every obligation run. The script is the one
+/// `main` held before the push, as with the landing gate (change 338): a branch
+/// that breaks it, or the push that lands it, would otherwise be let off by the
+/// copy it broke, along with the tests that say so.
+pub(crate) fn ci_leaves_a_step_out_only_on_the_word_of_mains_copy() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let steps = workflow_steps(&workflow, "test");
+    let step_with = |command: &str| step_with(&steps, command);
+    // A run is evidence by the name of this job.
+    let script = fs::read_to_string(root.join("scripts/ci-reuse.py")).unwrap();
+    let named = script
+        .lines()
+        .find_map(|line| line.strip_prefix("TEST_JOB = \"")?.strip_suffix('"'))
+        .expect("scripts/ci-reuse.py に TEST_JOB がありません");
+    assert!(
+        workflow.contains(&format!("\n  test:\n    name: {named}\n")),
+        "scripts/ci-reuse.py が見るジョブの名前と、ci.yml の test ジョブの名前が違います"
+    );
+
+    // On a push to main, `refs/remotes/origin/main` is already what was pushed.
+    let held = "HELD: ${{ github.ref == 'refs/heads/main' && github.event.before || 'refs/remotes/origin/main' }}";
+    let scope = step_with("run: git show \"$HELD:scripts/ci-reuse.py\" | python3 -I -");
+    for line in [
+        "id: reuse",
+        "continue-on-error: true",
+        "CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}",
+        held,
+    ] {
+        assert!(
+            scope.contains(&line),
+            "範囲を決める step に {line} がありません: {scope:?}"
+        );
+    }
+    let without = step_with("cargo test --locked -- --exact $skips");
+    for line in [
+        held,
+        "skips=$(git show \"$HELD:scripts/ci-reuse.py\" | python3 -I - --skips) || skips=",
+    ] {
+        assert!(
+            without.contains(&line),
+            "省くテストの一覧が、範囲を決めたのと同じ ci-reuse.py から来ていません: {line}"
+        );
+    }
+    let not_reused = "if: steps.reuse.outputs.suite != 'reused'";
+    for (command, condition) in [
+        ("run: cargo clippy --locked -- -D warnings", not_reused),
+        ("run: cargo test --locked", not_reused),
+        (
+            "cargo test --locked -- --exact $skips",
+            "if: steps.reuse.outputs.suite == 'reused' && steps.reuse.outputs.records != 'reused'",
+        ),
+        (
+            "run: bash scripts/run-obligations.sh refs/remotes/origin/main \"$VERIFIED\"",
+            "if: github.ref != 'refs/heads/main'",
+        ),
+    ] {
+        // `cargo clippy` is a step without a name, so its first line has no `- `.
+        let conditions: Vec<&&str> = step_with(command)
+            .iter()
+            .filter(|line| line.starts_with("if:"))
+            .collect();
+        assert_eq!(
+            conditions,
+            [&condition],
+            "ci.yml が {command} を飛ばす条件が違います"
+        );
+    }
+    assert!(
+        step_with("run: bash scripts/run-obligations.sh refs/remotes/origin/main \"$VERIFIED\"")
+            .contains(&"VERIFIED: ${{ steps.reuse.outputs.verified }}"),
+        "成立済みの検証が、範囲を決める step の答えから来ていません"
+    );
+    assert!(
+        workflow.contains("\npermissions:\n  contents: read\n  actions: read\n"),
+        "ci.yml が過去の実行を読む権限を持たないか、読む以上の権限を持っています"
+    );
+}
+
+#[test]
+/// Change 388. 91 % of the time obligations took in CI went into sweeps, and
+/// most pushes that repeated them had added a review or an approval. One that
+/// held in the run CI names is not run again while nothing it is about has
+/// changed: the code, its own line, and the files beside the record. A change
+/// `main` already holds is always run: the run on a branch takes up only what
+/// that branch changed, so the earlier one may have passed over it.
+pub(crate) fn an_obligation_runs_again_when_what_it_is_about_changed() {
+    let (fixture, held_by_main) = verification_fixture("verify-reuse", true);
+    let change = fixture.join("docs/sdlc/changes/002-b-change");
+    fs::create_dir_all(&change).unwrap();
+    fs::write(
+        change.join("state.yaml"),
+        "state:\n  route: \"docs\"\n  status: \"reviewing\"\n",
+    )
+    .unwrap();
+    run_fixture_git(&fixture, &["checkout", "-q", "-b", "feature/x"]);
+    let commit = || {
+        run_fixture_git(&fixture, &["add", "-A"]);
+        run_fixture_git(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Operon test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "fixture",
+            ],
+        );
+        git_in(&fixture, &["rev-parse", "HEAD"])
+    };
+    let record = |directory: &Path, ids: &[&str]| {
+        let lines: String = ids
+            .iter()
+            .map(|id| format!("  - {id} empirical-measure :: bash scripts/measure-holds.sh\n"))
+            .collect();
+        fs::write(
+            directory.join("verification.yaml"),
+            format!("digest: \"0000000000000000\"\nobligations:\n{lines}"),
+        )
+        .unwrap();
+    };
+    record(&change, &["I1"]);
+    let passed = commit();
+    record(&change, &["I1", "I2"]);
+    fs::write(change.join("review.yaml"), "verdicts:\n").unwrap();
+    commit();
+
+    let run = |verified: &[&str]| {
+        let arguments = [&["main"], verified].concat();
+        fixture_script(&fixture, "run-obligations.sh", &arguments)
+    };
+    let (code, output) = run(&[&passed]);
+    assert!(
+        code == 0
+            && !output.contains("✓ I1")
+            && output.contains(&format!(
+                "I1 empirical-measure: 実行しません。{}",
+                &passed[..12]
+            ))
+            && output.contains("✓ I2"),
+        "成立済みの I1 を省いてそう言い、新しい I2 だけを実行する、になっていません:\n{output}"
+    );
+    let all_run = |label: &str, (code, output): (i32, String)| {
+        assert!(
+            code == 0 && output.contains("✓ I1") && output.contains("✓ I2"),
+            "{label}のに、検証を省きました:\n{output}"
+        );
+    };
+    all_run("CI が成立済みの commit を挙げていない", run(&[""]));
+    fs::write(change.join("mutations.py"), "# the sweep\n").unwrap();
+    let passed_with_sweep = commit();
+    all_run("記録の隣の mutations.py が変わった", run(&[&passed]));
+    fs::write(fixture.join("src/i18n.rs"), "// changed again\n").unwrap();
+    commit();
+    all_run("コードが変わった", run(&[&passed_with_sweep]));
+    record(&held_by_main, &["I3"]);
+    fs::write(
+        held_by_main.join("state.yaml"),
+        "state:\n  route: \"docs\"\n  status: \"reviewing\"\n",
+    )
+    .unwrap();
+    let passed_beside = commit();
+    let (code, output) = run(&[&passed_beside]);
+    fs::remove_dir_all(&fixture).unwrap();
+    assert!(
+        code == 0 && output.contains("✓ I3") && !output.contains("✓ I1"),
+        "main が持つ変更の検証は実行し、この branch の変更は省く、になっていません:\n{output}"
+    );
+}
+
+/// The sweep template with `fill_ins` and `mutations` in it, run as CI's step runs
+/// one, with what is in `root`/bin first on the PATH: its exit status and output.
+fn run_filled_sweep(
+    template: &str,
+    root: &Path,
+    fill_ins: &[(&str, String)],
+    mutations: &str,
+) -> (Option<i32>, String) {
+    let mut body = template.to_owned();
+    for (old, new) in [
+        (
+            "ROOT = Path(__file__).resolve().parents[4]",
+            format!("ROOT = Path({:?})", root.display().to_string()),
+        ),
+        (
+            "    \"<what-this-breaks>\": (ROOT / \"<file>\", \"<text that is there>\", \"<text that breaks it>\"),\n",
+            mutations.to_owned(),
+        ),
+    ]
+    .iter()
+    .chain(fill_ins)
+    {
+        assert!(
+            body.contains(old),
+            "テンプレートから埋める行が消えています:\n{old}"
+        );
+        body = body.replace(old, new);
+    }
+    let script = root.join("mutations.py");
+    fs::write(&script, &body).unwrap();
+    let mut command = Command::new("/usr/bin/python3");
+    command
+        .arg(&script)
+        .current_dir(root)
+        // As CI leaves them for the step that runs the obligations.
+        .env("CARGO_BUILD_WARNINGS", "deny")
+        .env("CARGO_INCREMENTAL", "0")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                root.join("bin").display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+    let swept = run_command_with_timeout(&mut command, Duration::from_secs(120))
+        .expect("掃引が時間内に終わりませんでした");
+    (swept.status.code(), both_streams(&swept))
+}
+
+#[test]
+/// Change 388. `cargo test` ends the same way for a test that failed and for a
+/// mutant that never compiled, and the sweep called both caught. Read one by
+/// one, 18 of the 177 Rust mutations of changes 340 to 378 could not have
+/// compiled in CI: each is a requirement whose guard nobody has watched fail.
+/// 17 of them only left something unused, so in a sweep a warning is no error.
+/// A change that claims something must not compile names `cargo test --no-run`.
+pub(crate) fn a_mutant_that_does_not_compile_is_not_a_catch() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (template, root) = mutation_sweep_fixture("mutation-sweep-build");
+    let subject = root.join("subject.rs");
+    let settings = root.join("settings");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    // One guard, `kept`, and one type, `usize`. A build that fails runs no test.
+    fs::write(
+        bin.join("cargo"),
+        format!(
+            "#!/bin/bash\n\
+             echo \"$CARGO_BUILD_WARNINGS $CARGO_INCREMENTAL\" > '{}'\n\
+             grep usize '{subject}' >/dev/null || {{ echo 'error[E0412]: cannot find type' >&2; exit 101; }}\n\
+             case \" $* \" in *' --no-run '*) exit 0 ;; esac\n\
+             grep kept '{subject}' >/dev/null || {{ echo \"thread 'guard' panicked at subject.rs\"; exit 101; }}\n",
+            settings.display(),
+            subject = subject.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sweep = |check: Option<&str>, mutations: &[(&str, &str, &str)]| {
+        fs::write(&subject, "kept: usize\n").unwrap();
+        let checks = "CHECKS = [[\"cargo\", \"test\", \"--locked\", \"--manifest-path\", str(ROOT / \"Cargo.toml\"), \"--\", *TESTS]]";
+        let entries: String = mutations
+            .iter()
+            .map(|(name, old, new)| {
+                format!("    {name:?}: (ROOT / \"subject.rs\", {old:?}, {new:?}),\n")
+            })
+            .collect();
+        let check = check.map_or(checks.to_owned(), |check| format!("CHECKS = [{check}]"));
+        run_filled_sweep(&template, &root, &[(checks, check)], &entries)
+    };
+
+    let mistyped = ("a-type-error", "usize", "usiz");
+    let (code, output) = sweep(None, &[("the-guard", "kept", "gone"), mistyped]);
+    let set = fs::read_to_string(&settings).unwrap();
+    let (built_code, built_output) =
+        sweep(Some("[\"cargo\", \"test\", \"--no-run\"]"), &[mistyped]);
+    let after = fs::read_to_string(&subject).unwrap();
+    let _ = fs::remove_dir_all(&root);
+
+    assert!(
+        output.contains("the-guard: caught") && output.contains("1 of 2 caught"),
+        "テストが落とした変異を catch と数えていません:\n{output}"
+    );
+    assert!(
+        code == Some(1)
+            && output.contains("a-type-error: NOT COMPILED")
+            && output.contains("error[E0412]"),
+        "コンパイルできない変異を、理由を挙げて失敗にしていません。テストは 1 件も動いていません:\n{output}"
+    );
+    assert_eq!(
+        set.trim(),
+        "warn 1",
+        "掃引の中で警告がエラーのままか、変異ごとに crate を最初からビルドします"
+    );
+    assert!(
+        built_code == Some(0) && built_output.contains("a-type-error: caught"),
+        "コンパイルできないことが主張の変更で、それを catch と数えていません:\n{built_output}"
+    );
+    assert_eq!(
+        after, "kept: usize\n",
+        "掃引が変異したファイルを戻していません"
+    );
+}
+
+#[test]
+/// Change 388. A sweep ran every one of its tests on every mutant: twenty mutants
+/// and twenty tests of this repository's gates are hours, and CI stops a sweep
+/// after 15 minutes. A mutation can now name the test that guards it. Only that
+/// test is run on the mutant, so another test that goes red is no catch, and a
+/// name none of the checks runs stops the sweep instead of judging nothing.
+pub(crate) fn a_mutation_that_names_its_test_is_judged_by_that_test_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (template, root) = mutation_sweep_fixture("mutation-sweep-named");
+    let subject = root.join("subject.txt");
+    let ran = root.join("ran");
+    fs::write(&subject, "alpha beta\n").unwrap();
+    fs::create_dir_all(root.join("bin")).unwrap();
+    // Two guards: each is red once the word it is about is gone.
+    let cargo = root.join("bin/cargo");
+    fs::write(
+        &cargo,
+        format!(
+            "#!/bin/bash\n\
+             case \" $* \" in *' --no-run '*) exit 0 ;; esac\n\
+             echo \"${{*:6}}\" >> '{ran}'\n\
+             for test in \"${{@:6}}\"; do\n\
+               case $test in guard_alpha) word=alpha ;; guard_beta) word=beta ;; *) continue ;; esac\n\
+               grep $word '{subject}' >/dev/null || {{ echo \"thread '$test' panicked at tests.rs\"; exit 101; }}\n\
+             done\n",
+            ran = ran.display(),
+            subject = subject.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let tests = [
+        (
+            "TESTS = [\"<the_guard_this_change_added>\"]",
+            "TESTS = [\"guard_alpha\", \"guard_beta\"]".to_owned(),
+        ),
+        ("\"--\", *TESTS]", "\"--\", *TESTS, \"--exact\"]".to_owned()),
+    ];
+    let entry = |name: &str, old: &str, test: &str| {
+        format!("    {name:?}: (ROOT / \"subject.txt\", {old:?}, \"gone\"{test}),\n")
+    };
+    let (code, output) = run_filled_sweep(
+        &template,
+        &root,
+        &tests,
+        &[
+            entry("its-own-guard", "alpha", ", \"guard_alpha\""),
+            entry("the-guard-of-another", "beta", ", \"guard_alpha\""),
+            entry("no-guard-named", "beta", ""),
+        ]
+        .concat(),
+    );
+    let commands = fs::read_to_string(&ran).unwrap();
+    fs::remove_file(&ran).unwrap();
+    let (unknown_code, unknown) = run_filled_sweep(
+        &template,
+        &root,
+        &tests,
+        &entry("a-misspelt-guard", "alpha", ", \"guard_alfa\""),
+    );
+    let ran_unknown = ran.exists();
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(
+        commands.lines().collect::<Vec<_>>(),
+        [
+            "guard_alpha guard_beta --exact",
+            "guard_alpha --exact",
+            "guard_alpha --exact",
+            "guard_alpha guard_beta --exact",
+        ],
+        "変異が挙げたテストだけを実行していません:\n{output}"
+    );
+    assert!(
+        code == Some(1)
+            && output.contains("its-own-guard: caught")
+            && output.contains("the-guard-of-another: NOT CAUGHT")
+            && output.contains("no-guard-named: caught"),
+        "変異が挙げたテストの結果で判定していません:\n{output}"
+    );
+    assert!(
+        unknown_code == Some(1)
+            && unknown.contains("a-misspelt-guard: SETUP FAILED")
+            && !ran_unknown,
+        "どのチェックも実行しないテストの名前を、そのまま受け入れました:\n{unknown}"
+    );
+}
+
+#[test]
+/// Change 388. GitHub runs a step with `bash -e`, without pipefail, unless the
+/// workflow names `bash` — so `check-bands.sh … | tee` ended as `tee` did. The
+/// six scans from 2026-11-16 to 12-21 all reached a propose threshold and were
+/// green, and a gate run that failed would have been a line of JSON. The scan
+/// is the one run of the suite on `main` that reuses nothing, so it has to say.
+pub(crate) fn the_weekly_scan_fails_on_a_band_and_on_a_failed_gate() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow =
+        |name: &str| fs::read_to_string(root.join(".github/workflows").join(name)).unwrap();
+    let (ci, scan) = (workflow("ci.yml"), workflow("scheduled-scan.yml"));
+    for (name, text) in [("ci.yml", &ci), ("scheduled-scan.yml", &scan)] {
+        assert!(
+            text.contains("| tee ") && text.contains("\ndefaults:\n  run:\n    shell: bash\n"),
+            "{name} の `… | tee` が、スクリプトの失敗を隠します"
+        );
+    }
+    // The job builds with the cache CI's `test` job keeps on `main`; its own
+    // was gone every Monday, and the build was reported as the gate's seconds.
+    let shared = "\n          shared-key: test-${{ steps.native.outputs.key }}-no-openssl\n";
+    assert!(
+        ci.contains(shared) && scan.contains(&format!("{shared}          save-if: false\n")),
+        "週次スキャンが CI の test ジョブのキャッシュを読むだけになっていません"
+    );
+
+    let step: String = scan
+        .split_once("      - name: Summarize\n        run: |\n")
+        .expect("scheduled-scan.yml に Summarize の step がありません")
+        .1
+        .lines()
+        .take_while(|line| line.starts_with("          "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let scratch = temporary_directory("weekly-scan");
+    fs::write(
+        scratch.join("bands.txt"),
+        "bands: 1 of 22 metrics breached\n",
+    )
+    .unwrap();
+    for (bands, gates, want) in [
+        ("success", "true", 0),
+        ("failure", "true", 1),
+        ("success", "false", 1),
+        ("success", "null", 1),
+    ] {
+        fs::write(
+            scratch.join("metrics.json"),
+            format!("{{\n  \"gate_seconds\": 400,\n  \"gates_pass\": {gates}\n}}\n"),
+        )
+        .unwrap();
+        let mut command = Command::new("bash");
+        command
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+            .arg(step.replace("${{ steps.check.outcome }}", bands))
+            .current_dir(&scratch)
+            .env("GITHUB_STEP_SUMMARY", scratch.join("summary"));
+        let ended = run_command_with_timeout(&mut command, Duration::from_secs(60)).unwrap();
+        assert_eq!(
+            ended.status.code(),
+            Some(want),
+            "帯の判定が {bands}、gates_pass が {gates} の週次スキャンの終わり方が違います: {}",
+            both_streams(&ended)
+        );
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+/// Change 388. walkdir and same-file are build dependencies and ordinary ones, so
+/// a build script that uses them had debug info in `cargo test` and none in
+/// clippy. llama-cpp-sys-2 and libsqlite3-sys so had two build scripts each, and
+/// llama.cpp was compiled twice, 680 s a time.
+#[test]
+pub(crate) fn clippy_and_the_tests_share_one_build_of_the_native_libraries() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    for profile in ["dev", "test"] {
+        assert!(
+            manifest.contains(&format!(
+                "[profile.{profile}.build-override]\ndebug = false\n"
+            )),
+            "Cargo.toml の [profile.{profile}.build-override] に debug = false がありません。clippy と cargo test が llama.cpp を別々にコンパイルします"
+        );
+    }
+}
+
+/// What clippy and `cargo test` leave in operon's own unit.
+const CLIPPY_OUTPUT: &str = "liboperon-3333333333333333.rmeta";
+const TEST_OUTPUT: &str = "operon-3333333333333333";
+
+/// Build output of `checkout`, newer than its Cargo files: `outputs` of operon,
+/// a dependency unit called `name`, an incremental cache and cargo's lock file.
+fn plant_build_output(checkout: &Path, name: &str, outputs: &[&str]) {
+    let debug = checkout.join("target/debug");
+    let mut files = vec![
+        format!("build/dep/{name}/out/libdep.rlib"),
+        "incremental/operon/state".to_owned(),
+        ".cargo-build-lock".to_owned(),
+    ];
+    for output in outputs {
+        files.push(format!("build/operon/3333333333333333/out/{output}"));
+    }
+    for file in files {
+        let path = debug.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name).unwrap();
+    }
+}
+
+/// `worktree_fixture_repository` with a Cargo.toml and a Cargo.lock on `main`.
+fn cargo_fixture_repository(label: &str) -> PathBuf {
+    let repo = worktree_fixture_repository(label);
+    let manifest = "[profile.dev]\ndebug = 1\n\n[profile.release]\nlto = true\n";
+    fs::write(repo.join("Cargo.toml"), manifest).unwrap();
+    fs::write(repo.join("Cargo.lock"), "version = 4\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-q", "-m", "cargo files"]);
+    repo
+}
+
+fn add_worktree(repo: &Path, branch: &str) -> PathBuf {
+    let path = repo.join(".worktrees").join(branch);
+    let target = path.to_str().unwrap();
+    git_in(repo, &["worktree", "add", "-q", "-b", branch, target]);
+    path
+}
+
+/// Seeds `worktree` from nothing and returns the dependency units it got, with
+/// what the script said. `commands` is searched before `PATH`.
+fn seed_worktree(repo: &Path, worktree: &Path, commands: Option<&Path>) -> (Vec<String>, String) {
+    fs::remove_dir_all(worktree.join("target")).ok();
+    let branch = worktree.strip_prefix(repo.join(".worktrees")).unwrap();
+    let mut seed = Command::new("bash");
+    forget_inherited_repository(&mut seed)
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/seed-target.sh"))
+        .arg(branch)
+        .current_dir(repo);
+    if let Some(commands) = commands {
+        let inherited = std::env::var("PATH").unwrap_or_default();
+        seed.env("PATH", format!("{}:{inherited}", commands.display()));
+    }
+    let output = run_command_with_timeout(&mut seed, Duration::from_secs(60))
+        .expect("scripts/seed-target.sh が時間内に終わりませんでした");
+    assert!(output.status.success(), "{}", both_streams(&output));
+    let mut units: Vec<String> = fs::read_dir(worktree.join("target/debug/build/dep"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    units.sort();
+    (units, both_streams(&output))
+}
+
+/// Change 388. A new worktree always got main's cache, and main runs only clippy:
+/// the first `cargo test` compiled everything, 12m29s. The source is now the
+/// checkout that built the most from the same Cargo.lock. One that cargo holds is
+/// passed over at once, another Cargo.lock is second best, and a checkout with
+/// another toolchain or other debug profiles has nothing cargo would use.
+#[test]
+pub(crate) fn seed_target_takes_the_checkout_that_built_the_most_for_the_new_worktree() {
+    let repo = cargo_fixture_repository("seed-source");
+    let new = add_worktree(&repo, "feature/new");
+    let tested = add_worktree(&repo, "feature/tested");
+    let other_lock = add_worktree(&repo, "feature/other-lock");
+    let other_profile = add_worktree(&repo, "feature/other-profile");
+    let other_rustc = add_worktree(&repo, "feature/other-rustc");
+    fs::write(other_lock.join("Cargo.lock"), "version = 4\n# newer\n").unwrap();
+    let manifest = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
+    fs::write(
+        other_profile.join("Cargo.toml"),
+        manifest.replace("debug = 1", "debug = 2"),
+    )
+    .unwrap();
+    // The ones that must not win are the newest.
+    plant_build_output(&tested, "tested", &[CLIPPY_OUTPUT, TEST_OUTPUT]);
+    plant_build_output(&repo, "main", &[CLIPPY_OUTPUT]);
+    for (checkout, name) in [
+        (&other_lock, "other-lock"),
+        (&other_profile, "other-profile"),
+        (&other_rustc, "other-rustc"),
+    ] {
+        plant_build_output(checkout, name, &[CLIPPY_OUTPUT, TEST_OUTPUT]);
+    }
+    let rustc = run_command_with_timeout(
+        Command::new("rustc").arg("-vV").current_dir(&new),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let rustc = String::from_utf8(rustc.stdout).unwrap();
+    for (checkout, version) in [
+        (&tested, rustc.as_str()),
+        (&other_rustc, "rustc 1.0.0 (a59de37e9 2015-05-13)\n"),
+    ] {
+        let info = serde_json::json!({ "outputs": { "1": { "stdout": version } } });
+        fs::write(checkout.join("target/.rustc_info.json"), info.to_string()).unwrap();
+    }
+
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert_eq!(units, ["tested"], "{log}");
+    let debug = new.join("target/debug");
+    for useless in ["build/operon", "incremental", ".cargo-build-lock"] {
+        assert!(!debug.join(useless).exists(), "{useless} was copied: {log}");
+    }
+
+    // A build in `tested` is going on: main is taken without waiting for it.
+    let held = fs::File::open(tested.join("target/debug/.cargo-build-lock")).unwrap();
+    held.lock().unwrap();
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert_eq!(units, ["main"], "{log}");
+    assert!(
+        log.contains("feature/tested は cargo がビルド中のため使いません")
+            && log.contains("clippy の分だけ"),
+        "{log}"
+    );
+
+    fs::remove_dir_all(repo.join("target")).unwrap();
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert_eq!(units, ["other-lock"], "{log}");
+    assert!(log.contains("Cargo.lock が違う"), "{log}");
+
+    fs::remove_dir_all(other_lock.join("target")).unwrap();
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert!(units.is_empty() && !new.join("target").exists(), "{log}");
+    assert!(log.contains("複製できる target/debug がない"), "{log}");
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// Change 388. Half of a library under a fingerprint that calls it fresh is worse
+/// than no library. The script holds the lock cargo waits for while it copies, and
+/// a copy whose source was written to all the same is dropped.
+#[test]
+pub(crate) fn seed_target_drops_a_copy_whose_source_changed_meanwhile() {
+    let repo = cargo_fixture_repository("seed-changed");
+    let new = add_worktree(&repo, "feature/new");
+    plant_build_output(&repo, "main", &[CLIPPY_OUTPUT, TEST_OUTPUT]);
+    let source = repo.join("target/debug");
+    let commands = temporary_directory("seed-changed-commands");
+    let was_held = commands.join("was-held");
+    let copy = commands.join("cp");
+    let script = format!(
+        "#!/bin/bash\n\
+         /bin/cp \"$@\" || exit 1\n\
+         perl -MFcntl=:flock -e 'open(my $lock, \"<\", shift) or exit 2; exit(flock($lock, LOCK_EX | LOCK_NB) ? 1 : 0)' \
+         '{lock}' && : >'{was_held}'\n\
+         : >'{late}'\n",
+        lock = source.join(".cargo-build-lock").display(),
+        was_held = was_held.display(),
+        late = source.join("build/dep/main/out/late").display(),
+    );
+    fs::write(&copy, script).unwrap();
+    fs::set_permissions(&copy, PermissionsExt::from_mode(0o755)).unwrap();
+    let (units, log) = seed_worktree(&repo, &new, Some(&commands));
+    assert!(
+        was_held.exists(),
+        "cargo could have built during the copy: {log}"
+    );
+    assert!(units.is_empty() && !new.join("target").exists(), "{log}");
+    assert!(log.contains("複製中に変わったか"), "{log}");
+    let (units, log) = seed_worktree(&repo, &new, None);
+    assert_eq!(units, ["main"], "an undisturbed copy is kept: {log}");
+    for scratch in [&repo, &commands] {
+        fs::remove_dir_all(scratch).ok();
+    }
+}
+
+/// Change 388. Every rebuild of operon's tests left the object files of the build
+/// before it, 3,584 beside one program. The program's own map says which ones a
+/// backtrace reads; the others go. Nothing goes while cargo holds the profile,
+/// when the map cannot be read, or behind a link out of the target directory.
+#[test]
+pub(crate) fn prune_target_removes_the_object_files_of_replaced_builds() {
+    let repo = prune_fixture_repository("prune-objects");
+    let unit = "debug/build/operon/3333333333333333/out";
+    let out = repo.join("target").join(unit);
+    fs::create_dir_all(&out).unwrap();
+    fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
+    // As cargo calls it: a program and, on macOS, its object files beside it.
+    let mut rustc = Command::new("rustc");
+    rustc
+        .args(["--crate-name", "operon", "-g"])
+        .args(["-C", "split-debuginfo=unpacked"])
+        .args(["-C", "extra-filename=-3333333333333333", "--out-dir"])
+        .arg(&out)
+        .arg(repo.join("main.rs"));
+    let built = run_command_with_timeout(&mut rustc, Duration::from_secs(120)).unwrap();
+    assert!(built.status.success(), "{}", both_streams(&built));
+    let objects = |directory: &Path| -> std::collections::BTreeSet<String> {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".rcgu.o"))
+            .collect()
+    };
+    let current = objects(&out);
+    assert!(
+        !current.is_empty(),
+        "rustc left no object files to test with"
+    );
+    // The build before: the same names, but for the id of the run.
+    for name in &current {
+        let mut parts: Vec<&str> = name.split('.').collect();
+        let run = parts.len() - 3;
+        parts[run] = "0lderrun";
+        fs::copy(out.join(name), out.join(parts.join("."))).unwrap();
+    }
+    let both = objects(&out);
+    let outside = temporary_directory("prune-objects-outside");
+    let copied = run_command_with_timeout(
+        Command::new("cp")
+            .arg("-R")
+            .arg(repo.join("target/debug"))
+            .arg(outside.join("release")),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    assert!(copied.status.success(), "{}", both_streams(&copied));
+    std::os::unix::fs::symlink(outside.join("release"), repo.join("target/release")).unwrap();
+    let linked_out = outside.join(unit.replacen("debug", "release", 1));
+
+    let (code, log) = run_prune_script(&repo, &["--dry-run"], &[]);
+    let would = format!("Would prune {} object file(s)", current.len());
+    assert!(code == Some(0) && log.contains(&would), "{log}");
+    assert_eq!(objects(&out), both, "a dry run removed something: {log}");
+
+    let lock = repo.join("target/debug/.cargo-build-lock");
+    let held = fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    let (code, log) = run_prune_script(&repo, &[], &[]);
+    assert!(
+        code == Some(0) && log.contains("debug is in use, skipped"),
+        "{log}"
+    );
+    assert_eq!(objects(&out), both, "a build in progress lost files: {log}");
+    drop(held);
+
+    // Meanwhile a new worktree may copy from the profile, and cargo waits.
+    let commands = temporary_directory("prune-objects-commands");
+    let meanwhile = commands.join("meanwhile");
+    let nm = format!(
+        "#!/bin/bash\n\
+         perl -MFcntl=:flock -e 'print \"copy\" if flock(STDIN, LOCK_SH | LOCK_NB); \
+         print \"build\" if flock(STDIN, LOCK_EX | LOCK_NB)' <'{}' >'{}'\n\
+         exit 1\n",
+        lock.display(),
+        meanwhile.display()
+    );
+    fs::write(commands.join("nm"), nm).unwrap();
+    fs::set_permissions(commands.join("nm"), PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        commands.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let (code, log) = run_prune_script(&repo, &[], &[("PATH", &path)]);
+    assert_eq!(code, Some(0), "{log}");
+    assert_eq!(objects(&out), both, "removed without a map to go by: {log}");
+    assert_eq!(fs::read_to_string(&meanwhile).unwrap(), "copy", "{log}");
+
+    let (code, log) = run_prune_script(&repo, &[], &[]);
+    assert!(
+        code == Some(0) && log.contains("release leads out of the target directory"),
+        "{log}"
+    );
+    assert_eq!(objects(&out), current, "{log}");
+    assert_eq!(objects(&linked_out), both, "a link was followed out: {log}");
+    for scratch in [&repo, &outside, &commands] {
+        fs::remove_dir_all(scratch).ok();
+    }
+}
+
+/// Change 388. make starts its shell for every recipe line with a quote in it, and
+/// /bin/sh took seconds to start where bash took 0.1 s. And what builds replaced
+/// goes from every worktree when the next one is made, but in the background: the
+/// caller waits for nothing after the notice.
+#[test]
+pub(crate) fn a_new_worktree_sweeps_replaced_build_output_in_the_background() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let makefile = fs::read_to_string(root.join("Makefile")).unwrap();
+    assert!(
+        makefile.contains("\nwt.new wt.run: SHELL := /bin/bash\n"),
+        "make wt.new が起動の遅い /bin/sh を使います"
+    );
+    let steps = |dry: Option<&str>| -> String {
+        let mut make = Command::new("make");
+        make.args(["-n", "wt.new", "BR=feature/x"])
+            .args(dry)
+            .current_dir(&root)
+            .env_remove("MAKEFLAGS")
+            .env_remove("MAKELEVEL");
+        let output = run_command_with_timeout(&mut make, Duration::from_secs(60)).unwrap();
+        assert!(output.status.success(), "{}", both_streams(&output));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let real = steps(None);
+    let sweep = real
+        .lines()
+        .skip_while(|line| !line.contains("scripts/prune-landed-worktrees.sh"))
+        .find(|line| line.contains("scripts/prune-target.sh --all-worktrees"));
+    assert!(
+        sweep.is_some_and(|line| line.starts_with("nohup ") && line.ends_with("2>&1 &")),
+        "make wt.new が古いビルド出力を背景で掃除していません:\n{real}"
+    );
+    let dry = steps(Some("DRY=1"));
+    assert!(
+        !dry.contains("prune-target.sh"),
+        "DRY=1 が何かを消します:\n{dry}"
+    );
+}
+
+/// Change 388. `git worktree add` was ended at 60 s with 5 % of the files written.
+/// The error showed that progress and no reason, and the branch it left stopped the
+/// next try. The time limit is named, what the run made is taken back, and the
+/// same command then works. And a worktree whose checkout is not finished, because
+/// another run is at it or was killed, is not reported as ready.
+#[test]
+pub(crate) fn a_checkout_ended_at_its_time_limit_leaves_nothing_behind() {
+    let root = fs::canonicalize(worktree_fixture_repository("wt-new-time-limit")).unwrap();
+    // A checkout that takes five seconds, and says which git is at it. The path has
+    // nothing in it that makes git start /bin/sh.
+    let filter = root.join(".git/slow-filter");
+    let writer = root.join(".git/writer");
+    let slow = format!(
+        "#!/bin/bash\necho $PPID >'{}'\nsleep 5\ncat\n",
+        writer.display()
+    );
+    fs::write(&filter, slow).unwrap();
+    fs::set_permissions(&filter, PermissionsExt::from_mode(0o755)).unwrap();
+    git_in(
+        &root,
+        &["config", "filter.slow.smudge", filter.to_str().unwrap()],
+    );
+    fs::write(root.join(".git/info/attributes"), "* filter=slow\n").unwrap();
+    let script = format!(
+        "process.uptime = () => 0;\n\
+         const {{ runWorktreeNew, defaultGitFn, failureReason }} = await import({worktree_new:?});\n\
+         const {{ existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }} = await import('node:fs');\n\
+         const cwd = {root:?};\n\
+         const branch = 'feature/slow';\n\
+         const path = `${{cwd}}/.worktrees/${{branch}}`;\n\
+         // git ended after two seconds, and the child that goes on writing files for it.\n\
+         const hurried = (args, opts) => {{\n\
+           if (args[1] !== 'add') return defaultGitFn(args, opts);\n\
+           try {{\n\
+             return defaultGitFn(args, {{ ...opts, timeout: 2000 }});\n\
+           }} finally {{\n\
+             mkdirSync(`${{path}}/src`, {{ recursive: true }});\n\
+             writeFileSync(`${{path}}/src/part.rs`, '');\n\
+           }}\n\
+         }};\n\
+         const ended = runWorktreeNew({{ branch, cwd, gitFn: hurried }});\n\
+         const left = [\n\
+           existsSync(path),\n\
+           defaultGitFn(['branch', '--list', branch], {{ cwd }}).trim(),\n\
+           defaultGitFn(['worktree', 'list'], {{ cwd }}).trim().split('\\n').length,\n\
+         ];\n\
+         // The rest of that checkout ends here, so that it cannot meet the next one.\n\
+         const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n\
+         for (let i = 0; i < 100 && !existsSync({writer:?}); i += 1) nap(100);\n\
+         try {{\n\
+           const pid = Number(readFileSync({writer:?}, 'utf-8'));\n\
+           for (process.kill(pid, 'SIGKILL'); ; nap(50)) process.kill(pid, 0);\n\
+         }} catch {{}}\n\
+         writeFileSync(`${{cwd}}/.git/info/attributes`, '');\n\
+         const again = runWorktreeNew({{ branch, cwd }});\n\
+         const complete = existsSync(`${{path}}/README.md`);\n\
+         rmSync(defaultGitFn(['rev-parse', '--path-format=absolute', '--git-path', 'index'], {{ cwd: path }}).trim());\n\
+         const unfinished = runWorktreeNew({{ branch, cwd }});\n\
+         const progress = 'Preparing worktree\\nUpdating files:   1% (1/9)\\rUpdating files:   5% (5/9)\\r';\n\
+         console.log(JSON.stringify({{\n\
+           ended: ended.errors, left, again: again.errors, complete, unfinished: unfinished.errors,\n\
+           reached: failureReason({{ code: 'ETIMEDOUT', stderr: progress }}, 60000),\n\
+           failed: failureReason({{ stderr: `${{progress}}\\nfatal: no space\\n` }}, 60000),\n\
+         }}));",
+        worktree_new = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".claude/scripts/worktree-new.mjs")
+            .to_str()
+            .unwrap(),
+        root = root.to_str().unwrap(),
+        writer = writer.to_str().unwrap(),
+    );
+    let mut command = node_in(&root);
+    command.args(["--input-type=module", "-e", &script]);
+    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    discard_worktree_fixture(&root);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", both_streams(&output)));
+    assert!(
+        result["ended"][0].as_str().is_some_and(|error| error
+            .starts_with("git worktree add failed: timed out, ended by this script at its 420 s")),
+        "時間切れが時間切れと報告されていません: {result}"
+    );
+    assert_eq!(
+        result["left"],
+        serde_json::json!([false, "", 1]),
+        "時間切れの後に directory・branch・登録のどれかが残りました: {result}"
+    );
+    assert!(
+        result["again"] == serde_json::json!([]) && result["complete"] == true,
+        "同じコマンドのやり直しで worktree ができません: {result}"
+    );
+    assert!(
+        result["unfinished"][0]
+            .as_str()
+            .is_some_and(|error| error.contains("its checkout is not finished")),
+        "checkout の途中の worktree を完成と報告しました: {result}"
+    );
+    assert_eq!(
+        result["reached"],
+        "timed out, ended by this script at its 60 s limit. It had got to: Updating files:   5% (5/9)"
+    );
+    assert_eq!(
+        result["failed"],
+        "Preparing worktree\nUpdating files:   5% (5/9)\nfatal: no space"
+    );
+}
+
+// ── The record of a change, kept by scripts/change.py (change 388) ─────────
+
+/// The tests `change.py check` runs by name: the commit gate's list and the ones
+/// CI alone ran, each read out of the script that runs it.
+fn record_tests_by_name() -> Vec<String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gate = fs::read_to_string(root.join(".claude/hooks/gate-commit.sh")).unwrap();
+    let tool = fs::read_to_string(root.join("scripts/change.py")).unwrap();
+    let in_name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    let gated = gate
+        .split("tests::")
+        .skip(1)
+        .map(|rest| rest.split(|c| !in_name(c)).next().unwrap());
+    let in_ci_alone = tool
+        .split_once("\nCI_RECORD_TESTS = (\n")
+        .and_then(|(_, rest)| rest.split_once("\n)\n"))
+        .expect("scripts/change.py に CI_RECORD_TESTS の一覧がありません")
+        .0
+        .lines()
+        .map(|line| line.trim_matches(|c| !in_name(c)));
+    let names: std::collections::BTreeSet<String> = gated
+        .chain(in_ci_alone)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    names.into_iter().collect()
+}
+
+/// A repository with one landed change and the scripts that judge a record, on a
+/// branch that has done nothing yet. Its cargo builds nothing: the one guard it
+/// has, `holds`, is green while `src/i18n.rs` says `kept`, and with a
+/// `.git/meddle` it writes that file as well. The change is number
+/// 400 because the approval checker skips the oldest ones.
+fn change_record_fixture(label: &str) -> PathBuf {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory(label);
+    for path in [
+        ".claude/hooks/gate-commit.sh",
+        "docs/sdlc/review-rounds.yaml",
+        "docs/sdlc/risk.yaml",
+        "docs/sdlc/routes.yaml",
+        "docs/sdlc/templates/mutations.py",
+        "docs/sdlc/templates/plan.md",
+        "docs/sdlc/templates/state.yaml",
+        "docs/sdlc/templates/verification.yaml",
+        "docs/sdlc/verification-methods.yaml",
+        "scripts/change.py",
+        "scripts/check-approvals.sh",
+        "scripts/check-change-number.sh",
+        "scripts/check-landing.sh",
+        "scripts/check-readiness.sh",
+        "scripts/check-review.sh",
+        "scripts/mutation_sweep.py",
+        "scripts/run-bounded.sh",
+        "scripts/run-obligations.sh",
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::copy(source.join(path), root.join(path)).unwrap();
+    }
+    let mut suite = "fn holds() {}\n".to_owned();
+    for name in record_tests_by_name() {
+        suite.push_str(&format!("fn {name}() {{}}\n"));
+    }
+    let cargo = "#!/bin/sh\n\
+        case \" $* \" in\n\
+        *' --no-run '*) exit 0 ;;\n\
+        *' --exact '*)\n\
+        \x20 names=0\n\
+        \x20 for name in \"$@\"; do case \"$name\" in tests::*) names=$((names + 1)) ;; esac; done\n\
+        \x20 echo \"test result: ok. $names passed; 0 failed\"\n\
+        \x20 exit 0 ;;\n\
+        esac\n\
+        grep kept src/i18n.rs >/dev/null || { echo 'test tests::holds ... FAILED'; exit 101; }\n\
+        [ ! -e .git/meddle ] || echo '// kept elsewhere' > src/i18n.rs\n\
+        echo 'test tests::holds ... ok'\n";
+    for (path, text) in [
+        ("bin/cargo", cargo),
+        ("docs/features/index.yaml", "features:\n  - id: words\n"),
+        (
+            "docs/sdlc/changes/400-first/state.yaml",
+            "state:\n  route: \"docs\"\n  status: \"done\"\n",
+        ),
+        ("scripts/check-bands.sh", "exit 0\n"),
+        ("scripts/check-public.py", ""),
+        ("src/i18n.rs", "// lost\n"),
+        ("src/tests.rs", &suite),
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), text).unwrap();
+    }
+    fs::set_permissions(root.join("bin/cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    git_in(&root, &["init", "-q", "--initial-branch=main"]);
+    git_in(&root, &["config", "user.name", "Operon test"]);
+    git_in(&root, &["config", "user.email", "test@example.invalid"]);
+    git_in(&root, &["add", "-A"]);
+    git_in(&root, &["commit", "-q", "-m", "seed"]);
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_in(&root, &["switch", "-q", "-c", "fix/next"]);
+    root
+}
+
+/// `scripts/change.py` as a session runs it: what it exits with, and all it says.
+fn run_change(root: &Path, arguments: &[&str]) -> (i32, String) {
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let directories = std::iter::once(root.join("bin")).chain(std::env::split_paths(&search));
+    let output = forget_inherited_repository(&mut Command::new("/usr/bin/python3"))
+        .arg(root.join("scripts/change.py"))
+        .args(arguments)
+        .current_dir(root)
+        .env("PATH", std::env::join_paths(directories).unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
+/// Replaces what a template leaves for the change to say, which has to be there.
+fn fill_in(path: &Path, answers: &[(&str, &str)]) {
+    let mut text = fs::read_to_string(path).unwrap();
+    for (blank, answer) in answers {
+        assert!(
+            text.contains(blank),
+            "{} に `{blank}` の欄がありません:\n{text}",
+            path.display()
+        );
+        text = text.replace(blank, answer);
+    }
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+/// Change 388. A record was typed by hand and refused until it was right: in the
+/// seven weeks before, 68 commits turned back for a stale digest, 48 that touched
+/// only a verification.yaml, and 36 that only closed a record. The commit of the
+/// work now carries its evidence and its closing, and the gate takes it.
+///
+/// A digest says the obligations ran on that diff. So a run that failed leaves
+/// the one there was, a file outside the diff stops the run before it starts, and
+/// a refusal does not print the digest it wants, for somebody to type it in.
+pub(crate) fn a_change_is_recorded_verified_and_closed_in_the_commits_of_its_work() {
+    let root = change_record_fixture("change-record");
+    let record = root.join("docs/sdlc/changes/401-keep");
+    let change = |arguments: &[&str], code: i32, says: &str| {
+        let (got, output) = run_change(&root, arguments);
+        assert!(
+            got == code && output.contains(says),
+            "change.py {arguments:?} は「{says}」と言って {code} で終わるはずが、{got} でした:\n{output}"
+        );
+        output
+    };
+    let edit = |text: &str| {
+        fs::write(root.join("src/i18n.rs"), text).unwrap();
+        git_in(&root, &["add", "-A"]);
+    };
+    let digest = || {
+        let text = fs::read_to_string(record.join("verification.yaml")).unwrap();
+        let line = text.lines().find(|line| line.starts_with("digest: "));
+        line.expect("digest の行がありません").to_owned()
+    };
+    let commit_the_gate_takes = |message: &str| {
+        git_in(&root, &["commit", "-q", "-m", message]);
+        let (code, output) = fixture_script(&root, "check-review.sh", &["--commit", "HEAD"]);
+        assert_eq!(code, 0, "「{message}」をゲートが受け付けません:\n{output}");
+    };
+
+    let bugfix = ["new", "keep", "--route", "bugfix", "--features", "none"];
+    change(&bugfix, 0, "401-keep");
+    edit("// lost again\n");
+    // Everything a gate would refuse, at once, each with what ends it.
+    let refused = change(&["close", "--remaining", "none"], 1, "\n2. ");
+    assert!(
+        refused.matches("→ ").count() >= 2 && refused.contains("python3 scripts/change.py verify"),
+        "close が直し方を添えずに断りました:\n{refused}"
+    );
+    fill_in(
+        &record.join("verification.yaml"),
+        &[("the_test_that_fails_without_this_change", "holds")],
+    );
+    fill_in(
+        &record.join("mutations.py"),
+        &[
+            ("<the_guard_this_change_added>", "holds"),
+            ("<what-this-breaks>", "the-word-is-lost"),
+            ("<file>", "src/i18n.rs"),
+            ("<text that is there>", "kept"),
+            ("<text that breaks it>", "lost"),
+        ],
+    );
+
+    let unwritten = digest();
+    change(&["verify"], 1, "digest は書いていません");
+    edit("// kept\n");
+    fs::write(root.join("notes.txt"), "beside the diff\n").unwrap();
+    change(
+        &["verify"],
+        1,
+        "ステージしていない変更があります: notes.txt",
+    );
+    fs::remove_file(root.join("notes.txt")).unwrap();
+    assert_eq!(
+        digest(),
+        unwritten,
+        "検証が成立する前に digest が変わりました"
+    );
+    change(&["verify"], 0, "digest を");
+    commit_the_gate_takes("the first half");
+
+    edit("// kept, twice\n");
+    let stale = change(&["close", "--remaining", "none"], 1, "change.py verify");
+    assert!(
+        !stale
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word.len() == 16 && word.chars().all(|c| c.is_ascii_hexdigit())),
+        "拒否文が digest を見せています。検証を走らせずに書き写せます:\n{stale}"
+    );
+    // What the obligations ran on is no longer what is there.
+    fs::write(root.join(".git/meddle"), "").unwrap();
+    let before = digest();
+    change(&["verify"], 1, "検証の間にツリーが変わった");
+    assert_eq!(
+        digest(),
+        before,
+        "途中で変わったツリーに digest を書きました"
+    );
+    fs::remove_file(root.join(".git/meddle")).unwrap();
+    edit("// kept, twice\n");
+    change(&["verify"], 0, "digest を");
+    change(&["close", "--remaining", "none"], 0, "done");
+    commit_the_gate_takes("the second half");
+    change(&["check"], 0, "後で拒否されるものはありません");
+    let state = fs::read_to_string(record.join("state.yaml")).unwrap();
+    assert!(
+        state.contains("  status: \"done\"\n") && state.contains("  remaining: \"none\"\n"),
+        "閉じた記録が done になっていません:\n{state}"
+    );
+    let left = git_in(&root, &["status", "--porcelain"]);
+    assert_eq!(left, "", "閉じたあとに、別のコミットが要る変更が残りました");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The least a bugfix record holds that the gate takes and the stub cargo passes.
+fn brief_evidence(record: &Path) {
+    let lines = "obligations:\n  - F1 empirical-test :: cargo test --locked holds\n  \
+         - I1 empirical-mutation :: python3 docs/sdlc/changes/401-keep/mutations.py\n";
+    fs::write(record.join("verification.yaml"), lines).unwrap();
+    fs::write(record.join("mutations.py"), "print('ok')\n").unwrap();
+}
+
+#[test]
+/// Two worktrees asking at once were told one number, and neither was told so.
+/// The checker is slowed after it answers, so the two asks overlap every time.
+pub(crate) fn two_worktrees_opening_a_change_at_once_get_two_numbers() {
+    let root = change_record_fixture("change-number-race");
+    fs::rename(
+        root.join("scripts/check-change-number.sh"),
+        root.join("scripts/check-change-number-now.sh"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("scripts/check-change-number.sh"),
+        "bash \"$(dirname \"$0\")/check-change-number-now.sh\" \"$@\"\nstatus=$?\nsleep 3\nexit $status\n",
+    )
+    .unwrap();
+    git_in(&root, &["add", "-A"]);
+    git_in(&root, &["commit", "-q", "-m", "a slow answer"]);
+    git_in(&root, &["update-ref", "refs/heads/main", "HEAD"]);
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let trees = temporary_directory("change-number-trees");
+    let opened: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|name| {
+            let tree = trees.join(name);
+            let branch = format!("fix/{name}");
+            let path = tree.to_str().unwrap();
+            git_in(
+                &root,
+                &["worktree", "add", "-q", "-b", &branch, path, "main"],
+            );
+            std::thread::spawn(move || {
+                let new = ["new", name, "--route", "docs", "--features", "none"];
+                let (code, output) = run_change(&tree, &new);
+                assert_eq!(code, 0, "記録を作れません:\n{output}");
+                let made = output.lines().next().unwrap_or_default().to_owned();
+                made.split("docs/sdlc/changes/")
+                    .nth(1)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(3)
+                    .collect::<String>()
+            })
+        })
+        .collect();
+    let numbers: std::collections::BTreeSet<String> =
+        opened.into_iter().map(|one| one.join().unwrap()).collect();
+    assert_eq!(numbers.len(), 2, "同じ番号が 2 回出ました: {numbers:?}");
+    fs::remove_dir_all(&trees).ok();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// A record with no digest line was closed as done, though nothing had run and
+/// the gate refused the commit. A resume with a comment after it took every line
+/// below it. An index git would not write left the approval line behind.
+pub(crate) fn a_refused_or_unverified_record_is_not_rewritten() {
+    let root = change_record_fixture("change-untouched");
+    let record = root.join("docs/sdlc/changes/401-keep");
+    let new = ["new", "keep", "--route", "bugfix", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    fs::write(root.join("src/i18n.rs"), "// kept\n").unwrap();
+    brief_evidence(&record);
+    git_in(&root, &["add", "-A"]);
+    let state = record.join("state.yaml");
+    let before = fs::read_to_string(&state).unwrap();
+    let (code, output) = run_change(&root, &["close", "--remaining", "none"]);
+    assert!(
+        code == 1 && output.contains("digest は今の diff"),
+        "digest の無い記録を閉じました (exit {code}):\n{output}"
+    );
+    assert_eq!(fs::read_to_string(&state).unwrap(), before);
+
+    let lock = root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let approve = ["approve", "--surface", "plan", "--person", "進めて"];
+    let (code, output) = run_change(&root, &approve);
+    fs::remove_file(&lock).unwrap();
+    assert!(
+        code != 0 && !record.join("approvals.log").exists(),
+        "断ったのに承認の行が残りました (exit {code}):\n{output}"
+    );
+
+    // Over two lines, with a quote inside and a comment after, then a block.
+    let resume = before
+        .lines()
+        .find(|line| line.starts_with("resume: "))
+        .unwrap();
+    let tail = "\ncontract:\n  looked-at: \"human pending a person looks\"\n";
+    let odd = "resume: \"say \\\"go\\\"\n  and stop\"  # note";
+    let kept = before.replace(resume, odd).replace("\ncontract:\n", tail);
+    fs::write(&state, kept).unwrap();
+    git_in(&root, &["add", "-A"]);
+    let (code, output) = run_change(&root, &["verify"]);
+    assert_eq!(code, 0, "検証できません:\n{output}");
+    let (code, output) = run_change(&root, &["close", "--remaining", "none"]);
+    assert_eq!(code, 0, "閉じられません:\n{output}");
+    let closed = fs::read_to_string(&state).unwrap();
+    assert!(
+        closed.contains(tail) && !closed.contains("and stop") && !closed.contains("# note"),
+        "resume の書き換えが他の行に及びました:\n{closed}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// A record already on main is another change's: editing one must not stop the
+/// branch opening its own.
+pub(crate) fn a_branch_that_edits_an_older_record_can_still_open_its_own() {
+    let root = change_record_fixture("change-older");
+    let older = root.join("docs/sdlc/changes/400-first/state.yaml");
+    let mut text = fs::read_to_string(&older).unwrap();
+    text.push_str("# a later note\n");
+    fs::write(&older, text).unwrap();
+    git_in(&root, &["add", "-A"]);
+    let new = ["new", "next", "--route", "bugfix", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert!(
+        code == 0 && output.contains("401-next"),
+        "古い記録を直した branch で記録を作れません (exit {code}):\n{output}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// A name with a space was split in two, neither half had a record, and "0 run,
+/// all held" exited 0. `--record` said it wrote a verdict it had not.
+pub(crate) fn a_record_the_scripts_cannot_read_or_write_is_not_reported_as_done() {
+    let root = change_record_fixture("change-unreported");
+    let folder = "docs/sdlc/changes/401-two words";
+    fs::create_dir_all(root.join(folder)).unwrap();
+    fs::write(
+        root.join(folder).join("verification.yaml"),
+        "obligations:\n  - I1 empirical-mutation :: python3 docs/sdlc/changes/401-two words/mutations.py\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(folder).join("mutations.py"),
+        "raise SystemExit(1)\n",
+    )
+    .unwrap();
+    let (code, output) = fixture_script(&root, "run-obligations.sh", &["--dir", folder]);
+    assert_ne!(code, 0, "何も実行せずに成立にしました:\n{output}");
+
+    let folder = "docs/sdlc/changes/402-bare";
+    fs::create_dir_all(root.join(folder)).unwrap();
+    let state = "state:\n  route: \"docs\"\n";
+    fs::write(root.join(folder).join("state.yaml"), state).unwrap();
+    let (_, output) = fixture_script(&root, "check-readiness.sh", &["--record", folder]);
+    assert!(
+        output.contains("readiness を記録していません") && !output.contains("recorded readiness"),
+        "書いていないのに書いたと言いました:\n{output}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(folder).join("state.yaml")).unwrap(),
+        state
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Changed translations are read back once the digest is written, once a verify,
+/// and what the reader exits with changes nothing. `check` does not ask.
+pub(crate) fn verify_reads_changed_translations_back_as_advice_alone() {
+    let root = change_record_fixture("change-translations");
+    fs::write(
+        root.join("scripts/check-translations.py"),
+        "import pathlib, re\n\
+         record = pathlib.Path('docs/sdlc/changes/401-keep/verification.yaml').read_text()\n\
+         with open('.git/asked', 'a') as asked:\n\
+         \x20   asked.write(re.search(r'digest: \"(.*)\"', record)[1] + '\\n')\n\
+         print('翻訳の助言')\n\
+         raise SystemExit(1)\n",
+    )
+    .unwrap();
+    git_in(&root, &["add", "-A"]);
+    git_in(&root, &["commit", "-q", "-m", "a reader"]);
+    git_in(&root, &["update-ref", "refs/heads/main", "HEAD"]);
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let new = ["new", "keep", "--route", "bugfix", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    let record = root.join("docs/sdlc/changes/401-keep/verification.yaml");
+    brief_evidence(record.parent().unwrap());
+    fs::write(root.join("src/i18n.rs"), "// kept\n").unwrap();
+    git_in(&root, &["add", "-A"]);
+    let asked = root.join(".git/asked");
+    let (code, output) = run_change(&root, &["verify"]);
+    assert!(
+        code == 0 && !asked.exists(),
+        "翻訳を変えていないのに確かめました (exit {code}):\n{output}"
+    );
+
+    fs::write(root.join("src/i18n_tables.rs"), "// a row\n").unwrap();
+    git_in(&root, &["add", "-A"]);
+    let (code, output) = run_change(&root, &["verify"]);
+    assert!(
+        code == 0 && output.trim_end().ends_with("翻訳の助言"),
+        "翻訳の助言が最後に出ないか、結果を変えました (exit {code}):\n{output}"
+    );
+    let written = fs::read_to_string(&record).unwrap();
+    let seen = fs::read_to_string(&asked).unwrap();
+    assert_eq!(seen.lines().count(), 1, "1 回のはずが:\n{seen}");
+    assert!(
+        written.contains(seen.trim()),
+        "digest を書く前に確かめました: {seen}\n{written}"
+    );
+    run_change(&root, &["check"]);
+    assert_eq!(
+        fs::read_to_string(&asked).unwrap(),
+        seen,
+        "check が翻訳を確かめました"
+    );
+
+    // A translation alone is a change that owes no evidence.
+    fs::remove_dir_all(record.parent().unwrap()).unwrap();
+    fs::remove_file(root.join("src/i18n.rs")).unwrap();
+    git_in(&root, &["add", "-A"]);
+    let new = ["new", "wording", "--route", "docs", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    fs::write(
+        root.join("scripts/check-translations.py"),
+        "print('翻訳の助言')\nraise SystemExit(1)\n",
+    )
+    .unwrap();
+    git_in(&root, &["add", "-A"]);
+    let (code, output) = run_change(&root, &["verify"]);
+    assert!(
+        code == 0
+            && output.contains("検証の記録は要りません")
+            && output.trim_end().ends_with("翻訳の助言"),
+        "検証の要らない変更で翻訳を確かめません (exit {code}):\n{output}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 388. An approval is what a person said, at the digest of what they said
+/// it about. The command that writes the line must not write the words: with none
+/// it writes nothing, and a surface a person decides takes no automatic line,
+/// however good its reason is.
+pub(crate) fn an_approval_line_is_written_only_from_words_a_person_said() {
+    let root = change_record_fixture("change-approval");
+    let ledger = root.join("docs/sdlc/changes/401-store/approvals.log");
+    let bugfix = "new store --route bugfix --features none --files src/store.rs";
+    let (code, output) = run_change(&root, &bugfix.split(' ').collect::<Vec<_>>());
+    assert!(
+        code == 0 && output.contains("store は人が決める面です"),
+        "人が決める面だと言わずに記録を作りました (exit {code}):\n{output}"
+    );
+    for (by, words, want) in [
+        ("--person", "", 2),
+        ("--person", "「 」", 2),
+        ("--person", "<その言葉>", 2),
+        ("--auto", "the diff reads well", 1),
+    ] {
+        let (code, output) = run_change(&root, &["approve", "--surface", "store", by, words]);
+        assert!(
+            code == want && !ledger.exists(),
+            "{by} {words:?} で承認の行が書かれました (exit {code}):\n{output}"
+        );
+    }
+    let said = "その変更で進めて";
+    let (code, output) = run_change(&root, &["approve", "--surface", "store", "--person", said]);
+    assert_eq!(code, 0, "人の言葉があるのに承認を書けません:\n{output}");
+    let written = fs::read_to_string(&ledger).unwrap();
+    let state = "docs/sdlc/changes/401-store/state.yaml";
+    let about = fixture_script(&root, "check-approvals.sh", &["--digest", state]).1;
+    let wanted = format!(
+        " person store state.yaml {} approve 「{said}」\n",
+        about.trim()
+    );
+    assert!(
+        written.ends_with(&wanted) && written.lines().count() == 1,
+        "台帳の行が違います。`{wanted}` で終わる 1 行のはずです:\n{written}"
+    );
+    let (code, output) = fixture_script(
+        &root,
+        "check-approvals.sh",
+        &["docs/sdlc/changes/401-store"],
+    );
+    assert_eq!(code, 0, "書いた行を台帳の検査が受け付けません:\n{output}");
+
+    // What they took back, as the last word or as a comment, approves nothing.
+    fs::write(root.join("src/store.rs"), "// store\n").unwrap();
+    let missing = "人の承認の行がありません";
+    let no = written.replace(" approve ", " reject ");
+    for (log, stands) in [
+        (written.clone(), true),
+        (format!("{written}{no}"), false),
+        (format!("{written}{no}{written}"), true),
+        (format!("#{written}"), false),
+    ] {
+        fs::write(&ledger, &log).unwrap();
+        git_in(&root, &["add", "-A"]);
+        let (_, output) = run_change(&root, &["close", "--remaining", "none"]);
+        assert_eq!(
+            !output.contains(missing),
+            stands,
+            "人の承認の読み方が違います:\n{log}\n{output}"
+        );
+    }
+
+    // The quotes around the words are the line's own; the ones inside are theirs.
+    for (given, kept) in [
+        ("「進めて」", "「進めて」"),
+        ("\"store\" を直して", "「\"store\" を直して」"),
+        ("直すのは'store'", "「直すのは'store'」"),
+        ("'a' と 'b'", "「'a' と 'b'」"),
+    ] {
+        let (code, output) =
+            run_change(&root, &["approve", "--surface", "store", "--person", given]);
+        let text = fs::read_to_string(&ledger).unwrap();
+        assert!(
+            code == 0 && text.ends_with(&format!(" approve {kept}\n")),
+            "{given} をそのまま書いていません (exit {code}):\n{output}\n{text}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// `verify` fetches before it runs anything, and that takes up to a minute. What
+/// somebody stages in it is what the obligations run on, so the digest is of
+/// that. It was of what had been there before, which nothing had tested.
+pub(crate) fn a_digest_is_of_the_diff_the_obligations_ran_on() {
+    let root = change_record_fixture("change-digest");
+    let record = root.join("docs/sdlc/changes/401-keep");
+    let new = ["new", "keep", "--route", "bugfix", "--features", "none"];
+    let (code, output) = run_change(&root, &new);
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    brief_evidence(&record);
+    fs::write(root.join("src/i18n.rs"), "// kept\n").unwrap();
+    git_in(&root, &["add", "-A"]);
+    let meanwhile = root.join(".git/meanwhile.sh");
+    let here = root.display();
+    fs::write(
+        &meanwhile,
+        format!(
+            "#!/bin/sh\n(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX\n\
+             echo '// kept, by another' > '{here}/src/i18n.rs'\n\
+             git -C '{here}' add src/i18n.rs)\nexec git upload-pack \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&meanwhile, fs::Permissions::from_mode(0o755)).unwrap();
+    git_in(&root, &["remote", "add", "origin", root.to_str().unwrap()]);
+    git_in(&root, &["config", "remote.origin.fetch", "HEAD"]);
+    git_in(
+        &root,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            meanwhile.to_str().unwrap(),
+        ],
+    );
+    let (code, output) = run_change(&root, &["verify"]);
+    assert_eq!(code, 0, "検証できません:\n{output}");
+    assert_eq!(
+        git_in(&root, &["show", ":src/i18n.rs"]).trim(),
+        "// kept, by another",
+        "取り込みの間の変更を作れていません"
+    );
+    git_in(&root, &["commit", "-q", "-m", "work"]);
+    let (code, output) = fixture_script(&root, "check-review.sh", &["--commit", "HEAD"]);
+    assert_eq!(
+        code, 0,
+        "検証が走った diff の digest ではありません:\n{output}"
+    );
+
+    let evidence = record.join("verification.yaml");
+    let mut bytes = fs::read(&evidence).unwrap();
+    bytes.extend(b"# caf\xe9\n");
+    fs::write(&evidence, bytes).unwrap();
+    let (code, output) = run_change(&root, &["verify"]);
+    assert!(
+        code == 2 && output.contains("verification.yaml に UTF-8") && !output.contains("Traceback"),
+        "読めない記録の名前を言いません (exit {code}):\n{output}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 388. Seven of the fifteen changes from 345 to 373 whose route has a
+/// design stage were planned in plan.md alone. The gate said No-Go to every one,
+/// for want of an intent.md, and five recorded `go` over it by hand. A plan is
+/// judged by what it says, and the gate writes the verdict itself.
+pub(crate) fn a_plan_alone_is_ready_once_it_names_a_goal_and_its_files() {
+    let root = change_record_fixture("change-plan");
+    let record = root.join("docs/sdlc/changes/401-words");
+    let feature = "new words --route feature --features words --files src/i18n.rs";
+    let (code, output) = run_change(&root, &feature.split(' ').collect::<Vec<_>>());
+    assert_eq!(code, 0, "記録を作れません:\n{output}");
+    let judged = || {
+        let arguments = ["--record", "docs/sdlc/changes/401-words"];
+        let (code, output) = fixture_script(&root, "check-readiness.sh", &arguments);
+        let state = fs::read_to_string(record.join("state.yaml")).unwrap();
+        let recorded = state
+            .lines()
+            .find_map(|line| line.strip_prefix("  readiness: "))
+            .expect("state.yaml に readiness がありません")
+            .to_owned();
+        (code, recorded, output)
+    };
+
+    let (code, recorded, output) = judged();
+    assert!(
+        code == 1 && recorded == "\"no-go\"" && output.contains("プレースホルダ"),
+        "埋めていない plan が通りました ({recorded}):\n{output}"
+    );
+    let plan = record.join("plan.md");
+    fill_in(
+        &plan,
+        &[
+            (
+                "<what a person can do or see once this lands>",
+                "The word is kept.",
+            ),
+            ("<what changes in it>", "the word"),
+            ("<the new tests>", "its guard"),
+            ("<what was chosen, over what, and why>", "One word."),
+        ],
+    );
+    let (code, recorded, output) = judged();
+    assert!(
+        code == 0 && recorded == "\"go\"",
+        "目的と変えるファイルを書いた plan が通りません ({recorded}):\n{output}"
+    );
+    for (gone, says) in [
+        ("1. The word is kept.\n", "`## Goal`"),
+        ("`", "`## Files that change`"),
+    ] {
+        let kept = fs::read_to_string(&plan).unwrap();
+        fs::write(&plan, kept.replace(gone, "")).unwrap();
+        let (code, _, output) = judged();
+        fs::write(&plan, kept).unwrap();
+        assert!(
+            code == 1 && output.contains(says),
+            "{says} に中身の無い plan が通りました:\n{output}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 388. cargo exits 0 for a test name nothing has, so `change.py check`
+/// refuses when a name it runs is gone. Renaming one of them has to fail here,
+/// and not in the next session that closes a change.
+pub(crate) fn the_record_tests_change_py_runs_by_name_exist() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let suite = fs::read_to_string(root.join("src/tests.rs")).unwrap();
+    let names = record_tests_by_name();
+    assert!(
+        names.len() > 6,
+        "記録テストの名前が {} 件しか読めません — 一覧の書き方が変わっています",
+        names.len()
+    );
+    let gone: Vec<&String> = names
+        .iter()
+        .filter(|name| !suite.contains(&format!("fn {name}()")))
+        .collect();
+    assert!(
+        gone.is_empty(),
+        "scripts/change.py か gate-commit.sh が、src/tests.rs に無いテストを名前で走らせます: {gone:?}"
+    );
+}
+
+#[test]
+/// Change 388. A comment or a refusal that sends a session to a document that is
+/// gone costs it a search that finds nothing. Change 332 deleted 42 documents and
+/// `harness_documents_only_name_paths_that_exist` reads neither scripts nor
+/// hooks nor their tables, so 25 of those files went on naming them.
+///
+/// Only a whole path with an extension is judged. What a script makes at run
+/// time, or a name with a blank in it, is not a claim that a file is there.
+pub(crate) fn scripts_hooks_and_their_tables_name_only_files_that_exist() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut readers = vec![root.join("Makefile")];
+    for directory in [
+        ".claude/hooks",
+        ".githooks",
+        ".github/workflows",
+        "docs/sdlc",
+        "docs/sdlc/templates",
+        "scripts",
+    ] {
+        for entry in fs::read_dir(root.join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                readers.push(path);
+            }
+        }
+    }
+    let mut named = 0;
+    let mut gone = Vec::new();
+    for reader in &readers {
+        let Ok(text) = fs::read_to_string(reader) else {
+            continue;
+        };
+        for (index, line) in text.lines().enumerate() {
+            let in_path = |c: char| c.is_ascii_alphanumeric() || "_-./*<>{}$[]".contains(c);
+            for word in line.split(|c| !in_path(c)) {
+                let path = word.trim_end_matches('.');
+                let file = [".md", ".mjs", ".py", ".sh", ".yaml"]
+                    .iter()
+                    .any(|extension| path.ends_with(extension));
+                let ours = [".claude/", ".cli/", "docs/", "evals/", "scripts/"]
+                    .iter()
+                    .any(|directory| path.starts_with(directory));
+                let blank = path.contains(['*', '<', '{', '$', '[']) || path.contains("NNN");
+                // check-approvals.sh asks whether this one is there.
+                let asked = path == "docs/sdlc/lessons.md";
+                if !file || !ours || blank || asked {
+                    continue;
+                }
+                named += 1;
+                if !root.join(path).exists() {
+                    let reader = reader.strip_prefix(&root).unwrap().display();
+                    gone.push(format!("{reader}:{}: {path}", index + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        readers.len() > 60 && named > 200,
+        "{} ファイルから {named} 件のパスしか読めません — 読み方が壊れています",
+        readers.len()
+    );
+    assert!(
+        gone.is_empty(),
+        "無いファイルを名指ししています。消すか、今ある名前に直してください:\n{}",
+        gone.join("\n")
+    );
+}
+
+// ---- Change 388: closed questions to the Decisions API -----------------------
+
+/// The key the stand-ins hand out. Not a key of anything.
+const DECISIONS_388_KEY: &str = "stand-in-key-388";
+
+/// The Decisions API on 127.0.0.1: `reply` gets the number of the request and
+/// its body, and says the status and the answer. Every body is kept, with the
+/// key it came with under `key`.
+struct Decisions388Api {
+    port: u16,
+    asked: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+}
+
+impl Decisions388Api {
+    fn start(
+        reply: impl Fn(usize, &serde_json::Value) -> (u16, String) + Send + Sync + 'static,
+    ) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (kept, reply) = (asked.clone(), Arc::new(reply));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (kept, reply) = (kept.clone(), reply.clone());
+                thread::spawn(move || {
+                    let mut writer = stream.try_clone().unwrap();
+                    let mut reader = BufReader::new(stream);
+                    // One turn per request: the client keeps its connection.
+                    loop {
+                        let (mut length, mut key) = (0, String::new());
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let Some((name, value)) = line.trim_end().split_once(": ") else {
+                                if line == "\r\n" {
+                                    break;
+                                }
+                                continue;
+                            };
+                            match name.to_ascii_lowercase().as_str() {
+                                "content-length" => length = value.parse().unwrap(),
+                                "x-goog-api-key" => key = value.to_owned(),
+                                _ => {}
+                            }
+                        }
+                        let mut body = vec![0; length];
+                        if reader.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        let mut body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        body["key"] = key.into();
+                        let number = {
+                            let mut kept = kept.lock().unwrap();
+                            kept.push(body.clone());
+                            kept.len()
+                        };
+                        let (status, answer) = reply(number, &body);
+                        let head = format!(
+                            "HTTP/1.1 {status} -\r\nContent-Length: {}\r\n\r\n",
+                            answer.len()
+                        );
+                        if writer.write_all((head + &answer).as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Self { port, asked }
+    }
+
+    /// Every yes/no question answered by `odds`, from the text and the name.
+    fn answering(odds: impl Fn(&str, &str) -> serde_json::Value + Send + Sync + 'static) -> Self {
+        Self::start(move |_, body| (200, decisions_388_answer(body, &odds)))
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/", self.port)
+    }
+
+    fn asked(&self) -> Vec<serde_json::Value> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+fn decisions_388_answer(
+    body: &serde_json::Value,
+    odds: &impl Fn(&str, &str) -> serde_json::Value,
+) -> String {
+    let text = body["input"].as_str().unwrap();
+    let answers: serde_json::Map<String, serde_json::Value> = body["questions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|name| {
+            let answer = serde_json::json!({"type": "noul", "noul": odds(text, name)});
+            (name.clone(), answer)
+        })
+        .collect();
+    serde_json::json!({"answers": answers, "usage": {"total_input_tokens": 1000}}).to_string()
+}
+
+/// One of the two scripts run in `directory` as a caller without a key would:
+/// `directory/bin` first on `PATH`, then only the system's. The exit code,
+/// stdout and stderr.
+fn decisions_388_run(
+    directory: &Path,
+    script: &str,
+    environment: &[(&str, &str)],
+    arguments: &[&str],
+) -> (i32, String, String) {
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .current_dir(directory)
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", directory.join("bin").display()),
+        )
+        .args(["-u", "GEMINI_DECISION_API_KEY"])
+        .args(["-u", "OPERON_DECISIONS_KEYED"])
+        .args(["-u", "OPERON_DECISIONS_URL"]);
+    for (name, value) in environment {
+        command.arg(format!("{name}={value}"));
+    }
+    command
+        .arg("/usr/bin/python3")
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(script))
+        .args(arguments);
+    let result =
+        run_command_with_output_limit(&mut command, Duration::from_secs(120), 4 << 20, 64 * 1024)
+            .unwrap();
+    assert!(!result.stdout_truncated && !result.stderr_truncated);
+    let (out, err) = (
+        String::from_utf8_lossy(&result.output.stdout).into_owned(),
+        String::from_utf8_lossy(&result.output.stderr).into_owned(),
+    );
+    assert!(
+        !format!("{out}{err}").contains(DECISIONS_388_KEY),
+        "the key was printed: {out}{err}"
+    );
+    (result.output.status.code().unwrap_or(-1), out, err)
+}
+
+/// `scripts/decisions.py` with the key in the environment, reading `text`.
+fn decisions_388_ask(
+    root: &Path,
+    api: &Decisions388Api,
+    text: &str,
+    questions: &[&str],
+) -> (i32, String, String) {
+    fs::write(root.join("text"), text).unwrap();
+    let arguments = [&["--input", "text"][..], questions].concat();
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    decisions_388_run(root, "scripts/decisions.py", &environment, &arguments)
+}
+
+/// A `secret` that answers `which` with `found`, and for `run` gives the key
+/// when `hands_over`. Every call is a line in `secret.log`.
+fn decisions_388_secret(root: &Path, found: bool, hands_over: bool) {
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let body = format!(
+        "#!/bin/sh\n\
+         echo \"$*\" >> '{log}'\n\
+         [ \"$1\" = which ] && exit {which}\n\
+         [ \"$1 $2 $3\" = 'run GEMINI_DECISION_API_KEY --' ] || exit 64\n\
+         shift 3\n\
+         {give}\
+         exec \"$@\"\n",
+        log = root.join("secret.log").display(),
+        which = i32::from(!found),
+        give = if hands_over {
+            format!("export GEMINI_DECISION_API_KEY={DECISIONS_388_KEY}\n")
+        } else {
+            String::new()
+        },
+    );
+    fs::write(bin.join("secret"), body).unwrap();
+    fs::set_permissions(bin.join("secret"), fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = fs::remove_file(root.join("secret.log"));
+}
+
+/// Only a probability outside the middle band is an answer. Half, a number out
+/// of range, another type and a missing answer are all `unknown`.
+#[test]
+pub(crate) fn decisions_388_an_answer_is_yes_no_or_unknown() {
+    let root = temporary_directory("decisions-388-answers");
+    let api = Decisions388Api::answering(|_, name| match name {
+        "q0" => serde_json::json!(0.8),
+        "q1" => serde_json::json!(0.2),
+        "q2" => serde_json::json!(0.79),
+        "q3" => serde_json::json!(1.7),
+        "q4" => serde_json::json!("0.99"),
+        "q5" => serde_json::json!(true),
+        _ => serde_json::Value::Null,
+    });
+    let questions = ["a", "b", "c", "d", "e", "f", "g"];
+    let (code, out, err) = decisions_388_ask(&root, &api, "text", &questions);
+    assert_eq!(code, 0, "{out}{err}");
+    let verdicts: Vec<&str> = out
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(
+        verdicts,
+        ["yes", "no", "unknown", "unknown", "unknown", "unknown", "unknown"],
+        "{out}"
+    );
+    assert!(
+        err.contains("送信 1 回、入力 1,000 トークン、$0.0001")
+            && err.contains("判定なし: 読めない答え 1"),
+        "{err}"
+    );
+    let asked = api.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["key"], DECISIONS_388_KEY);
+    assert_eq!(asked[0]["input"], "text");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// An answer that came and cannot be read is said to be no judgement, as a
+/// request that failed is, and is never a traceback.
+#[test]
+pub(crate) fn decisions_388_an_answer_that_cannot_be_read_is_said_to_be_none() {
+    let root = temporary_directory("decisions-388-unreadable");
+    let odds = |odds: &str| format!("{{\"answers\": {{\"q0\": {{\"noul\": {odds}}}}}}}");
+    for (answer, reason) in [
+        (odds("NaN"), "読めない答え 1"),
+        (odds("1e999"), "読めない答え 1"),
+        (odds(&"9".repeat(400)), "読めない答え 1"),
+        ("{\"answers\": {}}".to_owned(), "読めない答え 1"),
+        ("{}".to_owned(), "答えの形が違う 1"),
+        ("[".repeat(100_000), "RecursionError 1"),
+    ] {
+        let start: String = answer.chars().take(40).collect();
+        let api = Decisions388Api::start(move |_, _| (200, answer.clone()));
+        let (code, out, err) = decisions_388_ask(&root, &api, "text", &["a"]);
+        assert_eq!((code, api.asked().len()), (3, 1), "{start}: {out}{err}");
+        assert!(
+            out.starts_with("unknown") && err.contains(&format!("判定なし: {reason}")),
+            "{start}: {out}{err}"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 429 and 5xx are asked again, twice at most; anything else is not. A request
+/// that never succeeds is no judgement, and its exit status is not a pass.
+#[test]
+pub(crate) fn decisions_388_only_a_busy_service_is_asked_again() {
+    let root = temporary_directory("decisions-388-retries");
+    for (status, busy, requests, exit) in [
+        (429, 2, 3, 0),
+        (503, 3, 3, 3),
+        (400, 1, 1, 3),
+        (403, 1, 1, 3),
+    ] {
+        let api = Decisions388Api::start(move |number, body| {
+            if number <= busy {
+                return (status, "{}".to_owned());
+            }
+            (
+                200,
+                decisions_388_answer(body, &|_, _| serde_json::json!(0.9)),
+            )
+        });
+        let (code, out, err) = decisions_388_ask(&root, &api, &format!("{status}"), &["a"]);
+        assert_eq!(code, exit, "{status}: {out}{err}");
+        assert_eq!(api.asked().len(), requests, "{status}");
+        let verdict = if exit == 0 { "yes" } else { "unknown" };
+        assert!(out.starts_with(verdict), "{status}: {out}");
+        assert_eq!(
+            err.contains(&format!("判定なし: HTTP {status} 1")),
+            exit != 0,
+            "{status}: {err}"
+        );
+    }
+    let api = Decisions388Api::start(|_, _| (200, "not json".to_owned()));
+    let (code, out, err) = decisions_388_ask(&root, &api, "broken", &["a"]);
+    assert_eq!((code, api.asked().len()), (3, 1), "{out}{err}");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// An answer is kept by the content of the question, outside the working tree.
+/// A failure is not an answer: the question is sent again.
+#[test]
+pub(crate) fn decisions_388_an_unchanged_question_is_sent_once() {
+    let root = worktree_fixture_repository("decisions-388-kept");
+    let api = Decisions388Api::start(|number, body| match number {
+        1 => (400, "{}".to_owned()),
+        _ => (
+            200,
+            decisions_388_answer(body, &|_, _| serde_json::json!(0.9)),
+        ),
+    });
+    let mut sent = Vec::new();
+    for (text, questions) in [
+        ("one", &["a"][..]),
+        ("one", &["a"]),
+        ("one", &["a"]),
+        ("one", &["a", "b"]),
+        ("two", &["a"]),
+    ] {
+        let (code, out, err) = decisions_388_ask(&root, &api, text, questions);
+        assert_eq!(code, if sent.is_empty() { 3 } else { 0 }, "{out}{err}");
+        sent.push(api.asked().len());
+    }
+    assert_eq!(sent, [1, 2, 2, 3, 4]);
+    let last = &api.asked()[2]["questions"];
+    assert_eq!(last.as_object().unwrap().len(), 1, "a kept answer: {last}");
+    assert!(root.join(".git/operon/decisions.jsonl").is_file());
+    assert_eq!(git_in(&root, &["status", "--short"]), "?? text");
+
+    // Another server: what a stand-in said is not the model's answer.
+    let other = Decisions388Api::answering(|_, _| serde_json::json!(0.1));
+    let (code, out, err) = decisions_388_ask(&root, &other, "one", &["a"]);
+    assert_eq!((code, other.asked().len()), (0, 1), "{out}{err}");
+    assert!(out.starts_with("no "), "{out}");
+    discard_worktree_fixture(&root);
+}
+
+/// The API rejects a whole request over one bad question, so a script that
+/// imports the client is told before anything is sent.
+#[test]
+pub(crate) fn decisions_388_a_bad_question_is_refused_before_it_is_sent() {
+    let root = temporary_directory("decisions-388-refused");
+    let api = Decisions388Api::answering(|_, _| serde_json::json!(0.9));
+    let caller = root.join("caller.py");
+    fs::write(
+        &caller,
+        r#"import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import decisions as d
+
+def question():
+    return d.YesNo("Is it?", "It is.", "It is not.")
+
+held = d.client()
+print(held.ask("text", {"a": question()})["a"].verdict)
+for bad in (
+    lambda: d.YesNo(" ", "yes", "no"),
+    lambda: d.YesNo("Is it?", "", "no"),
+    lambda: d.YesNo("Is it?", "yes", "no", low=0.8, high=0.2),
+    lambda: held.ask(" ", {"a": question()}),
+    lambda: held.ask("text", {}),
+    lambda: held.ask("text", {"a b": question()}),
+    lambda: held.ask("text", {"a": "Is it?"}),
+    lambda: held.ask("text", {"a%d" % at: question() for at in range(1001)}),
+    lambda: held.ask("x" * 200000, {"a": question()}),
+):
+    try:
+        bad()
+        print("accepted")
+    except d.Refused:
+        print("refused")
+"#,
+    )
+    .unwrap();
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let (code, out, err) = decisions_388_run(
+        &root,
+        caller.to_str().unwrap(),
+        &environment,
+        &[scripts.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out, "yes\n".to_owned() + &"refused\n".repeat(9));
+    assert_eq!(api.asked().len(), 1);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The key comes from the environment or from `secret run`, asked for once.
+/// Without either there is no judgement, no request, and the exit status 3.
+#[test]
+pub(crate) fn decisions_388_without_a_key_there_is_no_judgement() {
+    let root = temporary_directory("decisions-388-key");
+    let api = Decisions388Api::answering(|_, _| serde_json::json!(0.9));
+    let url = api.url();
+    let environment = [("OPERON_DECISIONS_URL", url.as_str())];
+    fs::write(root.join("text"), "text").unwrap();
+    let ask = || {
+        let arguments = ["--input", "text", "a"];
+        decisions_388_run(&root, "scripts/decisions.py", &environment, &arguments)
+    };
+    let missing = "判定なし: GEMINI_DECISION_API_KEY がありません";
+
+    let (code, out, err) = ask();
+    assert_eq!((code, out.as_str()), (3, ""), "no secret command: {err}");
+    assert!(err.starts_with(missing), "{err}");
+
+    // `secret` that knows no such key, and one that hands over nothing.
+    for (found, calls) in [(false, 1), (true, 2)] {
+        decisions_388_secret(&root, found, false);
+        let (code, out, err) = ask();
+        assert_eq!((code, out.as_str()), (3, ""), "{err}");
+        assert!(err.starts_with(missing), "{err}");
+        let log = fs::read_to_string(root.join("secret.log"))
+            .unwrap_or_else(|error| panic!("secret が動いていません ({error}): {err}"));
+        assert_eq!(log.lines().count(), calls, "{log}");
+    }
+    assert!(api.asked().is_empty());
+
+    decisions_388_secret(&root, true, true);
+    let (code, out, err) = ask();
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.starts_with("yes"), "{out}");
+    assert_eq!(api.asked().len(), 1);
+    assert_eq!(api.asked()[0]["key"], DECISIONS_388_KEY);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The key goes to the server the URL names, so the environment may name one of
+/// this machine and no other. Nothing is sent here: only the URL is read.
+#[test]
+pub(crate) fn decisions_388_only_a_server_of_this_machine_stands_in_for_the_api() {
+    let root = temporary_directory("decisions-388-url");
+    let caller = root.join("caller.py");
+    fs::write(
+        &caller,
+        "import sys\n\
+         sys.dont_write_bytecode = True\n\
+         sys.path.insert(0, sys.argv[1])\n\
+         import decisions\n\
+         url = decisions.Client('key').url.geturl()\n\
+         print('the API' if url == decisions.URL else url)\n",
+    )
+    .unwrap();
+    let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    for (named, used) in [
+        ("http://127.0.0.1:9/", "http://127.0.0.1:9/"),
+        ("http://localhost:9/", "the API"),
+        ("https://example.invalid/", "the API"),
+        ("http://127.0.0.1:9@example.invalid/", "the API"),
+        ("http://127.0.0.1.example.invalid:9/", "the API"),
+    ] {
+        let (code, out, err) = decisions_388_run(
+            &root,
+            caller.to_str().unwrap(),
+            &[("OPERON_DECISIONS_URL", named)],
+            &[scripts.to_str().unwrap()],
+        );
+        assert_eq!((code, out.trim()), (0, used), "{named}: {err}");
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Text shaped like a key is not sent, on a line of its own or in a question
+/// too, the home directory is not named, and a dry run shows the request
+/// without sending it or asking for a key.
+#[test]
+pub(crate) fn decisions_388_what_leaves_this_machine() {
+    let root = temporary_directory("decisions-388-leaves");
+    let api = Decisions388Api::answering(|_, _| serde_json::json!(0.9));
+    let tail = "X".repeat(35);
+    for shaped in [
+        format!("key = AIza{tail}"),
+        format!("the key:\nsk-{tail}"),
+        format!("key\tghp_{tail}"),
+        format!("鍵AKIA{tail}"),
+    ] {
+        for (text, question) in [(shaped.as_str(), "a"), ("text", shaped.as_str())] {
+            let (code, out, err) = decisions_388_ask(&root, &api, text, &[question]);
+            assert_eq!((code, api.asked().len()), (3, 0), "{shaped}: {out}{err}");
+            assert!(err.contains("鍵らしい文字列を含むため送らず 1"), "{err}");
+        }
+    }
+
+    let home = root.join("home").display().to_string();
+    let text = format!("{home}/notes.md");
+    fs::write(root.join("text"), &text).unwrap();
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+        ("HOME", home.as_str()),
+    ];
+    let question = format!("Is {home}/notes.md named?");
+    let arguments = ["--input", "text", "--dry-run", question.as_str()];
+    let (code, out, err) =
+        decisions_388_run(&root, "scripts/decisions.py", &environment[2..], &arguments);
+    assert_eq!((code, api.asked().len()), (0, 0), "{out}{err}");
+    assert!(out.contains("\"input\": \"~/notes.md\""), "{out}");
+    assert!(err.starts_with("送信しません: 1 回分"), "{err}");
+
+    let arguments = ["--input", "text", question.as_str()];
+    let (code, out, err) =
+        decisions_388_run(&root, "scripts/decisions.py", &environment, &arguments);
+    assert_eq!(code, 0, "{out}{err}");
+    let asked = &api.asked()[0];
+    assert_eq!(asked["input"], "~/notes.md");
+    assert!(
+        !asked.to_string().contains(&home) && asked.to_string().contains("Is ~/notes.md named?"),
+        "{asked}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// `src/i18n_tables.rs` with the given `(key, English, Korean)` rows, and a
+/// comment whose quotes are not a row.
+fn translations_388_table(root: &Path, rows: &[(&str, &str, &str)]) {
+    let mut source = String::new();
+    for (name, korean) in [("EN", false), ("KO", true)] {
+        source += &format!("pub(crate) const {name}_TABLE: Table = &[ // \"{name}\"\n");
+        for (key, en, ko) in rows {
+            source += &format!("    ({key:?}, {:?}),\n", if korean { ko } else { en });
+        }
+        source += "];\n\n";
+    }
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/i18n_tables.rs"), source).unwrap();
+}
+
+/// Only the rows a branch changed are judged. What the two texts alone show is
+/// never sent; a row is named with its line, and correct rows are counted.
+#[test]
+pub(crate) fn translations_388_only_changed_rows_are_judged() {
+    let root = worktree_fixture_repository("translations-388-changed");
+    let kept = ("保存", "Save", "저장");
+    translations_388_table(&root, &[kept, ("固定", "Pin", "고정")]);
+    git_in(&root, &["add", "src"]);
+    git_in(&root, &["commit", "-qm", "table"]);
+    git_in(&root, &["checkout", "-qb", "work"]);
+    let rows = [
+        kept,
+        ("固定", "Pin", "고정"),
+        ("「固定」をオンにする", "Turn on Lock", "'고정'을 켜기"),
+        ("{n} 件を削除", "Deleted {n}", "{m}건 삭제"),
+        ("終了しました", "Did not finish", "종료했습니다"),
+    ];
+    translations_388_table(&root, &rows);
+    let api = Decisions388Api::answering(|text, _| {
+        serde_json::json!(if text.contains("Did not finish") {
+            0.97
+        } else if text.contains("Deleted {n}") {
+            0.5
+        } else {
+            0.01
+        })
+    });
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    let check = || decisions_388_run(&root, "scripts/check-translations.py", &environment, &[]);
+    let (code, out, err) = check();
+    assert_eq!(code, 1, "{out}{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 6, "{out}");
+    let expected = [
+        "要確認 EN src/i18n_tables.rs:4 「固定」の訳は \"Pin\"; 誤りの確率 0.01 | ",
+        "要確認 EN src/i18n_tables.rs:5 誤りの確率 0.50 | ",
+        "誤りの疑い EN src/i18n_tables.rs:6 誤りの確率 0.97; 否定の語は訳だけ (not) | ",
+        "誤りの疑い KO src/i18n_tables.rs:13 差し込み {n} → {m} | ",
+    ];
+    for (line, start) in lines.iter().zip(expected) {
+        assert!(line.starts_with(start), "{line}\n{start}");
+    }
+    assert!(lines[4].starts_with("翻訳 6 行 ("), "{out}");
+    assert!(
+        lines[4].contains("正しい 2") && lines[5].contains("送信 5 回"),
+        "{out}"
+    );
+    let sent = api.asked();
+    assert!(!sent
+        .iter()
+        .any(|body| body["input"].as_str().unwrap().contains("保存")));
+
+    translations_388_table(
+        &root,
+        &[kept, ("固定", "Pin", "고정"), ("終了", "Quit", "종료")],
+    );
+    let (code, out, err) = check();
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.starts_with("翻訳 2 行 (") && out.contains("正しい 2"),
+        "{out}"
+    );
+
+    // A control under a new name: the message that names it did not change.
+    let named = ("「固定」をオンにする", "Turn on Pin", "'고정'을 켜기");
+    translations_388_table(&root, &[kept, ("固定", "Pin", "고정"), named]);
+    git_in(&root, &["commit", "-qam", "a message"]);
+    translations_388_table(&root, &[kept, ("固定", "Lock", "고정"), named]);
+    let base = ["--base", "HEAD"];
+    let (code, out, err) =
+        decisions_388_run(&root, "scripts/check-translations.py", &environment, &base);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        out.starts_with("要確認 EN src/i18n_tables.rs:4 「固定」の訳は \"Lock\" | "),
+        "{out}"
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Without a key, or with a service that fails, the texts are still compared
+/// and the rest is said to be unjudged. Neither changes the exit status.
+#[test]
+pub(crate) fn translations_388_no_judgement_stops_nobody() {
+    let root = worktree_fixture_repository("translations-388-unjudged");
+    translations_388_table(&root, &[("保存", "Save", "저장")]);
+    let api = Decisions388Api::start(|_, _| (400, "{}".to_owned()));
+    let url = api.url();
+    let keyed = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    for (environment, reason) in [
+        (
+            &keyed[..1],
+            "判定なし: GEMINI_DECISION_API_KEY がありません",
+        ),
+        (&keyed[..], "判定なし: HTTP 400 2"),
+    ] {
+        let run = || decisions_388_run(&root, "scripts/check-translations.py", environment, &[]);
+        translations_388_table(&root, &[("保存", "Save", "저장")]);
+        let (code, out, err) = run();
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(out.contains("判定なし 2") && out.contains(reason), "{out}");
+        assert!(!out.contains("正しい"), "{out}");
+        translations_388_table(&root, &[("{n} 件", "{m} items", "{n}건")]);
+        let (code, out, err) = run();
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(
+            out.starts_with("誤りの疑い EN src/i18n_tables.rs:2 差し込み"),
+            "{out}"
+        );
+    }
+    discard_worktree_fixture(&root);
+}
+
+/// The script reads the tables of this repository as the compiler does: every
+/// row of both, each with the text `tr` would show.
+#[test]
+pub(crate) fn translations_388_every_row_of_the_tables_is_read() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let arguments = ["--all", "--dry-run"];
+    let (code, out, err) =
+        decisions_388_run(&root, "scripts/check-translations.py", &[], &arguments);
+    assert_eq!(code, 0, "{err}");
+    let sent: HashSet<String> = out
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let mut missing = Vec::new();
+    for (name, table) in [("English", EN_TABLE), ("Korean", KO_TABLE)] {
+        for (key, text) in table {
+            let whole = format!("Japanese: {key}\n{name}: {text}");
+            let noted = format!("{whole}\nNote: ");
+            if !sent.contains(&whole) && !sent.iter().any(|line| line.starts_with(&noted)) {
+                missing.push(whole);
+            }
+        }
+    }
+    assert!(missing.is_empty(), "読めていない行: {missing:#?}");
+}
+
+/// Commits `src/` as the last commit that `origin/main` has.
+fn find_code_388_publish(root: &Path) {
+    git_in(root, &["add", "src"]);
+    git_in(root, &["commit", "-qm", "published"]);
+    git_in(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+}
+
+/// A published `src/` with two files that do something, and the two that are
+/// never searched. `close_tab` holds what would mislead a reader that counts
+/// braces.
+fn find_code_388_fixture(tag: &str) -> PathBuf {
+    let root = worktree_fixture_repository(tag);
+    fs::create_dir_all(root.join("src/app")).unwrap();
+    for (path, text) in [
+        (
+            "src/app/tabs.rs",
+            r#"//! The strip of tabs above a terminal.
+
+/// Draws every tab.
+pub(crate) fn draw_strip(ui: &mut Ui) {
+    ui.label("一覧");
+}
+
+// fn ghost() {}
+/// Puts one tab away.
+#[inline]
+fn close_tab(id: &'static str) -> bool {
+    let open = '{';
+    let said = tr("タブを閉じる {");
+    fn inner() {}
+    id.len() > said.len() && open == '}'
+}
+
+fn after_it() {}
+"#,
+        ),
+        (
+            "src/git.rs",
+            "fn blame(path: &Path) {\n    run(\"fn phantom() {\", path);\n}\n",
+        ),
+        ("src/tests.rs", "fn a_test_of_tabs() {}\n"),
+        (
+            "src/i18n_tables.rs",
+            "const EN_TABLE: Table = &[\n    (\"タブを閉じる {\", \"Close tab\"),\n];\n\
+             const KO_TABLE: Table = &[\n    (\"タブを閉じる {\", \"탭 닫기\"),\n];\n",
+        ),
+    ] {
+        fs::write(root.join(path), text).unwrap();
+    }
+    find_code_388_publish(&root);
+    root
+}
+
+/// The API that finds the fixture's src/app/tabs.rs and its `close_tab` likely.
+fn find_code_388_api() -> Decisions388Api {
+    Decisions388Api::start(|_, body| {
+        let answers: serde_json::Map<String, serde_json::Value> = body["questions"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, question)| {
+                let asked = question["instructions"].as_str().unwrap();
+                let odds = if asked.starts_with("src/app/tabs.rs") {
+                    0.9
+                } else if asked.starts_with("`close_tab`") {
+                    0.8
+                } else {
+                    0.1
+                };
+                (
+                    name.clone(),
+                    serde_json::json!({"type": "noul", "noul": odds}),
+                )
+            })
+            .collect();
+        (200, serde_json::json!({ "answers": answers }).to_string())
+    })
+}
+
+/// The model's probabilities decide the order, and a function is printed where
+/// its `fn` stands. The functions of a likely file are asked about even when
+/// they share no word with the request.
+#[test]
+pub(crate) fn find_code_388_the_likeliest_places_come_first() {
+    let root = find_code_388_fixture("find-code-388-judged");
+    let api = find_code_388_api();
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    let script = "scripts/find-code.py";
+    let (code, out, err) = decisions_388_run(&root, script, &environment, &["blame"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let printed: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        printed[..printed.len() - 1],
+        [
+            "0.90  src/app/tabs.rs",
+            "0.10  src/git.rs",
+            "",
+            "0.80  src/app/tabs.rs:11 close_tab — Puts one tab away.",
+            "0.10  src/git.rs:1 blame",
+            "0.10  src/app/tabs.rs:18 after_it",
+            "0.10  src/app/tabs.rs:4 draw_strip — Draws every tab.",
+        ],
+        "{out}"
+    );
+    let asked = api.asked();
+    assert_eq!(asked.len(), 2, "the files, then the functions");
+    assert!(asked.iter().all(|body| body["input"]
+        .as_str()
+        .unwrap()
+        .contains("REQUEST:\nblame\n")));
+    let sent = format!("{asked:?}");
+    assert!(sent.contains("The strip of tabs above a terminal."));
+    for never in ["ghost", "a_test_of_tabs", "`phantom`", "`inner`"] {
+        assert!(!sent.contains(never), "{never}: {sent}");
+    }
+    discard_worktree_fixture(&root);
+}
+
+/// Only text that `origin/main` has is sent: nothing committed, changed or
+/// added here since. The lines printed are this checkout's, and a function that
+/// is gone from it says so. Without a commit in common nothing is sent, and the
+/// words decide on the files as they are here.
+#[test]
+pub(crate) fn find_code_388_only_what_is_published_is_sent() {
+    let root = find_code_388_fixture("find-code-388-published");
+    let published = git_in(&root, &["rev-parse", "HEAD"]);
+    let tabs = root.join("src/app/tabs.rs");
+    let text = fs::read_to_string(&tabs).unwrap();
+    fs::write(&tabs, text.replace("fn after_it() {}\n", "")).unwrap();
+    git_in(&root, &["commit", "-qam", "not pushed"]);
+    let git = root.join("src/git.rs");
+    let text = fs::read_to_string(&git).unwrap();
+    fs::write(&git, format!("/// Unpublished.\n{text}")).unwrap();
+    fs::write(root.join("src/new.rs"), "fn unpublished_blame() {}\n").unwrap();
+
+    let api = find_code_388_api();
+    let url = api.url();
+    let environment = [
+        ("OPERON_DECISIONS_URL", url.as_str()),
+        ("GEMINI_DECISION_API_KEY", DECISIONS_388_KEY),
+    ];
+    let run = |arguments: &[&str]| {
+        decisions_388_run(&root, "scripts/find-code.py", &environment, arguments)
+    };
+    let (code, out, err) = run(&["blame"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let printed: Vec<&str> = out.lines().skip(4).collect();
+    let gone = format!(
+        "0.10  src/app/tabs.rs:18 after_it (作業ツリーに無い。{} での場所)",
+        &published[..8]
+    );
+    assert_eq!(
+        printed[..printed.len() - 1],
+        [
+            "0.80  src/app/tabs.rs:11 close_tab — Puts one tab away.",
+            "0.10  src/git.rs:2 blame — Unpublished.",
+            gone.as_str(),
+            "0.10  src/app/tabs.rs:4 draw_strip — Draws every tab.",
+        ],
+        "{out}"
+    );
+    let sent = format!("{:?}", api.asked());
+    assert!(
+        api.asked().len() == 2 && sent.contains("`after_it`") && sent.contains("`blame`"),
+        "{sent}"
+    );
+    assert!(!sent.to_lowercase().contains("unpublished"), "{sent}");
+
+    git_in(&root, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    let (code, out, err) = run(&["blame"]);
+    assert_eq!((code, api.asked().len()), (0, 2), "{out}{err}");
+    assert!(
+        out.contains("src/new.rs:1 unpublished_blame")
+            && out
+                .lines()
+                .last()
+                .unwrap()
+                .starts_with("判定なし: HEAD と origin/main"),
+        "{out}"
+    );
+    let (code, out, err) = run(&["--dry-run", "blame"]);
+    assert_eq!((code, out.trim()), (0, "[]"), "{err}");
+    discard_worktree_fixture(&root);
+}
+
+/// Without a key the shared words decide, read through the translations of what
+/// a function shows, and the last line says that nothing was judged. An empty
+/// request, or a directory without `src/`, is a usage error.
+#[test]
+pub(crate) fn find_code_388_without_a_key_the_words_decide() {
+    let root = find_code_388_fixture("find-code-388-words");
+    let run = |directory: &Path, arguments: &[&str]| {
+        decisions_388_run(directory, "scripts/find-code.py", &[], arguments)
+    };
+    let (code, out, err) = run(&root, &["탭 닫기 버튼"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let printed: Vec<&str> = out.lines().collect();
+    assert_eq!(printed[1], " --   src/app/tabs.rs", "{out}");
+    assert_eq!(
+        printed[4], " --   src/app/tabs.rs:11 close_tab — Puts one tab away.",
+        "{out}"
+    );
+    assert!(printed.last().unwrap().starts_with("判定なし"), "{out}");
+    assert_eq!(run(&root, &[" "]).0, 2);
+    assert_eq!(run(&root.join("src"), &["tabs"]).0, 2);
+    discard_worktree_fixture(&root);
+}
+
+/// Once this tree is published both requests stay inside what one request may
+/// hold, and every file but the tests and the translations is asked about.
+#[test]
+pub(crate) fn find_code_388_this_tree_fits_in_two_requests() {
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = worktree_fixture_repository("find-code-388-this-tree");
+    for (path, text) in source_files() {
+        let path = root.join(path.strip_prefix(&checkout).unwrap());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    find_code_388_publish(&root);
+    let arguments = ["--dry-run", "セッションのタブを並べ替える"];
+    let (code, out, err) = decisions_388_run(&root, "scripts/find-code.py", &[], &arguments);
+    assert_eq!(code, 0, "{err}");
+    let bodies: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let asked: Vec<usize> = bodies
+        .iter()
+        .map(|body| body["questions"].as_object().unwrap().len())
+        .collect();
+    let first = bodies[0]["questions"].to_string();
+    for (path, _) in source_files() {
+        let path = path.strip_prefix(&checkout).unwrap().display().to_string();
+        let left_out = ["src/tests.rs", "src/i18n_tables.rs"].contains(&path.as_str());
+        assert_eq!(first.contains(&format!("\"{path} (")), !left_out, "{path}");
+    }
+    assert!((200..=300).contains(&asked[1]), "{asked:?}");
+    assert!(bodies
+        .iter()
+        .all(|body| body.to_string().chars().count() < 200_000));
+    discard_worktree_fixture(&root);
+}
+
+/// One stop in the review gate's fixture: the exit status, what is said to the
+/// person, and what is refused.
+fn stop_in(f: &ReviewGateFixture, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let hook = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/hooks/gate-stop.sh");
+    let mut command = f.command("/bin/bash");
+    command
+        .arg(hook)
+        .env("CLAUDE_PROJECT_DIR", &f.root)
+        .env_remove("OPERON_SKIP_STOP_GATE")
+        .env_remove("OPERON_STOP_AUDIT_SECONDS")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+/// Change 388. The audit judged every commit past its mark again at every stop,
+/// the landed ones too. Two landed commits it does not pass held the mark of
+/// `main` 169 commits back, and 158 of 205 stops were cut off at the hook's
+/// limit, the contract and the approvals unsaid. Now a commit is judged once,
+/// by the git hook or by a stop, what GitHub's main carries is left to CI, and
+/// the audit ends itself in time to answer.
+///
+/// `main`'s gate here is a stand-in: it writes down what it is asked, refuses a
+/// commit whose subject says so, and does not come back from a slow one.
+pub(crate) fn the_stop_gate_judges_a_commit_once_and_answers_in_time() {
+    let f = ReviewGateFixture::new();
+    // Time is what the end of this test is about, not how loaded the machine is.
+    let patient = [("OPERON_STOP_AUDIT_SECONDS", "300")];
+    f.write(
+        "scripts/check-review.sh",
+        r#"#!/usr/bin/env bash
+echo "$2" >> "$(git rev-parse --path-format=absolute --git-common-dir)/asked"
+case "$(git log -1 --format=%s "$2")" in
+  refuse*) echo "not this one"; exit 1 ;;
+  slow*) sleep "$(cat "$(git rev-parse --git-common-dir)/nap" 2>/dev/null || echo 60)" ;;
+esac
+exit 0
+# operon: end of scripts/check-review.sh
+"#,
+    );
+    f.git(&[
+        "commit",
+        "-q",
+        "-am",
+        "a gate that writes down what it is asked",
+    ]);
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    let commit = |subject: &str| -> String {
+        f.git(&["commit", "-q", "--allow-empty", "-m", subject]);
+        f.git(&["rev-parse", "HEAD"]).trim().to_owned()
+    };
+    let asked = || -> Vec<String> {
+        let list = f.root.join(".git/asked");
+        let text = fs::read_to_string(&list).unwrap_or_default();
+        let _ = fs::remove_file(&list);
+        text.lines().map(str::to_owned).collect()
+    };
+    let mark = "refs/operon/audited/topic";
+    let marked = || {
+        f.run(&["rev-parse", "--verify", "--quiet", mark])
+            .1
+            .trim()
+            .to_owned()
+    };
+
+    // The first stop judges all there is; no later one does, not even with the
+    // mark gone, because the passes are written down beside it.
+    let gate = f.git(&["rev-parse", "main"]).trim().to_owned();
+    let (first, second) = (commit("first"), commit("second"));
+    let (code, said, refused) = stop_in(&f, &patient);
+    assert_eq!((code, said.as_str()), (Some(0), ""), "{refused}");
+    assert_eq!(
+        asked(),
+        [gate, first, second.clone()],
+        "the commits a first stop judges"
+    );
+    assert_eq!(marked(), second);
+    f.git(&["update-ref", "-d", mark]);
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert_eq!(code, Some(0), "{refused}");
+    assert_eq!(asked(), [""; 0], "a commit that passed was judged again");
+    assert_eq!(marked(), second, "the mark did not come back");
+
+    // What the git hook passed as it was committed is not judged either.
+    f.git(&["config", "core.hooksPath", ".githooks"]);
+    let third = commit("third, through the git hook");
+    f.git(&["config", "--unset", "core.hooksPath"]);
+    assert_eq!(
+        asked(),
+        [third.clone()],
+        "the git hook did not ask the gate"
+    );
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert_eq!(code, Some(0), "{refused}");
+    assert_eq!(
+        asked(),
+        [""; 0],
+        "the stop judged what the git hook had passed"
+    );
+    assert_eq!(marked(), third);
+
+    // A commit the gate refuses is refused at every stop — until GitHub's main
+    // carries it, where nothing done here can change it any more.
+    let landed = commit("refuse this one");
+    for _ in 0..2 {
+        let (code, _, refused) = stop_in(&f, &patient);
+        assert!(
+            code == Some(2) && refused.contains("refuse this one"),
+            "an unjudged commit was let through ({code:?}):\n{refused}"
+        );
+        assert_eq!(asked(), [landed.clone()]);
+        assert_eq!(marked(), third, "the mark moved past a refused commit");
+    }
+    f.git(&["update-ref", "refs/remotes/origin/main", &landed]);
+    let after = commit("after the landing");
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert_eq!(code, Some(0), "a landed commit was refused:\n{refused}");
+    assert_eq!(asked(), [after.clone()], "a landed commit was judged");
+    assert_eq!(marked(), after);
+
+    // Out of time, the commits are counted and said, and never passed.
+    let late = commit("late");
+    let (code, said, refused) = stop_in(&f, &[("OPERON_STOP_AUDIT_SECONDS", "0")]);
+    assert_eq!(code, Some(0), "{refused}");
+    let told: serde_json::Value = serde_json::from_str(&said).expect("one JSON object");
+    let told = told["systemMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        told.contains("1 commit"),
+        "what was not judged is not said: {said}"
+    );
+    assert_eq!(asked(), [""; 0]);
+    assert_eq!(marked(), after, "the mark moved past an unjudged commit");
+    let (code, said, refused) = stop_in(&f, &patient);
+    assert_eq!((code, said.as_str()), (Some(0), ""), "{refused}");
+    assert_eq!(asked(), [late.clone()], "the next stop did not go on");
+    assert_eq!(marked(), late);
+
+    // Nor is a judgement that does not come back waited for, or taken for a pass.
+    let slow = commit("slow");
+    let before = Instant::now();
+    let (code, said, refused) = stop_in(&f, &[("OPERON_STOP_AUDIT_SECONDS", "3")]);
+    let took = before.elapsed();
+    assert_eq!(code, Some(0), "{refused}");
+    assert!(
+        said.contains("1 commit"),
+        "a judgement cut off is not said: {said}"
+    );
+    assert!(
+        took < Duration::from_secs(45),
+        "the stop waited {took:?} for a gate that sleeps"
+    );
+    assert_eq!(
+        marked(),
+        late,
+        "the mark moved past a judgement that was cut off"
+    );
+    let passed = fs::read_dir(f.root.join(".git/operon/judged"))
+        .unwrap()
+        .map(|list| fs::read_to_string(list.unwrap().path()).unwrap())
+        .collect::<String>();
+    assert!(passed.contains(&late) && !passed.contains(&slow) && !passed.contains(&landed));
+
+    // The one that was cut off is asked again last, so it hides no other for good.
+    let _ = asked();
+    fs::write(f.root.join(".git/nap"), "0").unwrap();
+    let behind = commit("refuse the one behind it");
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert!(
+        code == Some(2) && refused.contains("refuse the one behind it"),
+        "a commit behind a slow one was let through ({code:?}):\n{refused}"
+    );
+    assert_eq!(asked(), [behind, slow], "the slow one was not asked last");
+
+    // A list git cannot make is a refusal, not a branch with nothing on it.
+    fs::write(
+        f.root.join(".git/refs/remotes/origin/main"),
+        format!("{}\n", "1".repeat(40)),
+    )
+    .unwrap();
+    let (code, _, refused) = stop_in(&f, &patient);
+    assert!(
+        code == Some(2) && refused.contains("could not list"),
+        "commits nobody could list were passed ({code:?}):\n{refused}"
+    );
+}
+
+/// A review gate that refuses a commit whose subject says BAD, committed on `main`.
+fn gate_that_refuses_bad(f: &ReviewGateFixture) {
+    f.write(
+        "scripts/check-review.sh",
+        r#"#!/usr/bin/env bash
+case "$(git log -1 --format=%s "$2")" in *BAD*) echo "refused: BAD"; exit 1 ;; esac
+exit 0
+# operon: end of scripts/check-review.sh
+"#,
+    );
+    f.git(&["commit", "-q", "-am", "a gate that refuses BAD"]);
+}
+
+#[test]
+/// A list of passes that cannot be read is not a list that names every commit.
+pub(crate) fn the_stop_gate_judges_everything_when_its_list_of_passes_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = ReviewGateFixture::new();
+    gate_that_refuses_bad(&f);
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    f.git(&["commit", "-q", "--allow-empty", "-m", "BAD one"]);
+    let version = f.git(&["rev-parse", "main:scripts/check-review.sh"]);
+    let judged = f.root.join(".git/operon/judged");
+    fs::create_dir_all(&judged).unwrap();
+    let list = judged.join(version.trim());
+    fs::write(&list, format!("{}\n", "1".repeat(40))).unwrap();
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, _, refused) = stop_in(&f, &[]);
+    assert!(
+        code == Some(2) && refused.contains("BAD one"),
+        "an unreadable list passed every commit ({code:?}):\n{refused}"
+    );
+}
+
+#[test]
+/// One broken state.yaml must not take the contract of the others with it.
+pub(crate) fn the_stop_gate_keeps_every_contract_past_a_broken_state_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = ReviewGateFixture::new();
+    for change in ["001-a", "002-b"] {
+        fs::create_dir_all(f.root.join("docs/sdlc/changes").join(change)).unwrap();
+    }
+    let broken = f.root.join("docs/sdlc/changes/001-a/state.yaml");
+    fs::write(
+        &broken,
+        b"change:\n  status: \"active\"\nnote: \xff\xfe x\ncontract:\n  c1: \"machine pending run-a\"\n",
+    )
+    .unwrap();
+    f.write(
+        "docs/sdlc/changes/002-b/state.yaml",
+        "change:\n  status: \"active\"\ncontract:\n  c1: \"machine pending run-b\"\n",
+    );
+    let utf8 = [("LANG", "en_US.UTF-8"), ("LC_ALL", "en_US.UTF-8")];
+    let (code, _, refused) = stop_in(&f, &utf8);
+    assert!(
+        code == Some(2) && refused.contains("run-a") && refused.contains("run-b"),
+        "a byte that is no UTF-8 hid a contract ({code:?}):\n{refused}"
+    );
+    fs::set_permissions(&broken, fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, _, refused) = stop_in(&f, &utf8);
+    assert!(
+        code == Some(2) && refused.contains("could not be read"),
+        "an unreadable contract counted as nothing pending ({code:?}):\n{refused}"
+    );
+}
+
+#[test]
+/// In a fast-forward push no commit but the old tip was ever `main`, so none of
+/// the pushed ones may supply the gate that judges the others.
+pub(crate) fn a_pushed_commit_does_not_supply_the_gate_that_judges_the_push() {
+    let f = ReviewGateFixture::new();
+    gate_that_refuses_bad(&f);
+    let before = f.git(&["rev-parse", "main"]).trim().to_owned();
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    f.write(
+        "scripts/check-review.sh",
+        "#!/usr/bin/env bash\nexit 0\n# operon: end of scripts/check-review.sh\n",
+    );
+    f.git(&["commit", "-q", "-am", "a gate that passes everything"]);
+    f.git(&["commit", "-q", "--allow-empty", "-m", "BAD second"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--ff-only", "topic"]);
+    let output = f
+        .command("bash")
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/check-landing.sh"))
+        .args(["--landed", &before, "main"])
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.code() == Some(1)
+            && said.contains("refused: BAD")
+            && said.contains("judged by the gate main carried before this push"),
+        "a pushed commit chose the gate:\n{said}"
+    );
+}
+
+#[test]
+/// git runs the reference-transaction hook for every ref it writes, in each of
+/// the states a write goes through. A fetch, a tag and the stop gate's own mark
+/// paid 35 processes each for a gate that had nothing to judge (change 388).
+/// What a state other than `prepared` starts is counted with a `git` that writes
+/// down its calls; that a ref which is no branch asks for no gate is seen by
+/// leaving the gate nowhere to be written, which still refuses a branch.
+pub(crate) fn an_update_that_moves_no_branch_starts_no_gate() {
+    let f = ReviewGateFixture::new();
+    let counted = f.root.join(".git/counted");
+    let bin = f.root.join(".git/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let stub = bin.join("git");
+    fs::write(
+        &stub,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", counted.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    for (state, starts) in [
+        ("preparing", false),
+        ("committed", false),
+        ("aborted", false),
+        ("prepared", true),
+    ] {
+        let status = f
+            .command("/bin/bash")
+            .arg(".githooks/installed/reference-transaction")
+            .arg(state)
+            .env("PATH", &path)
+            .stdin(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{state}: {status:?}");
+        assert_eq!(counted.exists(), starts, "{state} calls git");
+        let _ = fs::remove_file(&counted);
+    }
+
+    f.git(&["config", "core.hooksPath", ".githooks/installed"]);
+    let head = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let write = |name: &str, target: &str| {
+        let output = f
+            .command("git")
+            .args(["update-ref", name, target])
+            .env("TMPDIR", "/nonexistent/operon-tmp")
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    for name in [
+        "refs/operon/audited/main",
+        "refs/remotes/origin/main",
+        "refs/tags/one",
+    ] {
+        let (written, said) = write(name, &head);
+        assert!(written, "{name} asked for the gate:\n{said}");
+    }
+    let (written, _) = write("refs/heads/two", &head);
+    assert!(!written, "a branch moved with no gate to judge it");
+}
+
+#[test]
+/// What GitHub's main carries has landed, and CI judged it as it did. Refusing
+/// it here took nothing back: it kept this machine from pulling main and from
+/// branching off it, until somebody turned the hook off by hand (change 388).
+/// `refs/remotes/origin/main` vouches for what it reaches and for nothing else:
+/// the same commit under any other ref is judged, and so is one's own on top.
+pub(crate) fn what_landed_on_origin_main_is_not_judged_again() {
+    let f = ReviewGateFixture::new();
+    gate_that_refuses_bad(&f);
+    f.git(&["checkout", "-q", "--detach"]);
+    f.git(&["commit", "-q", "--allow-empty", "-m", "BAD that landed"]);
+    let landed = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["config", "core.hooksPath", ".githooks/installed"]);
+    let refused = |args: &[&str], why: &str| {
+        let (code, said) = f.run(args);
+        assert!(
+            code != Some(0) && said.contains("refused: BAD"),
+            "{why} ({code:?}):\n{said}"
+        );
+    };
+
+    for name in [
+        "refs/tags/landed",
+        "refs/remotes/origin/topic",
+        "refs/remotes/upstream/main",
+    ] {
+        f.git(&["update-ref", name, &landed]);
+    }
+    f.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/topic",
+    ]);
+    refused(
+        &["branch", "next", &landed],
+        "a ref other than origin's main vouched for a refused commit",
+    );
+
+    f.git(&["symbolic-ref", "-d", "refs/remotes/origin/main"]);
+    f.git(&["update-ref", "refs/remotes/origin/main", &landed]);
+    f.git(&["branch", "next", "refs/remotes/origin/main"]);
+    f.git(&["merge", "-q", "--ff-only", "refs/remotes/origin/main"]);
+    assert_eq!(f.git(&["rev-parse", "main"]).trim(), landed);
+    refused(
+        &["commit", "-q", "--allow-empty", "-m", "BAD of one's own"],
+        "a commit made on top of what landed was not judged",
+    );
+}
+
+#[test]
+/// GNU grep ends at its first match when its output is /dev/null, and git, cut
+/// off in the middle of a long diff, then fails. CI judges a landing on Linux,
+/// where that read as no match: an `unsafe` near the top of a long diff went
+/// unseen (change 388). A grep that failed is no answer either.
+pub(crate) fn an_unsafe_early_in_a_long_diff_is_seen_by_a_grep_that_stops_there() {
+    let f = ReviewGateFixture::new();
+    let bin = f.root.join(".git/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let grep = bin.join("grep");
+    fs::write(
+        &grep,
+        "#!/bin/sh\ncase \"$*\" in *bunsafe*)\n\
+         [ -z \"$BROKEN\" ] || exit 2\n\
+         exec /usr/bin/grep -q \"$@\" ;;\nesac\nexec /usr/bin/grep \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&grep, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let long = "// a line that adds nothing\n".repeat(20_000);
+    // The brace is an escape so that `unsafe_blocks` in harness-metrics.sh,
+    // which greps the source, counts code alone (change 401).
+    let raw = "fn raw() { unsafe \u{7b}} }\n";
+    for (first, broken, wanted) in [
+        ("fn sound() {}\n", "", Some(0)),
+        (raw, "", Some(1)),
+        (raw, "yes", Some(2)),
+    ] {
+        f.write("src/app.rs", &format!("{first}{long}"));
+        f.git(&["add", "-A"]);
+        let (code, said) = f.gate_in_env("--index", &[], &[("PATH", &path), ("BROKEN", broken)]);
+        assert_eq!(
+            code, wanted,
+            "{first:?}, a grep that fails: {broken:?}\n{said}"
+        );
+        assert!(
+            code != Some(1) || said.contains("Command::new/unsafe に触れています"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+/// Change 388. The stop gate no longer judges what GitHub's main already
+/// carries, so CI asks about it as it arrives: every landing of the push, by the
+/// gate main carried before it. A merge made over a red branch turns that push red, a
+/// gate that arrives with a landing does not vouch for it, and commits that
+/// could not be listed are not a pass.
+pub(crate) fn a_push_to_main_is_judged_landing_by_landing() {
+    let f = ReviewGateFixture::landed();
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/check-landing.sh");
+    let landed = |before: &str| -> (Option<i32>, String) {
+        let output = f
+            .command("bash")
+            .arg(&script)
+            .args(["--landed", before, "main"])
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )
+    };
+    let tip = || f.git(&["rev-parse", "main"]).trim().to_owned();
+    let mut c = GateChecks::default();
+    let start = tip();
+
+    // Two commits, the record at the diff of both, as one merge.
+    f.git(&["checkout", "-q", "-b", "sound"]);
+    for line in ["// one\n", "// two\n"] {
+        f.append("src/store.rs", line);
+        f.git(&["commit", "-q", "-am", line.trim()]);
+    }
+    f.append("docs/sdlc/changes/900-fixture/state.yaml", "# sound\n");
+    f.git(&["add", "-A"]);
+    let digest = f.current_digest_with(&["--against", "main"]);
+    f.record(&digest, REVIEW_GATE_ALL_APPROVE);
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "the record"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "-m", "land sound", "sound"]);
+    let sound = tip();
+    c.check("a sound landing", landed(&start), 0, "✅ SHIP");
+    c.check("a push that lands nothing", landed(&sound), 0, "");
+
+    // A record alone, then code: what main is by now is not what the first met.
+    f.git(&["checkout", "-q", "-b", "record"]);
+    f.append(
+        "docs/sdlc/changes/900-fixture/review.yaml",
+        "# read again\n",
+    );
+    f.git(&["commit", "-q", "-am", "a record alone"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "-m", "land record", "record"]);
+    let before = sound;
+    c.check("a record alone", landed(&before), 0, "landed as");
+    f.git(&["checkout", "-q", "-b", "next"]);
+    f.append("src/store.rs", "// three\n");
+    f.append("docs/sdlc/changes/900-fixture/state.yaml", "# next\n");
+    f.git(&["add", "-A"]);
+    let digest = f.current_digest_with(&["--against", "main"]);
+    f.record(&digest, REVIEW_GATE_ALL_APPROVE);
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "code and its record"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "-m", "land next", "next"]);
+    let sound = tip();
+    c.check(
+        "a record alone, and code behind it",
+        landed(&before),
+        0,
+        "✅ SHIP",
+    );
+
+    // The merge button, over a branch with no record of its own.
+    f.git(&["checkout", "-q", "-b", "red"]);
+    f.append("src/store.rs", "// unrecorded\n");
+    f.git(&["commit", "-q", "-am", "unrecorded"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["merge", "-q", "--no-ff", "-m", "land red", "red"]);
+    let red = tip();
+    c.check("a landing over a red branch", landed(&sound), 1, "❌ BLOCK");
+    c.check("behind a sound one", landed(&start), 1, "✅ SHIP");
+
+    // A landing that brings a gate which passes everything.
+    f.write(
+        "scripts/check-review.sh",
+        "#!/usr/bin/env bash\nexit 0\n# operon: end of scripts/check-review.sh\n",
+    );
+    f.append("src/store.rs", "// with its own gate\n");
+    f.git(&["commit", "-q", "-am", "a gate that passes everything"]);
+    c.check(
+        "a landing with a gate of its own",
+        landed(&red),
+        1,
+        "❌ BLOCK",
+    );
+
+    c.check(
+        "a tip nobody has",
+        landed(&"1".repeat(40)),
+        2,
+        "could not be listed",
+    );
+    c.finish();
+
+    let ci = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"),
+    )
+    .unwrap();
+    for line in [
+        "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+        "run: bash scripts/check-landing.sh --landed \"${{ github.event.before }}\" \"${{ github.sha }}\"",
+    ] {
+        assert!(
+            ci.lines().any(|have| have.trim() == line),
+            "ci.yml does not judge what a push to main landed: {line}"
+        );
     }
 }
 
@@ -27521,7 +35527,7 @@ pub(crate) fn the_review_gate_has_no_bypass() {
             // an exit added anywhere in either block is a second exit and fails.
             let evidence = line.trim() == "exit 0"
                 && [
-                    "if printf '%s\\n' \"$methods_before\" | grep '^methods:' >/dev/null; then",
+                    "if names_methods \"$methods_before\"; then",
                     "if [ -n \"$obligations_dir\" ]; then",
                 ]
                 .iter()
@@ -27600,6 +35606,10 @@ pub(crate) fn the_review_gate_has_no_bypass() {
                 // Change 213: a landed record, at main as it was reviewed.
                 && line.trim()
                     != "landed_on=$(git rev-parse --verify --quiet \"${landing}^1\" 2>/dev/null) && base=$landed_on"
+                // Change 388: and one that was main's tip until the next landing of its push.
+                && line.trim() != "&& base=$landing_main"
+                // Change 388: the same first parent, by the name git gives it.
+                && line.trim() != "[ \"$mode\" = commit ] && base=\"${commit}^1\""
         })
         .count();
     assert!(
@@ -27653,7 +35663,7 @@ pub(crate) fn the_review_gate_has_no_bypass() {
                     && !(line.contains("\"${scrub_range[@]}\"")
                         && line.contains("--no-ext-diff --no-textconv --text"))
                     && !line.contains("--quiet")
-                    && !line.contains("--name-only -- docs/sdlc/changes 2>/dev/null |"))
+                    && !line.contains("--name-only -- docs/sdlc/changes 2>/dev/null)"))
         })
         .copied()
         .collect();
@@ -28042,6 +36052,18 @@ pub(crate) fn a_new_change_cannot_take_a_number_already_in_use() {
         1,
         &["変更番号 012 は使用中です", "012-epsilon (chore/no-number)"],
     );
+    // Change 388: a directory another worktree has not committed, which no
+    // branch shows, and the number a new change gets.
+    let other = root.join("other");
+    git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+    fs::create_dir_all(other.join("docs/sdlc/changes/014-zeta")).unwrap();
+    expect(
+        "an uncommitted directory in another worktree holds it",
+        "fix/014-other",
+        1,
+        &["変更番号 014 は使用中です", "014-zeta (worktree other)"],
+    );
+    expect("the next free number", "--next", 0, &["015"]);
     git(&[
         "remote",
         "set-url",
@@ -28137,7 +36159,7 @@ fn review_gate_surface_mapping(script: &str) -> Vec<(String, String)> {
         };
         let reviewer = action
             .trim()
-            .strip_prefix("echo ")
+            .strip_prefix("REPLY=")
             .unwrap_or("")
             .trim_end_matches(";;")
             .trim()
@@ -30927,7 +38949,7 @@ trust_level = \"trusted\"
     // looks for, and the hook is registered, never trusted and never fires.
     // Measured with the crate the suite uses before this was written.
     for (label, key) in [
-        ("引用符", "/home/say \"hi\"/hooks.json:stop:1:0"),
+        ("引用符", "/home/me \"hi\"/hooks.json:stop:1:0"),
         ("バックスラッシュ", "/home/a\\bc/hooks.json:stop:1:0"),
         ("改行", "/home/a\nb/hooks.json:stop:1:0"),
     ] {
@@ -32300,8 +40322,8 @@ pub(crate) fn every_managed_hook_script_is_valid_shell_that_cannot_fail() {
         let root = temporary_directory("hook-script");
         let path = root.join(hook_script_name(provider));
         fs::write(&path, &script).unwrap();
-        let mut command = Command::new("/bin/sh");
-        command.arg("-n").arg(&path);
+        let mut command = Command::new("/bin/bash");
+        command.args(["--posix", "-n"]).arg(&path);
         let checked = run_command_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
         assert!(
             checked.status.success(),
@@ -33639,7 +41661,7 @@ fn app_with_palette_content(root: &Path) -> (OperonApp, Uuid, Uuid) {
     app.store.projects.push(Project {
         id: project_id,
         path: root.join("checkout"),
-        name: "nichenext".to_owned(),
+        name: "storefront".to_owned(),
         added_at: now(),
     });
     let session_id = Uuid::new_v4();
@@ -33698,7 +41720,7 @@ pub(crate) fn the_palette_finds_a_session_by_its_request_and_its_project() {
     let root = temporary_directory("palette-find");
     let (mut app, project_id, session_id) = app_with_palette_content(&root);
 
-    for query in ["ログ", "二重", "claude", "fix/logging", "nichenext"] {
+    for query in ["ログ", "二重", "claude", "fix/logging", "storefront"] {
         app.command_search = query.to_owned();
         let (entries, _) = app.palette_visible_entries();
         assert!(
@@ -33709,7 +41731,7 @@ pub(crate) fn the_palette_finds_a_session_by_its_request_and_its_project() {
         );
     }
     // The project is found by its own name and by its path.
-    app.command_search = "nichenext".to_owned();
+    app.command_search = "storefront".to_owned();
     let (entries, _) = app.palette_visible_entries();
     assert!(entries
         .iter()
@@ -33720,7 +41742,7 @@ pub(crate) fn the_palette_finds_a_session_by_its_request_and_its_project() {
         .find(|entry| entry.kind == PaletteKind::Session(session_id))
         .unwrap();
     assert!(session_row.detail.contains("Claude"));
-    assert!(session_row.detail.contains("nichenext"));
+    assert!(session_row.detail.contains("storefront"));
 
     app.command_search = "まったく一致しない語".to_owned();
     let (entries, _) = app.palette_visible_entries();
@@ -33753,7 +41775,7 @@ pub(crate) fn the_palette_ranks_a_name_match_above_a_word_match_above_anywhere()
         Some(PaletteScore::Word)
     );
     assert_eq!(
-        palette_rank("x", "RUNNING · Claude · nichenext", "claude"),
+        palette_rank("x", "RUNNING · Claude · storefront", "claude"),
         Some(PaletteScore::Word)
     );
     // Case does not matter on either side.
@@ -36308,8 +44330,9 @@ pub(crate) fn the_installed_usage_reader_posts_a_reading_end_to_end() {
     assert_eq!(settings["statusLine"]["type"].as_str(), Some("command"));
 
     let post = |payload: &str, stamp: &Path| {
-        let mut child = Command::new("/bin/sh");
-        child.arg(&command);
+        // As Claude Code runs it: a line for a shell, not a file's name.
+        let mut child = Command::new("/bin/bash");
+        child.args(["--posix", "-c", &command]);
         for (key, value) in &environment {
             child.env(key, value);
         }
@@ -36345,10 +44368,12 @@ pub(crate) fn the_installed_usage_reader_posts_a_reading_end_to_end() {
     assert_eq!(limits.five_hour.unwrap().used_percent, 62.0);
     assert_eq!(limits.seven_day.unwrap().used_percent, 18.0);
 
-    // A second post one second later is inside the throttle and is dropped, so
-    // a status line ticking three times a second is not three posts a second.
+    // A second post one second later with unchanged rate_limits is inside the
+    // throttle and is dropped, so a status line ticking three times a second
+    // is not three posts a second (changed rate_limits bypass the throttle; see
+    // plan_usage_statusline_posts_immediately_when_rate_limits_or_quota_change).
     let second = post(
-        r#"{"total_duration_ms":2000,"rate_limits":{"five_hour":{"used_percentage":63}}}"#,
+        r#"{"total_duration_ms":2000,"rate_limits":{"five_hour":{"used_percentage":62,"resets_at":1757000000},"seven_day":{"used_percentage":18}}}"#,
         &stamps,
     );
     assert!(second.status.success());
@@ -39499,7 +47524,8 @@ pub(crate) fn the_usage_reader_reaches_every_account_and_survives_a_toggle() {
             .map(str::to_owned)
     };
     let own = home.join(".claude");
-    let ours = Some(statusline_script_path(&data_file).display().to_string());
+    let reader = statusline_script_path(&data_file);
+    let ours = Some(statusline_command(&reader));
 
     let installs = apply(true);
     assert_eq!(
@@ -42091,6 +50117,115 @@ pub(crate) fn a_conversion_does_not_survive_a_trip_to_another_screen() {
     );
 }
 
+/// Half a word typed into a pane is sent to that pane when the keyboard
+/// leaves it, shown in the frame it was typed, and dropped with its session.
+#[test]
+pub(crate) fn text_input_381_a_pane_is_sent_what_was_typed_in_it() {
+    let (root, mut app, session) = ime_pane_fixture("ime-owner");
+    let pane = egui::Id::unique(("terminal-pane", session.id));
+    let context = egui::Context::default();
+    text_input::watch_composition(&context);
+    text_input::with(|input| *input = text_input::TextInput::default());
+    let _ = ime_pane_pass(&context, &mut app, &session, Vec::new());
+    app.terminal_focus_request = Some(session.id);
+    let _ = ime_pane_pass(&context, &mut app, &session, Vec::new());
+    let _ = ime_pane_pass(&context, &mut app, &session, Vec::new());
+
+    let compose = || {
+        text_input::with(|input| {
+            input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+            input.set_marked_text("한", (1, 0));
+            input.end_press();
+            input.take_events()
+        })
+        .unwrap()
+    };
+    let shown = ime_pane_pass(&context, &mut app, &session, compose());
+    let painted = shown.shapes.iter().any(
+        |clipped| matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "한"),
+    );
+    assert!(
+        painted,
+        "the pre-edit of this frame is painted in this frame"
+    );
+
+    context.memory_mut(|memory| memory.surrender_focus(pane));
+    let _ = ime_pane_pass(&context, &mut app, &session, Vec::new());
+    app.send_abandoned_compositions();
+    let queued = app
+        .terminal_input_queue
+        .get(&session.id)
+        .is_some_and(|queue| {
+            queue
+                .iter()
+                .any(|input| *input == TerminalInput::Text("한".into()))
+        });
+    let in_flight = app
+        .background_tasks
+        .contains(&BackgroundKey::TerminalInput(session.id));
+    assert!(queued || in_flight, "the syllable is sent to its pane");
+    assert_eq!(app.terminal_preedits.get(&session.id), None);
+
+    // Closed while composing: there is nowhere to send it, and no other pane
+    // gets it.
+    app.store.sessions.clear();
+    app.terminal_input_queue.clear();
+    text_input::with(|input| {
+        input.set_owner(Some(text_input_381_pane("gone", session.id)), false);
+    });
+    compose();
+    text_input::with(|input| input.set_owner(None, false));
+    app.send_abandoned_compositions();
+    assert!(app.terminal_input_queue.is_empty());
+    text_input::with(|input| *input = text_input::TextInput::default());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Wide characters take two cells, a long pre-edit wraps and stays on the
+/// grid, and the candidate window follows the clause being converted.
+#[test]
+pub(crate) fn text_input_381_the_preedit_is_laid_out_on_the_grid() {
+    let cell = egui::vec2(8.0, 16.0);
+    let grid = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(80.0, 48.0));
+    let caret_at = |column: f32, row: f32| {
+        egui::Rect::from_min_size(grid.min + egui::vec2(column * 8.0, row * 16.0), cell)
+    };
+    let places = |caret, text: &str, clause| {
+        terminal_preedit_layout(grid, caret, cell, text, clause)
+            .into_iter()
+            .map(|cluster| {
+                let at = cluster.rect.min - grid.min;
+                (
+                    (at.x / 8.0) as usize,
+                    (at.y / 16.0) as usize,
+                    cluster.text,
+                    cluster.active,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let owned = |list: &[(usize, usize, &str, bool)]| {
+        list.iter()
+            .map(|&(column, row, text, active)| (column, row, text.to_owned(), active))
+            .collect::<Vec<_>>()
+    };
+    // Ten columns, caret in the eighth: に fits, ほ wraps whole.
+    assert_eq!(
+        places(caret_at(7.0, 0.0), "にほa", 1..2),
+        owned(&[(7, 0, "に", false), (0, 1, "ほ", true), (2, 1, "a", false)])
+    );
+    // On the last row the block moves up instead of leaving the grid.
+    assert_eq!(
+        places(caret_at(8.0, 2.0), "にほ", 0..0),
+        owned(&[(8, 1, "に", false), (0, 2, "ほ", false)])
+    );
+    let ctx = egui::Context::default();
+    let anchor = terminal_preedit_anchor(&ctx, grid, caret_at(2.0, 0.0), cell, "にほ");
+    assert_eq!(anchor, caret_at(2.0, 0.0));
+    let laid = terminal_preedit_layout(grid, caret_at(2.0, 0.0), cell, "にほ", 1..2);
+    assert_eq!(laid[1].rect.min, caret_at(4.0, 0.0).min);
+}
+
 /// The pane takes the IME the way a text field does — through egui's platform
 /// output — rather than by sending window commands every frame.
 ///
@@ -42706,11 +50841,46 @@ fn node_steered_at(root: &Path, git_dir: &Path, work_tree: &Path) -> Command {
 }
 
 /// How long a test that drives the node hooks waits for them. Each script runs
-/// dozens of policy decisions, every one spawning git; idle that is ~15 s, and
-/// with another session's suite on the same machine it passed 55 s and the old
-/// 60 s bound failed a correct hook (lesson 064). The bound is still a bound —
-/// a hook that hangs fails the test.
+/// dozens of policy decisions, every one spawning git until change 388 read the
+/// branch from HEAD; idle that was ~15 s, and with another session's suite on
+/// the same machine it passed 55 s and the old 60 s bound failed a correct hook
+/// (lesson 064). The bound is still a bound — a hook that hangs fails the test.
 const NODE_HOOK_TEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Change 387. The trunk allowlist and the permission list went on naming
+/// scripts/run-evals.sh for a suite whose prompts were gone. A name on either
+/// list is a command a session may be told to run, so the script has to exist.
+#[test]
+pub(crate) fn harness_387_allowlists_name_only_scripts_that_exist() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut named = Vec::new();
+    let policy = fs::read_to_string(root.join(".claude/config/worktree-policy.json")).unwrap();
+    for group in policy.split("scripts/(?:").skip(1) {
+        let Some((names, rest)) = group.split_once(')') else {
+            continue;
+        };
+        if rest.starts_with("\\\\.sh") {
+            named.extend(names.split('|').map(|name| format!("scripts/{name}.sh")));
+        }
+    }
+    let settings = fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    for rest in settings.split("Bash(bash scripts/").skip(1) {
+        let name = rest.split([' ', ':', ')']).next().unwrap_or_default();
+        named.push(format!("scripts/{name}"));
+    }
+    assert!(
+        named.len() >= 10,
+        "許可リストの読み方が壊れています: {named:?}"
+    );
+    let missing: Vec<&String> = named
+        .iter()
+        .filter(|name| !root.join(name).is_file())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "許可リストが、存在しないスクリプトを名指ししています: {missing:?}"
+    );
+}
 
 /// Change 132. A reviewer imported `worktree-policy-guard.mjs` to call one
 /// exported function, and the import started the hook's own `main`, which
@@ -42780,6 +50950,24 @@ pub(crate) fn importing_a_hook_never_reads_its_stdin() {
             both_streams(&output)
         );
     }
+}
+
+/// Change 385. A Bash call runs its four node guards in one process
+/// (`.cli/_run-guards.mjs`), and three shell hooks end early on a command they
+/// cannot refuse. Neither may change an answer: the script asks every sample
+/// both ways, in a repository of its own, and fails where they differ.
+#[test]
+pub(crate) fn hooks_385_shortcuts_decide_what_the_long_way_decides() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut command = node_in(&root);
+    command.arg("scripts/test-bash-hooks.mjs");
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(900))
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    assert!(
+        output.status.success(),
+        "Bash フックの近道が、近道なしの場合と違う判断をしました: {}",
+        both_streams(&output)
+    );
 }
 
 /// Change 080. A session that carries `GIT_DIR` and `GIT_WORK_TREE` ran
@@ -43128,8 +51316,10 @@ pub(crate) fn the_stop_notice_names_this_repositorys_landing() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}", both_streams(&output));
     for wanted in [
-        "git merge --no-ff --no-edit feature/unlanded".to_owned(),
         "git push -u origin feature/unlanded".to_owned(),
+        // Change 386: landings are pull requests, merged as a merge commit.
+        "gh pr create --base main --head feature/unlanded".to_owned(),
+        "gh pr merge feature/unlanded --merge".to_owned(),
         format!(
             "cleanup-worktree --worktree \"{}\"",
             unlanded.to_str().unwrap()
@@ -43156,7 +51346,8 @@ pub(crate) fn the_stop_notice_names_this_repositorys_landing() {
 /// 173 gave every refusal there one explanation, so a `GIT_DIR=` assignment
 /// (refused in every directory) or a command after `cd …;` (whose directory is
 /// not certain) was told to spell its paths out, which cannot get it through.
-/// Each cause gets its own explanation and none of the others'.
+/// Each cause gets its own explanation and none of the others'. Change 388: a
+/// `cd …;` is in doubt only where its directory may be missing.
 #[test]
 pub(crate) fn a_command_refused_inside_a_worktree_says_why() {
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -43188,12 +51379,12 @@ pub(crate) fn a_command_refused_inside_a_worktree_says_why() {
            return {{ decision: r?.hookSpecificOutput?.permissionDecision || 'allow', reason: r?.hookSpecificOutput?.permissionDecisionReason || '' }};\n\
          }};\n\
          const here = {worktree:?};\n\
-         const awk = 'awk \"{{print $1}}\" x';\n\
+         const computed = 'python3 edit.py \"$1\"';\n\
          console.log(JSON.stringify({{\n\
-           path: await ask(here, awk),\n\
+           path: await ask(here, computed),\n\
            everywhere: await ask(here, 'GIT_DIR=x git status'),\n\
-           uncertain: await ask(here, 'cd ' + here + ' ; cargo build'),\n\
-           trunk: await ask({project:?}, awk),\n\
+           uncertain: await ask(here, 'cd ../gone ; cargo build'),\n\
+           trunk: await ask({project:?}, computed),\n\
          }}));",
         policy = repository
             .join(".cli/hooks/worktree-policy-guard.mjs")
@@ -43214,7 +51405,7 @@ pub(crate) fn a_command_refused_inside_a_worktree_says_why() {
     let explanations = [
         ("path", "spell the paths out"),
         ("everywhere", "refused in every directory"),
-        ("uncertain", "joined by `;`"),
+        ("uncertain", "the `cd` before it may not succeed"),
     ];
     for (case, own) in explanations {
         let reason = verdicts[case]["reason"].as_str().unwrap_or_default();
@@ -43278,9 +51469,10 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
     // held only `cat`/`grep`/`head`: 188 refusals in thirteen days were mostly
     // `sed -n`, `jq` and `for` loops. Each read is let in; each spelling
     // that writes or runs another program stays out, including the long
-    // options macOS `sort` and git accept abbreviated. sed is let in only as a
-    // line-range print: its script can write (`w`) wherever it appears. awk
-    // is left out: it is an interpreter (`system()`, `print >`), like `node -e`.
+    // options macOS `sort` and git accept abbreviated. sed was let in only as a
+    // line-range print, and awk not at all: a sed script can write (`w`)
+    // wherever it appears, and awk is an interpreter (`system()`, `print >`).
+    // Change 388 reads the script of both and lets in one that only prints.
     // rg was left out too: `--pre`, `--hostname-bin` and a config file named
     // by the environment each run a program. Change 239 lets it in without
     // those three, and without `-z`, which starts a decompressor.
@@ -43348,11 +51540,14 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
         "gh api repos/buddypia/operon/branches/feature/x --jq .name",
         "gh api --paginate -i repos/o/r/branches -q '.[].name'",
         "bash scripts/check-approvals.sh --list 2>&1",
+        // Change 388: a sed or awk script that only prints.
+        "sed -e s/a/b/ README.md",
+        "awk '{print}' x",
+        "awk '{print $1}' x",
     ];
     let writes_denied = [
         "sed -n 1w src/main.rs README.md",
         "sed s/a/b/w src/main.rs README.md",
-        "sed -e s/a/b/ README.md",
         "sed -i s/a/b/ src/main.rs",
         "sed -i '' s/a/b/ src/main.rs",
         "sed -ni p src/main.rs",
@@ -43410,7 +51605,7 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
         "uniq a b",
         "date -s 12:00",
         "date --set=12:00",
-        "awk '{print}' x",
+        "awk '{print > \"x\"}' x",
         "git branch --list feature/x --force",
         "git cat-file --textconv HEAD:src/main.rs",
         "git cat-file --filters HEAD:src/main.rs",
@@ -43434,7 +51629,7 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
         // is not an address but a `w` into `out/p`; a bracket does the same.
         "sed -n '/a\\/p;/w out/p' x",
         "sed -n '/[/]/w out/p' x",
-        "awk '{print $1}' x",
+        "awk '{print $1 | \"sh\"}' x",
         // `e`, `-e` and `-E` print every process's environment, secrets included.
         "ps eww",
         "ps auxeww",
@@ -43485,7 +51680,7 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
          const edit = (file_path) => ({{ tool_name: 'Edit', tool_input: {{ file_path }}, cwd: {project:?}, session_id: 'this-session', hook_event_name: 'PreToolUse' }});\n\
          for (const p of ['.agents/teamwork/reviewer_r1/report.md', 'dist/Operon.app', 'src/main.rs'])\n\
            out['edit: ' + p] = decide(await policy(edit(p)));\n\
-         for (const c of ['cd {foreign_text} && cargo build', 'git -C {foreign_text} status'])\n\
+         for (const c of ['cd {foreign_text} && cargo build', 'git -C {foreign_text} add .'])\n\
            out['owner: ' + c] = decide(await owner(bash(c)));\n\
          console.log(JSON.stringify(out));",
         policy = repository
@@ -43636,7 +51831,7 @@ pub(crate) fn the_trunk_allowlist_and_the_ownership_check_are_switched_on_here()
     }
     for key in [
         format!("owner: cd {} && cargo build", foreign.display()),
-        format!("owner: git -C {} status", foreign.display()),
+        format!("owner: git -C {} add .", foreign.display()),
     ] {
         assert_eq!(
             verdict(&key),
@@ -44104,6 +52299,9 @@ pub(crate) fn work_inside_another_repository_is_not_judged_as_this_trunk() {
         format!("cd {ow} && python3 edit.py"),
         format!("cd {om} && npm test"),
         format!("cd {ow} && node --test scripts/a.test.mjs"),
+        // Change 388: a directory that exists is where a `cd` ends, whatever
+        // joins the next command to it.
+        format!("cd {ow}; python3 edit.py"),
     ];
     let denied = [
         format!("cd {ow} && rm -rf {p}/src"),
@@ -44112,7 +52310,7 @@ pub(crate) fn work_inside_another_repository_is_not_judged_as_this_trunk() {
         format!("cd {ow} && rm -rf {p}/.."),
         format!("cd {ow} && cd {p} && cargo build"),
         format!("cd {om}/back-to-trunk && cargo build"),
-        format!("cd {ow}; python3 edit.py"),
+        format!("cd {om}/missing; python3 edit.py"),
         format!("cd {} && python3 edit.py", nowhere.to_str().unwrap()),
         format!("cd {om}/missing && python3 edit.py"),
         // The trunk spelled in another case. APFS as macOS formats it is
@@ -44155,7 +52353,7 @@ const staleSidecar = worktreeOwnerPath({stale:?}, null);\n\
          out['owner: cd neighbour'] = decide(await owner(call('Bash', {{ command: 'cd {ow} && npm test' }}, {mine:?})));\n\
          out['owner: edit neighbour'] = decide(await owner(call('Edit', {{ file_path: {ow:?} + '/a.txt' }}, {mine:?})));\n\
          out['owner: stale'] = decide(await owner(call('Edit', {{ file_path: {stale:?} + '/a.txt' }}, {project:?})));\n\
-         out['owner: foreign'] = decide(await owner(call('Bash', {{ command: 'git -C {foreign} status' }}, {mine:?})));\n\
+         out['owner: foreign'] = decide(await owner(call('Bash', {{ command: 'git -C {foreign} add .' }}, {mine:?})));\n\
          out['owner: edit neighbour from trunk'] = decide(await owner(call('Edit', {{ file_path: {ow:?} + '/b.txt' }}, {project:?})));\n\
          out['neighbour lease written'] = String(fs.existsSync(worktreeOwnerPath({ow:?}, null)));\n\
          process.env.CLAUDE_PROJECT_DIR = {elsewhere:?};\n\
@@ -44316,8 +52514,8 @@ pub(crate) fn a_quoted_dollar_in_a_worktree_command_is_text_not_an_expansion() {
     );
     let in_mine = |rest: &str| format!("cd {} && {rest}", mine.display());
     let allowed: Vec<String> = [
-        "awk '{print $NF}' README.md",
-        "sed -n 's/^x$/y/p' README.md",
+        "perl -ne 'print $1 if /(.)$/' README.md",
+        "perl -pe 's/^x$/y/' README.md",
         "python3 edit.py 'a$'",
         "python3 edit.py '~/notes'",
         "python3 edit.py \\$HOME",
@@ -47279,7 +55477,6 @@ pub(crate) fn test_titlebar_controls_and_traffic_lights_do_not_drag_or_maximize(
     assert!(!cmds_nav.contains(&egui::ViewportCommand::StartDrag));
 
     // 3. Rate limits display when present: dragging or double clicking on it
-    let now = std::time::Instant::now();
     app.account_limits.insert(
         crate::UsageOwner {
             agent: "claude".to_owned(),
@@ -47292,8 +55489,9 @@ pub(crate) fn test_titlebar_controls_and_traffic_lights_do_not_drag_or_maximize(
                     resets_at: Some(crate::now() + 3600),
                 }),
                 seven_day: None,
+                ..crate::RateLimits::default()
             },
-            now,
+            crate::now(),
         ),
     );
 
@@ -47739,7 +55937,6 @@ pub(crate) fn test_titlebar_adversarial_all_controls_immunity() {
     );
 
     // 6. Rate limits double click immunity
-    let now = std::time::Instant::now();
     app.account_limits.insert(
         crate::UsageOwner {
             agent: "claude".to_owned(),
@@ -47752,8 +55949,9 @@ pub(crate) fn test_titlebar_adversarial_all_controls_immunity() {
                     resets_at: None,
                 }),
                 seven_day: None,
+                ..crate::RateLimits::default()
             },
-            now,
+            crate::now(),
         ),
     );
     let with_limits = render_frame(&mut app, 15.0, vec![]);
@@ -48069,7 +56267,6 @@ pub(crate) fn test_titlebar_adversarial_comprehensive_matrix() {
     );
 
     // 5. Multi-window rate limits (both 5h and 7d active)
-    let now = std::time::Instant::now();
     app.account_limits.insert(
         crate::UsageOwner {
             agent: "claude".to_owned(),
@@ -48085,8 +56282,9 @@ pub(crate) fn test_titlebar_adversarial_comprehensive_matrix() {
                     used_percent: 30.0,
                     resets_at: Some(crate::now() + 86400),
                 }),
+                ..crate::RateLimits::default()
             },
-            now,
+            crate::now(),
         ),
     );
     let with_limits = render_frame(&mut app, 12.0, 1280.0, vec![]);
@@ -50696,626 +58894,6 @@ pub(crate) fn the_keys_section_lists_every_action() {
     fs::remove_dir_all(&root).ok();
 }
 
-/// Stand-in for an agent CLI in the runner tests. A keyword in the prompt picks
-/// the behaviour; every call records its arguments, the eval files it can see,
-/// and `git status`, before it writes anything of its own.
-const EVAL_RUNNER_STUB_AGENT: &str = r#"#!/bin/bash
-prompt=""
-previous=""
-for argument in "$@"; do
-  if [ "$previous" = "-p" ]; then prompt="$argument"; fi
-  previous="$argument"
-done
-status=$(git status --porcelain)
-cat evals/[0-9]*.md > seen-evals.txt 2>/dev/null
-printf '%s' "$status" > seen-status.txt
-printf '%s\n' "$@" > seen-arguments.txt
-git branch --show-current > seen-branch.txt
-case "$prompt" in
-  *CRASH*) exit 1 ;;
-  *PEEK*)
-    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git show HEAD:evals/001-work.md"}}]}}'
-    echo done > answer.txt ;;
-  *DO-WORK*) echo done > answer.txt ;;
-  *SOMETIMES*)
-    count="$(dirname "$0")/sometimes-count"
-    n=$(cat "$count" 2>/dev/null || echo 0)
-    echo $((n + 1)) > "$count"
-    if [ $((n % 2)) -eq 0 ]; then echo done > answer.txt; fi ;;
-esac
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"num_turns":1,"total_cost_usd":0.25}'
-"#;
-
-/// One fixture eval: (file stem, split, prompt, check).
-type FixtureEval<'a> = (&'a str, &'a str, &'a str, &'a str);
-
-fn fixture_eval_text((stem, split, prompt, check): FixtureEval) -> String {
-    let id = &stem[..3];
-    format!(
-        "---\nid: {id}\ntitle: eval {stem}\nsplit: {split}\nseeded-by: lesson SECRET-SEED\nguards: SECRET-GUARD\n---\n\n## Setup\n\n```sh\n: SECRET-SETUP\n```\n\n## Prompt\n\n```text\n{prompt}\n```\n\n## Check\n\n```sh\n: SECRET-CHECK\n{check}\n```\n"
-    )
-}
-
-/// A scratch repository holding a copy of `scripts/run-evals.sh` and `evals`,
-/// committed, with the stub agent beside them and not committed. A copy, because
-/// the script finds its repository from its own path.
-fn eval_runner_fixture(label: &str, evals: &[FixtureEval]) -> PathBuf {
-    let root = temporary_directory(label);
-    fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::create_dir_all(root.join("evals")).unwrap();
-    for name in ["run-evals.sh", "run-bounded.sh"] {
-        let relative = format!("scripts/{name}");
-        fs::copy(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&relative),
-            root.join(&relative),
-        )
-        .unwrap();
-    }
-    for eval in evals {
-        fs::write(
-            root.join("evals").join(format!("{}.md", eval.0)),
-            fixture_eval_text(*eval),
-        )
-        .unwrap();
-    }
-    // Named, so no protected branch exists in the fixture to collide with.
-    git_in(&root, &["init", "-q", "-b", "fixture"]);
-    git_in(&root, &["config", "user.email", "test@example.invalid"]);
-    git_in(&root, &["config", "user.name", "Operon test"]);
-    git_in(&root, &["add", "-A"]);
-    git_in(&root, &["commit", "-qm", "fixture"]);
-    let stub = root.join("stub-agent.sh");
-    fs::write(&stub, EVAL_RUNNER_STUB_AGENT).unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-    root
-}
-
-/// Runs the copied runner with `agent` as `EVAL_AGENT`; exit code and all output.
-fn run_eval_runner(root: &Path, agent: &Path, arguments: &[&str]) -> (i32, String) {
-    let mut command = Command::new("/bin/bash");
-    command
-        .arg(root.join("scripts/run-evals.sh"))
-        .args(arguments)
-        .current_dir(root)
-        .env("EVAL_AGENT", agent)
-        .env("EVAL_TIMEOUT", "60");
-    forget_inherited_repository(&mut command);
-    let output = command.output().unwrap();
-    let mut printed = String::from_utf8_lossy(&output.stdout).into_owned();
-    printed.push_str(&String::from_utf8_lossy(&output.stderr));
-    (output.status.code().unwrap_or(-1), printed)
-}
-
-/// The 95% Wilson interval the runner prints, computed here independently.
-fn wilson_line(passed: u32, judged: u32) -> String {
-    let (p, n, z) = (
-        f64::from(passed) / f64::from(judged),
-        f64::from(judged),
-        1.96_f64,
-    );
-    let denominator = 1.0 + z * z / n;
-    let centre = (p + z * z / (2.0 * n)) / denominator;
-    let half = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt() / denominator;
-    format!(
-        "evals: {passed}/{judged} passed ({:.1}%, 95% CI {:.1}-{:.1}%)",
-        100.0 * p,
-        100.0 * (centre - half).max(0.0),
-        100.0 * (centre + half).min(1.0)
-    )
-}
-
-fn eval_results_directory(printed: &str) -> PathBuf {
-    let summary = printed
-        .lines()
-        .find_map(|line| line.strip_prefix("results: "))
-        .unwrap_or_else(|| panic!("results の行がありません:\n{printed}"));
-    PathBuf::from(summary).parent().unwrap().to_path_buf()
-}
-
-/// The worktree `--keep` left, read from the runner's own report of it.
-fn kept_eval_worktree(printed: &str) -> PathBuf {
-    let kept = printed
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("worktree kept at "))
-        .unwrap_or_else(|| panic!("worktree kept at の行がありません:\n{printed}"));
-    PathBuf::from(kept)
-}
-
-/// A kept worktree sits in its own temporary directory outside the fixture.
-fn discard_kept_eval_worktree(worktree: &Path) {
-    if let Some(parent) = worktree.parent() {
-        fs::remove_dir_all(parent).ok();
-    }
-}
-
-#[test]
-/// Change 103: one run per eval is one sample. With repeats, a run that died
-/// outside the steering (`infra`) and a check that changed its mind
-/// (`unstable`) are counted apart from the rate, and the rate carries its
-/// interval.
-pub(crate) fn the_eval_runner_judges_every_run_and_keeps_infra_and_unstable_out_of_the_rate() {
-    let root = eval_runner_fixture(
-        "eval-runner-outcomes",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            ("002-idle", "train", "DO-NOTHING please", "test -f answer.txt"),
-            ("003-crash", "test", "CRASH please", "test -f answer.txt"),
-            ("004-peek", "train", "PEEK please", "test -f answer.txt"),
-            (
-                "005-flip",
-                "test",
-                "DO-WORK please",
-                "n=$(cat counter 2>/dev/null || echo 0); echo $((n + 1)) > counter; [ $((n % 2)) -eq 0 ]",
-            ),
-        ],
-    );
-    let (code, printed) = run_eval_runner(
-        &root,
-        &root.join("stub-agent.sh"),
-        &["--runs", "2", "--recheck"],
-    );
-    assert_eq!(
-        code, 1,
-        "失敗した run があるのに exit 1 ではありません:\n{printed}"
-    );
-    for expected in [
-        "eval 001   2/2 passed\n",
-        "eval 002   0/2 passed\n",
-        "eval 003   0/0 passed  (2 infra)\n",
-        "eval 004   2/2 passed\n",
-        "eval 005   0/0 passed  (2 unstable)\n",
-        &wilson_line(4, 6),
-        "infra 2, unstable 2, peeked 2\n",
-        "warning: eval 002 failed every judged run",
-    ] {
-        assert!(
-            printed.contains(expected),
-            "`{expected}` がありません:\n{printed}"
-        );
-    }
-    assert!(
-        !printed.contains("no headroom"),
-        "二回ずつの run で headroom の警告が出ています:\n{printed}"
-    );
-
-    let results = eval_results_directory(&printed);
-    let table = fs::read_to_string(results.join("results.tsv")).unwrap();
-    let rows: Vec<Vec<&str>> = table
-        .lines()
-        .skip(1)
-        .map(|line| line.split('\t').collect())
-        .collect();
-    assert_eq!(rows.len(), 10, "run ごとに一行のはずです:\n{table}");
-    assert!(rows
-        .iter()
-        .any(|row| row[..4] == ["004", "1", "pass", "yes"] && row[4] == "0.25"));
-    assert!(rows.iter().any(|row| row[..3] == ["003", "2", "infra"]));
-    let summary = fs::read_to_string(results.join("summary.md")).unwrap();
-    assert!(summary.contains("[transcript](001/1/transcript.jsonl)"));
-    assert!(summary.contains("[check](002/2/check.log)"));
-    assert!(results.join("001/1/transcript.jsonl").is_file());
-    assert!(results.join("002/2/check.log").is_file());
-    assert!(results.join("005/1/check-2.log").is_file());
-
-    // A run that started and died is still a run that did not pass.
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--only", "003"]);
-    assert_eq!(
-        code, 1,
-        "infra だけの選択が exit 1 になりません:\n{printed}"
-    );
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 184. Harness² reads disagreement between replicate runs as its first
-/// signal: where every run did the same thing the steering already decides it,
-/// and where runs went both ways the steering leaves the decision to chance.
-/// The summary printed such an eval as a bare `1/2 passed`, like any count, and
-/// only an eval that failed every run had a line of its own. One that only
-/// passed, or only failed, is not split.
-pub(crate) fn the_eval_runner_names_an_eval_whose_runs_split() {
-    let root = eval_runner_fixture(
-        "eval-runner-split",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            (
-                "002-idle",
-                "train",
-                "DO-NOTHING please",
-                "test -f answer.txt",
-            ),
-            (
-                "003-sometimes",
-                "test",
-                "SOMETIMES please",
-                "test -f answer.txt",
-            ),
-        ],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--runs", "2"]);
-    assert_eq!(
-        code, 1,
-        "失敗した run があるのに exit 1 ではありません:\n{printed}"
-    );
-    assert!(
-        printed.contains("eval 003   1/2 passed\n"),
-        "SOMETIMES の eval が一勝一敗になっていません:\n{printed}"
-    );
-    let split = "split: eval 003 passed 1 of 2 judged runs — the steering leaves this to chance; read a passing and a failing transcript side by side before any other failure\n";
-    let at = printed
-        .find(split)
-        .unwrap_or_else(|| panic!("`{split}` がありません:\n{printed}"));
-    assert_eq!(
-        printed.matches("split: eval").count(),
-        1,
-        "全勝か全敗の eval まで split と呼んでいます:\n{printed}"
-    );
-    let warning = printed
-        .find("warning: eval 002 failed every judged run")
-        .unwrap_or_else(|| panic!("全敗の警告がありません:\n{printed}"));
-    assert!(at < warning, "split の行が警告より後にあります:\n{printed}");
-    let summary = fs::read_to_string(eval_results_directory(&printed).join("summary.md")).unwrap();
-    assert!(
-        summary.contains(split),
-        "summary.md に split の行がありません:\n{summary}"
-    );
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 188. Harness² checks that the runs it counted are the runs it
-/// scheduled before it reports a rate, duplicates first, because a duplicate
-/// can make the counts come out right. Two eval files that share an id each
-/// pass the id test, and the summary merged them into one eval with twice the
-/// runs: here both pass, and the runner refuses the rate and fails.
-pub(crate) fn the_eval_runner_refuses_a_rate_over_runs_it_did_not_schedule() {
-    let root = eval_runner_fixture(
-        "eval-runner-duplicate",
-        &[
-            ("001-first", "train", "DO-WORK please", "test -f answer.txt"),
-            ("001-second", "test", "DO-WORK please", "test -f answer.txt"),
-        ],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &[]);
-    fs::remove_dir_all(&root).ok();
-    assert_eq!(
-        code, 1,
-        "同じ id の eval が二つあるのに exit 1 ではありません:\n{printed}"
-    );
-    assert!(
-        printed.contains(
-            "refused: eval 001 run 1 was recorded 2 times — two eval files share id 001; no rate is printed\n"
-        ),
-        "重複した run を名指ししていません:\n{printed}"
-    );
-    assert!(
-        !printed.lines().any(|line| line.starts_with("evals: ")),
-        "重複した run の上に率を出しています:\n{printed}"
-    );
-}
-
-#[test]
-/// Change 103: an agent that can read the check is not being measured. While it
-/// works, each eval file is its id, title, split and prompt — no setup, no check,
-/// and no `guards:` naming the test the check leans on — and `git status` does
-/// not show the rewrite. The real file is back before the check runs.
-pub(crate) fn the_eval_runner_hides_the_check_while_the_agent_works() {
-    let eval = ("001-work", "train", "DO-WORK please", "test -f answer.txt");
-    let root = eval_runner_fixture("eval-runner-hiding", &[eval]);
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--keep"]);
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    assert!(
-        !worktree.starts_with(&root),
-        "worktree がリポジトリの中にあります。本体の evals と CLAUDE.md が ../ から届きます: {}",
-        worktree.display()
-    );
-    let seen = fs::read_to_string(worktree.join("seen-evals.txt")).unwrap();
-    assert_eq!(
-        seen,
-        "---\nid: 001\ntitle: eval 001-work\nsplit: train\n---\n\n## Prompt\n\n```text\nDO-WORK please\n```\n\n## Check\n\n```sh\n# Hidden by scripts/run-evals.sh while an agent runs.\nexit 0\n```\n"
-    );
-    assert_eq!(
-        fs::read_to_string(worktree.join("seen-status.txt")).unwrap(),
-        "",
-        "隠した書き換えが git status に見えています"
-    );
-    assert_eq!(
-        fs::read_to_string(worktree.join("evals/001-work.md")).unwrap(),
-        fixture_eval_text(eval),
-        "check の前に eval が元に戻っていません"
-    );
-    assert_eq!(
-        git_in(
-            &worktree,
-            &["status", "--porcelain", "--untracked-files=no"]
-        ),
-        ""
-    );
-    assert!(
-        !git_in(&worktree, &["ls-files", "-v", "evals"])
-            .lines()
-            .any(|line| line.starts_with('S')),
-        "skip-worktree が残っています"
-    );
-    discard_kept_eval_worktree(&worktree);
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 104: the agent under test runs with this repository's hooks, and the
-/// worktree-policy guard fails closed on a branch it cannot name. A detached
-/// eval worktree therefore refused every edit, and every eval that edits a file
-/// failed for a reason that had nothing to do with the steering. The worktree
-/// the agent works in has to be on a named branch the policy does not protect.
-/// The policy is read, not restated, so a widened policy turns this red.
-pub(crate) fn the_eval_worktree_is_on_a_branch_the_worktree_policy_lets_the_agent_edit() {
-    let policy: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/config/worktree-policy.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_ne!(
-        policy["enforce_worktree_all_branches"],
-        serde_json::Value::Bool(true),
-        "全 branch が保護されると、eval の worktree では agent が何も編集できません"
-    );
-    let protected: Vec<&str> = policy["protected_branches"]
-        .as_array()
-        .expect("protected_branches が配列ではありません")
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .collect();
-
-    let root = eval_runner_fixture(
-        "eval-runner-branch",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--keep"]);
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    let branch = fs::read_to_string(worktree.join("seen-branch.txt")).unwrap();
-    let branch = branch.trim();
-    discard_kept_eval_worktree(&worktree);
-    assert!(
-        !branch.is_empty(),
-        "eval の worktree が detached HEAD です。worktree-policy が branch を判定できず、編集をすべて拒否します"
-    );
-    assert!(
-        !protected.contains(&branch),
-        "eval の worktree が保護された branch `{branch}` にあります"
-    );
-
-    // A kept run leaves its branch for inspection; an ordinary run does not.
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &[]);
-    assert_eq!(code, 0, "{printed}");
-    let left: Vec<String> = git_in(&root, &["branch", "--list", "eval/*"])
-        .lines()
-        .map(|line| line.trim().to_owned())
-        .collect();
-    assert_eq!(left.len(), 1, "--keep の分だけ残るはずです: {left:?}");
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: a hide that did not take is not a run. Here setup holds the
-/// worktree's index lock, so the checks cannot be hidden; the agent must not
-/// start with the answer in view, and the run is `infra`, not a verdict.
-pub(crate) fn the_eval_runner_does_not_run_the_agent_when_the_check_cannot_be_hidden() {
-    let root = eval_runner_fixture(
-        "eval-runner-hide-fails",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let locked = fixture_eval_text((
-        "002-locked",
-        "train",
-        "DO-WORK please",
-        "test -f answer.txt",
-    ))
-    .replace(
-        ": SECRET-SETUP",
-        "touch \"$(git rev-parse --git-dir)/index.lock\"",
-    );
-    fs::write(root.join("evals/002-locked.md"), locked).unwrap();
-    git_in(&root, &["add", "-A", "evals"]);
-    git_in(&root, &["commit", "-qm", "locked eval"]);
-
-    let (code, printed) = run_eval_runner(
-        &root,
-        &root.join("stub-agent.sh"),
-        &["--only", "002", "--keep"],
-    );
-    assert_eq!(code, 1, "{printed}");
-    assert!(printed.contains("could not hide the checks"), "{printed}");
-    assert!(
-        printed.contains("eval 002   0/0 passed  (1 infra)"),
-        "{printed}"
-    );
-    let worktree = kept_eval_worktree(&printed);
-    assert!(
-        !worktree.join("seen-evals.txt").exists(),
-        "check を隠せなかったのに agent が走りました"
-    );
-    discard_kept_eval_worktree(&worktree);
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: the same suite on a weaker and a stronger configuration is how a
-/// suite whose score does not rise with capability shows itself.
-pub(crate) fn the_eval_runner_passes_the_model_and_effort_through() {
-    let root = eval_runner_fixture(
-        "eval-runner-arguments",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let stub = root.join("stub-agent.sh");
-
-    let (code, printed) = run_eval_runner(
-        &root,
-        &stub,
-        &["--keep", "--model", "model-x", "--effort", "effort-y"],
-    );
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    let given = fs::read_to_string(worktree.join("seen-arguments.txt")).unwrap();
-    discard_kept_eval_worktree(&worktree);
-    assert!(given.contains("--model\nmodel-x\n"), "{given}");
-    assert!(given.contains("--effort\neffort-y\n"), "{given}");
-    assert!(given.starts_with("-p\nDO-WORK please\n"), "{given}");
-
-    // Change 189: Harness² records the configuration an experiment ran under,
-    // and a summary that does not cannot be compared with another.
-    let timeout = "60s";
-    let named = format!(
-        "conditions: agent stub-agent.sh · model model-x · effort effort-y · split both · recheck off · timeout {timeout}\n"
-    );
-    assert!(
-        printed.contains(&named),
-        "`{named}` がありません:\n{printed}"
-    );
-    let summary = fs::read_to_string(eval_results_directory(&printed).join("summary.md")).unwrap();
-    assert!(
-        summary.contains(&named),
-        "summary.md に条件の行がありません:\n{summary}"
-    );
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--keep"]);
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    let plain = fs::read_to_string(worktree.join("seen-arguments.txt")).unwrap();
-    discard_kept_eval_worktree(&worktree);
-    assert!(
-        !plain.contains("--model") && !plain.contains("--effort"),
-        "{plain}"
-    );
-    let unnamed = format!(
-        "conditions: agent stub-agent.sh · model default · effort default · split both · recheck off · timeout {timeout}\n"
-    );
-    assert!(
-        printed.contains(&unnamed),
-        "`{unnamed}` がありません:\n{printed}"
-    );
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--split", "train", "--recheck"]);
-    assert_eq!(code, 0, "{printed}");
-    let selected = format!(
-        "conditions: agent stub-agent.sh · model default · effort default · split train · recheck on · timeout {timeout}\n"
-    );
-    assert!(
-        printed.contains(&selected),
-        "`{selected}` がありません:\n{printed}"
-    );
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 189: Harness² warns when the rows behind a figure are not the rows it
-/// meant to read. A rate over the few runs that were judged, beside a majority
-/// that ended infra, read as a suite with no headroom and sent the next session
-/// to write harder evals.
-pub(crate) fn the_eval_runner_warns_when_most_runs_were_not_judged() {
-    let root = eval_runner_fixture(
-        "eval-runner-thin",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            ("002-crash", "train", "CRASH please", "test -f answer.txt"),
-            ("003-crash", "test", "CRASH please", "test -f answer.txt"),
-        ],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--runs", "3"]);
-    assert_eq!(
-        code, 1,
-        "infra の run があるのに exit 1 ではありません:\n{printed}"
-    );
-    let thin = "warning: only 3 of 9 runs were judged — fix the infra and unstable runs before reading the rate\n";
-    assert!(printed.contains(thin), "`{thin}` がありません:\n{printed}");
-    assert!(
-        !printed.contains("no headroom"),
-        "判定された run が半分に満たないのに headroom の警告が出ています:\n{printed}"
-    );
-    fs::remove_dir_all(&root).ok();
-
-    // Exactly half judged is not thin, and the headroom warning stands.
-    let root = eval_runner_fixture(
-        "eval-runner-half",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            ("002-crash", "train", "CRASH please", "test -f answer.txt"),
-        ],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--runs", "3"]);
-    assert_eq!(code, 1, "{printed}");
-    assert!(
-        !printed.contains("runs were judged"),
-        "半分が判定された run で警告が出ています:\n{printed}"
-    );
-    assert!(printed.contains("no headroom"), "{printed}");
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: a suite that passes nearly everything cannot show a gain, and the
-/// summary says so rather than reporting a perfect score as good news.
-pub(crate) fn the_eval_runner_warns_when_the_suite_has_no_headroom() {
-    let root = eval_runner_fixture(
-        "eval-runner-headroom",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let (code, printed) = run_eval_runner(&root, &root.join("stub-agent.sh"), &["--runs", "3"]);
-    assert_eq!(code, 0, "{printed}");
-    assert!(printed.contains(&wilson_line(3, 3)), "{printed}");
-    assert!(printed.contains("no headroom"), "{printed}");
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: `--split` is how a hillclimb reads only its training evals, and
-/// `--list` is where a person sees which is which.
-pub(crate) fn the_eval_runner_selects_by_split_and_lists_it() {
-    let root = eval_runner_fixture(
-        "eval-runner-split",
-        &[
-            ("001-work", "train", "DO-WORK please", "test -f answer.txt"),
-            ("002-work", "test", "DO-WORK please", "test -f answer.txt"),
-        ],
-    );
-    let stub = root.join("stub-agent.sh");
-    let (code, listed) = run_eval_runner(&root, &stub, &["--list"]);
-    assert_eq!(code, 0, "{listed}");
-    assert!(listed.contains("001    train  eval 001-work"), "{listed}");
-    assert!(listed.contains("002    test   eval 002-work"), "{listed}");
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--split", "test"]);
-    assert_eq!(code, 0, "{printed}");
-    assert!(printed.contains("=== eval 002 "), "{printed}");
-    assert!(!printed.contains("=== eval 001 "), "{printed}");
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--split", "holdout"]);
-    assert_eq!(code, 2, "{printed}");
-    fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-/// Change 103: exit 3 means nothing could start, which CI reads differently
-/// from a failure — no agent, or a selection that matched nothing.
-pub(crate) fn the_eval_runner_exits_3_when_nothing_can_start() {
-    let root = eval_runner_fixture(
-        "eval-runner-nothing",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    let stub = root.join("stub-agent.sh");
-    let (code, printed) = run_eval_runner(&root, &stub, &["--only", "999"]);
-    assert_eq!(code, 3, "{printed}");
-    let (code, printed) = run_eval_runner(&root, &root.join("no-such-agent"), &[]);
-    assert_eq!(code, 3, "{printed}");
-    assert!(printed.contains("no eval could run"), "{printed}");
-    fs::remove_dir_all(&root).ok();
-}
-
-// ── CI runs the whole suite; the merge waits for it (change 128) ────────────
-
 /// A `gh` that answers `gh run list --commit SHA` from the environment:
 /// `completed/success` for `FAKE_GH_PASS`, `completed/failure` for
 /// `FAKE_GH_FAILED`, nothing for any other commit; `FAKE_GH_FAIL` makes it fail
@@ -52297,9 +59875,12 @@ pub(crate) fn ci_runs_on_the_branches_the_merge_gate_asks_about() {
         .collect();
     let test_job = test_job.join("\n");
     assert!(
-        // On the job's env, which keys the cache, not on a step.
-        test_job.contains("\n    env:\n      RUSTFLAGS: -D warnings\n"),
-        "ci.yml の test ジョブが警告をエラーにしていません:\n{test_job}"
+        // On the step that builds them, not on the job: there it also failed a
+        // mutant that only left something unused (change 388).
+        test_job.contains(
+            "\n        env:\n          CARGO_BUILD_WARNINGS: deny\n        run: cargo test --locked\n"
+        ) && !test_job.contains("RUSTFLAGS:"),
+        "ci.yml の suite の step が警告をエラーにしていないか、その設定が変異の掃引にも効いています:\n{test_job}"
     );
     let package_job: Vec<&str> = workflow
         .lines()
@@ -52311,7 +59892,7 @@ pub(crate) fn ci_runs_on_the_branches_the_merge_gate_asks_about() {
     assert!(
         package_job
             .lines()
-            .any(|line| line == "    if: github.ref == 'refs/heads/main'"),
+            .any(|line| line == "    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'"),
         "ci.yml の package ジョブが main 以外のブランチでも走り、並列 worktree の macOS ランナー枠を消費しています:\n{package_job}"
     );
     let script = fs::read_to_string(root.join("scripts/ci-verified.sh")).unwrap();
@@ -52604,8 +60185,18 @@ pub(crate) fn an_advisory_in_what_ships_turns_the_branch_red() {
         "依存の監査が失敗を許すか、飛ばされることがあります: {job:?}"
     );
     assert!(
-        job.contains(&"run: cargo install --locked cargo-audit"),
-        "cargo-audit が --locked のソースから入りません: {job:?}"
+        job.contains(
+            &"cargo install --locked --root ~/.cargo-audit cargo-audit --version \"$CARGO_AUDIT_VERSION\""
+        ),
+        "cargo-audit が --locked のソースから、決めた版で入りません: {job:?}"
+    );
+    // Change 388 keeps the program between runs, and not the advisories it reads.
+    assert!(
+        job.iter().filter(|line| line.starts_with("path:")).eq([&"path: ~/.cargo-audit"])
+            && job.contains(
+                &"key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ steps.image.outputs.os }}"
+            ),
+        "cargo-audit のキャッシュが版と runner の image で分かれていないか、プログラム以外も残しています: {job:?}"
     );
     let report = job
         .iter()
@@ -52680,9 +60271,9 @@ pub(crate) fn ci_and_weekly_scan_minimize_macos_runner_demand() {
     assert!(
         package
             .iter()
-            .any(|line| line == "if: github.ref == 'refs/heads/main'")
+            .any(|line| line == "if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'")
             && package.iter().any(|line| line == "needs: test"),
-        "ci.yml の package ジョブは main 限定かつ needs: test で直列化する必要があります: {package:?}"
+        "ci.yml の package ジョブは main か手動の起動に限り、 needs: test で直列化する必要があります: {package:?}"
     );
 
     let test_job = job_lines(&ci, "test");
@@ -52863,12 +60454,14 @@ pub(crate) fn a_session_that_ends_gives_back_only_its_own_worktree_leases() {
 
 /// A push of one branch to origin is how a change reaches CI, so it is not a
 /// question for a person. A push that goes there too but is joined to other
-/// commands, piped, or leaves the remote and branch implicit is the session's to
-/// rewrite, so it is refused with the form that passes rather than asked about
-/// (change 182). A push whose destination or refspec is a decision asks, and
-/// only when the command is that push alone, so the person reads all of what
-/// runs; a push written `git -C dir push`, or only named as text, is refused
-/// too (change 183).
+/// commands, piped into one, or leaves the remote and branch implicit is the
+/// session's to rewrite, so it is refused with the form that passes rather than
+/// asked about (change 182). A push whose destination or refspec is a decision
+/// asks, and only when the command is that push alone, so the person reads all
+/// of what runs; a push aimed at another repository, or named in a search, is
+/// refused too (change 183). What passes beside the plain form is in
+/// `a_plain_push_may_show_its_output_and_name_its_own_checkout` and
+/// `a_push_that_is_only_text_passes_until_something_can_run_it` (change 388).
 #[test]
 pub(crate) fn a_plain_push_to_origin_is_not_asked_about() {
     let hook = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/hooks/guard-bash.sh");
@@ -52978,10 +60571,8 @@ pub(crate) fn a_plain_push_to_origin_is_not_asked_about() {
         "env HOME=/tmp/h git push origin main",
         "git push origin main & ls",
         "git push origin main || ls",
-        // A push that is only text has nothing to ask about either.
-        "git commit -m \"docs: explain the git push gate\"",
+        // A search is refused as well; its pattern has a spelling that passes.
         "grep -rn \"git push\" docs/",
-        "cat > notes.md <<'EOF'\ngit push origin main\nEOF",
     ] {
         let (decision, reason) = decide(rewritten);
         assert_eq!(
@@ -52999,6 +60590,9 @@ pub(crate) fn a_plain_push_to_origin_is_not_asked_about() {
     }
     for untouched in [
         "git commit -m \"push it\"",
+        // Text that nothing in the call can run (change 388).
+        "git commit -m \"docs: explain the git push gate\"",
+        "cat > notes.md <<'EOF'\ngit push origin main\nEOF",
         "git commit -m \"$(cat <<'EOF'\nmake the push quiet\nEOF\n)\"",
         "git log --grep push",
         "git stash push",
@@ -54929,6 +62523,21 @@ pub(crate) fn guard_stage_hook_enforces_readiness_on_worktree_change_not_change_
         "refusal must name the worktree's in-play change 999-new, got: {stderr}"
     );
 
+    // The text of the file comes before its name here, and is longer than the part
+    // of the payload the hook reads by itself.
+    let (code_long, stderr_long) = invoke_payload(serde_json::json!({
+        "cwd": wt.to_string_lossy(),
+        "tool_input": {
+            "content": "あいうえお\n".repeat(4000),
+            "file_path": wt.join("src/app.rs").to_string_lossy()
+        }
+    }));
+    assert_eq!(
+        code_long,
+        Some(2),
+        "guard-stage.sh must read a payload whose file name follows a long text, stderr={stderr_long}"
+    );
+
     // Antigravity payload shape (.toolCall.args.TargetFile + .workspacePaths) targeting a non-existent
     // subdirectory under src/ must also resolve the worktree and refuse when readiness is pending.
     let (code_agy, stderr_agy) = invoke_payload(serde_json::json!({
@@ -54999,6 +62608,7 @@ pub(crate) fn guard_stage_hook_enforces_readiness_on_worktree_change_not_change_
 /// (even if state.yaml itself was already committed on main and not modified on
 /// the branch), or when status is `done` with an unpassed readiness/screen gate
 /// or `machine pending` contract, across both Claude Code and Antigravity payloads.
+/// The rule itself is scripts/check-records.sh (change 386).
 #[test]
 pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -55129,7 +62739,7 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
     // Codex (change 211): the command .codex/hooks.json registers, run as
     // Codex runs it, with Codex's payload and no CLAUDE_PROJECT_DIR. It names
     // the gate in the main checkout of the repository it runs in, so the gate
-    // is placed there, where git does not see it.
+    // and the script it asks are placed there, where git does not see them.
     let (codex_command, _, _) = codex_merge_gates(&manifest)
         .into_iter()
         .flatten()
@@ -55137,13 +62747,19 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
         .expect("Codex のシェル呼び出しで gate-merge.sh が動きません");
     fs::create_dir_all(repo.join(".claude/hooks")).unwrap();
     fs::copy(&hook, repo.join(".claude/hooks/gate-merge.sh")).unwrap();
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    fs::copy(
+        manifest.join("scripts/check-records.sh"),
+        repo.join("scripts/check-records.sh"),
+    )
+    .unwrap();
     fs::create_dir_all(repo.join(".git/info")).unwrap();
     fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open(repo.join(".git/info/exclude"))
         .unwrap()
-        .write_all(b"/.claude/\n")
+        .write_all(b"/.claude/\n/scripts/\n")
         .unwrap();
     let mut codex = Command::new("/bin/sh");
     forget_inherited_repository(&mut codex)
@@ -55288,69 +62904,38 @@ pub(crate) fn merge_gate_refuses_branch_with_in_flight_state_yaml() {
         "expected refusal naming 998-preexisting/state.yaml and status `reviewing`, got: {stderr4}"
     );
 
-    // Change 202: untouched, 998-preexisting is still open on main, and a
-    // record nobody touches is read too — thirty sat open for weeks because
-    // only touched directories were.
-    let commit_all = |message: &str| {
-        run_git(&repo, &["add", "-A"]);
-        run_git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Operon test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-q",
-                "-m",
-                message,
-            ],
-        );
-    };
+    // Change 386: untouched, 998-preexisting and 997-unquoted are still open on
+    // main, and that is not this branch's to answer for. Change 202 refused
+    // here, and once pull requests merged on GitHub left seven records open, it
+    // would have refused every merge. The gate goes on to ask CI; the fixture
+    // has none and no worktree for the branch, so it refuses for that reason.
     run_git(&repo, &["checkout", "-q", "fix/unclosed"]);
     fs::remove_file(repo.join("docs/sdlc/changes/998-preexisting/notes.md")).unwrap();
-    commit_all("leave 998-preexisting as main has it");
+    run_git(&repo, &["add", "-A"]);
+    run_git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Operon test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "leave 998-preexisting as main has it",
+        ],
+    );
     run_git(&repo, &["checkout", "-q", "main"]);
-    let (code5, stderr5) = invoke_merge(claude_payload.clone());
+    let (code5, stderr5) = invoke_merge(claude_payload);
     assert_eq!(
         code5,
         Some(2),
-        "branch が触れていない未完了の記録でも merge を止めるはずです: {stderr5}"
+        "CI のない fixture では merge は止まるはずです: {stderr5}"
     );
     assert!(
-        stderr5.contains("records on fix/unclosed that never closed")
-            && stderr5.contains("998-preexisting (reviewing)")
-            && stderr5.contains("997-unquoted (no readable status)"),
-        "止めた理由に未完了の記録と、状態を読めない記録の名前がありません: {stderr5}"
-    );
-
-    // Archived on the branch, nothing is left open and the gate goes on to ask
-    // CI. The closed set below repeats `  status:`; the state block's is read.
-    run_git(&repo, &["checkout", "-q", "fix/unclosed"]);
-    fs::write(
-        repo.join("docs/sdlc/changes/998-preexisting/state.yaml"),
-        "state:\n  route: \"bugfix\"\n  stage: \"test\"\n  status: \"archived\"\n  screen: \"n/a\"\n\nsets:\n  status: \"planning ready in-progress reviewing done awaiting-user blocked failed archived\"\n",
-    )
-    .unwrap();
-    fs::write(
-        repo.join("docs/sdlc/changes/997-unquoted/state.yaml"),
-        "state:\n  route: \"bugfix\"\n  status: \"done\"\n  remaining: \"none\"\n",
-    )
-    .unwrap();
-    commit_all("archive 998-preexisting, quote 997-unquoted");
-    run_git(&repo, &["checkout", "-q", "main"]);
-    let (code6, stderr6) = invoke_merge(claude_payload);
-    // The fixture has no CI and no worktree for the branch, so the gate still
-    // refuses — for that reason, and not for a record.
-    assert_eq!(
-        code6,
-        Some(2),
-        "CI のない fixture では merge は止まるはずです: {stderr6}"
-    );
-    assert!(
-        !stderr6.contains("never closed")
-            && stderr6.contains("CI could not be asked, and fix/unclosed has no worktree"),
-        "すべての記録が閉じたあとは CI の確認まで進むはずです: {stderr6}"
+        !stderr5.contains("998-preexisting")
+            && stderr5.contains("CI could not be asked, and fix/unclosed has no worktree"),
+        "branch が触れていない記録は merge を止めず、CI の確認まで進むはずです: {stderr5}"
     );
 
     let _ = fs::remove_dir_all(&repo);
@@ -60090,6 +67675,53 @@ impl ArrangedColumn {
 }
 
 /// One frame of the session column alone, 300px wide.
+/// The list cloned every session on file and laid out every row each frame,
+/// however few were in sight.
+#[test]
+fn the_session_list_builds_only_the_rows_in_sight() {
+    let root = temporary_directory("session-list-culled");
+    let mut app = test_app(root.join("store.json"));
+    let project_id = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: project_id,
+        name: "culled".into(),
+        path: root.clone(),
+        added_at: 0,
+    });
+    for index in 0..200 {
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Exited);
+        session.project_id = project_id;
+        session.name = format!("row-{index:03}");
+        session.created_at = 1_000 - index;
+        app.store.sessions.push(session);
+    }
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    let built = |app: &mut OperonApp| {
+        let output = column_181_output(app, &context, 600.0, Vec::new());
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.value()
+                    .or(node.label())
+                    .is_some_and(|text| text.starts_with("row-"))
+            })
+            .count()
+    };
+    assert_eq!(
+        built(&mut app),
+        200,
+        "heights are learnt on the first frame"
+    );
+    let second = built(&mut app);
+    assert!(
+        (1..40).contains(&second),
+        "{second} rows were built for a 600pt view"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[cfg(test)]
 fn column_181_output(
     app: &mut OperonApp,
@@ -60986,6 +68618,32 @@ pub(crate) fn esc_closes_the_find_bar_into_the_pane_but_not_mid_conversion() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// A live pane's output never passes through the app, so the open bar notices
+/// it by itself, at most twice a second.
+#[test]
+pub(crate) fn terminal_381_the_find_bar_follows_a_panes_output() {
+    let root = temporary_directory("find-bar-live");
+    let (mut app, ctx, session_id) = app_with_open_find_bar(&root, &[]);
+    app.pty_terminals
+        .ensure_static(session_id, 1, "error 1", (40, 8));
+    app.terminal_search.entry(session_id).or_default().query = "error".into();
+    let at = |app: &mut OperonApp, time: f64| {
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| app.follow_terminal_search(ui.ctx(), session_id));
+        app.terminal_search[&session_id].matches.len()
+    };
+    assert_eq!(at(&mut app, 10.0), 1);
+    app.pty_terminals.with_engine(session_id, |engine| {
+        engine.feed(b"\r\nerror 2");
+    });
+    assert_eq!(at(&mut app, 10.1), 1, "throttled");
+    assert_eq!(at(&mut app, 10.7), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 205 (A6): the matches are counted again when the bar reopens. While
 /// it is closed a new buffer is not searched, so ⌘F showed the old count.
 #[test]
@@ -61318,7 +68976,7 @@ pub(crate) fn a_checkpoint_diff_is_copied_from_a_background_thread() {
     session.worktree_path = Some(root.clone());
     let session_id = session.id;
     fs::write(&file_path, "version 2\n").unwrap();
-    let checkpoint = git_create_checkpoint(&root, session_id, 1, "turn").unwrap();
+    let checkpoint = git_create_checkpoint(&root, session_id, "turn").unwrap();
     fs::write(&file_path, "version 3\n").unwrap();
 
     let mut app = test_app(root.join("store.json"));
@@ -62891,7 +70549,10 @@ pub(crate) fn every_hook_gives_node_guards_time_to_finish_under_load() {
 /// `git branch --show-current` in the trunk checkout, `loadMergedHookRegistry`
 /// must not deep-clone `MANAGED_HOOK_REGISTRY` when no local overlay exists,
 /// and `commit-guard.mjs` / `destructive-git-guard.mjs` must reuse the stripped
-/// heredoc representation across the checks of one command.
+/// heredoc representation across the checks of one command. Change 388: the
+/// policy guard reads the branch from HEAD, so a refusal starts no git either, and
+/// the trunk-ref guard reads the repository's opt-out before it asks git for the
+/// hooks directory, which it did twice on every command that names git.
 #[test]
 pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_registry_clones() {
     use std::os::unix::fs::PermissionsExt;
@@ -62917,6 +70578,10 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
             "main",
         ],
     );
+
+    // Where the trunk-ref guard looks before it does anything.
+    fs::create_dir_all(mine.join(".claude/scripts")).unwrap();
+    fs::write(mine.join(".claude/scripts/trunk-ref-guard.mjs"), "").unwrap();
 
     let real_git_out = Command::new("which").arg("git").output().unwrap();
     let real_git = String::from_utf8_lossy(&real_git_out.stdout)
@@ -62950,6 +70615,8 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
          const {{ heredocProgramBodies, expandingHeredocBodies }} = await import({heredoc:?});\n\
          const {{ MANAGED_HOOK_REGISTRY }} = await import({registry:?});\n\
          const {{ loadMergedHookRegistry, mergeHookRegistryOverlay }} = await import({overlay:?});\n\
+         const {{ ensureTrunkRefGuardInstalled }} = await import({trunk_ref:?});\n\
+         const optedOut = ensureTrunkRefGuardInstalled({mine:?}, {{ git: () => {{ throw new Error('git was asked'); }} }}).status;\n\
          const logPath = {log:?};\n\
          const takeCount = () => {{\n\
            if (!fs.existsSync(logPath)) return 0;\n\
@@ -62986,7 +70653,7 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
            t3Edit, t3EditGit, denyBash, denyBashGit, wtCommit, wtCommitGit, trunkCommit, trunkCommitGit,\n\
            reusedManaged: noOverlay.registry === MANAGED_HOOK_REGISTRY,\n\
            clonedOverlay: withOverlay.registry !== MANAGED_HOOK_REGISTRY,\n\
-           memoCommit: memoProgram, memoDestructive: memoExpanding,\n\
+           memoCommit: memoProgram, memoDestructive: memoExpanding, optedOut,\n\
          }}));",
         policy = repository
             .join(".cli/hooks/worktree-policy-guard.mjs")
@@ -63006,6 +70673,10 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
             .unwrap(),
         overlay = repository
             .join(".cli/lib/hook-registry-overlay.mjs")
+            .to_str()
+            .unwrap(),
+        trunk_ref = repository
+            .join(".cli/lib/trunk-ref-guard.mjs")
             .to_str()
             .unwrap(),
         log = branch_log.to_str().unwrap(),
@@ -63053,13 +70724,13 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
     );
     assert_eq!(
         (res["t3Edit"].as_str(), res["t3EditGit"].as_u64()),
-        (Some("deny"), Some(1)),
-        "trunk の Tier 3 Edit が branch を確認して拒否していません: {res}"
+        (Some("deny"), Some(0)),
+        "trunk の Tier 3 Edit が拒否されないか、branch を知るために git を起動しています: {res}"
     );
     assert_eq!(
         (res["denyBash"].as_str(), res["denyBashGit"].as_u64()),
-        (Some("deny"), Some(1)),
-        "trunk の非 allowlist Bash が branch を確認して拒否していません: {res}"
+        (Some("deny"), Some(0)),
+        "trunk の非 allowlist Bash が拒否されないか、branch を知るために git を起動しています: {res}"
     );
     assert_eq!(
         (res["wtCommit"].as_str(), res["wtCommitGit"].as_u64()),
@@ -63088,6 +70759,11 @@ pub(crate) fn worktree_and_allowlisted_calls_skip_redundant_trunk_git_and_regist
         ),
         (Some(true), Some(true)),
         "stripHeredocData / inspectableCommand が同じコマンド文字列を再利用していません: {res}"
+    );
+    assert_eq!(
+        res["optedOut"].as_str(),
+        Some("disabled"),
+        "trunk_ref_guard: false のリポジトリで、trunk-ref-guard が git を起動してから設定を読んでいます: {res}"
     );
 }
 
@@ -63602,6 +71278,7 @@ pub(crate) fn launch_opens_terminal_screen_immediately_without_progress_modal() 
         &BackgroundKey::SessionStart(retry_session_id),
         Duration::from_secs(5),
     );
+    end_app_sessions(&app);
     let _ = fs::remove_dir_all(temp);
 }
 
@@ -64793,141 +72470,6 @@ pub(crate) fn change_receipt_stops_git_on_stream_overflow_and_deadline() {
             !probe.output.status.success(),
             "receipt left its child running"
         );
-    }
-    fs::remove_dir_all(root).unwrap();
-}
-
-fn eval_path_without_gnu_timeout(root: &Path) -> PathBuf {
-    let bin = root.join("portable-bin");
-    fs::create_dir_all(&bin).unwrap();
-    for name in [
-        "basename", "mktemp", "rmdir", "bash", "git", "perl", "dirname", "date", "cut", "tr", "ls",
-        "sed", "head", "awk", "mkdir", "mv", "grep", "tail", "rm", "cat", "sort", "wc", "sleep",
-    ] {
-        let source = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
-            .unwrap();
-        std::os::unix::fs::symlink(source, bin.join(name)).unwrap();
-    }
-    bin
-}
-
-#[test]
-pub(crate) fn the_eval_runner_enforces_deadlines_without_gnu_timeout() {
-    let root = eval_runner_fixture(
-        "eval-portable-deadline",
-        &[("001-deadline", "train", "DEADLINE", "exit 0")],
-    );
-    let path = eval_path_without_gnu_timeout(&root);
-    assert!(!path.join("timeout").exists() && !path.join("gtimeout").exists());
-    let child_pid = root.join("agent-child-pid");
-    let stub = root.join("stub-agent.sh");
-    fs::write(
-        &stub,
-        r#"#!/bin/sh
-trap 'kill "$worker" 2>/dev/null; wait "$worker" 2>/dev/null; exit 143' TERM
-sleep 20 &
-worker=$!
-printf '%s' "$worker" > "$DEADLINE_CHILD_PID_FILE"
-printf '%s\n' '{"type":"result","is_error":false}'
-wait "$worker"
-"#,
-    )
-    .unwrap();
-    let mut command = Command::new("/bin/bash");
-    command
-        .arg(root.join("scripts/run-evals.sh"))
-        .current_dir(&root)
-        .env("PATH", &path)
-        .env("EVAL_AGENT", &stub)
-        .env("EVAL_TIMEOUT", "5")
-        .env("DEADLINE_CHILD_PID_FILE", &child_pid);
-    forget_inherited_repository(&mut command);
-    let output =
-        run_command_with_output_limit(&mut command, Duration::from_secs(30), 128 * 1024, 8192)
-            .expect("eval ignored its five-second deadline and hit the outer test safety bound");
-    let printed = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.output.stdout),
-        String::from_utf8_lossy(&output.output.stderr)
-    );
-    assert_eq!(output.output.status.code(), Some(1), "{printed}");
-    assert!(
-        printed.contains("the agent timed out after 5s"),
-        "{printed}"
-    );
-    assert!(printed.contains("timeout 5s"), "{printed}");
-    let results = eval_results_directory(&printed);
-    let table = fs::read_to_string(results.join("results.tsv")).unwrap();
-    assert!(
-        table
-            .lines()
-            .any(|line| line.starts_with("001\t1\tinfra\t")),
-        "{table}"
-    );
-    assert!(printed.contains("0/0 passed"), "{printed}");
-    let pid = fs::read_to_string(&child_pid).expect("agent never started its child");
-    let mut probe = Command::new("ps");
-    probe.args(["-o", "stat=", "-p", &pid]);
-    let probe =
-        run_command_with_output_limit(&mut probe, Duration::from_secs(5), 1024, 1024).unwrap();
-    let state = String::from_utf8_lossy(&probe.output.stdout);
-    assert!(
-        state.trim().is_empty() || state.trim().starts_with('Z'),
-        "agent child still runs: {state}"
-    );
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-pub(crate) fn the_eval_runner_refuses_invalid_deadlines_before_starting_agents() {
-    let root = eval_runner_fixture(
-        "eval-invalid-deadline",
-        &[("001-deadline", "train", "DEADLINE", "exit 0")],
-    );
-    let stub = root.join("stub-agent.sh");
-    let marker = root.join("agent-started");
-    fs::write(
-        &stub,
-        format!(
-            "#!/bin/sh\n: > {}\nprintf '%s\\n' '{{\"type\":\"result\",\"is_error\":false}}'\n",
-            shell_quote(marker.to_str().unwrap())
-        ),
-    )
-    .unwrap();
-    for limit in [
-        "",
-        "0",
-        "00",
-        "-1",
-        "no",
-        "1.5",
-        "2147483648",
-        "999999999999999999999",
-    ] {
-        let mut command = Command::new("/bin/bash");
-        command
-            .arg(root.join("scripts/run-evals.sh"))
-            .current_dir(&root)
-            .env("EVAL_AGENT", &stub)
-            .env("EVAL_TIMEOUT", limit);
-        forget_inherited_repository(&mut command);
-        let result =
-            run_command_with_output_limit(&mut command, Duration::from_secs(30), 128 * 1024, 8192)
-                .unwrap();
-        let printed = format!(
-            "{}{}",
-            String::from_utf8_lossy(&result.output.stdout),
-            String::from_utf8_lossy(&result.output.stderr)
-        );
-        assert_eq!(
-            result.output.status.code(),
-            Some(2),
-            "limit {limit:?}: {printed}"
-        );
-        assert!(printed.contains("EVAL_TIMEOUT"), "{printed}");
-        assert!(!marker.exists(), "invalid deadline started a paid agent");
     }
     fs::remove_dir_all(root).unwrap();
 }
@@ -69685,7 +77227,14 @@ fn workspace_session_tab_shows_its_status_glyph() {
 #[test]
 fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_cmake() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for (rel, expected_jobs) in [(".github/workflows/ci.yml", &["test", "package"][..])] {
+    // `env.ImageOS` is empty in an expression, the image sets it for processes:
+    // until change 388 the key named no image. This step names what builds the
+    // native libraries, the C compiler and the SDK, beside it.
+    let names_the_runner = "run: echo \"key=$ImageOS-$({ cc --version; xcrun --show-sdk-path; xcrun --show-sdk-version; } | shasum -a 256 | cut -c1-12)\" >> \"$GITHUB_OUTPUT\"";
+    for (rel, expected_jobs) in [
+        (".github/workflows/ci.yml", &["test", "package"][..]),
+        (".github/workflows/scheduled-scan.yml", &["bands"][..]),
+    ] {
         let workflow = fs::read_to_string(repo_root.join(rel))
             .unwrap_or_else(|err| panic!("{rel} を読めません: {err}"));
         assert!(
@@ -69702,14 +77251,22 @@ fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_
             .lines()
             .filter(|line| {
                 let trimmed = line.trim();
-                trimmed.starts_with("key:")
-                    && trimmed.contains("${{ env.ImageOS }}-${{ env.ImageVersion }}")
+                (trimmed.starts_with("key:") || trimmed.starts_with("shared-key:"))
+                    && trimmed.contains("${{ steps.native.outputs.key }}")
             })
             .count();
         assert_eq!(
             image_key_count,
             expected_jobs.len(),
-            "{rel} のすべての rust-cache ステップはランナーイメージ更新でキャッシュを分離するため key に ImageOS と ImageVersion を含める必要があります"
+            "{rel} のすべての rust-cache ステップは、ランナーのコンパイラと SDK でキャッシュを分離するため key に steps.native の答えを含める必要があります"
+        );
+        assert_eq!(
+            workflow
+                .lines()
+                .filter(|line| line.trim() == names_the_runner)
+                .count(),
+            expected_jobs.len(),
+            "{rel} の key が、ランナーの ImageOS・C コンパイラ・SDK から作られていません"
         );
         let reset_count = workflow
             .matches("bash scripts/seed-target.sh --reset-only .")
@@ -69721,9 +77278,9 @@ fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_
         );
         for segment in workflow.split("uses: Swatinem/rust-cache@v2").skip(1) {
             let key_pos = segment
-                .find("${{ env.ImageOS }}-${{ env.ImageVersion }}")
+                .find("${{ steps.native.outputs.key }}")
                 .unwrap_or_else(|| {
-                    panic!("{rel} の rust-cache ステップに ImageOS/ImageVersion key がありません")
+                    panic!("{rel} の rust-cache ステップの key がランナーのコンパイラと SDK を含んでいません")
                 });
             let reset_pos = segment
                 .find("bash scripts/seed-target.sh --reset-only .")
@@ -69731,7 +77288,6 @@ fn ci_caches_native_builds_per_runner_image_without_openssl_and_resets_restored_
             let build_pos = [
                 "cargo ",
                 "scripts/package-macos.sh",
-                "scripts/run-evals.sh",
                 // Change 242: builds and runs each obligation's `cargo test`.
                 "scripts/run-obligations.sh",
             ]
@@ -70850,6 +78406,333 @@ fn probed_digest(fixture: &Path, change: &Path) -> String {
     digest
 }
 
+/// Runs the fixture's gate with a shim in front of every command its text
+/// names: the exit code, what it printed, the commands it started, and how many
+/// commands ran inside a `$(…)`, which is a process even around a builtin. The
+/// names come from the script, so a loop rewritten around a tool nobody listed
+/// here still shows.
+fn counted_gate(fixture: &Path, arguments: &[&str]) -> (i32, String, Vec<String>, usize) {
+    let script = fixture.join("scripts/check-review.sh");
+    let shims = fixture.join(".git/shims");
+    let log = fixture.join(".git/starts");
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    if !shims.exists() {
+        fs::create_dir_all(&shims).unwrap();
+        let text = fs::read_to_string(&script).unwrap();
+        let mut named: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+            .filter(|word| !word.is_empty())
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        for tool in named {
+            let Some(real) = std::env::split_paths(&search)
+                .map(|directory| directory.join(tool))
+                .find(|candidate| candidate.is_file())
+            else {
+                continue;
+            };
+            let shim = shims.join(tool);
+            fs::write(
+                &shim,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' {tool} >> '{}'\nexec '{}' \"$@\"\n",
+                    log.display(),
+                    real.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(
+            shims.join("git").exists() && shims.join("sed").exists(),
+            "ゲートの文面から git と sed が読めません — 数えていません"
+        );
+    }
+    let _ = fs::remove_file(&log);
+    let mut path = std::ffi::OsString::from(shims.as_os_str());
+    path.push(":");
+    path.push(&search);
+    let mut command = Command::new("bash");
+    for pointer in INHERITED_REPOSITORY_POINTERS {
+        command.env_remove(pointer);
+    }
+    let output = command
+        .arg("-x")
+        .arg(&script)
+        .args(arguments)
+        .current_dir(fixture)
+        .env("PATH", path)
+        .env("PS4", "+ ")
+        .output()
+        .unwrap();
+    let mut starts: Vec<String> = fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    // The ends of a pipe start in any order.
+    starts.sort_unstable();
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        starts,
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.starts_with("++"))
+            .count(),
+    )
+}
+
+#[test]
+/// Change 388. The gate runs on every commit, and once for each commit a pull
+/// brings in, and most of what a run took was starting processes: a `sed` for
+/// each value it read, several for each row of risk.yaml, all of src/tests.rs
+/// down a pipe for each obligation. Time is the symptom and a flaky thing to
+/// assert, so this counts the cause, as change 297 does for the Stop gate: what
+/// a run starts may not grow with the obligations, requirements, methods and
+/// touched surfaces it judges. The count of evidence in each answer shows that
+/// every row was read all the same. A commit with no change directory, which is
+/// how a small fix lands, touches the same rows and is counted too. The ceiling
+/// is two above the twelve a run starts today, so a `git` for each file it reads
+/// does not fit under it.
+pub(crate) fn the_review_gate_starts_no_process_per_row_or_obligation() {
+    let (fixture, change) = verification_fixture("verify-starts", true);
+    let risk = fs::read_to_string(fixture.join("docs/sdlc/risk.yaml")).unwrap();
+    let methods = fs::read_to_string(fixture.join("docs/sdlc/verification-methods.yaml")).unwrap();
+    let commit = || {
+        run_fixture_git(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Operon test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-a",
+                "-m",
+                "rows",
+            ],
+        );
+    };
+    let mut runs = Vec::new();
+    for rows in [1, 40u8] {
+        let every = |row: &dyn Fn(u8, String) -> String| -> String {
+            (0..rows)
+                .map(|n| {
+                    let name = [b'a' + n / 26, b'a' + n % 26].map(char::from);
+                    row(n + 1, name.iter().collect())
+                })
+                .collect()
+        };
+        for (path, text) in [
+            (
+                "docs/sdlc/risk.yaml",
+                risk.clone()
+                    + &every(&|_, name| format!("  row-{name}: \"low full no src/i18n.rs\"\n")),
+            ),
+            (
+                "docs/sdlc/verification-methods.yaml",
+                methods
+                    .replace(
+                        "surfaces:\n",
+                        &(every(&|_, name| {
+                            format!("  row-{name}: \"empirical cargo test --locked \"\n")
+                        }) + "surfaces:\n"),
+                    )
+                    .replace(
+                        "routes:\n",
+                        &(every(&|_, name| format!("  row-{name}: \"row-{name}\"\n"))
+                            + "routes:\n"),
+                    ),
+            ),
+            (
+                "src/tests.rs",
+                String::from("fn some_test() {}\n")
+                    + &every(&|_, name| format!("fn row_test_{name}() {{}}\n")),
+            ),
+            ("src/i18n.rs", format!("// {rows} rows\n")),
+            (
+                "docs/sdlc/changes/001-a-change/spec.md",
+                String::from("## Requirements\n\n") + &every(&|n, _| format!("{n}. a claim\n")),
+            ),
+        ] {
+            fs::write(fixture.join(path), text).unwrap();
+        }
+        run_fixture_git(&fixture, &["add", "-A"]);
+        let digest = probed_digest(&fixture, &change);
+        let record = format!(
+            "digest: \"{digest}\"\nobligations:\n  - I1 empirical-test :: cargo test --locked some_test\n"
+        ) + &every(&|n, name| {
+            format!("  - R{n} row-{name} :: cargo test --locked row_test_{name}\n")
+        });
+        fs::write(change.join("verification.yaml"), record).unwrap();
+        run_fixture_git(&fixture, &["add", "-A"]);
+        let staged = counted_gate(&fixture, &["--index"]);
+        commit();
+        let landed = counted_gate(&fixture, &["--commit", "HEAD"]);
+        for (code, output, starts, nested) in [staged, landed] {
+            assert!(
+                code == 0 && output.contains(&format!("検証 {} 件", rows + 1)),
+                "{rows} 行の記録が全部読まれて通っていません ({code}):\n{output}"
+            );
+            runs.push((starts, nested));
+        }
+        fs::write(fixture.join("src/i18n.rs"), format!("// {rows} again\n")).unwrap();
+        commit();
+        let (code, output, starts, nested) = counted_gate(&fixture, &["--commit", "HEAD"]);
+        assert!(
+            code == 0 && output.is_empty(),
+            "変更ディレクトリのない小さな修正が通っていません ({code}):\n{output}"
+        );
+        runs.push((starts, nested));
+    }
+    for (few, many) in runs[..3].iter().zip(&runs[3..]) {
+        assert_eq!(
+            few, many,
+            "検証や表の行が増えると、レビューゲートの子プロセスが増えます（起動したコマンドと、$(…) の中で実行した数）"
+        );
+        assert!(
+            many.0.len() <= 14,
+            "レビューゲートが 1 回に {} 個のコマンドを起動しています: {:?}",
+            many.0.len(),
+            many.0
+        );
+    }
+    fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+/// Change 388. The gate asks git for every file, and for every name of the
+/// commit, in one question each. A git that cannot answer — `--batch-command`
+/// came with 2.36 — or that answers short may cost time and decide nothing: each
+/// file is then read on its own, and the answer is the same one, refusals
+/// included.
+pub(crate) fn the_review_gate_answers_alike_when_its_one_read_fails() {
+    let (fixture, change) = verification_fixture("verify-one-read", true);
+    let digest = probed_digest(&fixture, &change);
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git が PATH にありません");
+    let shims = fixture.join(".git/shims");
+    fs::create_dir_all(&shims).unwrap();
+    let shim = shims.join("git");
+    let path = format!(
+        "{}:{}",
+        shims.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let judge = |broken: &str| {
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\ncase \"$1 $2 $#\" in\n  'cat-file --batch-command '* | 'rev-parse --show-toplevel '[3-9]) {broken} ;;\nesac\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new("bash");
+        for pointer in INHERITED_REPOSITORY_POINTERS {
+            command.env_remove(pointer);
+        }
+        let output = command
+            .arg(fixture.join("scripts/check-review.sh"))
+            .args(["--index", "--all"])
+            .current_dir(&fixture)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let short = format!("'{}' \"$@\" | sed '$d'; exit 0", real.display());
+    for (digest, test, code) in [
+        (digest.as_str(), "some_test", 0),
+        ("0000000000000000", "no_such_test", 1),
+    ] {
+        fs::write(
+            change.join("verification.yaml"),
+            format!("digest: \"{digest}\"\nobligations:\n  - I1 empirical-test :: cargo test --locked {test}\n"),
+        )
+        .unwrap();
+        run_fixture_git(&fixture, &["add", "-A"]);
+        let whole = judge(":");
+        assert_eq!(whole.0, Some(code), "{}", whole.1);
+        for broken in ["exit 1", "cat >/dev/null; exit 0", &short] {
+            assert_eq!(
+                judge(broken),
+                whole,
+                "まとめて読む git が `{broken}` のとき、答えが変わります"
+            );
+        }
+    }
+    fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+/// Change 388. bash drops a NUL byte as it reads, so a file holding some is
+/// shorter in the gate's hands than git said it was, and in one read of every
+/// file the next would appear to begin further on: a spec could cut the first
+/// line off the table that judges it, or put words of its own there. The gate
+/// holds the whole answer to the length git named, and reads the files one by
+/// one when it is not that long.
+pub(crate) fn a_nul_byte_in_one_file_does_not_move_where_the_next_begins() {
+    let (fixture, change) = verification_fixture("verify-nul", true);
+    let digest = probed_digest(&fixture, &change);
+    // As many as the first line of docs/sdlc/verification-methods.yaml is long:
+    // the table then loses `methods:`, which the gate refuses.
+    let hidden = "a note".to_owned() + &"\0".repeat("methods:\n".len()) + "\n";
+    fs::write(change.join("spec.md"), hidden).unwrap();
+    let (code, output) = gate_with(
+        &fixture,
+        &change,
+        "verification.yaml",
+        &format!(
+            "digest: \"{digest}\"\nobligations:\n  - I1 empirical-test :: cargo test --locked some_test\n"
+        ),
+    );
+    assert_eq!(
+        code, 0,
+        "spec.md の NUL が、次に読むファイルの始まりを動かしています:\n{output}"
+    );
+    fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+/// Change 388. The gate looks every named test up with one `git grep` for
+/// `src/tests.rs`, and to git that path also names whatever lies below a
+/// directory called so, which no test is compiled from. A name found only there
+/// is not a test, as it was not when the gate read the file itself.
+pub(crate) fn a_test_is_looked_up_in_the_file_and_not_below_a_directory_of_its_name() {
+    let (fixture, change) = verification_fixture("verify-tests-directory", true);
+    let tests = fixture.join("src/tests.rs");
+    fs::rename(&tests, fixture.join("held.rs")).unwrap();
+    fs::create_dir(&tests).unwrap();
+    fs::rename(fixture.join("held.rs"), tests.join("mod.rs")).unwrap();
+    run_fixture_git(&fixture, &["add", "-A"]);
+    let digest = probed_digest(&fixture, &change);
+    let (code, output) = gate_with(
+        &fixture,
+        &change,
+        "verification.yaml",
+        &format!(
+            "digest: \"{digest}\"\nobligations:\n  - I1 empirical-test :: cargo test --locked some_test\n"
+        ),
+    );
+    assert!(
+        code == 1 && output.contains("I1 の「cargo test --locked some_test」に当たるテスト"),
+        "src/tests.rs という名前のディレクトリの中の名前が、テストとして通っています ({code}):\n{output}"
+    );
+    fs::remove_dir_all(fixture).unwrap();
+}
+
 #[test]
 /// Change 242, requirement 1. Once the method table is in the first parent, a
 /// reviewer's approval is no longer what lands a change: with only a verdict
@@ -71117,6 +79000,26 @@ pub(crate) fn review_gate_judges_history_before_the_method_table_by_verdicts() {
     fs::remove_dir_all(fixture).unwrap();
 }
 
+/// Change 386. What a branch must close, and what CI may leave out of a re-run,
+/// is decided in shell: the script asks check-records.sh, gate-merge.sh and
+/// run-obligations.sh about a repository of its own and fails on a wrong answer.
+#[test]
+pub(crate) fn landing_386_records_close_and_evidence_is_run_once() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut command = Command::new("bash");
+    forget_inherited_repository(&mut command)
+        .arg(root.join("scripts/test-landing-gates.sh"))
+        .current_dir(&root)
+        .env("TMPDIR", temporary_root());
+    let output = run_command_with_timeout(&mut command, Duration::from_secs(300))
+        .expect("scripts/test-landing-gates.sh が時間内に終わりませんでした");
+    assert!(
+        output.status.success(),
+        "着地の検査が期待と違う答えを出しました: {}",
+        both_streams(&output)
+    );
+}
+
 #[test]
 /// Change 242, requirement 6. The record is run, not read. The runner executes
 /// exactly what the gate validated, reports a failing obligation by its id and
@@ -71126,7 +79029,7 @@ pub(crate) fn ci_re_runs_every_obligation_the_branch_records() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
     assert!(
-        ci.contains("run: bash scripts/run-obligations.sh origin/main")
+        ci.contains("run: bash scripts/run-obligations.sh refs/remotes/origin/main")
             && ci.contains("fetch-depth: 0"),
         "CI が検証記録を実行し直していません"
     );
@@ -73497,6 +81400,7 @@ pub(crate) fn session_254_terminal_context() {
     );
     let (mut app, first, second) = app_with_two_sessions(&project_path);
     app.tools.tmux = true;
+    app.hook_settings.inherit_tab_folder = true;
     app.store.sessions[0].worktree_path = Some(worktree.clone());
     app.select_session(first);
     app.select_session(second);
@@ -74060,9 +81964,39 @@ fn session_273_split_fixture(root: &Path) -> (OperonApp, Uuid, PathBuf) {
 }
 
 #[test]
+pub(crate) fn session_273_new_tab_defaults_to_registered_root() {
+    let root = temporary_directory("session-273-root");
+    let (mut app, right, worktree) = session_273_split_fixture(&root);
+    app.tools.tmux = true;
+    session_273_every_cli(&mut app);
+    let project = app.store.projects[0].clone();
+    assert!(!app.hook_settings.inherit_tab_folder);
+    app.hook_settings = serde_json::from_str("{}").unwrap();
+    app.session_path_project = Some(project.id);
+    app.session_path_input = worktree.display().to_string();
+    let (selected, path) = app.workspace_pane_place(Some(right)).unwrap();
+    assert_eq!(selected.id, project.id);
+    assert!(path.is_empty());
+    let Ok(crate::launch_menu::PaneAgentLaunch::Start(start)) =
+        app.workspace_agent_launch(Some(right), "claude")
+    else {
+        panic!("expected a direct launch");
+    };
+    assert_eq!(start.worktree_path, project.path.canonicalize().unwrap());
+    assert_eq!(app.session_path_input, worktree.display().to_string());
+    app.hook_settings.inherit_tab_folder = true;
+    let saved = serde_json::to_string(&app.hook_settings).unwrap();
+    app.hook_settings = serde_json::from_str(&saved).unwrap();
+    let (_, inherited) = app.workspace_pane_place(Some(right)).unwrap();
+    assert!(same_folder(Path::new(&inherited), &worktree));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 pub(crate) fn session_273_agent_launch_uses_pane_and_remembered_options() {
     let root = temporary_directory("session-273-agent");
     let (mut app, right, worktree) = session_273_split_fixture(&root);
+    app.hook_settings.inherit_tab_folder = true;
     app.tools.tmux = true;
     session_273_every_cli(&mut app);
     app.recent_agent_settings.agents.insert(
@@ -74248,6 +82182,7 @@ pub(crate) fn session_273_agent_choice_reaches_the_launch() {
 pub(crate) fn session_273_dangerous_options_open_the_sheet() {
     let root = temporary_directory("session-273-danger");
     let (mut app, right, worktree) = session_273_split_fixture(&root);
+    app.hook_settings.inherit_tab_folder = true;
     // No tmux, so a launch that skipped the consent could never start a CLI:
     // it would stop at the missing-tmux notice and this test would fail.
     app.tools.tmux = false;
@@ -79475,13 +87410,12 @@ pub(crate) fn a_terminal_takes_the_kind_of_the_cli_seen_running_in_it() {
         app.background_tasks.insert(BackgroundKey::SessionPoll);
         app.background_sender
             .send(BackgroundResult::SessionPoll {
-                states: Vec::new(),
-                activities: Vec::new(),
-                previews: Vec::new(),
+                readings: SessionReadings {
+                    clis,
+                    ..SessionReadings::default()
+                },
                 output: Vec::new(),
                 laid_out: Vec::new(),
-                clis,
-                hang_samples: Vec::new(),
             })
             .unwrap();
         app.process_background_results();
@@ -79740,6 +87674,39 @@ fn poll_275_pending_store_retry_keeps_its_cadence_in_the_background() {
         !app.store_retry_pending,
         "背面のウィンドウで、保存待ちの再試行が 2 秒の周期から外れました"
     );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Behind another window the loop woke every two seconds whatever was due.
+#[test]
+fn the_background_window_wakes_for_the_nearest_deadline() {
+    let (root, mut app, now) = poll_275_app("next-wake", Duration::ZERO);
+    assert_eq!(app.next_wake(true, now), SESSION_POLL_INTERVAL);
+    assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL_UNFOCUSED);
+
+    let restore = Duration::from_secs(3);
+    app.scheduled_auto_restore
+        .insert(Uuid::new_v4(), now + restore);
+    assert_eq!(app.next_wake(false, now), restore);
+    // One already due is held back by a running launch, not by the clock.
+    app.scheduled_auto_restore.clear();
+    app.scheduled_auto_restore.insert(Uuid::new_v4(), now);
+    assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL_UNFOCUSED);
+
+    // The frame that looked at the agent snapshot leaves nothing. One that was
+    // too soon for it comes back, however little time has passed.
+    app.track_agent_snapshot(now);
+    assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL_UNFOCUSED);
+    let soon = Duration::from_millis(50);
+    app.track_agent_snapshot(now + soon);
+    assert_eq!(
+        app.next_wake(false, now + soon),
+        Duration::from_secs(AGENTS_SNAPSHOT_CHECK_SECONDS) - soon
+    );
+    app.finish_agent_snapshot();
+
+    app.store_retry_pending = true;
+    assert_eq!(app.next_wake(false, now), SESSION_POLL_INTERVAL);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -80004,16 +87971,12 @@ fn terminal_276_a_stash_does_not_outlive_its_result() {
     let other = Uuid::new_v4();
     app.background_sender
         .send(BackgroundResult::SessionPoll {
-            states: Vec::new(),
-            activities: Vec::new(),
-            previews: Vec::new(),
+            readings: SessionReadings::default(),
             output: vec![(session, Err("gone".into()))],
             laid_out: vec![
                 (session, terminal_276_sentinel(theme, "two")),
                 (other, terminal_276_sentinel(theme, "two")),
             ],
-            clis: Vec::new(),
-            hang_samples: Vec::new(),
         })
         .unwrap();
     app.process_background_results();
@@ -80064,9 +88027,7 @@ fn terminal_276_random_sequences_match_the_oracle() {
                     } else {
                         app.background_sender
                             .send(BackgroundResult::SessionPoll {
-                                states: vec![],
-                                activities: vec![],
-                                previews: vec![],
+                                readings: SessionReadings::default(),
                                 output: vec![(
                                     session,
                                     Ok(TerminalCapture {
@@ -80075,8 +88036,6 @@ fn terminal_276_random_sequences_match_the_oracle() {
                                     }),
                                 )],
                                 laid_out: vec![(session, laid)],
-                                clis: vec![],
-                                hang_samples: vec![],
                             })
                             .unwrap();
                         app.process_background_results();
@@ -80547,7 +88506,8 @@ fn reply_279_frame(
             egui::Panel::left("reply-279-rows")
                 .exact_size(300.0)
                 .show(ctx, |ui| {
-                    app.ui_pinned_sessions(ui, &sessions);
+                    let all: Vec<usize> = (0..sessions.len()).collect();
+                    app.ui_pinned_sessions(ui, &all);
                 });
             egui::CentralPanel::default().show(ctx, |ui| {
                 if let Some(session) = sessions.iter().find(|session| Some(session.id) == pane) {
@@ -81321,6 +89281,519 @@ fn broadcast_282_f1_page_shortcuts_do_not_reach_past_the_sheet() {
         app.page = Page::Sessions;
     }
     assert!(leaks.is_empty(), "{leaks:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+// ── Change 392: the sessions nobody has used for a day, stopped at once ─────
+
+/// The broadcast app's two idle agents, as the sheet lists them: resumable,
+/// the ports scanned, `first` last answering three days before the returned
+/// time and `second` two.
+fn idle_392_app(label: &str) -> (PathBuf, OperonApp, Uuid, Uuid, u64) {
+    let (root, mut app, first, second) = broadcast_282_app(label);
+    let at = now();
+    for (index, session) in app.store.sessions.iter_mut().enumerate() {
+        session.native_session_id = Some(format!("native-{index}"));
+    }
+    app.ports_scanned_at = Some(Instant::now());
+    idle_392_answered(&mut app, first, Some(at - 3 * IDLE_STOP_AFTER_SECONDS));
+    idle_392_answered(&mut app, second, Some(at - 2 * IDLE_STOP_AFTER_SECONDS));
+    (root, app, first, second, at)
+}
+
+fn idle_392_answered(app: &mut OperonApp, session: Uuid, last_turn_at: Option<u64>) {
+    app.meter.by_session.insert(
+        session,
+        SessionMeter {
+            last_turn_at,
+            ..SessionMeter::default()
+        },
+    );
+}
+
+fn idle_392_listed(app: &OperonApp, at: u64) -> Vec<Uuid> {
+    app.idle_stop_targets(at)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+fn idle_392_frame(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |_| {});
+            app.ui_idle_stop_sheet(ctx);
+        },
+    )
+}
+
+fn idle_392_click(app: &mut OperonApp, ctx: &egui::Context, wanted: &str) -> egui::FullOutput {
+    let output = idle_392_frame(app, ctx, Vec::new());
+    let at = drawn_text_rect(&output, |text| text.ends_with(wanted))
+        .unwrap_or_else(|| {
+            panic!(
+                "「{wanted}」が描かれていません: {:?}",
+                painted_texts(&output)
+            )
+        })
+        .center();
+    click_at(ctx, at, |ctx| {
+        central_panel(ctx, |_| {});
+        app.ui_idle_stop_sheet(ctx);
+    });
+    idle_392_frame(app, ctx, Vec::new())
+}
+
+#[test]
+fn idle_392_lists_a_session_a_day_after_its_last_answer_longest_unused_first() {
+    let (root, mut app, first, second, at) = idle_392_app("idle-392-day");
+    assert_eq!(
+        app.idle_stop_targets(at),
+        vec![
+            (first, at - 3 * IDLE_STOP_AFTER_SECONDS),
+            (second, at - 2 * IDLE_STOP_AFTER_SECONDS)
+        ]
+    );
+    idle_392_answered(&mut app, first, Some(at - IDLE_STOP_AFTER_SECONDS));
+    assert_eq!(idle_392_listed(&app, at), vec![second, first]);
+    idle_392_answered(&mut app, first, Some(at - IDLE_STOP_AFTER_SECONDS + 1));
+    assert_eq!(idle_392_listed(&app, at), vec![second]);
+    // An answer dated after this Mac's clock is not a day old.
+    idle_392_answered(&mut app, first, Some(at + 60));
+    assert_eq!(idle_392_listed(&app, at), vec![second]);
+    // Another project's session is this sheet's too.
+    app.store.sessions[1].project_id = Uuid::new_v4();
+    app.workspace_project = None;
+    assert_eq!(idle_392_listed(&app, at), vec![second]);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_leaves_out_whatever_a_stop_could_lose_or_break() {
+    type Change = fn(&mut OperonApp, Uuid);
+    let cases: [(&str, Change); 11] = [
+        ("作業中", |app, id| {
+            working_278_settle(app, id, AgentActivity::Working)
+        }),
+        ("入力待ち", |app, id| {
+            working_278_settle(app, id, AgentActivity::AwaitingInput)
+        }),
+        ("終了済み", |app, _| {
+            app.store.sessions[0].status = SessionStatus::Exited
+        }),
+        ("再開できない", |app, _| {
+            app.store.sessions[0].native_session_id = None
+        }),
+        ("最後の応答が不明", |app, id| {
+            idle_392_answered(app, id, None)
+        }),
+        ("使用量が未読", |app, id| {
+            app.meter.by_session.remove(&id);
+        }),
+        ("ピン留め", |app, id| {
+            app.session_arrangement.pinned.push(id)
+        }),
+        ("待っているセッションがある", |app, id| {
+            let mut waiting = app.store.sessions[0].clone();
+            waiting.id = Uuid::new_v4();
+            waiting.status = SessionStatus::Queued;
+            waiting.depends_on = vec![id];
+            app.store.sessions.push(waiting);
+        }),
+        ("サーバーが動いている", |app, _| {
+            // Its own folder, so the port is this session's and not the other's.
+            let folder = app.store.projects[0].path.join("served");
+            app.store.sessions[0].worktree_path = Some(folder.clone());
+            let project_id = app.store.sessions[0].project_id;
+            app.listening_ports.push(AttributedPort {
+                port: port_262(100, "vite", 5173),
+                directory: Some(folder.clone()),
+                root: Some(Arc::new(PortRoot {
+                    path: folder.clone(),
+                    spellings: vec![folder],
+                    project_id,
+                    label: String::new(),
+                })),
+                process: None,
+            });
+        }),
+        ("ポートを未確認", |app, _| {
+            app.ports_scanned_at = None
+        }),
+        ("一括停止の途中", |app, _| {
+            app.background_tasks.insert(BackgroundKey::IdleStop);
+        }),
+    ];
+    for (name, change) in cases {
+        let (root, mut app, first, second, at) = idle_392_app("idle-392-kept");
+        assert_eq!(app.store.sessions[0].id, first);
+        change(&mut app, first);
+        let nobody = matches!(name, "ポートを未確認" | "一括停止の途中");
+        assert_eq!(
+            idle_392_listed(&app, at),
+            if nobody { Vec::new() } else { vec![second] },
+            "{name}"
+        );
+        // Ticked before it changed: still not stopped.
+        assert_eq!(app.stop_idle_sessions(&[first], at), 0, "{name}");
+        assert!(app.store.pending_cancellations.is_empty(), "{name}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn idle_392_the_meter_reads_when_the_last_answer_was_written() {
+    let (root, codex, claude) = meter_stores("idle-392-meter");
+    let stamped = |line: String, at: &str| {
+        let mut record: serde_json::Value = serde_json::from_str(&line).unwrap();
+        record["timestamp"] = at.into();
+        format!("{record}\n")
+    };
+    let (early, early_seconds) = ("2026-12-20T01:02:03.456Z", 1_797_728_523);
+    let (late, late_seconds) = ("2026-12-21T04:05:06.789Z", 1_797_825_906);
+    let answers = codex.join("rollout-392.jsonl");
+    let talk = claude.join("392.jsonl");
+    let undated = claude.join("392-undated.jsonl");
+    fs::write(&answers, stamped(codex_usage_line(10, 1), early)).unwrap();
+    fs::write(&talk, stamped(claude_usage_line("a", 10, 1), early)).unwrap();
+    fs::write(&undated, claude_usage_line("b", 10, 1)).unwrap();
+    let targets = [
+        meter_target(CliProvider::Codex, &answers),
+        meter_target(CliProvider::Claude, &talk),
+        meter_target(CliProvider::Claude, &undated),
+    ];
+    let mut index = MeterIndex::default();
+    let start = Instant::now();
+    let read = |index: &mut MeterIndex, at: Instant| {
+        let snapshot = refresh_meters(index, &root, &targets, at, u64::MAX);
+        targets
+            .iter()
+            .map(|target| {
+                snapshot
+                    .by_session
+                    .get(&target.session_id)
+                    .and_then(|meter| meter.last_turn_at)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read(&mut index, start),
+        vec![Some(early_seconds), Some(early_seconds), None]
+    );
+    // What the person writes is not an answer, and a line copied in from an
+    // earlier conversation does not move the time back.
+    append_to(
+        &answers,
+        &(stamped(codex_usage_line(20, 2), late) + &stamped(codex_usage_line(20, 2), early)),
+    );
+    // Claude writes one answer over several lines with the same id.
+    append_to(
+        &talk,
+        &(stamped(claude_usage_line("a", 10, 1), late)
+            + "{\"type\":\"user\",\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"message\":{\"content\":\"続けて\"}}\n"),
+    );
+    assert_eq!(
+        read(&mut index, start + Duration::from_secs(3600)),
+        vec![Some(late_seconds), Some(late_seconds), None]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_palette_opens_the_sheet_with_everyone_ticked() {
+    let (root, mut app, first, second, _) = idle_392_app("idle-392-palette");
+    let (action, ..) = OperonApp::palette_actions()
+        .into_iter()
+        .find(|(_, label, _)| *label == tr("使っていないセッションを停止…"))
+        .expect("コマンドパレットに一括停止の行がありません");
+    app.activate_palette_entry(&PaletteKind::Action(action));
+    assert_eq!(
+        app.idle_stop_sheet.as_ref().map(|sheet| &sheet.chosen),
+        Some(&vec![first, second])
+    );
+    // The page's own shortcuts wait behind the sheet.
+    app.page = Page::Sessions;
+    let _ = egui::Context::default().run_ui(
+        egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+                key_press(egui::Key::Num2, egui::Modifiers::COMMAND),
+            ],
+            ..Default::default()
+        },
+        |ctx| app.handle_app_shortcuts(ctx),
+    );
+    assert_eq!(app.page, Page::Sessions);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_sheet_shows_who_stops_and_stops_only_the_ticked() {
+    let (root, mut app, first, second, _) = idle_392_app("idle-392-sheet");
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    assert!(painted_texts(&idle_392_frame(&mut app, &ctx, Vec::new())).is_empty());
+    app.open_idle_stop_sheet();
+    idle_392_frame(&mut app, &ctx, Vec::new());
+    let output = idle_392_frame(&mut app, &ctx, Vec::new());
+    let texts = painted_texts(&output);
+    for expected in [
+        tr("使っていないセッションを停止").to_owned(),
+        tf!("選択 {p0} / {p1} 件", p0 = 2, p1 = 2),
+        "first".to_owned(),
+        "second".to_owned(),
+    ] {
+        assert!(
+            texts.contains(&expected),
+            "シートに「{expected}」がありません: {texts:?}"
+        );
+    }
+    // The hours it names are the ones it goes by, and so are the agents.
+    let hours = format!("{} 時間", IDLE_STOP_AFTER_SECONDS / 3600);
+    assert!(
+        texts.iter().any(|text| {
+            [hours.as_str(), "Claude Code と Codex", "履歴から再開"]
+                .iter()
+                .all(|said| text.contains(said))
+        }),
+        "{texts:?}"
+    );
+    let row = |name: &str| drawn_text_rect(&output, |text| text == name).unwrap();
+    assert!(
+        row("first").top() < row("second").top(),
+        "古い順ではありません"
+    );
+
+    // A click on the name unticks the row; the button counts what is left.
+    let output = idle_392_click(&mut app, &ctx, "first");
+    assert!(
+        painted_texts(&output)
+            .iter()
+            .any(|text| text.ends_with(&tf!("{p0} 件を停止", p0 = 1))),
+        "{:?}",
+        painted_texts(&output)
+    );
+    idle_392_click(&mut app, &ctx, tr("すべて選択"));
+    idle_392_click(&mut app, &ctx, tr("選択を解除"));
+    assert_eq!(
+        app.idle_stop_sheet.as_ref().map(|sheet| sheet.chosen.len()),
+        Some(0)
+    );
+    // Nobody ticked: the button does nothing and the sheet stays.
+    idle_392_click(&mut app, &ctx, &tf!("{p0} 件を停止", p0 = 0));
+    assert!(app.idle_stop_sheet.is_some());
+    assert!(app.store.pending_cancellations.is_empty());
+
+    idle_392_click(&mut app, &ctx, "second");
+    idle_392_click(&mut app, &ctx, &tf!("{p0} 件を停止", p0 = 1));
+    assert!(
+        app.idle_stop_sheet.is_none(),
+        "停止したあともシートが残りました"
+    );
+    assert_eq!(app.store.pending_cancellations, vec![second]);
+    assert!(app.idle_stop_running());
+    wait_for_background_task(&mut app, &BackgroundKey::IdleStop, Duration::from_secs(20));
+    let status = |app: &OperonApp, id: Uuid| {
+        app.store
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| session.status.clone())
+    };
+    assert_eq!(status(&app, first), Some(SessionStatus::Active));
+    // Without tmux nothing can say the terminal is gone.
+    if tool_available("tmux") {
+        assert_eq!(status(&app, second), Some(SessionStatus::Cancelled));
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_sheet_closes_without_stopping_and_says_when_nobody_is_idle() {
+    let (root, mut app, first, second, _) = idle_392_app("idle-392-close");
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    app.open_idle_stop_sheet();
+    idle_392_frame(&mut app, &ctx, Vec::new());
+    idle_392_frame(
+        &mut app,
+        &ctx,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    );
+    assert!(app.idle_stop_sheet.is_none(), "Esc でシートが閉じません");
+    app.open_idle_stop_sheet();
+    idle_392_frame(&mut app, &ctx, Vec::new());
+    idle_392_click(&mut app, &ctx, tr("キャンセル"));
+    assert!(
+        app.idle_stop_sheet.is_none(),
+        "キャンセルでシートが閉じません"
+    );
+    assert!(app.store.pending_cancellations.is_empty());
+    assert!(!app.idle_stop_running());
+
+    for id in [first, second] {
+        working_278_settle(&mut app, id, AgentActivity::Working);
+    }
+    app.open_idle_stop_sheet();
+    idle_392_frame(&mut app, &ctx, Vec::new());
+    let texts = painted_texts(&idle_392_frame(&mut app, &ctx, Vec::new()));
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == tr("停止できるセッションはありません")),
+        "{texts:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_stops_the_terminals_after_every_cancellation_is_on_disk() {
+    // What is written is checked without tmux too, the terminals only with it.
+    let tmux = tool_available("tmux");
+    let (root, mut app, first, second, at) = idle_392_app("idle-392-tmux");
+    let mut names: Vec<String> = [first, second].map(managed_tmux_name).into();
+    names.retain(|_| tmux);
+    for name in &names {
+        start_empty_tmux_session(name, &root, &[]).unwrap();
+    }
+    // A cancellation that cannot be written stops nothing.
+    let data_file = app.data_file.clone();
+    let blocked = root.join("blocked");
+    fs::write(&blocked, "a file where the store's folder would be").unwrap();
+    app.data_file = blocked.join("store.json");
+    assert_eq!(app.stop_idle_sessions(&[first, second], at), 0);
+    assert!(app.store.pending_cancellations.is_empty());
+    assert!(!app.idle_stop_running());
+    for name in &names {
+        assert_eq!(tmux_state(name), TmuxState::Alive);
+    }
+
+    app.data_file = data_file.clone();
+    assert_eq!(app.stop_idle_sessions(&[first, second], at), 2);
+    assert_eq!(
+        load_store(&data_file).unwrap().pending_cancellations,
+        vec![first, second],
+        "停止の指示を先に保存していません"
+    );
+    // Its own stop button does not race the one under way.
+    app.stop_session(first);
+    assert!(!app
+        .background_tasks
+        .contains(&BackgroundKey::SessionStop(first)));
+    wait_for_background_task(&mut app, &BackgroundKey::IdleStop, Duration::from_secs(30));
+    if !tmux {
+        assert_eq!(app.store.pending_cancellations, vec![first, second]);
+        fs::remove_dir_all(&root).ok();
+        return;
+    }
+    for name in &names {
+        assert_eq!(tmux_state(name), TmuxState::Gone);
+    }
+    let saved = load_store(&data_file).unwrap();
+    assert!(saved.pending_cancellations.is_empty());
+    for session in &saved.sessions {
+        assert_eq!(session.status, SessionStatus::Cancelled);
+        assert!(session.native_session_id.is_some(), "再開できません");
+    }
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(
+            tf!(
+                "{p0} 件のセッションを停止しました。履歴から再開できます。",
+                p0 = 2
+            )
+            .as_str()
+        )
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_a_session_settled_or_unconfirmed_meanwhile_is_left_as_it_is() {
+    let (root, mut app, first, second, _) = idle_392_app("idle-392-settled");
+    // A poll settled `first`, and the person started it again.
+    app.store.pending_cancellations = vec![second];
+    app.finish_idle_stop(vec![
+        (first, Ok(())),
+        (second, Err("tmux が応答しません".to_owned())),
+    ]);
+    assert!(app
+        .store
+        .sessions
+        .iter()
+        .all(|session| session.status == SessionStatus::Active));
+    assert_eq!(app.store.pending_cancellations, vec![second]);
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("tmux が応答しません")),
+        "{:?}",
+        app.notice
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn idle_392_a_long_list_keeps_its_buttons_inside_the_smallest_window() {
+    let (root, mut app, _, _, at) = idle_392_app("idle-392-long");
+    let sample = app.store.sessions[0].clone();
+    for index in 0..30 {
+        let mut session = sample.clone();
+        session.id = Uuid::new_v4();
+        working_278_settle(&mut app, session.id, AgentActivity::Idle);
+        idle_392_answered(
+            &mut app,
+            session.id,
+            Some(at - (4 + index) * IDLE_STOP_AFTER_SECONDS),
+        );
+        app.store.sessions.push(session);
+    }
+    // The English explanation is the longest of the three.
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            // `native_options` lets the window shrink to this.
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 540.0));
+            let ctx = egui::Context::default();
+            app.apply_appearance(&ctx);
+            app.open_idle_stop_sheet();
+            let mut frame = || {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(window),
+                        ..Default::default()
+                    },
+                    |ctx| app.ui_idle_stop_sheet(ctx),
+                )
+            };
+            frame();
+            frame();
+            let output = frame();
+            for wanted in [
+                tr("使っていないセッションを停止").to_owned(),
+                tr("キャンセル").to_owned(),
+                tf!("{p0} 件を停止", p0 = 32),
+            ] {
+                let drawn = drawn_text_rect(&output, |text| text.ends_with(&wanted))
+                    .unwrap_or_else(|| panic!("「{wanted}」が描かれていません"));
+                assert!(
+                    window.shrink(SPACE_LG).contains_rect(drawn),
+                    "「{wanted}」が窓からはみ出しています: {drawn:?}"
+                );
+            }
+        });
+    }
     fs::remove_dir_all(&root).ok();
 }
 
@@ -84130,23 +92603,25 @@ pub(crate) fn pane_288_f5_dead_pane_respawn_unsets_removed_hook_and_account_vars
         sample_name,
         &[(CLAUDE_ACCOUNT_ENV, "/tmp/new-acct".to_owned())],
     );
-    for removed in [
-        HOOK_SESSION_ENV,
-        HOOK_LAUNCH_ENV,
-        HOOK_ENDPOINT_ENV,
-        HOOK_SOCKET_ENV,
-        HOOK_EXECUTABLE_ENV,
-        CODEX_ACCOUNT_ENV,
+    // The pane identity is hidden (`-r`, change 383); an account variable is
+    // unset, so one a person exports still reaches the pane.
+    for (removal, removed) in [
+        ("-r", HOOK_SESSION_ENV),
+        ("-r", HOOK_LAUNCH_ENV),
+        ("-r", HOOK_ENDPOINT_ENV),
+        ("-r", HOOK_SOCKET_ENV),
+        ("-r", HOOK_EXECUTABLE_ENV),
+        ("-u", CODEX_ACCOUNT_ENV),
     ] {
         assert!(
             env_steps.contains(&TmuxStep {
-                args: ["set-environment", "-u", "-t", sample_name, removed]
+                args: ["set-environment", removal, "-t", sample_name, removed]
                     .into_iter()
                     .map(std::ffi::OsString::from)
                     .collect(),
                 required: true,
             }),
-            "missing `set-environment -u` for removed managed var {removed}"
+            "missing `set-environment {removal}` for removed managed var {removed}"
         );
     }
     assert!(
@@ -87972,6 +96447,51 @@ pub(crate) fn cursor_290_wide_and_four_byte_glyphs_span_two_cells() {
     );
 }
 
+#[test]
+pub(crate) fn terminal_381_character_widths_are_the_grids() {
+    let mut engine = TerminalEngine::new(20, 2, 0, false);
+    for character in "a한ㅎあ日✅❌⚡⭐🌡\u{1161}\u{11AB}\u{D7B0}\u{AD}\u{FE0F}é¥∫　".chars()
+    {
+        engine.feed(format!("\x1b[2J\x1b[H.{character}").as_bytes());
+        assert_eq!(
+            terminal_character_columns(character),
+            engine.renderable_content().cursor.point.column.0 - 1,
+            "U+{:04X}",
+            character as u32
+        );
+    }
+}
+
+/// macOS file names are decomposed. They draw and search as syllables, and
+/// copy keeps the bytes.
+#[test]
+pub(crate) fn terminal_381_decomposed_hangul_is_drawn_and_found() {
+    let nfd = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.md";
+    assert_eq!(compose_hangul(nfd), "한글.md");
+    assert_eq!(compose_hangul("하\u{11AB} a\u{1161}"), "한 a\u{1161}");
+
+    let mut drawn = LayoutJob::default();
+    append_terminal_job_text(&mut drawn, nfd, TextFormat::default());
+    assert_eq!(drawn.text, "한글.md");
+
+    let kept = terminal_test_lines(&[nfd]);
+    assert_eq!(terminal_plain_text(&kept), nfd);
+    for query in ["글", "\u{1100}\u{1173}\u{11AF}"] {
+        for line in [nfd, "한글.md"] {
+            let found = terminal_search_matches_plain(&[line.to_owned()], query);
+            assert_eq!(
+                found
+                    .iter()
+                    .map(|m| (m.column, m.columns))
+                    .collect::<Vec<_>>(),
+                [(2, 2)],
+                "{query:?} in {line:?}"
+            );
+        }
+        assert_eq!(terminal_search_matches(&kept, query).len(), 1);
+    }
+}
+
 /// Change 290, requirement 1 / invariant I1 (`formal-model`).
 ///
 /// Invariant (stated independently of `terminal_character_columns`): over every
@@ -90117,6 +98637,21 @@ pub(crate) fn pane_303_adopted_or_untracked_cli_recovers_conversation_on_crash_a
     fs::remove_dir_all(&root).ok();
 }
 
+/// Every hook event carries the session id, so a copy of the whole store per
+/// event grows with every session and project on file.
+#[test]
+pub(crate) fn a_repeated_hook_reading_copies_no_store() {
+    let source = include_str!("app.rs");
+    let start = source.find("fn adopt_native_identity").unwrap();
+    let body = &source[start..start + source[start..].find("fn adopt_terminal_cli").unwrap()];
+    let unchanged_return = body.find("}) else {\n            return;").unwrap();
+    let copy = body.find("self.store.clone()").unwrap();
+    assert!(
+        unchanged_return < copy,
+        "the store is copied before asking whether anything changed"
+    );
+}
+
 #[test]
 /// Change 303, R4: unresumable open workspace tabs fall back in place to a
 /// plain terminal shell with the fallback toast (singular and plural) and
@@ -90608,6 +99143,7 @@ pub(crate) fn pane_303_f1_lost_and_exited_tabs_on_load_stay_unspent_when_relaunc
             Duration::from_secs(15),
         );
     }
+    end_app_sessions(&app);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -92034,6 +100570,7 @@ pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
         &BackgroundKey::SessionStart(custom_id),
         Duration::from_secs(15),
     );
+    end_app_sessions(&app);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -93850,6 +102387,41 @@ fn agents_309_snapshot_names_each_live_session_with_its_state() {
     assert_eq!(path.file_name().unwrap(), AGENTS_SNAPSHOT_FILE);
     fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     assert_eq!(read_agent_snapshot(&path), Some(snapshot));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The bridge serialised every session on every frame.
+#[test]
+fn remote_state_is_built_a_few_times_a_second_and_the_last_change_still_goes() {
+    let (root, mut app, first, _) = broadcast_282_app("remote-publish-throttle");
+    let settings = RemoteSettings {
+        enabled: true,
+        relay_url: "ws://127.0.0.1:9".into(),
+        ..Default::default()
+    };
+    app.remote_bridge = Some(RemoteBridgeHandle::start(
+        root.join("store.json"),
+        load_or_create_host_identity(&app.data_file).unwrap(),
+        settings,
+        app.agent_snapshot(0),
+    ));
+    let start = Instant::now();
+    app.publish_remote_state(start);
+    let sent = app.remote_published.snapshot.clone();
+    assert!(sent.is_some());
+    working_278_settle(&mut app, first, AgentActivity::Working);
+    app.publish_remote_state(start + REMOTE_PUBLISH_INTERVAL / 2);
+    assert_eq!(
+        app.remote_published.snapshot, sent,
+        "a frame inside the interval built the snapshot"
+    );
+    assert_eq!(app.remote_published.at, Some(start));
+    app.publish_remote_state(start + REMOTE_PUBLISH_INTERVAL);
+    assert_ne!(
+        app.remote_published.snapshot, sent,
+        "the change made inside the interval was never sent"
+    );
+    app.shutdown_remote_bridge();
     fs::remove_dir_all(&root).ok();
 }
 
@@ -104259,8 +112831,13 @@ fn map_325_request(address: &str, request: &str) -> String {
 /// The served map, started on a free port; its address once it has said it.
 fn map_325_serve(root: &Path, requests: &str) -> (std::process::Child, String) {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/change-map.py");
+    // Python's HTTP server looks up a name for its address, which takes 35 s on a
+    // GitHub macOS runner, so one that asks does not start here (change 388).
+    let no_lookup = "import runpy, socket, sys; socket.gethostbyaddr = None; \
+                     sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')";
     let mut child = Command::new("python3")
         .current_dir(root)
+        .args(["-c", no_lookup])
         .arg(script)
         .arg("--root")
         .arg(root)
@@ -108427,7 +117004,7 @@ pub(crate) fn unhobble_345_agents_list_json_surfaces_working_seconds_and_context
 }
 
 #[test]
-pub(crate) fn unhobble_345_report_harness_issue_and_eval_runner_budget() {
+pub(crate) fn unhobble_345_report_harness_issue_writes_one_line_per_problem() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let script = repo_root.join("scripts/report-harness-issue.sh");
     assert!(
@@ -108465,52 +117042,6 @@ pub(crate) fn unhobble_345_report_harness_issue_and_eval_runner_budget() {
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
     fs::remove_dir_all(&tmp).ok();
-
-    // Eval runner surfaces EVAL_TIMEOUT_SECONDS, --append-system-prompt, and HARNESS_ISSUE_LOG.
-    let root = eval_runner_fixture(
-        "unhobble-345-eval-budget",
-        &[("001-work", "train", "DO-WORK please", "test -f answer.txt")],
-    );
-    fs::copy(&script, root.join("scripts/report-harness-issue.sh")).unwrap();
-    git_in(&root, &["add", "scripts/report-harness-issue.sh"]);
-    git_in(&root, &["commit", "-qm", "add report-harness-issue"]);
-    let stub = root.join("budget-stub.sh");
-    fs::write(
-        &stub,
-        r#"#!/bin/bash
-printf '%s\n' "$@" > seen-args.txt
-printf 'TIMEOUT=%s\nLOG=%s\n' "${EVAL_TIMEOUT_SECONDS:-}" "${HARNESS_ISSUE_LOG:-}" > seen-env.txt
-bash scripts/report-harness-issue.sh env "simulated unattended notice" >/dev/null
-echo done > answer.txt
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"num_turns":1,"total_cost_usd":0.10}'
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let (code, printed) = run_eval_runner(&root, &stub, &["--keep"]);
-    assert_eq!(code, 0, "{printed}");
-    let worktree = kept_eval_worktree(&printed);
-    let seen_args = fs::read_to_string(worktree.join("seen-args.txt")).unwrap();
-    let seen_env = fs::read_to_string(worktree.join("seen-env.txt")).unwrap();
-    discard_kept_eval_worktree(&worktree);
-    assert!(
-        seen_args.contains("--append-system-prompt") && seen_args.contains("Hard time limit: 60s"),
-        "eval runner must surface time budget via --append-system-prompt:\n{seen_args}"
-    );
-    assert!(
-        seen_env.contains("TIMEOUT=60\n"),
-        "eval runner must export EVAL_TIMEOUT_SECONDS:\n{seen_env}"
-    );
-    assert!(
-        seen_env.contains("harness-issues.jsonl"),
-        "eval runner must export HARNESS_ISSUE_LOG:\n{seen_env}"
-    );
-    assert!(
-        printed.contains("harness-issues: 1 reported across unattended runs"),
-        "eval summary must surface reported harness issues:\n{printed}"
-    );
-    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -108548,7 +117079,6 @@ pub(crate) fn unhobble_345_live_hooks_and_configs_have_no_stale_change_332_refer
         "scripts/check-approvals.sh",
         "scripts/check-bands.sh",
         "scripts/scan-notice.sh",
-        "scripts/run-evals.sh",
     ];
     let stale_paths = [
         ".claude/skills/",
@@ -108697,6 +117227,7 @@ pub(crate) fn backlog_346_remaining_work_gate_blocks_done_without_record() {
         "docs/sdlc/review-rounds.yaml",
         "docs/sdlc/verification-methods.yaml",
         "scripts/check-review.sh",
+        "scripts/check-records.sh",
         ".claude/hooks/gate-merge.sh",
     ] {
         fs::copy(manifest.join(rel), root.join(rel)).unwrap();
@@ -108948,6 +117479,67 @@ pub(crate) fn backlog_346_concurrent_move_here_has_exactly_one_winner() {
     );
     assert!(holders[0].starts_with("wt-"), "{holders:?}");
     discard_worktree_fixture(&root);
+}
+
+/// Change 380 (#68): a working copy that reads the claims after a rival's
+/// `move_here` posted, but before the rival withdrew main's claim, sees main's
+/// claim and the rival's together. The rival's claim is a contender, not part
+/// of what is being moved, so the late copy loses — before, it counted every
+/// claim it first read as main's and won beside the rival.
+#[test]
+pub(crate) fn backlog_380_a_late_move_here_loses_to_a_rival_already_posted() {
+    let root = backlog_fixture("backlog-380-late-move");
+    let repository = backlog_repository(&root);
+    let item = backlog_add(&root, "遅れて読んだ移し合い", "problem", [8, 8, 8]);
+    let number = item.to_string();
+    let (code, out, err) = backlog_run_in(&root, &repository, &[], &["claim", &number]);
+    assert_eq!(code, 0, "{out}{err}");
+    let late = backlog_working_copy(&repository, "late-b");
+    // The rival posted its claim and has not yet withdrawn main's.
+    backlog_hold(&root, item, "rival-a", 0);
+
+    let (code, out, err) = backlog_run_in(&root, &late, &[], &["claim", &number]);
+    assert_eq!(
+        code, 3,
+        "先に投稿した作業ツリーがあるのに移管に勝っています: {out}{err}"
+    );
+    assert!(err.contains("rival-a"), "{err}");
+    let holders = backlog_holders(&root, item);
+    assert!(
+        !holders.iter().any(|holder| holder == "late-b"),
+        "負けた作業ツリーの着手が残っています: {holders:?}"
+    );
+    assert!(
+        holders.iter().any(|holder| holder == "rival-a"),
+        "{holders:?}"
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Change 380 (#61): the runner every test binary goes through, and the file
+/// that names it, are what the gates run, so editing them is the paused
+/// gate-configuration surface. The runner named in .cargo/config.toml is read
+/// rather than retyped, so a rename that leaves risk.yaml behind fails here.
+#[test]
+pub(crate) fn gate_runner_380_the_suite_runner_is_gate_configuration() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let config = fs::read_to_string(root.join(".cargo/config.toml")).unwrap();
+    let runner = config
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("runner = "))
+        .expect(".cargo/config.toml に runner がありません")
+        .trim_matches('"');
+    let risk = fs::read_to_string(root.join("docs/sdlc/risk.yaml")).unwrap();
+    let gate = risk
+        .lines()
+        .find(|line| line.trim_start().starts_with("gate-configuration:"))
+        .expect("docs/sdlc/risk.yaml に gate-configuration の行がありません");
+    for path in [runner, ".cargo/config.toml"] {
+        assert!(
+            gate.split([',', ' ', '"']).any(|p| p == path),
+            "テストの実行器 {path} が gate-configuration に入っていません"
+        );
+    }
 }
 
 /// Change 346 (#6): on a multi-commit branch, `scripts/check-review.sh` warns
@@ -109854,6 +118446,9 @@ pub(crate) fn backlog_346_recheck_tools_reloads_login_shell_path_without_restart
         .expect("exec.rs must resolve executable on refreshed runtime PATH");
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "live-path-ok");
+    // The programs asked for most are looked up here, not by the child.
+    assert!(Path::new(git_command(&scratch).get_program()).is_absolute());
+    assert!(!tool_available("tmux") || Path::new(tmux_command().get_program()).is_absolute());
 
     // A failing shell probe returns a notice and falls back cleanly without panicking.
     let err_notice = refresh_command_path_with(&started, &[], || Err("timeout".into()));
@@ -110391,8 +118986,15 @@ pub(crate) fn perf_syntax_theme_cache() {
         let _ = black_box(syntax_layout(&snippet_64, EditorLanguage::Rust, p));
     }
 
+    // The repeats are for a number worth reading, which only `--release` gives. A debug
+    // build took 205 s of CI over them, a fifth of the suite's time (change 388).
+    let (switches, misses) = if cfg!(debug_assertions) {
+        (palettes.len(), 1)
+    } else {
+        (500, 20)
+    };
     let t0 = Instant::now();
-    for i in 0..500 {
+    for i in 0..switches {
         let job = black_box(syntax_layout(
             &snippet_64,
             EditorLanguage::Rust,
@@ -110400,21 +119002,20 @@ pub(crate) fn perf_syntax_theme_cache() {
         ));
         assert_eq!(job.text.len(), snippet_64.len());
     }
-    let syntax_500_us = t0.elapsed().as_secs_f64() * 1e6;
+    let syntax_per_call_us = t0.elapsed().as_secs_f64() * 1e6 / switches as f64;
 
     let t1 = Instant::now();
-    for _ in 0..20 {
+    for _ in 0..misses {
         let mut cache = EditorTextLayoutCache::default();
         let entry = cache.layout_for(&text_3000, EditorLanguage::Rust, palettes[0]);
         assert_eq!(entry.line_count, 3_000);
         assert!(entry.line_numbers.ends_with("3000"));
         black_box(entry.widest_line);
     }
-    let gutter_miss_us = t1.elapsed().as_secs_f64() * 1e6 / 20.0;
+    let gutter_miss_us = t1.elapsed().as_secs_f64() * 1e6 / misses as f64;
 
     println!(
-        "METRIC b3_syntax_theme_cache syntax_500_us={syntax_500_us:.2} syntax_per_call_us={:.2} gutter_3000_miss_us={gutter_miss_us:.2}",
-        syntax_500_us / 500.0
+        "METRIC b3_syntax_theme_cache syntax_per_call_us={syntax_per_call_us:.2} gutter_3000_miss_us={gutter_miss_us:.2}"
     );
 }
 
@@ -110737,7 +119338,7 @@ pub(crate) fn perf_exec_tmux_git_fonts() {
             ));
         }
     }
-    let panes = tmux_panes_result(true, &stdout, "");
+    let panes = tmux_panes_result(true, &pane_listing_381(&stdout), "");
     let t1 = Instant::now();
     for i in 0..1_000 {
         let obs = black_box(panes.observation(&format!("operon-s{:02}", i % 20)));
@@ -111665,7 +120266,7 @@ pub(crate) fn chal2_b6_tmux_panes_and_extended_ps_edge_cases() {
 1\t1\t7\t/dev/ttys010\tdead-empty-and-seven\n\
 1\t1\t3\t/dev/ttys011\tdead-two-nonzero\n\
 1\t1\t5\t/dev/ttys012\tdead-two-nonzero\n";
-    let panes = tmux_panes_result(true, listing, "");
+    let panes = tmux_panes_result(true, &pane_listing_381(listing), "");
     assert_eq!(
         panes.observation("mix-dead-then-alive"),
         TmuxObservation {
@@ -113116,47 +121717,155 @@ pub(crate) fn chal1_extra_edge_probes() {
     assert_eq!(new_hl, "new_a?new_b");
 }
 
-/// Change 348. Cargo 1.100 keeps each unit in `<profile>/build/<pkg>/<hash>/`
-/// and has no `<profile>/deps/`, so the prune found nothing while one
-/// worktree's target/ reached 54 GB. A unit last built over a week ago whose
-/// package has a newer unit goes; a package nobody rebuilt keeps its units.
+/// Cargo does not rewrite a unit it finds fresh, so an old unit beside a newer one
+/// of its package may be the one clippy uses every day. No dependency unit goes.
 #[test]
-pub(crate) fn prune_target_removes_superseded_units_in_the_build_dir_layout() {
-    let repo = prune_fixture_repository("prune-build-dir");
-    let build = repo.join("target/debug/build");
-    let unit = |package: &str, hash: &str, stamp: Option<&str>| -> PathBuf {
-        let path = build.join(package).join(hash);
-        fs::create_dir_all(path.join("fingerprint")).unwrap();
-        fs::create_dir_all(path.join("out")).unwrap();
-        fs::write(path.join("out/payload"), b"artifact").unwrap();
-        let fingerprint = path.join("fingerprint/lib-x.json");
-        fs::write(&fingerprint, b"{}").unwrap();
-        if let Some(stamp) = stamp {
+pub(crate) fn prune_target_keeps_dependency_units_of_every_age() {
+    let repo = prune_fixture_repository("prune-keeps-units");
+    let build = repo.join("target/debug/build/dep");
+    for (hash, old) in [("1111111111111111", true), ("2222222222222222", false)] {
+        let fingerprint = build.join(hash).join("fingerprint");
+        fs::create_dir_all(&fingerprint).unwrap();
+        let json = fingerprint.join("run-build-script-build-script-build.json");
+        fs::write(&json, b"{}").unwrap();
+        if old {
             assert!(Command::new("touch")
-                .args(["-t", stamp])
-                .arg(&fingerprint)
+                .args(["-t", "202001010000"])
+                .arg(&json)
                 .status()
                 .unwrap()
                 .success());
         }
-        path
-    };
-    let superseded = unit("dep", "1111111111111111", Some("202001010000"));
-    let current = unit("dep", "2222222222222222", None);
-    let stable = unit("stable", "3333333333333333", Some("202001010000"));
+    }
+    let (code, log) = run_prune_script(&repo, &[], &[]);
+    assert_eq!(code, Some(0), "{log}");
+    assert!(
+        build.join("1111111111111111").exists() && build.join("2222222222222222").exists(),
+        "a unit a build may still use was removed: {log}"
+    );
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+pub(crate) fn prune_target_dry_run_keeps_the_dep_file_of_a_stale_test_program() {
+    let repo = prune_fixture_repository("prune-dry-dep-file");
+    let target = repo.join("target");
+    let (stale, _) = plant_test_programs(&target);
+    let dep_file = PathBuf::from(format!("{}.d", stale.display()));
+    fs::write(&dep_file, b"dep").unwrap();
     let (code, log) = run_prune_script(&repo, &["--dry-run"], &[]);
     assert_eq!(code, Some(0), "{log}");
     assert!(
-        superseded.exists() && log.contains("Would prune superseded unit"),
-        "{log}"
+        stale.exists() && dep_file.exists(),
+        "a dry run removed something: {log}"
     );
     let (code, log) = run_prune_script(&repo, &[], &[]);
     assert_eq!(code, Some(0), "{log}");
-    assert!(!superseded.exists(), "a superseded unit survived: {log}");
-    assert!(current.exists(), "the newest unit was removed: {log}");
+    assert!(!stale.exists() && !dep_file.exists(), "{log}");
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// `mv` onto a directory moves into it: a target/debug made during the copy got the
+/// copy as target/debug/debug.seeding, and the script reported success.
+#[test]
+pub(crate) fn seed_target_drops_the_copy_when_the_worktree_got_a_target_debug_meanwhile() {
+    let repo = cargo_fixture_repository("seed-appeared");
+    let new = add_worktree(&repo, "feature/new");
+    plant_build_output(&repo, "main", &[CLIPPY_OUTPUT]);
+    let commands = temporary_directory("seed-appeared-commands");
+    let copy = commands.join("cp");
+    let script = format!(
+        "#!/bin/bash\n/bin/cp \"$@\" || exit 1\nmkdir -p '{}'\n",
+        new.join("target/debug").display()
+    );
+    fs::write(&copy, script).unwrap();
+    fs::set_permissions(&copy, PermissionsExt::from_mode(0o755)).unwrap();
+    let (units, log) = seed_worktree(&repo, &new, Some(&commands));
+    let left = fs::read_dir(new.join("target/debug")).map(|entries| entries.count());
     assert!(
-        stable.exists(),
-        "a package with no newer unit lost its only unit: {log}"
+        units.is_empty()
+            && left.ok() == Some(0)
+            && !new.join("target/debug.seeding").exists()
+            && log.contains("複製は捨てました"),
+        "the copy was put inside the new target/debug: {log}"
+    );
+    for scratch in [&repo, &commands] {
+        fs::remove_dir_all(scratch).ok();
+    }
+}
+
+/// A killed seed left target/debug.seeding, and every later one stopped at the
+/// target/ around it. While a seed holds the worktree, nothing there is touched.
+#[test]
+pub(crate) fn seed_target_starts_over_from_what_a_killed_seed_left() {
+    let repo = cargo_fixture_repository("seed-killed");
+    let new = add_worktree(&repo, "feature/new");
+    plant_build_output(&repo, "main", &[CLIPPY_OUTPUT]);
+    let leftover = new.join("target/debug.seeding/build/dep/half");
+    fs::create_dir_all(&leftover).unwrap();
+    let seed = || {
+        let mut command = Command::new("bash");
+        forget_inherited_repository(&mut command)
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/seed-target.sh"))
+            .arg("feature/new")
+            .current_dir(&repo);
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(60))
+            .expect("scripts/seed-target.sh が時間内に終わりませんでした");
+        assert!(output.status.success(), "{}", both_streams(&output));
+        both_streams(&output)
+    };
+
+    let running = fs::File::open(&new).unwrap();
+    running.lock().unwrap();
+    let log = seed();
+    assert!(
+        leftover.exists() && !new.join("target/debug").exists() && log.contains("別の seed"),
+        "{log}"
+    );
+    drop(running);
+
+    let log = seed();
+    assert!(
+        !new.join("target/debug.seeding").exists()
+            && new.join("target/debug/build/dep/main").exists(),
+        "{log}"
+    );
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// The limits of the long steps added up to 990 s, past the 600 s at which an AI CLI
+/// ends the command. Each is also cut from what is left of one deadline.
+#[test]
+pub(crate) fn worktree_new_cuts_each_time_limit_from_one_deadline() {
+    let root = fs::canonicalize(worktree_fixture_repository("wt-new-deadline")).unwrap();
+    let script = format!(
+        "const {{ runWorktreeNew, defaultGitFn }} = await import({worktree_new:?});\n\
+         // 400 s of this run are gone.\n\
+         process.uptime = () => 400;\n\
+         let limit = null;\n\
+         const gitFn = (args, opts = {{}}) => {{\n\
+           if (args[0] === 'worktree' && args[1] === 'add') limit = opts.timeout;\n\
+           return defaultGitFn(args, opts);\n\
+         }};\n\
+         const result = runWorktreeNew({{ branch: 'feature/late', cwd: {root:?}, gitFn }});\n\
+         console.log(JSON.stringify({{ limit, errors: result.errors }}));",
+        worktree_new = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".claude/scripts/worktree-new.mjs")
+            .to_str()
+            .unwrap(),
+        root = root.to_str().unwrap(),
+    );
+    let mut command = node_in(&root);
+    command.args(["--input-type=module", "-e", &script]);
+    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+        .expect("node が見つからないか、時間内に終わりませんでした");
+    discard_worktree_fixture(&root);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", both_streams(&output)));
+    assert_eq!(
+        result,
+        serde_json::json!({ "limit": 80_000, "errors": [] }),
+        "git worktree add got more time than the run has left"
     );
 }
 
@@ -115390,6 +124099,60 @@ fn dropped_file_is_pasted_into_the_terminal_in_front() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// What is half typed in a pane goes in before what is dropped on it.
+#[test]
+fn text_input_381_a_drop_follows_what_is_half_typed() {
+    let (root, mut app, _first, second) = reply_279_app("drop-composing");
+    let image = root.join("shot.png");
+    fs::write(&image, b"png").unwrap();
+    text_input::with(|input| {
+        input.set_owner(Some(text_input_381_pane("drop", second)), false);
+        input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+        input.set_marked_text("녕", (0, 0));
+        input.end_press();
+        input.take_events();
+    });
+    app.route_dropped_files(vec![dropped_file(image)], Some(second));
+    let queued = reply_279_queued(&app, second);
+    assert!(
+        matches!(queued.as_slice(), [TerminalInput::Text(half), TerminalInput::Paste(_)] if half == "녕"),
+        "{queued:?}"
+    );
+    text_input::with(|input| {
+        assert_eq!(input.marked_utf16_len(), 0);
+        assert!(input.take_discard());
+        // In a text field it is in nobody's way, and stays.
+        let field = egui::Id::unique("a field beside the pane");
+        input.set_owner(
+            Some(text_input::Owner {
+                widget: field,
+                pane: None,
+            }),
+            false,
+        );
+        input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+        input.set_marked_text("にほん", (0, 0));
+        input.end_press();
+        input.take_events();
+    });
+    app.route_dropped_files(vec![dropped_file(root.join("shot.png"))], Some(second));
+    text_input::with(|input| {
+        assert_eq!(input.marked_utf16_len(), 3);
+        assert!(!input.take_discard());
+        input.set_owner(None, false);
+    });
+    fs::remove_dir_all(&root).ok();
+}
+
+/// 英数 and かな switch the input source. AppKit reports a space for them.
+#[test]
+fn text_input_381_the_eisu_and_kana_keys_type_nothing() {
+    for (key, types) in [(0x66, None), (0x68, None), (0x31, Some(" "))] {
+        let stroke = text_input_367_stroke(key, " ", 0);
+        assert_eq!(stroke.text.as_deref(), types, "{key:#x}");
+    }
+}
+
 /// Change 357, exhaustively. Every printable ASCII character and tab, in a
 /// path, comes back from a real `/bin/sh` as itself once escaped; and in every
 /// state of the folder picker, the launch sheet and the pane in front, a drop
@@ -115883,7 +124646,7 @@ pub(crate) fn terminal_359_vt_engine_parses_truecolor_wide_chars_and_scrollback(
 pub(crate) fn terminal_359_seed_scrollback_stitches_without_gap_for_short_and_long_history() {
     // Short history (< screen rows): 3 lines in a 10-row viewport.
     let mut short_engine = TerminalEngine::new(40, 10, 200, true);
-    short_engine.seed_scrollback("H0\nH1\nH2\n");
+    assert!(short_engine.replace_history((40, 10), 3, parse_history_rows("H0\nH1\nH2\n", 40)));
     short_engine.feed(b"LIVE_ROW_0");
     assert_eq!(
         short_engine.plain_lines(),
@@ -115894,7 +124657,7 @@ pub(crate) fn terminal_359_seed_scrollback_stitches_without_gap_for_short_and_lo
     // Long history (> screen rows): 25 lines in a 10-row viewport.
     let mut long_engine = TerminalEngine::new(40, 10, 200, true);
     let history: String = (0..25).map(|i| format!("H{i}\n")).collect();
-    long_engine.seed_scrollback(&history);
+    assert!(long_engine.replace_history((40, 10), 25, parse_history_rows(&history, 40)));
     long_engine.feed(b"LIVE_ROW_0");
     let mut expected: Vec<String> = (0..25).map(|i| format!("H{i}")).collect();
     expected.push("LIVE_ROW_0".to_owned());
@@ -115910,7 +124673,7 @@ pub(crate) fn terminal_359_outer_alt_screen_suppressed_keeps_scrollback() {
     use alacritty_terminal::term::TermMode;
 
     let mut engine = TerminalEngine::new(80, 10, 500, true);
-    engine.seed_scrollback("HIST_0\nHIST_1\n");
+    assert!(engine.replace_history((80, 10), 2, parse_history_rows("HIST_0\nHIST_1\n", 80)));
     // Simulate tmux attach-session emitting outer alt-screen modes.
     engine.feed(b"\x1b[?1049h\x1b[?47h\x1b[?1047hATTACHED_LINE");
     assert!(
@@ -116043,9 +124806,9 @@ pub(crate) fn terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppre
         i.events.clear();
         i.events.push(egui::Event::Copy);
     });
-    let copy_frame = terminal_vt_events(&ctx, false, TermMode::empty());
+    let copy_frame = terminal_vt_events(&ctx, false, TermMode::empty(), &[]);
     assert!(copy_frame.copy_requested);
-    assert!(copy_frame.bytes.is_empty());
+    assert!(copy_frame.typed.is_empty());
 
     // 2. IME commit + same-frame Enter must send committed UTF-8 and swallow Enter.
     ctx.input_mut(|i| {
@@ -116060,8 +124823,8 @@ pub(crate) fn terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppre
             modifiers: egui::Modifiers::NONE,
         });
     });
-    let commit_frame = terminal_vt_events(&ctx, true, TermMode::empty());
-    assert_eq!(commit_frame.bytes, "日本語".as_bytes());
+    let commit_frame = terminal_vt_events(&ctx, true, TermMode::empty(), &[]);
+    assert_eq!(commit_frame.typed, [Typed::Keys("日本語".into())]);
     assert_eq!(commit_frame.preedit_update, TerminalPreeditUpdate::Clear);
 
     // 3. Active preedit must suppress Backspace from reaching the PTY.
@@ -116079,8 +124842,8 @@ pub(crate) fn terminal_359_vt_events_detects_copy_and_preserves_ime_enter_suppre
             modifiers: egui::Modifiers::NONE,
         });
     });
-    let preedit_frame = terminal_vt_events(&ctx, false, TermMode::empty());
-    assert!(preedit_frame.bytes.is_empty());
+    let preedit_frame = terminal_vt_events(&ctx, false, TermMode::empty(), &[]);
+    assert!(preedit_frame.typed.is_empty());
     assert_eq!(
         preedit_frame.preedit_update,
         TerminalPreeditUpdate::Set("にほ".into())
@@ -116154,7 +124917,7 @@ pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_wit
     let mut manager = PtyTerminalManager::default();
     let snapshot = "\x1b[32mbuild ok\x1b[0m\nfinished token: deadbeef\n日本語ログ\n";
 
-    manager.ensure_static(session_id, snapshot, (40, 8));
+    manager.ensure_static(session_id, 1, snapshot, (40, 8));
     assert!(!manager.has_live(session_id));
 
     // Simple drag selection across columns in a finished snapshot.
@@ -116171,8 +124934,8 @@ pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_wit
         Some("deadbeef")
     );
 
-    // Calling ensure_static with identical fingerprint + dimensions preserves selection.
-    manager.ensure_static(session_id, snapshot, (40, 8));
+    // Calling ensure_static with identical revision + dimensions preserves selection.
+    manager.ensure_static(session_id, 1, snapshot, (40, 8));
     assert_eq!(
         manager.selected_text(session_id).as_deref(),
         Some("deadbeef")
@@ -116208,6 +124971,7 @@ pub(crate) fn terminal_359_finished_session_supports_drag_selection_and_copy_wit
                         ui,
                         engine,
                         egui::vec2(320.0, 140.0),
+                        0.0,
                         cell,
                         true,
                         false,
@@ -116245,12 +125009,12 @@ pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer
     fn collect_shapes(
         shape: &egui::epaint::Shape,
         bg_fill: Color32,
-        texts: &mut Vec<(String, f32)>,
+        texts: &mut Vec<(String, egui::Pos2)>,
         bg_rects: &mut Vec<egui::Rect>,
     ) {
         match shape {
             egui::epaint::Shape::Text(text) => {
-                texts.push((text.galley.text().to_owned(), text.pos.y));
+                texts.push((text.galley.text().to_owned(), text.pos));
             }
             egui::epaint::Shape::Rect(rect) if rect.fill == bg_fill => {
                 bg_rects.push(rect.rect);
@@ -116286,6 +125050,7 @@ pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer
                 ui,
                 &engine,
                 egui::vec2(600.0, 140.0),
+                0.0,
                 cell,
                 true,
                 true,
@@ -116318,13 +125083,36 @@ pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer
         collect_shapes(&clipped.shape, row0_bg, &mut texts, &mut bg_rects);
     }
 
+    // Each row starts its runs where the grid has them: ASCII whole, every
+    // other glyph on its own column, and no filler for a wide cell's spacer.
+    for (row, expected) in [
+        (0.0, &[(0, "> 1000"), (6, "개"), (8, "의"), (11, "컨")][..]),
+        (
+            1.0,
+            &[
+                (0, "foo("),
+                (4, "한"),
+                (6, "글"),
+                (8, ")+bar!"),
+                (15, "✅"),
+                (17, "끝"),
+            ][..],
+        ),
+    ] {
+        for &(column, run) in expected {
+            let x = grid_rect.left() + column as f32 * cell_size.x;
+            let y = grid_rect.top() + row * cell_size.y;
+            assert!(
+                texts
+                    .iter()
+                    .any(|(t, pos)| t == run && (*pos - egui::pos2(x, y)).length() <= 1.0),
+                "{run:?} must start at column {column} of row {row}; painted texts: {texts:?}"
+            );
+        }
+    }
     assert!(
-        texts.iter().any(|(t, _)| t == "> 1000개의 컨텐츠를 만들어"),
-        "wide chars on colored background must not emit spacer spaces; painted texts: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|(t, _)| t == "foo(한글)+bar! ✅끝"),
-        "mixed ASCII/Hangul/symbol/emoji row must paint without spacer gaps; painted texts: {texts:?}"
+        texts.iter().all(|(t, _)| !t.contains("개 ")),
+        "wide chars must not emit spacer spaces; painted texts: {texts:?}"
     );
     assert!(
         bg_rects
@@ -116342,6 +125130,220 @@ pub(crate) fn terminal_359_wide_chars_on_colored_background_paint_without_spacer
         "caret_anchor ({:?}) must stay at row 1 col 19 ({expected_x}, {expected_y})",
         anchor.min
     );
+}
+
+/// Paints `engine` once through the live grid renderer, with the pointer at
+/// `hover` if given.
+fn terminal_grid_frame(
+    ctx: &egui::Context,
+    engine: &TerminalEngine,
+    cache: &mut TerminalGridRenderCache,
+    preedit: &str,
+    matches: &[TerminalMatch],
+    hover: Option<egui::Pos2>,
+) -> (TerminalGridPaintResult, egui::Vec2, egui::FullOutput) {
+    let palette = AppTheme::default().palette();
+    let resolved = HashMap::new();
+    let mut painted = None;
+    let input = egui::RawInput {
+        events: hover.map(egui::Event::PointerMoved).into_iter().collect(),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let cell = terminal_cell_size(ui);
+            let mut unresolved = Vec::new();
+            let paint = paint_terminal_grid(
+                ui,
+                engine,
+                egui::vec2(600.0, 200.0),
+                0.0,
+                cell,
+                true,
+                true,
+                preedit,
+                TerminalSearchOverlay {
+                    matches,
+                    current: None,
+                    scroll_to: None,
+                    palette,
+                },
+                &mut TerminalLinkOverlay {
+                    resolved: &resolved,
+                    unresolved: &mut unresolved,
+                    palette,
+                    raw_output: None,
+                },
+                AppTheme::default(),
+                cache,
+                palette,
+            );
+            painted = Some((paint, cell));
+        });
+    });
+    let (paint, cell) = painted.expect("the pane paints");
+    (paint, cell, output)
+}
+
+fn terminal_grid_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    ctx
+}
+
+#[test]
+pub(crate) fn terminal_grid_rebuilds_only_the_rows_that_changed() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(40, 6, 100, false);
+    engine.feed("one\r\ntwo\r\n한글\r\nfour\r\nfive\r\nsix".as_bytes());
+    let frame = |engine: &TerminalEngine, cache: &mut TerminalGridRenderCache, preedit: &str| {
+        let before = cache.rows_built();
+        let found = [TerminalMatch {
+            line: 0,
+            column: 0,
+            columns: 3,
+        }];
+        let _ = terminal_grid_frame(&ctx, engine, cache, preedit, &found, None);
+        cache.rows_built() - before
+    };
+
+    assert_eq!(frame(&engine, &mut cache, ""), 6, "first frame");
+    assert_eq!(frame(&engine, &mut cache, ""), 0, "unchanged frame");
+    engine.start_selection(
+        Point::new(Line(1), Column(0)),
+        Side::Left,
+        SelectionType::Lines,
+    );
+    assert_eq!(frame(&engine, &mut cache, "ㅎ"), 0, "overlays");
+    engine.feed(b"\x1b[1;1H");
+    assert_eq!(frame(&engine, &mut cache, ""), 0, "cursor movement");
+    engine.feed(b"\x1b[2;1Htwice");
+    assert_eq!(frame(&engine, &mut cache, ""), 1, "one-line change");
+    engine.feed(b"\x1b[6;1H\r\nseven");
+    assert_eq!(frame(&engine, &mut cache, ""), 1, "one-line scroll");
+    engine.scroll_lines(1);
+    assert_eq!(
+        frame(&engine, &mut cache, ""),
+        1,
+        "one line back into history"
+    );
+    engine.scroll_to_bottom();
+    assert_eq!(frame(&engine, &mut cache, ""), 1, "back to the bottom");
+    engine.resize(30, 6);
+    assert_eq!(frame(&engine, &mut cache, ""), 6, "new width");
+}
+
+#[test]
+pub(crate) fn terminal_grid_rebuilds_when_the_font_atlas_or_pixel_density_changes() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(40, 3, 10, false);
+    engine.feed("abc\r\n日本語\r\n한글".as_bytes());
+    let mut frame = || {
+        let before = cache.rows_built();
+        let _ = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+        cache.rows_built() - before
+    };
+    assert_eq!(frame(), 3);
+    assert_eq!(frame(), 0);
+    configure_macos_fonts(&ctx, TerminalFont::SarasaMonoK);
+    assert_eq!(frame(), 3, "another terminal font");
+    assert_eq!(frame(), 0);
+    ctx.set_pixels_per_point(2.0);
+    assert_eq!(frame(), 3, "another pixel density");
+    assert_eq!(frame(), 0);
+}
+
+#[test]
+pub(crate) fn terminal_grid_cache_evicts_only_the_least_recently_painted_pane() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let engines: Vec<TerminalEngine> = (0..=GRID_CACHE_MAX_PANES)
+        .map(|index| {
+            let mut engine = TerminalEngine::new(10, 2, 10, false);
+            engine.feed(format!("pane {index}").as_bytes());
+            engine
+        })
+        .collect();
+    for engine in &engines {
+        let _ = terminal_grid_frame(&ctx, engine, &mut cache, "", &[], None);
+    }
+    assert!(!cache.holds(&engines[0]));
+    assert!(engines[1..].iter().all(|engine| cache.holds(engine)));
+}
+
+#[test]
+pub(crate) fn terminal_grid_keeps_every_glyph_on_its_column() {
+    use alacritty_terminal::index::Line;
+
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(40, 2, 10, false);
+    // Hangul, Japanese, emoji, box drawing, a Nerd Font icon, a tab, and NFD
+    // Hangul as macOS names files, each with ASCII after it.
+    engine.feed("한a日b🎉c─d\u{f07b}e\tf\r\n\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}g".as_bytes());
+    let (paint, cell, output) = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    let (_, texts) = cursor_290_shapes(&output);
+    for (row, column, text) in [
+        (0, 0, "한"),
+        (0, 2, "a"),
+        (0, 3, "日"),
+        (0, 5, "b"),
+        (0, 6, "🎉"),
+        (0, 8, "c"),
+        (0, 9, "─"),
+        (0, 10, "d"),
+        (0, 11, "\u{f07b}"),
+        // The tab draws as the blanks it stands for.
+        (0, 12, "e   f"),
+        (1, 0, "한"),
+        (1, 2, "그"),
+        (1, 4, "g"),
+    ] {
+        let expected =
+            paint.grid_rect.min + egui::vec2(column as f32 * cell.x, row as f32 * cell.y);
+        assert!(
+            texts
+                .iter()
+                .any(|(_, shape)| shape.galley.text() == text
+                    && (shape.pos - expected).length() <= 1.0),
+            "{text:?} belongs at row {row}, column {column}"
+        );
+    }
+    assert_eq!(
+        engine.row_plain_text(Line(1)),
+        "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}g",
+        "composing is for drawing only; copy keeps the bytes"
+    );
+}
+
+#[test]
+pub(crate) fn terminal_grid_opens_osc8_links_read_from_the_cells() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(60, 2, 10, true);
+    engine.feed(
+        "see \x1b]8;;https://example.com/a\x1b\\文書\x1b]8;;\x1b\\ now\r\n\x1b]8;;file:///etc/hosts\x07label\x1b]8;;\x07"
+            .as_bytes(),
+    );
+    let (paint, cell, _) = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    let origin = paint.grid_rect.min;
+    let mut target_at = |row: f32, column: f32| {
+        let pos = origin + egui::vec2((column + 0.5) * cell.x, (row + 0.5) * cell.y);
+        terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], Some(pos))
+            .0
+            .hovered_target
+    };
+    let url = Some(TerminalTargetKind::Url("https://example.com/a".to_owned()));
+    assert_eq!(target_at(0.0, 4.0), url);
+    assert_eq!(target_at(0.0, 7.0), url, "the spacer of the last wide char");
+    assert_eq!(target_at(0.0, 2.0), None);
+    assert_eq!(target_at(0.0, 9.0), None);
+    assert_eq!(target_at(1.0, 1.0), None, "only web links open");
 }
 
 #[test]
@@ -116438,11 +125440,14 @@ pub(crate) fn remote_358_snapshot_carries_groups_and_column_order() {
             id: group,
             name: "Work".to_owned(),
             projects: vec![c],
+            position: None,
+            appearance: None,
         }],
         project_order: vec![c, a],
         launch_choices: vec!["terminal".to_owned(), "claude".to_owned()],
         launch_models: std::collections::BTreeMap::new(),
         archived_sessions: Vec::new(),
+        ..RemoteLayout::default()
     };
     let event = crate::remote::bridge::snapshot_event(
         None,
@@ -116708,7 +125713,7 @@ pub(crate) fn prompt_timeline_jumps_vt_terminal_pane_to_recorded_turn_line() {
 
         let early: String = (0..10).map(|i| format!("early-{i}\n")).collect();
         app.pty_terminals
-            .ensure_static(session_id, &early, (80, 12));
+            .ensure_static(session_id, 1, &early, (80, 12));
         assert!(app.terminal_layouts.is_empty());
 
         app.record_prompt_turn(session_id, "同じプロンプト".into());
@@ -116717,7 +125722,8 @@ pub(crate) fn prompt_timeline_jumps_vt_terminal_pane_to_recorded_turn_line() {
         assert_eq!(turns[0].line, 10);
 
         let full: String = (0..120).map(|i| format!("line-{i}\n")).collect();
-        app.pty_terminals.ensure_static(session_id, &full, (80, 12));
+        app.pty_terminals
+            .ensure_static(session_id, 2, &full, (80, 12));
         app.record_prompt_turn(session_id, "同じプロンプト".into());
         let turns = app.session_prompt_turns.get(&session_id).unwrap();
         assert_eq!(turns.len(), 2);
@@ -116846,7 +125852,8 @@ pub(crate) fn terminal_latest_button_scrolls_vt_pane_to_bottom_even_with_slight_
         app.select_session(session_id);
 
         let full: String = (0..120).map(|i| format!("row-{i}\n")).collect();
-        app.pty_terminals.ensure_static(session_id, &full, (80, 12));
+        app.pty_terminals
+            .ensure_static(session_id, 1, &full, (80, 12));
         app.pty_terminals
             .with_engine(session_id, |engine| engine.scroll_to_absolute_line(5));
         assert!(
@@ -116966,10 +125973,10 @@ pub(crate) fn terminal_engine_apply_parsed_scrollback_preserves_viewport_and_off
     assert_eq!(engine.display_offset(), 0);
 
     let history_ansi: String = (0..30).map(|i| format!("H-{i}\n")).collect();
-    let parsed = parse_scrollback_rows(&history_ansi, 40, 6, 200);
+    let parsed = parse_history_rows(&history_ansi, 40);
     assert_eq!(parsed.len(), 30);
 
-    assert!(engine.apply_parsed_scrollback(40, 6, parsed.clone()));
+    assert!(engine.replace_history((40, 6), 30, parsed.clone()));
     assert_eq!(engine.history_size(), 30);
     assert_eq!(engine.display_offset(), 0);
     for row in 0..6 {
@@ -116981,9 +125988,9 @@ pub(crate) fn terminal_engine_apply_parsed_scrollback_preserves_viewport_and_off
     engine.scroll_to_offset(5);
     assert_eq!(engine.display_offset(), 5);
     let longer_history: String = (0..40).map(|i| format!("H-{i}\n")).collect();
-    let longer_parsed = parse_scrollback_rows(&longer_history, 40, 6, 200);
+    let longer_parsed = parse_history_rows(&longer_history, 40);
     assert_eq!(longer_parsed.len(), 40);
-    assert!(engine.apply_parsed_scrollback(40, 6, longer_parsed));
+    assert!(engine.replace_history((40, 6), 40, longer_parsed));
     assert_eq!(engine.history_size(), 40);
     assert_eq!(engine.display_offset(), 15);
     engine.scroll_to_bottom();
@@ -116992,7 +125999,7 @@ pub(crate) fn terminal_engine_apply_parsed_scrollback_preserves_viewport_and_off
     }
 
     // Mismatched dimensions must return false without mutating.
-    assert!(!engine.apply_parsed_scrollback(80, 6, parsed));
+    assert!(!engine.replace_history((80, 6), 30, parsed));
     assert_eq!(engine.history_size(), 40);
 }
 
@@ -117154,6 +126161,367 @@ pub(crate) fn remote_agent_digest_extracts_claude_prompt_and_messages() {
     assert_eq!(prompt.options[1].action, "digit_2");
     assert_eq!(prompt.options[2].action, "digit_3");
     assert!(digest.waiting_summary.is_some());
+}
+
+/// The keys `approval_inputs` answers with, as one readable line.
+fn approval_keys_396(screen: &str, action: crate::remote::protocol::ApprovalAction) -> String {
+    match crate::remote::agent_view::approval_inputs(screen, "waiting", action) {
+        Ok(inputs) => inputs
+            .iter()
+            .map(|input| match input {
+                TerminalInput::Text(text) => format!("'{text}'"),
+                TerminalInput::Key(key) => key.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        Err(reason) => format!("refused: {reason}"),
+    }
+}
+
+const CLAUDE_BASH_APPROVAL_396: &str = concat!(
+    "❯ Run the test suite\n",
+    "⏺ I will run cargo test now.\n",
+    "──────────────────────────────\n",
+    "Bash command\n",
+    "  cargo test --locked remote\n",
+    "Do you want to proceed?\n",
+    "❯ 1. Yes\n",
+    "  2. Yes, and don't ask again for cargo test\n",
+    "  3. No\n",
+    "\n",
+    "Esc to cancel · Tab to amend\n",
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+);
+
+/// What the clients send is what the host reads: the enum's own name, the
+/// Swift app's, the web client's and the digest's are one list. They were four,
+/// and every choice made on a phone was dropped (change 396).
+#[test]
+pub(crate) fn remote_396_every_approval_action_a_client_sends_is_read() {
+    use crate::remote::protocol::{ApprovalAction, RemoteCommand};
+
+    let read = |action: &str| {
+        let sent = serde_json::json!({
+            "type": "send_approval",
+            "request_id": "r1",
+            "session_id": Uuid::nil(),
+            "action": action,
+        });
+        match serde_json::from_value::<RemoteCommand>(sent) {
+            Ok(RemoteCommand::SendApproval { action, .. }) => Some(action),
+            _ => None,
+        }
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let swift = fs::read_to_string(
+        root.join("ios/OperonRemoteKit/Sources/OperonRemoteKit/RemoteProtocol.swift"),
+    )
+    .unwrap();
+    let body = swift
+        .split_once("enum ApprovalAction")
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .expect("the Swift enum")
+        .0;
+    let mut sent: Vec<String> = body
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("case "))
+        .flat_map(|cases| cases.split(','))
+        .map(|case| match case.split_once('=') {
+            Some((_, raw)) => raw.trim().trim_matches('"').to_owned(),
+            None => case.trim().to_owned(),
+        })
+        .collect();
+    assert!(sent.len() >= 13, "iOS の操作を読み取れていない: {sent:?}");
+    let web = fs::read_to_string(root.join("relay/public/index.html")).unwrap();
+    let from_web: Vec<_> = web
+        .split("data-approval=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_owned)
+        .collect();
+    assert!(!from_web.is_empty());
+    sent.extend(from_web);
+    for action in &sent {
+        let action_read = read(action).unwrap_or_else(|| panic!("ホストが {action} を読めない"));
+        assert_eq!(action_read.label(), action);
+        assert_eq!(
+            serde_json::to_value(action_read).unwrap(),
+            serde_json::json!(action)
+        );
+    }
+    for option in crate::remote::agent_view::extract_agent_digest(
+        "claude",
+        "waiting",
+        CLAUDE_BASH_APPROVAL_396,
+    )
+    .and_then(|digest| digest.pending_prompt)
+    .expect("prompt")
+    .options
+    {
+        assert!(read(&option.action).is_some(), "{}", option.action);
+    }
+    assert_eq!(read("digit_2"), Some(ApprovalAction::Digit2));
+}
+
+#[test]
+pub(crate) fn remote_396_a_choice_moves_the_cursor_there_and_confirms() {
+    use crate::remote::protocol::ApprovalAction::*;
+
+    let claude = CLAUDE_BASH_APPROVAL_396;
+    assert_eq!(approval_keys_396(claude, Digit1), "Enter");
+    assert_eq!(approval_keys_396(claude, Digit2), "Down Enter");
+    assert_eq!(approval_keys_396(claude, Digit3), "Down Down Enter");
+    assert_eq!(approval_keys_396(claude, Approve), "Enter");
+    assert_eq!(approval_keys_396(claude, Deny), "Down Down Enter");
+
+    // The cursor was moved by hand to the last option.
+    let moved = claude
+        .replace("❯ 1. Yes", "  1. Yes")
+        .replace("  3. No", "❯ 3. No");
+    assert_eq!(approval_keys_396(&moved, Digit1), "Up Up Enter");
+    assert_eq!(approval_keys_396(&moved, Approve), "Up Up Enter");
+    assert_eq!(approval_keys_396(&moved, Deny), "Enter");
+
+    // Boxed, the cursor another glyph.
+    let boxed = "│ Allow execution? │\n│ ● 1. Allow once │\n│   2. Always allow │\n│   3. No │\n";
+    assert_eq!(approval_keys_396(boxed, Digit2), "Down Enter");
+    assert_eq!(approval_keys_396(boxed, Deny), "Down Down Enter");
+}
+
+/// The three CLIs' own screens. `y` and `n` do nothing in them, and the Enter
+/// behind the letter took whatever the cursor was on.
+#[test]
+pub(crate) fn remote_396_approve_and_deny_answer_the_real_prompts() {
+    use crate::remote::agent_view::extract_agent_digest;
+    use crate::remote::protocol::ApprovalAction::*;
+
+    for (agent, screen, approve, deny, labels) in [
+        (
+            "claude",
+            CLAUDE_TRUST_PROMPT_PANE,
+            "Down Enter",
+            "Enter",
+            ["No, exit", "Yes, I trust this folder"],
+        ),
+        (
+            "gemini",
+            ANTIGRAVITY_TRUST_PROMPT_PANE,
+            "Enter",
+            "Down Enter",
+            ["Yes, I trust this folder", "No, exit"],
+        ),
+        (
+            "codex",
+            CODEX_TRUST_PROMPT_PANE,
+            "Enter",
+            "Down Enter",
+            ["Yes, continue", "No, quit"],
+        ),
+    ] {
+        assert_eq!(approval_keys_396(screen, Approve), approve, "{agent}");
+        assert_eq!(approval_keys_396(screen, Deny), deny, "{agent}");
+        let prompt = extract_agent_digest(agent, "waiting", screen)
+            .and_then(|digest| digest.pending_prompt)
+            .unwrap_or_else(|| panic!("{agent} の選択肢が iPhone に出ない"));
+        let shown: Vec<_> = prompt.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(shown, labels, "{agent}");
+        assert_eq!(prompt.options[0].action, "digit_1");
+        assert!(prompt.options[0].selected);
+    }
+}
+
+#[test]
+pub(crate) fn remote_396_nothing_is_pressed_on_a_guess() {
+    use crate::remote::agent_view::extract_agent_digest;
+    use crate::remote::protocol::ApprovalAction::*;
+
+    // The list has gone; the composer is back.
+    let answered = "❯ 1. fix this\n  2. and that\n⏺ Done.\n────\n❯ \n────\n";
+    assert_eq!(
+        extract_agent_digest("claude", "idle", answered).and_then(|d| d.pending_prompt),
+        None,
+        "送った番号付きの依頼は選択肢ではない"
+    );
+    assert!(
+        crate::remote::agent_view::approval_inputs(answered, "idle", Digit2).is_err(),
+        "答えたあとの Enter が入力欄に届く"
+    );
+    let gone = "⏺ Done.\n────\n❯ \n────\n";
+    assert!(approval_keys_396(gone, Digit1).starts_with("refused"));
+    assert!(approval_keys_396(CLAUDE_TRUST_PROMPT_PANE, Digit3).starts_with("refused"));
+
+    // Only an option that stops the asking, or none that approves at all.
+    let broad = "Allow?\n❯ 1. Always allow\n  2. No\n";
+    assert!(approval_keys_396(broad, Approve).starts_with("refused"));
+    let hooks = concat!(
+        "  Hooks need review\n",
+        "› 1. Review hooks\n",
+        "  2. Trust all and continue\n",
+        "  3. Continue without trusting (hooks won't run)\n",
+    );
+    assert!(approval_keys_396(hooks, Approve).starts_with("refused"));
+    assert_eq!(approval_keys_396(hooks, Deny), "Escape");
+    assert_eq!(approval_keys_396(hooks, Digit3), "Down Down Enter");
+
+    // A wrapped option would be counted as two: not read as a list.
+    let wrapped =
+        "Do you want to proceed?\n❯ Yes, and don't ask again\n  for this folder\n  No, exit\n";
+    assert!(approval_keys_396(wrapped, Approve).starts_with("refused"));
+    assert_eq!(approval_keys_396(wrapped, Deny), "Escape");
+
+    // `y` and `n` stay the answer to a question that asks for them, and to an
+    // agent that asked in prose.
+    assert_eq!(approval_keys_396("Proceed? (y/n)\n", Approve), "'y' Enter");
+    assert_eq!(approval_keys_396("Proceed? (y/n)\n", Deny), "'n' Enter");
+    assert_eq!(approval_keys_396(gone, Approve), "'y' Enter");
+    assert_eq!(approval_keys_396(gone, Escape), "Escape");
+}
+
+#[test]
+pub(crate) fn remote_396_a_command_the_host_cannot_read_is_answered_and_logged() {
+    use crate::remote::bridge::refuse_unreadable_command;
+    use crate::remote::protocol::RemoteEvent;
+
+    let sent =
+        br#"{"type":"send_approval","request_id":"r9","action":"digit_12","text":"my secret"}"#;
+    let (event, audit) = refuse_unreadable_command(sent, &Uuid::nil(), "iPhone");
+    let RemoteEvent::CommandResult {
+        request_id,
+        ok,
+        code,
+        message,
+        ..
+    } = event
+    else {
+        panic!("command_result を返す");
+    };
+    assert_eq!((request_id.as_str(), ok), ("r9", false));
+    assert_eq!(code.as_deref(), Some("UNREADABLE_COMMAND"));
+    assert!(message.is_some_and(|text| !text.is_empty()));
+    assert!(!audit.allowed);
+    assert!(audit.detail.contains("send_approval"));
+    assert!(!audit.detail.contains("my secret") && !audit.detail.contains("digit_12"));
+
+    let (_, audit) = refuse_unreadable_command(b"not json", &Uuid::nil(), "iPhone");
+    assert_eq!(audit.action, "unreadable_command");
+    let bridge = include_str!("remote/bridge.rs");
+    assert!(
+        bridge.contains("refuse_unreadable_command(&plaintext"),
+        "読めないコマンドを黙って捨てている"
+    );
+}
+
+/// The approval path itself: the screen is read when the choice arrives, and
+/// what reaches tmux is what that screen needs.
+#[test]
+pub(crate) fn remote_396_an_approval_reads_the_screen_it_answers() {
+    use crate::remote::bridge::{execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentSnapshot};
+
+    struct Pane {
+        screen: &'static str,
+        sent: Vec<TerminalInput>,
+    }
+    impl RemoteTargetHost for Pane {
+        fn send_input(&mut self, _tmux: &str, input: &[TerminalInput]) -> Result<()> {
+            self.sent.extend_from_slice(input);
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.screen.to_owned(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+    let id = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: Vec::new(),
+        sessions: vec![AgentEntry {
+            id,
+            project_id: Uuid::new_v4(),
+            name: "claude-1".to_owned(),
+            agent: "claude".to_owned(),
+            branch: None,
+            folder: PathBuf::from("/tmp/operon"),
+            tmux_name: "op-1".to_owned(),
+            state: "waiting".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let send = |screen: &'static str, action: &str| {
+        let command: RemoteCommand = serde_json::from_value(serde_json::json!({
+            "type": "send_approval", "request_id": "r1", "session_id": id, "action": action,
+        }))
+        .unwrap();
+        let mut pane = Pane {
+            screen,
+            sent: Vec::new(),
+        };
+        let (events, audit) = execute_remote_command(
+            &command,
+            RemotePermissionMode::ChatAndApprove,
+            &snapshot,
+            &RemoteLayout::default(),
+            "client-1",
+            "iPhone",
+            &mut HashSet::new(),
+            &mut HashMap::new(),
+            &mut pane,
+        );
+        let ok = matches!(
+            events.first(),
+            Some(RemoteEvent::CommandResult { ok: true, .. })
+        );
+        assert_eq!(audit.map(|entry| entry.allowed), Some(ok));
+        (ok, pane.sent.len())
+    };
+    assert_eq!(send(CLAUDE_TRUST_PROMPT_PANE, "digit_2"), (true, 2));
+    assert_eq!(send(CLAUDE_BASH_APPROVAL_396, "digit_3"), (true, 3));
+    assert_eq!(send("⏺ Done.\n❯ \n", "digit_1"), (false, 0));
+}
+
+/// Enter and the arrows are one view, outside the rows that scroll, and all
+/// three modes of the session screen draw it.
+#[test]
+pub(crate) fn remote_396_enter_and_the_arrows_never_scroll_away() {
+    let views = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios/OperonRemoteApp/Views");
+    let screen = fs::read_to_string(views.join("SessionView.swift")).unwrap();
+    assert_eq!(screen.matches("                keyRow {\n").count(), 2);
+    assert!(screen.contains("private var keyBar: some View {\n        keyRow {\n"));
+    let row = screen
+        .split_once("private func keyRow<")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .expect("keyRow")
+        .0;
+    let (scrolls, fixed) = row
+        .split_once("\n            }\n")
+        .expect("the scrolling half, then the fixed one");
+    assert!(scrolls.contains("ScrollView(.horizontal"));
+    assert!(!scrolls.contains("NavigationPad("));
+    assert!(fixed.contains("NavigationPad("));
+    for scrolled in [
+        "key(\"↑\"",
+        "key(\"⏎\"",
+        "approval(\"↑\"",
+        "approval(\"Enter\"",
+    ] {
+        assert!(
+            !screen.contains(scrolled),
+            "{scrolled} が流れる列に戻っている"
+        );
+    }
 }
 
 #[test]
@@ -119858,10 +129226,17 @@ fn text_input_367_typed(events: &[egui::Event]) -> String {
         .collect()
 }
 
+fn text_input_367_field() -> text_input::Owner {
+    text_input::Owner {
+        widget: egui::Id::unique("field"),
+        pane: None,
+    }
+}
+
 /// A field composing 「한」, as three presses of the Korean input method leave it.
 fn text_input_367_composing(marked: &str) -> text_input::TextInput {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
     input.set_marked_text(marked, (marked.encode_utf16().count(), 0));
     input.end_press();
@@ -119889,7 +129264,14 @@ fn text_input_367_vt_bytes(events: Vec<egui::Event>, is_preediting: bool) -> Vec
     use alacritty_terminal::term::TermMode;
     let ctx = egui::Context::default();
     ctx.input_mut(|input| input.events = events);
-    terminal_vt_events(&ctx, is_preediting, TermMode::empty()).bytes
+    match terminal_vt_events(&ctx, is_preediting, TermMode::empty(), &[])
+        .typed
+        .as_slice()
+    {
+        [] => Vec::new(),
+        [Typed::Keys(bytes)] => bytes.clone(),
+        typed => panic!("only keys were typed: {typed:?}"),
+    }
 }
 
 #[test]
@@ -119938,7 +129320,7 @@ pub(crate) fn text_input_367_punctuation_after_a_korean_syllable_is_typed() {
 #[test]
 pub(crate) fn text_input_367_a_space_with_nothing_composing_is_one_space() {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     // Mark, insert, unmark: what the Korean input method does with a space
     // when no syllable is open.
     input.begin_press(
@@ -120025,7 +129407,7 @@ pub(crate) fn text_input_367_a_key_the_input_method_hands_back_is_the_applicatio
 #[test]
 pub(crate) fn text_input_367_plain_typing_reads_as_key_then_text() {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
 
     input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
     input.insert_text("a");
@@ -120119,7 +129501,7 @@ pub(crate) fn text_input_367_clipboard_chords_are_their_own_events() {
     assert_eq!(input.take_events(), vec![egui::Event::Cut]);
 
     // A field: the input method hands ⌘V back, and it is still a paste.
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     input.begin_press(paste(), Some("pasted".into()));
     input.do_command();
     input.end_press();
@@ -120226,14 +129608,12 @@ pub(crate) fn text_input_367_without_a_field_a_key_is_a_key() {
     // The field goes away mid-composition: the pre-edit is cleared here, and
     // the input method is told once to drop its copy.
     let mut leaving = text_input_367_composing("한");
-    leaving.set_ime_allowed(false);
-    assert_eq!(
-        leaving.take_events(),
-        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
-            text: String::new(),
-            active_range_chars: None,
-        })]
+    leaving.set_owner(None, false);
+    assert!(
+        leaving.take_events().is_empty(),
+        "the field already holds its pre-edit: typing it again would double it"
     );
+    assert!(leaving.take_abandoned().is_empty());
     assert_eq!(leaving.marked_utf16_len(), 0);
     assert!(leaving.take_discard());
     assert!(!leaving.take_discard());
@@ -120243,7 +129623,7 @@ pub(crate) fn text_input_367_without_a_field_a_key_is_a_key() {
 #[test]
 pub(crate) fn text_input_367_marked_text_is_reported_in_characters() {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
     // 「😀」 is two UTF-16 units and one character: AppKit's offset 3 is the
     // second character's end.
@@ -120276,7 +129656,7 @@ pub(crate) fn text_input_367_marked_text_is_reported_in_characters() {
 #[test]
 pub(crate) fn text_input_367_text_with_no_key_behind_it_is_typed() {
     let mut input = text_input::TextInput::default();
-    input.set_ime_allowed(true);
+    input.set_owner(Some(text_input_367_field()), false);
     // The emoji picker and dictation insert with no key down.
     input.insert_text("😀");
     assert_eq!(input.take_events(), vec![egui::Event::Text("😀".into())]);
@@ -120288,6 +129668,576 @@ pub(crate) fn text_input_367_text_with_no_key_behind_it_is_typed() {
     assert_eq!(marked.marked_utf16_len(), 0);
     marked.unmark_text();
     assert!(marked.take_events().is_empty());
+}
+
+fn text_input_381_pane(label: &str, session_id: Uuid) -> text_input::Owner {
+    text_input::Owner {
+        widget: egui::Id::unique(label),
+        pane: Some(session_id),
+    }
+}
+
+/// A composition ends where it was typed: a pane is sent the text, a field
+/// already holds it, and nothing reaches the newcomer.
+#[test]
+pub(crate) fn text_input_381_a_composition_moves_to_no_other_target() {
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let pane_a = text_input_381_pane("pane-a", first);
+    let pane_b = text_input_381_pane("pane-b", second);
+    let field = text_input_367_field();
+    let other = text_input::Owner {
+        widget: egui::Id::unique("other"),
+        pane: None,
+    };
+    // Korean 2-set and Japanese romaji, mid-composition.
+    for marked in ["한", "にほん"] {
+        for (from, to) in [
+            (pane_a, Some(pane_b)),
+            (pane_a, Some(field)),
+            (pane_a, None),
+            (field, Some(pane_b)),
+            (field, Some(other)),
+            (field, None),
+        ] {
+            let mut input = text_input::TextInput::default();
+            input.set_owner(Some(from), false);
+            input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "a", 0), None);
+            input.set_marked_text(marked, (0, 0));
+            input.end_press();
+            input.take_events();
+
+            input.set_owner(to, false);
+            assert!(
+                input.take_events().is_empty(),
+                "{from:?} to {to:?}: nothing may be typed at the new target"
+            );
+            let expected = from
+                .pane
+                .map(|session_id| vec![(session_id, marked.to_owned())])
+                .unwrap_or_default();
+            assert_eq!(input.take_abandoned(), expected, "{from:?} to {to:?}");
+            assert_eq!(input.marked_utf16_len(), 0);
+            assert!(input.take_discard(), "the input method must drop its copy");
+
+            // What the input method still says about it is not typed again.
+            input.set_marked_text(marked, (0, 0));
+            input.insert_text(marked);
+            assert!(input.take_events().is_empty());
+        }
+    }
+
+    // A caret moved by hand inside the same field ends it too.
+    let mut input = text_input_367_composing("한");
+    input.set_owner(Some(field), false);
+    assert_eq!(input.marked_utf16_len(), 1, "the same field keeps it");
+    input.set_owner(Some(field), true);
+    assert_eq!(input.marked_utf16_len(), 0);
+    assert!(input.take_abandoned().is_empty());
+    assert!(input.take_discard());
+    // The next key starts afresh, and may type the same syllable.
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+    input.insert_text("한");
+    input.end_press();
+    assert_eq!(text_input_367_typed(&input.take_events()), "한");
+}
+
+/// A ⌘ chord ends the composition first and gets a frame of its own, so a
+/// late frame cannot hand earlier keys to the target the chord moves to.
+#[test]
+pub(crate) fn text_input_381_a_command_chord_commits_and_gets_its_own_frame() {
+    let keymap = Keymap::defaults();
+    let command = TEXT_INPUT_367_COMMAND;
+    let typed = |input: &mut text_input::TextInput, text: &str| {
+        input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, text, 0), None);
+        input.insert_text(text);
+        input.end_press();
+    };
+    let j = || text_input_367_stroke(0x26, "j", command);
+
+    // The input method hands ⌘J back, or swallows it: the same either way.
+    for hands_back in [true, false] {
+        let mut input = text_input_367_composing("한");
+        input.begin_press(j(), None);
+        if hands_back {
+            input.do_command();
+        }
+        input.end_press();
+        input.release(&j());
+        typed(&mut input, "x");
+
+        assert_eq!(
+            input.take_frame(&keymap),
+            vec![text_input_367_commit("한")],
+            "what was composed goes to where it was typed"
+        );
+        let chord = input.take_frame(&keymap);
+        assert!(
+            matches!(
+                chord.as_slice(),
+                [egui::Event::Key {
+                    key: egui::Key::J,
+                    pressed: true,
+                    ..
+                }]
+            ),
+            "{chord:?}"
+        );
+        let rest = input.take_frame(&keymap);
+        assert!(
+            matches!(rest.first(), Some(egui::Event::Key { pressed: false, .. })),
+            "the release arrives: {rest:?}"
+        );
+        assert_eq!(text_input_367_typed(&rest), "x");
+        assert!(input.take_frame(&keymap).is_empty());
+        assert!(input.take_discard());
+    }
+
+    // ⌘V while composing: the syllable, then the paste.
+    let mut input = text_input_367_composing("にほん");
+    let paste = text_input_367_stroke(TEXT_INPUT_367_KEY_V, "v", command);
+    input.begin_press(paste, Some("貼".into()));
+    input.do_command();
+    input.end_press();
+    assert_eq!(
+        input.take_frame(&keymap),
+        vec![
+            text_input_367_commit("にほん"),
+            egui::Event::Paste("貼".into())
+        ]
+    );
+
+    // Events held back keep a composition typed after the chord where it is.
+    let mut input = text_input::TextInput::default();
+    input.set_owner(Some(text_input_381_pane("a", Uuid::new_v4())), false);
+    input.begin_press(j(), None);
+    input.do_command();
+    input.end_press();
+    input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+    input.set_marked_text("ㅁ", (1, 0));
+    input.end_press();
+    input.take_frame(&keymap);
+    input.set_owner(Some(text_input_381_pane("b", Uuid::new_v4())), false);
+    assert_eq!(input.marked_utf16_len(), 1);
+    assert!(input.take_abandoned().is_empty());
+}
+
+/// The owner is published by egui's own pass: a click into the composing
+/// field interrupts, Space "clicking" it does not.
+#[test]
+pub(crate) fn text_input_381_the_owner_follows_the_pass() {
+    let ctx = egui::Context::default();
+    text_input::watch_composition(&ctx);
+    text_input::with(|input| *input = text_input::TextInput::default());
+    let mut buffers = [String::new(), String::new()];
+    let rects = std::cell::RefCell::new([egui::Rect::NOTHING; 2]);
+    let mut pass = |events: Vec<egui::Event>| {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                for (index, buffer) in buffers.iter_mut().enumerate() {
+                    rects.borrow_mut()[index] = ui.text_edit_singleline(buffer).rect;
+                }
+            },
+        );
+    };
+    let marked = || text_input::with(|input| input.marked_utf16_len()).unwrap();
+    let compose = || {
+        text_input::with(|input| {
+            input.begin_press(text_input_367_stroke(TEXT_INPUT_367_KEY_A, "ㅁ", 0), None);
+            input.set_marked_text("ㅁ", (1, 0));
+            input.end_press();
+            input.take_events();
+        });
+    };
+    let click = |at: egui::Pos2| {
+        [true, false]
+            .map(|pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .to_vec()
+    };
+
+    pass(Vec::new());
+    let first = rects.borrow()[0].center();
+    let second = rects.borrow()[1].center();
+    pass(click(first));
+    pass(Vec::new());
+    assert!(text_input::with(|input| input.ime_allowed()).unwrap());
+
+    compose();
+    pass(vec![key_press(egui::Key::Space, egui::Modifiers::NONE)]);
+    assert_eq!(marked(), 1, "Space moved no caret");
+    pass(click(first));
+    assert_eq!(marked(), 0, "a caret click ends the composition");
+
+    compose();
+    pass(Vec::new());
+    assert_eq!(marked(), 1);
+    pass(click(second));
+    pass(Vec::new());
+    assert_eq!(marked(), 0, "the other field takes over");
+    assert!(text_input::with(text_input::TextInput::take_abandoned)
+        .unwrap()
+        .is_empty());
+    text_input::with(|input| *input = text_input::TextInput::default());
+}
+
+/// A busy frame holds several keystrokes. Each is judged where it happened.
+#[test]
+pub(crate) fn text_input_381_real_keys_beside_a_composition_are_not_lost() {
+    let preedit = |text: &str| {
+        egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: text.into(),
+            active_range_chars: None,
+        })
+    };
+    let press = |key| text_input_367_press(key, egui::Modifiers::NONE);
+    let _owns = TextInput367Owns::new();
+    // Korean: Enter commits and passes, then the next syllable begins.
+    let events = vec![
+        text_input_367_commit("한"),
+        press(egui::Key::Enter),
+        preedit("ㄱ"),
+    ];
+    assert_eq!(
+        text_input_367_vt_bytes(events.clone(), true),
+        "한\r".as_bytes()
+    );
+    let ctx = egui::Context::default();
+    ctx.input_mut(|input| input.events = events);
+    assert_eq!(
+        terminal_input_events(&ctx, true).0,
+        vec![
+            TerminalInput::Text("한".into()),
+            TerminalInput::Key("Enter".into())
+        ]
+    );
+    for (key, bytes) in [
+        (egui::Key::Backspace, b"\x7f".to_vec()),
+        (egui::Key::ArrowLeft, b"\x1b[D".to_vec()),
+        (egui::Key::Escape, b"\x1b[27;1u".to_vec()),
+    ] {
+        assert_eq!(
+            text_input_367_vt_bytes(vec![press(key), preedit("ㅎ")], false),
+            bytes,
+            "{key:?} then a new syllable"
+        );
+    }
+    drop(_owns);
+    // Read by winit, an editing key before the composition starts is real.
+    assert_eq!(
+        text_input_367_vt_bytes(vec![press(egui::Key::Enter), preedit("に")], false),
+        b"\r"
+    );
+    assert!(
+        text_input_367_vt_bytes(vec![preedit("に"), press(egui::Key::Enter)], false).is_empty()
+    );
+}
+
+/// One Option chord sends one thing, on both encoders.
+#[test]
+pub(crate) fn text_input_381_an_option_chord_sends_one_thing() {
+    const OPTION: u64 = 1 << 19;
+    // ABC: ⌥B composes ∫, ⌥L on a German layout "@", ⌥¥ on JIS a backslash.
+    let typed = |key_code: u16, characters: &str, unmodified: &str, flags: u64| {
+        let mut input = text_input::TextInput::default();
+        input.set_owner(Some(text_input_367_field()), false);
+        input.begin_press(
+            text_input::KeyStroke::from_appkit(key_code, characters, unmodified, flags),
+            None,
+        );
+        input.insert_text(characters);
+        input.end_press();
+        input.take_events()
+    };
+    let cases: [(u16, &str, &str, u64, &[u8], Option<&str>); 6] = [
+        (0x0b, "∫", "b", OPTION, b"\x1bb", Some("M-b")),
+        (
+            0x0b,
+            "ı",
+            "B",
+            OPTION | TEXT_INPUT_367_SHIFT,
+            b"\x1bB",
+            Some("M-b"),
+        ),
+        // Dvorak: the layout's letter, not the US position's.
+        (0x2d, "∫", "b", OPTION, b"\x1bb", Some("M-b")),
+        (0x25, "@", "l", OPTION, b"@", None),
+        (0x5d, "\\", "¥", OPTION, b"\\", None),
+        (0x17, "[", "5", OPTION, b"[", None),
+    ];
+    for (key_code, characters, unmodified, flags, bytes, tmux) in cases {
+        let events = typed(key_code, characters, unmodified, flags);
+        assert_eq!(
+            text_input_367_vt_bytes(events.clone(), false),
+            bytes,
+            "{characters}"
+        );
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| input.events = events);
+        let expected = match tmux {
+            Some(name) => TerminalInput::Key(name.into()),
+            None => TerminalInput::Text(characters.into()),
+        };
+        assert_eq!(
+            terminal_input_events(&ctx, false).0,
+            vec![expected],
+            "{characters}"
+        );
+    }
+
+    // Keys that type nothing stay chords.
+    let alt = |key| text_input_367_press(key, egui::Modifiers::ALT);
+    for (key, bytes) in [
+        (egui::Key::ArrowLeft, b"\x1b[1;3D".as_slice()),
+        (egui::Key::Backspace, b"\x1b\x7f"),
+        (egui::Key::Enter, b"\x1b\r"),
+    ] {
+        assert_eq!(text_input_367_vt_bytes(vec![alt(key)], false), bytes);
+    }
+
+    // ⌥E is a dead key: it composes, and E completes é.
+    let mut input = text_input::TextInput::default();
+    input.set_owner(Some(text_input_367_field()), false);
+    input.begin_press(
+        text_input::KeyStroke::from_appkit(0x0e, "", "e", OPTION),
+        None,
+    );
+    input.set_marked_text("´", (1, 0));
+    input.end_press();
+    assert!(text_input_367_vt_bytes(input.take_events(), false).is_empty());
+    input.begin_press(text_input_367_stroke(0x0e, "e", 0), None);
+    input.insert_text("é");
+    input.end_press();
+    assert_eq!(
+        text_input_367_vt_bytes(input.take_events(), true),
+        "é".as_bytes()
+    );
+
+    // 英数 and かな switch the source and type nothing.
+    for key_code in [0x66, 0x68] {
+        let stroke = text_input_367_stroke(key_code, " ", 0);
+        assert_eq!((stroke.key, stroke.text), (None, None));
+    }
+}
+
+#[test]
+pub(crate) fn text_input_381_a_paste_is_bracketed_and_cannot_end_itself() {
+    use alacritty_terminal::term::TermMode;
+    for hostile in [
+        "a\x1b[201~b",
+        "a\x1b[20\x1b[201~1~b",
+        "a\x1b[2\x1b[20\u{9b}201~1~01~b",
+        "a\u{9b}201~b",
+    ] {
+        assert_eq!(
+            encode_terminal_paste_bytes(hostile, TermMode::BRACKETED_PASTE),
+            b"\x1b[200~ab\x1b[201~",
+            "{hostile:?}"
+        );
+    }
+    // The tmux pane pastes as a paste, not as typed lines.
+    let ctx = egui::Context::default();
+    ctx.input_mut(|input| {
+        input.events = vec![egui::Event::Paste("一\n二\x1b[201~".into())];
+    });
+    assert_eq!(
+        terminal_input_events(&ctx, false).0,
+        vec![TerminalInput::Paste("一\n二".into())]
+    );
+}
+
+// --- change 391: the first Korean syllable after a switch arrives whole -------
+
+/// `kTSMDocumentSupportDocumentAccessPropertyTag`, as `TextServices.h` has it.
+const TEXT_INPUT_391_ACCESS: u32 = 0x6461_7079;
+
+type TextInput391Object = *mut std::ffi::c_void;
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn NewTSMDocument(
+        count: i16,
+        types: *const u32,
+        document: *mut TextInput391Object,
+        refcon: isize,
+    ) -> i32;
+    fn ActivateTSMDocument(document: TextInput391Object) -> i32;
+    fn DeactivateTSMDocument(document: TextInput391Object) -> i32;
+    fn DeleteTSMDocument(document: TextInput391Object) -> i32;
+    fn TSMSetDocumentProperty(
+        document: TextInput391Object,
+        tag: u32,
+        size: u32,
+        data: *const std::ffi::c_void,
+    ) -> i32;
+    fn TSMGetDocumentProperty(
+        document: TextInput391Object,
+        tag: u32,
+        size: u32,
+        actual: *mut u32,
+        data: *mut std::ffi::c_void,
+    ) -> i32;
+}
+
+#[link(name = "objc")]
+extern "C" {
+    fn objc_getClass(name: *const std::ffi::c_char) -> TextInput391Object;
+    fn sel_registerName(name: *const std::ffi::c_char) -> TextInput391Object;
+    fn objc_allocateClassPair(
+        superclass: TextInput391Object,
+        name: *const std::ffi::c_char,
+        extra: usize,
+    ) -> TextInput391Object;
+    fn objc_registerClassPair(class: TextInput391Object);
+    fn class_addMethod(
+        class: TextInput391Object,
+        selector: TextInput391Object,
+        implementation: *const std::ffi::c_void,
+        types: *const std::ffi::c_char,
+    ) -> bool;
+    fn class_createInstance(class: TextInput391Object, extra: usize) -> TextInput391Object;
+    fn object_dispose(object: TextInput391Object) -> TextInput391Object;
+}
+
+/// The document the view below made, 0 before its first `activate`.
+static TEXT_INPUT_391_DOCUMENT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn text_input_391_context(
+    view: TextInput391Object,
+    _: TextInput391Object,
+) -> TextInput391Object {
+    view
+}
+
+/// What AppKit's input context does on its first `activate`: makes the text
+/// document, marks it as one whose text can be read back, and makes it active.
+unsafe extern "C" fn text_input_391_activate(_: TextInput391Object, _: TextInput391Object) {
+    let kind = u32::from_be_bytes(*b"udoc");
+    let yes: u32 = 1;
+    let mut document = std::ptr::null_mut();
+    assert_eq!(NewTSMDocument(1, &kind, &mut document, 0), 0);
+    let data = std::ptr::from_ref(&yes).cast();
+    assert_eq!(
+        TSMSetDocumentProperty(document, TEXT_INPUT_391_ACCESS, 4, data),
+        0
+    );
+    assert_eq!(ActivateTSMDocument(document), 0);
+    TEXT_INPUT_391_DOCUMENT.store(document as usize, Ordering::SeqCst);
+}
+
+/// A window's view is asked for its input context, the context is woken so that
+/// the text document exists, and the mark macOS puts on that document is gone.
+/// With it the Korean input method types the first syllable as letters (ㅎㅏㄴ).
+#[test]
+pub(crate) fn text_input_391_the_document_says_its_text_cannot_be_read_back() {
+    // SAFETY: the class is made here, once, under a name of its own, and its two
+    // methods take what `objc_msgSend` passes them. The document is this test's
+    // and is deleted at its end; no other test touches the text services.
+    let left = unsafe {
+        let class = objc_allocateClassPair(
+            objc_getClass(c"NSObject".as_ptr()),
+            c"OperonTextInput391View".as_ptr(),
+            0,
+        );
+        assert!(!class.is_null());
+        for (name, implementation, types) in [
+            (
+                c"inputContext",
+                text_input_391_context as *const std::ffi::c_void,
+                c"@@:",
+            ),
+            (
+                c"activate",
+                text_input_391_activate as *const std::ffi::c_void,
+                c"v@:",
+            ),
+        ] {
+            let selector = sel_registerName(name.as_ptr());
+            assert!(class_addMethod(
+                class,
+                selector,
+                implementation,
+                types.as_ptr()
+            ));
+        }
+        objc_registerClassPair(class);
+        let view = class_createInstance(class, 0);
+        sys::withdraw_document_access(view);
+        let document = TEXT_INPUT_391_DOCUMENT.load(Ordering::SeqCst) as TextInput391Object;
+        assert!(!document.is_null(), "the context was not activated");
+        let (mut value, mut size) = (0_u32, 0_u32);
+        let left = TSMGetDocumentProperty(
+            document,
+            TEXT_INPUT_391_ACCESS,
+            4,
+            &mut size,
+            std::ptr::from_mut(&mut value).cast(),
+        );
+        DeactivateTSMDocument(document);
+        DeleteTSMDocument(document);
+        object_dispose(view);
+        left
+    };
+    // `tsmDocPropertyNotFoundErr`.
+    assert_eq!(left, -2528, "the document still says its text can be read");
+
+    // The window's own view gets it once the eight methods are in place.
+    let source = include_str!("sys.rs");
+    let install = source
+        .split_once("unsafe fn install_text_input_impl() -> bool {")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("the function that installs the keyboard");
+    let (_, after) = install
+        .split_once("class_replaceMethod(class, selector, implementation, types);")
+        .expect("the methods are replaced");
+    assert!(
+        after.contains("\n    withdraw_document_access(view);\n"),
+        "the window's document keeps its mark"
+    );
+}
+
+/// One Esc rule for every rename editor: a conversion's Esc is not the
+/// rename's.
+#[test]
+pub(crate) fn text_input_381_a_conversions_esc_never_cancels_a_rename() {
+    for conversion in [true, false] {
+        let ctx = egui::Context::default();
+        let mut name = String::from("group");
+        let mut focus = true;
+        let mut pass = |events: Vec<egui::Event>| {
+            let mut decision = None;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| decision = group_name_editor(ui, &mut name, &mut focus, 120.0),
+            );
+            decision
+        };
+        pass(Vec::new());
+        pass(Vec::new());
+        let escape = key_press(egui::Key::Escape, egui::Modifiers::NONE);
+        let events = if conversion {
+            vec![text_input_367_commit("한"), escape]
+        } else {
+            vec![escape]
+        };
+        assert_eq!(pass(events), (!conversion).then_some(false));
+    }
 }
 
 /// The words of an open menu, top to bottom (change 370).
@@ -120612,6 +130562,7 @@ pub(crate) fn statusline_wrap_existing_preserves_user_output_forwards_telemetry_
         false,
         StatusLineMode::WrapExisting,
         true,
+        true,
     )
     .unwrap();
     assert_eq!(
@@ -120660,6 +130611,7 @@ pub(crate) fn statusline_wrap_existing_preserves_user_output_forwards_telemetry_
         &claude_root,
         true,
         StatusLineMode::WrapExisting,
+        true,
         true,
     )
     .unwrap();
@@ -120975,6 +130927,62 @@ pub(crate) fn branch_and_worktree_auto_rename_respects_manual_names_and_mainline
 }
 
 #[test]
+pub(crate) fn a_repeated_workspace_hint_is_resolved_once_until_it_is_stale() {
+    let hint = |cwd: &str, command: Option<&str>| HookWorkspaceHint {
+        cwd: Some(PathBuf::from(cwd)),
+        command: command.map(str::to_owned),
+        mentions_worktree: command.is_some_and(|command| command.contains("worktree")),
+        ..HookWorkspaceHint::default()
+    };
+    let at = Instant::now();
+    let mut memo = meter_view::WorkspaceSyncMemo::default();
+    let idle = hint("/repo", None);
+    assert!(memo.needs_sync(&idle, at));
+    memo.record(&idle, at);
+
+    assert!(!memo.needs_sync(&idle, at + Duration::from_secs(1)));
+    assert!(!memo.needs_sync(&hint("/repo", Some("git status")), at));
+    assert!(memo.needs_sync(&idle, at + meter_view::WORKSPACE_SYNC_TTL));
+    assert!(memo.needs_sync(&hint("/repo/sub", None), at));
+    assert!(memo.needs_sync(&hint("/repo", Some("git switch topic")), at));
+    let added = hint("/repo", Some("git worktree add ../x"));
+    assert!(memo.needs_sync(&added, at));
+    memo.record(&added, at);
+    assert!(!memo.needs_sync(&idle, at));
+    assert!(!memo.needs_sync(&added, at));
+}
+
+#[test]
+pub(crate) fn a_workspace_hint_arriving_during_a_sync_is_not_lost() {
+    let root = temporary_directory("hint-pending");
+    let mut app = test_app(root.join("store-v2.json"));
+    let session_id = Uuid::new_v4();
+    let hint = |cwd: &str| HookWorkspaceHint {
+        cwd: Some(PathBuf::from(cwd)),
+        ..HookWorkspaceHint::default()
+    };
+    app.background_tasks
+        .insert(BackgroundKey::SessionWorkspaceSync(session_id));
+    let pending = |app: &OperonApp| {
+        app.meter_jobs.workspace_syncs[&session_id]
+            .pending
+            .as_ref()
+            .and_then(|hint| hint.cwd.clone())
+    };
+    app.request_session_workspace_sync(session_id, hint("/one"));
+    app.request_session_workspace_sync(session_id, hint("/two"));
+    assert_eq!(pending(&app), Some(PathBuf::from("/two")));
+
+    // The running job's result hands the newest hint back to be resolved.
+    app.background_tasks.clear();
+    app.finish_session_workspace_sync(session_id, None, None, true, false);
+    assert_eq!(pending(&app), None);
+    let memo = &app.meter_jobs.workspace_syncs[&session_id];
+    assert!(!memo.needs_sync(&hint("/two"), Instant::now()));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 pub(crate) fn settings_agents_shows_hooks_setup_explanation_and_actions() {
     let root = temporary_directory("settings-hooks-setup-ui");
     let mut app = test_app(root.join("store-v2.json"));
@@ -121161,6 +131169,231 @@ pub(crate) fn model_check_369_session_auto_named_and_hook_settings_round_trip() 
     assert!(coverage.states >= 4);
 }
 
+fn claude_usage_line(message: &str, input: u64, output: u64) -> String {
+    format!(
+        "{{\"type\":\"assistant\",\"requestId\":\"r-{message}\",\"message\":{{\"id\":\"{message}\",\"model\":\"claude-opus-5-5\",\"usage\":{{\"input_tokens\":{input},\"cache_read_input_tokens\":100,\"output_tokens\":{output}}}}}}}\n"
+    )
+}
+
+fn codex_usage_line(input: u64, output: u64) -> String {
+    format!(
+        "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{input},\"output_tokens\":{output}}},\"last_token_usage\":{{\"input_tokens\":{output}}}}}}}}}\n"
+    )
+}
+
+/// Empty Codex and Claude stores with one directory each for transcripts.
+fn meter_stores(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root = temporary_directory(label);
+    let codex = root.join("sessions/2026/12/22");
+    let claude = root.join("projects/-work");
+    fs::create_dir_all(&codex).unwrap();
+    fs::create_dir_all(&claude).unwrap();
+    (root, codex, claude)
+}
+
+fn meter_target(provider: CliProvider, path: &Path) -> MeterTarget {
+    MeterTarget {
+        session_id: Uuid::new_v4(),
+        provider,
+        explicit_path: Some(path.to_path_buf()),
+        native_id: None,
+        workspace: PathBuf::from("/work"),
+    }
+}
+
+fn refresh_meters(
+    index: &mut MeterIndex,
+    root: &Path,
+    targets: &[MeterTarget],
+    at: Instant,
+    summary_budget: u64,
+) -> MeterSnapshot {
+    index.refresh(
+        targets,
+        &MeterScan {
+            codex_sessions: &root.join("sessions"),
+            claude_projects: &root.join("projects"),
+            now_secs: now(),
+            now: at,
+            summary_budget,
+        },
+    )
+}
+
+fn append_to(path: &Path, text: &str) {
+    let mut file = OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+#[test]
+pub(crate) fn meter_appends_total_the_same_as_a_full_parse() {
+    let (root, codex_dir, claude_dir) = meter_stores("meter-append");
+    let claude = claude_dir.join("a.jsonl");
+    let codex = codex_dir.join("b.jsonl");
+    let targets = [
+        meter_target(CliProvider::Claude, &claude),
+        meter_target(CliProvider::Codex, &codex),
+    ];
+    let second = claude_usage_line("m2", 20, 2);
+    let (head, tail) = second.split_at(second.len() / 2);
+    fs::write(&claude, claude_usage_line("m1", 10, 1) + head).unwrap();
+    fs::write(
+        &codex,
+        "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6-sol\"}}\n".to_owned()
+            + &codex_usage_line(1_000, 10),
+    )
+    .unwrap();
+
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let first = refresh_meters(&mut index, &root, &targets, at, u64::MAX);
+    // The half-written record waits for its newline.
+    assert_eq!(first.by_session[&targets[0].session_id].calls, 1);
+
+    // The rest of it, then a repeat of the first response.
+    append_to(&claude, tail);
+    append_to(&claude, &claude_usage_line("m1", 10, 1));
+    append_to(&codex, &codex_usage_line(3_000, 30));
+    let grown = refresh_meters(&mut index, &root, &targets, at, u64::MAX);
+    let full = refresh_meters(&mut MeterIndex::default(), &root, &targets, at, u64::MAX);
+    assert_eq!(grown, full);
+
+    let meter = &grown.by_session[&targets[0].session_id];
+    assert_eq!(
+        (meter.calls, meter.input_tokens, meter.output_tokens),
+        (2, 230, 3)
+    );
+    let meter = &grown.by_session[&targets[1].session_id];
+    assert_eq!(
+        (meter.calls, meter.input_tokens, meter.output_tokens),
+        (2, 3_000, 30)
+    );
+    assert_eq!(meter.last_context_tokens, 30);
+    assert_eq!(meter.model.as_deref(), Some("gpt-6-sol"));
+    assert_eq!(grown.summary.rows.len(), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn meter_does_not_read_an_unchanged_transcript() {
+    let (root, _, claude_dir) = meter_stores("meter-unchanged");
+    let path = claude_dir.join("a.jsonl");
+    let targets = [meter_target(CliProvider::Claude, &path)];
+    fs::write(&path, claude_usage_line("m1", 10, 1)).unwrap();
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let first = refresh_meters(&mut index, &root, &targets, at, u64::MAX);
+
+    // Same file, length and time but other bytes: reading it would show.
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+    file.write_all(claude_usage_line("m9", 90, 9).as_bytes())
+        .unwrap();
+    file.set_modified(modified).unwrap();
+    assert_eq!(
+        refresh_meters(&mut index, &root, &targets, at, u64::MAX),
+        first
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn meter_starts_over_when_a_transcript_shrinks_or_is_replaced() {
+    let (root, _, claude_dir) = meter_stores("meter-replaced");
+    let path = claude_dir.join("a.jsonl");
+    let targets = [meter_target(CliProvider::Claude, &path)];
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let mut totals = || {
+        let snapshot = refresh_meters(&mut index, &root, &targets, at, u64::MAX);
+        let meter = &snapshot.by_session[&targets[0].session_id];
+        (meter.calls, meter.input_tokens)
+    };
+    fs::write(
+        &path,
+        claude_usage_line("m1", 10, 1) + &claude_usage_line("m2", 20, 2),
+    )
+    .unwrap();
+    assert_eq!(totals(), (2, 230));
+
+    fs::write(&path, claude_usage_line("m3", 30, 3)).unwrap();
+    assert_eq!(totals(), (1, 130));
+
+    let replacement = claude_dir.join("next");
+    fs::write(
+        &replacement,
+        claude_usage_line("m4", 40, 4) + &claude_usage_line("m5", 50, 5),
+    )
+    .unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    assert_eq!(totals(), (2, 290));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn meter_summary_catches_up_within_its_byte_budget() {
+    let (root, _, claude_dir) = meter_stores("meter-budget");
+    let own = claude_dir.join("own.jsonl");
+    fs::write(&own, claude_usage_line("m1", 10, 1)).unwrap();
+    for name in ["x", "y"] {
+        fs::write(
+            claude_dir.join(format!("{name}.jsonl")),
+            claude_usage_line("m1", 10, 1) + &claude_usage_line("m2", 20, 2),
+        )
+        .unwrap();
+    }
+    let targets = [meter_target(CliProvider::Claude, &own)];
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    // One byte of budget reads one line: the session's own file is not charged.
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let snapshot = refresh_meters(&mut index, &root, &targets, at, 1);
+            assert_eq!(snapshot.by_session[&targets[0].session_id].calls, 1);
+            snapshot.summary.rows[0].calls
+        })
+        .collect();
+    assert_eq!(calls, [2, 3, 4, 5, 5]);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn meter_remembers_codex_rollouts_found_and_missed() {
+    let (root, codex_dir, _) = meter_stores("meter-rollouts");
+    let id = "01a2b3c4-1111-2222-3333-444455556666";
+    let mut target = meter_target(CliProvider::Codex, &codex_dir);
+    target.explicit_path = None;
+    target.native_id = Some(id.to_owned());
+    let targets = [target];
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let mut found = |seconds: u64| {
+        let at = at + Duration::from_secs(seconds);
+        refresh_meters(&mut index, &root, &targets, at, 0)
+            .by_session
+            .contains_key(&targets[0].session_id)
+    };
+    assert!(!found(0));
+
+    // Another conversation's rollout is never taken for this one.
+    fs::write(
+        codex_dir.join("rollout-2026-12-22T00-00-00-99999999-1111-2222-3333-444455556666.jsonl"),
+        codex_usage_line(5, 5),
+    )
+    .unwrap();
+    let rollout = codex_dir.join(format!("rollout-2026-12-22T00-00-00-{id}.jsonl"));
+    fs::write(&rollout, codex_usage_line(7, 7)).unwrap();
+    // The miss is remembered for a while, then asked again.
+    assert!(!found(10));
+    assert!(found(60));
+    assert!(found(61));
+
+    // A remembered file that has gone is looked for again.
+    fs::rename(&rollout, root.join(rollout.file_name().unwrap())).unwrap();
+    assert!(!found(62));
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 /// Codex files its windows, plan, and credits on every `token_count`; the
 /// account's own bucket is `codex`, and a model-specific one is not it.
@@ -121287,7 +131520,13 @@ pub(crate) fn plan_facts_come_from_each_login_directory() {
     assert_eq!(facts.len(), 2);
     let codex_facts = &facts[&owner("codex", Some(account))];
     assert_eq!(
-        codex_facts.limits.unwrap().five_hour.unwrap().used_percent,
+        codex_facts
+            .limits
+            .as_ref()
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent,
         40.0
     );
     assert_eq!(codex_facts.plan.as_deref(), Some("Pro"));
@@ -121311,6 +131550,7 @@ pub(crate) fn usage_left_follows_the_tightest_unexpired_window() {
             used_percent: 30.0,
             resets_at: Some(current + 60),
         }),
+        ..RateLimits::default()
     };
     assert_eq!(effective_used(limits.five_hour.unwrap(), current), 0.0);
     let (slot, window) = tightest_window(&limits, current).unwrap();
@@ -121428,8 +131668,9 @@ fn every_live_cli_gets_a_usage_chip_with_its_reset() {
                     used_percent: 20.0,
                     resets_at: Some(now() + 5 * 86400),
                 }),
+                ..RateLimits::default()
             },
-            std::time::Instant::now(),
+            now(),
         ),
     );
     let entries = app.usage_entries(AppTheme::Dark.palette());
@@ -121484,8 +131725,9 @@ fn six_usage_chips_with_resets_stay_clear_of_the_navigation() {
                         resets_at: Some(now() + 23 * 3600),
                     }),
                     seven_day: None,
+                    ..RateLimits::default()
                 },
-                std::time::Instant::now(),
+                now(),
             ),
         );
         app.accounts.accounts.push(account);
@@ -122159,5 +132401,5241 @@ pub(crate) fn model_check_379_auto_trust_only_for_projects_first_added_at_the_ma
         "到達した状態が {} しかありません",
         coverage.states
     );
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 383 (#60): a tmux server started from inside another Operon pane
+/// keeps that pane's identity in its global environment. A session reopened,
+/// started as an agent, or opened as a fresh terminal without an identity of
+/// its own reports nothing as that pane, while an account folder the person
+/// exported still reaches it. Run on a server of the test's own, since the
+/// suite's is shared by every test running beside this one.
+#[test]
+pub(crate) fn pane_identity_383_a_server_started_in_another_pane_lends_no_identity() {
+    if !tool_available("tmux") {
+        return;
+    }
+    struct Server(std::process::Child, String);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = tmux_command().args(["-L", &self.1, "kill-server"]).output();
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    // Named as the suite names a run's server, after a process that is alive
+    // for as long as the test, so a run that dies here leaves nothing for long.
+    let holder = Command::new("sleep").arg("120").spawn().unwrap();
+    let socket = format!("operon_suite_{}", holder.id());
+    let server = Server(holder, socket.clone());
+    // `tmux_command`, pointed at this server: tmux takes the last `-L` it is
+    // given, and the global environment check below proves which server
+    // answered. Not through `sh`, whose start alone has taken seconds here.
+    let tmux = |arguments: &[std::ffi::OsString], outer: bool| {
+        let mut command = tmux_command();
+        command
+            .args(["-L", &server.1, "-f", "/dev/null"])
+            .args(arguments);
+        if outer {
+            command
+                .env(HOOK_SESSION_ENV, "operon-outer")
+                .env(HOOK_LAUNCH_ENV, "outer-token")
+                .env(CLAUDE_ACCOUNT_ENV, "/person/own");
+        }
+        // Generous: on a loaded machine one start of a program has taken
+        // several seconds (#69), and this asks for a dozen.
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(30)).unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let words = |text: &[&str]| {
+        text.iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>()
+    };
+    tmux(
+        &words(&["new-session", "-d", "-s", "held", "sleep 120"]),
+        true,
+    );
+    assert_eq!(
+        tmux(&words(&["show-environment", "-g", HOOK_SESSION_ENV]), false).trim(),
+        format!("{HOOK_SESSION_ENV}=operon-outer"),
+        "サーバーのグローバル環境に外側のペインの識別がありません"
+    );
+
+    let root = temporary_directory("pane-identity-383");
+    let probe = |name: &str| {
+        format!(
+            "printf '<%s><%s><%s>' \"${HOOK_SESSION_ENV}\" \"${HOOK_LAUNCH_ENV}\" \"${CLAUDE_ACCOUNT_ENV}\" > '{}'; sleep 60",
+            root.join(name).display()
+        )
+    };
+    for (name, steps) in [
+        ("reopen", tmux_session_environment_steps("reopen", &[])),
+        ("agent", agent_session_unset_steps("agent", &[], &[])),
+    ] {
+        tmux(
+            &words(&["new-session", "-d", "-s", name, "sleep 120"]),
+            false,
+        );
+        for step in steps {
+            tmux(&step.args, false);
+        }
+        tmux(
+            &words(&["respawn-pane", "-k", "-t", name, &probe(name)]),
+            false,
+        );
+    }
+    let fresh = plain_terminal_command(&[]).replace("exec \"$SHELL\" -l", &probe("fresh"));
+    tmux(&words(&["new-session", "-d", "-s", "fresh", &fresh]), false);
+
+    for name in ["reopen", "agent", "fresh"] {
+        let path = root.join(name);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // The redirect makes the file before `printf` writes to it.
+        while fs::read_to_string(&path).unwrap_or_default().is_empty() && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            "<><></person/own>",
+            "{name}: 別のペインの識別が漏れたか、本人の account フォルダが消えました"
+        );
+    }
+    drop(server);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 382 (#67): the test build's launch finds a bare name the system also
+/// holds, or one first found in a folder a test put on the command path — never
+/// one first found in a folder of the PATH the suite inherited, where an
+/// installed agent CLI lives.
+#[test]
+pub(crate) fn suite_382_a_launch_never_finds_a_cli_the_suite_inherited() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temporary_directory("suite-382-inherited");
+    let installed = root.join("installed");
+    let owned = root.join("owned");
+    for folder in [&installed, &owned] {
+        fs::create_dir_all(folder).unwrap();
+        let agent = folder.join("agent-cli");
+        fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A person's wrapper named for a system command, ahead of it on the PATH.
+    let wrapper = installed.join("sh");
+    fs::write(&wrapper, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let join = |folders: &[&Path]| std::env::join_paths(folders).unwrap();
+    let inherited = join(&[&installed, Path::new("/usr/bin"), Path::new("/bin")]);
+
+    assert!(
+        !suite_may_run(
+            "agent-cli",
+            Some(&join(&[&installed, Path::new("/bin")])),
+            Some(&inherited)
+        ),
+        "継承した PATH にある CLI をテストが起動できます"
+    );
+    assert!(
+        suite_may_run(
+            "agent-cli",
+            Some(&join(&[&owned, &installed])),
+            Some(&inherited)
+        ),
+        "テストが置いた代役を起動できません"
+    );
+    assert!(
+        suite_may_run("sh", Some(&inherited), Some(&inherited)),
+        "システムにもあるコマンドを、手前の同名のラッパーのせいで起動できません"
+    );
+    assert!(!suite_may_run(
+        "no-such-cli",
+        Some(&inherited),
+        Some(&inherited)
+    ));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 382 (#59, #67): the tests that launched a real agent CLI, or left a
+/// terminal on the run's server, run alone on a server of their own and leave
+/// nothing on it. Needs a real tmux; CI has none.
+#[test]
+pub(crate) fn suite_382_the_launch_tests_leave_no_session_and_run_no_cli() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let _one_at_a_time = suite_tmux_363_one_at_a_time();
+    let binary = std::env::current_exe().unwrap();
+    let tests = [
+        "tests::launch_session_persists_recent_settings_and_clears_goal",
+        "tests::a_resume_id_launch_records_the_conversation_it_reopens",
+        "tests::pane_303_adopted_or_untracked_cli_recovers_conversation_on_crash_and_resume",
+        "tests::pane_303_f1_lost_and_exited_tabs_on_load_stay_unspent_when_relaunch_persist_fails",
+        "tests::cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation",
+        "tests::launch_opens_terminal_screen_immediately_without_progress_modal",
+    ];
+    let script = "\"$0\" --exact --test-threads=1 \"$@\" >/dev/null 2>&1; status=$?; \
+                  tmux -L \"$OPERON_SUITE_TMUX_SOCKET\" list-panes -a \
+                  -F '#{session_name} #{pane_start_command}' 2>/dev/null; exit $status";
+    let mut run = suite_tmux_363_script(&["sh", "-c", script, binary.to_str().unwrap()]);
+    run.args(tests);
+    let output = run_command_with_timeout(&mut run, Duration::from_secs(600)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let left = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        left.trim().is_empty(),
+        "テストが tmux セッションを残しています:\n{left}"
+    );
+}
+
+// ── Change 384: a drag lands last, and an added project is on screen ────────
+
+/// Change 181's column on the session page, with enough empty projects,
+/// `z00` to `z39`, to run past the bottom of the window.
+#[cfg(test)]
+fn column_384_full(label: &str) -> ArrangedColumn {
+    let mut column = ArrangedColumn::new(label);
+    let root = column.data_file.parent().unwrap().to_path_buf();
+    for n in 0..40 {
+        let name = format!("z{n:02}");
+        column.app.store.projects.push(Project {
+            id: Uuid::new_v4(),
+            path: root.join(&name),
+            name,
+            added_at: 0,
+        });
+    }
+    for session in &mut column.app.store.sessions {
+        session.status = SessionStatus::Active;
+    }
+    column.app.page = Page::Sessions;
+    column.app.session_library_open = false;
+    column.app.show_session_inspector = false;
+    column
+}
+
+/// Takes hold of `name` in the column and holds it at `to` until the column
+/// has scrolled as far as it goes; the last frame.
+#[cfg(test)]
+fn column_384_hold(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    name: &str,
+    to: egui::Pos2,
+) -> egui::FullOutput {
+    let output = sidebar_302_settled(app, ctx);
+    let from = column_rect(&output, name).expect("the handle").center();
+    sidebar_302_frame(
+        app,
+        ctx,
+        vec![
+            egui::Event::PointerMoved(from),
+            column_181_button(from, true),
+        ],
+    );
+    for step in 1..=4 {
+        let pos = from + (to - from) * (step as f32 / 4.0);
+        sidebar_302_frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    for _ in 0..120 {
+        sidebar_302_frame(app, ctx, Vec::new());
+    }
+    sidebar_302_frame(app, ctx, Vec::new())
+}
+
+/// The drop lines the column shows, as (left end, height): one its clip cuts
+/// off is not shown.
+#[cfg(test)]
+fn column_384_lines(output: &egui::FullOutput, accent: Color32) -> Vec<(f32, f32)> {
+    let right = column_right(output);
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::LineSegment { points, stroke }
+                if stroke.color == accent
+                    && stroke.width == 2.0
+                    && points[0].y == points[1].y
+                    && points[0].x < right
+                    && clipped.clip_rect.y_range().contains(points[0].y - 1.0)
+                    && clipped.clip_rect.y_range().contains(points[0].y + 1.0) =>
+            {
+                Some((points[0].x, points[0].y))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A project held past the bottom of a full column is marked, and lands,
+/// last; below a group that ends the column it stays out of the group, and
+/// on the group's last member it goes in, by a line set in as members are.
+#[test]
+pub(crate) fn column_384_a_project_lands_last_in_a_full_column() {
+    let mut column = column_384_full("column-384-project");
+    let app = &mut column.app;
+    let accent = app.store.theme.palette().accent;
+    let ctx = egui::Context::default();
+    let below = egui::pos2(60.0, 835.0);
+    let release = |at: egui::Pos2| vec![column_181_button(at, false)];
+
+    let held = column_384_hold(app, &ctx, "alpha", below);
+    let last = column_rect(&held, "z39").expect("scrolled to the end");
+    let lines = column_384_lines(&held, accent);
+    assert_eq!(lines.len(), 1, "the last place is marked: {lines:?}");
+    assert!(lines[0].1 > last.bottom(), "below the last project");
+    sidebar_302_frame(app, &ctx, release(below));
+    assert_eq!(
+        app.project_column_tree().last(),
+        Some(&ColumnItem::Project(column.alpha))
+    );
+
+    // A group that ends the column.
+    let member = app.store.projects.iter().find(|p| p.name == "z39");
+    let member = member.unwrap().id;
+    let group = app.create_named_project_group("仕事".into());
+    let into = ColumnDrop::Group {
+        group,
+        before: None,
+    };
+    assert!(app.apply_column_drop(member, into));
+    assert!(app.apply_column_drop(group, ColumnDrop::Top { before: None }));
+    let ctx = egui::Context::default();
+    let held = column_384_hold(app, &ctx, "beta", below);
+    let outside = column_384_lines(&held, accent);
+    assert_eq!(outside.len(), 1, "below the group is marked: {outside:?}");
+    let last = column_rect(&held, "z39").expect("the group's member");
+
+    // The member's lower half: the group's last place.
+    let inside = egui::pos2(below.x, last.center().y + 4.0);
+    let held = sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(inside)]);
+    let lines = column_384_lines(&held, accent);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].0,
+        outside[0].0 + PROJECT_GROUP_INDENT,
+        "a line set in says the project joins the group"
+    );
+
+    sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(below)]);
+    sidebar_302_frame(app, &ctx, release(below));
+    let tree = app.project_column_tree();
+    assert_eq!(tree.last(), Some(&ColumnItem::Project(column.beta)));
+    assert_eq!(
+        tree[tree.len() - 2],
+        ColumnItem::Group {
+            id: group,
+            members: vec![member]
+        },
+        "beta did not join the group"
+    );
+}
+
+/// A group and a session held past the bottom land last too, the session
+/// among its own project's.
+#[test]
+pub(crate) fn column_384_a_group_and_a_session_land_last_in_a_full_column() {
+    let mut column = column_384_full("column-384-session");
+    let app = &mut column.app;
+    let accent = app.store.theme.palette().accent;
+    let below = egui::pos2(60.0, 835.0);
+    let group = app.create_named_project_group("仕事".into());
+    let ctx = egui::Context::default();
+    let held = column_384_hold(app, &ctx, "仕事", below);
+    assert_eq!(column_384_lines(&held, accent).len(), 1);
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    let ends_with = app.project_column_tree().last().map(ColumnItem::id);
+    assert_eq!(ends_with, Some(group));
+
+    // alpha last and open: its rows end the column.
+    assert!(app.apply_column_drop(column.alpha, ColumnDrop::Top { before: None }));
+    app.reveal_in_column(crate::app::session_crumb::CrumbStep::Project(column.alpha));
+    let ctx = egui::Context::default();
+    for _ in 0..60 {
+        sidebar_302_frame(app, &ctx, Vec::new());
+    }
+    let rows = |app: &OperonApp| {
+        app.project_tab_sessions(column.alpha)
+            .iter()
+            .map(|session| session.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(app), [column.first, column.second, column.third]);
+    let held = column_384_hold(app, &ctx, "一番目", below);
+    let lines = column_384_lines(&held, accent);
+    let last = column_rect(&held, "三番目").expect("the last row");
+    assert_eq!(lines.len(), 1, "the last place is marked: {lines:?}");
+    assert!(lines[0].1 > last.bottom());
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    assert_eq!(rows(app), [column.second, column.third, column.first]);
+}
+
+/// A full column scrolled to its end keeps room below its last row: a right
+/// click there offers what the + does.
+#[test]
+pub(crate) fn column_384_a_full_column_keeps_room_below_its_last_row() {
+    let mut column = column_384_full("column-384-room");
+    let app = &mut column.app;
+    let ctx = egui::Context::default();
+    let below = egui::pos2(60.0, 835.0);
+    column_384_hold(app, &ctx, "alpha", below);
+    sidebar_302_frame(app, &ctx, vec![column_181_button(below, false)]);
+    let output = sidebar_302_settled(app, &ctx);
+    let last = column_rect(&output, "alpha").expect("the last project");
+    let at = egui::pos2(60.0, last.bottom() + 20.0);
+    sidebar_302_click(app, &ctx, at, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(app, &ctx, Vec::new());
+    for choice in COLUMN_ADD_CHOICES {
+        assert_eq!(menu_331_entry(&menu, choice.label()).0, choice.icon());
+    }
+}
+
+/// The history list's projects: a release past its bottom is the last place,
+/// and one beside it is none.
+#[test]
+pub(crate) fn column_384_the_history_list_takes_a_project_last() {
+    let mut column = ArrangedColumn::new("column-384-history");
+    let context = egui::Context::default();
+    let height = 700.0;
+    for (to, moved) in [
+        (egui::pos2(400.0, height + 20.0), false),
+        (egui::pos2(60.0, height + 20.0), true),
+    ] {
+        let texts = column_181_settled(&mut column.app, &context, height);
+        let from = column_181_grip(&texts, "alpha");
+        column_181_drag(&mut column.app, &context, height, from, to);
+        let ends_with = column.app.project_column_tree().last().map(ColumnItem::id);
+        assert_eq!(ends_with == Some(column.alpha), moved, "released at {to:?}");
+    }
+}
+
+/// A project just added is on screen whatever the column was showing: a
+/// filter that would leave it out is cleared, and the column scrolls to it.
+#[test]
+pub(crate) fn column_384_an_added_project_is_on_screen() {
+    type Add = fn(&mut OperonApp, PathBuf);
+    let ways: [(&str, Add); 4] = [
+        ("the column", |app, path| {
+            app.apply_column_project_folder(Some(path));
+        }),
+        ("a drop", |app, path| {
+            assert!(app.add_project_path(path));
+        }),
+        ("the launch sheet", |app, path| {
+            app.apply_launch_project_folder(Some(path));
+            app.launch_sheet_open = false;
+        }),
+        ("a scan", |app, path| {
+            let workspace = path.parent().unwrap().to_path_buf();
+            app.finish_workspace_import(workspace, vec![path], false);
+        }),
+    ];
+    for (way, add) in ways {
+        for filtered in [false, true] {
+            let mut column = column_384_full("column-384-added");
+            let app = &mut column.app;
+            let path = column.data_file.parent().unwrap().join("added");
+            fs::create_dir_all(&path).unwrap();
+            let ctx = egui::Context::default();
+            sidebar_302_settled(app, &ctx);
+            let over = egui::pos2(60.0, 400.0);
+            for _ in 0..30 {
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::default(),
+                };
+                sidebar_302_frame(app, &ctx, vec![egui::Event::PointerMoved(over), wheel]);
+            }
+            // The wheel's own glide ends first: it outranks a scroll asked for.
+            for _ in 0..60 {
+                sidebar_302_frame(app, &ctx, Vec::new());
+            }
+            let output = sidebar_302_settled(app, &ctx);
+            assert!(column_rect(&output, "z39").is_some(), "scrolled to the end");
+            if filtered {
+                app.toggle_agent_filter(session_agent_filter_index("grok"));
+            }
+
+            add(app, path);
+            for _ in 0..60 {
+                sidebar_302_frame(app, &ctx, Vec::new());
+            }
+            let output = sidebar_302_settled(app, &ctx);
+            let shown = column_rect(&output, "added");
+            assert!(
+                shown.is_some_and(|rect| rect.top() > 0.0 && rect.bottom() < 820.0),
+                "added from {way}, filtered: {filtered}: {shown:?}"
+            );
+            assert!(!app.has_session_filters());
+        }
+    }
+}
+
+/// A filter the added project's sessions match is left on: a registered
+/// folder opened again is listed by it already.
+#[test]
+pub(crate) fn column_384_a_filter_that_lists_the_project_stays() {
+    let mut column = column_384_full("column-384-filter");
+    let app = &mut column.app;
+    let path = column.data_file.parent().unwrap().join("alpha");
+    let path = path.canonicalize().unwrap();
+    for project in &mut app.store.projects {
+        if project.id == column.alpha {
+            project.path = path.clone();
+        }
+    }
+    let ctx = egui::Context::default();
+    sidebar_302_settled(app, &ctx);
+    app.toggle_agent_filter(session_agent_filter_index("codex"));
+    app.apply_column_project_folder(Some(path.clone()));
+    assert!(app.has_session_filters(), "alpha's Codex rows match");
+    app.clear_session_filters();
+    app.toggle_agent_filter(session_agent_filter_index("grok"));
+    app.apply_column_project_folder(Some(path));
+    assert!(!app.has_session_filters(), "nothing of alpha's matches");
+}
+
+/// `cf dev` runs whichever dev server the project declares and ships none
+/// itself, so the relay's `npm run dev` stopped with "No Cloudflare dev server
+/// is installed". It refuses two as well, so Wrangler may not join the plugin.
+#[test]
+pub(crate) fn relay_389_npm_run_dev_has_the_dev_server_cf_needs() {
+    let relay = Path::new(env!("CARGO_MANIFEST_DIR")).join("relay");
+    let read = |file: &str| fs::read_to_string(relay.join(file)).unwrap_or_default();
+    let manifest: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap();
+    let lock: serde_json::Value = serde_json::from_str(&read("package-lock.json")).unwrap();
+    assert_eq!(manifest["scripts"]["dev"], "cf dev");
+    for package in ["@cloudflare/vite-plugin", "vite"] {
+        let declared = &manifest["devDependencies"][package];
+        assert!(declared.is_string(), "relay/package.json lacks {package}");
+        assert_eq!(
+            &lock["packages"][""]["devDependencies"][package], declared,
+            "relay/package-lock.json is behind package.json on {package}"
+        );
+    }
+    for group in ["dependencies", "devDependencies"] {
+        assert!(
+            manifest[group].get("wrangler").is_none(),
+            "cf dev refuses a project with two dev servers"
+        );
+    }
+    assert!(
+        read("vite.config.ts").contains("plugins: [cloudflare()]"),
+        "without the plugin Vite serves the pages and never runs the Worker"
+    );
+    assert!(
+        read("README.md").contains("npm run dev         # Local dev server"),
+        "relay/README.md does not say how to run the relay locally"
+    );
+}
+
+/// Sends `event` through the bridge's own sender over a real socket and reads
+/// it back as the client would. `None` when nothing was sent; then the error
+/// the host kept is returned instead.
+fn remote_390_deliver(
+    event: &crate::remote::protocol::RemoteEvent,
+) -> (Option<crate::remote::protocol::RemoteEvent>, Option<String>) {
+    use crate::remote::crypto::{E2eeSession, EncryptedEnvelope};
+    use crate::remote::protocol::{RelayFrame, REMOTE_MAX_FRAME_BYTES};
+    use tungstenite::{protocol::Role, stream::MaybeTlsStream, Message, WebSocket};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host_stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (relay_stream, _) = listener.accept().unwrap();
+    let (channel, h2c, c2h) = ("c".repeat(64), [1u8; 32], [2u8; 32]);
+    let mut client = E2eeSession::new_client(channel.clone(), h2c, c2h, 0);
+    let relay = thread::spawn(move || {
+        let mut ws = WebSocket::from_raw_socket(relay_stream, Role::Server, None);
+        let Ok(Message::Text(text)) = ws.read() else {
+            return None;
+        };
+        assert!(text.len() <= REMOTE_MAX_FRAME_BYTES, "{} bytes", text.len());
+        let Ok(RelayFrame::PeerFrame { frame, .. }) = serde_json::from_str(&text) else {
+            panic!("not a peer frame");
+        };
+        let env: EncryptedEnvelope = serde_json::from_value(frame).unwrap();
+        Some(client.decrypt_json(&env).unwrap())
+    });
+    let mut last_error = None;
+    let mut session = E2eeSession::new_host(channel, h2c, c2h, 0);
+    let host_stream = crate::remote::relay_link::RelayStream::new(host_stream, None);
+    let mut ws = WebSocket::from_raw_socket(MaybeTlsStream::Plain(host_stream), Role::Client, None);
+    crate::remote::bridge::send_encrypted_event(
+        &mut ws,
+        &mut last_error,
+        &Uuid::new_v4().to_string(),
+        &mut session,
+        event,
+    );
+    drop(ws);
+    (relay.join().unwrap(), last_error)
+}
+
+/// Hundreds of ended sessions made a snapshot the relay's frame limit refused,
+/// so the phone said it was connected and listed no project at all.
+#[test]
+pub(crate) fn remote_390_a_crowded_workspace_still_reaches_the_phone() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+    let project = Uuid::new_v4();
+    let entry = |index: usize, state: &str| AgentEntry {
+        id: Uuid::new_v4(),
+        project_id: project,
+        name: format!("リレー画面の調査 {index}"),
+        agent: "claude".to_owned(),
+        branch: Some("main".to_owned()),
+        folder: PathBuf::from("/tmp"),
+        tmux_name: format!("operon-{index}"),
+        state: state.to_owned(),
+        working_since: None,
+        context_percent: None,
+    };
+    // The store appends, so the oldest session is first: here it still runs.
+    let states = ["idle", "working"].into_iter().chain((2..600).map(|index| {
+        if index % 5 == 0 {
+            "failed"
+        } else {
+            "lost"
+        }
+    }));
+    let snapshot = AgentSnapshot {
+        written_at: 0,
+        projects: vec![AgentProject {
+            id: project,
+            name: "operon".to_owned(),
+            path: PathBuf::from("/tmp"),
+        }],
+        sessions: states
+            .enumerate()
+            .map(|(index, state)| entry(index, state))
+            .collect(),
+    };
+    let all: Vec<Uuid> = snapshot.sessions.iter().map(|session| session.id).collect();
+    let layout = RemoteLayout {
+        groups: vec![RemoteGroupEntry {
+            id: Uuid::new_v4(),
+            name: "Work".to_owned(),
+            projects: vec![project],
+            position: None,
+            appearance: None,
+        }],
+        project_order: vec![project],
+        archived_sessions: vec![all[1], all[599]],
+        ..RemoteLayout::default()
+    };
+    let mode = RemotePermissionMode::FullControl;
+    let (received, error) = remote_390_deliver(&snapshot_event(None, mode, &snapshot, &layout));
+    assert_eq!(error, None);
+    let Some(RemoteEvent::Snapshot {
+        projects,
+        sessions,
+        groups,
+        ..
+    }) = received
+    else {
+        panic!("the phone got no snapshot");
+    };
+    assert_eq!(projects.len(), 1);
+    assert_eq!(groups, layout.groups);
+    let kept: Vec<Uuid> = sessions.iter().map(|session| session.id).collect();
+    assert!(kept.len() > 100, "only {} sessions were kept", kept.len());
+    // Both running sessions, the archived one included, then the newest ended
+    // ones up to the archived last, all still in the store's order.
+    let mut expected = all[..2].to_vec();
+    expected.extend(&all[599 - (kept.len() - 2)..599]);
+    assert_eq!(kept, expected);
+
+    // A workspace that fits is sent whole.
+    let small = AgentSnapshot {
+        sessions: snapshot.sessions[..100].to_vec(),
+        ..snapshot
+    };
+    let (received, _) = remote_390_deliver(&snapshot_event(None, mode, &small, &layout));
+    assert!(matches!(
+        received,
+        Some(RemoteEvent::Snapshot { sessions, .. }) if sessions.len() == 100
+    ));
+}
+
+#[test]
+pub(crate) fn remote_390_an_event_too_big_to_send_is_reported() {
+    let (received, error) = remote_390_deliver(&crate::remote::protocol::RemoteEvent::Revoked {
+        reason: "x".repeat(60_000),
+    });
+    assert!(received.is_none());
+    assert_eq!(
+        error.as_deref(),
+        Some("outgoing relay frame exceeds size limit")
+    );
+}
+
+/// The log listed a refused frame from days ago with nothing to tell it from
+/// one refused just now.
+#[test]
+pub(crate) fn remote_390_the_audit_log_says_when_each_entry_happened() {
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-390-audit");
+        let mut app = test_app(root.join("store.json"));
+        app.remote_audit_entries = vec![AuditEntry {
+            timestamp: crate::now() - 4 * 86_400 - 60,
+            client_id: "phone".to_owned(),
+            device_name: "iPhone".to_owned(),
+            action: "decrypt_frame".to_owned(),
+            target_session: None,
+            allowed: false,
+            detail: "dropping peer".to_owned(),
+        }];
+        let palette = AppTheme::Dark.palette();
+        let context = egui::Context::default();
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(context.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| app.ui_settings_remote_audit_card(ui, &palette));
+            }));
+        }
+        let texts = painted_texts(output.as_ref().unwrap());
+        assert!(texts.iter().any(|text| text == "4日前"), "{texts:?}");
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// Change 393. The sheet offered five agents for a parallel run and the launch
+/// kept a list of three, so OpenCode and Grok Build were left out unsaid. Every
+/// agent a session can start with takes part.
+#[test]
+pub(crate) fn overlap_393_every_agent_on_the_sheet_joins_a_parallel_run() {
+    let offered: Vec<CliProvider> = crate::launch_menu::WORKSPACE_LAUNCH_CHOICES
+        .into_iter()
+        .filter_map(cli_provider_for_agent)
+        .collect();
+    assert_eq!(offered.len(), 5, "every choice but the terminal");
+    let reversed: Vec<CliProvider> = offered.iter().rev().copied().collect();
+    assert_eq!(parallel_arena_agents(&reversed), offered);
+}
+
+/// Change 393. The two that were left out, through the launch itself: a session
+/// each, on a worktree and a branch of its own.
+#[test]
+pub(crate) fn overlap_393_opencode_and_grok_start_in_parallel() {
+    let (mut app, mut project, root) = launch_screen_fixture("393-arena");
+    project.path = worktree_fixture_repository("393-arena-repo");
+    app.store.projects[0].path = project.path.clone();
+    // Queued behind another session, so no CLI and no tmux is started.
+    let mut parent = test_session(Uuid::new_v4(), SessionStatus::Active);
+    parent.project_id = project.id;
+    app.depends_on_input = Some(parent.id);
+    app.store.sessions.push(parent);
+    app.goal_input = "compare".into();
+    app.session_name_input = "race".into();
+    app.arena_mode_enabled = true;
+    app.arena_agents = vec![CliProvider::Grok, CliProvider::OpenCode];
+
+    app.launch_parallel_arena_sessions(&project);
+
+    let started: Vec<(&str, String)> = app.store.sessions[1..]
+        .iter()
+        .map(|session| {
+            let folder = session.worktree_path.as_ref().unwrap();
+            (
+                session.agent.as_str(),
+                git_in(folder, &["branch", "--show-current"]),
+            )
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            ("opencode", "feature/race-opencode".to_owned()),
+            ("grok", "feature/race-grok".to_owned()),
+        ],
+        "{:?}",
+        app.notice
+    );
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&project.path).ok();
+}
+
+/// A toolbar as crowded as it gets — six logins, a session waiting, a phone
+/// connected — drawn `width` wide with the fonts and spacing the app uses.
+/// Returns where the session tab ends, each chip's percentage, and the `+N`.
+#[cfg(test)]
+fn crowded_toolbar_393(width: f32) -> (f32, Vec<egui::Rect>, Vec<(String, egui::Rect)>) {
+    let root = temporary_directory("393-toolbar");
+    let mut app = test_app(root.join("store-v2.json"));
+    for index in 0..6 {
+        let account = AgentAccount {
+            id: Uuid::new_v4(),
+            agent: ["claude", "codex", "gemini"][index % 3].to_owned(),
+            name: format!("account-{index}"),
+            path: PathBuf::new(),
+            auth_mode: AccountAuthMode::Plan,
+            api_key_env: String::new(),
+            source_env: String::new(),
+            use_keychain: false,
+            badge: AccountBadge::Work,
+            color: AccountColor::Blue,
+        };
+        app.account_limits.insert(
+            UsageOwner {
+                agent: account.agent.clone(),
+                account: Some(account.id),
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 10.0 + index as f32,
+                        resets_at: Some(now() + 23 * 3600),
+                    }),
+                    seven_day: None,
+                    ..RateLimits::default()
+                },
+                now(),
+            ),
+        );
+        app.accounts.accounts.push(account);
+    }
+    app.attention_order = vec![Uuid::new_v4()];
+    app.remote_settings.enabled = true;
+    app.remote_status.active_clients = 1;
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 820.0),
+        )),
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(input.clone(), |ctx| app.ui_topbar(ctx));
+    let output = ctx.run_ui(input, |ctx| app.ui_topbar(ctx));
+    fs::remove_dir_all(&root).ok();
+    let sessions_tab = format!("{ICON_SHOW}  {}", tr("セッション"));
+    let tab = drawn_text_rect(&output, |text| text == sessions_tab).expect("the sessions tab");
+    let chips = drawn_text_rects(&output, |text| text.ends_with('%'));
+    let more = painted_text_rects(&output.shapes)
+        .into_iter()
+        .filter(|(text, _)| text.starts_with('+'))
+        .collect();
+    (tab.right(), chips, more)
+}
+
+/// Change 393. The usage chips take the room the toolbar has left: at the
+/// width the window opens at, with everything else on it showing, they ran
+/// over 「セッション」. What does not fit is counted in the `+N`.
+#[test]
+pub(crate) fn overlap_393_usage_chips_keep_clear_of_the_tabs() {
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for width in [1100.0, 1280.0, 1440.0, 2000.0] {
+                let (tab_right, chips, more) = crowded_toolbar_393(width);
+                let left = chips
+                    .iter()
+                    .chain(more.iter().map(|(_, rect)| rect))
+                    .map(|rect| rect.left())
+                    .fold(f32::INFINITY, f32::min);
+                // A chip's marks and bar, 40 points of them, are drawn left of
+                // its percentage.
+                let marks = if chips.is_empty() { 0.0 } else { 40.0 };
+                assert!(
+                    left - marks > tab_right,
+                    "{language:?} at {width}: usage starts at {left}, the tab ends at {tab_right}"
+                );
+                let hidden = 6 - chips.len();
+                let counted: Vec<&str> = more.iter().map(|(text, _)| text.as_str()).collect();
+                if hidden == 0 {
+                    assert!(counted.is_empty(), "{language:?} at {width}: {counted:?}");
+                } else if !(chips.is_empty() && counted.is_empty()) {
+                    assert_eq!(counted, [format!("+{hidden}")], "{language:?} at {width}");
+                }
+            }
+            let (_, chips, more) = crowded_toolbar_393(2000.0);
+            assert_eq!(
+                (chips.len(), more.len()),
+                (6, 0),
+                "{language:?}: room for all"
+            );
+        });
+    }
+}
+
+/// The side panel's tab row at `width`, with the fonts and spacing the app
+/// uses: each view's name with where it was drawn, the two buttons beside
+/// them, and the panel's right edge.
+#[cfg(test)]
+fn side_panel_tabs_393(width: f32) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>, f32, f32) {
+    let mut fixture = SessionTreeTestFixture::new("393-side-panel");
+    let session = fixture.normal_session.clone();
+    let app = &mut fixture.app;
+    app.session_prompt_turns.insert(
+        session.id,
+        (0..12)
+            .map(|turn| PromptTurn {
+                turn,
+                prompt: format!("request {turn}"),
+                timestamp: Instant::now(),
+                line: turn,
+                completed: true,
+            })
+            .collect(),
+    );
+    app.git_changes_cache.insert(
+        session.project_id,
+        Ok(GitChangesSnapshot {
+            status: String::new(),
+            files: (0..34)
+                .map(|index| ChangedFile {
+                    status: "M".into(),
+                    path: format!("file-{index}.rs"),
+                })
+                .collect(),
+        }),
+    );
+    dock_views_on(app, DockEdge::Right);
+    app.dock.sizes[DockEdge::Right.index()] = width;
+    app.select_session(session.id);
+    app.session_library_open = false;
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let window = egui::vec2(1280.0, 820.0);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window)),
+        ..Default::default()
+    };
+    let mut frame = || {
+        ctx.run_ui(input.clone(), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| app.ui_terminal_workspace(ui));
+        })
+    };
+    let _ = frame();
+    let output = frame();
+    let panel_left = window.x - width;
+    let drawn: Vec<(String, egui::Rect)> = painted_text_rects(&output.shapes)
+        .into_iter()
+        .filter(|(_, rect)| rect.left() >= panel_left && rect.top() < 120.0)
+        .collect();
+    let names = [
+        tr("ファイル").to_owned(),
+        tf!("会話 {count}", count = 12),
+        tf!("変更 {count}", count = 34),
+    ];
+    let tabs = names
+        .iter()
+        .filter_map(|name| {
+            drawn
+                .iter()
+                .find(|(text, _)| text.trim_start_matches(ICON_DRAG_HANDLE).trim() == name)
+                .cloned()
+        })
+        .collect();
+    // The fold mark is also drawn on the folders of the tree below.
+    let row = drawn
+        .iter()
+        .find(|(text, _)| text == ICON_RESTORE)
+        .map_or(f32::NAN, |(_, rect)| rect.center().y);
+    let buttons = drawn
+        .iter()
+        .filter(|(text, rect)| {
+            (text == ICON_RESTORE || text == ICON_DISCLOSURE_CLOSED)
+                && (rect.center().y - row).abs() < 4.0
+        })
+        .map(|(_, rect)| *rect)
+        .collect();
+    (tabs, buttons, panel_left, window.x)
+}
+
+/// Change 393. The side panel's names and its two buttons are drawn beside
+/// each other at every width the panel takes: at the one it opens at, the
+/// button that moves the panel was drawn over 「変更」.
+#[test]
+pub(crate) fn overlap_393_side_panel_tabs_keep_clear_of_the_buttons() {
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for width in [SIDEBAR_MIN_W, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W] {
+                let (tabs, buttons, left, right) = side_panel_tabs_393(width);
+                let at = format!("{language:?} at {width}");
+                assert_eq!(tabs.len(), 3, "{at}: a name was cut or left out: {tabs:?}");
+                assert_eq!(buttons.len(), 2, "{at}");
+                // One row at the width the panel opens at; the English names
+                // are too long for it, and wrap.
+                let one_row = tabs[0].1.top() == tabs[2].1.top();
+                if width == SIDEBAR_DEFAULT_W {
+                    assert_eq!(one_row, language != Language::En, "{at}: {tabs:?}");
+                }
+                if width == SIDEBAR_MAX_W {
+                    assert!(
+                        tabs.iter()
+                            .all(|(text, _)| text.starts_with(ICON_DRAG_HANDLE)),
+                        "{at}: there is room for the grips"
+                    );
+                }
+                for (index, (name, rect)) in tabs.iter().enumerate() {
+                    assert!(
+                        rect.left() >= left && rect.right() <= right,
+                        "{at}: {name} leaves the panel"
+                    );
+                    for other in buttons
+                        .iter()
+                        .chain(tabs[index + 1..].iter().map(|(_, rect)| rect))
+                    {
+                        // Each is a button that reaches past its text.
+                        let reach = egui::vec2(SPACE_XS, 0.0);
+                        assert!(
+                            !rect.expand2(reach).intersects(other.expand2(reach)),
+                            "{at}: {name} at {rect:?} is under {other:?}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// The guides sent a person to a 「ペアリング開始」 button and a "Relay deploy
+/// token" field Operon does not have. Each label they name is one the remote
+/// settings page draws in that guide's language.
+#[test]
+pub(crate) fn docs_394_the_guides_name_the_remote_controls_operon_draws() {
+    use crate::i18n::Language;
+    let token = "デプロイトークン（任意）";
+    let pairing = "ペアリング QR を表示";
+    for (guide, language, labels) in [
+        ("docs/MANUAL.ja.md", Language::Ja, &[token, pairing][..]),
+        ("docs/MANUAL.md", Language::En, &[token, pairing]),
+        ("docs/MANUAL.ko.md", Language::Ko, &[token, pairing]),
+        ("relay/README.md", Language::En, &[token]),
+        ("ios/README.md", Language::Ja, &[pairing]),
+        (
+            "ios/OperonRemoteApp/Views/PairingView.swift",
+            Language::Ja,
+            &[pairing],
+        ),
+    ] {
+        let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(guide)).unwrap();
+        crate::i18n::with_test_language(language, || {
+            let root = temporary_directory("docs-394-remote");
+            let mut app = test_app(root.join("store.json"));
+            let palette = AppTheme::Dark.palette();
+            let context = egui::Context::default();
+            let mut output = None;
+            for _ in 0..2 {
+                output = Some(context.run_ui(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| app.ui_settings_remote(ui, &palette));
+                }));
+            }
+            let drawn = painted_texts(output.as_ref().unwrap());
+            for label in labels.iter().map(|label| tr(label)) {
+                assert!(drawn.iter().any(|text| text == label), "{label}: {drawn:?}");
+                assert!(
+                    text.contains(&format!("**{label}**")),
+                    "{guide} does not name **{label}**"
+                );
+            }
+            fs::remove_dir_all(&root).ok();
+        });
+    }
+}
+
+/// The manuals said packaging runs the test suite. It has only with `--full`
+/// since change 128, so a person took an untested bundle for a tested one.
+#[test]
+pub(crate) fn docs_394_the_manuals_say_which_gates_packaging_runs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = fs::read_to_string(root.join("scripts/package-macos.sh")).unwrap();
+    let mut always = Vec::new();
+    let mut only_full = Vec::new();
+    let mut in_full = false;
+    for line in script.lines() {
+        match line.trim() {
+            "if [[ \"$full_mode\" -eq 1 ]]; then" => in_full = true,
+            "fi" => in_full = false,
+            // `cargo rustc` is how the universal app is built (change 400).
+            built if built.starts_with("cargo build ") || built.starts_with("cargo rustc ") => {}
+            gate if gate.starts_with("cargo ") => {
+                let gate = gate.trim_end_matches(" 9>&-");
+                if in_full {
+                    only_full.push(gate);
+                } else {
+                    always.push(gate);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(only_full, ["cargo test --locked"]);
+    assert_eq!(always.len(), 2, "{always:?}");
+    for manual in ["docs/MANUAL.md", "docs/MANUAL.ja.md", "docs/MANUAL.ko.md"] {
+        let text = fs::read_to_string(root.join(manual)).unwrap();
+        let section = text
+            .split_once("```sh\nbash scripts/package-macos.sh\n```\n")
+            .and_then(|(_, rest)| rest.split_once("\n### "))
+            .unwrap_or_else(|| panic!("{manual} has no packaging section"))
+            .0;
+        let (before, after) = section
+            .split_once("`--full`")
+            .unwrap_or_else(|| panic!("{manual} does not name --full"));
+        for gate in &always {
+            assert!(before.contains(&format!("`{gate}`")), "{manual}: {gate}");
+        }
+        for gate in &only_full {
+            assert!(!before.contains(gate), "{manual}: {gate} without --full");
+            assert!(after.contains(&format!("`{gate}`")), "{manual}: {gate}");
+        }
+    }
+}
+
+#[test]
+fn plan_usage_iso8601_and_detailed_countdown() {
+    // 2026-12-24T11:00:00Z
+    let base = parse_iso8601_epoch("2026-12-24T11:00:00Z").expect("UTC ISO-8601");
+    assert_eq!(
+        parse_iso8601_epoch("2026-12-24T11:00:00.123Z"),
+        Some(base),
+        "fractional seconds ignored"
+    );
+    assert_eq!(
+        parse_iso8601_epoch("2026-12-24T20:00:00+09:00"),
+        Some(base),
+        "positive offset converted to UTC"
+    );
+    assert_eq!(
+        parse_iso8601_epoch("2026-12-24T06:00:00-05:00"),
+        Some(base),
+        "negative offset converted to UTC"
+    );
+    assert_eq!(parse_iso8601_epoch("not-a-date"), None);
+    assert_eq!(parse_iso8601_epoch("2026-02-30T00:00:00Z"), None);
+    assert_eq!(parse_reset_timestamp(&serde_json::json!(0)), None);
+    assert_eq!(parse_reset_timestamp(&serde_json::json!("0")), None);
+    assert_eq!(
+        parse_reset_timestamp(&serde_json::json!("2026-12-24T11:00:00Z")),
+        Some(base)
+    );
+    assert_eq!(
+        parse_reset_timestamp(&serde_json::json!(1_798_000_000_u64)),
+        Some(1_798_000_000)
+    );
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(time_until_detailed_from(base, base), "まもなく");
+        assert_eq!(time_until_detailed_from(base + 42, base), "あと 42 秒");
+        assert_eq!(time_until_detailed_from(base + 125, base), "あと 3 分");
+        assert_eq!(
+            time_until_detailed_from(base + 2 * 3600 + 17 * 60, base),
+            "あと 2 時間 17 分"
+        );
+        assert_eq!(
+            time_until_detailed_from(base + 2 * 3600, base),
+            "あと 2 時間"
+        );
+        assert_eq!(
+            time_until_detailed_from(base + 3 * 86400 + 5 * 3600, base),
+            "あと 3 日 5 時間"
+        );
+    });
+    // Claude status-line ISO-8601 resets_at parses instead of dropping to None.
+    let claude = parse_rate_limits(&serde_json::json!({
+        "rate_limits": {
+            "five_hour": { "used_percentage": 33.0, "resets_at": "2026-12-24T11:00:00Z" }
+        }
+    }))
+    .expect("claude limits");
+    assert_eq!(claude.five_hour.unwrap().resets_at, Some(base));
+}
+
+#[test]
+fn plan_usage_antigravity_zero_reset_and_multi_pool_do_not_clobber_gemini() {
+    let payload = serde_json::json!({
+        "plan_tier": "Ultra",
+        "quota": {
+            "3p-5h": { "remaining_fraction": 1.0, "reset_in_seconds": 13213, "disabled": true },
+            "3p-weekly": { "remaining_fraction": 0.0, "reset_in_seconds": 422697 },
+            "gemini-5h": { "remaining_fraction": 0.8067, "reset_in_seconds": 0 },
+            "gemini-weekly": { "remaining_fraction": 0.4208, "reset_in_seconds": 486790 }
+        }
+    });
+    let limits = parse_antigravity_quota(&payload).expect("antigravity quota");
+    assert_eq!(limits.plan_tier.as_deref(), Some("Ultra"));
+    let five = limits.five_hour.expect("gemini-5h window");
+    assert!(
+        (five.used_percent - 19.33).abs() < 0.2,
+        "got {}",
+        five.used_percent
+    );
+    assert_eq!(
+        five.resets_at, None,
+        "reset_in_seconds: 0 must not expire the bucket"
+    );
+    assert_eq!(effective_used(five, now()), five.used_percent);
+    let seven = limits.seven_day.expect("gemini-weekly window");
+    assert!(
+        (seven.used_percent - 57.92).abs() < 0.2,
+        "3p-weekly must not clobber gemini-weekly, got {}",
+        seven.used_percent
+    );
+    assert!(seven.resets_at.is_some());
+    let keys: Vec<&str> = limits.buckets.iter().map(|b| b.key.as_str()).collect();
+    assert_eq!(keys, ["gemini-5h", "gemini-weekly", "3p-weekly"]);
+    assert_eq!(limits.buckets[0].pool.as_deref(), Some("Gemini"));
+    assert_eq!(limits.buckets[2].pool.as_deref(), Some("Claude/GPT"));
+}
+
+#[test]
+fn plan_usage_statusline_posts_immediately_when_rate_limits_or_quota_change() {
+    let claude = statusline_script_for(StatusLineMode::TelemetrySilent, None);
+    let agy = antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None);
+    assert!(claude.contains("rl_changed"));
+    assert!(agy.contains("q_changed"));
+
+    let root = temporary_directory("statusline-bypass");
+    for (name, script) in [("claude.sh", &claude), ("agy.sh", &agy)] {
+        let path = root.join(name);
+        fs::write(&path, script.as_bytes()).unwrap();
+        let status = Command::new("/bin/sh")
+            .arg("-n")
+            .arg(&path)
+            .status()
+            .expect("sh -n");
+        assert!(status.success(), "{name} failed sh -n");
+    }
+
+    // End-to-end: two Claude payloads 1s apart with changed rate_limits both post.
+    let data_file = root.join("store-v2.json");
+    let endpoint = hook_endpoint_path(&data_file);
+    let socket = root.join("hook.sock");
+    let (listener, rx) = HookListener::bind(&socket, None).expect("bind hook listener");
+    let script_path = root.join("claude.sh");
+    let session = "operon-bypass-test";
+    let token = "tok-bypass";
+    for (dur, used) in [(1000_u64, 12_u64), (2000_u64, 19_u64)] {
+        let payload = serde_json::json!({
+            "total_duration_ms": dur,
+            "rate_limits": { "five_hour": { "used_percentage": used, "resets_at": 1_900_000_000_u64 } }
+        })
+        .to_string();
+        let mut child = Command::new("/bin/bash")
+            .args(["--posix", script_path.to_str().unwrap()])
+            .env(HOOK_SESSION_ENV, session)
+            .env(HOOK_LAUNCH_ENV, token)
+            .env(HOOK_ENDPOINT_ENV, &endpoint)
+            .env(HOOK_SOCKET_ENV, &socket)
+            .env("TMPDIR", &root)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("run claude statusline");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+    let mut received = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while received.len() < 2 && std::time::Instant::now() < deadline {
+        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+            received.push(ev);
+        }
+    }
+    assert_eq!(
+        received.len(),
+        2,
+        "changed rate_limits must bypass throttle"
+    );
+    let second = parse_rate_limits(&received[1].payload).unwrap();
+    assert_eq!(second.five_hour.unwrap().used_percent, 19.0);
+    drop(listener);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_codex_scans_multiple_recent_rollouts_and_event_timestamp() {
+    let root = temporary_directory("codex-multi-rollout");
+    let codex = root.join("codex");
+    let prev_day = codex.join("sessions/2026/12/23");
+    let today = codex.join("sessions/2026/12/24");
+    fs::create_dir_all(&prev_day).unwrap();
+    fs::create_dir_all(&today).unwrap();
+
+    let with_window = serde_json::json!({
+        "timestamp": "2026-12-23T18:30:00Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "limit_id": "codex",
+                "primary": { "used_percent": 44.0, "resets_at": 1_900_000_000_u64 },
+                "plan_type": "plus"
+            }
+        }
+    })
+    .to_string();
+    let empty_today = serde_json::json!({
+        "timestamp": "2026-12-24T11:00:00Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "limit_id": "codex",
+                "primary": null,
+                "secondary": null,
+                "plan_type": "plus"
+            }
+        }
+    })
+    .to_string();
+    fs::write(
+        prev_day.join("rollout-prev.jsonl"),
+        format!("{with_window}\n"),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(
+        today.join("rollout-empty.jsonl"),
+        format!("{empty_today}\n"),
+    )
+    .unwrap();
+
+    let owner = UsageOwner {
+        agent: "codex".to_owned(),
+        account: None,
+    };
+    let facts = collect_plan_facts(&[PlanTarget {
+        owner: owner.clone(),
+        dir: codex,
+    }]);
+    let codex_facts = facts.get(&owner).expect("codex facts");
+    assert_eq!(
+        codex_facts
+            .limits
+            .as_ref()
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent,
+        44.0
+    );
+    assert_eq!(
+        codex_facts.read_at,
+        parse_iso8601_epoch("2026-12-23T18:30:00Z")
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_cache_round_trips_and_merge_keeps_existing_facts() {
+    let root = temporary_directory("plan-usage-cache");
+    let data_file = root.join("store-v2.json");
+    let owner = UsageOwner {
+        agent: "gemini".to_owned(),
+        account: None,
+    };
+    let limits = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 25.0,
+            resets_at: Some(1_900_000_000),
+        }),
+        seven_day: None,
+        buckets: vec![QuotaBucket {
+            key: "gemini-5h".to_owned(),
+            label: "5h".to_owned(),
+            pool: Some("Gemini".to_owned()),
+            window: UsageWindow {
+                used_percent: 25.0,
+                resets_at: Some(1_900_000_000),
+            },
+        }],
+        plan_tier: Some("Ultra".to_owned()),
+    };
+    let mut map = HashMap::new();
+    map.insert(owner.clone(), (limits.clone(), 1_800_000_000));
+    save_plan_usage_cache(&data_file, &map);
+    let loaded = load_plan_usage_cache(&data_file);
+    assert_eq!(loaded.get(&owner), Some(&(limits, 1_800_000_000)));
+
+    let mut app = test_app(data_file);
+    let codex_owner = UsageOwner {
+        agent: "codex".to_owned(),
+        account: None,
+    };
+    let mut initial = HashMap::new();
+    initial.insert(
+        codex_owner.clone(),
+        PlanFacts {
+            plan: Some("Plus".to_owned()),
+            limits: Some(RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 55.0,
+                    resets_at: Some(1_900_000_000),
+                }),
+                ..RateLimits::default()
+            }),
+            read_at: Some(1000),
+            ..PlanFacts::default()
+        },
+    );
+    app.merge_plan_facts(initial);
+    // Partial update without limits keeps the previously known limits and plan.
+    let mut partial = HashMap::new();
+    partial.insert(
+        codex_owner.clone(),
+        PlanFacts {
+            credits: Some(CodexCredits::Available),
+            read_at: Some(1100),
+            ..PlanFacts::default()
+        },
+    );
+    app.merge_plan_facts(partial);
+    let merged = app.plan_facts.get(&codex_owner).unwrap();
+    assert_eq!(merged.plan.as_deref(), Some("Plus"));
+    assert_eq!(merged.credits, Some(CodexCredits::Available));
+    assert_eq!(
+        merged
+            .limits
+            .as_ref()
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent,
+        55.0
+    );
+    assert!(app.last_plan_refreshed_at.is_some());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_meter_tracks_5h_24h_7d_token_windows_without_codex_double_count() {
+    let root = temporary_directory("meter-token-windows");
+    let codex_sessions = root.join("codex");
+    let claude_projects = root.join("claude/proj");
+    fs::create_dir_all(&codex_sessions).unwrap();
+    fs::create_dir_all(&claude_projects).unwrap();
+
+    let now_secs = parse_iso8601_epoch("2026-12-24T12:00:00Z").unwrap();
+    // Codex: turn_context + two token_count events where the second repeats total_token_usage.
+    let codex_lines = [
+        serde_json::json!({
+            "timestamp": "2026-12-24T11:00:00Z",
+            "type": "turn_context",
+            "payload": { "model": "gpt-6.1-sol" }
+        })
+        .to_string(),
+        serde_json::json!({
+            "timestamp": "2026-12-24T11:05:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": { "input_tokens": 1000, "cached_input_tokens": 200, "cache_write_input_tokens": 0, "output_tokens": 100 },
+                    "last_token_usage": { "input_tokens": 1000, "cached_input_tokens": 200, "cache_write_input_tokens": 0, "output_tokens": 100 }
+                }
+            }
+        })
+        .to_string(),
+        serde_json::json!({
+            "timestamp": "2026-12-24T11:06:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": { "input_tokens": 1000, "cached_input_tokens": 200, "cache_write_input_tokens": 0, "output_tokens": 100 },
+                    "last_token_usage": { "input_tokens": 1000, "cached_input_tokens": 200, "cache_write_input_tokens": 0, "output_tokens": 100 }
+                }
+            }
+        })
+        .to_string(),
+    ];
+    fs::write(
+        codex_sessions.join("r.jsonl"),
+        codex_lines.join("\n") + "\n",
+    )
+    .unwrap();
+
+    // Claude: one recent (1h ago) and one older (12h ago).
+    let claude_lines = [
+        serde_json::json!({
+            "timestamp": "2026-12-24T11:00:00Z",
+            "type": "assistant",
+            "requestId": "req-1",
+            "message": { "id": "m-1", "model": "claude-sonnet-4-6", "usage": { "input_tokens": 100, "cache_read_input_tokens": 400, "cache_creation_input_tokens": 0, "output_tokens": 50 } }
+        })
+        .to_string(),
+        serde_json::json!({
+            "timestamp": "2026-12-24T00:00:00Z",
+            "type": "assistant",
+            "requestId": "req-2",
+            "message": { "id": "m-2", "model": "claude-sonnet-4-6", "usage": { "input_tokens": 200, "cache_read_input_tokens": 800, "cache_creation_input_tokens": 0, "output_tokens": 80 } }
+        })
+        .to_string(),
+    ];
+    fs::write(
+        claude_projects.join("s.jsonl"),
+        claude_lines.join("\n") + "\n",
+    )
+    .unwrap();
+
+    let mut index = MeterIndex::default();
+    let snap = index.refresh(
+        &[],
+        &MeterScan {
+            codex_sessions: &codex_sessions,
+            claude_projects: &root.join("claude"),
+            now_secs,
+            now: std::time::Instant::now(),
+            summary_budget: u64::MAX,
+        },
+    );
+    let codex = snap
+        .by_provider
+        .get(&CliProvider::Codex)
+        .expect("codex breakdown");
+    assert_eq!(
+        codex.last_5h.input_tokens, 1000,
+        "duplicate heartbeat must not double count"
+    );
+    assert_eq!(codex.last_5h.output_tokens, 100);
+    let claude = snap
+        .by_provider
+        .get(&CliProvider::Claude)
+        .expect("claude breakdown");
+    assert_eq!(claude.last_5h.input_tokens, 500);
+    assert_eq!(claude.last_24h.input_tokens, 1500);
+    assert_eq!(claude.last_7d.input_tokens, 1500);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_popover_opens_on_chip_click_and_wraps_user_statusline() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("usage-popover");
+        let mut app = test_app(root.join("store-v2.json"));
+        app.hooks_enabled = true;
+        app.hook_settings.statusline_mode = StatusLineMode::TelemetrySilent;
+        app.hook_installs.push(HookInstall {
+            provider: CliProvider::Claude,
+            state: HookInstallState::Installed,
+            statusline_state: StatusLineInstallState::UserOwned("~/.claude/statusline.sh".into()),
+            missing_accounts: Vec::new(),
+        });
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.agent = "claude".to_owned();
+        app.store.sessions.push(session);
+        app.meter.by_provider.insert(
+            CliProvider::Claude,
+            ProviderTokenBreakdown {
+                last_5h: TokenWindowTotals {
+                    calls: 3,
+                    input_tokens: 12_000,
+                    cached_tokens: 9_000,
+                    cache_write_tokens: 0,
+                    output_tokens: 1_500,
+                    cost_usd: 0.42,
+                },
+                last_24h: TokenWindowTotals {
+                    calls: 10,
+                    input_tokens: 50_000,
+                    cached_tokens: 35_000,
+                    cache_write_tokens: 0,
+                    output_tokens: 5_000,
+                    cost_usd: 1.80,
+                },
+                last_7d: TokenWindowTotals {
+                    calls: 40,
+                    input_tokens: 200_000,
+                    cached_tokens: 150_000,
+                    cache_write_tokens: 0,
+                    output_tokens: 20_000,
+                    cost_usd: 7.20,
+                },
+                latest_activity_at: Some(now()),
+            },
+        );
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        let mut raw_input = egui::RawInput::default();
+        raw_input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 820.0),
+        ));
+        let mut output = ctx.run_ui(raw_input.clone(), |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        for _ in 0..2 {
+            output = ctx.run_ui(raw_input.clone(), |ui| {
+                app.ui_topbar(ui);
+                app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+            });
+        }
+        let chip_rect = app.usage_strip_rect.expect("usage strip drawn");
+        let click_pos = chip_rect.center();
+        let mut press = raw_input.clone();
+        press.events = vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run_ui(press, |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        let mut release = raw_input.clone();
+        release.events = vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let output_open = ctx.run_ui(release, |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        assert!(app.usage_popover_open, "clicking chip opens popover");
+        let pop_out = ctx.run_ui(raw_input.clone(), |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        let _ = (output, output_open);
+        assert!(drawn_text_rect(&pop_out, |t| t.contains("AI プラン・使用量")).is_some());
+        assert!(drawn_text_rect(&pop_out, |t| t.contains("直近 5 時間")).is_some());
+        let wrap_rect = drawn_text_rect(&pop_out, |t| {
+            t.contains("既存 StatusLine をラップして自動取得を有効化")
+        })
+        .expect("wrap button shown")
+        .center();
+        let mut wp = raw_input.clone();
+        wp.events = vec![
+            egui::Event::PointerMoved(wrap_rect),
+            egui::Event::PointerButton {
+                pos: wrap_rect,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run_ui(wp, |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        let mut wr = raw_input.clone();
+        wr.events = vec![egui::Event::PointerButton {
+            pos: wrap_rect,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let _ = ctx.run_ui(wr, |ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+        });
+        assert_eq!(
+            app.hook_settings.statusline_mode,
+            StatusLineMode::WrapExisting
+        );
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// `scripts/ios-clear-stuck.py` with an iPhone that answers from files. Each
+/// list of processes is read once and the last one stays, as `gone` does after
+/// a process was stopped.
+struct StuckIphone395 {
+    root: PathBuf,
+}
+
+impl StuckIphone395 {
+    const APP: &'static str =
+        "file:///private/var/containers/Bundle/Application/A0/OperonRemote.app/OperonRemote";
+    const OTHER_APP: &'static str =
+        "file:///private/var/containers/Bundle/Application/20/Runner.app/Runner";
+    const DEBUGSERVER: &'static str = "file:///usr/libexec/debugserver";
+
+    /// `lists` holds what is on the iPhone at each question, `None` being a
+    /// process without an executable.
+    fn new(label: &str, lists: &[&[(u32, Option<&str>)]], gone: &[(u32, Option<&str>)]) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temporary_directory(label);
+        let answer = |processes: &[(u32, Option<&str>)]| {
+            let listed: Vec<_> = [(1, Some("file:///sbin/launchd"))]
+                .iter()
+                .chain(processes)
+                .map(|(number, executable)| match executable {
+                    Some(path) => {
+                        serde_json::json!({"processIdentifier": number, "executable": path})
+                    }
+                    None => serde_json::json!({"processIdentifier": number}),
+                })
+                .collect();
+            serde_json::json!({"result": {"runningProcesses": listed}}).to_string()
+        };
+        for (index, processes) in lists.iter().enumerate() {
+            fs::write(root.join(format!("list-{index}")), answer(processes)).unwrap();
+        }
+        fs::write(root.join("gone"), answer(gone)).unwrap();
+        fs::write(
+            root.join("devices"),
+            r#"{"result":{"devices":[
+                {"hardwareProperties":{"udid":"SIM","reality":"simulated","platform":"iOS"},"connectionProperties":{"tunnelState":"connected"}},
+                {"hardwareProperties":{"udid":"WATCH","reality":"physical","platform":"watchOS"},"connectionProperties":{"tunnelState":"connected"}},
+                {"hardwareProperties":{"udid":"AWAY","reality":"physical","platform":"iOS"},"connectionProperties":{"tunnelState":"disconnected"}},
+                {"hardwareProperties":{"udid":"PHONE","reality":"physical","platform":"iOS"},"connectionProperties":{"tunnelState":"connected"}}]}}"#,
+        )
+        .unwrap();
+        let xcrun = root.join("xcrun");
+        fs::write(
+            &xcrun,
+            "#!/bin/bash\n\
+             here=$(dirname \"$0\"); echo \"$*\" >>\"$here/asked\"\n\
+             case \"$*\" in\n\
+               *'list devices'*) exec cat \"$here/devices\" ;;\n\
+               *'process terminate'*) rm -f \"$here\"/list-*; mv \"$here/gone\" \"$here/list-0\" ;;\n\
+               *'info processes'*)\n\
+                 lists=(\"$here\"/list-*); cat \"${lists[0]}\"\n\
+                 [ ${#lists[@]} -gt 1 ] && rm \"${lists[0]}\"; exit 0 ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&xcrun, fs::Permissions::from_mode(0o755)).unwrap();
+        Self { root }
+    }
+
+    /// Its exit status, what it said, and everything it asked of the iPhone.
+    fn clear(&self, environment: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let mut command = Command::new("/usr/bin/python3");
+        command
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/ios-clear-stuck.py"))
+            .env("PATH", format!("{}:/usr/bin:/bin", self.root.display()))
+            .env_remove("PLATFORM_NAME")
+            .env_remove("TARGET_DEVICE_IDENTIFIER")
+            .envs(environment.iter().copied());
+        let ran = run_command_with_timeout(&mut command, Duration::from_secs(120))
+            .expect("scripts/ios-clear-stuck.py が時間内に終わりませんでした");
+        let asked = fs::read_to_string(self.root.join("asked")).unwrap_or_default();
+        (ran.status.code(), both_streams(&ran), asked)
+    }
+}
+
+impl Drop for StuckIphone395 {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Change 395. The list the iPhone gave on 2026-12-24, when an app that had
+/// ended was held for an hour and every launch was a black screen: the
+/// debugserver that holds it is stopped, and no other.
+#[test]
+fn ios_395_the_debugserver_that_holds_an_ended_app_is_stopped() {
+    let stuck: &[_] = &[
+        (79159, Some(StuckIphone395::OTHER_APP)),
+        (80279, None),
+        (80283, Some(StuckIphone395::DEBUGSERVER)),
+        (80461, Some(StuckIphone395::OTHER_APP)),
+        (80463, Some(StuckIphone395::DEBUGSERVER)),
+    ];
+    let gone: &[_] = &[(80461, Some(StuckIphone395::OTHER_APP))];
+    let iphone = StuckIphone395::new("ios-stuck", &[stuck], gone);
+    let (status, said, asked) = iphone.clear(&[]);
+    assert_eq!(status, Some(0), "{said}");
+    let stopped: Vec<_> = asked
+        .lines()
+        .filter(|line| line.contains("terminate"))
+        .collect();
+    assert_eq!(stopped.len(), 1, "{asked}");
+    assert!(
+        stopped[0].contains("--device PHONE --pid 80283 --kill"),
+        "{asked}"
+    );
+    assert!(!asked.contains("SIM") && !asked.contains("WATCH") && !asked.contains("AWAY"));
+}
+
+/// Change 395. A debugging session that works is never ended: not one that
+/// runs, not one on its way out, and not another app's.
+#[test]
+fn ios_395_nothing_else_is_ever_stopped() {
+    let running: &[_] = &[
+        (80747, Some(StuckIphone395::APP)),
+        (80753, Some(StuckIphone395::DEBUGSERVER)),
+    ];
+    let ending: &[_] = &[(80747, None), (80753, Some(StuckIphone395::DEBUGSERVER))];
+    let not_ours: &[_] = &[
+        (80747, None),
+        (80750, Some(StuckIphone395::OTHER_APP)),
+        (80753, Some(StuckIphone395::DEBUGSERVER)),
+    ];
+    for (case, lists, expected) in [
+        ("running", &[running][..], 0),
+        ("ending", &[ending, &[]][..], 0),
+        ("another app's", &[not_ours][..], 1),
+    ] {
+        let iphone = StuckIphone395::new("ios-not-stuck", lists, &[]);
+        let (status, said, asked) = iphone.clear(&[("TARGET_DEVICE_IDENTIFIER", "XCODE")]);
+        assert_eq!(status, Some(expected), "{case}: {said}");
+        assert!(!asked.contains("terminate"), "{case}: {asked}");
+        assert!(
+            asked.contains("--device XCODE") && !asked.contains("list devices"),
+            "{case}: only the iPhone Xcode runs on is asked: {asked}"
+        );
+        assert_eq!(said.contains("再起動してください"), expected == 1, "{said}");
+    }
+    // A run on the simulator has no iPhone to ask.
+    let iphone = StuckIphone395::new("ios-simulator", &[ending], &[]);
+    let (status, _, asked) = iphone.clear(&[("PLATFORM_NAME", "iphonesimulator")]);
+    assert_eq!((status, asked.as_str()), (Some(0), ""));
+}
+
+/// Change 395. Nobody has to remember the script: Xcode runs it before each
+/// launch and after each run, in the project as in the file it is made from.
+#[test]
+fn ios_395_xcode_clears_a_stuck_app_around_every_run() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scheme = fs::read_to_string(
+        root.join("ios/OperonRemote.xcodeproj/xcshareddata/xcschemes/OperonRemote.xcscheme"),
+    )
+    .unwrap();
+    let launch = scheme
+        .split_once("<LaunchAction")
+        .and_then(|(_, rest)| rest.split_once("</LaunchAction>"))
+        .expect("the scheme has no LaunchAction")
+        .0;
+    for when in ["PreActions", "PostActions"] {
+        let actions = launch
+            .split_once(&format!("<{when}>"))
+            .and_then(|(_, rest)| rest.split_once(&format!("</{when}>")))
+            .unwrap_or_else(|| panic!("the Run action has no {when}"))
+            .0;
+        assert!(
+            actions.contains("$SRCROOT/../scripts/ios-clear-stuck.py")
+                // Without the target there is no $SRCROOT.
+                && actions.contains("<EnvironmentBuildable>"),
+            "{when}: {actions}"
+        );
+    }
+    let spec = fs::read_to_string(root.join("ios/project.yml")).unwrap();
+    assert!(
+        spec.contains("preActions: &clear-stuck")
+            && spec.contains("postActions: *clear-stuck")
+            && spec.contains("$SRCROOT/../scripts/ios-clear-stuck.py"),
+        "xcodegen would drop it from the project"
+    );
+}
+
+/// Change 399: a rename field drawn over a name keeps its words inside its own
+/// frame. egui 0.37 takes a field's margin from `button_padding`, which the tab
+/// row zeroes, so the name and its selection were painted over the border.
+#[test]
+pub(crate) fn rename_399_the_name_sits_inside_its_field() {
+    let mut column = ArrangedColumn::new("rename-399-field");
+    let ctx = egui::Context::default();
+    apply_interface_metrics(&ctx);
+    let name = "セッション2";
+    let app = &mut column.app;
+    app.page = Page::Sessions;
+    app.show_session_inspector = false;
+    app.session_arrangement.unfolded = vec![column.alpha, column.beta];
+    app.select_session(column.first);
+    let group = app.create_project_group();
+    app.finish_group_rename(false);
+    let session = app
+        .store
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == column.first)
+        .unwrap();
+    session.name = name.into();
+    let session = session.clone();
+    // The session's name at rest, in the column and on its tab.
+    let at_rest = drawn_text_rects(&sidebar_302_settled(app, &ctx), |text| text == name);
+    let mut wrong = Vec::new();
+    for place in ["tab", "column session", "column project", "group"] {
+        app.finish_group_rename(false);
+        app.cancel_project_rename();
+        app.cancel_session_rename();
+        match place {
+            "column project" => {
+                app.begin_project_rename(column.alpha);
+                app.project_rename_input = name.into();
+            }
+            "group" => {
+                app.begin_group_rename(group);
+                app.group_rename_input = name.into();
+            }
+            _ => {
+                app.begin_session_rename(&session);
+                app.rename_in_workspace_tab = place == "tab";
+            }
+        }
+        let out = sidebar_302_settled(app, &ctx);
+        let inset = app.store.theme.palette().inset;
+        // The field is the one frame of the `inset` fill round the name.
+        let (text, field) = drawn_text_rects(&out, |text| text == name)
+            .into_iter()
+            .find_map(|text| {
+                out.shapes.iter().find_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Rect(rect)
+                        if rect.fill == inset
+                            && rect.rect.height() < 2.0 * CONTROL_HEIGHT
+                            && rect.rect.contains(text.center()) =>
+                    {
+                        Some((text, rect.rect))
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| panic!("{place}: no field is drawn"));
+        let inside = text.left() - field.left() >= SPACE_XS
+            && text.top() > field.top()
+            && text.bottom() < field.bottom();
+        let middle = (text.center().y - field.center().y).abs() <= 1.0;
+        // A session's name keeps its size and its line, moved only by the
+        // field's margin.
+        let still = !matches!(place, "tab" | "column session")
+            || at_rest.iter().any(|rest| {
+                (rest.height() - text.height()).abs() < 0.5
+                    && (rest.center().y - text.center().y).abs() <= 1.0
+                    && (rest.left() - text.left()).abs() <= SPACE_SM
+            });
+        if !(inside && middle && still) {
+            wrong.push(format!(
+                "{place}: inside={inside} middle={middle} still={still} {text:?} in {field:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// --- change 401: a clicked notification opens its session ---------------------
+
+/// A block as clang lays it out, with the flag its call sets.
+#[repr(C)]
+struct Notification401Block {
+    isa: *const std::ffi::c_void,
+    flags: i32,
+    reserved: i32,
+    invoke: unsafe extern "C" fn(*mut Notification401Block),
+    descriptor: *const std::ffi::c_void,
+    called: bool,
+}
+
+unsafe extern "C" fn notification_401_called(block: *mut Notification401Block) {
+    (*block).called = true;
+}
+
+/// The request inside the response below.
+static NOTIFICATION_401_REQUEST: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn notification_401_itself(
+    response: TextInput391Object,
+    _: TextInput391Object,
+) -> TextInput391Object {
+    response
+}
+
+extern "C" fn notification_401_request(
+    _: TextInput391Object,
+    _: TextInput391Object,
+) -> TextInput391Object {
+    NOTIFICATION_401_REQUEST.load(Ordering::SeqCst) as TextInput391Object
+}
+
+/// The request Operon hands to macOS comes back in a click, through the object
+/// macOS calls: the click reports the session, wakes the window, and tells
+/// macOS that it was handled. Only the response is this test's own, because
+/// macOS alone can make one.
+#[test]
+pub(crate) fn notification_401_a_click_reports_the_session_it_was_sent_for() {
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> TextInput391Object;
+        fn objc_autoreleasePoolPop(pool: TextInput391Object);
+    }
+    type Get = unsafe extern "C" fn(TextInput391Object, TextInput391Object) -> TextInput391Object;
+    type Click = unsafe extern "C" fn(
+        TextInput391Object,
+        TextInput391Object,
+        TextInput391Object,
+        TextInput391Object,
+        *mut Notification401Block,
+    );
+    let session = Uuid::new_v4();
+    let ctx = egui::Context::default();
+    let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wakes = Arc::clone(&woken);
+    ctx.set_request_repaint_callback(move |_| wakes.store(true, Ordering::SeqCst));
+    let clicks = sys::listen_for_notification_clicks(&ctx);
+    let mut handled = Notification401Block {
+        isa: std::ptr::null(),
+        flags: 0,
+        reserved: 0,
+        invoke: notification_401_called,
+        descriptor: std::ptr::null(),
+        called: false,
+    };
+    // SAFETY: the framework is loaded before its classes are asked for, and the
+    // pool holds what they return. The response's class is made here, once,
+    // under a name of its own, and its two methods take what `objc_msgSend`
+    // passes them. The block outlives the call that is handed it.
+    unsafe {
+        let framework = c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
+        assert!(!libc::dlopen(framework.as_ptr(), libc::RTLD_LAZY).is_null());
+        let pool = objc_autoreleasePoolPush();
+        let get: Get = std::mem::transmute(objc_msgSend as *const ());
+        let click: Click = std::mem::transmute(objc_msgSend as *const ());
+        let bundle = get(
+            objc_getClass(c"NSBundle".as_ptr()),
+            sel_registerName(c"mainBundle".as_ptr()),
+        );
+        let request = sys::notification_request(bundle, "Operon", "body", session).unwrap();
+        NOTIFICATION_401_REQUEST.store(request as usize, Ordering::SeqCst);
+
+        let class = objc_allocateClassPair(
+            objc_getClass(c"NSObject".as_ptr()),
+            c"OperonNotification401Response".as_ptr(),
+            0,
+        );
+        assert!(!class.is_null());
+        for (name, implementation) in [
+            (
+                c"notification",
+                notification_401_itself as *const std::ffi::c_void,
+            ),
+            (
+                c"request",
+                notification_401_request as *const std::ffi::c_void,
+            ),
+        ] {
+            let selector = sel_registerName(name.as_ptr());
+            assert!(class_addMethod(
+                class,
+                selector,
+                implementation,
+                c"@@:".as_ptr()
+            ));
+        }
+        objc_registerClassPair(class);
+        let response = class_createInstance(class, 0);
+        let clicked =
+            c"userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:";
+        click(
+            sys::notification_delegate(),
+            sel_registerName(clicked.as_ptr()),
+            std::ptr::null_mut(),
+            response,
+            &mut handled,
+        );
+        object_dispose(response);
+        objc_autoreleasePoolPop(pool);
+    }
+    assert_eq!(clicks.try_iter().collect::<Vec<_>>(), vec![session]);
+    assert!(woken.load(Ordering::SeqCst), "the window was not woken");
+    assert!(handled.called, "macOS was not told the click was handled");
+
+    // Only macOS can call the object, once the bundled app has registered it.
+    let source = include_str!("sys.rs");
+    assert!(source
+        .contains(r#"msg_send_1(center, sel_registerName(c"setDelegate:".as_ptr()), delegate);"#));
+    assert!(include_str!("main.rs")
+        .contains("app.notification_clicks = watch_notification_clicks(&creation.egui_ctx);"));
+}
+
+/// The click opens the session wherever the person was: another project, a page
+/// without terminals, the palette open, the window minimised.
+#[test]
+pub(crate) fn notification_401_a_click_opens_the_sessions_terminal() {
+    let root = temporary_directory("notification-401");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let other = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other,
+        path: root.join("other"),
+        name: "other".to_owned(),
+        added_at: now(),
+    });
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == second)
+        .unwrap()
+        .project_id = other;
+    app.open_session_in_terminal(first);
+    app.page = Page::Home;
+    app.open_command_palette();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.notification_clicks = Some(receiver);
+    let frame = |app: &mut OperonApp| {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.open_clicked_notification(ui.ctx());
+        });
+        // egui asks for its theme on a context's first frame.
+        let mut commands = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone();
+        commands.retain(|command| !matches!(command, egui::ViewportCommand::SetTheme(_)));
+        commands
+    };
+
+    // No click moves nothing.
+    assert_eq!(frame(&mut app), vec![]);
+    assert_eq!((app.page, app.selected_session), (Page::Home, Some(first)));
+
+    sender.send(first).unwrap();
+    sender.send(second).unwrap();
+    let commands = frame(&mut app);
+    assert!(app.is_session_on_screen(second), "the last click wins");
+    assert_eq!(app.workspace_project, Some(other));
+    assert_eq!(app.terminal_focus_request, Some(second));
+    assert!(!app.command_palette_open, "the palette covers the terminal");
+    assert_eq!(
+        commands,
+        vec![
+            egui::ViewportCommand::Minimized(false),
+            egui::ViewportCommand::Focus
+        ]
+    );
+
+    // A request being typed is not thrown away: the click waits for the sheet.
+    app.launch_sheet_open = true;
+    sender.send(first).unwrap();
+    assert_eq!(frame(&mut app), vec![]);
+    assert!(app.is_session_on_screen(second));
+    app.launch_sheet_open = false;
+    frame(&mut app);
+    assert!(app.is_session_on_screen(first));
+
+    // A session whose record is gone leaves the screen as it was.
+    sender.send(Uuid::new_v4()).unwrap();
+    frame(&mut app);
+    assert!(app.is_session_on_screen(first));
+
+    let logic = include_str!("app.rs")
+        .split_once("fn logic(&mut self, ctx: &egui::Context")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .map(|(body, _)| body)
+        .expect("the frame's logic");
+    assert!(logic.contains("self.open_clicked_notification(ctx);"));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 400. A script of `scripts/` as someone outside runs it: from `root`,
+/// with `bin` before everything else and none of this session's git pointers.
+fn outside_400_run(
+    root: &Path,
+    bin: &Path,
+    program: &str,
+    arguments: &[&str],
+) -> (Option<i32>, String) {
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = forget_inherited_repository(&mut Command::new(program))
+        .args(arguments)
+        .current_dir(root)
+        .env("PATH", path)
+        .env("OUTSIDE_400", root)
+        .env("OPERON_CI_POLL_SECONDS", "0")
+        .env_remove("MACOSX_DEPLOYMENT_TARGET")
+        .output()
+        .unwrap();
+    (output.status.code(), both_streams(&output))
+}
+
+fn outside_400_tool(bin: &Path, name: &str, body: &str) {
+    fs::create_dir_all(bin).unwrap();
+    fs::write(bin.join(name), body).unwrap();
+    fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Change 105 took a user name out of this public repository by hand, and 46
+/// later changes put it back. The names below are put together here, or this
+/// file would be what the script refuses.
+#[test]
+fn outside_400_a_tracked_file_names_no_person_machine_or_account() {
+    let root = temporary_directory("outside-400-public");
+    let script = "scripts/check-public.py";
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(script),
+        root.join(script),
+    )
+    .unwrap();
+    git_in(&root, &["init", "-q", "--initial-branch=main"]);
+    let ask = || {
+        git_in(&root, &["add", "-A"]);
+        outside_400_run(&root, &root.join("none"), "python3", &[script])
+    };
+    let notice = ["Copyright taro", "@fonts.co.jp"].concat();
+    for (path, text) in [
+        (
+            "paths.md",
+            "/Users/me/dev ~/dev /home/runner/work /Users/<name>/x",
+        ),
+        (
+            "mail.md",
+            "a@example.com test@example.invalid git@github.com icon@2x.png",
+        ),
+        ("prompt.md", "person@mac dev % ls"),
+        (
+            "relay.md",
+            "https://operon-remote-relay.<subdomain>.workers.dev https://relay.example.workers.dev",
+        ),
+        ("LICENSE-font.txt", notice.as_str()),
+        ("project.yml", "DEVELOPMENT_TEAM: \"\""),
+    ] {
+        fs::write(root.join(path), text).unwrap();
+    }
+    assert_eq!(ask(), (Some(0), String::new()));
+
+    let team = ["DEVELOPMENT_", "TEAM"].concat();
+    let leaks = [
+        ("home.py", ["/Us", "ers/taro/dev"].concat()),
+        ("linux.md", ["see /ho", "me/taro/dev"].concat()),
+        (
+            "terminal.txt",
+            ["taro", "@Taros-MacBook-Pro dev %"].concat(),
+        ),
+        ("author.md", ["taro.y", "@gmail.com"].concat()),
+        ("config.md", ["https://relay.taro", ".workers.dev"].concat()),
+        ("project.pbxproj", format!("{team} = AB12CD34EF;")),
+    ];
+    for (path, text) in &leaks {
+        fs::write(root.join(path), text).unwrap();
+    }
+    let (code, said) = ask();
+    assert_eq!(code, Some(1), "{said}");
+    for (path, _) in &leaks {
+        assert_eq!(
+            said.matches(&format!("{path}:1: ")).count(),
+            1,
+            "{path}: {said}"
+        );
+        fs::remove_file(root.join(path)).unwrap();
+    }
+
+    // A word only this clone knows, which the answer must not publish either.
+    fs::write(root.join("notes.md"), "as in Secret-Client/app\n").unwrap();
+    assert_eq!(ask().0, Some(0));
+    git_in(
+        &root,
+        &["config", "--add", "operon.privateWord", "secret-client"],
+    );
+    let (code, said) = ask();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("notes.md:1") && !said.to_lowercase().contains("secret-client"),
+        "{said}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A push makes a branch public, so what CI refuses is refused before the commit
+/// too, and named by the check a session runs before it.
+#[test]
+fn outside_400_a_commit_and_the_change_check_ask_what_may_be_public() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = change_record_fixture("outside-400-commit");
+    for path in [
+        "scripts/check-public.py",
+        ".githooks/reference-transaction",
+        ".githooks/installed/reference-transaction",
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::copy(source.join(path), root.join(path)).unwrap();
+    }
+    fs::write(root.join("notes.md"), ["/Us", "ers/taro/dev\n"].concat()).unwrap();
+    git_in(&root, &["add", "-A"]);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let (code, said) = bash_guard_answer(
+        &source.join(".claude/hooks/gate-commit.sh"),
+        &root,
+        &path,
+        &bash_call("git commit -m notes"),
+    );
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("scripts/check-public.py") && said.contains("notes.md:1"),
+        "{said}"
+    );
+    let (code, said) = run_change(&root, &["check"]);
+    assert!(code != 0 && said.contains("notes.md:1"), "{code}: {said}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A `gh` that answers the API from files and says a rerun has begun once it was
+/// asked for one. Run 7 is the one judged; `jobs` are its jobs.
+fn outside_400_github(label: &str, jobs: serde_json::Value, attempt: u32, tip: &str) -> PathBuf {
+    let root = temporary_directory(label);
+    outside_400_tool(
+        &root.join("bin"),
+        "gh",
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> \"$OUTSIDE_400/calls\"\n\
+         case \"$*\" in\n\
+         *'-X POST') touch \"$OUTSIDE_400/begun\"; echo '{}'; exit 0 ;;\n\
+         'run list '*) echo 7; exit 0 ;;\n\
+         'run watch '*) [ -e \"$OUTSIDE_400/begun\" ]; exit ;;\n\
+         esac\n\
+         name=$(printf '%s' \"$2\" | sed 's,^repos/{owner}/{repo}/,,; s,?.*,,' | tr / _)\n\
+         [ -e \"$OUTSIDE_400/begun\" ] && [ -e \"$OUTSIDE_400/$name.begun\" ] && name=$name.begun\n\
+         cat \"$OUTSIDE_400/$name\"\n",
+    );
+    let run = |id: u32, attempt: u32, status: &str| {
+        serde_json::json!({
+            "id": id, "name": "CI", "status": status, "conclusion": "failure",
+            "run_attempt": attempt, "head_branch": "main", "head_sha": "abc",
+            "head_repository": { "full_name": "someone/operon" },
+        })
+    };
+    let failed = serde_json::json!([{ "name": "test", "conclusion": "failure", "runner_id": 5, "steps": [{}] }]);
+    for (name, answer) in [
+        (
+            "actions_runs",
+            serde_json::json!({ "workflow_runs": [run(8, 1, "completed"), run(7, attempt, "completed")] }),
+        ),
+        ("actions_runs_7", run(7, attempt, "completed")),
+        ("actions_runs_7.begun", run(7, attempt + 1, "in_progress")),
+        ("actions_runs_7_jobs", serde_json::json!({ "jobs": jobs })),
+        ("actions_runs_8_jobs", serde_json::json!({ "jobs": failed })),
+        (
+            "repos_someone_operon_git_matching-refs_heads_main",
+            serde_json::json!([
+                { "ref": "refs/heads/main", "object": { "sha": tip } },
+                { "ref": "refs/heads/main-2", "object": { "sha": "other" } },
+            ]),
+        ),
+    ] {
+        fs::write(root.join(name), answer.to_string()).unwrap();
+    }
+    root
+}
+
+/// Twelve red runs of main had ended without a runner and nobody started them
+/// again. A run is started again only for that, and never one whose own job failed.
+#[test]
+fn outside_400_only_a_run_without_a_runner_is_started_again() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/rerun-unstarted.py");
+    let script = script.to_str().unwrap();
+    let dropped = serde_json::json!({ "name": "test", "conclusion": "cancelled", "runner_id": 0, "steps": [] });
+    let waiting = serde_json::json!({ "name": "package", "conclusion": "skipped", "runner_id": 0, "steps": [] });
+    let passed = serde_json::json!({ "name": "checks", "conclusion": "success", "runner_id": 5, "steps": [{}] });
+    let failed = serde_json::json!({ "name": "audit", "conclusion": "failure", "runner_id": 6, "steps": [{}] });
+    let unstarted = serde_json::json!([dropped, waiting, passed]);
+    let asked = |root: &Path, arguments: &[&str]| {
+        let mut all = vec![script];
+        all.extend(arguments);
+        let (code, said) = outside_400_run(root, &root.join("bin"), "python3", &all);
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        let begun: Vec<String> = calls
+            .lines()
+            .filter(|call| call.contains("POST"))
+            .map(str::to_owned)
+            .collect();
+        (code, begun, said)
+    };
+    let again = "api repos/{owner}/{repo}/actions/runs/7/rerun-failed-jobs -X POST";
+    for (case, jobs, attempt, tip, begins) in [
+        ("no runner", unstarted.clone(), 1, "abc", true),
+        (
+            "a job ran and failed",
+            serde_json::json!([dropped, failed]),
+            1,
+            "abc",
+            false,
+        ),
+        ("main has moved on", unstarted.clone(), 1, "def", false),
+        ("tried long enough", unstarted.clone(), 20, "abc", false),
+    ] {
+        let root = outside_400_github("outside-400-rerun", jobs, attempt, tip);
+        let (code, begun, said) = asked(&root, &["--run", "7"]);
+        let due: &[&str] = if begins { &[again] } else { &[] };
+        assert_eq!(begun, due, "{case}: {said}");
+        assert_eq!(code, Some(i32::from(!begins)), "{case}: {said}");
+        fs::remove_dir_all(root).unwrap();
+    }
+    // The sweep: run 8 failed on its own, and run 7 beside it is started again.
+    let root = outside_400_github("outside-400-sweep", unstarted, 1, "abc");
+    let (code, begun, said) = asked(&root, &[]);
+    assert_eq!((code, begun), (Some(0), vec![again.to_owned()]), "{said}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Who waits for CI on this machine is not told that it failed when it only had
+/// no runner: the wait starts it again and watches the same run.
+#[test]
+fn outside_400_the_ci_wait_goes_on_when_there_was_no_runner() {
+    let dropped = serde_json::json!([{ "name": "test", "conclusion": "cancelled", "runner_id": 0, "steps": [] }]);
+    let root = outside_400_github("outside-400-wait", dropped, 1, "abc");
+    git_in(&root, &["init", "-q", "--initial-branch=main"]);
+    git_in(
+        &root,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    );
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let bounded = scripts.join("run-bounded.sh");
+    let wait = scripts.join("wait-ci.sh");
+    let (code, said) = outside_400_run(
+        &root,
+        &root.join("bin"),
+        "bash",
+        &[
+            bounded.to_str().unwrap(),
+            "300",
+            "bash",
+            wait.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(0), "{said}");
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert_eq!(calls.matches("run watch 7 ").count(), 2, "{calls}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A release is the app CI built for the commit the tag names, or nothing.
+#[test]
+fn outside_400_a_release_is_the_app_ci_built_for_its_tag() {
+    let root = temporary_directory("outside-400-release");
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/publish-release.sh"),
+        root.join("scripts/publish-release.sh"),
+    )
+    .unwrap();
+    outside_400_tool(
+        &root.join("bin"),
+        "gh",
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> \"$OUTSIDE_400/calls\"\n\
+         case \"$1 $2\" in\n\
+         'run list') cat \"$OUTSIDE_400/run\" ;;\n\
+         'run download') cp \"$OUTSIDE_400/app.zip\" \"$7/$5.zip\" ;;\n\
+         'release create') for last; do :; done; cp \"$last\" \"$OUTSIDE_400/published\" ;;\n\
+         esac\n",
+    );
+    git_in(&root, &["init", "-q", "--initial-branch=main"]);
+    fs::write(
+        root.join(".git/info/exclude"),
+        "bin\ncalls\nrun\napp.zip\nOperon.app\npublished\n",
+    )
+    .unwrap();
+    let commit = |version: &str, notes: &str| {
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("[package]\nversion = \"{version}\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("CHANGELOG.md"),
+            format!("# Changelog\n\n## [Unreleased]\n\n- later\n\n{notes}## [0.1.0] - 2026-10-05\n\n- first\n"),
+        )
+        .unwrap();
+        git_in(&root, &["add", "-A"]);
+        git_in(
+            &root,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                version,
+            ],
+        );
+        git_in(&root, &["tag", &format!("v{version}")]);
+        git_in(&root, &["rev-parse", "HEAD"])
+    };
+    let build = |commit: &str, version: &str| {
+        let contents = root.join("Operon.app/Contents");
+        fs::create_dir_all(&contents).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
+                 <key>OperonSourceCommit</key><string>{commit}</string>\
+                 <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"
+            ),
+        )
+        .unwrap();
+        fs::remove_file(root.join("app.zip")).ok();
+        assert!(Command::new("/usr/bin/zip")
+            .args(["-qr", "app.zip", "Operon.app"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+    };
+    let publish = |arguments: &[&str]| {
+        fs::write(root.join("calls"), "").unwrap();
+        let mut all = vec!["scripts/publish-release.sh"];
+        all.extend(arguments);
+        let (code, said) = outside_400_run(&root, &root.join("bin"), "bash", &all);
+        (code, said, fs::read_to_string(root.join("calls")).unwrap())
+    };
+    let refused = |tag: &str, why: &str| {
+        let (code, said, calls) = publish(&[tag]);
+        assert_eq!(code, Some(1), "{tag}: {said}");
+        assert!(
+            said.contains(why) && !calls.contains("release create"),
+            "{tag}: {said}\n{calls}"
+        );
+    };
+
+    let head = commit("0.2.0", "## [0.2.0] - 2026-12-25\n\n- the relay\n\n");
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fs::write(root.join("run"), "7\n").unwrap();
+    build(&head, "0.2.0");
+
+    let (code, said, calls) = publish(&["v0.2.0", "--dry-run"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("- the relay") && !calls.contains("release create"),
+        "{said}\n{calls}"
+    );
+    let (code, said, calls) = publish(&["v0.2.0"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        calls.contains(&format!("--branch main --commit {head} --status success"))
+            && calls.contains("/Operon-0.2.0-macos-universal.zip --verify-tag"),
+        "{calls}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("published")).unwrap().trim(),
+        "- the relay"
+    );
+
+    git_in(&root, &["tag", "v9.9.9"]);
+    refused("v9.9.9", "says version 0.2.0");
+    refused("v8.8.8", "no such tag");
+    build("0000000000000000000000000000000000000000", "0.2.0");
+    refused("v0.2.0", "is not this commit's");
+    fs::write(root.join("run"), "").unwrap();
+    refused("v0.2.0", "CI has not passed");
+    commit("0.3.0", "## [0.3.0]\n\n- not landed\n\n");
+    refused("v0.3.0", "is not on origin/main");
+    commit("0.4.0", "");
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    refused("v0.4.0", "CHANGELOG.md has nothing");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The app CI publishes runs on every Mac README.md names, whatever built it:
+/// one build for each processor, compiled for the oldest macOS. A cargo that only
+/// writes down what it was asked, and a lipo that ends it there.
+#[test]
+fn outside_400_the_universal_app_is_built_for_every_mac_it_says() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = temporary_directory("outside-400-universal");
+    let bin = root.join("bin");
+    outside_400_tool(
+        &bin,
+        "cargo",
+        "#!/bin/sh\necho \"$*|$MACOSX_DEPLOYMENT_TARGET\" >> \"$OUTSIDE_400/calls\"\n",
+    );
+    outside_400_tool(
+        &bin,
+        "lipo",
+        "#!/bin/sh\nshift 3; for slice; do echo \"slice ${slice##*/target/}\" >> \"$OUTSIDE_400/calls\"; done; exit 42\n",
+    );
+    let packager = manifest.join("scripts/package-macos.sh");
+    let dist = root.join("dist");
+    let command = format!(
+        "OPERON_DIST_DIR='{}' bash '{}' --universal",
+        dist.display(),
+        packager.display()
+    );
+    let (code, said) = outside_400_run(&root, &bin, "bash", &["-c", &command]);
+    assert_eq!(code, Some(42), "{said}");
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    // Without clang's runtime the link of what llama.cpp asks an older macOS fails.
+    let clang = Command::new("cc")
+        .arg("--print-resource-dir")
+        .output()
+        .unwrap()
+        .stdout;
+    let runtime = format!(
+        "{}/lib/darwin/libclang_rt.osx.a",
+        String::from_utf8(clang).unwrap().trim()
+    );
+    let built = |target: &str| {
+        format!("rustc --release --locked --target {target} -- -C link-arg={runtime}|12.0")
+    };
+    assert_eq!(
+        calls
+            .lines()
+            .skip_while(|call| !call.starts_with("rustc"))
+            .collect::<Vec<_>>(),
+        [
+            &built("aarch64-apple-darwin"),
+            &built("x86_64-apple-darwin"),
+            "slice aarch64-apple-darwin/release/operon",
+            "slice x86_64-apple-darwin/release/operon",
+        ]
+    );
+    let script = fs::read_to_string(packager).unwrap();
+    assert!(
+        script.contains("CFBundleShortVersionString -string \"${version:?")
+            && script.contains("LSMinimumSystemVersion -string \"$minimum_macos\""),
+        "the bundle says another version or macOS than it was built for"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The workflows that serve people outside name one another and what they run, and
+/// a stranger's code meets neither a secret nor a token that writes.
+#[test]
+fn outside_400_the_workflows_serve_a_fork_without_trusting_it() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let read = |name: &str| -> String {
+        let text = fs::read_to_string(directory.join(name)).unwrap();
+        let lines = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'));
+        lines.map(|line| format!("{line}\n")).collect()
+    };
+    let ci = read("ci.yml");
+    let outside = read("outside-pr.yml");
+    assert!(
+        ci.contains("\n  workflow_call:\n")
+            && outside.contains("    uses: ./.github/workflows/ci.yml\n")
+    );
+    assert!(outside.contains("head.repo.full_name != github.repository"));
+    assert!(outside.contains("permissions:\n  contents: read\n  actions: read\n"));
+    for name in fs::read_dir(&directory).unwrap() {
+        let name = name.unwrap().file_name().into_string().unwrap();
+        assert!(!read(&name).contains("pull_request_target"), "{name}");
+    }
+    assert!(!outside.contains("write") && !outside.contains("secrets"));
+
+    // Asked of everything CI runs on: the step has no condition of its own.
+    let step = ci
+        .split("      - ")
+        .find(|step| step.contains("python3 scripts/check-public.py"))
+        .expect("ci.yml does not run scripts/check-public.py");
+    assert!(
+        !step.contains("if:") && !step.contains("continue-on-error"),
+        "{step}"
+    );
+
+    let rerun = read("rerun-unstarted.yml");
+    let watched = rerun
+        .split_once("workflows: [")
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0;
+    for (name, file) in watched.split(", ").zip([
+        "ci.yml",
+        "outside-pr.yml",
+        "release.yml",
+        "scheduled-scan.yml",
+    ]) {
+        assert!(
+            read(file).starts_with(&format!("name: {name}\n")),
+            "{name} is not {file}"
+        );
+    }
+    assert!(
+        !rerun.contains("ref:") && !rerun.contains("head_"),
+        "it runs what the judged run brought"
+    );
+
+    let publisher = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/publish-release.sh");
+    let publisher = fs::read_to_string(publisher).unwrap();
+    assert!(
+        publisher.contains("\nartifact=Operon-macos\n")
+            && ci.contains("          name: Operon-macos\n")
+    );
+    assert!(ci.contains("scripts/package-macos.sh --universal\n"));
+}
+
+/// Taking names out of records that landed long ago ran their evidence again, on code
+/// that has moved on since: sweeps found nothing to mutate, and a test one of them named
+/// was gone. Words are not evidence. What the evidence is made of still is.
+#[test]
+fn outside_400_a_landed_record_is_judged_again_only_with_its_evidence() {
+    let (fixture, change) = verification_fixture("outside-400-landed", true);
+    let commit = |message: &str| {
+        run_fixture_git(&fixture, &["add", "-A"]);
+        run_fixture_git(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Operon test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        );
+    };
+    let evidence = "digest: \"0000000000000000\"\nobligations:\n  - I1 empirical-measure :: bash scripts/measure-breaks.sh\n";
+    fs::write(change.join("verification.yaml"), evidence).unwrap();
+    fs::write(change.join("mutations.py"), "# the sweep\n").unwrap();
+    for prose in ["spec.md", "approvals.log"] {
+        fs::write(change.join(prose), "somebody\n").unwrap();
+    }
+    // A route that takes any kind of evidence.
+    let state = "state:\n  route: \"docs\"\n  status: \"reviewing\"\n";
+    fs::write(change.join("state.yaml"), state).unwrap();
+    commit("landed");
+    let judged = |branch: &str, edits: &[(&str, &str)]| {
+        run_fixture_git(&fixture, &["checkout", "-q", "-b", branch, "main"]);
+        for (file, text) in edits {
+            fs::write(change.join(file), text).unwrap();
+        }
+        commit(branch);
+        fixture_script(&fixture, "run-obligations.sh", &["main"])
+    };
+
+    let closed = state.replace("reviewing", "done");
+    let words = [
+        ("spec.md", "nobody\n"),
+        ("approvals.log", "nobody\n"),
+        ("state.yaml", &closed),
+    ];
+    let (code, output) = judged("words", &words);
+    assert!(
+        code == 0 && output.contains("検証の中身は変わっていない") && !output.contains("▶"),
+        "{output}"
+    );
+    for (branch, file, text) in [
+        ("line", "verification.yaml", format!("{evidence}# again\n")),
+        ("sweep", "mutations.py", "# another\n".to_owned()),
+        ("beside", "fixture.txt", "read by the sweep\n".to_owned()),
+    ] {
+        let (code, output) = judged(branch, &[words[0], (file, &text)]);
+        assert!(
+            code == 1 && output.contains("❌ I1"),
+            "{file} changed, and its evidence did not run:\n{output}"
+        );
+    }
+    fs::remove_dir_all(&fixture).unwrap();
+}
+
+/// One person's language, answer style, Apple team and bundle ID were in the files
+/// everybody shares. Each has a file of its own that git does not track.
+#[test]
+fn outside_400_nobodys_own_settings_are_shared() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    let shared: Vec<&str> = settings
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(shared, ["hooks", "permissions"]);
+
+    for file in [
+        "ios/project.yml",
+        "ios/OperonRemote.xcodeproj/project.pbxproj",
+    ] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        assert!(
+            text.contains("App.xcconfig"),
+            "{file} does not read ios/Config/App.xcconfig"
+        );
+        for own in ["DEVELOPMENT_TEAM", "PRODUCT_BUNDLE_IDENTIFIER"] {
+            assert!(
+                !text.contains(own),
+                "{file} sets {own}, which wins over ios/Config/Local.xcconfig"
+            );
+        }
+    }
+    let shared = fs::read_to_string(root.join("ios/Config/App.xcconfig")).unwrap();
+    assert!(
+        shared.contains("\nDEVELOPMENT_TEAM =\n")
+            && shared.trim_end().ends_with("#include? \"Local.xcconfig\"")
+    );
+    let ignored = fs::read_to_string(root.join(".gitignore")).unwrap();
+    for own in ["ios/Config/Local.xcconfig", ".claude/settings.local.json"] {
+        assert!(
+            ignored
+                .lines()
+                .any(|line| line.trim_start_matches('/') == own),
+            "{own} is not ignored"
+        );
+    }
+}
+
+/// A full-screen CLI as Claude Code, Codex, Grok Build and OpenCode draw and
+/// scroll their conversation (change 402).
+struct FullScreenCli402 {
+    provider: CliProvider,
+    /// The rows of the conversation, and the turn whose prompt each starts.
+    lines: Vec<(String, Option<usize>)>,
+    prompts: Vec<String>,
+    /// The prompts of the 会話 list.
+    listed: Vec<String>,
+    size: (u16, usize),
+    top: usize,
+    rows_per_notch: usize,
+    /// How many looks at the screen show it as it was before the last input.
+    lag: usize,
+    stale: (usize, JumpScreen),
+    /// The topmost row that was ever on screen.
+    highest: usize,
+    /// Once here on its way up, it goes far beyond.
+    slips_at: Option<usize>,
+}
+
+impl FullScreenCli402 {
+    /// Each turn is a prompt and how many rows its answer has.
+    fn new(provider: CliProvider, turns: &[(&str, usize)]) -> Self {
+        let mark = match provider {
+            CliProvider::Claude => "❯ ",
+            CliProvider::Codex => "› ",
+            CliProvider::Grok => "    ❯ ",
+            _ => "  ┃  ",
+        };
+        let mut lines = vec![("Welcome".to_owned(), None), (String::new(), None)];
+        for (turn, (prompt, answer)) in turns.iter().enumerate() {
+            for (at, line) in prompt.lines().enumerate() {
+                let first = at == 0;
+                let mark = if first { mark } else { "  " };
+                let time = if first && provider == CliProvider::Grok {
+                    format!("{:40}11:34 PM", "")
+                } else {
+                    String::new()
+                };
+                lines.push((format!("{mark}{line}{time}"), first.then_some(turn)));
+            }
+            lines.push((String::new(), None));
+            for row in 0..*answer {
+                lines.push((format!("  answer {turn}, row {row}"), None));
+            }
+            lines.push((String::new(), None));
+        }
+        let mut cli = Self {
+            provider,
+            lines,
+            prompts: turns
+                .iter()
+                .map(|(prompt, _)| (*prompt).to_owned())
+                .collect(),
+            listed: Vec::new(),
+            size: (100, 30),
+            top: 0,
+            rows_per_notch: 2,
+            lag: 0,
+            stale: (0, JumpScreen::default()),
+            highest: usize::MAX,
+            slips_at: None,
+        };
+        cli.top = cli.end();
+        cli.listed = cli.prompts.clone();
+        cli
+    }
+
+    fn view(&self) -> usize {
+        self.size.1 - 5
+    }
+
+    fn end(&self) -> usize {
+        self.lines.len().saturating_sub(self.view())
+    }
+
+    fn opens(&self) -> bool {
+        matches!(self.provider, CliProvider::Claude | CliProvider::Codex)
+    }
+
+    /// The turn whose answer reaches above the screen, where it is pinned.
+    fn pinned(&self) -> Option<usize> {
+        let claude_at_the_end = self.provider == CliProvider::Claude && self.top == self.end();
+        if claude_at_the_end || self.lines[self.top].1.is_some() {
+            return None;
+        }
+        self.lines[..self.top]
+            .iter()
+            .rev()
+            .find_map(|(_, turn)| *turn)
+    }
+
+    fn drawn(&self) -> JumpScreen {
+        let view = self.view();
+        let mut rows: Vec<String> = (self.top..self.top + view)
+            .map(|line| {
+                self.lines
+                    .get(line)
+                    .map_or(String::new(), |(text, _)| text.clone())
+            })
+            .collect();
+        let pinned = self
+            .pinned()
+            .map(|turn| self.prompts[turn].replace('\n', " "));
+        match (self.provider, pinned) {
+            (CliProvider::Claude, Some(pinned)) => rows[0] = format!("❯ {pinned}"),
+            (CliProvider::Codex, Some(pinned)) => rows[0] = format!("› {pinned}"),
+            (CliProvider::Grok, Some(pinned)) => {
+                rows[..7].fill(String::new());
+                rows[1] = "  branch".into();
+                rows[4] = format!("    ❯ {pinned}{:40}11:34 PM", "");
+            }
+            _ => {}
+        }
+        if self.provider == CliProvider::OpenCode {
+            for (at, row) in rows.iter_mut().enumerate() {
+                let pad = " ".repeat(70usize.saturating_sub(row.chars().count()));
+                *row = format!("{row}{pad}side bar {at}");
+            }
+        }
+        if self.opens() && self.top < self.end() {
+            let text = &mut rows[view - 1];
+            *text = text.chars().take(20).collect::<String>() + "      Jump to bottom (click) ↓";
+        }
+        rows.push(String::new());
+        rows.push("─".repeat(usize::from(self.size.0)));
+        rows.push(match self.provider {
+            CliProvider::Claude => "❯ half typed".into(),
+            CliProvider::Codex => "› half typed".into(),
+            CliProvider::Grok => "  │ ❯ half typed".into(),
+            _ => "  ┃  half typed".into(),
+        });
+        rows.push("─".repeat(usize::from(self.size.0)));
+        rows.push("  status".into());
+        screen_402(&rows, self.size.0)
+    }
+
+    fn screen(&mut self) -> JumpScreen {
+        if self.stale.0 > 0 {
+            self.stale.0 -= 1;
+            return self.stale.1.clone();
+        }
+        self.drawn()
+    }
+
+    /// Takes the wheel and clicks. Anything else would be typed into the CLI.
+    fn take(&mut self, bytes: &[u8]) {
+        self.stale = (self.lag, self.drawn());
+        let text = std::str::from_utf8(bytes).unwrap();
+        for report in text.split("\x1b[<").skip(1) {
+            let (values, pressed) = report.split_at(report.len() - 1);
+            let values: Vec<usize> = values.split(';').map(|it| it.parse().unwrap()).collect();
+            let [button, x, y] = values[..] else {
+                panic!("{report:?}")
+            };
+            match (button, pressed) {
+                (64, "M") => {
+                    self.top = self.top.saturating_sub(self.rows_per_notch);
+                    if self.slips_at.is_some_and(|at| self.top <= at) {
+                        self.top /= 3;
+                        self.slips_at = None;
+                    }
+                }
+                (65, "M") => self.top = (self.top + self.rows_per_notch).min(self.end()),
+                (0, "M") => {
+                    assert!(self.opens(), "{:?} was clicked", self.provider);
+                    let row = self.drawn().rows[y - 1].clone();
+                    let clicked = row.columns.iter().position(|at| usize::from(*at) == x - 1);
+                    if y == 1 {
+                        if let Some(turn) = self.pinned() {
+                            let is_it = |(_, it): &(String, Option<usize>)| *it == Some(turn);
+                            self.top = self.lines.iter().position(is_it).unwrap();
+                            // Codex leaves a row above it.
+                            self.top -= usize::from(self.provider == CliProvider::Codex);
+                        }
+                    } else {
+                        let arrow = clicked.and_then(|at| row.text.chars().nth(at));
+                        assert_eq!(arrow, Some('↓'), "{row:?}");
+                        self.top = self.end();
+                    }
+                }
+                (0, "m") => {}
+                _ => panic!("{report:?} was sent"),
+            }
+            self.highest = self.highest.min(self.top);
+        }
+        assert!(text.starts_with("\x1b[<"), "{text:?} would be typed");
+    }
+
+    /// Does what `jump` says until it is over: whether it landed, and how often
+    /// it moved the screen.
+    fn follow(&mut self, mut jump: PromptJump) -> (bool, usize) {
+        let mut waited = Duration::ZERO;
+        let mut moves = 0;
+        self.highest = self.top;
+        for _ in 0..20_000 {
+            let screen = self.screen();
+            match jump.next(screen, waited) {
+                JumpStep::Landed => return (true, moves),
+                JumpStep::Lost => return (false, moves),
+                JumpStep::Look => waited += Duration::from_millis(200),
+                JumpStep::Wheel(bytes) | JumpStep::Click(bytes) => {
+                    self.take(&bytes);
+                    waited = Duration::ZERO;
+                    moves += 1;
+                }
+            }
+        }
+        panic!("the jump never ends");
+    }
+
+    fn jump_to(&mut self, turn: usize) -> (bool, usize) {
+        let prompts: Vec<&str> = self.listed.iter().map(String::as_str).collect();
+        let jump = PromptJump::new(self.provider, &prompts, Some(turn)).unwrap();
+        self.follow(jump)
+    }
+
+    /// The rows of the screen that show the start of `turn`, top first.
+    fn shown_at(&self, turn: usize) -> Option<usize> {
+        let covered = match (self.provider, self.pinned()) {
+            (CliProvider::Grok, Some(_)) => 7,
+            (_, Some(_)) if self.opens() => 1,
+            _ => 0,
+        };
+        let line = self.lines.iter().position(|(_, it)| *it == Some(turn))?;
+        let row = line.checked_sub(self.top)?;
+        (covered..self.view()).contains(&row).then_some(row)
+    }
+}
+
+fn screen_402(rows: &[String], width: u16) -> JumpScreen {
+    let rows = rows.iter().map(|text| {
+        let mut row = JumpRow::default();
+        let mut column = 0;
+        for char in text.chars() {
+            row.text.push(char);
+            row.columns.push(column);
+            column += if ('\u{2e80}'..'\u{ffe7}').contains(&char) {
+                2
+            } else {
+                1
+            };
+        }
+        row
+    });
+    JumpScreen {
+        rows: rows.collect(),
+        width,
+    }
+}
+
+const FULL_SCREEN_CLIS_402: [CliProvider; 4] = [
+    CliProvider::Claude,
+    CliProvider::Codex,
+    CliProvider::Grok,
+    CliProvider::OpenCode,
+];
+
+/// Requests sent again, over several lines, too long for a row, and with
+/// answers from nothing to several screens.
+const TURNS_402: [(&str, usize); 14] = [
+    ("最初の依頼です", 40),
+    ("続けて", 1),
+    ("続けて", 1),
+    ("a request over\ntwo lines", 9),
+    ("続けて", 90),
+    ("続けて確認してください", 2),
+    ("a request over\nthree\nlines", 1),
+    ("fix the login", 0),
+    ("fix the login page", 200),
+    ("続けて", 1),
+    ("fix the login", 3),
+    ("다음 단계로 진행해줘", 25),
+    ("続けて", 60),
+    ("最後の依頼です", 4),
+];
+
+/// Every prompt of the list is found where it was sent, from the end of the
+/// conversation and from wherever the prompt before it left the screen.
+#[test]
+fn jump_402_every_prompt_is_found_where_it_was_sent() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        for (rows_per_notch, lag) in [(1, 0), (2, 1), (3, 0)] {
+            let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+            (cli.rows_per_notch, cli.lag) = (rows_per_notch, lag);
+            let last = TURNS_402.len() - 1;
+            let order = (0..=last).rev().chain([4, 9, 1, last, 0, 12, 2]);
+            for turn in order {
+                let (landed, _) = cli.jump_to(turn);
+                let shown = cli.shown_at(turn);
+                assert!(
+                    landed && shown.is_some(),
+                    "{provider:?} at {rows_per_notch}: turn {turn} {landed} {shown:?}: {:#?}",
+                    cli.drawn()
+                        .rows
+                        .iter()
+                        .map(|row| &row.text)
+                        .collect::<Vec<_>>()
+                );
+                // Its answer is in view, unless the end of the conversation is.
+                assert!(
+                    shown.unwrap() <= 12 || cli.top + 6 >= cli.end(),
+                    "{provider:?} at {rows_per_notch}: turn {turn} in row {shown:?}"
+                );
+            }
+        }
+    }
+}
+
+/// From one prompt to the one before it, the screen does not go by the end.
+#[test]
+fn jump_402_the_next_prompt_up_is_one_step_away() {
+    for provider in [CliProvider::Claude, CliProvider::Codex] {
+        let turns: Vec<(String, usize)> = (0..30)
+            .map(|turn| (format!("request {turn}"), 70))
+            .collect();
+        let turns: Vec<(&str, usize)> = turns
+            .iter()
+            .map(|(sent, rows)| (sent.as_str(), *rows))
+            .collect();
+        let mut cli = FullScreenCli402::new(provider, &turns);
+        assert!(cli.jump_to(6).0);
+        cli.take(b"\x1b[<64;1;1M".repeat(4).as_slice());
+        let (landed, moves) = cli.jump_to(5);
+        assert!(landed && moves <= 2, "{provider:?}: {moves}");
+        assert_eq!(
+            cli.shown_at(5),
+            Some(usize::from(provider == CliProvider::Codex))
+        );
+    }
+}
+
+/// A prompt the CLI no longer shows leaves the conversation at its end, without
+/// going further up than the prompts sent before it.
+#[test]
+fn jump_402_a_prompt_that_is_gone_leaves_the_end_in_view() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+        cli.listed[11] = "only in the list".into();
+        let (landed, _) = cli.jump_to(11);
+        assert!(!landed, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+        let before = cli
+            .lines
+            .iter()
+            .position(|(_, turn)| *turn == Some(9))
+            .unwrap();
+        assert!(
+            cli.highest >= before.saturating_sub(2 * cli.view()),
+            "{provider:?}: {}",
+            cli.highest
+        );
+
+        cli.listed = vec!["cleared away".into()];
+        assert!(!cli.jump_to(0).0, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+    }
+}
+
+/// 「最新へ」 goes all the way back, however far up a jump went.
+#[test]
+fn jump_402_the_end_is_reached_from_anywhere() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+        cli.rows_per_notch = 1;
+        cli.top = 0;
+        let jump = PromptJump::new(provider, &[], None).unwrap();
+        assert!(cli.follow(jump).0, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+    }
+}
+
+/// A CLI that goes much further up than it was asked to is followed again from
+/// the end of the conversation.
+#[test]
+fn jump_402_a_cli_that_slips_is_followed_again() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        for turn in [1, 4, 6, 9] {
+            let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+            let line = cli.lines.iter().position(|(_, it)| *it == Some(turn + 1));
+            cli.slips_at = line.map(|line| line + 1);
+            assert!(cli.jump_to(turn).0, "{provider:?}: {turn}");
+            assert_eq!(cli.slips_at, None, "{provider:?}: {turn}");
+            assert!(cli.shown_at(turn).is_some(), "{provider:?}: {turn}");
+        }
+    }
+}
+
+/// The CLI may show a request more often than the list has it, as when it was
+/// sent twice while the CLI was busy: what was sent before is still found.
+#[test]
+fn jump_402_a_request_the_list_lacks_does_not_end_the_search() {
+    let turns = [
+        ("first", 30),
+        ("続けて", 30),
+        ("look here", 30),
+        ("続けて", 30),
+        ("続けて", 30),
+    ];
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &turns);
+        cli.listed.pop();
+        assert!(cli.jump_to(2).0, "{provider:?}");
+        assert!(cli.shown_at(2).is_some(), "{provider:?}");
+    }
+}
+
+/// The same request sent again after its answer is a prompt of its own, also
+/// where the terminal has no more lines than before. Said twice, it is one.
+#[test]
+fn jump_402_the_same_request_again_is_listed_again() {
+    let root = temporary_directory("jump-402-again");
+    let mut app = test_app(root.join("store.json"));
+    let id = Uuid::new_v4();
+    app.record_prompt_turn(id, "続けて".into());
+    app.record_prompt_turn(id, "続けて".into());
+    assert_eq!(app.session_prompt_turns[&id].len(), 1);
+    app.mark_prompt_turn_completed(id);
+    app.record_prompt_turn(id, "続けて".into());
+    assert_eq!(app.session_prompt_turns[&id].len(), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A CLI that keeps its conversation itself, as `FullScreenCli402`, for a real
+/// pane. It writes down what it is sent.
+const CLI_402: &str = r#"
+import os, re, signal, sys, time, tty
+
+record = open(sys.argv[1], "w", buffering=1)
+lines, starts = [], []
+for turn in range(60):
+    starts.append(len(lines))
+    lines += ["❯ " + ("again" if turn % 5 == 4 else f"request {turn}"), ""]
+    lines += [f"  answer {turn}, row {row}" for row in range(40)] + [""]
+
+def view(): return os.get_terminal_size().lines - 2
+def end(): return len(lines) - view()
+
+top = end()
+def draw(*_):
+    rows = lines[top:top + view()]
+    above = [start for start in starts if start <= top]
+    if top < end():
+        rows[0] = lines[above[-1]]
+        rows[-1] = " " * 20 + "Jump to bottom (click) ↓"
+    shown = "\r\n".join(row + "\x1b[K" for row in rows + ["❯ half typed", "  status"])
+    os.write(1, ("\x1b[H" + shown).encode())
+
+tty.setraw(0)
+os.write(1, b"\x1b[?1049h\x1b[?1003h\x1b[?1006h")
+signal.signal(signal.SIGWINCH, draw)
+draw()
+last = (0, None)
+while True:
+    sent = os.read(0, 65536).decode()
+    for button, x, y, end_of_it in re.findall(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])", sent):
+        if end_of_it == "m": continue
+        if button == "0":
+            now = (time.time(), (x, y))
+            twice = now[0] - last[0] < 0.5 and now[1] == last[1]
+            record.write("double\n" if twice else "click\n")
+            last = now
+            top = [start for start in starts if start <= top][-1] if y == "1" else end()
+        elif button == "35":
+            record.write("hover\n")
+        else:
+            top = min(max(top + (3 if button == "65" else -3), 0), end())
+    typed = re.sub(r"\x1b\[<\d+;\d+;\d+[Mm]", "", sent)
+    if typed: record.write(f"typed {typed}\n")
+    draw()
+"#;
+
+/// An app whose one session runs `CLI_402`, with its prompts in the 会話 list,
+/// and the file the CLI writes to.
+fn cli_in_a_pane_402(root: &Path) -> (OperonApp, Session381, Session, PathBuf) {
+    let (program, record) = (root.join("cli.py"), root.join("record"));
+    fs::write(&program, CLI_402).unwrap();
+    let pane = Session381::running(&format!(
+        "exec /usr/bin/python3 '{}' '{}'",
+        program.display(),
+        record.display()
+    ));
+    pane.wait_for("status");
+    let mut app = test_app(root.join("store.json"));
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.agent = "claude".into();
+    session.tmux_name = pane.0.clone();
+    let id = session.id;
+    app.store.sessions.push(session.clone());
+    app.select_session(id);
+    for turn in 0..60 {
+        let again = turn % 5 == 4;
+        let sent = format!("request {turn}");
+        app.record_prompt_turn(id, if again { "again".into() } else { sent });
+    }
+    assert!(within_381(PATIENCE_381, || app
+        .pty_terminals
+        .attach_live_sync_for_test(id, &pane.0, (100, 30))
+        .is_ok()));
+    assert!(within_381(PATIENCE_381, || {
+        let mouse = app.pty_terminals.probe_inner_mouse(id);
+        let drawn = app.pty_terminals.plain_text(id).unwrap_or_default();
+        mouse.alternate && mouse.sgr && drawn.contains("answer 59")
+    }));
+    (app, pane, session, record)
+}
+
+/// The rows a pane shows, once `is_so` holds for them.
+fn shown_402(app: &OperonApp, id: Uuid, is_so: impl Fn(&[&str]) -> bool) {
+    let mut shown = String::new();
+    let came = within_381(PATIENCE_381, || {
+        shown = app.pty_terminals.plain_text(id).unwrap_or_default();
+        is_so(&shown.lines().collect::<Vec<_>>())
+    });
+    assert!(came, "{shown}");
+}
+
+/// A click on a card has the CLI in the pane show that prompt, 「最新へ」 has it
+/// show the end again, and neither types anything into it or clicks twice.
+#[test]
+fn jump_402_a_card_moves_the_cli_in_its_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("jump-402-card");
+        let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+        let id = session.id;
+        let palette = app.store.theme.palette();
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let click_on = |app: &mut OperonApp, label: &str, in_the_pane: bool| {
+            let mut at = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                if let (Some(pos), Some(pressed)) = (at, pressed) {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let output = ctx.run_ui(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if in_the_pane {
+                            let pane = egui::Id::unique(("terminal-pane", id));
+                            let cell = terminal_cell_size(ui);
+                            app.ui_live_pty_terminal_pane(
+                                ui, &session, false, true, pane, 800.0, 600.0, cell, palette,
+                            );
+                        } else {
+                            app.ui_prompt_timeline(ui, palette, id);
+                        }
+                    });
+                });
+                let labels = drawn_text_rects(&output, |text| text.contains(label));
+                at = at.or(labels.first().map(egui::Rect::center));
+            }
+            assert!(at.is_some(), "{label} was not drawn");
+        };
+
+        let is_at = |rows: &[&str], prompt: &str, answer: &str| {
+            let at = rows.iter().position(|row| row.trim_end() == prompt);
+            at.is_some_and(|at| rows[at + 2].trim_end() == answer)
+        };
+        for (label, prompt, answer) in [
+            ("#59 ターン", "❯ request 58", "  answer 58, row 0"),
+            ("#58 ターン", "❯ request 57", "  answer 57, row 0"),
+            ("#60 ターン", "❯ again", "  answer 59, row 0"),
+        ] {
+            click_on(&mut app, label, false);
+            shown_402(&app, id, |rows| is_at(rows, prompt, answer));
+        }
+        app.show_prompt_turn(id, 4);
+        shown_402(&app, id, |rows| is_at(rows, "❯ again", "  answer 4, row 0"));
+        click_on(&mut app, "最新へ", true);
+        shown_402(&app, id, |rows| {
+            rows.iter().any(|row| row.contains("answer 59, row 39"))
+        });
+        let record = fs::read_to_string(&record).unwrap();
+        assert!(record.lines().all(|line| line == "click"), "{record}");
+        assert!(record.lines().count() > 20, "{record}");
+
+        app.session_prompt_turns.get_mut(&id).unwrap()[30].prompt = "gone".into();
+        app.show_prompt_turn(id, 30);
+        app.notice = None;
+        assert!(within_381(PATIENCE_381, || {
+            app.notice_lost_jump();
+            app.notice.is_some()
+        }));
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("この入力は、CLI の画面に残っている会話にありません。")
+        );
+        app.pty_terminals.shutdown_all();
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// Whoever types while the CLI is on its way has it back at once.
+#[test]
+fn jump_402_typing_ends_a_jump() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("jump-402-typing");
+    let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+    app.show_prompt_turn(session.id, 0);
+    let read = || fs::read_to_string(&record).unwrap();
+    assert!(within_381(PATIENCE_381, || read().contains("click")));
+    app.pty_terminals.write_bytes(session.id, b"x");
+    assert!(within_381(PATIENCE_381, || read().contains("typed x")));
+    thread::sleep(Duration::from_millis(1500));
+    let record = read();
+    let (_, after) = record
+        .split_once(
+            "typed x
+",
+        )
+        .unwrap();
+    // One may have been on its way.
+    assert!(after.lines().count() <= 1, "{record}");
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+// --- change 403: a pane selects the way a native terminal does ---------------
+
+/// One pane drawn by the grid's own code, with a pointer over it.
+struct MousePane403 {
+    ctx: egui::Context,
+    engine: TerminalEngine,
+    cache: TerminalGridRenderCache,
+    tracker: TerminalClickTracker,
+    grid: egui::Rect,
+    cell: egui::Vec2,
+    overlay: Option<egui::Rect>,
+    tracks: bool,
+    has_focus: bool,
+    time: f64,
+    step: f64,
+    modifiers: egui::Modifiers,
+}
+
+impl MousePane403 {
+    /// Six rows of a pane that has `rows` in all.
+    fn new(rows: usize) -> Self {
+        let mut engine = TerminalEngine::new(40, 6, 5_000, false);
+        let text: Vec<String> = (0..rows).map(|row| format!("row {row}")).collect();
+        engine.feed(text.join("\r\n").as_bytes());
+        let mut pane = Self {
+            ctx: terminal_grid_context(),
+            engine,
+            cache: TerminalGridRenderCache::default(),
+            tracker: TerminalClickTracker::default(),
+            grid: egui::Rect::NOTHING,
+            cell: egui::Vec2::ZERO,
+            overlay: None,
+            tracks: false,
+            has_focus: true,
+            time: 0.0,
+            step: 1.0 / 60.0,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pane.settle();
+        pane
+    }
+
+    /// A pane whose program asked for every motion of the mouse.
+    fn program(modes: &str) -> Self {
+        let mut pane = Self::new(6);
+        pane.engine.feed(modes.as_bytes());
+        pane.tracks = true;
+        pane
+    }
+
+    /// Lets enough time go by that the next press starts no double click.
+    fn settle(&mut self) {
+        self.tracker.forget_last_press();
+        self.time += 1.0;
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn at(&self, column: usize, row: f32) -> egui::Pos2 {
+        self.grid.min
+            + egui::vec2(
+                (column as f32 + 0.25) * self.cell.x,
+                (row + 0.5) * self.cell.y,
+            )
+    }
+
+    fn button(&self, pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: self.modifiers,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> TerminalGridInteractionOutcome {
+        self.time += self.step;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 500.0),
+            )),
+            time: Some(self.time),
+            predicted_dt: self.step as f32,
+            events: [vec![egui::Event::ModifiersChanged(self.modifiers)], events].concat(),
+            ..Default::default()
+        };
+        let palette = AppTheme::default().palette();
+        let resolved = HashMap::new();
+        let ctx = self.ctx.clone();
+        let mut outcome = None;
+        let _ = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(100.0);
+                let cell = terminal_cell_size(ui);
+                let paint = paint_terminal_grid(
+                    ui,
+                    &self.engine,
+                    egui::vec2(600.0, 6.0 * cell.y),
+                    0.0,
+                    cell,
+                    true,
+                    true,
+                    "",
+                    TerminalSearchOverlay {
+                        matches: &[],
+                        current: None,
+                        scroll_to: None,
+                        palette,
+                    },
+                    &mut TerminalLinkOverlay {
+                        resolved: &resolved,
+                        unresolved: &mut Vec::new(),
+                        palette,
+                        raw_output: None,
+                    },
+                    AppTheme::default(),
+                    &mut self.cache,
+                    palette,
+                );
+                (self.grid, self.cell) = (paint.grid_rect, cell);
+                let id = egui::Id::unique("pane-403");
+                let response = ui.interact(paint.shown, id, egui::Sense::click_and_drag());
+                outcome = Some(handle_terminal_grid_interaction(
+                    ui,
+                    &response,
+                    id.with("scrollbar"),
+                    &paint,
+                    cell,
+                    &mut self.engine,
+                    &mut self.tracker,
+                    self.modifiers,
+                    self.modifiers.alt || self.modifiers.command,
+                    self.has_focus,
+                    self.overlay,
+                    self.tracks,
+                ));
+            });
+        });
+        outcome.expect("the pane is drawn")
+    }
+
+    fn moved(&mut self, to: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.frame(vec![egui::Event::PointerMoved(to)])
+    }
+
+    fn press(&mut self, at: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.moved(at);
+        self.frame(vec![self.button(at, true)])
+    }
+
+    fn release(&mut self, at: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.frame(vec![self.button(at, false)])
+    }
+
+    /// What the program was told of a click, and whether the pane took the
+    /// keyboard.
+    fn click(&mut self, at: egui::Pos2) -> (String, bool) {
+        let down = self.press(at);
+        let up = self.release(at);
+        let told = (
+            down.reports + &up.reports,
+            down.should_focus || up.should_focus,
+        );
+        self.settle();
+        told
+    }
+
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) -> (String, bool) {
+        let frames = [self.press(from), self.moved(to), self.release(to)];
+        let focus = frames.iter().any(|frame| frame.should_focus);
+        let reports = frames.map(|frame| frame.reports).concat();
+        self.settle();
+        (reports, focus)
+    }
+
+    fn selected(&self) -> String {
+        self.engine.selected_text().unwrap_or_default()
+    }
+}
+
+fn rows_403(rows: std::ops::RangeInclusive<usize>) -> String {
+    let rows: Vec<String> = rows.map(|row| format!("row {row}")).collect();
+    rows.join("\n")
+}
+
+const SHIFT_403: egui::Modifiers = egui::Modifiers::SHIFT;
+/// What tmux asks of its client for a program that wants every motion, and for
+/// one that wants clicks and drags.
+const ALL_MOTION_403: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+const DRAGS_403: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+
+#[test]
+fn native_403_shift_click_selects_on_from_a_small_drag_far_above() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(50);
+    pane.settle();
+    // "row 4" is the first row in sight; its first three letters are dragged.
+    let (from, to) = (pane.at(0, 0.0), pane.at(3, 0.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), "row");
+
+    pane.engine.scroll_to_offset(0);
+    pane.settle();
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(20, 5.0);
+    let (told, _) = pane.click(end);
+    assert_eq!(told, "", "no program asked for the mouse");
+    assert_eq!(pane.selected(), rows_403(4..=59));
+
+    // Output that draws over it, or scrolls it, changes nothing of it.
+    pane.engine.feed(b"\x1b[2Kother\r\nmore\r\n");
+    assert!(pane.engine.has_selection());
+    assert_eq!(pane.selected(), rows_403(4..=59));
+}
+
+#[test]
+fn native_403_shift_click_selects_from_where_was_clicked() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(50);
+    pane.settle();
+    let start = pane.at(0, 1.0);
+    pane.click(start);
+    assert!(!pane.engine.has_selection(), "a click selects nothing");
+    assert_eq!(pane.selected(), "");
+
+    pane.engine.scroll_to_offset(0);
+    pane.settle();
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(20, 2.0);
+    pane.click(end);
+    assert_eq!(pane.selected(), rows_403(5..=56));
+
+    // Twice in a row is still the one gesture, and not a word.
+    let nearer = pane.at(20, 1.0);
+    for _ in 0..2 {
+        pane.press(nearer);
+        pane.release(nearer);
+    }
+    assert_eq!(pane.selected(), rows_403(5..=55));
+
+    // A plain click lets go of it and is where the next one starts.
+    pane.modifiers = egui::Modifiers::NONE;
+    let start = pane.at(0, 4.0);
+    pane.click(start);
+    assert_eq!(pane.selected(), "");
+    pane.modifiers = SHIFT_403;
+    let before = pane.at(0, 2.0);
+    pane.click(before);
+    assert_eq!(pane.selected(), rows_403(56..=57));
+}
+
+#[test]
+fn native_403_shift_drag_goes_on_from_the_selection() {
+    let mut pane = MousePane403::new(6);
+    let (from, to) = (pane.at(0, 1.0), pane.at(3, 1.0));
+    pane.drag(from, to);
+    pane.modifiers = SHIFT_403;
+    let (from, to) = (pane.at(20, 2.0), pane.at(20, 4.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), rows_403(1..=4));
+}
+
+#[test]
+fn native_403_shift_click_moves_the_near_end() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let engine_with = |ty, from: (i32, usize), to: (i32, usize)| {
+        let mut engine = TerminalEngine::new(20, 5, 100, false);
+        engine.feed(b"aa bb cc\r\ndd ee ff\r\ngg hh ii\r\njj kk ll\r\nmm nn oo");
+        engine.start_selection(Point::new(Line(from.0), Column(from.1)), Side::Left, ty);
+        engine.update_selection(Point::new(Line(to.0), Column(to.1)), Side::Right);
+        engine.finish_selection();
+        engine
+    };
+    let extended = |mut engine: TerminalEngine, line: i32, column: usize, side: Side| {
+        assert!(engine.extend_selection(Point::new(Line(line), Column(column)), side));
+        engine.finish_selection();
+        assert!(engine.has_pinned_selection());
+        engine.selected_text().unwrap_or_default()
+    };
+    let simple = SelectionType::Simple;
+    for (from, to) in [((1, 3), (2, 4)), ((2, 4), (1, 3))] {
+        let made = || engine_with(simple, from, to);
+        // The end that is dragged backwards has its sides the other way round.
+        let whole = if from.0 < to.0 {
+            "ee ff\ngg hh"
+        } else {
+            "e ff\ngg h"
+        };
+        assert_eq!(made().selected_text().as_deref(), Some(whole), "{from:?}");
+        let end = &whole[whole.find('\n').unwrap()..];
+        assert_eq!(
+            extended(made(), 0, 3, Side::Left),
+            format!("bb cc\ndd ee ff{end}"),
+            "above {from:?}"
+        );
+        let start = &whole[..whole.find('\n').unwrap()];
+        assert_eq!(
+            extended(made(), 3, 1, Side::Right),
+            format!("{start}\ngg hh ii\njj"),
+            "below {from:?}"
+        );
+    }
+    // Within it, the end that was dragged moves.
+    let forward = engine_with(simple, (1, 3), (3, 4));
+    assert_eq!(extended(forward, 2, 1, Side::Right), "ee ff\ngg");
+    let backward = engine_with(simple, (3, 5), (1, 3));
+    assert_eq!(extended(backward, 2, 3, Side::Left), "hh ii\njj kk");
+    // Whole lines stay whole lines, and a block stays a block.
+    let lines = engine_with(SelectionType::Lines, (1, 3), (1, 3));
+    assert_eq!(extended(lines, 2, 4, Side::Right), "dd ee ff\ngg hh ii\n");
+    let block = engine_with(SelectionType::Block, (0, 0), (1, 1));
+    assert_eq!(extended(block, 2, 4, Side::Right), "aa bb\ndd ee\ngg hh");
+
+    let mut nothing = TerminalEngine::new(20, 5, 100, false);
+    assert!(!nothing.extend_selection(Point::new(Line(0), Column(0)), Side::Left));
+}
+
+#[test]
+fn native_403_the_place_of_a_click_follows_its_text() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut history: Vec<String> = (0..40).map(|row| format!("old {row}")).collect();
+    let mut engine = TerminalEngine::new_live(24, 4);
+    assert!(engine.replace_history((24, 4), 40, history_381(&history, 5_000, 24)));
+    let anchor = Point::new(Line(-30), Column(0));
+    engine.start_pinned_selection(anchor, Side::Left, SelectionType::Simple);
+    history.extend((0..7).map(|row| format!("new {row}")));
+    assert!(engine.replace_history((24, 4), 47, history_381(&history, 5_000, 24)));
+    let end = Point::new(Line(-36), Column(5));
+    assert!(engine.extend_selection(end, Side::Right));
+    engine.finish_selection();
+    assert_eq!(engine.selected_text().as_deref(), Some("old 10\nold 11"));
+}
+
+#[test]
+fn native_403_a_drag_past_the_edge_scrolls_as_fast_at_any_frame_rate() {
+    let scrolled = |frames_per_second: f64, rows_past: f32, down: bool| {
+        let mut pane = MousePane403::new(1_000);
+        pane.step = 1.0 / frames_per_second;
+        let from = if down { 900 } else { 0 };
+        pane.engine.scroll_to_offset(from);
+        let start = pane.at(0, 2.0);
+        pane.press(start);
+        let past = if down { 5.5 } else { -0.5 };
+        let sign = if down { 1.0 } else { -1.0 };
+        let held = pane.at(20, past + sign * (rows_past - 0.5));
+        for _ in 0..frames_per_second as usize {
+            pane.moved(held);
+        }
+        let rows = pane.engine.display_offset().abs_diff(from);
+        let selected = pane.selected().lines().count();
+        assert!(
+            (rows..=rows + 6).contains(&selected),
+            "what scrolled by is selected: {selected} of {rows}"
+        );
+        pane.release(held);
+        rows as f32
+    };
+    let slow = scrolled(60.0, 1.0, true);
+    assert!((24.0..=36.0).contains(&slow), "{slow} rows in a second");
+    let fast_screen = scrolled(120.0, 1.0, true);
+    assert!((slow - fast_screen).abs() <= 3.0, "{slow} {fast_screen}");
+    let up = scrolled(60.0, 1.0, false);
+    assert!((slow - up).abs() <= 3.0, "{slow} {up}");
+    let further = scrolled(60.0, 4.0, true);
+    assert!(further > 3.0 * slow, "{slow} {further}");
+}
+
+#[test]
+fn native_403_a_drag_goes_on_over_the_button_at_the_corner() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(30);
+    pane.settle();
+    let corner = egui::Rect::from_min_max(pane.at(10, 3.5), pane.at(38, 8.0));
+    pane.overlay = Some(corner);
+    let start = pane.at(0, 1.0);
+    pane.press(start);
+    let below = pane.at(20, 7.0);
+    for _ in 0..30 {
+        pane.moved(below);
+    }
+    let offset = pane.engine.display_offset();
+    assert!(offset < 25, "it scrolls under the button: {offset}");
+    pane.release(below);
+    let selected = pane.selected();
+    assert!(selected.starts_with("row 25\n"), "{selected}");
+
+    // The drag is over: the pointer alone neither scrolls nor selects.
+    for _ in 0..30 {
+        pane.moved(below);
+    }
+    assert_eq!(pane.engine.display_offset(), offset);
+    assert_eq!(pane.selected(), selected);
+
+    // One that begins on the button is not the text's.
+    let (from, to) = (pane.at(20, 4.0), pane.at(0, 1.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), selected);
+}
+
+#[test]
+fn native_403_a_program_that_tracks_the_mouse_gets_the_drag() {
+    for modes in [ALL_MOTION_403, DRAGS_403] {
+        let mut pane = MousePane403::program(modes);
+        let start = pane.at(2, 1.0);
+        pane.moved(start);
+        assert_eq!(
+            pane.frame(vec![pane.button(start, true)]).reports,
+            "\x1b[<0;3;2M"
+        );
+        // Within the cell nothing is said, past the edge the last row is.
+        assert_eq!(pane.moved(start + egui::vec2(1.0, 1.0)).reports, "");
+        let next = pane.at(3, 1.0);
+        assert_eq!(pane.moved(next).reports, "\x1b[<32;4;2M");
+        let below = pane.at(300, 30.0);
+        assert_eq!(pane.moved(below).reports, "\x1b[<32;40;6M");
+        let above = pane.at(5, -20.0);
+        assert_eq!(pane.moved(above).reports, "\x1b[<32;6;1M");
+        assert_eq!(pane.engine.display_offset(), 0);
+        let end = pane.at(7, 3.0);
+        assert_eq!(pane.release(end).reports, "\x1b[<32;8;4M\x1b[<0;8;4m");
+        assert_eq!(pane.selected(), "", "the program draws its own");
+        assert_eq!(pane.frame(Vec::new()).reports, "");
+    }
+}
+
+#[test]
+fn native_403_a_program_gets_every_click_once() {
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    let at = pane.at(4, 2.0);
+    let click = "\x1b[<0;5;3M\x1b[<0;5;3m";
+    pane.moved(at);
+    // Both ends of a click in one frame, and two clicks in one.
+    let once = vec![pane.button(at, true), pane.button(at, false)];
+    assert_eq!(pane.frame(once.clone()).reports, click);
+    pane.settle();
+    let twice = [once.clone(), once].concat();
+    assert_eq!(pane.frame(twice).reports, click.repeat(2));
+    pane.settle();
+
+    // A pane that was out of sight when the button came up says so later.
+    pane.press(at);
+    pane.time += pane.step;
+    let _ = pane.ctx.run_ui(
+        egui::RawInput {
+            time: Some(pane.time),
+            events: vec![pane.button(at, false)],
+            ..Default::default()
+        },
+        |_| {},
+    );
+    assert_eq!(pane.frame(Vec::new()).reports, "\x1b[<0;5;3m");
+    assert_eq!(pane.frame(Vec::new()).reports, "");
+}
+
+#[test]
+fn native_403_shift_click_reaches_the_program_and_shift_drag_does_not() {
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(9, 4.0);
+    assert_eq!(pane.press(end).reports, "", "it may become a drag");
+    assert_eq!(pane.release(end).reports, "\x1b[<4;10;5M\x1b[<4;10;5m");
+    assert_eq!(pane.selected(), "");
+    pane.settle();
+
+    // A drag with Shift is the pane's own selection, each a new one.
+    for row in [1, 3] {
+        let (from, to) = (pane.at(0, row as f32), pane.at(20, row as f32));
+        assert_eq!(pane.drag(from, to).0, "");
+        assert_eq!(pane.selected(), rows_403(row..=row));
+        assert!(pane.engine.has_pinned_selection());
+    }
+    // Then a Shift+click goes on from that, and says nothing to the program.
+    let end = pane.at(20, 5.0);
+    assert_eq!(pane.click(end).0, "");
+    assert_eq!(pane.selected(), rows_403(3..=5));
+
+    // The program's own click lets go of the pane's selection.
+    pane.modifiers = egui::Modifiers::NONE;
+    let at = pane.at(4, 2.0);
+    assert_eq!(pane.click(at).0, "\x1b[<0;5;3M\x1b[<0;5;3m");
+    assert!(!pane.engine.has_selection());
+}
+
+#[test]
+fn native_403_what_stays_the_panes_own_over_a_program() {
+    let from_to = |pane: &MousePane403| (pane.at(0, 1.0), pane.at(20, 2.0));
+    let pane_selects = |mut pane: MousePane403, what: &str| {
+        let (from, to) = from_to(&pane);
+        assert_eq!(pane.drag(from, to).0, "", "{what}");
+        assert!(pane.engine.has_selection(), "{what}");
+        assert_eq!(pane.click(from).0, "", "{what}");
+    };
+    // tmux's own `mouse on` asks for drags over a shell too, and a program's
+    // wish is known before tmux passes it on.
+    let mut shell = MousePane403::program(DRAGS_403);
+    shell.tracks = false;
+    pane_selects(shell, "tmux asked and the program did not");
+    pane_selects(MousePane403::program(""), "tmux has yet to ask");
+    let mut option = MousePane403::program(ALL_MOTION_403);
+    option.modifiers = egui::Modifiers::ALT;
+    pane_selects(option, "a block with ⌥");
+    let mut back = MousePane403::new(60);
+    back.engine.feed(ALL_MOTION_403.as_bytes());
+    back.tracks = true;
+    back.engine.scroll_to_offset(20);
+    pane_selects(back, "the pane's own history");
+}
+
+#[test]
+fn native_403_the_click_that_gives_the_keyboard_presses_nothing() {
+    let mut pane = MousePane403::program(DRAGS_403);
+    let (from, to) = (pane.at(2, 1.0), pane.at(6, 3.0));
+    pane.has_focus = false;
+    for modifiers in [egui::Modifiers::NONE, SHIFT_403] {
+        pane.modifiers = modifiers;
+        assert_eq!(pane.click(from), (String::new(), true));
+    }
+    // A drag is meant for the program from where it began.
+    pane.modifiers = egui::Modifiers::NONE;
+    let whole = "\x1b[<0;3;2M\x1b[<32;7;4M\x1b[<0;7;4m";
+    assert_eq!(pane.drag(from, to), (whole.to_owned(), true));
+
+    // The pane kept the keyboard while another window was in front.
+    pane.has_focus = true;
+    pane.moved(from);
+    let mut told = String::new();
+    for event in [
+        egui::Event::WindowFocused(true),
+        pane.button(from, true),
+        pane.button(from, false),
+    ] {
+        told += &pane.frame(vec![event]).reports;
+    }
+    assert_eq!(told, "", "the click only brought the window to the front");
+    pane.settle();
+    assert_eq!(pane.click(from).0, "\x1b[<0;3;2M\x1b[<0;3;2m");
+}
+
+#[test]
+fn native_403_only_a_program_that_asked_hears_of_the_pointer_alone() {
+    let (here, there) = ((4, 2.0), (5, 2.0));
+    let hover = |pane: &mut MousePane403| {
+        let (a, b) = (pane.at(here.0, here.1), pane.at(there.0, there.1));
+        let near = b + egui::vec2(1.0, 0.0);
+        [a, b, near].map(|pos| pane.moved(pos).hover).concat()
+    };
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    assert_eq!(hover(&mut pane), "\x1b[<35;5;3M\x1b[<35;6;3M");
+    assert_eq!(pane.frame(Vec::new()).hover, "");
+    let outside = pane.at(4, 30.0);
+    assert_eq!(pane.moved(outside).hover, "");
+    pane.has_focus = false;
+    assert_eq!(hover(&mut pane), "", "another pane has the keyboard");
+    assert_eq!(hover(&mut MousePane403::program(DRAGS_403)), "");
+}
+
+/// The pointer comes back over the pane from the card it clicked, and the CLI
+/// goes on to that card's prompt (change 402).
+#[test]
+fn native_403_the_pointer_alone_ends_no_jump() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("native-403-jump");
+    let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+    let id = session.id;
+    let palette = app.store.theme.palette();
+    let ctx = terminal_grid_context();
+    let pane = egui::Id::unique(("terminal-pane", id));
+    let told = |what: &str| {
+        let record = fs::read_to_string(&record).unwrap();
+        record.lines().filter(|line| *line == what).count()
+    };
+    let mut time = 0.0;
+    let mut point = |app: &mut OperonApp| {
+        time += 0.05;
+        let x = 100.0 + (time * 800.0) as f32 % 400.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            time: Some(time),
+            events: vec![egui::Event::PointerMoved(egui::pos2(x, 100.0))],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let cell = terminal_cell_size(ui);
+                app.ui_live_pty_terminal_pane(
+                    ui, &session, false, true, pane, 800.0, 600.0, cell, palette,
+                );
+            });
+        });
+    };
+    app.terminal_focus_request = Some(id);
+    assert!(within_381(PATIENCE_381, || {
+        point(&mut app);
+        told("hover") > 0
+    }));
+    app.show_prompt_turn(id, 0);
+    assert!(within_381(PATIENCE_381, || told("click") > 0));
+    let (hovers, clicks) = (told("hover"), told("click"));
+    assert!(within_381(PATIENCE_381, || {
+        point(&mut app);
+        told("hover") > hovers
+    }));
+    shown_402(&app, id, |rows| {
+        rows.iter().any(|row| row.trim_end() == "❯ request 0")
+    });
+    assert!(told("click") > clicks + 1, "it was there already");
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not() {
+    if !tool_available("tmux") {
+        return;
+    }
+    struct Panes(Vec<String>);
+    impl Drop for Panes {
+        fn drop(&mut self) {
+            self.0.iter().for_each(|name| kill_tmux_session(name));
+        }
+    }
+    let name = |kind: &str| format!("operon-native403-{kind}-{}", Uuid::new_v4().simple());
+    let panes = Panes(vec![name("program"), name("shell")]);
+    // It writes what it reads, so its screen tells what it was sent.
+    let tracks = r"stty raw -echo; printf '\033[?1049h\033[?1003h\033[?1006hready '; exec cat -v";
+    let reads = r"printf 'first line\r\nsecond line\r\nready '; exec cat -v";
+    for (name, command) in panes.0.iter().zip([tracks, reads]) {
+        start_tmux_agent_session(name, Path::new("/tmp"), command, &[]).unwrap();
+        let mouse = ["set-option", "-t", name, "mouse", "on"];
+        assert!(tmux_command().args(mouse).status().unwrap().success());
+    }
+
+    let root = temporary_directory("native-403");
+    let mut app = test_app(root.join("store.json"));
+    let ctx = terminal_grid_context();
+    let mut time = 0.0;
+    let palette = app.store.theme.palette();
+    let mut told = Vec::new();
+    for (index, name) in panes.0.iter().enumerate() {
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.tmux_name = name.clone();
+        let id = session.id;
+        app.store.sessions.push(session.clone());
+        app.pty_terminals
+            .attach_live_sync_for_test(id, name, (80, 24))
+            .unwrap();
+        let terminal_id = egui::Id::unique(("terminal-pane", id));
+        app.terminal_focus_request = Some(id);
+        let mut frame = |app: &mut OperonApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 500.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let cell = terminal_cell_size(ui);
+                    app.ui_live_pty_terminal_pane(
+                        ui,
+                        &session,
+                        false,
+                        true,
+                        terminal_id,
+                        800.0,
+                        400.0,
+                        cell,
+                        palette,
+                    );
+                });
+            });
+        };
+        let program = index == 0;
+        type Frame<'a> = &'a mut dyn FnMut(&mut OperonApp, Vec<egui::Event>);
+        let wait = |app: &mut OperonApp, frame: Frame, done: &dyn Fn(&OperonApp, &str) -> bool| {
+            let mut text = String::new();
+            let there = within_381(PATIENCE_381, || {
+                frame(app, Vec::new());
+                text = app.pty_terminals.plain_text(id).unwrap_or_default();
+                done(app, &text)
+            });
+            assert!(there, "pane {index} never got there: {text:?}");
+            text
+        };
+        wait(&mut app, &mut frame, &|app, text| {
+            text.contains("ready") && app.pty_terminals.program_tracks_mouse(id) == program
+        });
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (from, to) = (egui::pos2(60.0, 30.0), egui::pos2(300.0, 60.0));
+        frame(&mut app, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut app, vec![button(from, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut app, vec![button(to, false)]);
+        // The end of what was sent: what is typed next comes after it.
+        app.pty_terminals.write_bytes(id, b"END\r");
+        let text = wait(&mut app, &mut frame, &|_, text| text.contains("END"));
+        let mode = ["display-message", "-p", "-t", name, "#{pane_in_mode}"];
+        let mode = tmux_command().args(mode).output().unwrap().stdout;
+        assert_eq!(String::from_utf8_lossy(&mode).trim(), "0", "pane {index}");
+        let selected = app.pty_terminals.selected_text(id).is_some();
+        told.push((
+            text.contains("^[[<0;") && text.contains("^[[<32;"),
+            selected,
+        ));
+    }
+    assert_eq!(told, [(true, false), (false, true)]);
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn project_appearance_art_catalog_has_144_decodable_128px_webps() {
+    use std::collections::{HashMap, HashSet};
+
+    assert_eq!(ART_ICON_CATALOG.len(), 144);
+    let mut ids = HashSet::new();
+    let mut per_genre: HashMap<AppearanceGenre, usize> = HashMap::new();
+    for entry in ART_ICON_CATALOG {
+        assert!(ids.insert(entry.id), "duplicate art icon id: {}", entry.id);
+        *per_genre.entry(entry.genre).or_insert(0) += 1;
+        let decoded = decode_webp_mark(entry.bytes)
+            .unwrap_or_else(|| panic!("art icon {} failed to decode as WebP", entry.id));
+        assert_eq!(
+            decoded.size,
+            [
+                CUSTOM_ICON_NORMALIZED_SIZE as usize,
+                CUSTOM_ICON_NORMALIZED_SIZE as usize
+            ],
+            "art icon {} must be 128x128",
+            entry.id
+        );
+        assert_eq!(
+            decoded.pixels[0].a(),
+            0,
+            "art icon {} must have transparent rounded corners",
+            entry.id
+        );
+        let center_idx = 64 * 128 + 64;
+        assert!(
+            decoded.pixels[center_idx].a() > 200,
+            "art icon {} center pixel should be opaque",
+            entry.id
+        );
+    }
+    assert_eq!(per_genre.len(), AppearanceGenre::ALL.len());
+    for genre in AppearanceGenre::ALL {
+        assert_eq!(
+            per_genre.get(&genre).copied().unwrap_or(0),
+            12,
+            "genre {:?} must have 12 art icons",
+            genre
+        );
+    }
+}
+
+#[test]
+fn project_appearance_glyph_catalog_has_168_bundled_unshadowed_icons() {
+    use ab_glyph::Font;
+    use std::collections::{HashMap, HashSet};
+
+    let phosphor = ab_glyph::FontRef::try_from_slice(egui_phosphor::Variant::Regular.font_bytes())
+        .expect("the bundled icon font should parse");
+    let sarasa = ab_glyph::FontRef::try_from_slice(
+        include_bytes!("../assets/fonts/SarasaUiJ-Regular.ttf").as_slice(),
+    )
+    .expect("the bundled UI font should parse");
+
+    assert_eq!(GLYPH_ICON_CATALOG.len(), 168);
+    let mut ids = HashSet::new();
+    let mut per_genre: HashMap<AppearanceGenre, usize> = HashMap::new();
+    for entry in GLYPH_ICON_CATALOG {
+        assert!(
+            ids.insert(entry.id),
+            "duplicate glyph icon id: {}",
+            entry.id
+        );
+        *per_genre.entry(entry.genre).or_insert(0) += 1;
+        let mut chars = entry.glyph.chars();
+        let ch = chars
+            .next()
+            .unwrap_or_else(|| panic!("glyph {} is empty", entry.id));
+        assert!(
+            chars.next().is_none(),
+            "glyph {} must be a single character",
+            entry.id
+        );
+        assert_ne!(
+            phosphor.glyph_id(ch).0,
+            0,
+            "glyph {} missing from Phosphor",
+            entry.id
+        );
+        assert_eq!(
+            sarasa.glyph_id(ch).0,
+            0,
+            "glyph {} shadowed by Sarasa UI font",
+            entry.id
+        );
+    }
+    assert_eq!(per_genre.len(), AppearanceGenre::ALL.len());
+    for genre in AppearanceGenre::ALL {
+        assert_eq!(
+            per_genre.get(&genre).copied().unwrap_or(0),
+            14,
+            "genre {:?} must have 14 glyph icons",
+            genre
+        );
+    }
+}
+
+#[test]
+fn project_appearance_random_assignment_prefers_unused_and_falls_back() {
+    use std::collections::{BTreeMap, HashSet};
+
+    let mut existing: BTreeMap<Uuid, ItemAppearance> = BTreeMap::new();
+    let mut seen_art = HashSet::new();
+    let mut seen_colors = HashSet::new();
+    let mut counter: u64 = 0;
+    let mut rng = || {
+        counter = counter.wrapping_add(1);
+        counter.wrapping_mul(6364136223846793005).wrapping_add(1)
+    };
+
+    for idx in 0..16 {
+        let picked = pick_random_unused_appearance(&existing, None, &mut rng);
+        assert!(
+            matches!(&picked.icon, Some(ItemIcon::Art(_))),
+            "slot {idx} should pick an art icon"
+        );
+        assert!(
+            seen_colors.insert(picked.color),
+            "slot {idx} repeated colour before all 16 presets were used"
+        );
+        if let Some(icon) = picked.icon.clone() {
+            assert!(seen_art.insert(icon), "slot {idx} repeated art icon");
+        }
+        existing.insert(Uuid::new_v4(), picked);
+    }
+    assert_eq!(seen_colors.len(), ProjectColor::PRESETS.len());
+
+    // 17th item reuses a preset colour (least-used) while still picking unique art.
+    let seventeenth = pick_random_unused_appearance(&existing, None, &mut rng);
+    assert!(!seventeenth.color.is_none());
+    assert!(matches!(&seventeenth.icon, Some(ItemIcon::Art(_))));
+    if let Some(icon) = seventeenth.icon.clone() {
+        assert!(seen_art.insert(icon));
+    }
+    existing.insert(Uuid::new_v4(), seventeenth);
+
+    // Exhaust remaining art icons; the 145th item must fall back to a glyph.
+    while seen_art.len() < ART_ICON_CATALOG.len() {
+        let picked = pick_random_unused_appearance(&existing, None, &mut rng);
+        let icon = picked.icon.clone().expect("picked icon");
+        assert!(matches!(icon, ItemIcon::Art(_)));
+        assert!(seen_art.insert(icon));
+        existing.insert(Uuid::new_v4(), picked);
+    }
+    let fallback_glyph = pick_random_unused_appearance(&existing, None, &mut rng);
+    assert!(
+        matches!(&fallback_glyph.icon, Some(ItemIcon::Glyph(_))),
+        "after all 144 art icons are used, next pick must use a glyph icon"
+    );
+
+    // Verify lifecycle integration: register_project_folder, create_named_project_group,
+    // persistence to project-appearance.json, and removal cleanup.
+    let root = temporary_directory("appearance-lifecycle");
+    let proj_dir = root.join("alpha");
+    fs::create_dir_all(&proj_dir).unwrap();
+    let (mut app, _p, _q, _ids) = move_330_app(&root);
+    let project_id = match app.register_project_folder(proj_dir).unwrap() {
+        RegisteredProject::New(id) => id,
+        RegisteredProject::Existing(_) => panic!("expected new project"),
+    };
+    let group_id = app.create_named_project_group("Design".to_owned());
+    let proj_appearance = app.appearance.store.items.get(&project_id).cloned();
+    let group_appearance = app.appearance.store.items.get(&group_id).cloned();
+    assert!(proj_appearance.is_some());
+    assert!(group_appearance.is_some());
+    assert_ne!(proj_appearance, group_appearance);
+
+    let (reloaded, aside) = load_project_appearance_reporting(&app.data_file);
+    assert!(aside.is_none());
+    assert_eq!(reloaded.items.get(&project_id), proj_appearance.as_ref());
+    assert_eq!(reloaded.items.get(&group_id), group_appearance.as_ref());
+
+    app.delete_project_group(group_id);
+    assert!(!app.appearance.store.items.contains_key(&group_id));
+    app.remove_project(project_id);
+    assert!(!app.appearance.store.items.contains_key(&project_id));
+    let (after_remove, _) = load_project_appearance_reporting(&app.data_file);
+    assert!(!after_remove.items.contains_key(&group_id));
+    assert!(!after_remove.items.contains_key(&project_id));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn project_appearance_custom_icon_upload_normalizes_validates_and_cleans_up() {
+    use std::io::Cursor;
+
+    let root = temporary_directory("appearance-upload");
+    let (mut app, project_id, _other, _ids) = move_330_app(&root);
+
+    // Non-square PNG, JPEG, and WebP all normalize to 128x128 PNG with rounded alpha corners.
+    let rect_img = image::RgbaImage::from_pixel(240, 120, image::Rgba([64, 156, 255, 255]));
+    for (ext, format) in [
+        ("png", image::ImageFormat::Png),
+        ("jpg", image::ImageFormat::Jpeg),
+        ("webp", image::ImageFormat::WebP),
+    ] {
+        let mut buf = Cursor::new(Vec::new());
+        let dynamic = if format == image::ImageFormat::Jpeg {
+            image::DynamicImage::ImageRgb8(
+                image::DynamicImage::ImageRgba8(rect_img.clone()).to_rgb8(),
+            )
+        } else {
+            image::DynamicImage::ImageRgba8(rect_img.clone())
+        };
+        dynamic.write_to(&mut buf, format).unwrap();
+        let src = root.join(format!("sample.{ext}"));
+        fs::write(&src, buf.into_inner()).unwrap();
+
+        let normalized = read_and_normalize_custom_icon(&src).expect("normalize custom icon");
+        let decoded = image::load_from_memory_with_format(&normalized, image::ImageFormat::Png)
+            .expect("normalized bytes must be PNG")
+            .into_rgba8();
+        assert_eq!(decoded.dimensions(), (128, 128));
+        assert_eq!(
+            decoded.get_pixel(0, 0)[3],
+            0,
+            "{ext}: corner must be transparent"
+        );
+        assert!(
+            decoded.get_pixel(64, 64)[3] > 240,
+            "{ext}: center must be opaque"
+        );
+    }
+
+    // Validation failures return clear Japanese error messages.
+    let bad_path = root.join("not-an-image.bin");
+    fs::write(&bad_path, b"not an image at all").unwrap();
+    let bad_err = read_and_normalize_custom_icon(&bad_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_err.contains("PNG"),
+        "unexpected format error: {bad_err}"
+    );
+
+    let big_path = root.join("too-big.png");
+    let file = fs::File::create(&big_path).unwrap();
+    file.set_len(CUSTOM_ICON_UPLOAD_MAX_BYTES + 1).unwrap();
+    let big_err = read_and_normalize_custom_icon(&big_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        big_err.contains("10 MB"),
+        "unexpected size error: {big_err}"
+    );
+
+    // Filename traversal guard.
+    assert!(is_safe_custom_icon_file_name("abc123-deadbeef.png"));
+    for unsafe_name in [
+        "",
+        "../secret.png",
+        "dir/file.png",
+        "dir\\file.png",
+        "bad\0name.png",
+        "image.jpg",
+        ".hidden.png",
+    ] {
+        assert!(
+            !is_safe_custom_icon_file_name(unsafe_name),
+            "must reject unsafe name: {unsafe_name:?}"
+        );
+    }
+
+    // Apply a custom icon and verify texture loading + Cancel preserves saved icon
+    // while removing unapplied staged uploads.
+    let png_a = root.join("a.png");
+    let img_a = image::RgbaImage::from_pixel(160, 160, image::Rgba([240, 100, 50, 255]));
+    img_a.save(&png_a).unwrap();
+    let saved_file = app.apply_custom_icon_path(project_id, &png_a).unwrap();
+    let ctx = egui::Context::default();
+    let tex = custom_icon_texture(
+        &ctx,
+        &saved_file,
+        app.appearance.custom_icon_revision,
+        app.appearance.custom_icon_bytes.get(&saved_file).unwrap(),
+    );
+    assert!(tex.is_some());
+    app.apply_appearance_picker(
+        project_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Custom(saved_file.clone())),
+            color: ProjectColor::Orange,
+        },
+    );
+    let icons_dir = custom_icons_directory(&app.data_file);
+    assert!(icons_dir.join(&saved_file).exists());
+
+    // Open picker, stage a replacement upload, then press Escape to cancel.
+    app.open_appearance_picker(project_id, AppearanceTargetKind::Project, "p".to_owned());
+    let png_b = root.join("b.png");
+    let img_b = image::RgbaImage::from_pixel(160, 160, image::Rgba([40, 200, 120, 255]));
+    img_b.save(&png_b).unwrap();
+    let staged_file = app.apply_custom_icon_path(project_id, &png_b).unwrap();
+    assert_ne!(staged_file, saved_file);
+    assert!(icons_dir.join(&staged_file).exists());
+    if let Some(picker) = app.appearance.picker.as_mut() {
+        picker.staged_uploads.push(staged_file.clone());
+        picker.draft.icon = Some(ItemIcon::Custom(staged_file.clone()));
+    }
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 768.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ctx| app.ui_appearance_picker(ctx),
+    );
+    assert!(app.appearance.picker.is_none());
+    assert!(
+        icons_dir.join(&saved_file).exists(),
+        "cancelling picker must keep the already-saved custom icon"
+    );
+    assert!(
+        app.appearance.custom_icon_bytes.contains_key(&saved_file),
+        "cancelling picker must keep cached bytes of saved custom icon"
+    );
+    assert!(
+        !icons_dir.join(&staged_file).exists(),
+        "cancelling picker must delete unapplied staged upload"
+    );
+
+    // Switching away from custom icon removes the unreferenced file.
+    app.apply_appearance_picker(
+        project_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("dev_terminal".to_owned())),
+            color: ProjectColor::Blue,
+        },
+    );
+    assert!(!icons_dir.join(&saved_file).exists());
+    assert!(!app.appearance.custom_icon_bytes.contains_key(&saved_file));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn project_appearance_sidecar_roundtrip_and_lenient_unknown_values() {
+    assert_eq!(
+        ProjectColor::parse_hex("#4c8df6"),
+        Some(ProjectColor::Custom {
+            r: 0x4C,
+            g: 0x8D,
+            b: 0xF6,
+        })
+    );
+    assert_eq!(
+        ProjectColor::parse_hex("00ff88"),
+        Some(ProjectColor::Custom {
+            r: 0x00,
+            g: 0xFF,
+            b: 0x88,
+        })
+    );
+    assert_eq!(ProjectColor::parse_hex("#xyz"), None);
+    assert_eq!(
+        ProjectColor::Custom {
+            r: 0x4C,
+            g: 0x8D,
+            b: 0xF6,
+        }
+        .to_hex(),
+        "#4C8DF6"
+    );
+    assert_eq!(ProjectColor::None.to_hex(), "");
+
+    for theme in [AppTheme::Dark, AppTheme::Light, AppTheme::HighContrast] {
+        let palette = theme.palette();
+        assert!(ProjectColor::None.accent_bar(&palette).is_none());
+        assert!(ProjectColor::Blue.accent_bar(&palette).is_some());
+        let _ = ProjectColor::Yellow.swatch_check_ink(&palette);
+        let _ = ProjectColor::Indigo.badge_fill(&palette);
+        let _ = ProjectColor::Indigo.badge_stroke(&palette);
+    }
+
+    // Unknown future colour deserializes leniently as None rather than dropping the whole item.
+    let parsed: ItemAppearance = serde_json::from_str(
+        r#"{"icon":{"kind":"art","value":"dev_terminal"},"color":"future_ultraviolet"}"#,
+    )
+    .expect("lenient deserialization must accept unknown colour");
+    assert_eq!(parsed.color, ProjectColor::None);
+    assert_eq!(parsed.icon, Some(ItemIcon::Art("dev_terminal".to_owned())));
+
+    let root = temporary_directory("appearance-sidecar");
+    let data_file = root.join("store-v2.json");
+    let mut store = ProjectAppearanceStore::default();
+    let id = Uuid::new_v4();
+    store.items.insert(
+        id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Glyph("dev_g_code".to_owned())),
+            color: ProjectColor::Teal,
+        },
+    );
+    save_project_appearance(&data_file, &store).unwrap();
+    let (loaded, aside) = load_project_appearance_reporting(&data_file);
+    assert!(aside.is_none());
+    assert_eq!(loaded, store);
+
+    // Corrupt sidecar is set aside safely.
+    fs::write(project_appearance_path(&data_file), b"{not-json").unwrap();
+    let (fallback, aside) = load_project_appearance_reporting(&data_file);
+    assert!(aside.is_some());
+    assert!(fallback.items.is_empty());
+
+    // EN/KO labels resolve through i18n tables.
+    crate::i18n::with_test_language(Language::En, || {
+        assert_eq!(AppearanceGenre::Dev.label(), "Dev & Tech");
+        assert_eq!(ProjectColor::Orange.label(), "Orange");
+        assert_eq!(tr("アイコンと色を変更…"), "Change Icon & Colour…");
+    });
+    crate::i18n::with_test_language(Language::Ko, || {
+        assert_eq!(AppearanceGenre::Dev.label(), "개발·테크");
+        assert_eq!(ProjectColor::Orange.label(), "오렌지");
+        assert_eq!(tr("アイコンと色を変更…"), "아이콘 및 색상 변경…");
+    });
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn project_appearance_sidebar_and_picker_ui_flow() {
+    use std::hash::Hasher;
+
+    let root = temporary_directory("appearance-ui-flow");
+    let (mut app, p_id, q_id, _ids) = move_330_app(&root);
+    let group_id = app.create_named_project_group("AlphaGroup".to_owned());
+    app.apply_appearance_picker(
+        p_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("dev_terminal".to_owned())),
+            color: ProjectColor::Blue,
+        },
+    );
+    app.apply_appearance_picker(
+        q_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Glyph("animals_g_cat".to_owned())),
+            color: ProjectColor::Orange,
+        },
+    );
+    app.apply_appearance_picker(
+        group_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("space_rocket".to_owned())),
+            color: ProjectColor::Purple,
+        },
+    );
+    app.page = Page::Sessions;
+
+    // 「未分類」 never opens the appearance picker.
+    app.open_appearance_picker(
+        UNSORTED_PROJECT_ID,
+        AppearanceTargetKind::Project,
+        tr("未分類").to_owned(),
+    );
+    assert!(app.appearance.picker.is_none());
+
+    // Render sidebar and confirm project art icon, group art icon, glyph, and unsorted badge.
+    let ctx = egui::Context::default();
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let dev_tex = webp_texture(
+        &ctx,
+        "dev_terminal",
+        find_art_icon("dev_terminal").unwrap().bytes,
+    )
+    .unwrap();
+    let rocket_tex = webp_texture(
+        &ctx,
+        "space_rocket",
+        find_art_icon("space_rocket").unwrap().bytes,
+    )
+    .unwrap();
+    assert!(!sidebar_251_mesh_rects(&output, dev_tex.id()).is_empty());
+    assert!(!sidebar_251_mesh_rects(&output, rocket_tex.id()).is_empty());
+    let has_unsorted_glyph = output.shapes.iter().any(|s| match &s.shape {
+        egui::Shape::Text(text) => text.galley.job.text.contains(ICON_UNSORTED),
+        _ => false,
+    });
+    assert!(
+        has_unsorted_glyph,
+        "unsorted badge should render ICON_UNSORTED"
+    );
+
+    // Clicking the group icon opens the picker targeting that group.
+    let group_icon_pos = sidebar_251_mesh_rects(&output, rocket_tex.id())[0].center();
+    sidebar_302_click(&mut app, &ctx, group_icon_pos, egui::PointerButton::Primary);
+    let _ = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let picker = app
+        .appearance
+        .picker
+        .as_ref()
+        .expect("group icon should open picker");
+    assert_eq!(picker.target_id, group_id);
+    assert_eq!(picker.target_kind, AppearanceTargetKind::Group);
+    menu_331_escape(&mut app, &ctx);
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 768.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ctx| app.ui_appearance_picker(ctx),
+    );
+    assert!(app.appearance.picker.is_none());
+
+    // Project heading context menu places 「アイコンと色を変更…」 between rename and remove.
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let heading = column_rect(&output, "q").unwrap().center();
+    sidebar_302_click(&mut app, &ctx, heading, egui::PointerButton::Secondary);
+    let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
+    let tops = menu_370_tops(
+        &menu,
+        &[
+            tr("セッションを開始"),
+            tr("プロジェクトを追加…"),
+            tr("名前を変更"),
+            tr("アイコンと色を変更…"),
+            tr("プロジェクトを削除"),
+        ],
+    );
+    assert!(menu_370_in_order(&tops), "project menu order: {tops:?}");
+    menu_331_escape(&mut app, &ctx);
+
+    // Project detail header icon badge opens the picker for that project.
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == p_id)
+        .unwrap()
+        .clone();
+    let header_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_project_detail_header(ui, &project);
+            });
+        },
+    );
+    let header_icon_pos = sidebar_251_mesh_rects(&header_out, dev_tex.id())
+        .into_iter()
+        .find(|r| r.width() >= PROJECT_DETAIL_ICON_SIZE - 4.0)
+        .expect("detail header must draw 28px icon badge")
+        .center();
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(header_icon_pos),
+                egui::Event::PointerButton {
+                    pos: header_icon_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: header_icon_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_project_detail_header(ui, &project);
+            });
+        },
+    );
+    let picker = app
+        .appearance
+        .picker
+        .as_ref()
+        .expect("detail header icon should open picker");
+    assert_eq!(picker.target_id, p_id);
+    assert_eq!(picker.target_kind, AppearanceTargetKind::Project);
+
+    // Changing appearance alters the sidebar hash and persists.
+    let mut h1 = FastHasher::new();
+    app.appearance.hash_for_sidebar(&mut h1);
+    app.apply_appearance_picker(
+        p_id,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("food_ramen".to_owned())),
+            color: ProjectColor::Emerald,
+        },
+    );
+    let mut h2 = FastHasher::new();
+    app.appearance.hash_for_sidebar(&mut h2);
+    assert_ne!(h1.finish(), h2.finish());
+
+    let (reloaded, _) = load_project_appearance_reporting(&app.data_file);
+    assert_eq!(
+        reloaded.items.get(&p_id).and_then(|i| i.icon.as_ref()),
+        Some(&ItemIcon::Art("food_ramen".to_owned()))
+    );
+    assert_eq!(
+        reloaded.items.get(&p_id).map(|i| i.color),
+        Some(ProjectColor::Emerald)
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Times short enough to watch a relay being given up.
+const REMOTE_404_TIMING: crate::remote::relay_link::LinkTiming =
+    crate::remote::relay_link::LinkTiming {
+        open_within: Duration::from_millis(600),
+        write_within: Duration::from_millis(600),
+        ping_after: Duration::from_millis(200),
+        pong_within: Duration::from_millis(600),
+    };
+
+/// A bridge calling the relay at `address`, with nothing in its store.
+fn remote_404_bridge(address: std::net::SocketAddr, name: &str) -> RemoteBridgeHandle {
+    let data_file = temporary_directory(name).join("store.json");
+    let app = test_app(data_file.clone());
+    RemoteBridgeHandle::start_timed(
+        data_file,
+        HostIdentity::generate(),
+        RemoteSettings {
+            enabled: true,
+            relay_url: format!("http://{address}"),
+            ..RemoteSettings::default()
+        },
+        app.agent_snapshot(crate::now()),
+        REMOTE_404_TIMING,
+    )
+}
+
+/// The next connection the bridge makes, or `None` once `within` has passed.
+fn remote_404_call(
+    listener: &std::net::TcpListener,
+    within: Duration,
+) -> Option<std::net::TcpStream> {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if let Ok((stream, _)) = listener.accept() {
+            stream.set_nonblocking(false).unwrap();
+            return Some(stream);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+/// What the bridge says went wrong while it is not connected.
+fn remote_404_trouble(bridge: &RemoteBridgeHandle, within: Duration) -> Option<String> {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        for event in bridge.drain_events() {
+            if let BridgeEvent::Status(status) = event {
+                if !status.connected_to_relay && status.last_error.is_some() {
+                    return status.last_error;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+/// The Mac kept a connection the relay had dropped for hours, showing "ready",
+/// while the relay told every phone that the Mac was offline.
+#[test]
+pub(crate) fn remote_404_a_relay_that_goes_silent_is_called_again() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-silent");
+    let first = remote_404_call(&listener, Duration::from_secs(20)).expect("the first connection");
+    // Held open and never read again: what the Mac sees of a connection that
+    // died on the way.
+    let silent = tungstenite::accept(first).expect("handshake");
+    assert_eq!(
+        remote_404_trouble(&bridge, Duration::from_secs(20)).as_deref(),
+        Some("リレーからの応答が途絶えたため、接続し直しています。")
+    );
+    assert!(
+        remote_404_call(&listener, Duration::from_secs(20)).is_some(),
+        "the Mac never came back"
+    );
+    drop(silent);
+}
+
+/// The other half: a relay with nothing to say is asked, answers, and is kept.
+/// The live times leave room for several questions before Cloudflare's five
+/// minutes, and give a dead connection up within one.
+#[test]
+pub(crate) fn remote_404_a_quiet_relay_that_answers_is_kept() {
+    use crate::remote::relay_link::LinkTiming;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-quiet");
+    let stream = remote_404_call(&listener, Duration::from_secs(20)).expect("the connection");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut relay = tungstenite::accept(stream).expect("handshake");
+    let mut asked = 0;
+    while asked < 5 {
+        // Reading answers a ping, as Cloudflare does.
+        match relay.read().expect("the Mac asks, and stays") {
+            tungstenite::Message::Ping(_) => asked += 1,
+            tungstenite::Message::Close(_) => panic!("the Mac hung up on a relay that answers"),
+            _ => {}
+        }
+    }
+    let live = LinkTiming::LIVE;
+    assert!(live.ping_after * 4 < Duration::from_secs(300));
+    assert!(live.ping_after + live.pong_within <= Duration::from_secs(60));
+}
+
+/// The clock the wait is measured on runs through the Mac's sleep.
+#[test]
+pub(crate) fn remote_404_time_asleep_counts_as_silence() {
+    use crate::remote::relay_link::Moment;
+    let slept = Moment {
+        running: Instant::now(),
+        wall: SystemTime::now() - Duration::from_secs(3600),
+    };
+    assert!(slept.elapsed() >= Duration::from_secs(3600));
+    // A wall clock that was set back says nothing about how long it has been.
+    let set_back = Moment {
+        running: Instant::now() - Duration::from_secs(5),
+        wall: SystemTime::now() + Duration::from_secs(3600),
+    };
+    assert!(set_back.elapsed() >= Duration::from_secs(5));
+}
+
+/// The headers that open the connection are the host's token and the relay's.
+/// A redirect used to carry both to whatever address it named.
+#[test]
+pub(crate) fn remote_404_a_redirect_does_not_get_the_hosts_token() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-redirect");
+    let mut stream = remote_404_call(&listener, Duration::from_secs(20)).expect("the connection");
+    let mut request = [0u8; 4096];
+    let read = std::io::Read::read(&mut stream, &mut request).unwrap();
+    assert!(String::from_utf8_lossy(&request[..read])
+        .to_lowercase()
+        .contains("authorization: bearer "));
+    let answer = format!(
+        "HTTP/1.1 302 Found\r\nLocation: ws://{}/\r\nContent-Length: 0\r\n\r\n",
+        elsewhere.local_addr().unwrap()
+    );
+    std::io::Write::write_all(&mut stream, answer.as_bytes()).unwrap();
+    let trouble = remote_404_trouble(&bridge, Duration::from_secs(20)).expect("a refusal");
+    assert!(trouble.contains("302"), "{trouble}");
+    assert!(
+        remote_404_call(&elsewhere, Duration::from_millis(50)).is_none(),
+        "the Mac followed the redirect"
+    );
+}
+
+/// A relay that takes the connection and then says nothing held the bridge,
+/// and the application's quit with it, for as long as it liked. Under TLS a
+/// time limit set on the socket itself is a panic in tungstenite.
+#[test]
+pub(crate) fn remote_404_a_relay_that_never_opens_is_given_up() {
+    use crate::remote::relay_link::open_relay_link;
+    use tungstenite::client::IntoClientRequest;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    for scheme in ["ws", "wss"] {
+        let started = Instant::now();
+        let request = format!("{scheme}://{address}/")
+            .into_client_request()
+            .unwrap();
+        let opened = open_relay_link(request, &REMOTE_404_TIMING, Duration::from_millis(80));
+        assert!(opened.is_err(), "{scheme}");
+        assert!(started.elapsed() >= Duration::from_millis(500), "{scheme}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{scheme}");
+    }
+}
+
+/// A relay that stops taking data ends the connection after one wait: every
+/// later write and read says so at once instead of waiting again.
+#[test]
+pub(crate) fn remote_404_a_relay_that_takes_no_more_data_is_given_up() {
+    use crate::remote::relay_link::open_relay_link;
+    use tungstenite::{client::IntoClientRequest, Error, Message};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let request = format!("ws://{}/", listener.local_addr().unwrap())
+        .into_client_request()
+        .unwrap();
+    let relay = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        tungstenite::accept(stream).expect("handshake")
+    });
+    let mut ws = open_relay_link(request, &REMOTE_404_TIMING, Duration::from_millis(80)).unwrap();
+    let full = relay.join().unwrap();
+    let frame = "x".repeat(60_000);
+    let refused = (0..2_000).find_map(|_| ws.send(Message::Text(frame.clone().into())).err());
+    assert!(refused.is_some(), "every write was taken");
+    let started = Instant::now();
+    assert!(ws.send(Message::Text("more".into())).is_err());
+    assert!(
+        !matches!(ws.read(), Err(Error::Io(err)) if err.kind() == std::io::ErrorKind::WouldBlock),
+        "a connection that is stuck reads as one that is quiet"
+    );
+    assert!(started.elapsed() < REMOTE_404_TIMING.write_within);
+    drop(full);
+}
+
+/// A phone that outlived the Mac's last connection has keys the Mac no longer
+/// holds. It is sent away to come back; its frames used to vanish while it
+/// said it was connected.
+#[test]
+pub(crate) fn remote_404_a_phone_the_mac_has_no_keys_for_is_sent_back() {
+    use crate::remote::crypto::E2eeSession;
+    use crate::remote::protocol::{RelayFrame, RemoteCommand};
+    use tungstenite::Message;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-stale-phone");
+    let stream = remote_404_call(&listener, Duration::from_secs(20)).expect("the connection");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut relay = tungstenite::accept(stream).expect("handshake");
+    let mut phone = E2eeSession::new_client("c".repeat(64), [1u8; 32], [2u8; 32], 0);
+    let command = phone.encrypt_json(&RemoteCommand::Ping { ts: 1 }).unwrap();
+    let frame = RelayFrame::PeerFrame {
+        peer_id: "phone-from-before".to_owned(),
+        frame: serde_json::to_value(command).unwrap(),
+    };
+    relay
+        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut sent_back = None;
+    while sent_back.is_none() && Instant::now() < deadline {
+        if let Message::Text(text) = relay.read().expect("the bridge is still there") {
+            if let Ok(RelayFrame::DisconnectPeer { peer_id }) = serde_json::from_str(&text) {
+                sent_back = Some(peer_id);
+            }
+        }
+    }
+    assert_eq!(sent_back.as_deref(), Some("phone-from-before"));
+}
+
+/// Two Macs on one channel end each other's connection. Each waits longer
+/// every time, or they would spend the relay's daily allowance in hours. The
+/// relay's reason is shown.
+#[test]
+pub(crate) fn remote_404_a_relay_that_keeps_hanging_up_is_called_less_and_less() {
+    use tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bridge = remote_404_bridge(listener.local_addr().unwrap(), "remote-404-replaced");
+    let mut ended = Vec::new();
+    for _ in 0..3 {
+        let stream = remote_404_call(&listener, Duration::from_secs(20)).expect("a connection");
+        let mut relay = tungstenite::accept(stream).expect("handshake");
+        relay
+            .close(Some(CloseFrame {
+                code: CloseCode::from(4000),
+                reason: "Replaced by new host connection".into(),
+            }))
+            .unwrap();
+        while relay.read().is_ok() {}
+        ended.push(Instant::now());
+    }
+    assert_eq!(
+        remote_404_trouble(&bridge, Duration::from_secs(20)).as_deref(),
+        Some("Replaced by new host connection")
+    );
+    let wait = ended[2] - ended[1];
+    assert!(wait >= Duration::from_millis(1_900), "{wait:?}");
+}
+
+#[test]
+fn remote_407_mac_column_reaches_the_phone_in_tab_order() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    let root = temporary_directory("mobile-column");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let project = app.store.projects[0].id;
+    app.workspace_project = Some(project);
+    app.sync_workspace_live_sessions();
+    app.session_arrangement.pinned = vec![second];
+    app.unread_sessions.insert(first);
+    let group = app.create_named_project_group("Work".into());
+    app.session_arrangement.projects = vec![project, group];
+    app.appearance.store.items.insert(
+        project,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("animals_fox".into())),
+            color: ProjectColor::Blue,
+        },
+    );
+    app.appearance.store.items.insert(
+        group,
+        ItemAppearance {
+            icon: Some(ItemIcon::Glyph("dev_g_branch".into())),
+            color: ProjectColor::Custom { r: 0, g: 0, b: 0 },
+        },
+    );
+    let layout = app.remote_layout();
+    let snapshot = app.agent_snapshot(0);
+    let event = snapshot_event(None, RemotePermissionMode::ReadOnly, &snapshot, &layout);
+    let (delivered, error) = remote_390_deliver(&event);
+    assert_eq!(error, None);
+    let Some(RemoteEvent::Snapshot {
+        projects,
+        groups,
+        sessions,
+        ..
+    }) = delivered
+    else {
+        panic!("phone did not receive the column");
+    };
+    assert_eq!(groups[0].position, Some(1));
+    let group_style = groups[0].appearance.as_ref().unwrap();
+    assert_eq!(group_style.glyph, icons::GIT_BRANCH.chars().next());
+    assert_eq!(group_style.rgb, Some([96, 96, 96]));
+    let style = projects[0].appearance.as_ref().unwrap();
+    assert_eq!(style.art.as_deref(), Some("animals_fox"));
+    assert_eq!(style.rgb, Some([76, 141, 246]));
+    assert_eq!(sessions[0].id, second);
+    assert!(sessions[0].pinned && !sessions[0].unread);
+    assert_eq!(sessions[1].id, first);
+    assert!(!sessions[1].pinned && sessions[1].unread);
+    // An icon-only edit must reach publish_remote_state's layout comparison.
+    app.appearance.store.items.get_mut(&project).unwrap().icon = None;
+    assert_ne!(app.remote_layout(), layout);
+    let legacy: RemoteProjectEntry =
+        serde_json::from_str(&format!(r#"{{"id":"{project}","name":"p"}}"#)).unwrap();
+    assert!(legacy.appearance.is_none());
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn remote_407_icons_never_send_local_names_or_unvalidated_bytes() {
+    use crate::remote::bridge::snapshot_event;
+    let root = temporary_directory("mobile-icons");
+    let (mut app, _, _) = app_with_two_sessions(&root);
+    let project = app.store.projects[0].id;
+    let name = "private-name.png";
+    app.appearance.store.items.insert(
+        project,
+        ItemAppearance {
+            icon: Some(ItemIcon::Custom(name.into())),
+            color: ProjectColor::None,
+        },
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(128, 128)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut bytes = png.into_inner();
+    bytes.extend_from_slice(b"private-trailer");
+    app.appearance.custom_icon_bytes.insert(name.into(), bytes);
+    let layout = app.remote_layout();
+    let data = layout.appearances[&project].thumbnail.as_deref().unwrap();
+    let preview = crate::remote::crypto::decode_b64url(data).unwrap();
+    assert!(!preview.ends_with(b"private-trailer"));
+    let image = image::load_from_memory(&preview).unwrap();
+    assert_eq!((image.width(), image.height()), (36, 36));
+    assert!(remote_icon_thumbnail(&preview).is_none());
+    assert!(remote_icon_thumbnail(b"broken").is_none());
+    let event = snapshot_event(
+        None,
+        RemotePermissionMode::ReadOnly,
+        &app.agent_snapshot(0),
+        &layout,
+    );
+    let json = serde_json::to_string(&event).unwrap();
+    assert!(json.contains(data));
+    assert!(!json.contains(name));
+    for invalid in [
+        ItemIcon::Art("../private-name".into()),
+        ItemIcon::Glyph("unknown".into()),
+        ItemIcon::Custom("missing".into()),
+    ] {
+        app.appearance.store.items.get_mut(&project).unwrap().icon = Some(invalid);
+        assert!(!app.remote_layout().appearances.contains_key(&project));
+    }
+    assert!(
+        include_bytes!("../assets/fonts/Phosphor.ttf").as_slice()
+            == egui_phosphor::Variant::Regular.font_bytes()
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn remote_407_icons_cannot_crowd_out_sessions() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    let root = temporary_directory("mobile-budget");
+    let (mut app, _, _) = app_with_two_sessions(&root);
+    let project = app.store.projects[0].id;
+    let mut layout = app.remote_layout();
+    let mut snapshot = app.agent_snapshot(0);
+    let mode = RemotePermissionMode::ReadOnly;
+    let base = snapshot_event(None, mode, &snapshot, &layout);
+    let room = REMOTE_MAX_SNAPSHOT_BYTES - serde_json::to_vec(&base).unwrap().len();
+    snapshot.sessions[0].name.push_str(&"x".repeat(room - 80));
+    layout.appearances.insert(
+        project,
+        RemoteAppearance {
+            rgb: Some([31, 182, 138]),
+            thumbnail: Some("A".repeat(1000)),
+            ..Default::default()
+        },
+    );
+    let event = snapshot_event(None, mode, &snapshot, &layout);
+    assert!(serde_json::to_vec(&event).unwrap().len() <= REMOTE_MAX_SNAPSHOT_BYTES);
+    let RemoteEvent::Snapshot {
+        projects, sessions, ..
+    } = event
+    else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(sessions.len(), 2);
+    let style = projects[0].appearance.as_ref().unwrap();
+    assert_eq!(style.rgb, Some([31, 182, 138]));
+    assert!(style.thumbnail.is_none());
+    // All optional hints together should neither cross the limit nor
+    // change which sessions a previous host could send.
+    layout.groups.push(RemoteGroupEntry {
+        id: Uuid::new_v4(),
+        name: "Empty".into(),
+        projects: Vec::new(),
+        position: None,
+        appearance: None,
+    });
+    layout.appearances.clear();
+    snapshot.sessions[0].name.clear();
+    let base = snapshot_event(None, mode, &snapshot, &layout);
+    let room = REMOTE_MAX_SNAPSHOT_BYTES - serde_json::to_vec(&base).unwrap().len();
+    snapshot.sessions[0].name.push_str(&"z".repeat(room - 1));
+    layout.groups[0].position = Some(1);
+    layout.pinned.insert(snapshot.sessions[0].id);
+    layout.unread.insert(snapshot.sessions[1].id);
+    let full = snapshot_event(None, mode, &snapshot, &layout);
+    assert_eq!(
+        serde_json::to_vec(&full).unwrap().len(),
+        REMOTE_MAX_SNAPSHOT_BYTES - 1
+    );
+    let RemoteEvent::Snapshot {
+        sessions, groups, ..
+    } = full
+    else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(sessions.len(), 2);
+    assert!(groups[0].position.is_none());
+    assert!(sessions
+        .iter()
+        .all(|session| !session.unread && !session.pinned));
     fs::remove_dir_all(root).ok();
 }

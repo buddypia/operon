@@ -8,19 +8,27 @@ struct PairingView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "lock.shield")
-                            .foregroundStyle(OperonPalette.success)
-                        Text("Zero-Knowledge E2EE")
-                            .font(.subheadline.weight(.semibold))
+                HStack(spacing: 14) {
+                    if let mark = UIImage(named: "operon-mark-128.png") {
+                        Image(uiImage: mark)
+                            .renderingMode(.original)
+                            .resizable().scaledToFit().frame(width: 54, height: 54)
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Mac と接続")
+                            .font(.title2.bold())
+                        Label("エンドツーエンド暗号化", systemImage: "lock.fill")
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(OperonPalette.success)
                     }
-                    Text("Mac側の Operon で **設定 → リモート接続** を開き、ペアリング開始を押して表示されたQRコードを読み取るか、リンクを貼り付けてください。")
-                        .font(.subheadline)
-                        .foregroundStyle(OperonPalette.textMuted)
                 }
-                .operonCard()
+                .padding(.top, 12)
+
+                Text("Mac の Operon で **設定 → リモート接続** を開き、**ペアリング QR を表示** を押します。")
+                    .font(.body)
+                    .foregroundStyle(OperonPalette.text)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Button {
                     manager.showingScanner = true
@@ -32,6 +40,7 @@ struct PairingView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(OperonPalette.accent)
+                .foregroundStyle(OperonPalette.bgWindow)
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("またはリンクを手動入力")
@@ -62,7 +71,7 @@ struct PairingView: View {
                     Button {
                         manager.pairFromUri(pairUri, deviceName: deviceName)
                     } label: {
-                        Text("リンクでE2EEペアリング")
+                        Text("リンクで接続")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -83,10 +92,14 @@ struct PairingView: View {
                     statusBanner("接続が取り消されました: \(reason)", color: OperonPalette.danger)
                 }
             }
+            .frame(maxWidth: 520, alignment: .leading)
             .padding()
+            .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(OperonPalette.bgWindow)
         .navigationTitle("Operon Remote")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func statusBanner(_ message: String, color: Color) -> some View {

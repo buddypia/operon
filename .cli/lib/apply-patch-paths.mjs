@@ -10,8 +10,8 @@
  * (blocks cross-worktree editing). Conforms to internal-rule (no direct imports between hooks,
  * pure lib SSOT) — both hooks import this library.
  *
- * Reference: trip-jarvis `.agents/hooks/lib/worktree-policy-core.mjs#extractApplyPatchFilePaths`
- * (production-verified implementation). Parses `*** Add|Update|Delete File:` / `*** Move to:`
+ * Taken from the same guard of another repository, where it was verified in
+ * production. Parses `*** Add|Update|Delete File:` / `*** Move to:`
  * lines from apply_patch heredoc + invocation fallback.
  *
  * Boundary: Perspective 1 only — worktree guard hooks are not deployed to scaffolds .

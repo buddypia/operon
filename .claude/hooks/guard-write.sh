@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # PreToolUse(Edit|Write|NotebookEdit): refuse writes that would corrupt a
 # transaction owned by a script, and refuse writes that would put a credential
 # in the diff.
@@ -10,7 +10,19 @@
 # Exit 2 blocks the tool call and the stderr text is the reason Claude reads.
 set -uo pipefail
 
-payload=$(cat)
+# This runs before every Edit and Write, so a payload that holds no word of any
+# rule below leaves here, before a process is started (change 388). A \u can be
+# any letter, and a match decides nothing, it only reads on. `read` takes a pipe
+# one byte at a time, so it takes the first part and `cat` the rest of a long one.
+IFS= read -r -d '' -n 20000 payload && payload+=$(cat)
+case $payload in
+  *dist[/\\]* | *target[/\\]*) ;;
+  *.env[\"\\.]* | *id_rsa* | *id_ed25519* | *.pem* | *.p12* | *.pfx* | *.keystore*) ;;
+  *sk-ant-* | *gh[pousr]_* | *github_pat_* | *AKIA* | *'PRIVATE KEY-----'* | *xoxb-*) ;;
+  *\\u*) ;;
+  *) exit 0 ;;
+esac
+
 path=$(printf '%s' "$payload" | jq -r '.tool_input.file_path // empty')
 
 # --- generated output nobody edits by hand -----------------------------------

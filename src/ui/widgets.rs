@@ -1641,6 +1641,80 @@ pub(crate) fn png_texture(
     Some(texture)
 }
 
+/// Decodes a bundled WebP project/group artwork icon into an RGBA `ColorImage`.
+pub(crate) fn decode_webp_mark(bytes: &[u8]) -> Option<egui::ColorImage> {
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
+        .ok()?
+        .into_rgba8();
+    let size = [decoded.width() as usize, decoded.height() as usize];
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        decoded.as_raw(),
+    ))
+}
+
+/// Memoizes decoded WebP artwork icons across `egui::Context` instances.
+pub(crate) fn cached_webp_color_image(
+    name: &'static str,
+    bytes: &'static [u8],
+) -> Option<Arc<egui::ColorImage>> {
+    use std::sync::{Mutex, OnceLock};
+    static DECODED: OnceLock<Mutex<HashMap<&'static str, Arc<egui::ColorImage>>>> = OnceLock::new();
+    let map = DECODED.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(existing) = guard.get(name) {
+            return Some(Arc::clone(existing));
+        }
+    }
+    let decoded = Arc::new(decode_webp_mark(bytes)?);
+    if let Ok(mut guard) = map.lock() {
+        let entry = guard.entry(name).or_insert_with(|| Arc::clone(&decoded));
+        return Some(Arc::clone(entry));
+    }
+    Some(decoded)
+}
+
+/// Uploads a bundled WebP icon once with mipmaps so 128px art renders cleanly at 18px.
+pub(crate) fn webp_texture(
+    ctx: &egui::Context,
+    name: &'static str,
+    bytes: &'static [u8],
+) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique(("webp-mark", name));
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return Some(texture);
+    }
+    let color_image = cached_webp_color_image(name, bytes)?;
+    let texture = ctx.load_texture(
+        name,
+        (*color_image).clone(),
+        egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    Some(texture)
+}
+
+/// Uploads a normalized custom user icon PNG from memory with mipmaps.
+pub(crate) fn custom_icon_texture(
+    ctx: &egui::Context,
+    file_name: &str,
+    revision: u64,
+    bytes: &[u8],
+) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique(("custom-icon-mark", file_name, revision));
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return Some(texture);
+    }
+    let color_image = decode_image_bytes(bytes)?;
+    let texture = ctx.load_texture(
+        format!("custom-icon-{file_name}"),
+        color_image,
+        egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    Some(texture)
+}
+
 /// Decode an arbitrary supported image (PNG, JPEG, GIF, WebP, BMP, ICO) into ColorImage.
 pub(crate) fn decode_image_bytes(bytes: &[u8]) -> Option<egui::ColorImage> {
     let decoded = image::load_from_memory(bytes).ok()?.into_rgba8();
