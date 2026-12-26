@@ -134692,3 +134692,1367 @@ fn outside_400_nobodys_own_settings_are_shared() {
         );
     }
 }
+
+/// A full-screen CLI as Claude Code, Codex, Grok Build and OpenCode draw and
+/// scroll their conversation (change 402).
+struct FullScreenCli402 {
+    provider: CliProvider,
+    /// The rows of the conversation, and the turn whose prompt each starts.
+    lines: Vec<(String, Option<usize>)>,
+    prompts: Vec<String>,
+    /// The prompts of the 会話 list.
+    listed: Vec<String>,
+    size: (u16, usize),
+    top: usize,
+    rows_per_notch: usize,
+    /// How many looks at the screen show it as it was before the last input.
+    lag: usize,
+    stale: (usize, JumpScreen),
+    /// The topmost row that was ever on screen.
+    highest: usize,
+    /// Once here on its way up, it goes far beyond.
+    slips_at: Option<usize>,
+}
+
+impl FullScreenCli402 {
+    /// Each turn is a prompt and how many rows its answer has.
+    fn new(provider: CliProvider, turns: &[(&str, usize)]) -> Self {
+        let mark = match provider {
+            CliProvider::Claude => "❯ ",
+            CliProvider::Codex => "› ",
+            CliProvider::Grok => "    ❯ ",
+            _ => "  ┃  ",
+        };
+        let mut lines = vec![("Welcome".to_owned(), None), (String::new(), None)];
+        for (turn, (prompt, answer)) in turns.iter().enumerate() {
+            for (at, line) in prompt.lines().enumerate() {
+                let first = at == 0;
+                let mark = if first { mark } else { "  " };
+                let time = if first && provider == CliProvider::Grok {
+                    format!("{:40}11:34 PM", "")
+                } else {
+                    String::new()
+                };
+                lines.push((format!("{mark}{line}{time}"), first.then_some(turn)));
+            }
+            lines.push((String::new(), None));
+            for row in 0..*answer {
+                lines.push((format!("  answer {turn}, row {row}"), None));
+            }
+            lines.push((String::new(), None));
+        }
+        let mut cli = Self {
+            provider,
+            lines,
+            prompts: turns
+                .iter()
+                .map(|(prompt, _)| (*prompt).to_owned())
+                .collect(),
+            listed: Vec::new(),
+            size: (100, 30),
+            top: 0,
+            rows_per_notch: 2,
+            lag: 0,
+            stale: (0, JumpScreen::default()),
+            highest: usize::MAX,
+            slips_at: None,
+        };
+        cli.top = cli.end();
+        cli.listed = cli.prompts.clone();
+        cli
+    }
+
+    fn view(&self) -> usize {
+        self.size.1 - 5
+    }
+
+    fn end(&self) -> usize {
+        self.lines.len().saturating_sub(self.view())
+    }
+
+    fn opens(&self) -> bool {
+        matches!(self.provider, CliProvider::Claude | CliProvider::Codex)
+    }
+
+    /// The turn whose answer reaches above the screen, where it is pinned.
+    fn pinned(&self) -> Option<usize> {
+        let claude_at_the_end = self.provider == CliProvider::Claude && self.top == self.end();
+        if claude_at_the_end || self.lines[self.top].1.is_some() {
+            return None;
+        }
+        self.lines[..self.top]
+            .iter()
+            .rev()
+            .find_map(|(_, turn)| *turn)
+    }
+
+    fn drawn(&self) -> JumpScreen {
+        let view = self.view();
+        let mut rows: Vec<String> = (self.top..self.top + view)
+            .map(|line| {
+                self.lines
+                    .get(line)
+                    .map_or(String::new(), |(text, _)| text.clone())
+            })
+            .collect();
+        let pinned = self
+            .pinned()
+            .map(|turn| self.prompts[turn].replace('\n', " "));
+        match (self.provider, pinned) {
+            (CliProvider::Claude, Some(pinned)) => rows[0] = format!("❯ {pinned}"),
+            (CliProvider::Codex, Some(pinned)) => rows[0] = format!("› {pinned}"),
+            (CliProvider::Grok, Some(pinned)) => {
+                rows[..7].fill(String::new());
+                rows[1] = "  branch".into();
+                rows[4] = format!("    ❯ {pinned}{:40}11:34 PM", "");
+            }
+            _ => {}
+        }
+        if self.provider == CliProvider::OpenCode {
+            for (at, row) in rows.iter_mut().enumerate() {
+                let pad = " ".repeat(70usize.saturating_sub(row.chars().count()));
+                *row = format!("{row}{pad}side bar {at}");
+            }
+        }
+        if self.opens() && self.top < self.end() {
+            let text = &mut rows[view - 1];
+            *text = text.chars().take(20).collect::<String>() + "      Jump to bottom (click) ↓";
+        }
+        rows.push(String::new());
+        rows.push("─".repeat(usize::from(self.size.0)));
+        rows.push(match self.provider {
+            CliProvider::Claude => "❯ half typed".into(),
+            CliProvider::Codex => "› half typed".into(),
+            CliProvider::Grok => "  │ ❯ half typed".into(),
+            _ => "  ┃  half typed".into(),
+        });
+        rows.push("─".repeat(usize::from(self.size.0)));
+        rows.push("  status".into());
+        screen_402(&rows, self.size.0)
+    }
+
+    fn screen(&mut self) -> JumpScreen {
+        if self.stale.0 > 0 {
+            self.stale.0 -= 1;
+            return self.stale.1.clone();
+        }
+        self.drawn()
+    }
+
+    /// Takes the wheel and clicks. Anything else would be typed into the CLI.
+    fn take(&mut self, bytes: &[u8]) {
+        self.stale = (self.lag, self.drawn());
+        let text = std::str::from_utf8(bytes).unwrap();
+        for report in text.split("\x1b[<").skip(1) {
+            let (values, pressed) = report.split_at(report.len() - 1);
+            let values: Vec<usize> = values.split(';').map(|it| it.parse().unwrap()).collect();
+            let [button, x, y] = values[..] else {
+                panic!("{report:?}")
+            };
+            match (button, pressed) {
+                (64, "M") => {
+                    self.top = self.top.saturating_sub(self.rows_per_notch);
+                    if self.slips_at.is_some_and(|at| self.top <= at) {
+                        self.top /= 3;
+                        self.slips_at = None;
+                    }
+                }
+                (65, "M") => self.top = (self.top + self.rows_per_notch).min(self.end()),
+                (0, "M") => {
+                    assert!(self.opens(), "{:?} was clicked", self.provider);
+                    let row = self.drawn().rows[y - 1].clone();
+                    let clicked = row.columns.iter().position(|at| usize::from(*at) == x - 1);
+                    if y == 1 {
+                        if let Some(turn) = self.pinned() {
+                            let is_it = |(_, it): &(String, Option<usize>)| *it == Some(turn);
+                            self.top = self.lines.iter().position(is_it).unwrap();
+                            // Codex leaves a row above it.
+                            self.top -= usize::from(self.provider == CliProvider::Codex);
+                        }
+                    } else {
+                        let arrow = clicked.and_then(|at| row.text.chars().nth(at));
+                        assert_eq!(arrow, Some('↓'), "{row:?}");
+                        self.top = self.end();
+                    }
+                }
+                (0, "m") => {}
+                _ => panic!("{report:?} was sent"),
+            }
+            self.highest = self.highest.min(self.top);
+        }
+        assert!(text.starts_with("\x1b[<"), "{text:?} would be typed");
+    }
+
+    /// Does what `jump` says until it is over: whether it landed, and how often
+    /// it moved the screen.
+    fn follow(&mut self, mut jump: PromptJump) -> (bool, usize) {
+        let mut waited = Duration::ZERO;
+        let mut moves = 0;
+        self.highest = self.top;
+        for _ in 0..20_000 {
+            let screen = self.screen();
+            match jump.next(screen, waited) {
+                JumpStep::Landed => return (true, moves),
+                JumpStep::Lost => return (false, moves),
+                JumpStep::Look => waited += Duration::from_millis(200),
+                JumpStep::Wheel(bytes) | JumpStep::Click(bytes) => {
+                    self.take(&bytes);
+                    waited = Duration::ZERO;
+                    moves += 1;
+                }
+            }
+        }
+        panic!("the jump never ends");
+    }
+
+    fn jump_to(&mut self, turn: usize) -> (bool, usize) {
+        let prompts: Vec<&str> = self.listed.iter().map(String::as_str).collect();
+        let jump = PromptJump::new(self.provider, &prompts, Some(turn)).unwrap();
+        self.follow(jump)
+    }
+
+    /// The rows of the screen that show the start of `turn`, top first.
+    fn shown_at(&self, turn: usize) -> Option<usize> {
+        let covered = match (self.provider, self.pinned()) {
+            (CliProvider::Grok, Some(_)) => 7,
+            (_, Some(_)) if self.opens() => 1,
+            _ => 0,
+        };
+        let line = self.lines.iter().position(|(_, it)| *it == Some(turn))?;
+        let row = line.checked_sub(self.top)?;
+        (covered..self.view()).contains(&row).then_some(row)
+    }
+}
+
+fn screen_402(rows: &[String], width: u16) -> JumpScreen {
+    let rows = rows.iter().map(|text| {
+        let mut row = JumpRow::default();
+        let mut column = 0;
+        for char in text.chars() {
+            row.text.push(char);
+            row.columns.push(column);
+            column += if ('\u{2e80}'..'\u{ffe7}').contains(&char) {
+                2
+            } else {
+                1
+            };
+        }
+        row
+    });
+    JumpScreen {
+        rows: rows.collect(),
+        width,
+    }
+}
+
+const FULL_SCREEN_CLIS_402: [CliProvider; 4] = [
+    CliProvider::Claude,
+    CliProvider::Codex,
+    CliProvider::Grok,
+    CliProvider::OpenCode,
+];
+
+/// Requests sent again, over several lines, too long for a row, and with
+/// answers from nothing to several screens.
+const TURNS_402: [(&str, usize); 14] = [
+    ("最初の依頼です", 40),
+    ("続けて", 1),
+    ("続けて", 1),
+    ("a request over\ntwo lines", 9),
+    ("続けて", 90),
+    ("続けて確認してください", 2),
+    ("a request over\nthree\nlines", 1),
+    ("fix the login", 0),
+    ("fix the login page", 200),
+    ("続けて", 1),
+    ("fix the login", 3),
+    ("다음 단계로 진행해줘", 25),
+    ("続けて", 60),
+    ("最後の依頼です", 4),
+];
+
+/// Every prompt of the list is found where it was sent, from the end of the
+/// conversation and from wherever the prompt before it left the screen.
+#[test]
+fn jump_402_every_prompt_is_found_where_it_was_sent() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        for (rows_per_notch, lag) in [(1, 0), (2, 1), (3, 0)] {
+            let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+            (cli.rows_per_notch, cli.lag) = (rows_per_notch, lag);
+            let last = TURNS_402.len() - 1;
+            let order = (0..=last).rev().chain([4, 9, 1, last, 0, 12, 2]);
+            for turn in order {
+                let (landed, _) = cli.jump_to(turn);
+                let shown = cli.shown_at(turn);
+                assert!(
+                    landed && shown.is_some(),
+                    "{provider:?} at {rows_per_notch}: turn {turn} {landed} {shown:?}: {:#?}",
+                    cli.drawn()
+                        .rows
+                        .iter()
+                        .map(|row| &row.text)
+                        .collect::<Vec<_>>()
+                );
+                // Its answer is in view, unless the end of the conversation is.
+                assert!(
+                    shown.unwrap() <= 12 || cli.top + 6 >= cli.end(),
+                    "{provider:?} at {rows_per_notch}: turn {turn} in row {shown:?}"
+                );
+            }
+        }
+    }
+}
+
+/// From one prompt to the one before it, the screen does not go by the end.
+#[test]
+fn jump_402_the_next_prompt_up_is_one_step_away() {
+    for provider in [CliProvider::Claude, CliProvider::Codex] {
+        let turns: Vec<(String, usize)> = (0..30)
+            .map(|turn| (format!("request {turn}"), 70))
+            .collect();
+        let turns: Vec<(&str, usize)> = turns
+            .iter()
+            .map(|(sent, rows)| (sent.as_str(), *rows))
+            .collect();
+        let mut cli = FullScreenCli402::new(provider, &turns);
+        assert!(cli.jump_to(6).0);
+        cli.take(b"\x1b[<64;1;1M".repeat(4).as_slice());
+        let (landed, moves) = cli.jump_to(5);
+        assert!(landed && moves <= 2, "{provider:?}: {moves}");
+        assert_eq!(
+            cli.shown_at(5),
+            Some(usize::from(provider == CliProvider::Codex))
+        );
+    }
+}
+
+/// A prompt the CLI no longer shows leaves the conversation at its end, without
+/// going further up than the prompts sent before it.
+#[test]
+fn jump_402_a_prompt_that_is_gone_leaves_the_end_in_view() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+        cli.listed[11] = "only in the list".into();
+        let (landed, _) = cli.jump_to(11);
+        assert!(!landed, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+        let before = cli
+            .lines
+            .iter()
+            .position(|(_, turn)| *turn == Some(9))
+            .unwrap();
+        assert!(
+            cli.highest >= before.saturating_sub(2 * cli.view()),
+            "{provider:?}: {}",
+            cli.highest
+        );
+
+        cli.listed = vec!["cleared away".into()];
+        assert!(!cli.jump_to(0).0, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+    }
+}
+
+/// 「最新へ」 goes all the way back, however far up a jump went.
+#[test]
+fn jump_402_the_end_is_reached_from_anywhere() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+        cli.rows_per_notch = 1;
+        cli.top = 0;
+        let jump = PromptJump::new(provider, &[], None).unwrap();
+        assert!(cli.follow(jump).0, "{provider:?}");
+        assert_eq!(cli.top, cli.end(), "{provider:?}");
+    }
+}
+
+/// A CLI that goes much further up than it was asked to is followed again from
+/// the end of the conversation.
+#[test]
+fn jump_402_a_cli_that_slips_is_followed_again() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        for turn in [1, 4, 6, 9] {
+            let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+            let line = cli.lines.iter().position(|(_, it)| *it == Some(turn + 1));
+            cli.slips_at = line.map(|line| line + 1);
+            assert!(cli.jump_to(turn).0, "{provider:?}: {turn}");
+            assert_eq!(cli.slips_at, None, "{provider:?}: {turn}");
+            assert!(cli.shown_at(turn).is_some(), "{provider:?}: {turn}");
+        }
+    }
+}
+
+/// The CLI may show a request more often than the list has it, as when it was
+/// sent twice while the CLI was busy: what was sent before is still found.
+#[test]
+fn jump_402_a_request_the_list_lacks_does_not_end_the_search() {
+    let turns = [
+        ("first", 30),
+        ("続けて", 30),
+        ("look here", 30),
+        ("続けて", 30),
+        ("続けて", 30),
+    ];
+    for provider in FULL_SCREEN_CLIS_402 {
+        let mut cli = FullScreenCli402::new(provider, &turns);
+        cli.listed.pop();
+        assert!(cli.jump_to(2).0, "{provider:?}");
+        assert!(cli.shown_at(2).is_some(), "{provider:?}");
+    }
+}
+
+/// The same request sent again after its answer is a prompt of its own, also
+/// where the terminal has no more lines than before. Said twice, it is one.
+#[test]
+fn jump_402_the_same_request_again_is_listed_again() {
+    let root = temporary_directory("jump-402-again");
+    let mut app = test_app(root.join("store.json"));
+    let id = Uuid::new_v4();
+    app.record_prompt_turn(id, "続けて".into());
+    app.record_prompt_turn(id, "続けて".into());
+    assert_eq!(app.session_prompt_turns[&id].len(), 1);
+    app.mark_prompt_turn_completed(id);
+    app.record_prompt_turn(id, "続けて".into());
+    assert_eq!(app.session_prompt_turns[&id].len(), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A CLI that keeps its conversation itself, as `FullScreenCli402`, for a real
+/// pane. It writes down what it is sent.
+const CLI_402: &str = r#"
+import os, re, signal, sys, time, tty
+
+record = open(sys.argv[1], "w", buffering=1)
+lines, starts = [], []
+for turn in range(60):
+    starts.append(len(lines))
+    lines += ["❯ " + ("again" if turn % 5 == 4 else f"request {turn}"), ""]
+    lines += [f"  answer {turn}, row {row}" for row in range(40)] + [""]
+
+def view(): return os.get_terminal_size().lines - 2
+def end(): return len(lines) - view()
+
+top = end()
+def draw(*_):
+    rows = lines[top:top + view()]
+    above = [start for start in starts if start <= top]
+    if top < end():
+        rows[0] = lines[above[-1]]
+        rows[-1] = " " * 20 + "Jump to bottom (click) ↓"
+    shown = "\r\n".join(row + "\x1b[K" for row in rows + ["❯ half typed", "  status"])
+    os.write(1, ("\x1b[H" + shown).encode())
+
+tty.setraw(0)
+os.write(1, b"\x1b[?1049h\x1b[?1003h\x1b[?1006h")
+signal.signal(signal.SIGWINCH, draw)
+draw()
+last = (0, None)
+while True:
+    sent = os.read(0, 65536).decode()
+    for button, x, y, end_of_it in re.findall(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])", sent):
+        if end_of_it == "m": continue
+        if button == "0":
+            now = (time.time(), (x, y))
+            twice = now[0] - last[0] < 0.5 and now[1] == last[1]
+            record.write("double\n" if twice else "click\n")
+            last = now
+            top = [start for start in starts if start <= top][-1] if y == "1" else end()
+        elif button == "35":
+            record.write("hover\n")
+        else:
+            top = min(max(top + (3 if button == "65" else -3), 0), end())
+    typed = re.sub(r"\x1b\[<\d+;\d+;\d+[Mm]", "", sent)
+    if typed: record.write(f"typed {typed}\n")
+    draw()
+"#;
+
+/// An app whose one session runs `CLI_402`, with its prompts in the 会話 list,
+/// and the file the CLI writes to.
+fn cli_in_a_pane_402(root: &Path) -> (OperonApp, Session381, Session, PathBuf) {
+    let (program, record) = (root.join("cli.py"), root.join("record"));
+    fs::write(&program, CLI_402).unwrap();
+    let pane = Session381::running(&format!(
+        "exec /usr/bin/python3 '{}' '{}'",
+        program.display(),
+        record.display()
+    ));
+    pane.wait_for("status");
+    let mut app = test_app(root.join("store.json"));
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.agent = "claude".into();
+    session.tmux_name = pane.0.clone();
+    let id = session.id;
+    app.store.sessions.push(session.clone());
+    app.select_session(id);
+    for turn in 0..60 {
+        let again = turn % 5 == 4;
+        let sent = format!("request {turn}");
+        app.record_prompt_turn(id, if again { "again".into() } else { sent });
+    }
+    assert!(within_381(PATIENCE_381, || app
+        .pty_terminals
+        .attach_live_sync_for_test(id, &pane.0, (100, 30))
+        .is_ok()));
+    assert!(within_381(PATIENCE_381, || {
+        let mouse = app.pty_terminals.probe_inner_mouse(id);
+        let drawn = app.pty_terminals.plain_text(id).unwrap_or_default();
+        mouse.alternate && mouse.sgr && drawn.contains("answer 59")
+    }));
+    (app, pane, session, record)
+}
+
+/// The rows a pane shows, once `is_so` holds for them.
+fn shown_402(app: &OperonApp, id: Uuid, is_so: impl Fn(&[&str]) -> bool) {
+    let mut shown = String::new();
+    let came = within_381(PATIENCE_381, || {
+        shown = app.pty_terminals.plain_text(id).unwrap_or_default();
+        is_so(&shown.lines().collect::<Vec<_>>())
+    });
+    assert!(came, "{shown}");
+}
+
+/// A click on a card has the CLI in the pane show that prompt, 「最新へ」 has it
+/// show the end again, and neither types anything into it or clicks twice.
+#[test]
+fn jump_402_a_card_moves_the_cli_in_its_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("jump-402-card");
+        let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+        let id = session.id;
+        let palette = app.store.theme.palette();
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let click_on = |app: &mut OperonApp, label: &str, in_the_pane: bool| {
+            let mut at = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                if let (Some(pos), Some(pressed)) = (at, pressed) {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let output = ctx.run_ui(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if in_the_pane {
+                            let pane = egui::Id::unique(("terminal-pane", id));
+                            let cell = terminal_cell_size(ui);
+                            app.ui_live_pty_terminal_pane(
+                                ui, &session, false, true, pane, 800.0, 600.0, cell, palette,
+                            );
+                        } else {
+                            app.ui_prompt_timeline(ui, palette, id);
+                        }
+                    });
+                });
+                let labels = drawn_text_rects(&output, |text| text.contains(label));
+                at = at.or(labels.first().map(egui::Rect::center));
+            }
+            assert!(at.is_some(), "{label} was not drawn");
+        };
+
+        let is_at = |rows: &[&str], prompt: &str, answer: &str| {
+            let at = rows.iter().position(|row| row.trim_end() == prompt);
+            at.is_some_and(|at| rows[at + 2].trim_end() == answer)
+        };
+        for (label, prompt, answer) in [
+            ("#59 ターン", "❯ request 58", "  answer 58, row 0"),
+            ("#58 ターン", "❯ request 57", "  answer 57, row 0"),
+            ("#60 ターン", "❯ again", "  answer 59, row 0"),
+        ] {
+            click_on(&mut app, label, false);
+            shown_402(&app, id, |rows| is_at(rows, prompt, answer));
+        }
+        app.show_prompt_turn(id, 4);
+        shown_402(&app, id, |rows| is_at(rows, "❯ again", "  answer 4, row 0"));
+        click_on(&mut app, "最新へ", true);
+        shown_402(&app, id, |rows| {
+            rows.iter().any(|row| row.contains("answer 59, row 39"))
+        });
+        let record = fs::read_to_string(&record).unwrap();
+        assert!(record.lines().all(|line| line == "click"), "{record}");
+        assert!(record.lines().count() > 20, "{record}");
+
+        app.session_prompt_turns.get_mut(&id).unwrap()[30].prompt = "gone".into();
+        app.show_prompt_turn(id, 30);
+        app.notice = None;
+        assert!(within_381(PATIENCE_381, || {
+            app.notice_lost_jump();
+            app.notice.is_some()
+        }));
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("この入力は、CLI の画面に残っている会話にありません。")
+        );
+        app.pty_terminals.shutdown_all();
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// Whoever types while the CLI is on its way has it back at once.
+#[test]
+fn jump_402_typing_ends_a_jump() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("jump-402-typing");
+    let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+    app.show_prompt_turn(session.id, 0);
+    let read = || fs::read_to_string(&record).unwrap();
+    assert!(within_381(PATIENCE_381, || read().contains("click")));
+    app.pty_terminals.write_bytes(session.id, b"x");
+    assert!(within_381(PATIENCE_381, || read().contains("typed x")));
+    thread::sleep(Duration::from_millis(1500));
+    let record = read();
+    let (_, after) = record
+        .split_once(
+            "typed x
+",
+        )
+        .unwrap();
+    // One may have been on its way.
+    assert!(after.lines().count() <= 1, "{record}");
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+// --- change 403: a pane selects the way a native terminal does ---------------
+
+/// One pane drawn by the grid's own code, with a pointer over it.
+struct MousePane403 {
+    ctx: egui::Context,
+    engine: TerminalEngine,
+    cache: TerminalGridRenderCache,
+    tracker: TerminalClickTracker,
+    grid: egui::Rect,
+    cell: egui::Vec2,
+    overlay: Option<egui::Rect>,
+    tracks: bool,
+    has_focus: bool,
+    time: f64,
+    step: f64,
+    modifiers: egui::Modifiers,
+}
+
+impl MousePane403 {
+    /// Six rows of a pane that has `rows` in all.
+    fn new(rows: usize) -> Self {
+        let mut engine = TerminalEngine::new(40, 6, 5_000, false);
+        let text: Vec<String> = (0..rows).map(|row| format!("row {row}")).collect();
+        engine.feed(text.join("\r\n").as_bytes());
+        let mut pane = Self {
+            ctx: terminal_grid_context(),
+            engine,
+            cache: TerminalGridRenderCache::default(),
+            tracker: TerminalClickTracker::default(),
+            grid: egui::Rect::NOTHING,
+            cell: egui::Vec2::ZERO,
+            overlay: None,
+            tracks: false,
+            has_focus: true,
+            time: 0.0,
+            step: 1.0 / 60.0,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pane.settle();
+        pane
+    }
+
+    /// A pane whose program asked for every motion of the mouse.
+    fn program(modes: &str) -> Self {
+        let mut pane = Self::new(6);
+        pane.engine.feed(modes.as_bytes());
+        pane.tracks = true;
+        pane
+    }
+
+    /// Lets enough time go by that the next press starts no double click.
+    fn settle(&mut self) {
+        self.tracker.forget_last_press();
+        self.time += 1.0;
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn at(&self, column: usize, row: f32) -> egui::Pos2 {
+        self.grid.min
+            + egui::vec2(
+                (column as f32 + 0.25) * self.cell.x,
+                (row + 0.5) * self.cell.y,
+            )
+    }
+
+    fn button(&self, pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: self.modifiers,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> TerminalGridInteractionOutcome {
+        self.time += self.step;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 500.0),
+            )),
+            time: Some(self.time),
+            predicted_dt: self.step as f32,
+            events: [vec![egui::Event::ModifiersChanged(self.modifiers)], events].concat(),
+            ..Default::default()
+        };
+        let palette = AppTheme::default().palette();
+        let resolved = HashMap::new();
+        let ctx = self.ctx.clone();
+        let mut outcome = None;
+        let _ = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(100.0);
+                let cell = terminal_cell_size(ui);
+                let paint = paint_terminal_grid(
+                    ui,
+                    &self.engine,
+                    egui::vec2(600.0, 6.0 * cell.y),
+                    0.0,
+                    cell,
+                    true,
+                    true,
+                    "",
+                    TerminalSearchOverlay {
+                        matches: &[],
+                        current: None,
+                        scroll_to: None,
+                        palette,
+                    },
+                    &mut TerminalLinkOverlay {
+                        resolved: &resolved,
+                        unresolved: &mut Vec::new(),
+                        palette,
+                        raw_output: None,
+                    },
+                    AppTheme::default(),
+                    &mut self.cache,
+                    palette,
+                );
+                (self.grid, self.cell) = (paint.grid_rect, cell);
+                let id = egui::Id::unique("pane-403");
+                let response = ui.interact(paint.shown, id, egui::Sense::click_and_drag());
+                outcome = Some(handle_terminal_grid_interaction(
+                    ui,
+                    &response,
+                    id.with("scrollbar"),
+                    &paint,
+                    cell,
+                    &mut self.engine,
+                    &mut self.tracker,
+                    self.modifiers,
+                    self.modifiers.alt || self.modifiers.command,
+                    self.has_focus,
+                    self.overlay,
+                    self.tracks,
+                ));
+            });
+        });
+        outcome.expect("the pane is drawn")
+    }
+
+    fn moved(&mut self, to: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.frame(vec![egui::Event::PointerMoved(to)])
+    }
+
+    fn press(&mut self, at: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.moved(at);
+        self.frame(vec![self.button(at, true)])
+    }
+
+    fn release(&mut self, at: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.frame(vec![self.button(at, false)])
+    }
+
+    /// What the program was told of a click, and whether the pane took the
+    /// keyboard.
+    fn click(&mut self, at: egui::Pos2) -> (String, bool) {
+        let down = self.press(at);
+        let up = self.release(at);
+        let told = (
+            down.reports + &up.reports,
+            down.should_focus || up.should_focus,
+        );
+        self.settle();
+        told
+    }
+
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) -> (String, bool) {
+        let frames = [self.press(from), self.moved(to), self.release(to)];
+        let focus = frames.iter().any(|frame| frame.should_focus);
+        let reports = frames.map(|frame| frame.reports).concat();
+        self.settle();
+        (reports, focus)
+    }
+
+    fn selected(&self) -> String {
+        self.engine.selected_text().unwrap_or_default()
+    }
+}
+
+fn rows_403(rows: std::ops::RangeInclusive<usize>) -> String {
+    let rows: Vec<String> = rows.map(|row| format!("row {row}")).collect();
+    rows.join("\n")
+}
+
+const SHIFT_403: egui::Modifiers = egui::Modifiers::SHIFT;
+/// What tmux asks of its client for a program that wants every motion, and for
+/// one that wants clicks and drags.
+const ALL_MOTION_403: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+const DRAGS_403: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+
+#[test]
+fn native_403_shift_click_selects_on_from_a_small_drag_far_above() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(50);
+    pane.settle();
+    // "row 4" is the first row in sight; its first three letters are dragged.
+    let (from, to) = (pane.at(0, 0.0), pane.at(3, 0.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), "row");
+
+    pane.engine.scroll_to_offset(0);
+    pane.settle();
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(20, 5.0);
+    let (told, _) = pane.click(end);
+    assert_eq!(told, "", "no program asked for the mouse");
+    assert_eq!(pane.selected(), rows_403(4..=59));
+
+    // Output that draws over it, or scrolls it, changes nothing of it.
+    pane.engine.feed(b"\x1b[2Kother\r\nmore\r\n");
+    assert!(pane.engine.has_selection());
+    assert_eq!(pane.selected(), rows_403(4..=59));
+}
+
+#[test]
+fn native_403_shift_click_selects_from_where_was_clicked() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(50);
+    pane.settle();
+    let start = pane.at(0, 1.0);
+    pane.click(start);
+    assert!(!pane.engine.has_selection(), "a click selects nothing");
+    assert_eq!(pane.selected(), "");
+
+    pane.engine.scroll_to_offset(0);
+    pane.settle();
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(20, 2.0);
+    pane.click(end);
+    assert_eq!(pane.selected(), rows_403(5..=56));
+
+    // Twice in a row is still the one gesture, and not a word.
+    let nearer = pane.at(20, 1.0);
+    for _ in 0..2 {
+        pane.press(nearer);
+        pane.release(nearer);
+    }
+    assert_eq!(pane.selected(), rows_403(5..=55));
+
+    // A plain click lets go of it and is where the next one starts.
+    pane.modifiers = egui::Modifiers::NONE;
+    let start = pane.at(0, 4.0);
+    pane.click(start);
+    assert_eq!(pane.selected(), "");
+    pane.modifiers = SHIFT_403;
+    let before = pane.at(0, 2.0);
+    pane.click(before);
+    assert_eq!(pane.selected(), rows_403(56..=57));
+}
+
+#[test]
+fn native_403_shift_drag_goes_on_from_the_selection() {
+    let mut pane = MousePane403::new(6);
+    let (from, to) = (pane.at(0, 1.0), pane.at(3, 1.0));
+    pane.drag(from, to);
+    pane.modifiers = SHIFT_403;
+    let (from, to) = (pane.at(20, 2.0), pane.at(20, 4.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), rows_403(1..=4));
+}
+
+#[test]
+fn native_403_shift_click_moves_the_near_end() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let engine_with = |ty, from: (i32, usize), to: (i32, usize)| {
+        let mut engine = TerminalEngine::new(20, 5, 100, false);
+        engine.feed(b"aa bb cc\r\ndd ee ff\r\ngg hh ii\r\njj kk ll\r\nmm nn oo");
+        engine.start_selection(Point::new(Line(from.0), Column(from.1)), Side::Left, ty);
+        engine.update_selection(Point::new(Line(to.0), Column(to.1)), Side::Right);
+        engine.finish_selection();
+        engine
+    };
+    let extended = |mut engine: TerminalEngine, line: i32, column: usize, side: Side| {
+        assert!(engine.extend_selection(Point::new(Line(line), Column(column)), side));
+        engine.finish_selection();
+        assert!(engine.has_pinned_selection());
+        engine.selected_text().unwrap_or_default()
+    };
+    let simple = SelectionType::Simple;
+    for (from, to) in [((1, 3), (2, 4)), ((2, 4), (1, 3))] {
+        let made = || engine_with(simple, from, to);
+        // The end that is dragged backwards has its sides the other way round.
+        let whole = if from.0 < to.0 {
+            "ee ff\ngg hh"
+        } else {
+            "e ff\ngg h"
+        };
+        assert_eq!(made().selected_text().as_deref(), Some(whole), "{from:?}");
+        let end = &whole[whole.find('\n').unwrap()..];
+        assert_eq!(
+            extended(made(), 0, 3, Side::Left),
+            format!("bb cc\ndd ee ff{end}"),
+            "above {from:?}"
+        );
+        let start = &whole[..whole.find('\n').unwrap()];
+        assert_eq!(
+            extended(made(), 3, 1, Side::Right),
+            format!("{start}\ngg hh ii\njj"),
+            "below {from:?}"
+        );
+    }
+    // Within it, the end that was dragged moves.
+    let forward = engine_with(simple, (1, 3), (3, 4));
+    assert_eq!(extended(forward, 2, 1, Side::Right), "ee ff\ngg");
+    let backward = engine_with(simple, (3, 5), (1, 3));
+    assert_eq!(extended(backward, 2, 3, Side::Left), "hh ii\njj kk");
+    // Whole lines stay whole lines, and a block stays a block.
+    let lines = engine_with(SelectionType::Lines, (1, 3), (1, 3));
+    assert_eq!(extended(lines, 2, 4, Side::Right), "dd ee ff\ngg hh ii\n");
+    let block = engine_with(SelectionType::Block, (0, 0), (1, 1));
+    assert_eq!(extended(block, 2, 4, Side::Right), "aa bb\ndd ee\ngg hh");
+
+    let mut nothing = TerminalEngine::new(20, 5, 100, false);
+    assert!(!nothing.extend_selection(Point::new(Line(0), Column(0)), Side::Left));
+}
+
+#[test]
+fn native_403_the_place_of_a_click_follows_its_text() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut history: Vec<String> = (0..40).map(|row| format!("old {row}")).collect();
+    let mut engine = TerminalEngine::new_live(24, 4);
+    assert!(engine.replace_history((24, 4), 40, history_381(&history, 5_000, 24)));
+    let anchor = Point::new(Line(-30), Column(0));
+    engine.start_pinned_selection(anchor, Side::Left, SelectionType::Simple);
+    history.extend((0..7).map(|row| format!("new {row}")));
+    assert!(engine.replace_history((24, 4), 47, history_381(&history, 5_000, 24)));
+    let end = Point::new(Line(-36), Column(5));
+    assert!(engine.extend_selection(end, Side::Right));
+    engine.finish_selection();
+    assert_eq!(engine.selected_text().as_deref(), Some("old 10\nold 11"));
+}
+
+#[test]
+fn native_403_a_drag_past_the_edge_scrolls_as_fast_at_any_frame_rate() {
+    let scrolled = |frames_per_second: f64, rows_past: f32, down: bool| {
+        let mut pane = MousePane403::new(1_000);
+        pane.step = 1.0 / frames_per_second;
+        let from = if down { 900 } else { 0 };
+        pane.engine.scroll_to_offset(from);
+        let start = pane.at(0, 2.0);
+        pane.press(start);
+        let past = if down { 5.5 } else { -0.5 };
+        let sign = if down { 1.0 } else { -1.0 };
+        let held = pane.at(20, past + sign * (rows_past - 0.5));
+        for _ in 0..frames_per_second as usize {
+            pane.moved(held);
+        }
+        let rows = pane.engine.display_offset().abs_diff(from);
+        let selected = pane.selected().lines().count();
+        assert!(
+            (rows..=rows + 6).contains(&selected),
+            "what scrolled by is selected: {selected} of {rows}"
+        );
+        pane.release(held);
+        rows as f32
+    };
+    let slow = scrolled(60.0, 1.0, true);
+    assert!((24.0..=36.0).contains(&slow), "{slow} rows in a second");
+    let fast_screen = scrolled(120.0, 1.0, true);
+    assert!((slow - fast_screen).abs() <= 3.0, "{slow} {fast_screen}");
+    let up = scrolled(60.0, 1.0, false);
+    assert!((slow - up).abs() <= 3.0, "{slow} {up}");
+    let further = scrolled(60.0, 4.0, true);
+    assert!(further > 3.0 * slow, "{slow} {further}");
+}
+
+#[test]
+fn native_403_a_drag_goes_on_over_the_button_at_the_corner() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(30);
+    pane.settle();
+    let corner = egui::Rect::from_min_max(pane.at(10, 3.5), pane.at(38, 8.0));
+    pane.overlay = Some(corner);
+    let start = pane.at(0, 1.0);
+    pane.press(start);
+    let below = pane.at(20, 7.0);
+    for _ in 0..30 {
+        pane.moved(below);
+    }
+    let offset = pane.engine.display_offset();
+    assert!(offset < 25, "it scrolls under the button: {offset}");
+    pane.release(below);
+    let selected = pane.selected();
+    assert!(selected.starts_with("row 25\n"), "{selected}");
+
+    // The drag is over: the pointer alone neither scrolls nor selects.
+    for _ in 0..30 {
+        pane.moved(below);
+    }
+    assert_eq!(pane.engine.display_offset(), offset);
+    assert_eq!(pane.selected(), selected);
+
+    // One that begins on the button is not the text's.
+    let (from, to) = (pane.at(20, 4.0), pane.at(0, 1.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), selected);
+}
+
+#[test]
+fn native_403_a_program_that_tracks_the_mouse_gets_the_drag() {
+    for modes in [ALL_MOTION_403, DRAGS_403] {
+        let mut pane = MousePane403::program(modes);
+        let start = pane.at(2, 1.0);
+        pane.moved(start);
+        assert_eq!(
+            pane.frame(vec![pane.button(start, true)]).reports,
+            "\x1b[<0;3;2M"
+        );
+        // Within the cell nothing is said, past the edge the last row is.
+        assert_eq!(pane.moved(start + egui::vec2(1.0, 1.0)).reports, "");
+        let next = pane.at(3, 1.0);
+        assert_eq!(pane.moved(next).reports, "\x1b[<32;4;2M");
+        let below = pane.at(300, 30.0);
+        assert_eq!(pane.moved(below).reports, "\x1b[<32;40;6M");
+        let above = pane.at(5, -20.0);
+        assert_eq!(pane.moved(above).reports, "\x1b[<32;6;1M");
+        assert_eq!(pane.engine.display_offset(), 0);
+        let end = pane.at(7, 3.0);
+        assert_eq!(pane.release(end).reports, "\x1b[<32;8;4M\x1b[<0;8;4m");
+        assert_eq!(pane.selected(), "", "the program draws its own");
+        assert_eq!(pane.frame(Vec::new()).reports, "");
+    }
+}
+
+#[test]
+fn native_403_a_program_gets_every_click_once() {
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    let at = pane.at(4, 2.0);
+    let click = "\x1b[<0;5;3M\x1b[<0;5;3m";
+    pane.moved(at);
+    // Both ends of a click in one frame, and two clicks in one.
+    let once = vec![pane.button(at, true), pane.button(at, false)];
+    assert_eq!(pane.frame(once.clone()).reports, click);
+    pane.settle();
+    let twice = [once.clone(), once].concat();
+    assert_eq!(pane.frame(twice).reports, click.repeat(2));
+    pane.settle();
+
+    // A pane that was out of sight when the button came up says so later.
+    pane.press(at);
+    pane.time += pane.step;
+    let _ = pane.ctx.run_ui(
+        egui::RawInput {
+            time: Some(pane.time),
+            events: vec![pane.button(at, false)],
+            ..Default::default()
+        },
+        |_| {},
+    );
+    assert_eq!(pane.frame(Vec::new()).reports, "\x1b[<0;5;3m");
+    assert_eq!(pane.frame(Vec::new()).reports, "");
+}
+
+#[test]
+fn native_403_shift_click_reaches_the_program_and_shift_drag_does_not() {
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(9, 4.0);
+    assert_eq!(pane.press(end).reports, "", "it may become a drag");
+    assert_eq!(pane.release(end).reports, "\x1b[<4;10;5M\x1b[<4;10;5m");
+    assert_eq!(pane.selected(), "");
+    pane.settle();
+
+    // A drag with Shift is the pane's own selection, each a new one.
+    for row in [1, 3] {
+        let (from, to) = (pane.at(0, row as f32), pane.at(20, row as f32));
+        assert_eq!(pane.drag(from, to).0, "");
+        assert_eq!(pane.selected(), rows_403(row..=row));
+        assert!(pane.engine.has_pinned_selection());
+    }
+    // Then a Shift+click goes on from that, and says nothing to the program.
+    let end = pane.at(20, 5.0);
+    assert_eq!(pane.click(end).0, "");
+    assert_eq!(pane.selected(), rows_403(3..=5));
+
+    // The program's own click lets go of the pane's selection.
+    pane.modifiers = egui::Modifiers::NONE;
+    let at = pane.at(4, 2.0);
+    assert_eq!(pane.click(at).0, "\x1b[<0;5;3M\x1b[<0;5;3m");
+    assert!(!pane.engine.has_selection());
+}
+
+#[test]
+fn native_403_what_stays_the_panes_own_over_a_program() {
+    let from_to = |pane: &MousePane403| (pane.at(0, 1.0), pane.at(20, 2.0));
+    let pane_selects = |mut pane: MousePane403, what: &str| {
+        let (from, to) = from_to(&pane);
+        assert_eq!(pane.drag(from, to).0, "", "{what}");
+        assert!(pane.engine.has_selection(), "{what}");
+        assert_eq!(pane.click(from).0, "", "{what}");
+    };
+    // tmux's own `mouse on` asks for drags over a shell too, and a program's
+    // wish is known before tmux passes it on.
+    let mut shell = MousePane403::program(DRAGS_403);
+    shell.tracks = false;
+    pane_selects(shell, "tmux asked and the program did not");
+    pane_selects(MousePane403::program(""), "tmux has yet to ask");
+    let mut option = MousePane403::program(ALL_MOTION_403);
+    option.modifiers = egui::Modifiers::ALT;
+    pane_selects(option, "a block with ⌥");
+    let mut back = MousePane403::new(60);
+    back.engine.feed(ALL_MOTION_403.as_bytes());
+    back.tracks = true;
+    back.engine.scroll_to_offset(20);
+    pane_selects(back, "the pane's own history");
+}
+
+#[test]
+fn native_403_the_click_that_gives_the_keyboard_presses_nothing() {
+    let mut pane = MousePane403::program(DRAGS_403);
+    let (from, to) = (pane.at(2, 1.0), pane.at(6, 3.0));
+    pane.has_focus = false;
+    for modifiers in [egui::Modifiers::NONE, SHIFT_403] {
+        pane.modifiers = modifiers;
+        assert_eq!(pane.click(from), (String::new(), true));
+    }
+    // A drag is meant for the program from where it began.
+    pane.modifiers = egui::Modifiers::NONE;
+    let whole = "\x1b[<0;3;2M\x1b[<32;7;4M\x1b[<0;7;4m";
+    assert_eq!(pane.drag(from, to), (whole.to_owned(), true));
+
+    // The pane kept the keyboard while another window was in front.
+    pane.has_focus = true;
+    pane.moved(from);
+    let mut told = String::new();
+    for event in [
+        egui::Event::WindowFocused(true),
+        pane.button(from, true),
+        pane.button(from, false),
+    ] {
+        told += &pane.frame(vec![event]).reports;
+    }
+    assert_eq!(told, "", "the click only brought the window to the front");
+    pane.settle();
+    assert_eq!(pane.click(from).0, "\x1b[<0;3;2M\x1b[<0;3;2m");
+}
+
+#[test]
+fn native_403_only_a_program_that_asked_hears_of_the_pointer_alone() {
+    let (here, there) = ((4, 2.0), (5, 2.0));
+    let hover = |pane: &mut MousePane403| {
+        let (a, b) = (pane.at(here.0, here.1), pane.at(there.0, there.1));
+        let near = b + egui::vec2(1.0, 0.0);
+        [a, b, near].map(|pos| pane.moved(pos).hover).concat()
+    };
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    assert_eq!(hover(&mut pane), "\x1b[<35;5;3M\x1b[<35;6;3M");
+    assert_eq!(pane.frame(Vec::new()).hover, "");
+    let outside = pane.at(4, 30.0);
+    assert_eq!(pane.moved(outside).hover, "");
+    pane.has_focus = false;
+    assert_eq!(hover(&mut pane), "", "another pane has the keyboard");
+    assert_eq!(hover(&mut MousePane403::program(DRAGS_403)), "");
+}
+
+/// The pointer comes back over the pane from the card it clicked, and the CLI
+/// goes on to that card's prompt (change 402).
+#[test]
+fn native_403_the_pointer_alone_ends_no_jump() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("native-403-jump");
+    let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+    let id = session.id;
+    let palette = app.store.theme.palette();
+    let ctx = terminal_grid_context();
+    let pane = egui::Id::unique(("terminal-pane", id));
+    let told = |what: &str| {
+        let record = fs::read_to_string(&record).unwrap();
+        record.lines().filter(|line| *line == what).count()
+    };
+    let mut time = 0.0;
+    let mut point = |app: &mut OperonApp| {
+        time += 0.05;
+        let x = 100.0 + (time * 800.0) as f32 % 400.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            time: Some(time),
+            events: vec![egui::Event::PointerMoved(egui::pos2(x, 100.0))],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let cell = terminal_cell_size(ui);
+                app.ui_live_pty_terminal_pane(
+                    ui, &session, false, true, pane, 800.0, 600.0, cell, palette,
+                );
+            });
+        });
+    };
+    app.terminal_focus_request = Some(id);
+    assert!(within_381(PATIENCE_381, || {
+        point(&mut app);
+        told("hover") > 0
+    }));
+    app.show_prompt_turn(id, 0);
+    assert!(within_381(PATIENCE_381, || told("click") > 0));
+    let (hovers, clicks) = (told("hover"), told("click"));
+    assert!(within_381(PATIENCE_381, || {
+        point(&mut app);
+        told("hover") > hovers
+    }));
+    shown_402(&app, id, |rows| {
+        rows.iter().any(|row| row.trim_end() == "❯ request 0")
+    });
+    assert!(told("click") > clicks + 1, "it was there already");
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not() {
+    if !tool_available("tmux") {
+        return;
+    }
+    struct Panes(Vec<String>);
+    impl Drop for Panes {
+        fn drop(&mut self) {
+            self.0.iter().for_each(|name| kill_tmux_session(name));
+        }
+    }
+    let name = |kind: &str| format!("operon-native403-{kind}-{}", Uuid::new_v4().simple());
+    let panes = Panes(vec![name("program"), name("shell")]);
+    // It writes what it reads, so its screen tells what it was sent.
+    let tracks = r"stty raw -echo; printf '\033[?1049h\033[?1003h\033[?1006hready '; exec cat -v";
+    let reads = r"printf 'first line\r\nsecond line\r\nready '; exec cat -v";
+    for (name, command) in panes.0.iter().zip([tracks, reads]) {
+        start_tmux_agent_session(name, Path::new("/tmp"), command, &[]).unwrap();
+        let mouse = ["set-option", "-t", name, "mouse", "on"];
+        assert!(tmux_command().args(mouse).status().unwrap().success());
+    }
+
+    let root = temporary_directory("native-403");
+    let mut app = test_app(root.join("store.json"));
+    let ctx = terminal_grid_context();
+    let mut time = 0.0;
+    let palette = app.store.theme.palette();
+    let mut told = Vec::new();
+    for (index, name) in panes.0.iter().enumerate() {
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.tmux_name = name.clone();
+        let id = session.id;
+        app.store.sessions.push(session.clone());
+        app.pty_terminals
+            .attach_live_sync_for_test(id, name, (80, 24))
+            .unwrap();
+        let terminal_id = egui::Id::unique(("terminal-pane", id));
+        app.terminal_focus_request = Some(id);
+        let mut frame = |app: &mut OperonApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 500.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let cell = terminal_cell_size(ui);
+                    app.ui_live_pty_terminal_pane(
+                        ui,
+                        &session,
+                        false,
+                        true,
+                        terminal_id,
+                        800.0,
+                        400.0,
+                        cell,
+                        palette,
+                    );
+                });
+            });
+        };
+        let program = index == 0;
+        type Frame<'a> = &'a mut dyn FnMut(&mut OperonApp, Vec<egui::Event>);
+        let wait = |app: &mut OperonApp, frame: Frame, done: &dyn Fn(&OperonApp, &str) -> bool| {
+            let mut text = String::new();
+            let there = within_381(PATIENCE_381, || {
+                frame(app, Vec::new());
+                text = app.pty_terminals.plain_text(id).unwrap_or_default();
+                done(app, &text)
+            });
+            assert!(there, "pane {index} never got there: {text:?}");
+            text
+        };
+        wait(&mut app, &mut frame, &|app, text| {
+            text.contains("ready") && app.pty_terminals.program_tracks_mouse(id) == program
+        });
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (from, to) = (egui::pos2(60.0, 30.0), egui::pos2(300.0, 60.0));
+        frame(&mut app, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut app, vec![button(from, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut app, vec![button(to, false)]);
+        // The end of what was sent: what is typed next comes after it.
+        app.pty_terminals.write_bytes(id, b"END\r");
+        let text = wait(&mut app, &mut frame, &|_, text| text.contains("END"));
+        let mode = ["display-message", "-p", "-t", name, "#{pane_in_mode}"];
+        let mode = tmux_command().args(mode).output().unwrap().stdout;
+        assert_eq!(String::from_utf8_lossy(&mode).trim(), "0", "pane {index}");
+        let selected = app.pty_terminals.selected_text(id).is_some();
+        told.push((
+            text.contains("^[[<0;") && text.contains("^[[<32;"),
+            selected,
+        ));
+    }
+    assert_eq!(told, [(true, false), (false, true)]);
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(root).ok();
+}

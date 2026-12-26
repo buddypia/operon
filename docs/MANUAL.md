@@ -281,7 +281,12 @@ work. Drag across terminal output to select text (double-click selects a word,
 triple-click selects a line, and ⌥-drag selects a rectangular block), then copy
 with ⌘C or use the right-click menu to Copy, Copy All, or Paste (live panes);
 finished sessions with retained output support selection and copying the same
-way. Scrollback is up to 5,000 lines in the app (`tmux` itself keeps 50,000),
+way. To select more than one screen, drag over a little text (or click), scroll,
+and Shift-click where the selection should end, or drag past the pane's top or
+bottom edge and it scrolls as it selects. A CLI that handles the mouse itself,
+such as Claude Code's full-screen view or Codex, gets your clicks and drags and
+does the selecting, scrolling and copying; Shift-drag selects in Operon instead.
+Scrollback is up to 5,000 lines in the app (`tmux` itself keeps 50,000),
 navigable with the wheel or the right-edge scrollbar, and **Latest** jumps to the
 newest line. The side panel opens to the right of the
 terminal (fold it with its arrow or ⌥⌘B, reopen with **Show side panel** or
