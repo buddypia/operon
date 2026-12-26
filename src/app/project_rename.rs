@@ -4,6 +4,7 @@ pub(crate) enum ProjectHeadingMenuAction {
     StartSession,
     Rename,
     ResetName,
+    Appearance,
     AddProject,
     /// Into a group, or out of one with `None` (change 353).
     Regroup(Option<Uuid>),
@@ -124,6 +125,18 @@ pub(crate) fn ui_project_heading_menu(
         action = Some(ProjectHeadingMenuAction::ResetName);
         ui.close();
     }
+    if menu_item(
+        ui,
+        palette,
+        ICON_APPEARANCE,
+        tr("アイコンと色を変更…"),
+        false,
+    )
+    .clicked()
+    {
+        action = Some(ProjectHeadingMenuAction::Appearance);
+        ui.close();
+    }
     if let Some(choice) = OperonApp::ui_project_group_items(ui, palette, groups, in_group) {
         action = Some(ProjectHeadingMenuAction::Regroup(choice));
     }
@@ -236,10 +249,26 @@ impl OperonApp {
         let mut remove_requested = false;
         let mut rename_requested = false;
         let mut reset_name_requested = false;
+        let mut appearance_requested = false;
         let mut rename_finished = None;
         let renaming_here =
             self.renaming_project == Some(project.id) && self.project_rename_in_detail;
         ui.horizontal(|ui| {
+            let appearance = self.item_appearance(project.id);
+            if self
+                .ui_item_icon_badge(
+                    ui,
+                    palette,
+                    &appearance,
+                    PROJECT_DETAIL_ICON_SIZE,
+                    false,
+                    true,
+                )
+                .clicked()
+            {
+                appearance_requested = true;
+            }
+            ui.add_space(SPACE_XS);
             let max_title_width = (ui.available_width() - 200.0).max(160.0);
             ui.vertical(|ui| {
                 ui.set_max_width(max_title_width);
@@ -283,6 +312,18 @@ impl OperonApp {
                             reset_name_requested = true;
                             ui.close();
                         }
+                        if menu_item(
+                            ui,
+                            palette,
+                            ICON_APPEARANCE,
+                            tr("アイコンと色を変更…"),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            appearance_requested = true;
+                            ui.close();
+                        }
                     });
                 }
                 ui.label(
@@ -306,6 +347,10 @@ impl OperonApp {
                 {
                     rename_requested = true;
                 }
+                if icon_button(ui, palette, ICON_APPEARANCE, tr("アイコンと色を変更")).clicked()
+                {
+                    appearance_requested = true;
+                }
             });
         });
         ui.add_space(SPACE_MD);
@@ -321,6 +366,13 @@ impl OperonApp {
         }
         if reset_name_requested {
             self.reset_project_name_to_folder(project.id);
+        }
+        if appearance_requested {
+            self.open_appearance_picker(
+                project.id,
+                AppearanceTargetKind::Project,
+                project.name.clone(),
+            );
         }
         if remove_requested {
             self.pending_project_removal = Some(project.id);

@@ -1,4 +1,9 @@
 use crate::prelude::*;
+use crate::{
+    ItemIcon, ProjectAppearanceStore, CUSTOM_ICONS_DIRECTORY, CUSTOM_ICON_MAX_DIMENSION,
+    CUSTOM_ICON_NORMALIZED_SIZE, CUSTOM_ICON_UPLOAD_MAX_BYTES, PROJECT_APPEARANCE_FILE_MAX_BYTES,
+    PROJECT_APPEARANCE_FILE_NAME,
+};
 use std::hash::{Hash, Hasher};
 
 #[inline]
@@ -849,4 +854,164 @@ pub(crate) fn with_set_aside_notice(notice: Option<String>, aside: &Path) -> Opt
         Some(existing) => format!("{existing} {warning}"),
         None => warning,
     })
+}
+
+/// Path to `project-appearance.json` beside `store-v2.json` (change 406).
+pub(crate) fn project_appearance_path(data_file: &Path) -> PathBuf {
+    data_file
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(PROJECT_APPEARANCE_FILE_NAME)
+}
+
+/// Directory beside `store-v2.json` storing normalized custom uploaded icons.
+pub(crate) fn custom_icons_directory(data_file: &Path) -> PathBuf {
+    data_file
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(CUSTOM_ICONS_DIRECTORY)
+}
+
+/// Accepts only flat, safe ASCII `.png` file names inside `custom-icons/`.
+pub(crate) fn is_safe_custom_icon_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name.len() <= 80
+        && name.ends_with(".png")
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub(crate) fn load_project_appearance_reporting(
+    data_file: &Path,
+) -> (ProjectAppearanceStore, Option<PathBuf>) {
+    let path = project_appearance_path(data_file);
+    let (loaded, aside) = read_sidecar_or_set_aside::<ProjectAppearanceStore>(
+        &path,
+        PROJECT_APPEARANCE_FILE_MAX_BYTES,
+    );
+    (loaded.unwrap_or_default(), aside)
+}
+
+pub(crate) fn save_project_appearance(
+    data_file: &Path,
+    store: &ProjectAppearanceStore,
+) -> Result<()> {
+    let path = project_appearance_path(data_file);
+    let json = serde_json::to_vec_pretty(store)?;
+    crate::store::write_file_atomically(&path, &json)?.accept_best_effort_dir_sync();
+    Ok(())
+}
+
+pub(crate) fn load_custom_icon_bytes_map(
+    data_file: &Path,
+    store: &ProjectAppearanceStore,
+) -> HashMap<String, Vec<u8>> {
+    let dir = custom_icons_directory(data_file);
+    let mut map = HashMap::new();
+    for item in store.items.values() {
+        let Some(ItemIcon::Custom(name)) = &item.icon else {
+            continue;
+        };
+        if !is_safe_custom_icon_file_name(name) || map.contains_key(name) {
+            continue;
+        }
+        let path = dir.join(name);
+        let Ok(file) = fs::File::open(&path) else {
+            continue;
+        };
+        let mut raw = Vec::new();
+        if file
+            .take(CUSTOM_ICON_UPLOAD_MAX_BYTES.saturating_add(1))
+            .read_to_end(&mut raw)
+            .is_ok()
+            && (raw.len() as u64) <= CUSTOM_ICON_UPLOAD_MAX_BYTES
+            && !raw.is_empty()
+        {
+            map.insert(name.clone(), raw);
+        }
+    }
+    map
+}
+
+/// Reads an image file (PNG/JPEG/WebP/GIF, <= 10 MiB), center-crops it to a
+/// square, resizes to 128×128, applies an antialiased rounded-square alpha
+/// mask matching bundled icons, and returns encoded PNG bytes.
+pub(crate) fn read_and_normalize_custom_icon(source: &Path) -> Result<Vec<u8>> {
+    let file = fs::File::open(source)?;
+    let mut raw = Vec::new();
+    file.take(CUSTOM_ICON_UPLOAD_MAX_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)?;
+    if (raw.len() as u64) > CUSTOM_ICON_UPLOAD_MAX_BYTES {
+        anyhow::bail!(tr("画像ファイルは 10 MB 以下にしてください。"));
+    }
+    let decoded = image::load_from_memory(&raw).map_err(|_| {
+        anyhow!(tr(
+            "対応していない画像形式です（PNG / JPEG / WebP / GIF）。"
+        ))
+    })?;
+    let (w, h) = (decoded.width(), decoded.height());
+    if w == 0 || h == 0 || w > CUSTOM_ICON_MAX_DIMENSION || h > CUSTOM_ICON_MAX_DIMENSION {
+        anyhow::bail!(tr("画像のサイズが大きすぎます。"));
+    }
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    let cropped = decoded.crop_imm(x, y, side, side);
+    let mut rgba = cropped
+        .resize_exact(
+            CUSTOM_ICON_NORMALIZED_SIZE,
+            CUSTOM_ICON_NORMALIZED_SIZE,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .into_rgba8();
+    apply_rounded_square_mask(&mut rgba, 28.6);
+    let mut out = Vec::new();
+    let dynamic = image::DynamicImage::ImageRgba8(rgba);
+    dynamic.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)?;
+    Ok(out)
+}
+
+fn apply_rounded_square_mask(img: &mut image::RgbaImage, radius: f32) {
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let half_w = w * 0.5;
+    let half_h = h * 0.5;
+    let inner_w = (half_w - radius).max(0.0);
+    let inner_h = (half_h - radius).max(0.0);
+    for (px, py, pixel) in img.enumerate_pixels_mut() {
+        let dx = (px as f32 + 0.5 - half_w).abs() - inner_w;
+        let dy = (py as f32 + 0.5 - half_h).abs() - inner_h;
+        let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
+        let inside = dx.max(dy).min(0.0);
+        let sdf = outside + inside - radius;
+        let coverage = (0.5 - sdf).clamp(0.0, 1.0);
+        let next_alpha = (f32::from(pixel[3]) * coverage).round().clamp(0.0, 255.0) as u8;
+        pixel[3] = next_alpha;
+    }
+}
+
+pub(crate) fn save_custom_icon_bytes(
+    data_file: &Path,
+    item_id: Uuid,
+    png_bytes: &[u8],
+) -> Result<String> {
+    let dir = custom_icons_directory(data_file);
+    fs::create_dir_all(&dir)?;
+    let digest = sha256_hex(png_bytes);
+    let file_name = format!("{}-{}.png", item_id.simple(), &digest[..8]);
+    let path = dir.join(&file_name);
+    crate::store::write_file_atomically(&path, png_bytes)?.accept_best_effort_dir_sync();
+    Ok(file_name)
+}
+
+pub(crate) fn remove_custom_icon_file(data_file: &Path, file_name: &str) {
+    if !is_safe_custom_icon_file_name(file_name) {
+        return;
+    }
+    let path = custom_icons_directory(data_file).join(file_name);
+    let _ = fs::remove_file(path);
 }

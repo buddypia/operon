@@ -7422,6 +7422,7 @@ impl OperonApp {
         let mut remove_from = None;
         let mut rename_project = None;
         let mut reset_project_name = None;
+        let mut edit_appearance = None;
         let mut project_rename_finished = None;
         let mut move_to: Option<(Uuid, Uuid)> = None;
         let mut regroup = None;
@@ -7507,7 +7508,8 @@ impl OperonApp {
                             let heading = ui.horizontal(|ui| {
                                 // The app's button padding makes a 14px
                                 // icon 25px tall; the heading is 24.
-                                ui.spacing_mut().button_padding.y = SPACE_XS;
+                                ui.spacing_mut().button_padding = egui::vec2(SPACE_XS, SPACE_XS);
+                                ui.spacing_mut().item_spacing.x = SPACE_XS;
                                 let (icon, tip) = if filtering {
                                     (ICON_DISCLOSURE_OPEN, tr("フィルタ中はすべて表示されます"))
                                 } else if unfolded {
@@ -7519,6 +7521,7 @@ impl OperonApp {
                                 {
                                     fold = Some(project_id);
                                 }
+                                if self.ui_project_heading_icon(ui, palette, project_id, project.unsorted) { edit_appearance = Some((project_id, project.name.clone())); }
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -7664,6 +7667,7 @@ impl OperonApp {
                                                             Some(ProjectHeadingMenuAction::ResetName) => {
                                                                 reset_project_name = Some(project_id);
                                                             }
+                                                            Some(ProjectHeadingMenuAction::Appearance) => edit_appearance = Some((project_id, project.name.clone())),
                                                             Some(ProjectHeadingMenuAction::AddProject) => {
                                                                 column_add = Some(ColumnAdd::Project);
                                                             }
@@ -7702,6 +7706,7 @@ impl OperonApp {
                             });
                             let heading = heading.response.rect.expand2(egui::vec2(SPACE_XS, 1.0));
                             self.mark_column_heading(ui, heading, selected, project_id);
+                            if !project.unsorted { paint_heading_color_bar(ui, heading, self.item_appearance(project_id).color, palette); }
                             // A folded project is its heading alone: the
                             // rule parts a heading from its rows.
                             if !unfolded {
@@ -8084,6 +8089,9 @@ impl OperonApp {
         }
         if let Some(project) = reset_project_name {
             self.reset_project_name_to_folder(project);
+        }
+        if let Some((id, name)) = edit_appearance {
+            self.open_appearance_picker(id, AppearanceTargetKind::Project, name);
         }
         if let Some(project) = fold {
             self.toggle_project_fold(project);

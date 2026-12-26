@@ -20,6 +20,8 @@ pub(crate) mod meter_view;
 pub(crate) mod model_picker;
 mod panicked_job;
 pub(crate) mod ports_view;
+pub(crate) mod project_appearance;
+pub(crate) use project_appearance::*;
 pub(crate) mod project_groups;
 pub(crate) use project_groups::*;
 pub(crate) mod project_rename;
@@ -791,6 +793,7 @@ pub(crate) struct OperonApp {
     /// Which logins are registered, and which session ran under which. Beside
     /// the store rather than in it, because the store is a paused surface.
     pub(crate) accounts: AgentAccounts,
+    pub(crate) appearance: ProjectAppearanceRuntime,
     /// The restore currently on screen. `Some` puts the modal up; sending it to
     /// the background clears this and leaves the import thread alone, so the
     /// result still arrives in the ordinary notice.
@@ -1330,6 +1333,8 @@ impl OperonApp {
         let setup_trust = load_setup_trust(&data_file);
         let (session_arrangement, aside) = load_session_arrangement_reporting(&data_file);
         set_aside.extend(aside);
+        let (appearance, aside) = ProjectAppearanceRuntime::load(&data_file);
+        set_aside.extend(aside);
         for aside in set_aside {
             notice = with_set_aside_notice(notice, &aside);
         }
@@ -1486,6 +1491,7 @@ impl OperonApp {
             brief_notice: None,
             keymap,
             accounts,
+            appearance,
             restore_progress: None,
             launch_progress: None,
             launch_sheet_open: false,
@@ -1651,6 +1657,7 @@ impl OperonApp {
         app.reopen_exited_workspace_tabs_on_load();
         app.reopen_lost_workspace_tabs_on_load();
         app.saved_workspace_layout = app.workspace_layout_snapshot();
+        app.sync_project_appearances();
         app
     }
 
@@ -5005,6 +5012,9 @@ impl OperonApp {
             self.store = previous_store;
             return;
         }
+        if imported > 0 {
+            self.sync_project_appearances();
+        }
         if let Some(first) = first {
             self.show_added_project(first);
         }
@@ -5073,6 +5083,7 @@ impl OperonApp {
             self.store = previous_store;
             return;
         }
+        self.remove_item_appearance(project_id);
         // Capture this before select_project clears selected_session: project
         // selection follows terminal focus as well as the project detail.
         let selected_removed = self
@@ -7475,6 +7486,7 @@ impl eframe::App for OperonApp {
         self.ui_folder_picker(ctx);
         self.ui_broadcast_sheet(ctx);
         self.ui_idle_stop_sheet(ctx);
+        self.ui_appearance_picker(ctx);
         self.ui_restore_modal(ctx);
         self.ui_launch_modal(ctx);
         self.ui_land_worktree_modal(ctx, palette);
