@@ -10,7 +10,7 @@ corner offers.
 │ ⠿ プロジェクト別セッション 7 件   履歴 │
 │ [すべて 7] 要対応 実行中 待機中 4 終… │
 │ ───────────────────────────────────── │
-│ ▭ design-lookbook  3 件          [＋] │  ← 12px name, smaller than titles
+│ ▭ example-gallery  3 件          [＋] │  ← 12px name, smaller than titles
 │                                       │
 │ ● 계속                        ··· 12時│  ← time cut at the edge
 │   Codex · 終了 · main                 │
@@ -18,7 +18,7 @@ corner offers.
 │ ● 계속                        ··· 12時│
 │   Claude · 終了 · main                │
 │                                       │
-│ ● design-lookbook · Antigravity ··· 1…│
+│ ● example-gallery · Antigravity ··· 1…│
 │   Antigravity · 待機中 · main         │
 │                                       │
 │ ▭ EmbeddingGemma2-ultrafast  1 件 [＋]│
@@ -35,14 +35,14 @@ corner offers.
 │                                         the column
 │ ───────────────────────────────────── │
 │ ╭───────────────────────────────────╮ │
-│ │ ▭ design-lookbook  3 件      [＋] │ │  ← 15px strong, text_strong
+│ │ ▭ example-gallery  3 件      [＋] │ │  ← 15px strong, text_strong
 │ │ ● 계속                12時間前 ···│ │
 │ │   Codex · 終了 · main             │ │
 │ │ ───────────────────────────────── │ │  ← border_subtle rule
 │ │ ● 계속                12時間前 ···│ │
 │ │   Claude · 終了 · main            │ │
 │ │ ───────────────────────────────── │ │
-│ │ ● design-lookbook ·…  [■][✕] ···│ │  ← selected (row_selected fill) or hovered, running
+│ │ ● example-gallery ·…  [■][✕] ···│ │  ← selected (row_selected fill) or hovered, running
 │ │   Antigravity · 待機中 · main     │ │
 │ ╰───────────────────────────────────╯ │
 │ ╭───────────────────────────────────╮ │

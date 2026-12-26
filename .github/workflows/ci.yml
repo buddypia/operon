@@ -30,11 +30,17 @@ name: CI
 #
 # Change 388 also runs the relay's and the phone package's own tests, which no
 # workflow had run.
+#
+# Change 400: outside-pr.yml calls these same jobs for a pull request from a
+# fork, whose pushes start nothing here. The event is `pull_request` then, with
+# the fork's read-only token. `package` also runs when a person starts this
+# workflow on a branch, so a change to the packaging is tried before it lands.
 
 on:
   push:
     branches: [main, 'feature/**', 'fix/**', 'hotfix/**', 'docs/**', 'refactor/**', 'chore/**', 'test/**']
   workflow_dispatch:
+  workflow_call:
 
 # A newer push of the same branch supersedes the run in flight: the merge gate
 # asks about the head, and a run on an older commit is minutes spent on an answer
@@ -78,14 +84,22 @@ jobs:
       # builds that merge and asks main's review gate about it, so a record
       # naming another diff turns the branch red before anyone merges it.
       # First, because it needs no toolchain and takes seconds.
+      # Advice in an outside pull request: the record it asks for is written by
+      # the maintainer who lands it (CONTRIBUTING.md), on a branch of this
+      # repository, where the push asks again.
       - name: Judge the landing merge with main's review gate
         if: github.ref != 'refs/heads/main'
-        run: bash scripts/check-landing.sh "${{ github.sha }}" refs/remotes/origin/main
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: bash scripts/check-landing.sh "${{ github.event.pull_request.head.sha || github.sha }}" refs/remotes/origin/main
       # Change 388. What this push landed, asked by the gate main carried before it:
       # a merge made over a red branch turns main red, once, for all to see.
       - name: Judge what landed on main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: bash scripts/check-landing.sh --landed "${{ github.event.before }}" "${{ github.sha }}"
+      # Change 400. This repository is public, and a name or a home folder in it
+      # was taken out by hand once and came back 46 times.
+      - name: Nobody's name, machine or account in a tracked file
+        run: python3 scripts/check-public.py
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
@@ -149,11 +163,14 @@ jobs:
         run: echo "key=$ImageOS-$({ cc --version; xcrun --show-sdk-path; xcrun --show-sdk-version; } | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
       # Shared with the weekly scan's `bands` job, which only reads it. A branch
       # saves its own only when main has none for its key (another lock file or
-      # manifest), so its next pushes are not cold.
+      # manifest), so its next pushes are not cold. An outside pull request reads
+      # it and saves nothing: only that pull request could read what it saved, and
+      # it would push main's out of the repository's ten gigabytes.
       - uses: Swatinem/rust-cache@v2
         id: cache
         with:
           shared-key: test-${{ steps.native.outputs.key }}-no-openssl
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Reset restored native CMake caches
         run: bash scripts/seed-target.sh --reset-only .
       # Change 388. No output means that everything below runs, so a script that
@@ -268,25 +285,39 @@ jobs:
           cargo audit --json > audit.json || true
           bash scripts/check-audit.sh audit.json
 
+  # Change 400. The app a release publishes is this one: scripts/publish-release.sh
+  # takes the artifact of the commit the tag names. So what a release needs is
+  # built and checked at every landing, and publishing needs no macOS runner.
   package:
     name: macos app bundle packaging
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     needs: test
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - name: Name the runner's own toolchain
         id: native
         run: echo "key=$ImageOS-$({ cc --version; xcrun --show-sdk-path; xcrun --show-sdk-version; } | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ steps.native.outputs.key }}-no-openssl
+          key: ${{ steps.native.outputs.key }}-no-openssl-universal
       - name: Reset restored native CMake caches
         run: bash scripts/seed-target.sh --reset-only .
       - name: Package macOS app
-        run: bash scripts/package-macos.sh
+        run: bash scripts/package-macos.sh --universal
+      - name: Zip it as the Finder does
+        run: ditto -c -k --keepParent dist/Operon.app "$RUNNER_TEMP/Operon-macos.zip"
+      # Thirty days: a release is tagged on a commit that landed lately, and CI
+      # started by hand on main builds it again for an older one.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Operon-macos
+          path: ${{ runner.temp }}/Operon-macos.zip
+          if-no-files-found: error
+          retention-days: 30

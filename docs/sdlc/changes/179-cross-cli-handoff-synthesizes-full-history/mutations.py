@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 # 1. WHERE.
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/feature/179-cross-cli-handoff-synthesizes-full-history")
+ROOT = Path(__file__).resolve().parents[4]
 
 # 2. HOW LONG one check may take before the sweep stops waiting for it.
 RUN_SECONDS = 1800

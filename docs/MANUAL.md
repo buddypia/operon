@@ -45,6 +45,14 @@ This manual covers day-to-day use. For the feature overview see
 | At least one agent CLI | `claude`, `codex`, `agy` (Antigravity), `opencode`, or `grok` on `PATH` — or any custom command |
 | `gh` (optional) | Enables the **PR** tab, creating pull requests, and starting from an issue |
 
+### Download the app
+
+Download `Operon-<version>-macos-universal.zip` from
+[Releases](https://github.com/buddypia/operon/releases), unzip it, and move
+`Operon.app` to `/Applications`. The app is not notarized, so macOS stops the first
+launch: open *System Settings → Privacy & Security* and press *Open Anyway*. Operon
+does not update itself; replace the app with a newer download when you want one.
+
 ### Build and run from source
 
 ```sh
@@ -69,10 +77,10 @@ set and writes `dist/Operon.app`. With `--full` it also runs
 if you want it there; the script never touches `/Applications`.
 
 The bundle is **ad-hoc signed**: it runs on the Mac that built it, but it is not
-signed with a Developer ID or notarized. On another Mac, Gatekeeper will refuse
-to open it at first; use *right-click → Open*, or *System Settings → Privacy &
-Security → Open Anyway*. Distributing to other people properly requires an
-Apple Developer ID certificate and notarization.
+signed with a Developer ID or notarized. On another Mac, open it the first time as
+described in [Download the app](#download-the-app), and add `--universal` when that
+Mac may have another processor. Opening without that step requires an Apple Developer
+ID certificate and notarization.
 
 ### First run
 

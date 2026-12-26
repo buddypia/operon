@@ -7,7 +7,7 @@ scripts/mutation_sweep.py.
 import sys
 from pathlib import Path
 
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/feature/240-shipping-guard-points-at-a-skill-that-does-not-run")
+ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 1800
 

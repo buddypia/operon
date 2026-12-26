@@ -5,7 +5,7 @@
 
 ## Problem
 
-The user asked: “/Users/a13973/Downloads/ai-harness 이 폴더의 내용을 폴더를 반드시 1개씩 차례대로 읽고 차례대로 내 프로젝트에 분석후에 웬만하면 다 적용해줘.”
+The user asked: “~/Downloads/ai-harness 이 폴더의 내용을 폴더를 반드시 1개씩 차례대로 읽고 차례대로 내 프로젝트에 분석후에 웬만하면 다 적용해줘.”
 The first folder describes a receipt linking an accepted artifact to its policy,
 verification, retries, and rollback point. Existing records are separate, so a
 person inspecting a finished change must reconstruct those links.

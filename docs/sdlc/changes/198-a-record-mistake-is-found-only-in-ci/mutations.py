@@ -12,7 +12,7 @@ from pathlib import Path
 
 # 1. WHERE. An absolute path: this runs from anywhere, and a worktree session's
 #    `GIT_DIR`/`GIT_WORK_TREE` do not point here.
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/fix/198-final-verification")
+ROOT = Path(__file__).resolve().parents[4]
 
 # 2. HOW LONG one check may take before the sweep stops waiting for it. Two
 #    orders of magnitude above a healthy run, because this bound is here to end

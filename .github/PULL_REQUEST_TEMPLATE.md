@@ -27,6 +27,7 @@
 - [ ] `cargo fmt --check` passes
 - [ ] `cargo clippy --locked -- -D warnings` passes
 - [ ] `cargo test --locked` passes
+- [ ] `python3 scripts/check-public.py` passes: no personal path, address, or account
 - [ ] Documentation updated in all three languages where applicable
       ([README.md](../README.md), [README.ko.md](../README.ko.md), [README.ja.md](../README.ja.md),
       and the matching `docs/MANUAL*.md` / `CONTRIBUTING*.md`)

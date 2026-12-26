@@ -5,7 +5,7 @@
 
 ## Problem
 
-The person asked: `/goal /Users/a13973/Downloads/unhobbling-agent-harnesses.md 최대한 적용해줘.`
+The person asked: `/goal ~/Downloads/unhobbling-agent-harnesses.md 최대한 적용해줘.`
 
 Following Change 332's prose audit, both Operon's own agent-harness code (`src/`) and its repository automation still carried several anti-patterns identified in Lance Martin's "Unhobbling agent harnesses" (2026-12-08):
 

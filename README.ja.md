@@ -56,12 +56,19 @@ Operon にはテレメトリもアカウントもクラウドサービスもあ�
 | 要件 | 補足 |
 | --- | --- |
 | macOS 12 以降 | Apple Silicon または Intel |
-| Rust ツールチェーン | `cargo` がなければ [rustup](https://rustup.rs/) でインストール |
+| Rust ツールチェーン | ソースからビルドする場合だけ必要: [rustup](https://rustup.rs/) でインストール |
 | tmux | セッションの起動に必須: `brew install tmux` |
 | エージェント CLI 1 つ以上 | `PATH` にある `claude`・`codex`・`agy`・`opencode`・`grok`、または任意のコマンド |
 | gh（任意） | PR と Issue の機能に使用 |
 
 ## はじめかた
+
+[Releases](https://github.com/buddypia/operon/releases) から `Operon-<version>-macos-universal.zip` を
+ダウンロードして展開し、`Operon.app` を `/Applications` に移します。まだ Apple の公証を受けて
+いないため、初回の起動は macOS に止められます。**システム設定 → プライバシーとセキュリティ** を
+開き、**このまま開く** を押してください。
+
+ソースから起動することもできます。
 
 ```sh
 git clone https://github.com/buddypia/operon.git
@@ -206,8 +213,10 @@ bash scripts/package-macos.sh
 ```
 
 お使いの Mac のアーキテクチャ向けに `dist/Operon.app` をビルドし、検証してから一度に入れ替えます。
-直前の正常なビルドは、戻せるように残します。バンドルは手元で使うための ad-hoc 署名です。ほかの人に
-配布するには、Apple の Developer ID 証明書と公証が必要です。
+直前の正常なビルドは、戻せるように残します。`--universal` を付けると、Apple Silicon と Intel の両方で
+動くアプリになります。ダウンロード版は、変更を取り込むたびに CI がこの方法で作っています
+（[リリースの手順](CONTRIBUTING.ja.md#メンテナー向け)）。バンドルは ad-hoc 署名です。ほかの Mac で警告なしに
+開けるようにするには、Apple の Developer ID 証明書と公証が必要です。
 
 ### canary と stable の切り替え
 

@@ -167,7 +167,7 @@ git checkout -q main
 git checkout -q -b closes-an-old-record
 state 390-left-open done "$closed"
 commit "close what landed earlier"
-expect "closing a landed record runs nothing" 0 "state.yaml だけの変更" "" obligations
+expect "closing a landed record runs nothing" 0 "検証の中身は変わっていない" "" obligations
 expect "and calls no test" 0 "cargo called 0" "" obligations
 
 # --- CI runs what a push needs -------------------------------------------------

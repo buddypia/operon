@@ -7,7 +7,7 @@
 
 The person asked (2026-10-16):
 
-> 各Claude Code/Codex CLI/Antigravity CLIなどのセッションの会話から重要なものを判定AIなどしてEmbeddingGemma2を利用してナレッジ基盤としてプロジェクト別に利用するようにオプトイン機能を作りたい。セッション検索も素早くできるし、プロジェクト内でナレッジ鮮度や参照回数などで自動的に消えたり増えたりするようにしたい。そして2Dなどでナレッジ同士が可視化されたのをみたい。可視化に関してはこのプロジェクトを参照(~/dev/buddypia/personal-knowledge)
+> 各Claude Code/Codex CLI/Antigravity CLIなどのセッションの会話から重要なものを判定AIなどしてEmbeddingGemma2を利用してナレッジ基盤としてプロジェクト別に利用するようにオプトイン機能を作りたい。セッション検索も素早くできるし、プロジェクト内でナレッジ鮮度や参照回数などで自動的に消えたり増えたりするようにしたい。そして2Dなどでナレッジ同士が可視化されたのをみたい。可視化に関してはこのプロジェクトを参照(~/dev/buddypia/an-earlier-project)
 
 and then decided (2026-10-16): Operon is to be distributed as open source, the
 embeddings must come from EmbeddingGemma 2, importance is judged in two steps
@@ -94,7 +94,7 @@ module for the knowledge base itself.
 ## Not in scope
 
 - The 2D map of knowledge entries (the next change, modelled on
-  `~/dev/buddypia/personal-knowledge`).
+  `~/dev/buddypia/an-earlier-project`).
 - Sharing knowledge between machines or with a team.
 - Image or audio embeddings.
 - Injecting knowledge into an agent's context automatically at session start;

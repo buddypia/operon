@@ -59,12 +59,19 @@ The projects, sessions, agent output, and usage figures in them are a demo.
 | Requirement | Notes |
 | --- | --- |
 | macOS 12 or later | Apple Silicon or Intel |
-| Rust toolchain | Install via [rustup](https://rustup.rs/) if `cargo` is unavailable |
+| Rust toolchain | Only to build from source: install with [rustup](https://rustup.rs/) |
 | tmux | Required to launch sessions: `brew install tmux` |
 | At least one agent CLI | `claude`, `codex`, `agy`, `opencode`, or `grok` on `PATH`, or any custom command |
 | gh (optional) | For pull requests and issues |
 
 ## Getting started
+
+Download `Operon-<version>-macos-universal.zip` from [Releases](https://github.com/buddypia/operon/releases),
+unzip it, and move `Operon.app` to `/Applications`. The app is not notarized by Apple
+yet, so macOS stops the first launch: open **System Settings → Privacy & Security** and
+press **Open Anyway**.
+
+Or run it from source:
 
 ```sh
 git clone https://github.com/buddypia/operon.git
@@ -221,9 +228,11 @@ bash scripts/package-macos.sh
 ```
 
 This builds `dist/Operon.app` for your Mac's architecture, verifies it, and swaps it
-in atomically, keeping the last good build for rollback. The bundle is ad-hoc
-signed for local use. Giving it to other people properly needs an Apple Developer
-ID certificate and notarization.
+in atomically, keeping the last good build for rollback. With `--universal` it runs on
+both Apple Silicon and Intel; CI builds the downloads that way at every landing
+([publishing a release](CONTRIBUTING.md#for-maintainers)). The bundle is ad-hoc signed.
+Opening without a warning on other Macs needs an Apple Developer ID certificate and
+notarization.
 
 ### Switch between canary and stable
 

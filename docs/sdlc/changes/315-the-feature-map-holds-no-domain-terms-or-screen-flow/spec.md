@@ -134,9 +134,9 @@ the files. Evidence: `python3 scripts/change-map.py --find 312` and `--find 313`
 No `src/` module changes; only `src/tests.rs`. Features named: none (the map
 is the development process, not something Operon's user sees, per 313).
 
-What is ported from learn_korean, and what is not:
+What is ported from sample_notes, and what is not:
 
-| learn_korean | Here |
+| sample_notes | Here |
 |---|---|
 | owner domains with boundary and adjacent domains | `domains.yaml` |
 | `glossary-terms.json` with trace to feature, UI words, code, forbidden terms | `glossary.yaml` (`feature`, `ui`, `code`, `avoid`) |
@@ -210,7 +210,7 @@ What is ported from learn_korean, and what is not:
 
 ## Rejected alternatives
 
-- **Copy learn_korean's viewer and generator**: 7,800 lines of JavaScript built
+- **Copy sample_notes's viewer and generator**: 7,800 lines of JavaScript built
   around Flutter, ARB and Supabase; Operon's map is one script with its own
   model, and the ideas port, not the code.
 - **A JSON per feature holding state (CONTEXT.json)**: a second record of

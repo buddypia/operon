@@ -1,0 +1,15 @@
+// Who signs the app, and the bundle ID it is signed under. Change 400.
+//
+// Apple gives a bundle ID to one team, so the app's ID holds the team that
+// builds it: anybody can sign it with their own Apple ID as it is. Choose the
+// team in ios/Config/Local.xcconfig, which git does not track:
+//
+//     DEVELOPMENT_TEAM = <your team's ten characters>
+//
+// Not in Xcode's Signing & Capabilities: that writes the team into the project
+// file, and scripts/check-public.py refuses it there.
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = dev.operon.remote.$(DEVELOPMENT_TEAM:default=local)
+
+// Last, so that what it sets wins.
+#include? "Local.xcconfig"

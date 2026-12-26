@@ -38,9 +38,11 @@
 #     at <verified-commit> did not hold there. Set it only where a branch with an
 #     open record is red anyway, by a step that runs scripts/check-records.sh:
 #     otherwise a green run would hide a sweep nobody ran.
-#   - a record that landed earlier, when the branch edits only its state.yaml
-#     (change 386). Closing it is not new evidence, and its tests ran when it
-#     landed.
+#   - a record that landed earlier, when the branch edits only its prose, its
+#     state or its log of approvals (changes 386 and 400). Closing it, or taking a
+#     name out of it, is not new evidence, and its evidence ran when it landed. A
+#     branch that goes on with the change writes its verification.yaml again, and
+#     then, as for any other file in the directory, all of it runs.
 #
 # SUITE_LOG and DEFER_SWEEPS are off unless the caller sets them. ci.yml does not
 # yet.
@@ -157,10 +159,13 @@ held_before() {
 while IFS= read -r dir <&3; do
   [ -n "$dir" ] || continue
   [ -f "$dir/verification.yaml" ] || { echo "· ${dir}: 検証記録なし（旧方式の変更か、決定的な検査のみ）"; continue; }
-  if [ -n "$base" ] && git cat-file -e "$base:$dir/state.yaml" 2>/dev/null &&
-    [ "$(git -c core.quotePath=false diff --name-only "$base" HEAD -- "$dir")" = "$dir/state.yaml" ]; then
-    echo "· ${dir}: 以前に着地した記録の state.yaml だけの変更なので、検証は再実行しません"
-    continue
+  if [ -n "$base" ] && git cat-file -e "$base:$dir/verification.yaml" 2>/dev/null; then
+    edited=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD -- "$dir") ||
+      { echo "the diff could not be read"; exit 2; }
+    if ! grep -vE '^docs/sdlc/changes/[^/]+/([^/]+\.md|(state|review)\.yaml|approvals\.log)$' <<<"$edited" >/dev/null; then
+      echo "· ${dir}: 以前に着地した記録で、検証の中身は変わっていないので、再実行しません"
+      continue
+    fi
   fi
   status_now=$(recorded_status "$dir/state.yaml")
   list=$(bash scripts/check-review.sh --obligations "$dir") || { echo "❌ ${dir}: 検証記録が読めません"; exit 1; }

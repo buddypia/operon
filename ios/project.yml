@@ -13,14 +13,16 @@ targets:
     platform: iOS
     sources:
       - path: OperonRemoteApp
+    # The team and the bundle ID are here, and not below: they are the builder's.
+    configFiles:
+      Debug: Config/App.xcconfig
+      Release: Config/App.xcconfig
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.operon.remote
         INFOPLIST_FILE: OperonRemoteApp/Info.plist
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: VW23ZG6595
         GENERATE_INFOPLIST_FILE: NO
     dependencies:
       - package: OperonRemoteKit

@@ -26,6 +26,7 @@
 
 /* Begin PBXFileReference section */
 		03753215277E2E3479E73FD7 /* OperonRemoteKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OperonRemoteKit; path = OperonRemoteKit; sourceTree = SOURCE_ROOT; };
+		074C82C1086727382F854420 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
 		14EE76DFE7B188F18CFC2D03 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		197C2A398B2A292D5CB1829A /* WorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceViews.swift; sourceTree = "<group>"; };
 		2A0D1A2AA31892402327134F /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
@@ -81,6 +82,7 @@
 		8506C65DD2BC89FF0DDB311A = {
 			isa = PBXGroup;
 			children = (
+				F9785BD498ED6A27C5484389 /* Config */,
 				6ED461D111CC7A5966C6C1AD /* OperonRemoteApp */,
 				031BAE5CA38A8CBC23987676 /* Packages */,
 				DFB5A266D4CC1040EA5EE36C /* Products */,
@@ -109,6 +111,14 @@
 				FB955263CBC702BEAAA486EC /* OperonRemote.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		F9785BD498ED6A27C5484389 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				074C82C1086727382F854420 /* App.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -144,7 +154,7 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					DA876A709C7147D3B6C18B31 = {
-						DevelopmentTeam = VW23ZG6595;
+						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -208,18 +218,17 @@
 /* Begin XCBuildConfiguration section */
 		1B88DDA8C964A0C5FF45B4D2 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 074C82C1086727382F854420 /* App.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = VW23ZG6595;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = OperonRemoteApp/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.operon.remote;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -347,18 +356,17 @@
 		};
 		BE19216B7D8445566FF0A329 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 074C82C1086727382F854420 /* App.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = VW23ZG6595;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = OperonRemoteApp/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.operon.remote;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = "1,2";

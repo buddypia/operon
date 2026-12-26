@@ -1,0 +1,43 @@
+name: Release
+
+# Change 400. Pushing a tag `v*` publishes the app CI built for that commit.
+# scripts/publish-release.sh holds what is asked first and how a release is made;
+# it builds nothing, so no macOS runner is needed. A release refused because CI
+# was still running is started again here, with the tag's name.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'A tag that is already pushed, such as v0.2.0'
+        required: true
+      dry_run:
+        description: 'Ask everything and publish nothing'
+        type: boolean
+        default: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: publish the app CI built
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/publish-release.sh "$TAG" ${DRY_RUN:+--dry-run}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run && 'yes' || '' }}

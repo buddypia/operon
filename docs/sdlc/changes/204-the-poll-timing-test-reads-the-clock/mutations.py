@@ -6,7 +6,7 @@ scripts/mutation_sweep.py; `state.yaml` records the result as
 import sys
 from pathlib import Path
 
-ROOT = Path("/Users/a13973/dev/buddypia/operon/.worktrees/fix/204-the-poll-timing-test-reads-the-clock")
+ROOT = Path(__file__).resolve().parents[4]
 
 RUN_SECONDS = 1800
 
