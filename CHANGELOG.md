@@ -7,15 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- The native iPhone and iPad app shows the Mac's project and group icons, colours, tab order, pins and unread marks (change 407). Expand rows in place, combine status and CLI filters, and switch between sessions using tabs or search. On a wide iPad the workspace stays beside the conversation.
-- Custom icons and accent colours for projects and groups in the session column and project detail header (change 406): pick from 144 original bundled soft-3D icons across 12 genres, 168 tintable Phosphor vector symbols, or upload a PNG/JPEG/WebP/GIF image (up to 10 MiB, cropped to a 128×128 rounded square), paired with 16 preset colours, custom `#RRGGBB`, or none. Newly added projects and groups automatically pick an unused icon and colour when available. Saved in `project-appearance.json` and `custom-icons/` beside the store.
+## [0.3.0] - 2026-12-27
 
-### Fixed
-- The iPhone could not reach a Mac that said it was ready (change 404). Cloudflare closes a connection nobody speaks on after five minutes; the Mac did not notice, for hours at a time, and the relay turned every phone away. The Mac now asks the relay for an answer every 25 seconds and connects again when none comes, also after sleep or a change of network. The phone asks the Mac the same way, says why it cannot connect, and no longer stays on 「接続中」 with a Mac that is gone. The relay sends phones to reconnect when the Mac's connection is replaced; deploy it again to get that part.
+**Mac download** — `Operon-0.3.0-macos-universal.zip` runs on Apple Silicon and Intel Macs with macOS 12 or later. You’ll need tmux and an agent CLI to start sessions. Unzip it and move `Operon.app` to Applications. The app is not notarized by Apple. See the [first-launch instructions](https://github.com/buddypia/operon/blob/v0.3.0/README.md#getting-started).
 
 ### Security
-- The Mac no longer follows a redirect when it connects to its relay (change 404): the host token and the deploy token went along to whatever address the redirect named.
+- When connecting to a relay, the Mac now refuses HTTP redirects so it cannot forward the host or deploy token to a different address. If your relay URL redirects, use its final address in Operon (change 404).
+
+### Fixed
+- A Mac could still show the relay as connected long after the connection had dropped. Operon now checks quiet connections every 25 seconds and reconnects if the relay stops responding, including after sleep or a network change (change 404).
+- The updated mobile client detects a lost connection and explains why it cannot reach the Mac. If you host a relay, [redeploy it](https://github.com/buddypia/operon/blob/v0.3.0/relay/README.md) to prompt clients to reconnect when the Mac opens a replacement connection (change 404).
+
+### Added
+- **Mac** — Identify projects and groups by icon and accent colour in the sidebar and project header. Choose from 144 illustrations, 168 tintable symbols or your own image. Pick a preset or enter a custom hex colour (change 406).
+- **iPhone and iPad** — See the Mac’s icons, colours, tab order, pins and unread marks. Expand groups and projects in place, combine status and CLI filters, and switch tabs without losing a draft. On a wide iPad, keep the list beside the conversation (change 407).
+
+**Mobile setup** — The ZIP contains only the Mac app. Build [Operon Remote for iPhone and iPad](https://github.com/buddypia/operon/blob/v0.3.0/ios/README.md) separately in Xcode from the `v0.3.0` source to use the new mobile interface.
 
 ## [0.2.0] - 2026-12-26
 

@@ -1,0 +1,1 @@
+2026-12-26T17:31:25Z person dependencies plan.md d7d38b2615d17712 approve 「進めて」: GitHub Release v0.3.0 の提案への返答。Cargo.toml と Cargo.lock は Operon 自身の版だけを変更し、依存ライブラリは変更しない。
