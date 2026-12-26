@@ -4,6 +4,8 @@ import SwiftUI
 enum OperonPalette {
     static let bgWindow = Color(red: 0x1B / 255, green: 0x1B / 255, blue: 0x1B / 255)
     static let bgCard = Color(red: 0x1E / 255, green: 0x1E / 255, blue: 0x1E / 255)
+    static let rowSelected = Color(white: 0x38 / 255)
+    static let calm = Color(red: 0x7E / 255, green: 0xC4 / 255, blue: 0xB0 / 255)
     static let bgElevated = Color(red: 0x25 / 255, green: 0x27 / 255, blue: 0x2C / 255)
     static let bgTerminal = Color(red: 0x0A / 255, green: 0x0C / 255, blue: 0x10 / 255)
     static let fgTerminal = Color(red: 0xCE / 255, green: 0xD4 / 255, blue: 0xDE / 255)
@@ -20,8 +22,8 @@ enum OperonPalette {
         switch bucket {
         case .waiting: return warning
         case .error: return danger
-        case .working: return info
-        case .done: return success
+        case .working: return success
+        case .done: return calm
         case .notStarted: return textMuted
         }
     }

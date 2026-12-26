@@ -976,6 +976,24 @@ pub(crate) fn read_and_normalize_custom_icon(source: &Path) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Only the pixels of a normalized icon, with no file metadata. Reject a
+/// replaced or malformed sidecar before allocating a full-size pixel buffer.
+pub(crate) fn remote_icon_thumbnail(png: &[u8]) -> Option<Vec<u8>> {
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    if reader.into_dimensions().ok()? != (CUSTOM_ICON_NORMALIZED_SIZE, CUSTOM_ICON_NORMALIZED_SIZE)
+    {
+        return None;
+    }
+    let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    icon.thumbnail(36, 36)
+        .into_rgba8()
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(out.into_inner())
+}
+
 fn apply_rounded_square_mask(img: &mut image::RgbaImage, radius: f32) {
     let (w, h) = (img.width() as f32, img.height() as f32);
     let half_w = w * 0.5;

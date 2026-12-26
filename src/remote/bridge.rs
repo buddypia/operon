@@ -1723,15 +1723,104 @@ pub(crate) fn snapshot_event(
         permission_mode,
         projects: projects.into_iter().map(Into::into).collect(),
         sessions: Vec::new(),
-        groups: layout.groups.clone(),
+        groups: layout
+            .groups
+            .iter()
+            .map(|group| RemoteGroupEntry {
+                position: None,
+                appearance: None,
+                ..group.clone()
+            })
+            .collect(),
         launch_choices: layout.launch_choices.clone(),
         launch_models: layout.launch_models.clone(),
     };
-    let room = REMOTE_MAX_SNAPSHOT_BYTES.saturating_sub(json_len(&event));
-    if let RemoteEvent::Snapshot { sessions: kept, .. } = &mut event {
-        *kept = fit_snapshot_sessions(sessions, room);
+    let mut room = REMOTE_MAX_SNAPSHOT_BYTES.saturating_sub(json_len(&event));
+    if let RemoteEvent::Snapshot {
+        projects,
+        groups,
+        sessions: kept,
+        ..
+    } = &mut event
+    {
+        // Fit in store order (newest first for retention), then display in
+        // the Mac's tab order. A decoration must never displace a session.
+        *kept = fit_snapshot_sessions(sessions, &mut room);
+        kept.sort_by_key(|session| {
+            layout
+                .session_order
+                .get(&session.id)
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        for session in kept {
+            session.pinned = layout.pinned.contains(&session.id)
+                && reserve_bytes(&mut room, r#","pinned":true"#.len());
+            session.unread = layout.unread.contains(&session.id)
+                && reserve_bytes(&mut room, r#","unread":true"#.len());
+        }
+        // Send positions as a set. A partial order would move groups past
+        // their neighbours on a phone using the legacy fallback.
+        let positions = layout
+            .groups
+            .iter()
+            .filter_map(|group| group.position)
+            .map(|index| r#","position":"#.len() + json_len(&index))
+            .sum();
+        if reserve_bytes(&mut room, positions) {
+            for (group, source) in groups.iter_mut().zip(&layout.groups) {
+                group.position = source.position;
+            }
+        }
+        let items = groups.iter_mut().map(|g| (g.id, &mut g.appearance)).chain(
+            projects
+                .iter_mut()
+                .filter(|p| !p.unsorted)
+                .map(|p| (p.id, &mut p.appearance)),
+        );
+        let mut previews = Vec::new();
+        for (id, slot) in items {
+            let Some(source) = layout.appearances.get(&id) else {
+                continue;
+            };
+            if source.thumbnail.is_none() {
+                fit_appearance(slot, source, &mut room);
+                continue;
+            }
+            if source.rgb.is_some() {
+                let accent = RemoteAppearance {
+                    rgb: source.rgb,
+                    ..Default::default()
+                };
+                fit_appearance(slot, &accent, &mut room);
+            }
+            previews.push((slot, source));
+        }
+        // The larger previews go last. Keep the accent even when the image
+        // would push the encrypted snapshot over the relay's frame limit.
+        for (slot, style) in previews {
+            fit_appearance(slot, style, &mut room);
+        }
     }
     event
+}
+
+fn reserve_bytes(room: &mut usize, size: usize) -> bool {
+    let Some(remaining) = room.checked_sub(size) else {
+        return false;
+    };
+    *room = remaining;
+    true
+}
+
+fn fit_appearance(slot: &mut Option<RemoteAppearance>, style: &RemoteAppearance, room: &mut usize) {
+    let size = match slot {
+        Some(old) => json_len(style).saturating_sub(json_len(old)),
+        None => json_len(style).saturating_add(r#","appearance":"#.len()),
+    };
+    if reserve_bytes(room, size) {
+        *slot = Some(style.clone());
+    }
 }
 
 /// The sessions that fit in `room` bytes of JSON, in the order given. Running
@@ -1740,7 +1829,7 @@ pub(crate) fn snapshot_event(
 /// older ones.
 fn fit_snapshot_sessions(
     sessions: Vec<RemoteSessionEntry>,
-    room: usize,
+    room: &mut usize,
 ) -> Vec<RemoteSessionEntry> {
     let mut by_need: Vec<usize> = (0..sessions.len()).rev().collect();
     by_need.sort_by_key(|&index| {
@@ -1748,15 +1837,12 @@ fn fit_snapshot_sessions(
         let ended = matches!(session.state.as_str(), "lost" | "failed");
         (ended, session.archived)
     });
-    let mut left = room;
     let kept: HashSet<usize> = by_need
         .into_iter()
         .take_while(|&index| {
             // One more for the comma between entries.
             let size = json_len(&sessions[index]).saturating_add(1);
-            let fits = size <= left;
-            left = left.saturating_sub(size);
-            fits
+            reserve_bytes(room, size)
         })
         .collect();
     sessions

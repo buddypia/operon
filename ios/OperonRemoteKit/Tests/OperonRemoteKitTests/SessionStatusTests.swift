@@ -11,7 +11,7 @@ final class SessionStatusTests: XCTestCase {
             XCTAssertEqual(SessionStatusBucket(state: state), .working, state)
         }
         XCTAssertEqual(SessionStatusBucket(state: "idle"), .done)
-        XCTAssertEqual(SessionStatusBucket(state: "ready"), .done)
+        XCTAssertEqual(SessionStatusBucket(state: "ready"), .working)
         XCTAssertEqual(SessionStatusBucket(state: "not-started"), .notStarted)
     }
 

@@ -13,9 +13,29 @@ enum Route: Hashable {
 @MainActor
 final class AppRouter: ObservableObject {
     @Published var path: [Route] = []
+    // Keep the column intact when resizing an iPad replaces the split view
+    // with a compact navigation stack.
+    @Published var collapsedGroups: Set<String> = []
+    @Published var expandedProjects: Set<String> = []
+    @Published var inboxExpanded = true
+    /// Unsent input lives only in memory and belongs to its own tab.
+    var drafts: [String: String] = [:]
+
+    var currentSessionId: String? {
+        if case .session(let id) = path.last { return id }
+        return nil
+    }
 
     func open(_ route: Route) {
         path.append(route)
+    }
+
+    func reset() {
+        path = []
+        collapsedGroups.removeAll()
+        expandedProjects.removeAll()
+        inboxExpanded = true
+        drafts.removeAll()
     }
 }
 
@@ -24,140 +44,133 @@ final class AppRouter: ObservableObject {
 struct HomeView: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
     @EnvironmentObject private var router: AppRouter
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var creating: CreateSheet?
     @State private var showingSwitcher = false
-    @State private var sessionFilter: SessionFilter = .all
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Binding var filter: WorkspaceFilter
 
     var body: some View {
+        let open = manager.openSessions
+        let column = WorkspaceColumn(projects: manager.projects, groups: manager.groups,
+                                     openSessions: open, filter: filter)
         List {
-            Section {
+            if !manager.phase.isOnline {
                 ConnectionBadge()
+                    .listRowBackground(OperonPalette.bgWindow)
             }
 
-            let waiting = manager.waitingSessions
+            if !open.isEmpty || filter.isActive {
+                WorkspaceFilters(filter: $filter, column: column)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 8, trailing: 14))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(OperonPalette.bgWindow)
+            }
+
+            let waiting = manager.waitingSessions.filter(filter.matches)
             if !waiting.isEmpty {
-                Section {
-                    ForEach(waiting) { session in
-                        WaitingInboxCard(
-                            session: session,
-                            inboxItem: manager.waitingInboxItem(for: session.id),
-                            onOpen: { router.open(.session(session.id)) }
-                        )
-                    }
-                } header: {
-                    HStack {
-                        Label("承認・入力待ち (\(waiting.count))", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(OperonPalette.warning)
-                        Spacer()
-                        Button("更新") {
-                            manager.refreshWaitingInbox()
-                        }
-                        .font(.caption)
-                    }
-                }
+                inbox(waiting)
             }
 
-            let openSessions = filteredOpenSessions
-            if !manager.openSessions.isEmpty {
-                Section {
-                    Picker("絞り込み", selection: $sessionFilter) {
-                        ForEach(SessionFilter.allCases) { filter in
-                            Text(filter.label).tag(filter)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-
-                    if openSessions.isEmpty {
-                        Text("該当するセッションはありません。")
-                            .font(.footnote)
-                            .foregroundStyle(OperonPalette.textMuted)
-                    } else {
-                        ForEach(openSessions.prefix(8)) { session in
-                            SessionLink(session: session, showProject: true)
-                        }
-                        if openSessions.count > 8 {
-                            Button {
-                                showingSwitcher = true
-                            } label: {
-                                Label("すべての開いているセッション (\(openSessions.count)) を表示", systemImage: "rectangle.stack")
-                                    .font(.footnote.weight(.semibold))
+            Section {
+                if column.items.isEmpty && filter.isActive {
+                    Text("該当するセッションはありません。")
+                        .font(.subheadline)
+                        .foregroundStyle(OperonPalette.textMuted)
+                } else if column.items.isEmpty && manager.phase.isOnline {
+                    Text("プロジェクトはまだありません。")
+                        .foregroundStyle(OperonPalette.textMuted)
+                }
+                ForEach(column.items) { item in
+                    switch item {
+                    case .group(let group, let members):
+                        let expanded = filter.isActive || !router.collapsedGroups.contains(group.id)
+                        let sessions = members.flatMap { column.sessions[$0.id] ?? [] }
+                        WorkspaceHeading(
+                            name: group.name, appearance: group.appearance, fallback: "folder",
+                            counts: SessionStatusCounts(states: sessions.map(\.state)),
+                            caption: "\(members.count) プロジェクト", expanded: expanded,
+                            canFold: !members.isEmpty && !filter.isActive,
+                            selected: router.path.last == .group(group.id),
+                            toggle: { self.toggle(group.id, in: $router.collapsedGroups) },
+                            open: { router.path = [.group(group.id)] }
+                        )
+                        .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                        if expanded {
+                            ForEach(members) { project in
+                                projectRows(project, column: column, nested: true)
                             }
                         }
+                    case .project(let project):
+                        projectRows(project, column: column, nested: false)
                     }
-                } header: {
-                    HStack {
-                        Label("開いているセッション (\(manager.openSessions.count))", systemImage: "terminal")
-                        Spacer()
-                        Button("一覧") {
+                }
+                CommandErrorRow()
+            } header: {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout())
+                layout {
+                    Text("セッション一覧")
+                        .font(.subheadline.weight(.semibold))
+                    if !typeSize.isAccessibilitySize { Spacer() }
+                    if !open.isEmpty {
+                        Button {
                             showingSwitcher = true
+                        } label: {
+                            Label("切り替え (\(open.count))", systemImage: "rectangle.stack")
+                                .font(.subheadline.weight(.medium))
+                                .frame(minHeight: 44)
                         }
-                        .font(.caption)
+                        .foregroundStyle(OperonPalette.accent)
                     }
                 }
+                .textCase(nil)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            if let unsorted = manager.unsortedProject {
-                Section {
-                    NavigationLink(value: Route.project(unsorted.id)) {
-                        ProjectRow(project: unsorted)
-                    }
-                }
-            }
-
-            if !manager.groups.isEmpty {
-                Section("グループ") {
-                    ForEach(manager.groups) { group in
-                        NavigationLink(value: Route.group(group.id)) {
-                            GroupRow(group: group)
-                        }
-                    }
-                }
-            }
-
-            let ungrouped = manager.ungroupedProjects
-            if !ungrouped.isEmpty {
-                Section(manager.groups.isEmpty ? "プロジェクト" : "グループ外のプロジェクト") {
-                    ForEach(ungrouped) { project in
-                        NavigationLink(value: Route.project(project.id)) {
-                            ProjectRow(project: project)
-                        }
-                    }
-                }
-            }
-
-            if manager.projects.isEmpty && manager.phase.isOnline {
-                Text("プロジェクトはまだありません。")
-                    .foregroundStyle(OperonPalette.textMuted)
-            }
-
-            CommandErrorRow()
+            .listRowBackground(OperonPalette.bgWindow)
         }
+        .listStyle(.plain)
+        .listSectionSpacing(4)
         .scrollContentBackground(.hidden)
         .background(OperonPalette.bgWindow)
         .refreshable { manager.refreshSnapshot() }
         .navigationTitle(manager.pairedHost?.hostName ?? "Operon")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                NavigationLink(value: Route.settings) {
-                    Image(systemName: "gearshape")
+                Button { router.path = [.settings] } label: {
+                    Label("設定", systemImage: "gearshape")
                 }
+            }
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 2) {
+                    Text(manager.pairedHost?.hostName ?? "Operon")
+                        .font(.headline)
+                        .lineLimit(1)
+                    if manager.phase.isOnline {
+                        HStack(spacing: 4) {
+                            Image(systemName: "lock.fill").foregroundStyle(OperonPalette.success)
+                            Text("E2EE · \(manager.permissionMode.displayLabel)")
+                                .foregroundStyle(OperonPalette.textMuted)
+                        }
+                        .font(.caption2)
+                        .lineLimit(1)
+                    }
+                }
+                .accessibilityElement(children: .combine)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 if manager.permissionMode.allowsFullControl {
                     Menu {
-                        Button {
-                            creating = .group
-                        } label: {
+                        Button { creating = .group } label: {
                             Label("グループを作成", systemImage: "folder.badge.plus")
                         }
-                        Button {
-                            creating = .project(groupId: nil)
-                        } label: {
+                        Button { creating = .project(groupId: nil) } label: {
                             Label("プロジェクトを追加", systemImage: "plus.rectangle.on.folder")
                         }
                     } label: {
-                        Image(systemName: "plus")
+                        Label("追加", systemImage: "plus")
                     }
                     .disabled(!manager.phase.isOnline)
                 }
@@ -165,46 +178,81 @@ struct HomeView: View {
         }
         .sheet(item: $creating) { sheet in
             CreateItemSheet(kind: sheet) { createdRoute in
-                if let createdRoute { router.open(createdRoute) }
+                if let createdRoute { router.path = [createdRoute] }
             }
         }
         .sheet(isPresented: $showingSwitcher) {
-            QuickSessionSwitcherSheet(currentSessionId: nil) { sessionId in
-                router.open(.session(sessionId))
+            QuickSessionSwitcherSheet(currentSessionId: router.currentSessionId, filter: filter) { id in
+                router.path = [.session(id)]
             }
         }
     }
 
-    private var filteredOpenSessions: [RemoteSessionEntry] {
-        manager.openSessions.filter { sessionFilter.matches($0.state) }
-    }
-}
-
-enum SessionFilter: String, CaseIterable, Identifiable {
-    case all
-    case waiting
-    case working
-    case idle
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .all: return "すべて"
-        case .waiting: return "待ち"
-        case .working: return "作業中"
-        case .idle: return "待機"
+    private func toggle(_ id: String, in ids: Binding<Set<String>>) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            ids.wrappedValue.formSymmetricDifference([id])
         }
     }
 
-    func matches(_ state: String) -> Bool {
-        let lower = state.lowercased()
-        switch self {
-        case .all: return true
-        case .waiting: return lower == "waiting" || lower == "blocked"
-        case .working: return lower == "working" || lower == "running" || lower == "starting"
-        case .idle: return lower == "idle" || lower == "ready" || lower == "not-started"
+    @ViewBuilder
+    private func projectRows(_ project: RemoteProjectEntry, column: WorkspaceColumn, nested: Bool) -> some View {
+        let sessions = column.sessions[project.id] ?? []
+        let expanded = filter.isActive || router.expandedProjects.contains(project.id)
+        let indent: CGFloat = nested ? 30 : 12
+        WorkspaceHeading(
+            name: project.name, appearance: project.appearance, fallback: project.fallbackIcon,
+            counts: SessionStatusCounts(states: sessions.map(\.state)),
+            caption: "\(sessions.count) セッション", expanded: expanded,
+            canFold: !sessions.isEmpty && !filter.isActive,
+            selected: router.path.last == .project(project.id)
+                || sessions.contains(where: { $0.id == router.currentSessionId }),
+            toggle: { toggle(project.id, in: $router.expandedProjects) },
+            open: { router.path = [.project(project.id)] }
+        )
+        .listRowInsets(EdgeInsets(top: 2, leading: indent, bottom: 2, trailing: 12))
+        if expanded {
+            ForEach(sessions) { session in
+                SessionLink(session: session, inColumn: true)
+                    .listRowInsets(EdgeInsets(top: 3, leading: indent + 42, bottom: 3, trailing: 12))
+                    .listRowSeparator(.hidden)
+            }
         }
+    }
+
+    private func inbox(_ waiting: [RemoteSessionEntry]) -> some View {
+        Section {
+            if router.inboxExpanded {
+                ForEach(waiting) { session in
+                    WaitingInboxCard(
+                        session: session,
+                        inboxItem: manager.waitingInboxItem(for: session.id),
+                        onOpen: { router.path = [.session(session.id)] }
+                    )
+                }
+            }
+        } header: {
+            HStack {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { router.inboxExpanded.toggle() }
+                } label: {
+                    HStack {
+                        Image(systemName: "chevron.right")
+                            .rotationEffect(.degrees(router.inboxExpanded ? 90 : 0))
+                        Text("承認・入力待ち (\(waiting.count))")
+                    }
+                    .frame(minHeight: 44)
+                }
+                .foregroundStyle(OperonPalette.warning)
+                Spacer()
+                Button { manager.refreshWaitingInbox() } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("承認・入力待ちを更新")
+                .disabled(!manager.phase.isOnline)
+            }
+            .font(.subheadline.weight(.semibold))
+        }
+        .listRowBackground(OperonPalette.bgCard)
     }
 }
 
@@ -213,28 +261,30 @@ enum SessionFilter: String, CaseIterable, Identifiable {
 /// full terminal first.
 struct WaitingInboxCard: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(\.dynamicTypeSize) private var typeSize
     let session: RemoteSessionEntry
     let inboxItem: WaitingInboxItem?
     let onOpen: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                SessionMark(session: session)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.name)
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     Text("\(manager.projectName(for: session.project_id)) · \(agentLabel(session.agent))")
                         .font(.caption)
                         .foregroundStyle(OperonPalette.textMuted)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
                 Spacer()
-                Button("開く", action: onOpen)
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(OperonPalette.accent)
+                Button(action: onOpen) {
+                    Text("開く").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .tint(OperonPalette.accent)
             }
 
             if let prompt = inboxItem?.pendingPrompt {
@@ -264,8 +314,10 @@ struct WaitingInboxCard: View {
                                         .lineLimit(1)
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .controlSize(.large)
+                                .foregroundStyle(OperonPalette.bgWindow)
                                 .tint(optionTint(option))
+                                .disabled(!manager.phase.isOnline || option.approvalAction == nil)
                             }
                         }
                     }
@@ -278,31 +330,34 @@ struct WaitingInboxCard: View {
                         .lineLimit(3)
                 }
                 if manager.permissionMode.allowsChatAndApprove {
-                    HStack(spacing: 6) {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
                         Button("承認") {
                             manager.sendApproval(.approve, sessionId: session.id)
                         }
-                        .font(.caption.weight(.semibold))
                         .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .foregroundStyle(OperonPalette.bgWindow)
                         .tint(OperonPalette.success)
 
                         Button("拒否") {
                             manager.sendApproval(.deny, sessionId: session.id)
                         }
-                        .font(.caption.weight(.semibold))
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .tint(OperonPalette.danger)
+                        .foregroundStyle(OperonPalette.text)
 
                         Button("Enter") {
                             manager.sendApproval(.enter, sessionId: session.id)
                         }
-                        .font(.caption.weight(.semibold))
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .tint(OperonPalette.textMuted)
+                        .foregroundStyle(OperonPalette.text)
                     }
+                    .font(.subheadline.weight(.semibold))
+                    .controlSize(.large)
+                    .disabled(!manager.phase.isOnline)
                 }
             }
         }
@@ -327,74 +382,21 @@ struct QuickSessionSwitcherSheet: View {
     @Environment(\.dismiss) private var dismiss
     let currentSessionId: String?
     let onSelect: (String) -> Void
-    @State private var filter: SessionFilter = .all
+    @State private var filter: WorkspaceFilter
+    @State private var search = ""
+
+    init(currentSessionId: String?, filter: WorkspaceFilter = WorkspaceFilter(), onSelect: @escaping (String) -> Void) {
+        self.currentSessionId = currentSessionId
+        self.onSelect = onSelect
+        _filter = State(initialValue: filter)
+    }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Picker("状態", selection: $filter) {
-                        ForEach(SessionFilter.allCases) { item in
-                            Text(item.label).tag(item)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                let grouped = groupedSessions
-                if grouped.isEmpty {
-                    Text("該当するセッションはありません。")
-                        .foregroundStyle(OperonPalette.textMuted)
-                } else {
-                    ForEach(grouped, id: \.project.id) { bucket in
-                        Section(bucket.project.name) {
-                            ForEach(bucket.sessions) { session in
-                                Button {
-                                    dismiss()
-                                    if session.id != currentSessionId {
-                                        onSelect(session.id)
-                                    }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(session.name)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(OperonPalette.text)
-                                                    .lineLimit(1)
-                                                if session.id == currentSessionId {
-                                                    Text("表示中")
-                                                        .font(.caption2.weight(.bold))
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 2)
-                                                        .background(OperonPalette.accent.opacity(0.2))
-                                                        .foregroundStyle(OperonPalette.accent)
-                                                        .clipShape(Capsule())
-                                                }
-                                            }
-                                            Text(sessionSubtitle(session))
-                                                .font(.caption)
-                                                .foregroundStyle(OperonPalette.textMuted)
-                                                .lineLimit(1)
-                                            if let summary = manager.waitingInboxItem(for: session.id)?.summary,
-                                               !summary.isEmpty {
-                                                Text(summary)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(OperonPalette.warning)
-                                                    .lineLimit(2)
-                                            }
-                                        }
-                                        Spacer()
-                                        StateBadge(state: session.state)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            SessionPickerList(currentSessionId: currentSessionId, filter: $filter, search: $search) { id in
+                dismiss()
+                if id != currentSessionId { onSelect(id) }
             }
-            .scrollContentBackground(.hidden)
-            .background(OperonPalette.bgWindow)
             .navigationTitle("開いているセッション")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -403,31 +405,66 @@ struct QuickSessionSwitcherSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
+}
 
-    private struct ProjectBucket {
-        let project: RemoteProjectEntry
-        let sessions: [RemoteSessionEntry]
-    }
+struct SessionPickerList: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    let currentSessionId: String?
+    @Binding var filter: WorkspaceFilter
+    @Binding var search: String
+    var showFilters = true
+    let onSelect: (String) -> Void
 
-    private var groupedSessions: [ProjectBucket] {
-        let visible = manager.openSessions.filter { filter.matches($0.state) }
-        var buckets: [ProjectBucket] = []
-        for project in manager.projects {
-            let matching = visible.filter { $0.project_id == project.id }
-            if !matching.isEmpty {
-                buckets.append(ProjectBucket(project: project, sessions: matching))
+    var body: some View {
+        let column = WorkspaceColumn(projects: manager.projects, groups: manager.groups,
+                                     openSessions: matches, filter: filter)
+        List {
+            if showFilters {
+                WorkspaceFilters(filter: $filter, column: column)
+                    .listRowBackground(OperonPalette.bgWindow)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+            }
+            if column.matchCount == 0 {
+                Text("該当するセッションはありません。")
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+            ForEach(column.orderedProjects) { project in
+                if let sessions = column.sessions[project.id] {
+                    Section {
+                        ForEach(sessions) { session in
+                            Button { onSelect(session.id) } label: {
+                                SessionRow(session: session, selected: session.id == currentSessionId,
+                                           summary: manager.waitingInboxItem(for: session.id)?.summary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } header: {
+                        WorkspaceTitle(name: project.name, appearance: project.appearance,
+                                       fallback: project.fallbackIcon)
+                            .textCase(nil)
+                            .foregroundStyle(OperonPalette.text)
+                    }
+                    .listRowBackground(OperonPalette.bgWindow)
+                }
             }
         }
-        return buckets
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(OperonPalette.bgWindow)
+        .searchable(text: $search, prompt: "名前・ブランチ・CLI")
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
     }
 
-    private func sessionSubtitle(_ session: RemoteSessionEntry) -> String {
-        var parts = [agentLabel(session.agent)]
-        if let branch = session.branch { parts.append(branch) }
-        if let pct = session.context_percent { parts.append("ctx \(pct)%") }
-        return parts.joined(separator: " · ")
+    private var matches: [RemoteSessionEntry] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return manager.openSessions }
+        return manager.openSessions.filter { session in
+            [session.name, agentLabel(session.agent), session.branch ?? "",
+             manager.projectName(for: session.project_id)].contains { $0.localizedCaseInsensitiveContains(query) }
+        }
     }
 }
 
@@ -447,9 +484,12 @@ struct GroupView: View {
                     .foregroundStyle(OperonPalette.textMuted)
             }
             ForEach(projects) { project in
-                NavigationLink(value: Route.project(project.id)) {
-                    ProjectRow(project: project)
+                Button { router.open(.project(project.id)) } label: {
+                    let counts = manager.statusCounts(inProject: project.id)
+                    FolderStatusRow(name: project.name, appearance: project.appearance, fallback: project.fallbackIcon,
+                                    counts: counts, caption: "\(counts.total) セッション")
                 }
+                .buttonStyle(.plain)
             }
             CommandErrorRow()
         }
@@ -457,7 +497,13 @@ struct GroupView: View {
         .background(OperonPalette.bgWindow)
         .refreshable { manager.refreshSnapshot() }
         .navigationTitle(manager.group(groupId)?.name ?? "グループ")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let group = manager.group(groupId) {
+                ToolbarItem(placement: .principal) {
+                    WorkspaceTitle(name: group.name, appearance: group.appearance, fallback: "folder")
+                }
+            }
             if manager.permissionMode.allowsFullControl {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -487,6 +533,7 @@ struct ProjectView: View {
     @State private var launchError: String?
     @State private var pickingModelForAgent: LaunchAgentTarget?
     @State private var showingArchived = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         List {
@@ -497,7 +544,36 @@ struct ProjectView: View {
                     .foregroundStyle(OperonPalette.textMuted)
             }
             ForEach(sessions) { session in
-                SessionLink(session: session, showProject: false)
+                SessionLink(session: session)
+            }
+
+            if !archived.isEmpty {
+                Section {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { showingArchived.toggle() }
+                    } label: {
+                        HStack {
+                            Label("アーカイブ済み", systemImage: "archivebox")
+                            Spacer()
+                            Text("\(archived.count)")
+                                .foregroundStyle(OperonPalette.textMuted)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(OperonPalette.textMuted)
+                                .rotationEffect(.degrees(showingArchived ? 90 : 0))
+                        }
+                    }
+                    .foregroundStyle(OperonPalette.text)
+                    if showingArchived {
+                        ForEach(archived) { session in
+                            SessionLink(session: session)
+                        }
+                    }
+                } footer: {
+                    if showingArchived && manager.permissionMode.allowsFullControl {
+                        Text("行を左にスワイプすると、一覧と Mac 側のタブに戻せます。")
+                    }
+                }
             }
 
             if manager.permissionMode.allowsFullControl {
@@ -516,7 +592,10 @@ struct ProjectView: View {
                             }
                         } label: {
                             HStack {
-                                Label(agentLabel(choice), systemImage: choice == "terminal" ? "terminal" : "sparkles")
+                                AgentMark(agent: choice)
+                                Text(agentLabel(choice))
+                                    .foregroundStyle(OperonPalette.text)
+                                    .frame(minHeight: 44)
                                 Spacer()
                                 if launching == choice {
                                     ProgressView()
@@ -536,38 +615,19 @@ struct ProjectView: View {
                     }
                 }
             }
-
-            if !archived.isEmpty {
-                Section {
-                    Button {
-                        withAnimation { showingArchived.toggle() }
-                    } label: {
-                        HStack {
-                            Label("アーカイブ済み", systemImage: "archivebox")
-                            Spacer()
-                            Text("\(archived.count)")
-                                .foregroundStyle(OperonPalette.textMuted)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(OperonPalette.textMuted)
-                                .rotationEffect(.degrees(showingArchived ? 90 : 0))
-                        }
-                    }
-                    .foregroundStyle(OperonPalette.text)
-                    if showingArchived {
-                        ForEach(archived) { session in
-                            SessionLink(session: session, showProject: false)
-                        }
-                    }
-                } footer: {
-                    Text("アーカイブすると Mac 側のタブも閉じます。セッション自体は動き続け、左スワイプで一覧と Mac 側のタブに戻せます。")
-                }
-            }
         }
         .scrollContentBackground(.hidden)
         .background(OperonPalette.bgWindow)
         .refreshable { manager.refreshSnapshot() }
         .navigationTitle(manager.project(projectId)?.name ?? "プロジェクト")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let project = manager.project(projectId) {
+                ToolbarItem(placement: .principal) {
+                    WorkspaceTitle(name: project.name, appearance: project.appearance, fallback: project.fallbackIcon)
+                }
+            }
+        }
         .sheet(item: $pickingModelForAgent) { target in
             LaunchModelSheet(
                 agent: target.agent,
@@ -683,7 +743,7 @@ private struct LaunchModelSheet: View {
 
 func agentLabel(_ agent: String) -> String {
     switch agent {
-    case "terminal": return "ターミナル"
+    case "terminal", "existing terminal": return "ターミナル"
     case "claude": return "Claude Code"
     case "codex": return "Codex"
     case "gemini": return "Antigravity CLI"
@@ -807,13 +867,6 @@ struct ConnectionBadge: View {
                     .foregroundStyle(OperonPalette.textMuted)
             }
             Spacer()
-            Text("E2EE")
-                .font(.caption2.weight(.bold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(OperonPalette.success.opacity(0.16))
-                .foregroundStyle(OperonPalette.success)
-                .clipShape(Capsule())
         }
     }
 
@@ -824,220 +877,6 @@ struct ConnectionBadge: View {
         case .error, .revoked: return OperonPalette.danger
         case .offline: return OperonPalette.textMuted
         }
-    }
-}
-
-struct GroupRow: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    let group: RemoteGroupEntry
-
-    var body: some View {
-        FolderStatusRow(
-            name: group.name,
-            systemImage: "folder.fill",
-            counts: manager.statusCounts(inGroup: group),
-            caption: "\(group.projects.count) プロジェクト"
-        )
-    }
-}
-
-struct ProjectRow: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    let project: RemoteProjectEntry
-
-    var body: some View {
-        FolderStatusRow(
-            name: project.name,
-            systemImage: project.unsorted ? "tray.fill" : "shippingbox.fill",
-            counts: manager.statusCounts(inProject: project.id),
-            caption: nil
-        )
-    }
-}
-
-/// A group or project row: the icon takes the colour of the most urgent
-/// status inside it (approval waiting first), and the chips below the name
-/// count sessions per status so the folder can be read without opening it.
-struct FolderStatusRow: View {
-    let name: String
-    let systemImage: String
-    let counts: SessionStatusCounts
-    let caption: String?
-
-    var body: some View {
-        let dominant = counts.dominant
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(dominant.map(OperonPalette.bucketColor) ?? OperonPalette.textMuted)
-                .frame(width: 28)
-                .overlay(alignment: .topTrailing) {
-                    if dominant == .waiting {
-                        Circle()
-                            .fill(OperonPalette.warning)
-                            .frame(width: 9, height: 9)
-                            .overlay(Circle().stroke(OperonPalette.bgWindow, lineWidth: 1.5))
-                            .offset(x: 3, y: -3)
-                    }
-                }
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(name)
-                        .font(.body.weight(dominant == .waiting ? .semibold : .regular))
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Text(caption ?? "\(counts.total) セッション")
-                        .font(.caption)
-                        .foregroundStyle(OperonPalette.textMuted)
-                }
-                if counts.total > 0 {
-                    // Narrow rows drop the words and keep icon + count.
-                    ViewThatFits(in: .horizontal) {
-                        chips(compact: false)
-                        chips(compact: true)
-                    }
-                } else {
-                    Text("セッションなし")
-                        .font(.caption2)
-                        .foregroundStyle(OperonPalette.textMuted)
-                }
-            }
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func chips(compact: Bool) -> some View {
-        HStack(spacing: 5) {
-            ForEach(counts.nonEmpty, id: \.bucket) { entry in
-                StatusCountChip(bucket: entry.bucket, count: entry.count, compact: compact)
-            }
-        }
-    }
-}
-
-struct StatusCountChip: View {
-    let bucket: SessionStatusBucket
-    let count: Int
-    var compact = false
-
-    var body: some View {
-        let color = OperonPalette.bucketColor(bucket)
-        HStack(spacing: 3) {
-            Image(systemName: bucket.symbol)
-                .font(.system(size: 9, weight: .bold))
-            Text(compact ? "\(count)" : "\(bucket.label) \(count)")
-                .font(.caption2.weight(.bold))
-                .monospacedDigit()
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(color.opacity(bucket == .waiting ? 0.28 : 0.16))
-        .foregroundStyle(color)
-        .clipShape(Capsule())
-        .lineLimit(1)
-        .fixedSize()
-        .accessibilityLabel("\(bucket.label) \(count)")
-    }
-}
-
-extension SessionStatusBucket {
-    var label: String {
-        switch self {
-        case .waiting: return "承認待ち"
-        case .error: return "エラー"
-        case .working: return "作業中"
-        case .done: return "完了"
-        case .notStarted: return "未開始"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .waiting: return "exclamationmark.triangle.fill"
-        case .error: return "xmark.octagon.fill"
-        case .working: return "arrow.triangle.2.circlepath"
-        case .done: return "checkmark.circle.fill"
-        case .notStarted: return "circle.dashed"
-        }
-    }
-}
-
-/// A session's row, opening its terminal. In Full Control, swiping it left
-/// archives the session (closing its Mac tab too) or restores it to the list.
-struct SessionLink: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    let session: RemoteSessionEntry
-    let showProject: Bool
-
-    var body: some View {
-        let archived = manager.isArchived(session.id)
-        NavigationLink(value: Route.session(session.id)) {
-            SessionRow(session: session, showProject: showProject)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if manager.permissionMode.allowsFullControl {
-                Button {
-                    withAnimation { manager.setArchived(!archived, sessionId: session.id) }
-                } label: {
-                    if archived {
-                        Label("一覧に戻す", systemImage: "tray.and.arrow.up")
-                    } else {
-                        Label("アーカイブ", systemImage: "archivebox")
-                    }
-                }
-                .tint(archived ? .blue : .indigo)
-            }
-        }
-    }
-}
-
-struct SessionRow: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    let session: RemoteSessionEntry
-    let showProject: Bool
-
-    var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(OperonPalette.textMuted)
-                    .lineLimit(1)
-            }
-            Spacer()
-            StateBadge(state: session.state)
-        }
-    }
-
-    private var subtitle: String {
-        var parts: [String] = []
-        if showProject { parts.append(manager.projectName(for: session.project_id)) }
-        parts.append(agentLabel(session.agent))
-        if let branch = session.branch { parts.append(branch) }
-        if let pct = session.context_percent { parts.append("ctx \(pct)%") }
-        return parts.joined(separator: " · ")
-    }
-}
-
-struct StateBadge: View {
-    let state: String
-
-    var body: some View {
-        let bucket = SessionStatusBucket(state: state)
-        let color = OperonPalette.bucketColor(bucket)
-        Label(bucket.label, systemImage: bucket.symbol)
-            .font(.caption2.weight(.bold))
-            .labelStyle(.titleAndIcon)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.18))
-            .foregroundStyle(color)
-            .clipShape(Capsule())
-            .fixedSize()
     }
 }
 

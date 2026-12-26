@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The native iPhone and iPad app shows the Mac's project and group icons, colours, tab order, pins and unread marks (change 407). Expand rows in place, combine status and CLI filters, and switch between sessions using tabs or search. On a wide iPad the workspace stays beside the conversation.
 - Custom icons and accent colours for projects and groups in the session column and project detail header (change 406): pick from 144 original bundled soft-3D icons across 12 genres, 168 tintable Phosphor vector symbols, or upload a PNG/JPEG/WebP/GIF image (up to 10 MiB, cropped to a 128×128 rounded square), paired with 16 preset colours, custom `#RRGGBB`, or none. Newly added projects and groups automatically pick an unused icon and colour when available. Saved in `project-appearance.json` and `custom-icons/` beside the store.
 
 ### Fixed
