@@ -17,7 +17,7 @@ public enum SessionStatusBucket: Int, CaseIterable, Comparable, Sendable {
             self = .waiting
         case "failed", "lost", "error":
             self = .error
-        case "working", "running", "starting", "stopping", "queued", "checking", "active":
+        case "working", "running", "starting", "stopping", "queued", "checking", "ready", "active":
             self = .working
         case "not-started":
             self = .notStarted

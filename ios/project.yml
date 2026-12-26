@@ -13,6 +13,19 @@ targets:
     platform: iOS
     sources:
       - path: OperonRemoteApp
+      # Share the Mac's original marks and catalog, including their notices.
+      - path: ../assets/agent-icons
+        type: folder
+        buildPhase: resources
+      - path: ../assets/project-icons
+        type: folder
+        buildPhase: resources
+      - path: ../assets/terminal-mark-128.png
+      - path: ../assets/operon-mark-128.png
+      - path: ../assets/fonts/Phosphor.ttf
+        buildPhase: resources
+      - path: ../assets/fonts/LICENSE-PHOSPHOR.txt
+        buildPhase: resources
     # The team and the bundle ID are here, and not below: they are the builder's.
     configFiles:
       Debug: Config/App.xcconfig

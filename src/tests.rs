@@ -125442,11 +125442,14 @@ pub(crate) fn remote_358_snapshot_carries_groups_and_column_order() {
             id: group,
             name: "Work".to_owned(),
             projects: vec![c],
+            position: None,
+            appearance: None,
         }],
         project_order: vec![c, a],
         launch_choices: vec!["terminal".to_owned(), "claude".to_owned()],
         launch_models: std::collections::BTreeMap::new(),
         archived_sessions: Vec::new(),
+        ..RemoteLayout::default()
     };
     let event = crate::remote::bridge::snapshot_event(
         None,
@@ -132524,6 +132527,8 @@ pub(crate) fn remote_390_a_crowded_workspace_still_reaches_the_phone() {
             id: Uuid::new_v4(),
             name: "Work".to_owned(),
             projects: vec![project],
+            position: None,
+            appearance: None,
         }],
         project_order: vec![project],
         archived_sessions: vec![all[1], all[599]],
@@ -136956,4 +136961,187 @@ pub(crate) fn remote_404_a_relay_that_keeps_hanging_up_is_called_less_and_less()
     );
     let wait = ended[2] - ended[1];
     assert!(wait >= Duration::from_millis(1_900), "{wait:?}");
+}
+
+#[test]
+fn remote_407_mac_column_reaches_the_phone_in_tab_order() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    let root = temporary_directory("mobile-column");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let project = app.store.projects[0].id;
+    app.workspace_project = Some(project);
+    app.sync_workspace_live_sessions();
+    app.session_arrangement.pinned = vec![second];
+    app.unread_sessions.insert(first);
+    let group = app.create_named_project_group("Work".into());
+    app.session_arrangement.projects = vec![project, group];
+    app.appearance.store.items.insert(
+        project,
+        ItemAppearance {
+            icon: Some(ItemIcon::Art("animals_fox".into())),
+            color: ProjectColor::Blue,
+        },
+    );
+    app.appearance.store.items.insert(
+        group,
+        ItemAppearance {
+            icon: Some(ItemIcon::Glyph("dev_g_branch".into())),
+            color: ProjectColor::Custom { r: 0, g: 0, b: 0 },
+        },
+    );
+    let layout = app.remote_layout();
+    let snapshot = app.agent_snapshot(0);
+    let event = snapshot_event(None, RemotePermissionMode::ReadOnly, &snapshot, &layout);
+    let (delivered, error) = remote_390_deliver(&event);
+    assert_eq!(error, None);
+    let Some(RemoteEvent::Snapshot {
+        projects,
+        groups,
+        sessions,
+        ..
+    }) = delivered
+    else {
+        panic!("phone did not receive the column");
+    };
+    assert_eq!(groups[0].position, Some(1));
+    let group_style = groups[0].appearance.as_ref().unwrap();
+    assert_eq!(group_style.glyph, icons::GIT_BRANCH.chars().next());
+    assert_eq!(group_style.rgb, Some([96, 96, 96]));
+    let style = projects[0].appearance.as_ref().unwrap();
+    assert_eq!(style.art.as_deref(), Some("animals_fox"));
+    assert_eq!(style.rgb, Some([76, 141, 246]));
+    assert_eq!(sessions[0].id, second);
+    assert!(sessions[0].pinned && !sessions[0].unread);
+    assert_eq!(sessions[1].id, first);
+    assert!(!sessions[1].pinned && sessions[1].unread);
+    // An icon-only edit must reach publish_remote_state's layout comparison.
+    app.appearance.store.items.get_mut(&project).unwrap().icon = None;
+    assert_ne!(app.remote_layout(), layout);
+    let legacy: RemoteProjectEntry =
+        serde_json::from_str(&format!(r#"{{"id":"{project}","name":"p"}}"#)).unwrap();
+    assert!(legacy.appearance.is_none());
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn remote_407_icons_never_send_local_names_or_unvalidated_bytes() {
+    use crate::remote::bridge::snapshot_event;
+    let root = temporary_directory("mobile-icons");
+    let (mut app, _, _) = app_with_two_sessions(&root);
+    let project = app.store.projects[0].id;
+    let name = "private-name.png";
+    app.appearance.store.items.insert(
+        project,
+        ItemAppearance {
+            icon: Some(ItemIcon::Custom(name.into())),
+            color: ProjectColor::None,
+        },
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(128, 128)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut bytes = png.into_inner();
+    bytes.extend_from_slice(b"private-trailer");
+    app.appearance.custom_icon_bytes.insert(name.into(), bytes);
+    let layout = app.remote_layout();
+    let data = layout.appearances[&project].thumbnail.as_deref().unwrap();
+    let preview = crate::remote::crypto::decode_b64url(data).unwrap();
+    assert!(!preview.ends_with(b"private-trailer"));
+    let image = image::load_from_memory(&preview).unwrap();
+    assert_eq!((image.width(), image.height()), (36, 36));
+    assert!(remote_icon_thumbnail(&preview).is_none());
+    assert!(remote_icon_thumbnail(b"broken").is_none());
+    let event = snapshot_event(
+        None,
+        RemotePermissionMode::ReadOnly,
+        &app.agent_snapshot(0),
+        &layout,
+    );
+    let json = serde_json::to_string(&event).unwrap();
+    assert!(json.contains(data));
+    assert!(!json.contains(name));
+    for invalid in [
+        ItemIcon::Art("../private-name".into()),
+        ItemIcon::Glyph("unknown".into()),
+        ItemIcon::Custom("missing".into()),
+    ] {
+        app.appearance.store.items.get_mut(&project).unwrap().icon = Some(invalid);
+        assert!(!app.remote_layout().appearances.contains_key(&project));
+    }
+    assert!(
+        include_bytes!("../assets/fonts/Phosphor.ttf").as_slice()
+            == egui_phosphor::Variant::Regular.font_bytes()
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn remote_407_icons_cannot_crowd_out_sessions() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    let root = temporary_directory("mobile-budget");
+    let (mut app, _, _) = app_with_two_sessions(&root);
+    let project = app.store.projects[0].id;
+    let mut layout = app.remote_layout();
+    let mut snapshot = app.agent_snapshot(0);
+    let mode = RemotePermissionMode::ReadOnly;
+    let base = snapshot_event(None, mode, &snapshot, &layout);
+    let room = REMOTE_MAX_SNAPSHOT_BYTES - serde_json::to_vec(&base).unwrap().len();
+    snapshot.sessions[0].name.push_str(&"x".repeat(room - 80));
+    layout.appearances.insert(
+        project,
+        RemoteAppearance {
+            rgb: Some([31, 182, 138]),
+            thumbnail: Some("A".repeat(1000)),
+            ..Default::default()
+        },
+    );
+    let event = snapshot_event(None, mode, &snapshot, &layout);
+    assert!(serde_json::to_vec(&event).unwrap().len() <= REMOTE_MAX_SNAPSHOT_BYTES);
+    let RemoteEvent::Snapshot {
+        projects, sessions, ..
+    } = event
+    else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(sessions.len(), 2);
+    let style = projects[0].appearance.as_ref().unwrap();
+    assert_eq!(style.rgb, Some([31, 182, 138]));
+    assert!(style.thumbnail.is_none());
+    // All optional hints together should neither cross the limit nor
+    // change which sessions a previous host could send.
+    layout.groups.push(RemoteGroupEntry {
+        id: Uuid::new_v4(),
+        name: "Empty".into(),
+        projects: Vec::new(),
+        position: None,
+        appearance: None,
+    });
+    layout.appearances.clear();
+    snapshot.sessions[0].name.clear();
+    let base = snapshot_event(None, mode, &snapshot, &layout);
+    let room = REMOTE_MAX_SNAPSHOT_BYTES - serde_json::to_vec(&base).unwrap().len();
+    snapshot.sessions[0].name.push_str(&"z".repeat(room - 1));
+    layout.groups[0].position = Some(1);
+    layout.pinned.insert(snapshot.sessions[0].id);
+    layout.unread.insert(snapshot.sessions[1].id);
+    let full = snapshot_event(None, mode, &snapshot, &layout);
+    assert_eq!(
+        serde_json::to_vec(&full).unwrap().len(),
+        REMOTE_MAX_SNAPSHOT_BYTES - 1
+    );
+    let RemoteEvent::Snapshot {
+        sessions, groups, ..
+    } = full
+    else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(sessions.len(), 2);
+    assert!(groups[0].position.is_none());
+    assert!(sessions
+        .iter()
+        .all(|session| !session.unread && !session.pinned));
+    fs::remove_dir_all(root).ok();
 }

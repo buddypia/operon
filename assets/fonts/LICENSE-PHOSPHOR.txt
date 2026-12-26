@@ -1,6 +1,6 @@
-Operon's icon vocabulary is drawn from Phosphor Icons, bundled as a font by the
-egui-phosphor crate rather than as a file in this directory. The binary ships
-those glyph outlines, so the notice below ships with it.
+Operon's icon vocabulary is drawn from Phosphor Icons. The Mac app uses the
+regular font bundled by egui-phosphor. Phosphor.ttf is the same font from
+egui-phosphor 0.14.0, bundled with this notice in the iOS app.
 
 Phosphor Icons — https://phosphoricons.com
 

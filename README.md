@@ -182,6 +182,9 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
 - **What you can do.** Browse groups, projects, and sessions in the Mac's order,
   answer prompts, send slash commands with one tap, and type into a live color
   terminal. With full control you can also start and archive sessions.
+- **On iPhone and iPad**, recognize projects and groups by the icons and colors
+  you chose on your Mac. Filter by status and CLI, then tap a tab to switch
+  sessions. On a wide iPad, keep the list next to your conversation.
 - **How it is protected.** Your Mac only makes an outbound connection on port 443.
   Traffic is end-to-end encrypted with P-256 and AES-256-GCM, and pairing uses a
   single-use QR code that expires after 300 seconds. API keys and tokens that match

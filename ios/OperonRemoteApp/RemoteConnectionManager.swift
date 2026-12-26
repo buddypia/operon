@@ -132,10 +132,6 @@ final class RemoteConnectionManager: ObservableObject {
         projects.first(where: { $0.id == projectId })?.name ?? "Workspace"
     }
 
-    var waitingSessionsCount: Int {
-        sessions.filter { $0.state.lowercased() == "waiting" }.count
-    }
-
     // MARK: - Workspace tree (change 358)
 
     func project(_ id: String) -> RemoteProjectEntry? {
@@ -164,22 +160,10 @@ final class RemoteConnectionManager: ObservableObject {
         sessions.filter { $0.state.lowercased() == "waiting" && !archivedSessionIds.contains($0.id) }
     }
 
-    /// All non-archived live sessions across every open project, ordered with
-    /// waiting sessions first, then working, then idle.
+    /// The snapshot is already in Mac tab order, including pinned tabs.
+    /// Urgent sessions have a separate inbox and a status filter.
     var openSessions: [RemoteSessionEntry] {
-        sessions
-            .filter { !archivedSessionIds.contains($0.id) }
-            .sorted { lhs, rhs in
-                sessionSortRank(lhs.state) < sessionSortRank(rhs.state)
-            }
-    }
-
-    private func sessionSortRank(_ state: String) -> Int {
-        switch state.lowercased() {
-        case "waiting", "blocked": return 0
-        case "working", "running", "starting": return 1
-        default: return 2
-        }
+        sessions.filter { !archivedSessionIds.contains($0.id) }
     }
 
     func waitingInboxItem(for sessionId: String) -> WaitingInboxItem? {
@@ -232,24 +216,9 @@ final class RemoteConnectionManager: ObservableObject {
         return group.projects.compactMap { project($0) }
     }
 
-    /// Registered projects in no group, in the host's column order.
-    var ungroupedProjects: [RemoteProjectEntry] {
-        let grouped = Set(groups.flatMap(\.projects))
-        return projects.filter { !$0.unsorted && !grouped.contains($0.id) }
-    }
-
-    var unsortedProject: RemoteProjectEntry? {
-        projects.first(where: \.unsorted)
-    }
-
     /// Status breakdown of the project's listed (non-archived) sessions.
     func statusCounts(inProject projectId: String) -> SessionStatusCounts {
         SessionStatusCounts(states: sessions(inProject: projectId).map(\.state))
-    }
-
-    /// Status breakdown across every project of the group.
-    func statusCounts(inGroup group: RemoteGroupEntry) -> SessionStatusCounts {
-        group.projects.reduce(into: SessionStatusCounts()) { $0.merge(statusCounts(inProject: $1)) }
     }
 
     func createSession(

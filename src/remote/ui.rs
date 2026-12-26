@@ -2,7 +2,9 @@ use crate::launch_menu::{LaunchPlace, PaneAgentLaunch, WORKSPACE_LAUNCH_CHOICES}
 use crate::prelude::*;
 use crate::remote::bridge::*;
 use crate::remote::config::*;
-use crate::remote::protocol::{RemoteGroupEntry, RemoteLayout, RemoteWorkspaceAction};
+use crate::remote::protocol::{
+    RemoteAppearance, RemoteGroupEntry, RemoteLayout, RemoteWorkspaceAction,
+};
 use crate::*;
 
 use qrcode::QrCode;
@@ -19,6 +21,9 @@ pub(crate) struct RemotePublished {
     pub(crate) snapshot: Option<String>,
     /// The layout last handed to the bridge (change 358).
     pub(crate) layout: Option<RemoteLayout>,
+    // Uploads have unique names. Keep only the small, re-encoded previews of
+    // the ones still loaded, so a terminal update never resizes them again.
+    pub(crate) thumbnails: HashMap<String, Option<String>>,
 }
 
 impl OperonApp {
@@ -127,6 +132,7 @@ impl OperonApp {
             return;
         }
         self.remote_published.at = Some(now);
+        let layout = self.remote_layout();
         let Some(bridge) = &self.remote_bridge else {
             return;
         };
@@ -138,7 +144,6 @@ impl OperonApp {
                 self.remote_published.snapshot = Some(serialized);
             }
         }
-        let layout = self.remote_layout();
         if self.remote_published.layout.as_ref() != Some(&layout) {
             bridge.send(BridgeControl::UpdateLayout(layout.clone()));
             self.remote_published.layout = Some(layout);
@@ -152,10 +157,10 @@ impl OperonApp {
 
     /// The column as a remote client draws it (change 358): groups with their
     /// members, every project in column order, and what can be started now.
-    pub(crate) fn remote_layout(&self) -> RemoteLayout {
+    pub(crate) fn remote_layout(&mut self) -> RemoteLayout {
         let tree = self.project_column_tree();
         let mut layout = RemoteLayout::default();
-        for item in &tree {
+        for (position, item) in tree.iter().enumerate() {
             match item {
                 ColumnItem::Project(id) => layout.project_order.push(*id),
                 ColumnItem::Group { id, members } => {
@@ -171,8 +176,56 @@ impl OperonApp {
                         id: *id,
                         name,
                         projects: members.clone(),
+                        position: Some(position),
+                        appearance: None,
                     });
                 }
+            }
+        }
+        self.remote_published
+            .thumbnails
+            .retain(|name, _| self.appearance.custom_icon_bytes.contains_key(name));
+        for id in layout
+            .project_order
+            .iter()
+            .copied()
+            .chain(layout.groups.iter().map(|g| g.id))
+        {
+            let Some(item) = self.appearance.store.items.get(&id) else {
+                continue;
+            };
+            let mut appearance = RemoteAppearance {
+                rgb: item
+                    .color
+                    .accent_bar(AppTheme::Dark.palette())
+                    .map(|color| [color.r(), color.g(), color.b()]),
+                ..Default::default()
+            };
+            match &item.icon {
+                Some(ItemIcon::Art(key)) => {
+                    appearance.art = find_art_icon(key).map(|icon| icon.id.to_owned());
+                }
+                Some(ItemIcon::Glyph(key)) => {
+                    appearance.glyph =
+                        find_glyph_icon(key).and_then(|icon| icon.glyph.chars().next());
+                }
+                Some(ItemIcon::Custom(name)) => {
+                    if let Some(bytes) = self.appearance.custom_icon_bytes.get(name) {
+                        appearance.thumbnail = self
+                            .remote_published
+                            .thumbnails
+                            .entry(name.clone())
+                            .or_insert_with(|| {
+                                remote_icon_thumbnail(bytes)
+                                    .map(|png| crate::remote::crypto::encode_b64url(&png))
+                            })
+                            .clone();
+                    }
+                }
+                None => {}
+            }
+            if appearance != RemoteAppearance::default() {
+                layout.appearances.insert(id, appearance);
             }
         }
         layout.launch_choices = WORKSPACE_LAUNCH_CHOICES
@@ -206,6 +259,22 @@ impl OperonApp {
             .map(|session| session.id)
             .collect();
         layout.archived_sessions.sort_unstable();
+        let mut tabs: Vec<_> = self
+            .store
+            .sessions
+            .iter()
+            .filter(|session| open_tabs.contains(&session.id))
+            .collect();
+        sort_workspace_sessions(&mut tabs, &self.session_arrangement);
+        for (rank, session) in tabs.into_iter().enumerate() {
+            layout.session_order.insert(session.id, rank);
+            if self.is_session_pinned(session.id) {
+                layout.pinned.insert(session.id);
+            }
+            if self.is_session_unread(session.id) {
+                layout.unread.insert(session.id);
+            }
+        }
         layout
     }
 

@@ -796,6 +796,16 @@ a relay you deploy yourself ([relay guide](../relay/README.md)).
 3. Press **Show pairing QR** and scan it with the phone. The code works once and
    expires after 300 seconds.
 
+In the iPhone and iPad app, tap the arrow beside a group or project to expand it,
+or tap its name to open its details. Use the status counts and CLI icons together
+to narrow the list. Clearing the filters restores the rows you had expanded.
+Tap a tab to switch within the project or use the session switcher to search
+across projects. When the tabs are hidden, tap the session name at the top.
+Tap ⌘ to show or hide shortcuts and arrow keys. The Mac keeps its own
+filters and expanded rows.
+With full control, swipe left on a row to archive it. This also closes the
+tab on the Mac. If the tab is pinned, unpin it on the Mac first.
+
 **Kill switch** disconnects every device at once, and **Revoke** removes one. The
 **Remote audit log** lists what was done remotely. **Automatically redact secrets
 before sending** is on by default and masks API keys and tokens that match known
