@@ -1065,6 +1065,16 @@ impl PtyTerminalManager {
         self.queue_input(session_id, PaneInput::Typed(Typed::Keys(bytes.to_vec())))
     }
 
+    /// Queues a report of the pointer with no button held. It asks nothing of
+    /// the program, so unlike all else that is queued it ends no jump: the
+    /// pointer comes back over the pane from the card that began it.
+    pub(crate) fn write_hover(&self, session_id: Uuid, report: &str) {
+        if let Some(pane) = self.live.get(&session_id) {
+            let report = PaneInput::Typed(Typed::Keys(report.as_bytes().to_vec()));
+            let _ = pane.input.send(report);
+        }
+    }
+
     /// Queues what a person typed, and shows the line it goes to: a pane
     /// scrolled back would take the text out of sight.
     pub(crate) fn type_bytes(&mut self, session_id: Uuid, bytes: &[u8]) -> bool {
@@ -1217,6 +1227,16 @@ impl PtyTerminalManager {
             });
         }
         readings.mouse
+    }
+
+    /// Whether the program in the pane had asked for the mouse when the pane was
+    /// last read, which every output of it leads to. The modes tmux sets on its
+    /// client do not tell: with its `mouse on` it asks for clicks and drags over
+    /// any program.
+    pub(crate) fn program_tracks_mouse(&self, session_id: Uuid) -> bool {
+        self.live
+            .get(&session_id)
+            .is_some_and(|pane| pane.link.readings().mouse.tracking)
     }
 
     /// Synchronizes `tmux`'s own scrollback history (`#{history_size}`) into the

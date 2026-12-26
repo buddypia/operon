@@ -2091,6 +2091,11 @@ impl OperonApp {
         let has_focus = terminal_response.has_focus();
 
         if let Some(paint) = live_paint.as_ref() {
+            // A click that closes a menu is meant for nothing else.
+            let menu_open =
+                self.terminal_context_menu.is_some() || self.terminal_path_menu.is_some();
+            let program_tracks_mouse =
+                is_active && !menu_open && self.pty_terminals.program_tracks_mouse(session_id);
             let tracker = self.terminal_click_trackers.entry(session_id).or_default();
             let outcome = self.pty_terminals.with_engine(session_id, |engine| {
                 handle_terminal_grid_interaction(
@@ -2105,9 +2110,23 @@ impl OperonApp {
                     has_open_modifier,
                     has_focus,
                     Some(jump),
+                    program_tracks_mouse,
                 )
             });
             if let Some(outcome) = outcome {
+                if !outcome.reports.is_empty() {
+                    // The program may take a click as a move of its cursor.
+                    if ui.input(|input| {
+                        input.pointer.primary_pressed() || input.pointer.primary_released()
+                    }) {
+                        self.send_what_is_half_typed();
+                    }
+                    self.pty_terminals
+                        .write_bytes(session_id, outcome.reports.as_bytes());
+                }
+                if !outcome.hover.is_empty() {
+                    self.pty_terminals.write_hover(session_id, &outcome.hover);
+                }
                 if let Some(kind) = outcome.open_target {
                     self.open_clicked_terminal_target(&modifiers, kind);
                 }

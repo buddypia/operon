@@ -134481,7 +134481,7 @@ def draw(*_):
     os.write(1, ("\x1b[H" + shown).encode())
 
 tty.setraw(0)
-os.write(1, b"\x1b[?1049h\x1b[?1000h\x1b[?1006h")
+os.write(1, b"\x1b[?1049h\x1b[?1003h\x1b[?1006h")
 signal.signal(signal.SIGWINCH, draw)
 draw()
 last = (0, None)
@@ -134495,6 +134495,8 @@ while True:
             record.write("double\n" if twice else "click\n")
             last = now
             top = [start for start in starts if start <= top][-1] if y == "1" else end()
+        elif button == "35":
+            record.write("hover\n")
         else:
             top = min(max(top + (3 if button == "65" else -3), 0), end())
     typed = re.sub(r"\x1b\[<\d+;\d+;\d+[Mm]", "", sent)
@@ -134662,4 +134664,733 @@ fn jump_402_typing_ends_a_jump() {
     assert!(after.lines().count() <= 1, "{record}");
     app.pty_terminals.shutdown_all();
     fs::remove_dir_all(&root).ok();
+}
+
+// --- change 403: a pane selects the way a native terminal does ---------------
+
+/// One pane drawn by the grid's own code, with a pointer over it.
+struct MousePane403 {
+    ctx: egui::Context,
+    engine: TerminalEngine,
+    cache: TerminalGridRenderCache,
+    tracker: TerminalClickTracker,
+    grid: egui::Rect,
+    cell: egui::Vec2,
+    overlay: Option<egui::Rect>,
+    tracks: bool,
+    has_focus: bool,
+    time: f64,
+    step: f64,
+    modifiers: egui::Modifiers,
+}
+
+impl MousePane403 {
+    /// Six rows of a pane that has `rows` in all.
+    fn new(rows: usize) -> Self {
+        let mut engine = TerminalEngine::new(40, 6, 5_000, false);
+        let text: Vec<String> = (0..rows).map(|row| format!("row {row}")).collect();
+        engine.feed(text.join("\r\n").as_bytes());
+        let mut pane = Self {
+            ctx: terminal_grid_context(),
+            engine,
+            cache: TerminalGridRenderCache::default(),
+            tracker: TerminalClickTracker::default(),
+            grid: egui::Rect::NOTHING,
+            cell: egui::Vec2::ZERO,
+            overlay: None,
+            tracks: false,
+            has_focus: true,
+            time: 0.0,
+            step: 1.0 / 60.0,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pane.settle();
+        pane
+    }
+
+    /// A pane whose program asked for every motion of the mouse.
+    fn program(modes: &str) -> Self {
+        let mut pane = Self::new(6);
+        pane.engine.feed(modes.as_bytes());
+        pane.tracks = true;
+        pane
+    }
+
+    /// Lets enough time go by that the next press starts no double click.
+    fn settle(&mut self) {
+        self.tracker.forget_last_press();
+        self.time += 1.0;
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn at(&self, column: usize, row: f32) -> egui::Pos2 {
+        self.grid.min
+            + egui::vec2(
+                (column as f32 + 0.25) * self.cell.x,
+                (row + 0.5) * self.cell.y,
+            )
+    }
+
+    fn button(&self, pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: self.modifiers,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> TerminalGridInteractionOutcome {
+        self.time += self.step;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 500.0),
+            )),
+            time: Some(self.time),
+            predicted_dt: self.step as f32,
+            events: [vec![egui::Event::ModifiersChanged(self.modifiers)], events].concat(),
+            ..Default::default()
+        };
+        let palette = AppTheme::default().palette();
+        let resolved = HashMap::new();
+        let ctx = self.ctx.clone();
+        let mut outcome = None;
+        let _ = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(100.0);
+                let cell = terminal_cell_size(ui);
+                let paint = paint_terminal_grid(
+                    ui,
+                    &self.engine,
+                    egui::vec2(600.0, 6.0 * cell.y),
+                    0.0,
+                    cell,
+                    true,
+                    true,
+                    "",
+                    TerminalSearchOverlay {
+                        matches: &[],
+                        current: None,
+                        scroll_to: None,
+                        palette,
+                    },
+                    &mut TerminalLinkOverlay {
+                        resolved: &resolved,
+                        unresolved: &mut Vec::new(),
+                        palette,
+                        raw_output: None,
+                    },
+                    AppTheme::default(),
+                    &mut self.cache,
+                    palette,
+                );
+                (self.grid, self.cell) = (paint.grid_rect, cell);
+                let id = egui::Id::unique("pane-403");
+                let response = ui.interact(paint.shown, id, egui::Sense::click_and_drag());
+                outcome = Some(handle_terminal_grid_interaction(
+                    ui,
+                    &response,
+                    id.with("scrollbar"),
+                    &paint,
+                    cell,
+                    &mut self.engine,
+                    &mut self.tracker,
+                    self.modifiers,
+                    self.modifiers.alt || self.modifiers.command,
+                    self.has_focus,
+                    self.overlay,
+                    self.tracks,
+                ));
+            });
+        });
+        outcome.expect("the pane is drawn")
+    }
+
+    fn moved(&mut self, to: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.frame(vec![egui::Event::PointerMoved(to)])
+    }
+
+    fn press(&mut self, at: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.moved(at);
+        self.frame(vec![self.button(at, true)])
+    }
+
+    fn release(&mut self, at: egui::Pos2) -> TerminalGridInteractionOutcome {
+        self.frame(vec![self.button(at, false)])
+    }
+
+    /// What the program was told of a click, and whether the pane took the
+    /// keyboard.
+    fn click(&mut self, at: egui::Pos2) -> (String, bool) {
+        let down = self.press(at);
+        let up = self.release(at);
+        let told = (
+            down.reports + &up.reports,
+            down.should_focus || up.should_focus,
+        );
+        self.settle();
+        told
+    }
+
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) -> (String, bool) {
+        let frames = [self.press(from), self.moved(to), self.release(to)];
+        let focus = frames.iter().any(|frame| frame.should_focus);
+        let reports = frames.map(|frame| frame.reports).concat();
+        self.settle();
+        (reports, focus)
+    }
+
+    fn selected(&self) -> String {
+        self.engine.selected_text().unwrap_or_default()
+    }
+}
+
+fn rows_403(rows: std::ops::RangeInclusive<usize>) -> String {
+    let rows: Vec<String> = rows.map(|row| format!("row {row}")).collect();
+    rows.join("\n")
+}
+
+const SHIFT_403: egui::Modifiers = egui::Modifiers::SHIFT;
+/// What tmux asks of its client for a program that wants every motion, and for
+/// one that wants clicks and drags.
+const ALL_MOTION_403: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+const DRAGS_403: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+
+#[test]
+fn native_403_shift_click_selects_on_from_a_small_drag_far_above() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(50);
+    pane.settle();
+    // "row 4" is the first row in sight; its first three letters are dragged.
+    let (from, to) = (pane.at(0, 0.0), pane.at(3, 0.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), "row");
+
+    pane.engine.scroll_to_offset(0);
+    pane.settle();
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(20, 5.0);
+    let (told, _) = pane.click(end);
+    assert_eq!(told, "", "no program asked for the mouse");
+    assert_eq!(pane.selected(), rows_403(4..=59));
+
+    // Output that draws over it, or scrolls it, changes nothing of it.
+    pane.engine.feed(b"\x1b[2Kother\r\nmore\r\n");
+    assert!(pane.engine.has_selection());
+    assert_eq!(pane.selected(), rows_403(4..=59));
+}
+
+#[test]
+fn native_403_shift_click_selects_from_where_was_clicked() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(50);
+    pane.settle();
+    let start = pane.at(0, 1.0);
+    pane.click(start);
+    assert!(!pane.engine.has_selection(), "a click selects nothing");
+    assert_eq!(pane.selected(), "");
+
+    pane.engine.scroll_to_offset(0);
+    pane.settle();
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(20, 2.0);
+    pane.click(end);
+    assert_eq!(pane.selected(), rows_403(5..=56));
+
+    // Twice in a row is still the one gesture, and not a word.
+    let nearer = pane.at(20, 1.0);
+    for _ in 0..2 {
+        pane.press(nearer);
+        pane.release(nearer);
+    }
+    assert_eq!(pane.selected(), rows_403(5..=55));
+
+    // A plain click lets go of it and is where the next one starts.
+    pane.modifiers = egui::Modifiers::NONE;
+    let start = pane.at(0, 4.0);
+    pane.click(start);
+    assert_eq!(pane.selected(), "");
+    pane.modifiers = SHIFT_403;
+    let before = pane.at(0, 2.0);
+    pane.click(before);
+    assert_eq!(pane.selected(), rows_403(56..=57));
+}
+
+#[test]
+fn native_403_shift_drag_goes_on_from_the_selection() {
+    let mut pane = MousePane403::new(6);
+    let (from, to) = (pane.at(0, 1.0), pane.at(3, 1.0));
+    pane.drag(from, to);
+    pane.modifiers = SHIFT_403;
+    let (from, to) = (pane.at(20, 2.0), pane.at(20, 4.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), rows_403(1..=4));
+}
+
+#[test]
+fn native_403_shift_click_moves_the_near_end() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let engine_with = |ty, from: (i32, usize), to: (i32, usize)| {
+        let mut engine = TerminalEngine::new(20, 5, 100, false);
+        engine.feed(b"aa bb cc\r\ndd ee ff\r\ngg hh ii\r\njj kk ll\r\nmm nn oo");
+        engine.start_selection(Point::new(Line(from.0), Column(from.1)), Side::Left, ty);
+        engine.update_selection(Point::new(Line(to.0), Column(to.1)), Side::Right);
+        engine.finish_selection();
+        engine
+    };
+    let extended = |mut engine: TerminalEngine, line: i32, column: usize, side: Side| {
+        assert!(engine.extend_selection(Point::new(Line(line), Column(column)), side));
+        engine.finish_selection();
+        assert!(engine.has_pinned_selection());
+        engine.selected_text().unwrap_or_default()
+    };
+    let simple = SelectionType::Simple;
+    for (from, to) in [((1, 3), (2, 4)), ((2, 4), (1, 3))] {
+        let made = || engine_with(simple, from, to);
+        // The end that is dragged backwards has its sides the other way round.
+        let whole = if from.0 < to.0 {
+            "ee ff\ngg hh"
+        } else {
+            "e ff\ngg h"
+        };
+        assert_eq!(made().selected_text().as_deref(), Some(whole), "{from:?}");
+        let end = &whole[whole.find('\n').unwrap()..];
+        assert_eq!(
+            extended(made(), 0, 3, Side::Left),
+            format!("bb cc\ndd ee ff{end}"),
+            "above {from:?}"
+        );
+        let start = &whole[..whole.find('\n').unwrap()];
+        assert_eq!(
+            extended(made(), 3, 1, Side::Right),
+            format!("{start}\ngg hh ii\njj"),
+            "below {from:?}"
+        );
+    }
+    // Within it, the end that was dragged moves.
+    let forward = engine_with(simple, (1, 3), (3, 4));
+    assert_eq!(extended(forward, 2, 1, Side::Right), "ee ff\ngg");
+    let backward = engine_with(simple, (3, 5), (1, 3));
+    assert_eq!(extended(backward, 2, 3, Side::Left), "hh ii\njj kk");
+    // Whole lines stay whole lines, and a block stays a block.
+    let lines = engine_with(SelectionType::Lines, (1, 3), (1, 3));
+    assert_eq!(extended(lines, 2, 4, Side::Right), "dd ee ff\ngg hh ii\n");
+    let block = engine_with(SelectionType::Block, (0, 0), (1, 1));
+    assert_eq!(extended(block, 2, 4, Side::Right), "aa bb\ndd ee\ngg hh");
+
+    let mut nothing = TerminalEngine::new(20, 5, 100, false);
+    assert!(!nothing.extend_selection(Point::new(Line(0), Column(0)), Side::Left));
+}
+
+#[test]
+fn native_403_the_place_of_a_click_follows_its_text() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::SelectionType;
+
+    let mut history: Vec<String> = (0..40).map(|row| format!("old {row}")).collect();
+    let mut engine = TerminalEngine::new_live(24, 4);
+    assert!(engine.replace_history((24, 4), 40, history_381(&history, 5_000, 24)));
+    let anchor = Point::new(Line(-30), Column(0));
+    engine.start_pinned_selection(anchor, Side::Left, SelectionType::Simple);
+    history.extend((0..7).map(|row| format!("new {row}")));
+    assert!(engine.replace_history((24, 4), 47, history_381(&history, 5_000, 24)));
+    let end = Point::new(Line(-36), Column(5));
+    assert!(engine.extend_selection(end, Side::Right));
+    engine.finish_selection();
+    assert_eq!(engine.selected_text().as_deref(), Some("old 10\nold 11"));
+}
+
+#[test]
+fn native_403_a_drag_past_the_edge_scrolls_as_fast_at_any_frame_rate() {
+    let scrolled = |frames_per_second: f64, rows_past: f32, down: bool| {
+        let mut pane = MousePane403::new(1_000);
+        pane.step = 1.0 / frames_per_second;
+        let from = if down { 900 } else { 0 };
+        pane.engine.scroll_to_offset(from);
+        let start = pane.at(0, 2.0);
+        pane.press(start);
+        let past = if down { 5.5 } else { -0.5 };
+        let sign = if down { 1.0 } else { -1.0 };
+        let held = pane.at(20, past + sign * (rows_past - 0.5));
+        for _ in 0..frames_per_second as usize {
+            pane.moved(held);
+        }
+        let rows = pane.engine.display_offset().abs_diff(from);
+        let selected = pane.selected().lines().count();
+        assert!(
+            (rows..=rows + 6).contains(&selected),
+            "what scrolled by is selected: {selected} of {rows}"
+        );
+        pane.release(held);
+        rows as f32
+    };
+    let slow = scrolled(60.0, 1.0, true);
+    assert!((24.0..=36.0).contains(&slow), "{slow} rows in a second");
+    let fast_screen = scrolled(120.0, 1.0, true);
+    assert!((slow - fast_screen).abs() <= 3.0, "{slow} {fast_screen}");
+    let up = scrolled(60.0, 1.0, false);
+    assert!((slow - up).abs() <= 3.0, "{slow} {up}");
+    let further = scrolled(60.0, 4.0, true);
+    assert!(further > 3.0 * slow, "{slow} {further}");
+}
+
+#[test]
+fn native_403_a_drag_goes_on_over_the_button_at_the_corner() {
+    let mut pane = MousePane403::new(60);
+    pane.engine.scroll_to_offset(30);
+    pane.settle();
+    let corner = egui::Rect::from_min_max(pane.at(10, 3.5), pane.at(38, 8.0));
+    pane.overlay = Some(corner);
+    let start = pane.at(0, 1.0);
+    pane.press(start);
+    let below = pane.at(20, 7.0);
+    for _ in 0..30 {
+        pane.moved(below);
+    }
+    let offset = pane.engine.display_offset();
+    assert!(offset < 25, "it scrolls under the button: {offset}");
+    pane.release(below);
+    let selected = pane.selected();
+    assert!(selected.starts_with("row 25\n"), "{selected}");
+
+    // The drag is over: the pointer alone neither scrolls nor selects.
+    for _ in 0..30 {
+        pane.moved(below);
+    }
+    assert_eq!(pane.engine.display_offset(), offset);
+    assert_eq!(pane.selected(), selected);
+
+    // One that begins on the button is not the text's.
+    let (from, to) = (pane.at(20, 4.0), pane.at(0, 1.0));
+    pane.drag(from, to);
+    assert_eq!(pane.selected(), selected);
+}
+
+#[test]
+fn native_403_a_program_that_tracks_the_mouse_gets_the_drag() {
+    for modes in [ALL_MOTION_403, DRAGS_403] {
+        let mut pane = MousePane403::program(modes);
+        let start = pane.at(2, 1.0);
+        pane.moved(start);
+        assert_eq!(
+            pane.frame(vec![pane.button(start, true)]).reports,
+            "\x1b[<0;3;2M"
+        );
+        // Within the cell nothing is said, past the edge the last row is.
+        assert_eq!(pane.moved(start + egui::vec2(1.0, 1.0)).reports, "");
+        let next = pane.at(3, 1.0);
+        assert_eq!(pane.moved(next).reports, "\x1b[<32;4;2M");
+        let below = pane.at(300, 30.0);
+        assert_eq!(pane.moved(below).reports, "\x1b[<32;40;6M");
+        let above = pane.at(5, -20.0);
+        assert_eq!(pane.moved(above).reports, "\x1b[<32;6;1M");
+        assert_eq!(pane.engine.display_offset(), 0);
+        let end = pane.at(7, 3.0);
+        assert_eq!(pane.release(end).reports, "\x1b[<32;8;4M\x1b[<0;8;4m");
+        assert_eq!(pane.selected(), "", "the program draws its own");
+        assert_eq!(pane.frame(Vec::new()).reports, "");
+    }
+}
+
+#[test]
+fn native_403_a_program_gets_every_click_once() {
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    let at = pane.at(4, 2.0);
+    let click = "\x1b[<0;5;3M\x1b[<0;5;3m";
+    pane.moved(at);
+    // Both ends of a click in one frame, and two clicks in one.
+    let once = vec![pane.button(at, true), pane.button(at, false)];
+    assert_eq!(pane.frame(once.clone()).reports, click);
+    pane.settle();
+    let twice = [once.clone(), once].concat();
+    assert_eq!(pane.frame(twice).reports, click.repeat(2));
+    pane.settle();
+
+    // A pane that was out of sight when the button came up says so later.
+    pane.press(at);
+    pane.time += pane.step;
+    let _ = pane.ctx.run_ui(
+        egui::RawInput {
+            time: Some(pane.time),
+            events: vec![pane.button(at, false)],
+            ..Default::default()
+        },
+        |_| {},
+    );
+    assert_eq!(pane.frame(Vec::new()).reports, "\x1b[<0;5;3m");
+    assert_eq!(pane.frame(Vec::new()).reports, "");
+}
+
+#[test]
+fn native_403_shift_click_reaches_the_program_and_shift_drag_does_not() {
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    pane.modifiers = SHIFT_403;
+    let end = pane.at(9, 4.0);
+    assert_eq!(pane.press(end).reports, "", "it may become a drag");
+    assert_eq!(pane.release(end).reports, "\x1b[<4;10;5M\x1b[<4;10;5m");
+    assert_eq!(pane.selected(), "");
+    pane.settle();
+
+    // A drag with Shift is the pane's own selection, each a new one.
+    for row in [1, 3] {
+        let (from, to) = (pane.at(0, row as f32), pane.at(20, row as f32));
+        assert_eq!(pane.drag(from, to).0, "");
+        assert_eq!(pane.selected(), rows_403(row..=row));
+        assert!(pane.engine.has_pinned_selection());
+    }
+    // Then a Shift+click goes on from that, and says nothing to the program.
+    let end = pane.at(20, 5.0);
+    assert_eq!(pane.click(end).0, "");
+    assert_eq!(pane.selected(), rows_403(3..=5));
+
+    // The program's own click lets go of the pane's selection.
+    pane.modifiers = egui::Modifiers::NONE;
+    let at = pane.at(4, 2.0);
+    assert_eq!(pane.click(at).0, "\x1b[<0;5;3M\x1b[<0;5;3m");
+    assert!(!pane.engine.has_selection());
+}
+
+#[test]
+fn native_403_what_stays_the_panes_own_over_a_program() {
+    let from_to = |pane: &MousePane403| (pane.at(0, 1.0), pane.at(20, 2.0));
+    let pane_selects = |mut pane: MousePane403, what: &str| {
+        let (from, to) = from_to(&pane);
+        assert_eq!(pane.drag(from, to).0, "", "{what}");
+        assert!(pane.engine.has_selection(), "{what}");
+        assert_eq!(pane.click(from).0, "", "{what}");
+    };
+    // tmux's own `mouse on` asks for drags over a shell too, and a program's
+    // wish is known before tmux passes it on.
+    let mut shell = MousePane403::program(DRAGS_403);
+    shell.tracks = false;
+    pane_selects(shell, "tmux asked and the program did not");
+    pane_selects(MousePane403::program(""), "tmux has yet to ask");
+    let mut option = MousePane403::program(ALL_MOTION_403);
+    option.modifiers = egui::Modifiers::ALT;
+    pane_selects(option, "a block with ⌥");
+    let mut back = MousePane403::new(60);
+    back.engine.feed(ALL_MOTION_403.as_bytes());
+    back.tracks = true;
+    back.engine.scroll_to_offset(20);
+    pane_selects(back, "the pane's own history");
+}
+
+#[test]
+fn native_403_the_click_that_gives_the_keyboard_presses_nothing() {
+    let mut pane = MousePane403::program(DRAGS_403);
+    let (from, to) = (pane.at(2, 1.0), pane.at(6, 3.0));
+    pane.has_focus = false;
+    for modifiers in [egui::Modifiers::NONE, SHIFT_403] {
+        pane.modifiers = modifiers;
+        assert_eq!(pane.click(from), (String::new(), true));
+    }
+    // A drag is meant for the program from where it began.
+    pane.modifiers = egui::Modifiers::NONE;
+    let whole = "\x1b[<0;3;2M\x1b[<32;7;4M\x1b[<0;7;4m";
+    assert_eq!(pane.drag(from, to), (whole.to_owned(), true));
+
+    // The pane kept the keyboard while another window was in front.
+    pane.has_focus = true;
+    pane.moved(from);
+    let mut told = String::new();
+    for event in [
+        egui::Event::WindowFocused(true),
+        pane.button(from, true),
+        pane.button(from, false),
+    ] {
+        told += &pane.frame(vec![event]).reports;
+    }
+    assert_eq!(told, "", "the click only brought the window to the front");
+    pane.settle();
+    assert_eq!(pane.click(from).0, "\x1b[<0;3;2M\x1b[<0;3;2m");
+}
+
+#[test]
+fn native_403_only_a_program_that_asked_hears_of_the_pointer_alone() {
+    let (here, there) = ((4, 2.0), (5, 2.0));
+    let hover = |pane: &mut MousePane403| {
+        let (a, b) = (pane.at(here.0, here.1), pane.at(there.0, there.1));
+        let near = b + egui::vec2(1.0, 0.0);
+        [a, b, near].map(|pos| pane.moved(pos).hover).concat()
+    };
+    let mut pane = MousePane403::program(ALL_MOTION_403);
+    assert_eq!(hover(&mut pane), "\x1b[<35;5;3M\x1b[<35;6;3M");
+    assert_eq!(pane.frame(Vec::new()).hover, "");
+    let outside = pane.at(4, 30.0);
+    assert_eq!(pane.moved(outside).hover, "");
+    pane.has_focus = false;
+    assert_eq!(hover(&mut pane), "", "another pane has the keyboard");
+    assert_eq!(hover(&mut MousePane403::program(DRAGS_403)), "");
+}
+
+/// The pointer comes back over the pane from the card it clicked, and the CLI
+/// goes on to that card's prompt (change 402).
+#[test]
+fn native_403_the_pointer_alone_ends_no_jump() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("native-403-jump");
+    let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+    let id = session.id;
+    let palette = app.store.theme.palette();
+    let ctx = terminal_grid_context();
+    let pane = egui::Id::unique(("terminal-pane", id));
+    let told = |what: &str| {
+        let record = fs::read_to_string(&record).unwrap();
+        record.lines().filter(|line| *line == what).count()
+    };
+    let mut time = 0.0;
+    let mut point = |app: &mut OperonApp| {
+        time += 0.05;
+        let x = 100.0 + (time * 800.0) as f32 % 400.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            time: Some(time),
+            events: vec![egui::Event::PointerMoved(egui::pos2(x, 100.0))],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let cell = terminal_cell_size(ui);
+                app.ui_live_pty_terminal_pane(
+                    ui, &session, false, true, pane, 800.0, 600.0, cell, palette,
+                );
+            });
+        });
+    };
+    app.terminal_focus_request = Some(id);
+    assert!(within_381(PATIENCE_381, || {
+        point(&mut app);
+        told("hover") > 0
+    }));
+    app.show_prompt_turn(id, 0);
+    assert!(within_381(PATIENCE_381, || told("click") > 0));
+    let (hovers, clicks) = (told("hover"), told("click"));
+    assert!(within_381(PATIENCE_381, || {
+        point(&mut app);
+        told("hover") > hovers
+    }));
+    shown_402(&app, id, |rows| {
+        rows.iter().any(|row| row.trim_end() == "❯ request 0")
+    });
+    assert!(told("click") > clicks + 1, "it was there already");
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not() {
+    if !tool_available("tmux") {
+        return;
+    }
+    struct Panes(Vec<String>);
+    impl Drop for Panes {
+        fn drop(&mut self) {
+            self.0.iter().for_each(|name| kill_tmux_session(name));
+        }
+    }
+    let name = |kind: &str| format!("operon-native403-{kind}-{}", Uuid::new_v4().simple());
+    let panes = Panes(vec![name("program"), name("shell")]);
+    // It writes what it reads, so its screen tells what it was sent.
+    let tracks = r"stty raw -echo; printf '\033[?1049h\033[?1003h\033[?1006hready '; exec cat -v";
+    let reads = r"printf 'first line\r\nsecond line\r\nready '; exec cat -v";
+    for (name, command) in panes.0.iter().zip([tracks, reads]) {
+        start_tmux_agent_session(name, Path::new("/tmp"), command, &[]).unwrap();
+        let mouse = ["set-option", "-t", name, "mouse", "on"];
+        assert!(tmux_command().args(mouse).status().unwrap().success());
+    }
+
+    let root = temporary_directory("native-403");
+    let mut app = test_app(root.join("store.json"));
+    let ctx = terminal_grid_context();
+    let mut time = 0.0;
+    let palette = app.store.theme.palette();
+    let mut told = Vec::new();
+    for (index, name) in panes.0.iter().enumerate() {
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.tmux_name = name.clone();
+        let id = session.id;
+        app.store.sessions.push(session.clone());
+        app.pty_terminals
+            .attach_live_sync_for_test(id, name, (80, 24))
+            .unwrap();
+        let terminal_id = egui::Id::unique(("terminal-pane", id));
+        app.terminal_focus_request = Some(id);
+        let mut frame = |app: &mut OperonApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 500.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let cell = terminal_cell_size(ui);
+                    app.ui_live_pty_terminal_pane(
+                        ui,
+                        &session,
+                        false,
+                        true,
+                        terminal_id,
+                        800.0,
+                        400.0,
+                        cell,
+                        palette,
+                    );
+                });
+            });
+        };
+        let program = index == 0;
+        type Frame<'a> = &'a mut dyn FnMut(&mut OperonApp, Vec<egui::Event>);
+        let wait = |app: &mut OperonApp, frame: Frame, done: &dyn Fn(&OperonApp, &str) -> bool| {
+            let mut text = String::new();
+            let there = within_381(PATIENCE_381, || {
+                frame(app, Vec::new());
+                text = app.pty_terminals.plain_text(id).unwrap_or_default();
+                done(app, &text)
+            });
+            assert!(there, "pane {index} never got there: {text:?}");
+            text
+        };
+        wait(&mut app, &mut frame, &|app, text| {
+            text.contains("ready") && app.pty_terminals.program_tracks_mouse(id) == program
+        });
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (from, to) = (egui::pos2(60.0, 30.0), egui::pos2(300.0, 60.0));
+        frame(&mut app, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut app, vec![button(from, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut app, vec![button(to, false)]);
+        // The end of what was sent: what is typed next comes after it.
+        app.pty_terminals.write_bytes(id, b"END\r");
+        let text = wait(&mut app, &mut frame, &|_, text| text.contains("END"));
+        let mode = ["display-message", "-p", "-t", name, "#{pane_in_mode}"];
+        let mode = tmux_command().args(mode).output().unwrap().stdout;
+        assert_eq!(String::from_utf8_lossy(&mode).trim(), "0", "pane {index}");
+        let selected = app.pty_terminals.selected_text(id).is_some();
+        told.push((
+            text.contains("^[[<0;") && text.contains("^[[<32;"),
+            selected,
+        ));
+    }
+    assert_eq!(told, [(true, false), (false, true)]);
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(root).ok();
 }
