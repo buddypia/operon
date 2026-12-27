@@ -4717,7 +4717,7 @@ impl OperonApp {
                 match section {
                     SettingsSection::Appearance => self.ui_settings_appearance(ui, palette),
                     SettingsSection::Agents => self.ui_settings_agents(ui, palette),
-                    SettingsSection::Notifications => self.ui_settings_notifications(ui),
+                    SettingsSection::Notifications => self.ui_settings_notifications(ui, palette),
                     SettingsSection::Data => self.ui_settings_data(ui),
                     SettingsSection::Keys => self.ui_settings_keys(ui, palette),
                     SettingsSection::Remote => self.ui_settings_remote(ui, palette),
@@ -5033,7 +5033,7 @@ impl OperonApp {
         self.ui_hooks_setup_card(ui, palette, &tools);
     }
 
-    fn ui_settings_notifications(&mut self, ui: &mut egui::Ui) {
+    fn ui_settings_notifications(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let previous_notifications_enabled = self.store.notifications_enabled;
         if ui
             .checkbox(
@@ -5047,6 +5047,45 @@ impl OperonApp {
             } else if self.store.notifications_enabled {
                 request_notification_authorization();
             }
+        }
+        if !self.store.notifications_enabled {
+            return;
+        }
+        // macOS keeps a switch of its own, and drops what is sent while that
+        // one is off without a word to the person (change 409).
+        ui.add_space(SPACE_SM);
+        if self.notification_permission == Some(false) {
+            // Back from System Settings, the answer may be another one.
+            let returned = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::WindowFocused(true)))
+            });
+            if returned {
+                request_notification_authorization();
+            }
+            banner(ui, palette, ICON_ATTENTION, palette.warning, |ui| {
+                ui.label(tr(
+                    "macOS が Operon の通知を許可していないため、通知は表示されません。",
+                ));
+            });
+            ui.add_space(SPACE_SM);
+        } else {
+            ui.label(
+                RichText::new(tr(
+                    "通知が表示されないときは、macOS のシステム設定で Operon の通知を許可してください。",
+                ))
+                .small()
+                .weak(),
+            );
+        }
+        if icon_text_button(ui, ICON_OPEN_EXTERNAL, tr("macOS の通知設定を開く")).clicked()
+        {
+            let url = notification_settings_url(channel());
+            self.request_system_action(tr("macOS の通知設定を開く"), move || {
+                open_url(&url)
+            });
         }
     }
 
@@ -6089,7 +6128,9 @@ impl OperonApp {
                                 }
                             }
                         }
-                        if let Some(ref _wt) = session.worktree_path {
+                        if !session_runs_at_home(session, &self.store.projects)
+                            && session.worktree_path.is_some()
+                        {
                             if !self.session_checkpoints.contains_key(&session_id) {
                                 self.refresh_checkpoints(session_id);
                             }
@@ -9283,108 +9324,15 @@ impl OperonApp {
             );
         }
     }
+}
 
-    pub(crate) fn launch_parallel_arena_sessions(&mut self, project: &Project) {
-        if !project.has_folder() {
-            self.launch_session();
-            return;
-        }
-        let providers = parallel_arena_agents(&self.arena_agents);
-        if providers.len() < 2 {
-            self.launch_session();
-            return;
-        }
-        if self.worktree_mutation_running(project.id) {
-            self.notice = Some(tr("worktree 操作の完了を待ってください。").into());
-            return;
-        }
-        if let Some(p) = providers
-            .iter()
-            .find(|p| !self.tools.agent_available(p.agent()))
-        {
-            self.notice = Some(tf!("{selected_agent} が PATH 上に見つかりません。インストールしてから、「設定」で「ツールを再確認」を押してください。", selected_agent = p.agent()));
-            return;
-        }
-        let slug: String = self
-            .session_name_input
-            .trim()
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect::<String>()
-            .trim_matches('-')
-            .to_string();
-        let base_branch = if slug.is_empty() {
-            format!("feature/arena-{}", now() % 100_000)
-        } else {
-            format!("feature/{slug}")
-        };
-        let (saved_goal, saved_depends, saved_agent, saved_acc, saved_name, saved_path, saved_proj) = (
-            self.goal_input.clone(),
-            self.depends_on_input,
-            self.selected_agent.clone(),
-            self.agent_account_input,
-            self.session_name_input.clone(),
-            self.session_path_input.clone(),
-            self.session_path_project,
-        );
-        for provider in providers {
-            let branch = arena_worktree_branch_name(&base_branch, provider);
-            match create_worktree_from_mainline(&project.path, &branch) {
-                Ok(created) => {
-                    self.session_path_input = created.destination.display().to_string();
-                    self.session_path_project = Some(project.id);
-                }
-                Err(error) => {
-                    self.select_agent(&saved_agent);
-                    self.agent_account_input = saved_acc;
-                    self.goal_input = saved_goal;
-                    self.depends_on_input = saved_depends;
-                    self.session_name_input = saved_name;
-                    self.session_path_input = saved_path;
-                    self.session_path_project = saved_proj;
-                    self.notice = Some(tf!(
-                        "worktree を作成できませんでした: {error}",
-                        error = error
-                    ));
-                    return;
-                }
-            }
-            self.select_agent(provider.agent());
-            if !self
-                .accounts
-                .for_agent(provider.agent())
-                .iter()
-                .any(|a| Some(a.id) == self.agent_account_input)
-            {
-                self.agent_account_input = None;
-            }
-            self.goal_input = saved_goal.clone();
-            self.depends_on_input = saved_depends;
-            self.resume_conversation_input.clear();
-            if self.launch_input_error().is_some() {
-                self.agent_extra_args_input.clear();
-                self.agent_flag_inputs.clear();
-            }
-            self.session_name_input = if saved_name.trim().is_empty() {
-                format!("arena-{}", provider.agent())
-            } else {
-                format!("{}-{}", saved_name.trim(), provider.agent())
-            };
-            self.launch_session();
-        }
-        self.select_agent(&saved_agent);
-        self.agent_account_input = saved_acc;
-        self.goal_input.clear();
-        self.session_name_input.clear();
-        self.session_path_input.clear();
-        self.session_path_project = None;
-        self.arena_mode_enabled = false;
-        self.request_worktrees(project);
-    }
+/// The page of System Settings that holds the notification switch of this
+/// install. The pane's name is the one from before macOS 13, which later
+/// versions still answer to.
+pub(crate) fn notification_settings_url(channel: Channel) -> String {
+    let bundle = match channel {
+        Channel::Stable => "local.operon",
+        Channel::Dev => "local.operon.dev",
+    };
+    format!("x-apple.systempreferences:com.apple.preference.notifications?id={bundle}")
 }

@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Create projects by name without a physical folder from the first-launch screen, session column, group menu, new-session sheet, and folder picker. Sessions run in `~` with folder/Git scanning disabled and auto-approve turned off, and a real folder can be linked later via 「フォルダを関連付け…」 (change 410).
 
+### Fixed
+- Operon says when macOS refuses its notifications, and Settings → Notifications opens the page of System Settings that allows them (change 409). Until now it showed no sign of the refusal, and the only notifications left to click came from elsewhere, such as a hook of the CLI, which cannot open the session.
+
 ## [0.3.0] - 2026-12-27
 
 **Mac download** — `Operon-0.3.0-macos-universal.zip` runs on Apple Silicon and Intel Macs with macOS 12 or later. You’ll need tmux and an agent CLI to start sessions. Unzip it and move `Operon.app` to Applications. The app is not notarized by Apple. See the [first-launch instructions](https://github.com/buddypia/operon/blob/v0.3.0/README.md#getting-started).

@@ -58749,6 +58749,91 @@ pub(crate) fn every_setting_is_in_one_section() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// Change 409: macOS can refuse Operon's notifications while Operon's own
+/// switch is on, and Operon said nothing about it. With the switch on, the
+/// section says where macOS is asked, for the install that is running.
+#[test]
+pub(crate) fn notification_409_settings_lead_to_the_macos_permission() {
+    let root = temporary_directory("settings-notification-409");
+    let mut app = test_app(root.join("store-v2.json"));
+    let hint = "通知が表示されないときは、macOS のシステム設定で Operon の通知を許可してください。";
+    let button = "macOS の通知設定を開く";
+    let refused = "macOS が Operon の通知を許可していないため、通知は表示されません。";
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for enabled in [false, true] {
+                app.store.notifications_enabled = enabled;
+                let texts = settings_texts(&mut app, SettingsSection::Notifications);
+                assert_eq!(texts.iter().any(|text| text == tr(hint)), enabled);
+                assert_eq!(texts.iter().any(|text| text.ends_with(tr(button))), enabled);
+            }
+            // Refused, it is a statement and no longer a guess.
+            app.notification_permission = Some(false);
+            let texts = settings_texts(&mut app, SettingsSection::Notifications);
+            assert!(texts.iter().any(|text| text == tr(refused)), "{texts:?}");
+            assert!(!texts.iter().any(|text| text == tr(hint)));
+            assert!(texts.iter().any(|text| text.ends_with(tr(button))));
+            app.notification_permission = Some(true);
+            let texts = settings_texts(&mut app, SettingsSection::Notifications);
+            assert!(!texts.iter().any(|text| text == tr(refused)));
+            app.notification_permission = None;
+        });
+    }
+    for (channel, bundle) in [
+        (Channel::Stable, "local.operon"),
+        (Channel::Dev, "local.operon.dev"),
+    ] {
+        assert_eq!(
+            crate::screens::notification_settings_url(channel),
+            format!("x-apple.systempreferences:com.apple.preference.notifications?id={bundle}")
+        );
+        let packaging = include_str!("../scripts/package-macos.sh");
+        assert!(packaging.contains(&format!("bundle_identifier=\"{bundle}\"\n")));
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 409: macOS's refusal was dropped by the callback that hears it. It is
+/// kept, and said once to a person whose switch is on.
+#[test]
+pub(crate) fn notification_409_a_refusal_by_macos_is_said_once() {
+    // The answer is one byte; the rest of the register is not part of it.
+    let answers = [0x100, 1].map(|granted| {
+        sys::auth_completion_invoke(std::ptr::null_mut(), granted, std::ptr::null_mut());
+        notification_permission()
+    });
+    assert_eq!(answers, [Some(false), Some(true)]);
+
+    let root = temporary_directory("notification-409-refusal");
+    let mut app = test_app(root.join("store-v2.json"));
+    let said = "macOS が Operon の通知を許可していないため、通知は表示されません。設定 → 通知 から許可できます。";
+    let mut after = |enabled: bool, notice: Option<&str>, answer: Option<bool>| {
+        app.store.notifications_enabled = enabled;
+        app.notice = notice.map(str::to_owned);
+        app.track_notification_permission(answer);
+        assert_eq!(app.notification_permission, answer);
+        app.notice.take()
+    };
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(after(true, None, None), None);
+        assert_eq!(after(true, None, Some(true)), None);
+        assert_eq!(after(false, None, Some(false)), None, "the switch is off");
+        let other = Some("別の知らせ");
+        assert_eq!(after(true, other, Some(false)).as_deref(), other);
+        assert_eq!(after(true, None, Some(false)).as_deref(), Some(said));
+        assert_eq!(after(true, None, Some(false)), None, "said once");
+        assert_eq!(after(true, None, Some(true)), None);
+        assert_eq!(after(true, None, Some(false)).as_deref(), Some(said));
+    });
+    let logic = include_str!("app.rs")
+        .split_once("fn logic(&mut self, ctx: &egui::Context")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .map(|(body, _)| body)
+        .expect("the frame's logic");
+    assert!(logic.contains("self.track_notification_permission(notification_permission());"));
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 094: a person sent to settings because a tool is missing lands on
 /// エージェント; the ⚙ button and the palette keep the section chosen last.
 #[test]
@@ -137436,6 +137521,9 @@ pub(crate) fn pathless_project_home_isolation_and_move_semantics() {
     app.request_skills(&pathless_project);
     app.request_rules(&pathless_project);
     app.request_cli_sessions(&pathless_project, false);
+    app.capture_checkpoint(session_id, "home edit");
+    app.refresh_checkpoints(session_id);
+    app.restore_checkpoint(session_id, "0000000000000000000000000000000000000000");
     assert!(app.background_tasks.is_empty());
     assert_eq!(app.cached_land_worktree_base(&pathless_project), "main");
     fs::remove_dir_all(root).ok();

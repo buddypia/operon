@@ -551,4 +551,108 @@ impl OperonApp {
         );
         pick
     }
+
+    pub(crate) fn launch_parallel_arena_sessions(&mut self, project: &Project) {
+        if !project.has_folder() {
+            self.launch_session();
+            return;
+        }
+        let providers = parallel_arena_agents(&self.arena_agents);
+        if providers.len() < 2 {
+            self.launch_session();
+            return;
+        }
+        if self.worktree_mutation_running(project.id) {
+            self.notice = Some(tr("worktree 操作の完了を待ってください。").into());
+            return;
+        }
+        if let Some(p) = providers
+            .iter()
+            .find(|p| !self.tools.agent_available(p.agent()))
+        {
+            self.notice = Some(tf!("{selected_agent} が PATH 上に見つかりません。インストールしてから、「設定」で「ツールを再確認」を押してください。", selected_agent = p.agent()));
+            return;
+        }
+        let slug: String = self
+            .session_name_input
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+        let base_branch = if slug.is_empty() {
+            format!("feature/arena-{}", now() % 100_000)
+        } else {
+            format!("feature/{slug}")
+        };
+        let (saved_goal, saved_depends, saved_agent, saved_acc, saved_name, saved_path, saved_proj) = (
+            self.goal_input.clone(),
+            self.depends_on_input,
+            self.selected_agent.clone(),
+            self.agent_account_input,
+            self.session_name_input.clone(),
+            self.session_path_input.clone(),
+            self.session_path_project,
+        );
+        for provider in providers {
+            let branch = arena_worktree_branch_name(&base_branch, provider);
+            match create_worktree_from_mainline(&project.path, &branch) {
+                Ok(created) => {
+                    self.session_path_input = created.destination.display().to_string();
+                    self.session_path_project = Some(project.id);
+                }
+                Err(error) => {
+                    self.select_agent(&saved_agent);
+                    self.agent_account_input = saved_acc;
+                    self.goal_input = saved_goal;
+                    self.depends_on_input = saved_depends;
+                    self.session_name_input = saved_name;
+                    self.session_path_input = saved_path;
+                    self.session_path_project = saved_proj;
+                    self.notice = Some(tf!(
+                        "worktree を作成できませんでした: {error}",
+                        error = error
+                    ));
+                    return;
+                }
+            }
+            self.select_agent(provider.agent());
+            if !self
+                .accounts
+                .for_agent(provider.agent())
+                .iter()
+                .any(|a| Some(a.id) == self.agent_account_input)
+            {
+                self.agent_account_input = None;
+            }
+            self.goal_input = saved_goal.clone();
+            self.depends_on_input = saved_depends;
+            self.resume_conversation_input.clear();
+            if self.launch_input_error().is_some() {
+                self.agent_extra_args_input.clear();
+                self.agent_flag_inputs.clear();
+            }
+            self.session_name_input = if saved_name.trim().is_empty() {
+                format!("arena-{}", provider.agent())
+            } else {
+                format!("{}-{}", saved_name.trim(), provider.agent())
+            };
+            self.launch_session();
+        }
+        self.select_agent(&saved_agent);
+        self.agent_account_input = saved_acc;
+        self.goal_input.clear();
+        self.session_name_input.clear();
+        self.session_path_input.clear();
+        self.session_path_project = None;
+        self.arena_mode_enabled = false;
+        self.request_worktrees(project);
+    }
 }

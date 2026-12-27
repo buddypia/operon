@@ -162,6 +162,8 @@ the path you had. The same sheet opens from **New project…** in the
 it. **Scan a workspace…**, in the same **+** menu, imports every Git
 repository found up to three levels below a folder.
 
+For work without a folder yet or a shared space inside a group, choose **Create project without a folder…** from the first-launch screen, the column **+** or empty-space menu, a group menu, the **New Session** project picker, or the footer of the folder picker. Sessions run in your home folder (`~`) with auto-approve turned off and Git, file, and knowledge scanning disabled. When a folder is ready, attach it later with **Link folder…** from the project header, detail tabs, or the sidebar project menu.
+
 ### Start a session
 
 Press **New session** (⌘N) from any page. A sheet opens over the current page:
@@ -416,7 +418,10 @@ only the CLI's "do you trust this folder" question; it approves nothing else.
 **Settings → Notifications → Notify when a turn finishes, input is needed, or a session exits**
 shows a macOS notification when an agent finishes a turn, stops on a prompt, or
 exits. macOS asks for permission the first time you turn it on. Clicking a
-notification opens that session's terminal.
+notification opens that session's terminal. If none appear, choose **Open macOS
+notification settings** in the same place and allow them for Operon. A
+notification that something else sent, such as a hook of your CLI, does not open
+the session when clicked.
 
 ### Other indicators
 

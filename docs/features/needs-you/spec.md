@@ -27,6 +27,8 @@
 - A clicked notification whose session record is deleted, or that was sent before change 401, brings Operon forward and opens nothing.
 - Not the bundled app: AppleScript sends the notification, and a click on it does not reach Operon.
 - Notifications off: the unread mark and the queue still work; nothing leaves the app.
+- Notifications on but refused by macOS: macOS accepts each one and shows none. A notice says so once per refusal, 「macOS が Operon の通知を許可していないため、通知は表示されません。設定 → 通知 から許可できます。」 (`track_notification_permission`, change 409), after any notice already up. Pinned by `notification_409_a_refusal_by_macos_is_said_once`.
+- A notification something else sent for a session, such as a CLI's own hook, says nothing to Operon when it is clicked: at most it brings the window forward.
 - A hook report older than 30 minutes (`HOOK_STALE_AFTER_SECONDS`) no longer speaks for the session, so the row shows no line and the screen reading takes over.
 
 ## Invariants

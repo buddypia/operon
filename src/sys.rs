@@ -32,7 +32,7 @@ static BLOCK_DESCRIPTOR: BlockDescriptor = BlockDescriptor {
 };
 
 #[repr(C)]
-struct BlockLiteral {
+pub(crate) struct BlockLiteral {
     isa: *const c_void,
     flags: libc::c_int,
     reserved: libc::c_int,
@@ -40,11 +40,33 @@ struct BlockLiteral {
     descriptor: *const BlockDescriptor,
 }
 
-unsafe extern "C" fn auth_completion_invoke(
+/// What macOS last answered when it was asked whether Operon may notify: 0
+/// before the first answer, 1 for no, 2 for yes.
+static NOTIFICATION_PERMISSION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// macOS's answer, on a queue of its own. A refused notification is accepted
+/// and never shown, so this is the only place that says so (change 409).
+pub(crate) extern "C" fn auth_completion_invoke(
     _block: *mut BlockLiteral,
-    _granted: libc::c_int,
+    granted: libc::c_int,
     _error: *mut c_void,
 ) {
+    // The answer is a `BOOL`: one byte of what is read here.
+    let answer = if granted & 0xff == 0 { 1 } else { 2 };
+    NOTIFICATION_PERMISSION.store(answer, Ordering::SeqCst);
+    if let Ok(listener) = NOTIFICATION_CLICKS.lock() {
+        if let Some((_, ctx)) = listener.as_ref() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Whether macOS shows Operon's notifications; `None` until it has answered.
+pub(crate) fn notification_permission() -> Option<bool> {
+    match NOTIFICATION_PERMISSION.load(Ordering::SeqCst) {
+        0 => None,
+        answer => Some(answer == 2),
+    }
 }
 
 extern "C" {

@@ -58,6 +58,12 @@ MUTATIONS = {
         "    if !has_folder\n        && menu_item(\n            ui,\n            palette,\n            ICON_FOLDER_OPEN,\n            tr(\"フォルダを開く\"),\n            false,\n        )\n        .clicked()",
         "pathless_project_ui_menus_and_detail_placeholders",
     ),
+    "checkpoint-runs-on-home-session": (
+        ROOT / "src/app.rs",
+        "    pub(crate) fn capture_checkpoint(&mut self, session_id: Uuid, summary: &str) {\n        let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {\n            return;\n        };\n        if session_runs_at_home(session, &self.store.projects) {\n            return;\n        }",
+        "    pub(crate) fn capture_checkpoint(&mut self, session_id: Uuid, summary: &str) {\n        let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {\n            return;\n        };\n        if false {\n            return;\n        }",
+        "pathless_project_home_isolation_and_move_semantics",
+    ),
 }
 
 sys.dont_write_bytecode = True
