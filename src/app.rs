@@ -825,6 +825,10 @@ pub(crate) struct OperonApp {
     pub(crate) hook_events: Option<Receiver<HookEvent>>,
     /// The sessions of the notifications the person clicked (change 401).
     pub(crate) notification_clicks: Option<Receiver<Uuid>>,
+    /// Whether macOS shows Operon's notifications, once it has answered, and
+    /// whether the person was told that it does not (change 409).
+    pub(crate) notification_permission: Option<bool>,
+    pub(crate) notification_refusal_told: bool,
     /// What each managed session's hooks last reported. In memory only: a
     /// state nobody has confirmed since the restart is a state the screen is
     /// better placed to answer for.
@@ -1505,6 +1509,8 @@ impl OperonApp {
             hook_listener: None,
             hook_events: None,
             notification_clicks: None,
+            notification_permission: None,
+            notification_refusal_told: false,
             hook_status: HashMap::new(),
             awaiting_first_request: HashSet::new(),
             attention_since: HashMap::new(),
@@ -7393,6 +7399,7 @@ impl eframe::App for OperonApp {
         }
         self.resolve_terminal_paths();
         self.process_background_results();
+        self.track_notification_permission(notification_permission());
         self.tick_knowledge();
         self.start_ready_queued_sessions();
         self.run_scheduled_auto_restores(Instant::now());
