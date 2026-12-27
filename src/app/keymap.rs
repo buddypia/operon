@@ -143,6 +143,7 @@ impl OperonApp {
             || self.broadcast_sheet.is_some()
             || self.idle_stop_sheet.is_some()
             || self.folder_picker.is_some()
+            || self.pathless_project_sheet.is_some()
     }
 
     /// The app-wide chords, read once per frame before anything draws.

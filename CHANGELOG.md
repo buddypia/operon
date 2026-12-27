@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Create projects by name without a physical folder from the first-launch screen, session column, group menu, new-session sheet, and folder picker. Sessions run in `~` with folder/Git scanning disabled and auto-approve turned off, and a real folder can be linked later via 「フォルダを関連付け…」 (change 410).
+
 ## [0.3.0] - 2026-12-27
 
 **Mac download** — `Operon-0.3.0-macos-universal.zip` runs on Apple Silicon and Intel Macs with macOS 12 or later. You’ll need tmux and an agent CLI to start sessions. Unzip it and move `Operon.app` to Applications. The app is not notarized by Apple. See the [first-launch instructions](https://github.com/buddypia/operon/blob/v0.3.0/README.md#getting-started).

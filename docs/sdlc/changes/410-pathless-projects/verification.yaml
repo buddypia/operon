@@ -1,0 +1,12 @@
+# Verification obligations for change 410 (pathless projects + folder linking).
+# Digest is written exclusively by `python3 scripts/change.py verify`.
+digest: "3bcac50e25b42692"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked pathless_project_creation_persists_and_rejects_blank_names
+  - R2 empirical-test :: cargo test --locked pathless_project_targets_route_column_group_and_launch_sheet
+  - R3 empirical-test :: cargo test --locked pathless_project_sheet_respects_ime_enter_and_escape
+  - R4 empirical-test :: cargo test --locked pathless_project_home_isolation_and_move_semantics
+  - R5 empirical-test :: cargo test --locked pathless_project_link_folder_validates_clears_caches_and_keeps_relaunch
+  - R6 empirical-test :: cargo test --locked pathless_project_ui_menus_and_detail_placeholders
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/410-pathless-projects/mutations.py

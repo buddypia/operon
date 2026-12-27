@@ -151,6 +151,8 @@ pub(crate) const ICON_MOVE: &str = icons::ARROW_BEND_UP_RIGHT;
 pub(crate) const ICON_UNSORTED: &str = icons::TRAY;
 /// 「プロジェクトを追加…」 (change 331).
 pub(crate) const ICON_ADD_PROJECT: &str = icons::FOLDER_PLUS;
+/// 「フォルダなしでプロジェクトを作成…」 (change 410).
+pub(crate) const ICON_ADD_PATHLESS_PROJECT: &str = icons::FOLDER_DASHED;
 /// 「プロジェクトを削除」, drawn in the danger colour (change 331).
 pub(crate) const ICON_DELETE: &str = icons::TRASH;
 /// A project group's heading and its 「グループへ移動」 entries (change 353).
@@ -248,6 +250,7 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_MOVE", ICON_MOVE),
     ("ICON_UNSORTED", ICON_UNSORTED),
     ("ICON_ADD_PROJECT", ICON_ADD_PROJECT),
+    ("ICON_ADD_PATHLESS_PROJECT", ICON_ADD_PATHLESS_PROJECT),
     ("ICON_GROUP", ICON_GROUP),
     ("ICON_ADD_GROUP", ICON_ADD_GROUP),
     ("ICON_APPEARANCE", ICON_APPEARANCE),

@@ -366,7 +366,11 @@ impl OperonApp {
                 ));
             }
             for project in registered_projects(&self.store.projects) {
-                let path = project.path.display().to_string();
+                let path = if project.has_folder() {
+                    project.path.display().to_string()
+                } else {
+                    String::new()
+                };
                 let haystack = format!("{} {path}", project.name);
                 let Some(score) = palette_rank(&project.name, &haystack, &query) else {
                     continue;
@@ -375,7 +379,7 @@ impl OperonApp {
                     PaletteEntry {
                         kind: PaletteKind::Project(project.id),
                         label: project.name.clone(),
-                        detail: friendly_path(&project.path),
+                        detail: project.path_summary(),
                         chord: String::new(),
                         score,
                     },
@@ -385,8 +389,8 @@ impl OperonApp {
             }
             if let Some(project) = self
                 .selected_project()
-                .filter(|project| !project.is_unsorted())
-                .or_else(|| registered_projects(&self.store.projects).next())
+                .filter(|project| project.has_folder())
+                .or_else(|| folder_projects(&self.store.projects).next())
             {
                 if let Some(scan) = self.file_cache.get(&project.id) {
                     let mut cands: Vec<PaletteEntry> = scan
@@ -620,10 +624,12 @@ impl OperonApp {
                         .iter()
                         .find(|d| d.project == proj.id && d.path == *path)
                         .map(|d| d.root.clone())
-                        .unwrap_or_else(|| proj.path.clone());
-                    self.select_project(Some(proj.id));
-                    self.page = Page::Project;
-                    self.navigate_to_file(&proj, root, path.clone(), *line);
+                        .or_else(|| proj.folder_path().map(Path::to_path_buf));
+                    if let Some(root) = root {
+                        self.select_project(Some(proj.id));
+                        self.page = Page::Project;
+                        self.navigate_to_file(&proj, root, path.clone(), *line);
+                    }
                 }
             }
         }
@@ -1287,6 +1293,16 @@ impl OperonApp {
             if ui
                 .add_sized(
                     [240.0, CONTROL_HEIGHT],
+                    egui::Button::new(tr("フォルダなしでプロジェクトを作成…")),
+                )
+                .clicked()
+            {
+                self.open_pathless_project_sheet(PathlessProjectTarget::Projects);
+            }
+            ui.add_space(4.0);
+            if ui
+                .add_sized(
+                    [240.0, CONTROL_HEIGHT],
                     egui::Button::new(tr("ワークスペースをスキャン…")),
                 )
                 .clicked()
@@ -1412,6 +1428,13 @@ impl OperonApp {
             }
         });
         tab_bar_rule(ui, palette);
+        if !project.has_folder() {
+            match self.project_tab {
+                ProjectTab::Overview => self.ui_pathless_overview(ui, project),
+                tab => self.ui_pathless_tab_placeholder(ui, project, tab),
+            }
+            return;
+        }
         match self.project_tab {
             ProjectTab::Overview => self.ui_overview(ui, project),
             ProjectTab::Git => self.ui_git(ui, project),
@@ -2121,7 +2144,7 @@ impl OperonApp {
             );
             ui.menu_button(tr("テンプレートを挿入"), |ui| {
                 let mut chosen = None;
-                for t in self.cached_prompt_templates_for(Some(&project.path)) {
+                for t in self.cached_prompt_templates_for(project.folder_path()) {
                     if ui.button(&t.title).clicked() {
                         chosen = Some(t.content.clone());
                         ui.close();
@@ -2135,28 +2158,33 @@ impl OperonApp {
                     }
                 }
             });
-            if self.tools.gh && ui.button(tr("GitHub Issue から取得…")).clicked() {
+            if project.has_folder()
+                && self.tools.gh
+                && ui.button(tr("GitHub Issue から取得…")).clicked()
+            {
                 self.fetch_github_issues(project);
             }
-            ui.menu_button(tr("@ コンテキストを挿入"), |ui| {
-                let candidates = self.project_context_mentions(project, "");
-                let mut picked = None;
-                for item in &candidates {
-                    if ui
-                        .button(format!("{}  ({})", item.label, item.detail))
-                        .clicked()
-                    {
-                        picked = Some(item.token.clone());
-                        ui.close();
+            if project.has_folder() {
+                ui.menu_button(tr("@ コンテキストを挿入"), |ui| {
+                    let candidates = self.project_context_mentions(project, "");
+                    let mut picked = None;
+                    for item in &candidates {
+                        if ui
+                            .button(format!("{}  ({})", item.label, item.detail))
+                            .clicked()
+                        {
+                            picked = Some(item.token.clone());
+                            ui.close();
+                        }
                     }
-                }
-                if let Some(token) = picked {
-                    let at = active_at_mention_query(&self.goal_input)
-                        .map(|(idx, _)| idx)
-                        .unwrap_or(self.goal_input.len());
-                    self.goal_input = apply_context_mention(&self.goal_input, at, &token);
-                }
-            });
+                    if let Some(token) = picked {
+                        let at = active_at_mention_query(&self.goal_input)
+                            .map(|(idx, _)| idx)
+                            .unwrap_or(self.goal_input.len());
+                        self.goal_input = apply_context_mention(&self.goal_input, at, &token);
+                    }
+                });
+            }
         });
         if let Some(issues) = self.cached_github_issues.get(&project.id) {
             if !issues.is_empty() {
@@ -2194,80 +2222,28 @@ impl OperonApp {
             goal.request_focus();
             self.launch_sheet_needs_focus = false;
         }
-        if let Some((at_idx, query)) = active_at_mention_query(&self.goal_input) {
-            let query_owned = query.to_owned();
-            let suggestions = self.project_context_mentions(project, &query_owned);
-            if !suggestions.is_empty() {
-                let mut picked = None;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr("コンテキスト候補:")).small().weak());
-                    for item in &suggestions {
-                        if ui.button(&item.label).on_hover_text(&item.detail).clicked() {
-                            picked = Some(item.token.clone());
+        if project.has_folder() {
+            if let Some((at_idx, query)) = active_at_mention_query(&self.goal_input) {
+                let query_owned = query.to_owned();
+                let suggestions = self.project_context_mentions(project, &query_owned);
+                if !suggestions.is_empty() {
+                    let mut picked = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(tr("コンテキスト候補:")).small().weak());
+                        for item in &suggestions {
+                            if ui.button(&item.label).on_hover_text(&item.detail).clicked() {
+                                picked = Some(item.token.clone());
+                            }
                         }
+                    });
+                    if let Some(token) = picked {
+                        self.goal_input = apply_context_mention(&self.goal_input, at_idx, &token);
                     }
-                });
-                if let Some(token) = picked {
-                    self.goal_input = apply_context_mention(&self.goal_input, at_idx, &token);
                 }
             }
         }
         ui.add_space(SPACE_MD);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("作業場所"))
-                    .strong()
-                    .color(palette.text_strong),
-            );
-            let worktree_active = !self.session_path_input.trim().is_empty();
-            let target_path = if worktree_active {
-                PathBuf::from(self.session_path_input.trim())
-            } else {
-                project.path.clone()
-            };
-            let folder_chip = if worktree_active {
-                // From the worktree tab's cache, never from `git`: this row is
-                // drawn every frame the sheet is open, and a child process here
-                // would block the window on every keystroke typed into it.
-                let branch = self
-                    .worktree_cache
-                    .get(&project.id)
-                    .and_then(|worktrees| worktrees.as_ref().ok())
-                    .and_then(|worktrees| {
-                        worktrees
-                            .iter()
-                            .find(|worktree| worktree.path == target_path)
-                            .and_then(|worktree| worktree.branch.clone())
-                    })
-                    .unwrap_or_default();
-                if branch.is_empty() {
-                    "worktree".to_owned()
-                } else {
-                    tf!("ワークツリー: {branch}", branch = branch)
-                }
-            } else {
-                tr("プロジェクト直下").to_owned()
-            };
-            ui.label(RichText::new(folder_chip).color(palette.accent_text));
-            if worktree_active && secondary_button(ui, tr("プロジェクト直下に戻す")).clicked()
-            {
-                self.session_path_input.clear();
-                self.session_path_project = None;
-            }
-            if small_icon_button(
-                ui,
-                palette,
-                ICON_OPEN_EXTERNAL,
-                tr("作業フォルダを Finder で表示"),
-            )
-            .clicked()
-            {
-                let reveal_target = target_path.clone();
-                self.request_system_action(tr("Finder で表示"), move || {
-                    reveal_path(&reveal_target)
-                });
-            }
-        });
+        self.ui_launch_location_row(ui, palette, project);
         ui.add_space(SPACE_SM);
         egui::CollapsingHeader::new(self.launch_detail_title())
             .id_salt("launch-detail")
@@ -2548,7 +2524,6 @@ impl OperonApp {
         let sessions_before = self.store.sessions.len();
         let mut close = false;
         let mut pick = None;
-        let mut choose_folder = false;
         let mut launch = command_enter
             && project
                 .as_ref()
@@ -2593,7 +2568,7 @@ impl OperonApp {
                         });
                         ui.add_space(SPACE_SM);
                         let Some(project) = &project else {
-                            choose_folder = self.ui_launch_sheet_without_project(ui, palette);
+                            pick = self.ui_launch_sheet_without_project(ui, palette);
                             return;
                         };
                         terminal_only = egui::ScrollArea::vertical()
@@ -2614,10 +2589,6 @@ impl OperonApp {
         }
         if let Some(pick) = pick {
             self.apply_launch_project_pick(pick);
-            return;
-        }
-        if choose_folder {
-            self.choose_launch_project_folder();
             return;
         }
         let Some(project) = project else {
@@ -2648,9 +2619,9 @@ impl OperonApp {
         let project_id = self
             .history_project
             .or(self.selected_project)
-            .filter(|id| registered_projects(&self.store.projects).any(|project| project.id == *id))
+            .filter(|id| folder_projects(&self.store.projects).any(|project| project.id == *id))
             .or_else(|| {
-                registered_projects(&self.store.projects)
+                folder_projects(&self.store.projects)
                     .next()
                     .map(|project| project.id)
             });
@@ -2660,10 +2631,7 @@ impl OperonApp {
         else {
             return;
         };
-        let projects: Vec<(Uuid, String)> = self
-            .store
-            .projects
-            .iter()
+        let projects: Vec<(Uuid, String)> = folder_projects(&self.store.projects)
             .map(|project| (project.id, project.name.clone()))
             .collect();
         egui::CollapsingHeader::new(tr("CLI セッション（過去の会話の検出と復元）"))
@@ -4553,9 +4521,7 @@ impl OperonApp {
                             ui.set_max_width((ui.available_width() - glyph_room).max(0.0));
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(project.path.display().to_string())
-                                        .small()
-                                        .weak(),
+                                    RichText::new(project.path_summary()).small().weak(),
                                 )
                                 .truncate(),
                             );
@@ -5387,7 +5353,7 @@ impl OperonApp {
                                     .sense(egui::Sense::drag()),
                                 )
                                 .on_hover_ui(|ui| {
-                                    ui.label(project.path.display().to_string());
+                                    ui.label(project.path_summary());
                                     ui.label(tr("ドラッグで並べ替え"));
                                 });
                             if name.hovered() && column_drag.is_none() {
@@ -6096,7 +6062,9 @@ impl OperonApp {
                                 ui.close();
                             }
                         }
-                        if let Some(project) = &project {
+                        if let Some(project) =
+                            project.as_ref().filter(|project| project.has_folder())
+                        {
                             let wt_to_check =
                                 session.worktree_path.as_deref().unwrap_or(&project.path);
                             if let Some(running) = self.running_run_session(wt_to_check) {
@@ -7423,6 +7391,7 @@ impl OperonApp {
         let mut rename_project = None;
         let mut reset_project_name = None;
         let mut edit_appearance = None;
+        let mut link_folder = None;
         let mut project_rename_finished = None;
         let mut move_to: Option<(Uuid, Uuid)> = None;
         let mut regroup = None;
@@ -7430,6 +7399,9 @@ impl OperonApp {
             ui.label(RichText::new(tr("プロジェクトがありません")).weak());
             if secondary_button(ui, ColumnAdd::Project.label()).clicked() {
                 column_add = Some(ColumnAdd::Project);
+            }
+            if quiet_button(ui, palette, ColumnAdd::PathlessProject.label()).clicked() {
+                column_add = Some(ColumnAdd::PathlessProject);
             }
         }
         egui::ScrollArea::vertical()
@@ -7641,20 +7613,25 @@ impl OperonApp {
                                                         )
                                                         .on_hover_ui(|ui| {
                                                             ui.label(&project.name);
-                                                            ui.label(
-                                                                project.path.display().to_string(),
-                                                            );
+                                                            ui.label(if project.has_folder() {
+                                                                project.path.display().to_string()
+                                                            } else {
+                                                                tr("フォルダ未設定 · ホームフォルダ (~) で実行").to_owned()
+                                                            });
                                                             ui.label(tr(
                                                                 "ダブルクリックで名前を変更 · ドラッグで並べ替え",
                                                             ));
                                                         });
                                                     let mut rename_this = response.double_clicked();
-                                                    let custom_named = project.name
-                                                        != project_default_name(&project.path);
+                                                    let has_folder = project.has_folder();
+                                                    let custom_named = has_folder
+                                                        && project.name
+                                                            != project_default_name(&project.path);
                                                     response.context_menu(|ui| {
                                                         match ui_project_heading_menu(
                                                             ui,
                                                             palette,
+                                                            has_folder,
                                                             custom_named,
                                                             (&view_cache.groups, in_group),
                                                         ) {
@@ -7666,6 +7643,9 @@ impl OperonApp {
                                                             }
                                                             Some(ProjectHeadingMenuAction::ResetName) => {
                                                                 reset_project_name = Some(project_id);
+                                                            }
+                                                            Some(ProjectHeadingMenuAction::LinkFolder) => {
+                                                                link_folder = Some(project_id);
                                                             }
                                                             Some(ProjectHeadingMenuAction::Appearance) => edit_appearance = Some((project_id, project.name.clone())),
                                                             Some(ProjectHeadingMenuAction::AddProject) => {
@@ -8089,6 +8069,9 @@ impl OperonApp {
         }
         if let Some(project) = reset_project_name {
             self.reset_project_name_to_folder(project);
+        }
+        if let Some(project) = link_folder {
+            self.open_folder_picker(FolderPickerTarget::LinkProject(project));
         }
         if let Some((id, name)) = edit_appearance {
             self.open_appearance_picker(id, AppearanceTargetKind::Project, name);
@@ -8630,6 +8613,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_upstream_state(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::Upstream(project_id), move || {
@@ -8904,7 +8890,7 @@ fn capped_label(ui: &mut egui::Ui, max_width: f32, text: RichText) {
 
 /// One number on the 概要 tab, under what it counts. A string, because a
 /// count still loading is 「—」 rather than a zero that is not true yet.
-fn overview_tile(ui: &mut egui::Ui, palette: &Palette, title: &str, value: &str) {
+pub(crate) fn overview_tile(ui: &mut egui::Ui, palette: &Palette, title: &str, value: &str) {
     card_frame(palette).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(RichText::new(title).size(12.0).color(palette.text_muted));
@@ -9190,6 +9176,9 @@ impl OperonApp {
         else {
             return;
         };
+        if !project.has_folder() {
+            return;
+        }
         let res = if is_stage {
             git_stage_hunk(&project.path, &diff_file, hunk_idx)
         } else {
@@ -9296,6 +9285,10 @@ impl OperonApp {
     }
 
     pub(crate) fn launch_parallel_arena_sessions(&mut self, project: &Project) {
+        if !project.has_folder() {
+            self.launch_session();
+            return;
+        }
         let providers = parallel_arena_agents(&self.arena_agents);
         if providers.len() < 2 {
             self.launch_session();

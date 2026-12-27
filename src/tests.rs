@@ -137145,3 +137145,445 @@ fn remote_407_icons_cannot_crowd_out_sessions() {
         .all(|session| !session.unread && !session.pinned));
     fs::remove_dir_all(root).ok();
 }
+
+/// Change 410, R1: a pathless project stores an empty path, round-trips on
+/// reload, trims/caps its name, and refuses blank names.
+#[test]
+pub(crate) fn pathless_project_creation_persists_and_rejects_blank_names() {
+    let root = temporary_directory("pathless-410-persist");
+    let data_file = root.join("store-v2.json");
+    let mut app = test_app(data_file.clone());
+
+    assert_eq!(
+        app.register_pathless_project("   ".into()),
+        Err(ProjectAddition::Declined)
+    );
+    assert!(app.store.projects.is_empty());
+
+    let long_name = format!("  {}  ", "あ".repeat(95));
+    let id = app
+        .register_pathless_project(long_name)
+        .expect("valid name creates pathless project");
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .expect("project stored");
+    assert!(project.is_pathless());
+    assert!(!project.has_folder());
+    assert!(!project.is_unsorted());
+    assert_eq!(project.folder_path(), None);
+    assert_eq!(project.path, PathBuf::new());
+    assert_eq!(project.name.chars().count(), 80);
+    assert_eq!(project.launch_directory(), home_directory());
+
+    let raw = fs::read_to_string(&data_file).expect("store file exists");
+    assert!(
+        raw.contains("\"path\": \"\""),
+        "serialized empty path: {raw}"
+    );
+
+    let reloaded = load_store(&data_file).expect("reloads cleanly");
+    let reloaded_project = reloaded
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .expect("pathless project survives reload");
+    assert!(reloaded_project.is_pathless());
+    assert_eq!(reloaded_project.name, project.name);
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R2: all creation targets land in the right place and switching
+/// from the folder picker footer keeps the target.
+#[test]
+pub(crate) fn pathless_project_targets_route_column_group_and_launch_sheet() {
+    let root = temporary_directory("pathless-410-targets");
+    let mut app = test_app(root.join("store-v2.json"));
+    app.page = Page::Sessions;
+
+    // Projects target opens detail overview.
+    let p_projects = app.register_pathless_project("Hub".into()).unwrap();
+    app.apply_pathless_project_for_target(PathlessProjectTarget::Projects, p_projects);
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.project_tab, ProjectTab::Overview);
+    assert_eq!(app.selected_project, Some(p_projects));
+
+    // SessionColumn target stays on Sessions and unfolds.
+    app.page = Page::Sessions;
+    let p_col = app.register_pathless_project("Notes".into()).unwrap();
+    app.apply_pathless_project_for_target(PathlessProjectTarget::SessionColumn, p_col);
+    assert_eq!(app.page, Page::Sessions);
+    assert_eq!(app.selected_project, Some(p_col));
+    assert!(app.session_arrangement.unfolded.contains(&p_col));
+
+    // Group target files into the group and unfolds it.
+    let group = app.create_project_group();
+    app.finish_group_rename(true);
+    app.toggle_group_fold(group);
+    let p_group = app.register_pathless_project("Design".into()).unwrap();
+    app.apply_pathless_project_for_target(PathlessProjectTarget::Group(group), p_group);
+    let entry = app
+        .session_arrangement
+        .groups
+        .iter()
+        .find(|g| g.id == group)
+        .unwrap();
+    assert_eq!(entry.projects, [p_group]);
+    assert!(!entry.folded);
+
+    // LaunchSheet target switches the open sheet in place.
+    app.launch_sheet_open = true;
+    app.goal_input = "調査を整理".into();
+    let p_launch = app.register_pathless_project("Research".into()).unwrap();
+    app.apply_pathless_project_for_target(PathlessProjectTarget::LaunchSheet, p_launch);
+    assert!(app.launch_sheet_open);
+    assert_eq!(app.selected_project, Some(p_launch));
+    assert_eq!(app.goal_input, "調査を整理");
+    assert!(!app.launch_sheet_is_git);
+
+    // Switching from the folder picker footer preserves target.
+    app.launch_sheet_open = false;
+    app.open_folder_picker(FolderPickerTarget::Group(group));
+    let ctx = egui::Context::default();
+    let frame = folder_317_laid_out(&mut app, &ctx);
+    let button = drawn_text_rect(&frame, |text| text == tr("フォルダなしで作成…"))
+        .expect("picker footer offers pathless creation");
+    click_at(&ctx, button.center(), |ctx| app.ui_folder_picker(ctx));
+    assert!(app.folder_picker.is_none());
+    assert_eq!(
+        app.pathless_project_sheet.as_ref().map(|s| s.target),
+        Some(PathlessProjectTarget::Group(group))
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R3: IME composition Enter/Escape never submits or closes the
+/// pathless creation sheet; non-IME Enter submits and Escape cancels.
+#[test]
+pub(crate) fn pathless_project_sheet_respects_ime_enter_and_escape() {
+    let root = temporary_directory("pathless-410-ime");
+    let mut app = test_app(root.join("store-v2.json"));
+    let ctx = egui::Context::default();
+    app.open_pathless_project_sheet(PathlessProjectTarget::SessionColumn);
+    app.pathless_project_sheet.as_mut().unwrap().name_input = "アイデア".into();
+
+    let key_press = |key: egui::Key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+
+    // IME Enter must not submit.
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: "あ".into(),
+        active_range_chars: None,
+    }));
+    input.events.push(key_press(egui::Key::Enter));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_some());
+    assert!(app.store.projects.is_empty());
+
+    // IME Escape keeps sheet open.
+    let mut input = egui::RawInput::default();
+    input.events.push(key_press(egui::Key::Escape));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_some());
+
+    // Commit+Enter ends composition and must not submit the sheet.
+    let mut input = egui::RawInput::default();
+    input
+        .events
+        .push(egui::Event::Ime(egui::ImeEvent::Commit("あ".into())));
+    input.events.push(key_press(egui::Key::Enter));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_some());
+    assert!(app.store.projects.is_empty());
+
+    // Next plain Escape cancels.
+    let mut input = egui::RawInput::default();
+    input.events.push(key_press(egui::Key::Escape));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_none());
+    assert!(app.store.projects.is_empty());
+
+    // Plain Enter submits and creates the project.
+    app.open_pathless_project_sheet(PathlessProjectTarget::SessionColumn);
+    app.pathless_project_sheet.as_mut().unwrap().name_input = "企画".into();
+    let mut input = egui::RawInput::default();
+    input.events.push(key_press(egui::Key::Enter));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_none());
+    assert_eq!(app.store.projects.len(), 1);
+    assert_eq!(app.store.projects[0].name, "企画");
+    assert!(app.store.projects[0].is_pathless());
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R4: pathless sessions execute at `~` with auto_approve off, stay
+/// isolated from folder/inspector/knowledge/picker scans, and move freely.
+#[test]
+pub(crate) fn pathless_project_home_isolation_and_move_semantics() {
+    let root = temporary_directory("pathless-410-isolation");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let mut app = test_app(root.join("store-v2.json"));
+    let folder_id = match app.register_project_folder(repo.clone()).unwrap() {
+        RegisteredProject::New(id) | RegisteredProject::Existing(id) => id,
+    };
+    let pathless_id = app.register_pathless_project("Shared".into()).unwrap();
+    let home = home_directory().expect("HOME is set");
+
+    let roots = session_launch_roots(&app.store.projects, pathless_id);
+    assert_eq!(roots[0], (home.clone(), true));
+    let (launch_dir, auto_approve) = session_launch_folder(&roots, &home, home.clone(), true);
+    assert_eq!(launch_dir, home);
+    assert!(!auto_approve, "home folder never auto-approves");
+
+    let session_id = Uuid::new_v4();
+    app.store.sessions.push(Session {
+        id: session_id,
+        project_id: pathless_id,
+        name: "notes".into(),
+        goal: String::new(),
+        agent: "terminal".into(),
+        tmux_name: managed_tmux_name(session_id),
+        created_at: now(),
+        launched_at: None,
+        status: SessionStatus::Active,
+        worktree_path: Some(home.clone()),
+        branch: None,
+        agent_command: String::new(),
+        native_session_id: None,
+        native_session_path: None,
+        origin: Some(SessionOrigin::PlainTerminal),
+        depends_on: Vec::new(),
+        auto_named: false,
+    });
+    let session = app.store.sessions[0].clone();
+    assert_eq!(app.inspector_project(&session), None);
+    assert!(session_runs_at_home(&session, &app.store.projects));
+    assert!(
+        session_can_move(&session, &app.store.projects),
+        "movable even without UNSORTED_PROJECT_ID in store"
+    );
+    assert_eq!(
+        folder_projects(&app.store.projects)
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        vec![folder_id]
+    );
+    assert_eq!(
+        project_for_directory(&repo, &app.store.projects).map(|p| p.id),
+        Some(folder_id)
+    );
+    assert!(project_for_directory(&home, &app.store.projects).is_none());
+
+    let picker_start = folder_picker_start(&app.store.projects, Some(&home));
+    assert!(picker_start.contains(root.file_name().unwrap().to_str().unwrap()));
+    let places = folder_picker_places(&app.store.projects, Some(&home));
+    assert!(places
+        .iter()
+        .filter(|place| place.kind == FolderPlaceKind::Project)
+        .all(|place| !place.path.as_os_str().is_empty()));
+
+    // Move out of pathless into folder project; worktree stays home and stays protected.
+    assert!(app.move_session_to_project(session_id, folder_id));
+    let moved = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == session_id)
+        .unwrap()
+        .clone();
+    assert_eq!(moved.project_id, folder_id);
+    assert_eq!(moved.worktree_path, Some(home.clone()));
+    assert!(session_runs_at_home(&moved, &app.store.projects));
+    assert_eq!(app.inspector_project(&moved), None);
+
+    // Move back into pathless project.
+    assert!(app.move_session_to_project(session_id, pathless_id));
+    assert_eq!(app.store.sessions[0].project_id, pathless_id);
+
+    // Explicit folder registration at home is treated as a folder project, not home-isolated.
+    let explicit_home_proj = Project {
+        id: Uuid::new_v4(),
+        path: home.clone(),
+        name: "home".into(),
+        added_at: now(),
+    };
+    let home_session = Session {
+        project_id: explicit_home_proj.id,
+        ..moved.clone()
+    };
+    assert!(!session_runs_at_home(&home_session, &[explicit_home_proj]));
+    // Background folder requests are no-ops for pathless projects.
+    let pathless_project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == pathless_id)
+        .unwrap()
+        .clone();
+    app.request_git_changes(&pathless_project);
+    app.request_files(&pathless_project);
+    app.request_worktrees(&pathless_project);
+    app.request_pull_requests(&pathless_project);
+    app.request_skills(&pathless_project);
+    app.request_rules(&pathless_project);
+    app.request_cli_sessions(&pathless_project, false);
+    assert!(app.background_tasks.is_empty());
+    assert_eq!(app.cached_land_worktree_base(&pathless_project), "main");
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R5: linking a folder rejects files and duplicates, updates the
+/// project, clears caches, and keeps `~` relaunchable for pre-link sessions.
+#[test]
+pub(crate) fn pathless_project_link_folder_validates_clears_caches_and_keeps_relaunch() {
+    let root = temporary_directory("pathless-410-link");
+    let existing_dir = root.join("existing");
+    let target_dir = root.join("target");
+    let not_a_dir = root.join("file.txt");
+    fs::create_dir_all(&existing_dir).unwrap();
+    fs::create_dir_all(&target_dir).unwrap();
+    fs::write(&not_a_dir, "hello").unwrap();
+
+    let mut app = test_app(root.join("store-v2.json"));
+    let _existing_id = match app.register_project_folder(existing_dir.clone()).unwrap() {
+        RegisteredProject::New(id) | RegisteredProject::Existing(id) => id,
+    };
+    let pathless_id = app.register_pathless_project("Grow".into()).unwrap();
+
+    // Non-directory and duplicate folders are refused.
+    assert!(!app.link_project_folder(pathless_id, not_a_dir));
+    assert!(!app.link_project_folder(pathless_id, existing_dir));
+    assert!(app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == pathless_id)
+        .unwrap()
+        .is_pathless());
+
+    // Seed caches that must clear on linking.
+    app.git_changes_cache.insert(
+        pathless_id,
+        Ok(GitChangesSnapshot {
+            status: String::new(),
+            files: Vec::new(),
+        }),
+    );
+    app.worktree_cache.insert(pathless_id, Ok(Vec::new()));
+    app.file_cache.insert(
+        pathless_id,
+        FileScanSnapshot {
+            paths: Vec::new(),
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+    app.cached_land_base = Some((pathless_id, "develop".into()));
+
+    assert!(app.link_project_folder(pathless_id, target_dir.clone()));
+    let linked = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == pathless_id)
+        .unwrap()
+        .clone();
+    assert!(linked.has_folder());
+    assert_eq!(linked.path, target_dir.canonicalize().unwrap());
+    assert!(!app.git_changes_cache.contains_key(&pathless_id));
+    assert!(!app.worktree_cache.contains_key(&pathless_id));
+    assert!(!app.file_cache.contains_key(&pathless_id));
+    assert!(app.cached_land_base.is_none());
+
+    // Older sessions at `~` stay relaunchable with auto_approve = false.
+    let home = home_directory().expect("HOME is set");
+    let roots = session_launch_roots(&app.store.projects, pathless_id);
+    let (launch_dir, auto_approve) = session_launch_folder(&roots, &home, linked.path, true);
+    assert_eq!(launch_dir, home);
+    assert!(!auto_approve);
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R6: pathless UI menus hide folder-name reset and offer linking,
+/// detail tabs render placeholders without scanning, and launch picker keeps
+/// 「新しいプロジェクト…」 last.
+#[test]
+pub(crate) fn pathless_project_ui_menus_and_detail_placeholders() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("pathless-410-ui");
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let mut app = test_app(root.join("store-v2.json"));
+        let ctx = egui::Context::default();
+
+        // First-launch view offers pathless creation.
+        let first = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_first_launch(ui));
+        });
+        assert!(drawn_text_rect(&first, |t| t == "フォルダなしでプロジェクトを作成…").is_some());
+
+        // Pathless heading menu shows link action and hides folder-name reset.
+        let palette = app.store.theme.palette();
+        let pathless_menu = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_project_heading_menu(ui, palette, false, false, (&[], None));
+            });
+        });
+        assert!(drawn_text_rect(&pathless_menu, |t| t == "フォルダを関連付け…").is_some());
+        assert!(drawn_text_rect(&pathless_menu, |t| t == "フォルダ名に戻す").is_none());
+
+        // Folder heading menu keeps reset and hides link action.
+        let folder_menu = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_project_heading_menu(ui, palette, true, true, (&[], None));
+            });
+        });
+        assert!(drawn_text_rect(&folder_menu, |t| t == "フォルダ名に戻す").is_some());
+        assert!(drawn_text_rect(&folder_menu, |t| t == "フォルダを関連付け…").is_none());
+
+        // Detail overview and tab placeholders spawn no background tasks.
+        let pathless_id = app.register_pathless_project("Ops".into()).unwrap();
+        let pathless = app
+            .store
+            .projects
+            .iter()
+            .find(|p| p.id == pathless_id)
+            .unwrap()
+            .clone();
+        app.open_project_detail(pathless_id);
+        for tab in ProjectTab::all() {
+            app.project_tab = tab;
+            assert_eq!(app.project_tab_count(tab, pathless_id), None);
+            let frame = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_project_detail(ui, &pathless);
+                });
+            });
+            assert!(
+                drawn_text_rect(&frame, |t| t.contains("フォルダを関連付け…")).is_some(),
+                "tab {tab:?} offers folder linking"
+            );
+        }
+        assert!(app.background_tasks.is_empty());
+
+        // Launch sheet project picker keeps 「新しいプロジェクト…」 below 「フォルダなしで作成…」.
+        let _folder_id = app.register_project_folder(repo).unwrap();
+        app.open_project_session_setup(pathless_id);
+        let list = launch_294_open_project_list(&mut app, &ctx, "Ops");
+        let pathless_rect =
+            drawn_text_rect(&list, |t| t.contains("フォルダなしで作成…")).expect("pathless entry");
+        let new_rect =
+            drawn_text_rect(&list, |t| t.contains("新しいプロジェクト…")).expect("folder entry");
+        assert!(pathless_rect.center().y < new_rect.center().y);
+        fs::remove_dir_all(root).ok();
+    });
+}

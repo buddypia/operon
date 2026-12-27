@@ -47,6 +47,7 @@
 - A move to a prompt sends a CLI nothing but wheel reports and clicks on its pinned prompt or its own way back to the end; never two clicks on one cell, which Claude Code takes for a double click and copies the word (change 402).
 - Every tmux session sets `remain-on-exit-format` to empty so no "Pane is dead" footer is written into a managed pane.
 - A stop of a port holder is refused for PID 0, PID 1, Operon's own PID, and when the holder changed.
+- Change 410: clickable terminal path resolution skips pathless projects until a folder is linked, and the tab strip's `+` menu does not inherit a folder for a pathless project.
 
 ## Seen in the running app
 `python3 scripts/verify-app.py run terminal-pane` starts the built application apart from the person's data, follows these steps, and keeps a picture and the window's tree for each (change 314). One `verb words` per line; the words are what the screen shows.
