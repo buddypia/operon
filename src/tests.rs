@@ -16556,7 +16556,10 @@ pub(crate) fn runtime_381_a_hook_starts_the_shell_itself() {
 #[test]
 pub(crate) fn runtime_381_claude_starts_the_hook_itself() {
     let root = temporary_directory("hook args 381");
-    let data_file = root.join("store-v2.json");
+    // Each install keeps its data in a directory of its own, side by side, as
+    // `channel_data_directory` places them: `hook_endpoint_guard` follows an
+    // endpoint only into such a sibling (change 379).
+    let data_file = root.join("this install").join("store-v2.json");
     let claude_root = claude_config_root(&root.join("home"));
     fs::create_dir_all(&claude_root).unwrap();
     let socket = hook_socket_path(&data_file);
@@ -16603,6 +16606,8 @@ pub(crate) fn runtime_381_claude_starts_the_hook_itself() {
     let other = root.join("another install").join("store-v2.json");
     let older = hook_script_path(&other, CliProvider::Claude);
     fs::create_dir_all(older.parent().unwrap()).unwrap();
+    // As `ensure_hook_directory` leaves an install's hook directory.
+    fs::set_permissions(older.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(&older, format!("printf %s \"${HOOK_EVENT_ENV}\"\n")).unwrap();
     fs::set_permissions(&older, fs::Permissions::from_mode(0o755)).unwrap();
     let output = post(hook_endpoint_path(&other));
@@ -132232,7 +132237,7 @@ pub(crate) fn safer_defaults_secret_masking_covers_more_token_shapes() {
     }
     for (raw, secret) in [
         (
-            "db postgres://admin:hunter2secret@db.internal:5432/app",
+            "db postgres://admin:hunter2secret@example.com:5432/app",
             "hunter2secret",
         ),
         (
@@ -132296,7 +132301,7 @@ pub(crate) fn safer_defaults_handoff_bundle_masks_secrets() {
         ),
         (
             "assistant",
-            "Connected to postgres://admin:hunter2secret@db.internal/app".into(),
+            "Connected to postgres://admin:hunter2secret@example.com/app".into(),
         ),
         (
             "user",
@@ -132316,7 +132321,7 @@ pub(crate) fn safer_defaults_handoff_bundle_masks_secrets() {
     for secret in [tail, "hunter2secret"] {
         assert!(!bundle.contains(secret), "{secret} in\n{bundle}");
     }
-    assert!(bundle.contains("db.internal/app"));
+    assert!(bundle.contains("example.com/app"));
     assert!(bundle.len() <= HANDOFF_BUNDLE_MAX_BYTES);
 }
 
