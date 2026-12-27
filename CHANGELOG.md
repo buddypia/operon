@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Create projects by name without a physical folder from the first-launch screen, session column, group menu, new-session sheet, and folder picker. Sessions run in `~` with folder/Git scanning disabled and auto-approve turned off, and a real folder can be linked later via 「フォルダを関連付け…」 (change 410).
 
 ### Fixed
+- Switching to a session's tab puts the keyboard in its terminal, so you can type straight away (change 412). This covers a click on the tab, ⇧⌘] / ⇧⌘[, ⌃Tab, closing or reopening a tab, and opening a session from Home, the history or the command palette. Until now the terminal had to be clicked first.
 - Operon says when macOS refuses its notifications, and Settings → Notifications opens the page of System Settings that allows them (change 409). Until now it showed no sign of the refusal, and the only notifications left to click came from elsewhere, such as a hook of the CLI, which cannot open the session.
 
 ## [0.3.0] - 2026-12-27

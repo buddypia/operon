@@ -1246,11 +1246,9 @@ impl OperonApp {
             self.notice_briefly(tr("返事を待っているセッションはありません"));
             return;
         };
-        self.open_waiting_session(next);
+        self.open_session_in_terminal(next);
     }
 
-    /// Opens a session someone is waiting on, ⌘J's way or a pinned row's: the
-    /// keyboard goes to its pane when there is a live one to type into.
     /// A project's status chip was clicked: opens the group's next session.
     pub(crate) fn open_status_chip_session(
         &mut self,
@@ -1269,23 +1267,13 @@ impl OperonApp {
         let Some((session, index)) = next_status_chip_session(sessions, previous) else {
             return;
         };
-        self.open_waiting_session(session);
+        self.open_session_in_terminal(session);
         self.status_chip_cycle = Some(StatusChipCycle {
             project,
             group,
             session,
             index,
         });
-    }
-
-    pub(crate) fn open_waiting_session(&mut self, session_id: Uuid) {
-        self.open_session_in_terminal(session_id);
-        let running = self
-            .store
-            .sessions
-            .iter()
-            .any(|session| session.id == session_id && session.status == SessionStatus::Active);
-        self.terminal_focus_request = running.then_some(session_id);
     }
 
     /// Opens the session whose notification was clicked, the last one when
@@ -1307,7 +1295,7 @@ impl OperonApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.close_command_palette();
-        self.open_waiting_session(session_id);
+        self.open_session_in_terminal(session_id);
     }
 
     /// Takes in what macOS answers about notifications. A refusal is said once,
@@ -1472,6 +1460,8 @@ impl OperonApp {
         view
     }
 
+    /// Opens a session a person chose, from wherever they chose it: the
+    /// keyboard goes to its pane when there is a live one to type into.
     pub(crate) fn open_session_in_terminal(&mut self, session_id: Uuid) {
         if !self
             .store
@@ -1489,6 +1479,26 @@ impl OperonApp {
         // Fetch immediately instead of making the newly selected terminal wait
         // for the periodic two-second session poll.
         self.refresh_session_output(session_id);
+        self.focus_shown_terminal();
+    }
+
+    /// Asks for the keyboard for the terminal a person has just gone to, so
+    /// that what they type next arrives there (change 412). Only one that is
+    /// on screen and running: a request nothing honours now would take the
+    /// keyboard later, from whatever has it by then.
+    fn focus_shown_terminal(&mut self) {
+        let shown = match self.workspace.active() {
+            Some(WorkspaceTab::Session(id)) => Some(*id),
+            _ => None,
+        };
+        self.terminal_focus_request = shown.filter(|id| {
+            self.is_session_on_screen(*id)
+                && self
+                    .store
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == *id && session.status == SessionStatus::Active)
+        });
     }
 
     pub(crate) fn workspace_tab_project(&self, tab: &WorkspaceTab) -> Option<Uuid> {
@@ -1665,6 +1675,14 @@ impl OperonApp {
         self.close_workspace_tab(&WorkspaceTab::Session(session_id));
     }
 
+    /// Shows a tab a person went to, and gives its terminal the keyboard. A
+    /// tab that comes to the front by itself, or by a press inside its pane,
+    /// is only activated: the press says where the keyboard goes.
+    pub(crate) fn go_to_workspace_tab(&mut self, tab: &WorkspaceTab) {
+        self.activate_workspace_tab(tab);
+        self.focus_shown_terminal();
+    }
+
     pub(crate) fn activate_workspace_tab(&mut self, tab: &WorkspaceTab) {
         match tab {
             WorkspaceTab::Session(id) => self.select_session(*id),
@@ -1705,7 +1723,7 @@ impl OperonApp {
             }
         }
         if let Some(next) = self.workspace.active().cloned() {
-            self.activate_workspace_tab(&next);
+            self.go_to_workspace_tab(&next);
         }
     }
 
@@ -1739,6 +1757,7 @@ impl OperonApp {
                     self.page = Page::Sessions;
                     self.session_library_open = false;
                     self.select_session(*id);
+                    self.focus_shown_terminal();
                 }
                 WorkspaceTab::Document(id) => {
                     let Some(project) = self
@@ -1783,7 +1802,7 @@ impl OperonApp {
         let id = group.id;
         let tab = group.tabs[index].clone();
         self.workspace.select(id, &tab);
-        self.activate_workspace_tab(&tab);
+        self.go_to_workspace_tab(&tab);
     }
 
     /// Both paths that decide a session changed state call this, at the point

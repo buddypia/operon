@@ -138361,3 +138361,205 @@ pub(crate) fn pathless_project_ui_menus_and_detail_placeholders() {
         fs::remove_dir_all(root).ok();
     });
 }
+
+/// The app's keys and its workspace in one frame, as the window draws them.
+fn tab_412_frame(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 820.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    ctx.run_pass(input, |ctx| {
+        app.handle_app_shortcuts(ctx);
+        ctx.root_ui(|root| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(root, |ui| app.ui_terminal_workspace(ui))
+        });
+    })
+}
+
+/// Two running sessions with their tabs open and `second` in front, drawn, and
+/// the keyboard in no pane.
+fn tab_412_fixture(name: &str) -> (PathBuf, OperonApp, Uuid, Uuid, egui::Context) {
+    let root = temporary_directory(name);
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    app.tools.tmux = false;
+    app.show_session_inspector = false;
+    app.page = Page::Sessions;
+    app.session_library_open = false;
+    app.select_session(first);
+    app.select_session(second);
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        tab_412_frame(&mut app, &ctx, Vec::new());
+    }
+    assert_eq!(ctx.memory(|memory| memory.focused()), None);
+    (root, app, first, second, ctx)
+}
+
+fn tab_412_pane(session: Uuid) -> Option<egui::Id> {
+    Some(egui::Id::unique(("terminal-pane", session)))
+}
+
+/// Where the strip draws a session's tab: the topmost place its name is drawn
+/// right of the session column.
+fn tab_412_tab_pos(app: &mut OperonApp, ctx: &egui::Context, name: &str) -> egui::Pos2 {
+    text_positions(&tab_412_frame(app, ctx, Vec::new()))
+        .into_iter()
+        .filter(|(text, pos)| text == name && pos.x > SIDEBAR_DEFAULT_W)
+        .map(|(_, pos)| pos + egui::vec2(4.0, 4.0))
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the session's tab should be in the strip")
+}
+
+fn tab_412_click(app: &mut OperonApp, ctx: &egui::Context, pos: egui::Pos2) {
+    for pressed in [true, false] {
+        tab_412_frame(
+            app,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+/// Change 412: whichever way a person goes to a tab, its terminal has the
+/// keyboard in the same frame, so the next key is typed into it.
+#[test]
+pub(crate) fn tab_412_going_to_a_tab_gives_its_terminal_the_keyboard() {
+    let (root, mut app, first, second, ctx) = tab_412_fixture("tab-412-switch");
+    let name = |app: &OperonApp, id: Uuid| {
+        let session = app.store.sessions.iter().find(|s| s.id == id);
+        session.expect("the session is in the store").name.clone()
+    };
+    let focused = |ctx: &egui::Context| ctx.memory(|memory| memory.focused());
+
+    for id in [first, second] {
+        let name = name(&app, id);
+        let pos = tab_412_tab_pos(&mut app, &ctx, &name);
+        tab_412_click(&mut app, &ctx, pos);
+        assert_eq!(app.selected_session, Some(id));
+        assert_eq!(focused(&ctx), tab_412_pane(id), "a click on the tab {name}");
+        assert_eq!(app.terminal_focus_request, None, "the request is spent");
+    }
+
+    let shifted = shortcut_272_command(egui::Modifiers::SHIFT);
+    let command = shortcut_272_command(egui::Modifiers::NONE);
+    for (key, modifiers, expected) in [
+        (egui::Key::CloseCurlyBracket, shifted, first),
+        (egui::Key::OpenCurlyBracket, shifted, second),
+        (egui::Key::Tab, egui::Modifiers::CTRL, first),
+        (egui::Key::Tab, egui::Modifiers::CTRL, second),
+        // ⌘W shows the tab beside it, ⇧⌘T the closed one again.
+        (egui::Key::W, command, first),
+        (egui::Key::T, shifted, second),
+    ] {
+        tab_412_frame(&mut app, &ctx, vec![key_press(key, modifiers)]);
+        assert_eq!(app.selected_session, Some(expected), "{key:?}");
+        assert_eq!(focused(&ctx), tab_412_pane(expected), "{key:?}");
+    }
+
+    app.activate_palette_entry(&PaletteKind::Session(first));
+    tab_412_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(focused(&ctx), tab_412_pane(first), "a row of the palette");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 412: Enter or Space on a tab reached with the keyboard opens it, and
+/// is not also typed into the terminal it opens. A chord from another terminal
+/// presses nothing, so what follows it in the same frame is typing.
+#[test]
+pub(crate) fn tab_412_the_key_that_presses_a_tab_is_not_typed_into_its_terminal() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let (root, mut app, first, second, ctx) = tab_412_fixture("tab-412-key");
+        let pos = tab_412_tab_pos(&mut app, &ctx, "first");
+        tab_412_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        let label = ctx
+            .viewport(|viewport| {
+                viewport
+                    .prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, widgets)| widgets.iter())
+                    .filter(|widget| widget.sense.senses_click() && widget.rect.contains(pos))
+                    .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                    .map(|widget| widget.id)
+            })
+            .expect("the tab's label takes clicks");
+        ctx.memory_mut(|memory| memory.request_focus(label));
+        tab_412_frame(&mut app, &ctx, Vec::new());
+
+        tab_412_frame(&mut app, &ctx, vec![key_press(key, egui::Modifiers::NONE)]);
+        assert_eq!(app.selected_session, Some(first), "{key:?} opens the tab");
+        assert_ne!(
+            ctx.memory(|memory| memory.focused()),
+            tab_412_pane(first),
+            "{key:?} would be typed into the terminal"
+        );
+        tab_412_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(ctx.memory(|memory| memory.focused()), tab_412_pane(first));
+
+        tab_412_frame(
+            &mut app,
+            &ctx,
+            vec![
+                key_press(egui::Key::Tab, egui::Modifiers::CTRL),
+                key_press(key, egui::Modifiers::NONE),
+            ],
+        );
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            tab_412_pane(second),
+            "{key:?} right after ⌃Tab is typing"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// Change 412: the keyboard moves only with a person, and only to a terminal
+/// that can be typed into.
+#[test]
+pub(crate) fn tab_412_nothing_else_moves_the_keyboard() {
+    let (root, mut app, first, second, _ctx) = tab_412_fixture("tab-412-quiet");
+    // A press inside a pane says itself where the keyboard goes.
+    app.activate_workspace_tab(&WorkspaceTab::Session(first));
+    assert_eq!(app.terminal_focus_request, None, "a press in the pane");
+    // A session that ended by itself takes its tab with it.
+    app.close_finished_session_tab(first);
+    assert_eq!(app.selected_session, Some(second));
+    assert_eq!(app.terminal_focus_request, None, "a tab that closed itself");
+
+    app.reopen_closed_tab();
+    assert_eq!(app.terminal_focus_request, Some(first));
+    for session in &mut app.store.sessions {
+        session.status = SessionStatus::Exited;
+    }
+    app.step_workspace_tab(true);
+    assert_eq!(
+        app.terminal_focus_request, None,
+        "a terminal that has ended"
+    );
+
+    for session in &mut app.store.sessions {
+        session.status = SessionStatus::Active;
+    }
+    app.page = Page::Project;
+    app.close_session_tab(first);
+    assert_eq!(app.terminal_focus_request, None, "no terminal is on screen");
+    fs::remove_dir_all(&root).ok();
+}

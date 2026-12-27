@@ -273,7 +273,7 @@ Each session tab and left-column row leads with its CLI's mark, its state a
 badge on the corner holding the state's mark (a running terminal shows none); the **+** right after the last tab
 asks what to start — a terminal or one of the agents — and
 ⌘T opens a plain terminal directly. ⇧⌘] and ⇧⌘[, or ⌃Tab and ⌃⇧Tab, move to the next
-and previous tab. A
+and previous tab. The terminal you switch to takes the keyboard, so you can type straight away. A
 group can be split by dragging a tab to an edge of the workspace — up to four
 groups, each at least 320 × 200 points — and a divider resizes them. Each
 project keeps its own tabs and layout when you switch.

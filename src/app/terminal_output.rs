@@ -1509,6 +1509,44 @@ impl OperonApp {
         }
     }
 
+    /// Gives a pane the keyboard someone going to its session asked for, once,
+    /// so that they can type straight away.
+    ///
+    /// The Enter or Space that pressed a tab or a row is still among this
+    /// frame's events, and a pane with the keyboard reads them all as typing:
+    /// it would answer whatever the agent is asking. The pane waits a frame
+    /// then. Coming from another pane nothing was pressed, and what follows
+    /// the chord in the same frame is typing.
+    pub(crate) fn honour_terminal_focus_request(
+        &mut self,
+        session: &Session,
+        pane: &egui::Response,
+    ) {
+        if self.terminal_focus_request != Some(session.id) {
+            return;
+        }
+        let pressed_by_key = pane.ctx.input(|input| {
+            input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+        }) && pane
+            .ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|id| {
+                !self
+                    .store
+                    .sessions
+                    .iter()
+                    .any(|session| id == egui::Id::unique(("terminal-pane", session.id)))
+            });
+        if pressed_by_key {
+            pane.ctx.request_repaint();
+            return;
+        }
+        self.terminal_focus_request = None;
+        if session.status == SessionStatus::Active && !pane.has_focus() {
+            pane.request_focus();
+        }
+    }
+
     /// Close the bar and give the keyboard back to the pane: the field that
     /// held it is no longer drawn.
     pub(crate) fn close_terminal_search(&mut self, session_id: Uuid) {
@@ -2144,12 +2182,7 @@ impl OperonApp {
             }
         }
 
-        if self.terminal_focus_request == Some(session_id) {
-            self.terminal_focus_request = None;
-            if session.status == SessionStatus::Active && !has_focus {
-                terminal_response.request_focus();
-            }
-        }
+        self.honour_terminal_focus_request(session, &terminal_response);
         self.ui_terminal_path_menu(ui, session_id);
         self.ui_terminal_context_menu(ui, session_id, session.status == SessionStatus::Active);
 
