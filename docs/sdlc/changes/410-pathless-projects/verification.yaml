@@ -1,6 +1,6 @@
 # Verification obligations for change 410 (pathless projects + folder linking).
 # Digest is written exclusively by `python3 scripts/change.py verify`.
-digest: "79cd324eb0574289"
+digest: "2c432eef151209b6"
 
 obligations:
   - R1 empirical-test :: cargo test --locked pathless_project_creation_persists_and_rejects_blank_names
