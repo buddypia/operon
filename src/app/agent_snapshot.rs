@@ -107,7 +107,7 @@ impl OperonApp {
                         .projects
                         .iter()
                         .find(|project| project.id == session.project_id)
-                        .map(|project| project.path.clone())
+                        .and_then(Project::launch_directory)
                 })?;
                 Some(AgentEntry {
                     id: session.id,

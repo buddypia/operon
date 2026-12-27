@@ -17,6 +17,8 @@ pub(crate) enum ColumnAdd {
     Session,
     /// 「プロジェクトを追加…」: the folder picker, for the column.
     Project,
+    /// 「フォルダなしでプロジェクトを作成…」: name-only project at home (change 410).
+    PathlessProject,
     /// 「ワークスペースをスキャン…」: the Git repositories under a folder, as the
     /// first-launch block offers (change 329: it was the projects page's).
     Scan,
@@ -29,6 +31,7 @@ impl ColumnAdd {
         match self {
             ColumnAdd::Session => tr("新しいセッション…"),
             ColumnAdd::Project => tr("プロジェクトを追加…"),
+            ColumnAdd::PathlessProject => tr("フォルダなしでプロジェクトを作成…"),
             ColumnAdd::Scan => tr("ワークスペースをスキャン…"),
             ColumnAdd::Group => tr("グループを作成"),
         }
@@ -39,6 +42,7 @@ impl ColumnAdd {
         match self {
             ColumnAdd::Session => ICON_ADD,
             ColumnAdd::Project => ICON_ADD_PROJECT,
+            ColumnAdd::PathlessProject => ICON_ADD_PATHLESS_PROJECT,
             ColumnAdd::Scan => ICON_SEARCH,
             ColumnAdd::Group => ICON_ADD_GROUP,
         }
@@ -52,9 +56,10 @@ pub(crate) fn column_add_menu_id() -> egui::Id {
 }
 
 /// What the + and the empty space offer, top to bottom.
-pub(crate) const COLUMN_ADD_CHOICES: [ColumnAdd; 4] = [
+pub(crate) const COLUMN_ADD_CHOICES: [ColumnAdd; 5] = [
     ColumnAdd::Session,
     ColumnAdd::Project,
+    ColumnAdd::PathlessProject,
     ColumnAdd::Scan,
     ColumnAdd::Group,
 ];
@@ -65,6 +70,9 @@ impl OperonApp {
         match choice {
             ColumnAdd::Session => self.open_new_session(),
             ColumnAdd::Project => self.open_folder_picker(FolderPickerTarget::SessionColumn),
+            ColumnAdd::PathlessProject => {
+                self.open_pathless_project_sheet(PathlessProjectTarget::SessionColumn)
+            }
             ColumnAdd::Scan => self.choose_workspace_folder(),
             ColumnAdd::Group => {
                 self.create_project_group();
@@ -107,6 +115,11 @@ impl OperonApp {
         if Self::ui_column_add_project_item(ui, palette) {
             chosen = Some(ColumnAdd::Project);
         }
+        let pathless = ColumnAdd::PathlessProject;
+        if menu_item(ui, palette, pathless.icon(), pathless.label(), false).clicked() {
+            chosen = Some(pathless);
+            ui.close();
+        }
         chosen
     }
 
@@ -141,6 +154,9 @@ impl OperonApp {
                 }
             }
             ColumnAdd::Project => self.open_folder_picker(FolderPickerTarget::Group(group)),
+            ColumnAdd::PathlessProject => {
+                self.open_pathless_project_sheet(PathlessProjectTarget::Group(group))
+            }
             ColumnAdd::Scan | ColumnAdd::Group => self.apply_column_add(choice),
         }
     }

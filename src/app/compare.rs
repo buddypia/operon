@@ -83,6 +83,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_blame(&mut self, project: &Project, file: String) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::Blame(project_id, file.clone()), move || {
@@ -96,6 +99,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_file_history(&mut self, project: &Project, file: String) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(
@@ -118,6 +124,9 @@ impl OperonApp {
         file: String,
         base: DiffBase,
     ) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Create projects by name without a physical folder from the first-launch screen, session column, group menu, new-session sheet, and folder picker. Sessions run in `~` with folder/Git scanning disabled and auto-approve turned off, and a real folder can be linked later via 「フォルダを関連付け…」 (change 410).
+
 ### Fixed
 - Operon says when macOS refuses its notifications, and Settings → Notifications opens the page of System Settings that allows them (change 409). Until now it showed no sign of the refusal, and the only notifications left to click came from elsewhere, such as a hook of the CLI, which cannot open the session.
 

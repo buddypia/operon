@@ -35,6 +35,7 @@
 - Git arguments for each comparison come from one function (`revision_diff_arguments`): `diff --no-ext-diff --unified=3 <sha> -- <file>`, or `show --no-ext-diff --unified=3 --format= --diff-merges=first-parent <sha> -- <file>`.
 - Every diff line appears in exactly one side-by-side row, in order.
 - Comparison and blame requests run in the background.
+- Change 410: comparison, file history, and blame views skip pathless projects (projects without a linked folder).
 
 ## Code and tests
 - Symbols:

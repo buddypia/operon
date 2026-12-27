@@ -1740,7 +1740,7 @@ impl OperonApp {
         self.store
             .projects
             .iter()
-            .find(|project| project.id == session.project_id)
+            .find(|project| project.id == session.project_id && project.has_folder())
             .map(|project| project.id)
     }
 
@@ -1761,7 +1761,7 @@ impl OperonApp {
             .store
             .projects
             .iter()
-            .find(|project| project.id == session.project_id)
+            .find(|project| project.id == session.project_id && project.has_folder())
             .zip(session.worktree_path.as_ref())
             .is_some_and(|(project, path)| path != &project.path);
         // Files and changes are a project's; a session without one offers
@@ -2013,7 +2013,7 @@ impl OperonApp {
             self.store
                 .projects
                 .iter()
-                .find(|project| project.id == project_id)
+                .find(|project| project.id == project_id && project.has_folder())
                 .map(|project| project.path.clone())
         }) else {
             return;
@@ -2364,7 +2364,7 @@ impl OperonApp {
                 .store
                 .projects
                 .iter()
-                .find(|project| project.id == project_id)
+                .find(|project| project.id == project_id && project.has_folder())
                 .cloned()
             {
                 let root = project.path.clone();

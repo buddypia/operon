@@ -68,6 +68,13 @@ pub(crate) struct SidebarProjectData {
     pub(crate) rows: Vec<SidebarRowData>,
 }
 
+impl SidebarProjectData {
+    #[allow(dead_code)]
+    pub(crate) fn has_folder(&self) -> bool {
+        !self.unsorted && !self.path.as_os_str().is_empty()
+    }
+}
+
 /// One line of the column, top to bottom (change 353): a group's heading,
 /// or a project, by its index in `SidebarViewData::projects`, with the group
 /// it is drawn in.
@@ -150,6 +157,43 @@ impl Project {
     pub(crate) fn is_unsorted(&self) -> bool {
         self.id == UNSORTED_PROJECT_ID
     }
+
+    /// Whether this project has a linked physical folder on disk (change 410).
+    /// Pathless projects store an empty `path` and 「未分類」 uses the home folder.
+    pub(crate) fn has_folder(&self) -> bool {
+        !self.is_unsorted() && !self.path.as_os_str().is_empty()
+    }
+
+    /// Whether this is a user-created project with no folder linked yet (change 410).
+    pub(crate) fn is_pathless(&self) -> bool {
+        !self.is_unsorted() && self.path.as_os_str().is_empty()
+    }
+
+    /// The linked folder path, when this project has one.
+    pub(crate) fn folder_path(&self) -> Option<&Path> {
+        self.has_folder().then_some(self.path.as_path())
+    }
+
+    /// The directory sessions in this project start in: the linked folder, or
+    /// the home folder for a pathless project (change 410).
+    pub(crate) fn launch_directory(&self) -> Option<PathBuf> {
+        if !self.path.as_os_str().is_empty() {
+            Some(self.path.clone())
+        } else if self.is_pathless() {
+            home_directory()
+        } else {
+            None
+        }
+    }
+
+    /// Display text for the project's location.
+    pub(crate) fn path_summary(&self) -> String {
+        if self.has_folder() {
+            friendly_path(&self.path)
+        } else {
+            tr("フォルダ未設定 · ホームフォルダ (~) で実行").to_owned()
+        }
+    }
 }
 
 /// Every project the person registered: the store's, without the 「未分類」
@@ -158,29 +202,49 @@ pub(crate) fn registered_projects(projects: &[Project]) -> impl Iterator<Item = 
     projects.iter().filter(|project| !project.is_unsorted())
 }
 
+/// Registered projects that have a physical folder linked (change 410).
+pub(crate) fn folder_projects(projects: &[Project]) -> impl Iterator<Item = &Project> + Clone {
+    registered_projects(projects).filter(|project| project.has_folder())
+}
+
 /// Whether `session` may change project (change 330): one running in a git
 /// worktree may not, since landing and pull requests act on its branch in its
 /// own project's repository. It runs at a project's folder when it has no
-/// `worktree_path` or that path is some registered project's folder.
+/// `worktree_path` or that path is some project's launch directory (or home).
 pub(crate) fn session_can_move(session: &Session, projects: &[Project]) -> bool {
+    let home = home_directory();
     session.branch.is_none()
-        && session
-            .worktree_path
-            .as_ref()
-            .is_none_or(|path| projects.iter().any(|project| &project.path == path))
+        && session.worktree_path.as_ref().is_none_or(|path| {
+            home.as_ref() == Some(path)
+                || projects
+                    .iter()
+                    .any(|project| project.launch_directory().as_ref() == Some(path))
+        })
 }
 
-/// Whether `session` runs at the 「未分類」 home folder (change 330): filed
-/// there, or moved out of it and still running where it started. Its files
-/// and changes would be a scan of the whole home folder.
+/// Whether `session` runs at the home folder (「未分類」 of change 330 or a
+/// pathless project of change 410): filed there, or moved out of it and still
+/// running where it started. Its files and changes would be a scan of the
+/// whole home folder.
 pub(crate) fn session_runs_at_home(session: &Session, projects: &[Project]) -> bool {
-    projects
+    let home = projects
         .iter()
-        .filter(|project| project.is_unsorted())
-        .any(|unsorted| {
-            session.project_id == unsorted.id
-                || session.worktree_path.as_ref() == Some(&unsorted.path)
-        })
+        .find(|project| project.is_unsorted())
+        .map(|project| project.path.clone())
+        .or_else(home_directory);
+    let project = projects
+        .iter()
+        .find(|project| project.id == session.project_id);
+    match session.worktree_path.as_ref() {
+        None => project.is_some_and(|project| project.is_unsorted() || project.is_pathless()),
+        Some(wt) => {
+            if folder_projects(projects).any(|project| &project.path == wt) {
+                false
+            } else {
+                project.is_some_and(Project::is_unsorted) || home.as_ref() == Some(wt)
+            }
+        }
+    }
 }
 
 /// What a person reads for `project`: 「未分類」 in the running language for
@@ -996,7 +1060,7 @@ impl OperonApp {
                 .projects
                 .iter()
                 .find(|project| project.id == from)
-                .map(|project| project.path.clone())
+                .and_then(Project::launch_directory)
         });
         let previous = self.store.clone();
         if let Some(stored) = self.store.sessions.iter_mut().find(|s| s.id == session_id) {

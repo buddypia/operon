@@ -36,6 +36,9 @@ pub(crate) enum FolderPickerTarget {
     /// 「ワークスペースをスキャン…」 (change 346, #15): chooses a folder to scan
     /// for Git repositories and hands it to `import_workspace`.
     WorkspaceScan,
+    /// 「フォルダを関連付け…」 (change 410): links a real folder to an existing
+    /// pathless project.
+    LinkProject(Uuid),
 }
 
 /// A typed path, read as the folder to list and the name being typed in it.
@@ -95,8 +98,7 @@ pub(crate) fn folder_input_text(path: &Path, home: Option<&Path>) -> String {
 /// that folder — listing it would have macOS ask the person, in Operon's
 /// name, about a folder they did not point at.
 pub(crate) fn folder_picker_start(projects: &[Project], home: Option<&Path>) -> String {
-    let beside = projects
-        .iter()
+    let beside = folder_projects(projects)
         .max_by_key(|project| project.added_at)
         .and_then(|project| project.path.parent())
         .filter(|parent| !is_in_protected_folder(parent, home));
@@ -384,7 +386,7 @@ pub(crate) fn folder_picker_places(projects: &[Project], home: Option<&Path>) ->
             });
         }
     }
-    let mut newest: Vec<&Project> = projects.iter().collect();
+    let mut newest: Vec<&Project> = folder_projects(projects).collect();
     newest.sort_by_key(|project| std::cmp::Reverse(project.added_at));
     let mut offered = 0;
     for project in newest {
@@ -557,6 +559,7 @@ enum FolderPickerAct {
     Place(usize),
     Sort(FolderSortKey),
     ToggleHidden,
+    SwitchToPathless,
 }
 
 fn picker_home() -> Option<PathBuf> {
@@ -571,14 +574,18 @@ impl OperonApp {
             .launch_progress
             .as_ref()
             .is_some_and(|progress| !progress.dismissed);
-        if launching || self.restore_progress.is_some() || self.folder_picker.is_some() {
+        if launching
+            || self.restore_progress.is_some()
+            || self.folder_picker.is_some()
+            || self.pathless_project_sheet.is_some()
+        {
             return;
         }
         if self.command_palette_open {
             self.close_command_palette();
         }
         let home = picker_home();
-        let projects = registered_projects(&self.store.projects)
+        let projects = folder_projects(&self.store.projects)
             .cloned()
             .collect::<Vec<_>>();
         let input = folder_picker_start(&projects, home.as_deref());
@@ -933,6 +940,9 @@ impl OperonApp {
             }
             FolderPickerTarget::Group(group) => self.apply_group_project_folder(group, Some(path)),
             FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(Some(path)),
+            FolderPickerTarget::LinkProject(project_id) => {
+                self.link_project_folder(project_id, path);
+            }
         }
     }
 
@@ -1010,10 +1020,10 @@ impl OperonApp {
         };
         #[cfg(not(test))]
         let selection = rfd::FileDialog::new()
-            .set_title(if picker.target == FolderPickerTarget::WorkspaceScan {
-                tr("スキャンするワークスペースを選択")
-            } else {
-                tr("プロジェクトフォルダを選択")
+            .set_title(match picker.target {
+                FolderPickerTarget::WorkspaceScan => tr("スキャンするワークスペースを選択"),
+                FolderPickerTarget::LinkProject(_) => tr("関連付けるフォルダを選択"),
+                _ => tr("プロジェクトフォルダを選択"),
             })
             .pick_folder();
         // The suite opens no dialog: it is cancelled, and says it was asked.
@@ -1048,6 +1058,9 @@ impl OperonApp {
             }
             FolderPickerTarget::Group(group) => self.apply_group_project_folder(group, Some(path)),
             FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(Some(path)),
+            FolderPickerTarget::LinkProject(project_id) => {
+                self.link_project_folder(project_id, path);
+            }
         }
     }
 
@@ -1213,11 +1226,14 @@ impl OperonApp {
                     .show(ui, |ui| {
                         ui.set_width(WIDTH);
                         ui.horizontal(|ui| {
-                            let sheet_title = if picker.target == FolderPickerTarget::WorkspaceScan
-                            {
-                                tr("スキャンするワークスペースを選択")
-                            } else {
-                                tr("プロジェクトフォルダを開く")
+                            let sheet_title = match picker.target {
+                                FolderPickerTarget::WorkspaceScan => {
+                                    tr("スキャンするワークスペースを選択")
+                                }
+                                FolderPickerTarget::LinkProject(_) => {
+                                    tr("関連付けるフォルダを選択")
+                                }
+                                _ => tr("プロジェクトフォルダを開く"),
                             };
                             ui.label(
                                 RichText::new(sheet_title)
@@ -1487,6 +1503,13 @@ impl OperonApp {
                                 if quiet_button(ui, palette, tr("Finder で選ぶ…")).clicked() {
                                     act = Some(FolderPickerAct::Finder);
                                 }
+                                if PathlessProjectTarget::from_folder_picker(picker.target)
+                                    .is_some()
+                                    && quiet_button(ui, palette, tr("フォルダなしで作成…"))
+                                        .clicked()
+                                {
+                                    act = Some(FolderPickerAct::SwitchToPathless);
+                                }
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1539,6 +1562,15 @@ impl OperonApp {
             Some(FolderPickerAct::Place(index)) => self.folder_picker_go_to_place(index),
             Some(FolderPickerAct::Sort(key)) => self.folder_picker_sort_by(key),
             Some(FolderPickerAct::ToggleHidden) => self.folder_picker_toggle_hidden(),
+            Some(FolderPickerAct::SwitchToPathless) => {
+                if let Some(target) = self
+                    .folder_picker
+                    .as_ref()
+                    .and_then(|picker| PathlessProjectTarget::from_folder_picker(picker.target))
+                {
+                    self.open_pathless_project_sheet(target);
+                }
+            }
             None => {}
         }
     }

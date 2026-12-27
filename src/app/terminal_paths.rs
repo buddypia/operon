@@ -100,6 +100,9 @@ impl OperonApp {
         project: &Project,
         worktree: Option<&Path>,
     ) {
+        if !project.has_folder() {
+            return;
+        }
         match worktree.filter(|worktree| *worktree != project.path.as_path()) {
             Some(worktree) => {
                 if !self.session_file_cache.contains_key(worktree) {
@@ -302,11 +305,9 @@ impl OperonApp {
             .selected_session
             .and_then(|id| self.store.sessions.iter().find(|session| session.id == id))
             .and_then(|session| {
-                let project = self
-                    .store
-                    .projects
-                    .iter()
-                    .find(|candidate| candidate.id == session.project_id)?;
+                let project = self.store.projects.iter().find(|candidate| {
+                    candidate.id == session.project_id && candidate.has_folder()
+                })?;
                 Some((project.clone(), session.worktree_path.clone()))
             })
         else {
@@ -424,7 +425,7 @@ impl OperonApp {
                     .store
                     .projects
                     .iter()
-                    .find(|candidate| candidate.id == session.project_id)
+                    .find(|candidate| candidate.id == session.project_id && candidate.has_folder())
                     .cloned()?;
                 Some((project, session.worktree_path.clone()))
             }) {
@@ -525,7 +526,7 @@ impl OperonApp {
                     .store
                     .projects
                     .iter()
-                    .find(|candidate| candidate.id == session.project_id)
+                    .find(|candidate| candidate.id == session.project_id && candidate.has_folder())
                     .cloned()?;
                 Some((project, session.worktree_path.clone()))
             }) {

@@ -4,6 +4,7 @@ pub(crate) enum ProjectHeadingMenuAction {
     StartSession,
     Rename,
     ResetName,
+    LinkFolder,
     Appearance,
     AddProject,
     /// Into a group, or out of one with `None` (change 353).
@@ -103,6 +104,7 @@ pub(crate) fn workspace_session_name_editor(
 pub(crate) fn ui_project_heading_menu(
     ui: &mut egui::Ui,
     palette: &Palette,
+    has_folder: bool,
     custom_named: bool,
     (groups, in_group): (&[(Uuid, String)], Option<Uuid>),
 ) -> Option<ProjectHeadingMenuAction> {
@@ -120,7 +122,22 @@ pub(crate) fn ui_project_heading_menu(
         action = Some(ProjectHeadingMenuAction::Rename);
         ui.close();
     }
-    if custom_named && menu_item(ui, palette, ICON_RESUME, tr("フォルダ名に戻す"), false).clicked()
+    if !has_folder
+        && menu_item(
+            ui,
+            palette,
+            ICON_FOLDER_OPEN,
+            tr("フォルダを関連付け…"),
+            false,
+        )
+        .clicked()
+    {
+        action = Some(ProjectHeadingMenuAction::LinkFolder);
+        ui.close();
+    }
+    if has_folder
+        && custom_named
+        && menu_item(ui, palette, ICON_RESUME, tr("フォルダ名に戻す"), false).clicked()
     {
         action = Some(ProjectHeadingMenuAction::ResetName);
         ui.close();
@@ -204,7 +221,7 @@ impl OperonApp {
             .store
             .projects
             .iter_mut()
-            .find(|project| project.id == project_id && !project.is_unsorted())
+            .find(|project| project.id == project_id && project.has_folder())
         else {
             return;
         };
@@ -230,7 +247,7 @@ impl OperonApp {
             .store
             .projects
             .iter_mut()
-            .find(|project| project.id == project_id && !project.is_unsorted())
+            .find(|project| project.id == project_id && project.has_folder())
         else {
             return;
         };
@@ -249,6 +266,7 @@ impl OperonApp {
         let mut remove_requested = false;
         let mut rename_requested = false;
         let mut reset_name_requested = false;
+        let mut link_folder_requested = false;
         let mut appearance_requested = false;
         let mut rename_finished = None;
         let renaming_here =
@@ -305,7 +323,21 @@ impl OperonApp {
                             rename_requested = true;
                             ui.close();
                         }
-                        if project.name != project_default_name(&project.path)
+                        if !project.has_folder()
+                            && menu_item(
+                                ui,
+                                palette,
+                                ICON_FOLDER_OPEN,
+                                tr("フォルダを関連付け…"),
+                                false,
+                            )
+                            .clicked()
+                        {
+                            link_folder_requested = true;
+                            ui.close();
+                        }
+                        if project.has_folder()
+                            && project.name != project_default_name(&project.path)
                             && menu_item(ui, palette, ICON_RESUME, tr("フォルダ名に戻す"), false)
                                 .clicked()
                         {
@@ -327,7 +359,7 @@ impl OperonApp {
                     });
                 }
                 ui.label(
-                    RichText::new(friendly_path(&project.path))
+                    RichText::new(project.path_summary())
                         .size(12.5)
                         .color(palette.text_muted),
                 );
@@ -339,9 +371,18 @@ impl OperonApp {
                 {
                     remove_requested = true;
                 }
-                if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示")).clicked() {
-                    let path = project.path.clone();
-                    self.request_system_action(tr("Finder で表示"), move || reveal_path(&path));
+                if project.has_folder() {
+                    if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示")).clicked()
+                    {
+                        let path = project.path.clone();
+                        self.request_system_action(tr("Finder で表示"), move || {
+                            reveal_path(&path)
+                        });
+                    }
+                } else if icon_text_button(ui, ICON_FOLDER_OPEN, tr("フォルダを関連付け…"))
+                    .clicked()
+                {
+                    link_folder_requested = true;
                 }
                 if !renaming_here && icon_button(ui, palette, ICON_EDIT, tr("名前を変更")).clicked()
                 {
@@ -366,6 +407,9 @@ impl OperonApp {
         }
         if reset_name_requested {
             self.reset_project_name_to_folder(project.id);
+        }
+        if link_folder_requested {
+            self.open_folder_picker(FolderPickerTarget::LinkProject(project.id));
         }
         if appearance_requested {
             self.open_appearance_picker(

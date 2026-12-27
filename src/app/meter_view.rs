@@ -137,7 +137,7 @@ impl OperonApp {
                             .projects
                             .iter()
                             .find(|p| p.id == session.project_id)
-                            .map(|p| p.path.clone())
+                            .and_then(Project::launch_directory)
                     })
                     .unwrap_or_default();
                 let native_id = session.native_session_id.clone().or_else(|| {
@@ -451,7 +451,7 @@ impl OperonApp {
             .store
             .projects
             .iter()
-            .find(|p| p.id == project_id)
+            .find(|p| p.id == project_id && p.has_folder())
             .map(|p| p.path.clone())
         else {
             return;
