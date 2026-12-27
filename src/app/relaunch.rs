@@ -373,23 +373,35 @@ pub(crate) fn launches_in_remote_added_project(
 }
 
 /// The folders a stored session may launch in, for `session_path_owner`: the
-/// session's own project first, then every other, the 「未分類」 one root-only.
+/// session's own project first, then every other. 「未分類」 and pathless
+/// projects are root-only at the home folder, and home stays allowed after a
+/// pathless project later links a folder so older `~` sessions still relaunch.
 pub(crate) fn session_launch_roots(projects: &[Project], own: Uuid) -> Vec<(PathBuf, bool)> {
+    let home = home_directory();
     let mut roots = projects
         .iter()
-        .map(|project| {
-            (
-                project.id != own,
-                project.path.clone(),
-                project.is_unsorted(),
-            )
+        .filter_map(|project| {
+            let (root, root_only) = if project.has_folder() {
+                (project.path.clone(), false)
+            } else if project.is_unsorted() {
+                (project.path.clone(), true)
+            } else {
+                (home.clone()?, true)
+            };
+            Some((project.id != own, root, root_only))
         })
         .collect::<Vec<_>>();
     roots.sort_by_key(|(other, _, _)| *other);
-    roots
+    let mut out: Vec<(PathBuf, bool)> = roots
         .into_iter()
         .map(|(_, path, root_only)| (path, root_only))
-        .collect()
+        .collect();
+    if let Some(home) = home {
+        if !out.iter().any(|(path, _)| path == &home) {
+            out.push((home, true));
+        }
+    }
+    out
 }
 
 impl OperonApp {
@@ -916,7 +928,7 @@ impl OperonApp {
                 .projects
                 .iter()
                 .find(|project| project.id == session.project_id)
-                .map(|project| project.path.clone())
+                .and_then(Project::launch_directory)
                 .unwrap_or_default()
         })
     }

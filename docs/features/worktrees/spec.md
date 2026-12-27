@@ -41,6 +41,7 @@
 - A command line is redacted in the scan; the raw line and the rest of a process's environment are never kept.
 - The path reaches a shell quoted (a path with a space works).
 - No force or remote operation is part of landing; it is local.
+- Change 410: pathless projects own no worktrees or listening ports (`folder_projects`), just like 「未分類」, and home-folder sessions (`session_runs_at_home`) never capture, list, or restore git checkpoints.
 
 ## Code and tests
 - Symbols:

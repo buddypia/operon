@@ -22,6 +22,8 @@ mod panicked_job;
 pub(crate) mod ports_view;
 pub(crate) mod project_appearance;
 pub(crate) use project_appearance::*;
+pub(crate) mod pathless_project;
+pub(crate) use pathless_project::*;
 pub(crate) mod project_groups;
 pub(crate) use project_groups::*;
 pub(crate) mod project_rename;
@@ -46,8 +48,8 @@ pub(crate) use launch_menu::LaunchPlace;
 pub(crate) use launch_projects::*;
 pub(crate) use relaunch::*;
 pub(crate) use session_order::{
-    registered_projects, remember_session_row_height, session_can_move, session_runs_at_home,
-    ColumnRows, SidebarGroupCount, SidebarLine, StatusChipCycle,
+    folder_projects, registered_projects, remember_session_row_height, session_can_move,
+    session_runs_at_home, ColumnRows, SidebarGroupCount, SidebarLine, StatusChipCycle,
 };
 #[cfg(test)]
 pub(crate) use terminal_output::{stream_coalesce_delay, terminal_echo_poll_wait};
@@ -825,6 +827,13 @@ pub(crate) struct OperonApp {
     pub(crate) hook_events: Option<Receiver<HookEvent>>,
     /// The sessions of the notifications the person clicked (change 401).
     pub(crate) notification_clicks: Option<Receiver<Uuid>>,
+    /// The socket a second launch hands off to, and what arrived on it (change 413).
+    pub(crate) instance_listener: Option<InstanceListener>,
+    pub(crate) handoffs: Option<Receiver<Handoff>>,
+    /// Whether macOS shows Operon's notifications, once it has answered, and
+    /// whether the person was told that it does not (change 409).
+    pub(crate) notification_permission: Option<bool>,
+    pub(crate) notification_refusal_told: bool,
     /// What each managed session's hooks last reported. In memory only: a
     /// state nobody has confirmed since the restart is a state the screen is
     /// better placed to answer for.
@@ -868,6 +877,8 @@ pub(crate) struct OperonApp {
     pub(crate) idle_stop_sheet: Option<idle_stop::IdleStopSheet>,
     /// The in-app folder picker, while it shows (change 317).
     pub(crate) folder_picker: Option<FolderPicker>,
+    /// The pathless-project creation sheet, while it shows (change 410).
+    pub(crate) pathless_project_sheet: Option<PathlessProjectSheet>,
     /// The picker's order and hidden-folder choice, kept while the
     /// application runs (change 328).
     pub(crate) folder_picker_view: FolderPickerView,
@@ -1505,6 +1516,10 @@ impl OperonApp {
             hook_listener: None,
             hook_events: None,
             notification_clicks: None,
+            instance_listener: None,
+            handoffs: None,
+            notification_permission: None,
+            notification_refusal_told: false,
             hook_status: HashMap::new(),
             awaiting_first_request: HashSet::new(),
             attention_since: HashMap::new(),
@@ -1528,6 +1543,7 @@ impl OperonApp {
             broadcast_sheet: None,
             idle_stop_sheet: None,
             folder_picker: None,
+            pathless_project_sheet: None,
             folder_picker_view,
             waiting_reply_drafts: HashMap::new(),
             attention_order: Vec::new(),
@@ -1662,6 +1678,9 @@ impl OperonApp {
     }
 
     pub(crate) fn cached_land_worktree_base(&mut self, project: &Project) -> String {
+        if !project.has_folder() {
+            return "main".into();
+        }
         if let Some((id, base)) = &self.cached_land_base {
             if *id == project.id {
                 return base.clone();
@@ -3225,6 +3244,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_git_changes(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::GitChanges(project_id), move || {
@@ -3461,6 +3483,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_git_diff(&mut self, project: &Project, file: Option<String>) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         let key_file = file.clone();
@@ -3500,6 +3525,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_git_history(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::GitHistory(project_id), move || {
@@ -3513,6 +3541,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_worktrees(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::Worktrees(project_id), move || {
@@ -3524,6 +3555,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_pull_requests(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::PullRequests(project_id), move || {
@@ -3535,6 +3569,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_files(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::Files(project_id), move || {
@@ -3606,6 +3643,9 @@ impl OperonApp {
     /// in the tree is navigation, and navigation that discarded edits would be
     /// a trap.
     pub(crate) fn open_document(&mut self, project: &Project, file: PathBuf) {
+        if !project.has_folder() {
+            return;
+        }
         self.open_document_at(project, project.path.clone(), file);
     }
 
@@ -3613,6 +3653,9 @@ impl OperonApp {
     /// from a link in a session running in a worktree. The root travels with
     /// the document because a worktree sits beside the project, not inside it.
     pub(crate) fn open_document_at(&mut self, project: &Project, root: PathBuf, file: PathBuf) {
+        if !project.has_folder() && root.as_os_str().is_empty() {
+            return;
+        }
         // One spelling of a root, or the same file is two documents: two tabs,
         // two background keys, and a buffer that can reach the wrong copy. On
         // macOS `/var/x` and `/private/var/x` are the same directory and not
@@ -3964,6 +4007,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_skills(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::Skills(project_id), move || {
@@ -3975,6 +4021,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_rules(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::Rules(project_id), move || {
@@ -4846,6 +4895,9 @@ impl OperonApp {
     }
 
     pub(crate) fn request_cli_sessions(&mut self, project: &Project, announce: bool) {
+        if !project.has_folder() {
+            return;
+        }
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::CliSessions(project_id), move || {
@@ -4866,179 +4918,6 @@ impl OperonApp {
             }
         });
         self.notice = Some(tr("ローカルツールを確認しています…").into());
-    }
-
-    pub(crate) fn add_project_path(&mut self, path: PathBuf) -> bool {
-        self.try_add_project_path(path) == ProjectAddition::Added
-    }
-
-    /// Like `add_project_path`, and says why a folder was not added, so a
-    /// caller never has to read the notice's (translated) text to find out.
-    pub(crate) fn try_add_project_path(&mut self, path: PathBuf) -> ProjectAddition {
-        let project_id = match self.register_project_folder(path) {
-            Ok(RegisteredProject::New(project_id)) => project_id,
-            Ok(RegisteredProject::Existing(existing_id)) => {
-                self.open_project_detail(existing_id);
-                self.notice = Some(tr("そのプロジェクトは追加済みのため、開きました。").into());
-                return ProjectAddition::Declined;
-            }
-            Err(declined) => return declined,
-        };
-        self.open_project_detail(project_id);
-        self.project_tab = ProjectTab::Overview;
-        self.show_added_project(project_id);
-        self.notice = Some(tr("プロジェクトを追加しました。").into());
-        ProjectAddition::Added
-    }
-
-    pub(crate) fn add_dropped_folders(&mut self, dropped: Vec<egui::DroppedFileHandle>) {
-        let (folders, rejected_count) = dropped_project_folders(&dropped);
-        if folders.is_empty() {
-            self.notice = Some(tr("Finder からフォルダをドロップすると追加できます。").into());
-            return;
-        }
-        let folder_count = folders.len();
-        let mut added = 0;
-        let mut save_error = None;
-        for path in folders {
-            match self.try_add_project_path(path) {
-                ProjectAddition::Added => added += 1,
-                ProjectAddition::NotSaved => save_error = self.notice.clone(),
-                ProjectAddition::Declined => {}
-            }
-        }
-        let duplicates_or_failed = folder_count.saturating_sub(added);
-        if folder_count > 1 || rejected_count > 0 || duplicates_or_failed > 0 {
-            // The column lists what was added; there is no list page to land on
-            // (change 329).
-            self.page = Page::Sessions;
-            self.notice = Some(if let Some(error) = save_error {
-                tf!(
-                    "{added} 件のプロジェクトフォルダを追加しました。{error}",
-                    added = added,
-                    error = error
-                )
-            } else {
-                tf!(
-                    "{added} 件のプロジェクトフォルダを追加しました。{duplicates}{rejected}",
-                    added = added,
-                    duplicates = if duplicates_or_failed > 0 {
-                        tf!(" {duplicates_or_failed} 件のフォルダは登録済みか、保存できませんでした。", duplicates_or_failed = duplicates_or_failed)
-                    } else {
-                        String::new()
-                    },
-                    rejected = if rejected_count > 0 {
-                        tf!(
-                            " フォルダではない {rejected_count} 件を無視しました。",
-                            rejected_count = rejected_count
-                        )
-                    } else {
-                        String::new()
-                    }
-                )
-            });
-        }
-    }
-
-    pub(crate) fn import_workspace(&mut self) {
-        let workspace = PathBuf::from(self.workspace_scan_input.trim());
-        if !workspace.is_dir() {
-            self.notice = Some(tr("ワークスペースフォルダを選んでください。").into());
-            return;
-        }
-        let workspace = workspace.canonicalize().unwrap_or(workspace);
-        if self
-            .background_tasks
-            .contains(&BackgroundKey::WorkspaceScan)
-        {
-            self.notice = Some(tr("ワークスペースのスキャンは実行中です。").into());
-            return;
-        }
-        let scan_root = workspace.clone();
-        self.spawn_background(BackgroundKey::WorkspaceScan, move || {
-            let (repositories, truncated) = scan_git_repositories(&scan_root, 3);
-            BackgroundResult::WorkspaceScan {
-                workspace: scan_root.clone(),
-                repositories,
-                truncated,
-            }
-        });
-        self.notice = Some(tr("ワークスペースをスキャンしています…").into());
-    }
-
-    pub(crate) fn finish_workspace_import(
-        &mut self,
-        workspace: PathBuf,
-        repositories: Vec<PathBuf>,
-        truncated: bool,
-    ) {
-        let previous_store = self.store.clone();
-        let was_empty = registered_projects(&previous_store.projects)
-            .next()
-            .is_none();
-        let (mut imported, mut first) = (0, None);
-        for path in repositories {
-            let path = path.canonicalize().unwrap_or(path);
-            if self
-                .store
-                .projects
-                .iter()
-                .any(|project| project.path == path)
-            {
-                continue;
-            }
-            let name = path
-                .strip_prefix(&workspace)
-                .ok()
-                .filter(|relative| !relative.as_os_str().is_empty())
-                .map(|relative| relative.display().to_string())
-                .or_else(|| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .map(ToOwned::to_owned)
-                })
-                .unwrap_or_else(|| "Project".into());
-            let id = Uuid::new_v4();
-            self.store.projects.push(Project {
-                id,
-                path,
-                name,
-                added_at: now(),
-            });
-            first.get_or_insert(id);
-            imported += 1;
-        }
-        if imported > 0 && !self.persist() {
-            self.store = previous_store;
-            return;
-        }
-        if imported > 0 {
-            self.sync_project_appearances();
-        }
-        if let Some(first) = first {
-            self.show_added_project(first);
-        }
-        self.workspace_scan_input.clear();
-        if was_empty {
-            // The column lists what was found (change 329).
-            self.page = Page::Sessions;
-            self.select_project(None);
-        }
-        self.notice = Some(if imported == 0 {
-            if truncated {
-                tr("ワークスペースのスキャン上限に達しましたが、新しい Git リポジトリは見つかりませんでした。対象フォルダを絞って再試行してください。")
-                    .into()
-            } else {
-                tr("3 階層以内に新しい Git リポジトリは見つかりませんでした。").into()
-            }
-        } else if truncated {
-            tf!("{imported} 件の Git プロジェクトを取り込みました。スキャンの上限に達したため、一部のフォルダは省略されている可能性があります。", imported = imported)
-        } else {
-            tf!(
-                "ワークスペースから {imported} 件の Git プロジェクトを取り込みました。",
-                imported = imported
-            )
-        });
     }
 
     pub(crate) fn remove_project(&mut self, project_id: Uuid) {
@@ -5189,11 +5068,20 @@ impl OperonApp {
                 return;
             }
         };
+        let Some(base_dir) = project.launch_directory() else {
+            self.notice = Some(tr("ホームフォルダが見つかりません").into());
+            return;
+        };
+        let path_input = if project.has_folder() {
+            self.session_path_input.as_str()
+        } else {
+            ""
+        };
         let worktree_path = match resolve_selected_session_path(
             project.id,
-            &project.path,
+            &base_dir,
             self.session_path_project,
-            &self.session_path_input,
+            path_input,
         ) {
             Ok(path) => path,
             Err(error) => {
@@ -5353,11 +5241,16 @@ impl OperonApp {
             self.notice = Some(tr("tmux が必要です。「設定」を開いてください。").into());
             return;
         }
+        let Some(base_dir) = project.launch_directory() else {
+            self.notice = Some(tr("ホームフォルダが見つかりません").into());
+            return;
+        };
+        let effective_path_input = if project.has_folder() { path_input } else { "" };
         let worktree_path = match resolve_selected_session_path(
             project.id,
-            &project.path,
+            &base_dir,
             path_project,
-            path_input,
+            effective_path_input,
         ) {
             Ok(path) => path,
             Err(error) => {
@@ -5392,7 +5285,7 @@ impl OperonApp {
             return;
         }
         self.terminal_capture_missing.remove(&id);
-        let project_path = project.path;
+        let project_path = base_dir;
         // A plain terminal has no agent to report for, but a person who types
         // one in by hand gets the same reporting as a launched session.
         let hook_environment = self.mint_hook_environment(id);
@@ -5555,6 +5448,9 @@ impl OperonApp {
             self.notice = Some(tr("先にプロジェクトを選んでください。").into());
             return;
         };
+        if !project.has_folder() {
+            return;
+        }
         let branch = self.worktree_branch_input.trim().to_owned();
         if branch.is_empty() {
             self.notice = Some(tr("worktree のブランチ名を入力してください。").into());
@@ -5579,6 +5475,9 @@ impl OperonApp {
     }
 
     pub(crate) fn remove_worktree(&mut self, project: &Project, path: &Path) {
+        if !project.has_folder() {
+            return;
+        }
         if worktree_has_reserved_session(&self.store.sessions, path) {
             self.notice = Some(
                 tr("この worktree を削除する前に、使用中および待機中のセッションをすべて停止・完了・キャンセルしてください。")
@@ -5641,6 +5540,9 @@ impl OperonApp {
         branch: &str,
         auto_cleanup: bool,
     ) {
+        if !project.has_folder() {
+            return;
+        }
         if landing_blocked_by_session(&self.store.sessions, project.id, worktree_path) {
             self.notice = Some(
                 tr("この worktree またはメイン作業ツリーで動作中・待機中のセッションがあります。停止・完了・キャンセルしてからマージしてください。")
@@ -5698,6 +5600,9 @@ impl OperonApp {
     }
 
     pub(crate) fn fetch_github_issues(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         if self
             .background_tasks
             .contains(&BackgroundKey::FetchIssues(project.id))
@@ -5716,6 +5621,9 @@ impl OperonApp {
         let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
+        if session_runs_at_home(session, &self.store.projects) {
+            return;
+        }
         let Some(wt_path) = session.worktree_path.clone() else {
             return;
         };
@@ -5742,6 +5650,9 @@ impl OperonApp {
         let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
+        if session_runs_at_home(session, &self.store.projects) {
+            return;
+        }
         let Some(wt_path) = session.worktree_path.clone() else {
             return;
         };
@@ -5761,6 +5672,9 @@ impl OperonApp {
         let Some(session) = self.store.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
+        if session_runs_at_home(session, &self.store.projects) {
+            return;
+        }
         let Some(wt_path) = session.worktree_path.clone() else {
             return;
         };
@@ -5807,8 +5721,8 @@ impl OperonApp {
             return;
         }
         let orphan = orphan.clone();
-        // Not the 「未分類」 home folder: it would claim every terminal under it.
-        let projects = registered_projects(&self.store.projects)
+        // Not the 「未分類」 home folder or a pathless project.
+        let projects = folder_projects(&self.store.projects)
             .cloned()
             .collect::<Vec<_>>();
         self.spawn_background(key, move || {
@@ -5854,6 +5768,9 @@ impl OperonApp {
     }
 
     pub(crate) fn scan_cli_sessions(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         self.request_cli_sessions(project, true);
         self.notice = Some(tr("ローカル CLI セッションを検索しています…").into());
     }
@@ -5893,7 +5810,7 @@ impl OperonApp {
             created_at: now(),
             launched_at: None,
             status: SessionStatus::Starting,
-            worktree_path: Some(project.path.clone()),
+            worktree_path: project.launch_directory(),
             branch: cli_session.branch.clone(),
             agent_command: cli_session.provider.native_resume_command(&cli_session.id),
             native_session_id: Some(cli_session.native_id.clone()),
@@ -5959,11 +5876,14 @@ impl OperonApp {
         {
             return;
         }
+        let Some(resolve_dir) = project.launch_directory() else {
+            return;
+        };
         self.spawn_background(
             BackgroundKey::NativeSessionResolution(session_id),
             move || BackgroundResult::NativeSessionResolved {
                 session_id,
-                result: resolve_codex_session_after_launch(&project.path, &tracking_token),
+                result: resolve_codex_session_after_launch(&resolve_dir, &tracking_token),
             },
         );
     }
@@ -6251,7 +6171,7 @@ impl OperonApp {
             created_at: now(),
             launched_at: None,
             status: SessionStatus::Starting,
-            worktree_path: Some(project.path.clone()),
+            worktree_path: project.launch_directory(),
             branch: source.branch.clone(),
             agent_command: imported.agent_command.clone(),
             native_session_id: imported.native_session_id.clone(),
@@ -6334,10 +6254,11 @@ impl OperonApp {
         // though their stored launch command still carries the durable ID.
         let command_native_session_id =
             native_session_id_from_agent_command(source_provider, &source.agent_command);
+        let fallback_dir = project.launch_directory().unwrap_or_default();
         let recovered_source = if source.native_session_id.is_none()
             && command_native_session_id.is_none()
         {
-            let workspace = source.worktree_path.as_deref().unwrap_or(&project.path);
+            let workspace = source.worktree_path.as_deref().unwrap_or(&fallback_dir);
             let recovered = match source_provider {
                 CliProvider::Claude => {
                     recover_managed_claude_session(workspace, source.created_at, &source.goal)
@@ -6387,7 +6308,7 @@ impl OperonApp {
                     .map(|session| session.path.clone())
             })
             .or_else(|| {
-                let workspace = source.worktree_path.as_deref().unwrap_or(&project.path);
+                let workspace = source.worktree_path.as_deref().unwrap_or(&fallback_dir);
                 native_session_path_for_project(source_provider, workspace, &native_session_id)
             });
         let Some(native_session_path) = native_session_path else {
@@ -6400,7 +6321,7 @@ impl OperonApp {
         // Restoring the wrong conversation is indistinguishable from a restore
         // that did nothing, so re-read the terminal's own conversation whenever
         // the stored identity cannot be its.
-        let workspace = source.worktree_path.clone().unwrap_or(project.path.clone());
+        let workspace = source.worktree_path.clone().unwrap_or(fallback_dir);
         let (native_session_id, native_session_path) = match corrected_managed_claude_conversation(
             &source,
             &workspace,
@@ -6469,7 +6390,8 @@ impl OperonApp {
             .projects
             .iter()
             .find(|project| project.id == project_id)
-            .map(|project| project.path.clone());
+            .and_then(Project::folder_path)
+            .map(Path::to_path_buf);
         let trimmed_path = self.session_path_input.trim();
         let foreign_path =
             !trimmed_path.is_empty() && self.session_path_project != Some(project_id);
@@ -6497,9 +6419,9 @@ impl OperonApp {
         self.launch_sheet_needs_focus = true;
         self.launch_sheet_is_git = self
             .selected_project()
-            .is_some_and(|project| has_git_metadata(&project.path));
+            .is_some_and(|project| project.has_folder() && has_git_metadata(&project.path));
         if let Some(project) = self.selected_project().cloned() {
-            if !self.file_cache.contains_key(&project.id) {
+            if project.has_folder() && !self.file_cache.contains_key(&project.id) {
                 self.request_files(&project);
             }
         }
@@ -6926,7 +6848,7 @@ impl OperonApp {
             .projects
             .iter()
             .find(|project| project.id == session.project_id)
-            .map(|project| project.path.clone())
+            .and_then(Project::launch_directory)
             .unwrap_or_default();
         // Which login this session runs under. Checked before persisting or
         // asking tmux for a window: plain terminals do not take an account, and
@@ -7397,6 +7319,7 @@ impl eframe::App for OperonApp {
         }
         self.resolve_terminal_paths();
         self.process_background_results();
+        self.track_notification_permission(notification_permission());
         self.tick_knowledge();
         self.start_ready_queued_sessions();
         self.run_scheduled_auto_restores(Instant::now());
@@ -7488,6 +7411,7 @@ impl eframe::App for OperonApp {
         self.ui_command_palette(ctx);
         self.ui_launch_sheet(ctx);
         self.ui_folder_picker(ctx);
+        self.ui_pathless_project_sheet(ctx);
         self.ui_broadcast_sheet(ctx);
         self.ui_idle_stop_sheet(ctx);
         self.ui_appearance_picker(ctx);
@@ -8174,6 +8098,15 @@ impl OperonApp {
     /// by the tab row, so it only looks things up: it asks for nothing, and a
     /// count appears once 概要 or the tab itself has loaded it.
     pub(crate) fn project_tab_count(&self, tab: ProjectTab, project_id: Uuid) -> Option<usize> {
+        if self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .is_some_and(Project::is_pathless)
+        {
+            return None;
+        }
         match tab {
             ProjectTab::Git => match self.git_changes_cache.get(&project_id) {
                 Some(Ok(snapshot)) => Some(snapshot.files.len()),
@@ -9157,6 +9090,9 @@ impl OperonApp {
 
     /// Stage exactly what is ticked and record it.
     pub(crate) fn record_staged_change(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let message = self
             .commit_messages
             .get(&project.id)
@@ -9194,6 +9130,9 @@ impl OperonApp {
     }
 
     pub(crate) fn push_project(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         if Self::git_worktree_busy(&self.background_tasks, project.id) {
             self.notice = Some(tr("Git の操作が既に実行中です。").into());
             return;
@@ -9218,6 +9157,9 @@ impl OperonApp {
     /// lands in the field and goes no further: two buttons, so that nothing a
     /// model wrote can become a commit without a person pressing the other one.
     pub(crate) fn draft_commit_message(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let Some(agent) = commit_message_agent(&self.tools) else {
             return;
         };
@@ -9279,6 +9221,9 @@ impl OperonApp {
 
     /// Request an automated AI review of the working tree diff.
     pub(crate) fn request_ai_diff_review(&mut self, project: &Project) {
+        if !project.has_folder() {
+            return;
+        }
         let Some(agent) = commit_message_agent(&self.tools) else {
             self.notice = Some(tr("このエージェントには下書きの実行方法がありません。").into());
             return;
@@ -9331,6 +9276,9 @@ impl OperonApp {
 
     /// Fix git commit failure by providing failure diagnosis and prompt to the active agent session or clipboard.
     pub(crate) fn fix_commit_failure_with_ai(&mut self, project: &Project, ctx: &egui::Context) {
+        if !project.has_folder() {
+            return;
+        }
         let Some((commit_msg, staged_files, error_output)) =
             self.last_commit_failure.get(&project.id).cloned()
         else {

@@ -363,13 +363,289 @@ pub(crate) fn relative_time(timestamp: u64) -> String {
 /// How long until a moment in the future, said the way a person would.
 ///
 /// `time_until_detailed_from` cut to fit a toolbar chip: `15分`, `2時間`, `3日`.
+#[cfg(test)]
 pub(crate) fn time_until_compact(timestamp: u64) -> String {
-    let seconds = timestamp.saturating_sub(now());
+    time_until_compact_from(timestamp, now())
+}
+
+pub(crate) fn time_until_compact_from(timestamp: u64, current: u64) -> String {
+    let seconds = timestamp.saturating_sub(current);
     match seconds {
         0 => tr("まもなく").into(),
         1..=3599 => tf!("{p0}分", p0 = seconds.div_ceil(60)),
         3600..=86399 => tf!("{p0}時間", p0 = seconds / 3600),
         _ => tf!("{p0}日", p0 = seconds / 86400),
+    }
+}
+
+/// Howard Hinnant's civil-from-days conversion: Unix day number to `(year, month, day)`.
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+/// Day of week for Unix day number: `0 = Sun .. 6 = Sat`.
+pub(crate) fn weekday_from_days(days: i64) -> u8 {
+    (days + 4).rem_euclid(7) as u8
+}
+
+/// Maximum bytes read from `/etc/localtime` when loading the local timezone.
+const LOCAL_TZ_MAX_BYTES: u64 = 256 * 1024;
+
+/// Parsed RFC 8536 TZif transition table for pure-safe local clock formatting
+/// without external date crates or `unsafe` `localtime_r`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalTz {
+    transitions: Vec<(i64, i32)>,
+    default_offset: i32,
+}
+
+impl LocalTz {
+    pub(crate) fn offset_at(&self, unix_secs: i64) -> i32 {
+        let idx = self.transitions.partition_point(|&(ts, _)| ts <= unix_secs);
+        if idx == 0 {
+            self.default_offset
+        } else {
+            self.transitions[idx - 1].1
+        }
+    }
+}
+
+fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
+    Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn read_be_i32(bytes: &[u8], offset: usize) -> Option<i32> {
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
+    Some(i32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn read_be_i64(bytes: &[u8], offset: usize) -> Option<i64> {
+    let slice = bytes.get(offset..offset.checked_add(8)?)?;
+    Some(i64::from_be_bytes([
+        slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+    ]))
+}
+
+fn tzif_counts(bytes: &[u8], start: usize) -> Option<(u8, [usize; 6])> {
+    let header = bytes.get(start..start.checked_add(44)?)?;
+    if &header[..4] != b"TZif" {
+        return None;
+    }
+    let version = header[4];
+    let counts = [
+        read_be_u32(header, 20)? as usize, // isutcnt
+        read_be_u32(header, 24)? as usize, // isstdcnt
+        read_be_u32(header, 28)? as usize, // leapcnt
+        read_be_u32(header, 32)? as usize, // timecnt
+        read_be_u32(header, 36)? as usize, // typecnt
+        read_be_u32(header, 40)? as usize, // charcnt
+    ];
+    Some((version, counts))
+}
+
+/// Parse an RFC 8536 TZif file (v1 32-bit or v2/v3/v4 64-bit payload).
+pub(crate) fn parse_tzif(bytes: &[u8]) -> Option<LocalTz> {
+    let (v1_ver, [isut1, isstd1, leap1, time1, type1, char1]) = tzif_counts(bytes, 0)?;
+    let (data_start, time_size, timecnt, typecnt) = match v1_ver {
+        b'2' | b'3' | b'4' => {
+            let v1_body = time1
+                .checked_mul(4)?
+                .checked_add(time1)?
+                .checked_add(type1.checked_mul(6)?)?
+                .checked_add(char1)?
+                .checked_add(leap1.checked_mul(8)?)?
+                .checked_add(isstd1)?
+                .checked_add(isut1)?;
+            let v2_header = 44usize.checked_add(v1_body)?;
+            let (_, [_, _, _, time2, type2, _]) = tzif_counts(bytes, v2_header)?;
+            (v2_header.checked_add(44)?, 8usize, time2, type2)
+        }
+        0 => (44usize, 4usize, time1, type1),
+        _ => return None,
+    };
+    if typecnt == 0 {
+        return None;
+    }
+    let times_len = timecnt.checked_mul(time_size)?;
+    let types_start = data_start.checked_add(times_len)?;
+    let ttinfo_start = types_start.checked_add(timecnt)?;
+    let ttinfo_len = typecnt.checked_mul(6)?;
+    let ttinfo_end = ttinfo_start.checked_add(ttinfo_len)?;
+    if ttinfo_end > bytes.len() {
+        return None;
+    }
+    let mut offsets = Vec::with_capacity(typecnt);
+    for idx in 0..typecnt {
+        offsets.push(read_be_i32(bytes, ttinfo_start + idx * 6)?);
+    }
+    let mut transitions = Vec::with_capacity(timecnt);
+    for idx in 0..timecnt {
+        let ts = if time_size == 8 {
+            read_be_i64(bytes, data_start + idx * 8)?
+        } else {
+            i64::from(read_be_i32(bytes, data_start + idx * 4)?)
+        };
+        let type_idx = *bytes.get(types_start + idx)? as usize;
+        let offset = *offsets.get(type_idx)?;
+        transitions.push((ts, offset));
+    }
+    transitions.sort_by_key(|&(ts, _)| ts);
+    Some(LocalTz {
+        default_offset: offsets[0],
+        transitions,
+    })
+}
+
+static LOCAL_TZ: std::sync::OnceLock<Option<LocalTz>> = std::sync::OnceLock::new();
+
+fn read_local_tz_file(path: &Path) -> Option<LocalTz> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(LOCAL_TZ_MAX_BYTES).read_to_end(&mut bytes).ok()?;
+    parse_tzif(&bytes)
+}
+
+/// Load `/etc/localtime` into memory once. Call from background workers so
+/// drawing frames never touch the filesystem.
+pub(crate) fn warm_local_timezone() {
+    let _ = LOCAL_TZ.get_or_init(|| read_local_tz_file(Path::new("/etc/localtime")));
+}
+
+/// Cached local UTC offset (seconds east of UTC) at `unix_secs`, or `None`
+/// if `warm_local_timezone` has not run yet or `/etc/localtime` could not be parsed.
+pub(crate) fn local_tz_offset_at(unix_secs: u64) -> Option<i32> {
+    let tz = LOCAL_TZ.get()?.as_ref()?;
+    Some(tz.offset_at(i64::try_from(unix_secs).ok()?))
+}
+
+fn local_datetime(unix_secs: u64, offset_secs: i32) -> (i64, u32, u32, u8, u32, u32) {
+    let local = (unix_secs as i64).saturating_add(i64::from(offset_secs));
+    let days = local.div_euclid(86_400);
+    let secs_of_day = local.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let weekday = weekday_from_days(days);
+    let hour = (secs_of_day / 3_600) as u32;
+    let minute = ((secs_of_day % 3_600) / 60) as u32;
+    (year, month, day, weekday, hour, minute)
+}
+
+fn weekday_clock_compact(weekday: u8, time: &str) -> String {
+    match weekday {
+        0 => tf!("日 {time}", time = time),
+        1 => tf!("月 {time}", time = time),
+        2 => tf!("火 {time}", time = time),
+        3 => tf!("水 {time}", time = time),
+        4 => tf!("木 {time}", time = time),
+        5 => tf!("金 {time}", time = time),
+        _ => tf!("土 {time}", time = time),
+    }
+}
+
+fn weekday_clock_detailed(weekday: u8, month: u32, day: u32, time: &str) -> String {
+    match weekday {
+        0 => tf!("{m}/{d}(日) {time}", m = month, d = day, time = time),
+        1 => tf!("{m}/{d}(月) {time}", m = month, d = day, time = time),
+        2 => tf!("{m}/{d}(火) {time}", m = month, d = day, time = time),
+        3 => tf!("{m}/{d}(水) {time}", m = month, d = day, time = time),
+        4 => tf!("{m}/{d}(木) {time}", m = month, d = day, time = time),
+        5 => tf!("{m}/{d}(金) {time}", m = month, d = day, time = time),
+        _ => tf!("{m}/{d}(土) {time}", m = month, d = day, time = time),
+    }
+}
+
+/// Compact local reset time for a toolbar chip: `18:00` today, `金 14:00` /
+/// `Fri 14:00` / `금 14:00` within 7 days, or `1/4 14:00` further out.
+#[cfg(test)]
+pub(crate) fn format_reset_clock_compact(resets_at: u64, current: u64, offset_secs: i32) -> String {
+    format_reset_clock_compact_offsets(resets_at, current, offset_secs, offset_secs)
+}
+
+fn format_reset_clock_compact_offsets(
+    resets_at: u64,
+    current: u64,
+    current_offset_secs: i32,
+    reset_offset_secs: i32,
+) -> String {
+    let (cy, cm, cd, _, _, _) = local_datetime(current, current_offset_secs);
+    let (ry, rm, rd, rw, rh, rmin) = local_datetime(resets_at, reset_offset_secs);
+    let time = format!("{rh:02}:{rmin:02}");
+    if (cy, cm, cd) == (ry, rm, rd) && resets_at.saturating_sub(current) < 86_400 {
+        time
+    } else if resets_at.saturating_sub(current) < 7 * 86_400 {
+        weekday_clock_compact(rw, &time)
+    } else {
+        format!("{rm}/{rd} {time}")
+    }
+}
+
+/// Detailed local reset date/clock for popovers and tooltips: `18:00` today,
+/// otherwise `1/2(金) 14:00` / `1/2 Fri 14:00` / `1/2(금) 14:00`.
+#[cfg(test)]
+pub(crate) fn format_reset_clock_detailed(
+    resets_at: u64,
+    current: u64,
+    offset_secs: i32,
+) -> String {
+    format_reset_clock_detailed_offsets(resets_at, current, offset_secs, offset_secs)
+}
+
+fn format_reset_clock_detailed_offsets(
+    resets_at: u64,
+    current: u64,
+    current_offset_secs: i32,
+    reset_offset_secs: i32,
+) -> String {
+    let (cy, cm, cd, _, _, _) = local_datetime(current, current_offset_secs);
+    let (ry, rm, rd, rw, rh, rmin) = local_datetime(resets_at, reset_offset_secs);
+    let time = format!("{rh:02}:{rmin:02}");
+    if (cy, cm, cd) == (ry, rm, rd) && resets_at.saturating_sub(current) < 86_400 {
+        time
+    } else {
+        weekday_clock_detailed(rw, rm, rd, &time)
+    }
+}
+
+/// Compact weekly reset label for a toolbar chip using the cached local
+/// timezone when available, falling back to relative duration.
+pub(crate) fn format_weekly_reset_chip(resets_at: u64, current: u64) -> String {
+    match local_tz_offset_at(resets_at) {
+        Some(reset_offset) => {
+            let current_offset = local_tz_offset_at(current).unwrap_or(reset_offset);
+            format_reset_clock_compact_offsets(resets_at, current, current_offset, reset_offset)
+        }
+        None => time_until_compact_from(resets_at, current),
+    }
+}
+
+/// Detailed reset label combining local weekday/clock and countdown for
+/// popovers and tooltips when the local timezone cache is warm.
+pub(crate) fn format_reset_with_clock(resets_at: u64, current: u64) -> String {
+    let countdown = time_until_detailed_from(resets_at, current);
+    match local_tz_offset_at(resets_at) {
+        Some(reset_offset) => {
+            let current_offset = local_tz_offset_at(current).unwrap_or(reset_offset);
+            format!(
+                "{} · {}",
+                format_reset_clock_detailed_offsets(
+                    resets_at,
+                    current,
+                    current_offset,
+                    reset_offset,
+                ),
+                countdown
+            )
+        }
+        None => tf!("{p0}でリセット", p0 = countdown),
     }
 }
 

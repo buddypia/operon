@@ -68,6 +68,13 @@ pub(crate) struct SidebarProjectData {
     pub(crate) rows: Vec<SidebarRowData>,
 }
 
+impl SidebarProjectData {
+    #[allow(dead_code)]
+    pub(crate) fn has_folder(&self) -> bool {
+        !self.unsorted && !self.path.as_os_str().is_empty()
+    }
+}
+
 /// One line of the column, top to bottom (change 353): a group's heading,
 /// or a project, by its index in `SidebarViewData::projects`, with the group
 /// it is drawn in.
@@ -150,6 +157,43 @@ impl Project {
     pub(crate) fn is_unsorted(&self) -> bool {
         self.id == UNSORTED_PROJECT_ID
     }
+
+    /// Whether this project has a linked physical folder on disk (change 410).
+    /// Pathless projects store an empty `path` and 「未分類」 uses the home folder.
+    pub(crate) fn has_folder(&self) -> bool {
+        !self.is_unsorted() && !self.path.as_os_str().is_empty()
+    }
+
+    /// Whether this is a user-created project with no folder linked yet (change 410).
+    pub(crate) fn is_pathless(&self) -> bool {
+        !self.is_unsorted() && self.path.as_os_str().is_empty()
+    }
+
+    /// The linked folder path, when this project has one.
+    pub(crate) fn folder_path(&self) -> Option<&Path> {
+        self.has_folder().then_some(self.path.as_path())
+    }
+
+    /// The directory sessions in this project start in: the linked folder, or
+    /// the home folder for a pathless project (change 410).
+    pub(crate) fn launch_directory(&self) -> Option<PathBuf> {
+        if !self.path.as_os_str().is_empty() {
+            Some(self.path.clone())
+        } else if self.is_pathless() {
+            home_directory()
+        } else {
+            None
+        }
+    }
+
+    /// Display text for the project's location.
+    pub(crate) fn path_summary(&self) -> String {
+        if self.has_folder() {
+            friendly_path(&self.path)
+        } else {
+            tr("フォルダ未設定 · ホームフォルダ (~) で実行").to_owned()
+        }
+    }
 }
 
 /// Every project the person registered: the store's, without the 「未分類」
@@ -158,29 +202,49 @@ pub(crate) fn registered_projects(projects: &[Project]) -> impl Iterator<Item = 
     projects.iter().filter(|project| !project.is_unsorted())
 }
 
+/// Registered projects that have a physical folder linked (change 410).
+pub(crate) fn folder_projects(projects: &[Project]) -> impl Iterator<Item = &Project> + Clone {
+    registered_projects(projects).filter(|project| project.has_folder())
+}
+
 /// Whether `session` may change project (change 330): one running in a git
 /// worktree may not, since landing and pull requests act on its branch in its
 /// own project's repository. It runs at a project's folder when it has no
-/// `worktree_path` or that path is some registered project's folder.
+/// `worktree_path` or that path is some project's launch directory (or home).
 pub(crate) fn session_can_move(session: &Session, projects: &[Project]) -> bool {
+    let home = home_directory();
     session.branch.is_none()
-        && session
-            .worktree_path
-            .as_ref()
-            .is_none_or(|path| projects.iter().any(|project| &project.path == path))
+        && session.worktree_path.as_ref().is_none_or(|path| {
+            home.as_ref() == Some(path)
+                || projects
+                    .iter()
+                    .any(|project| project.launch_directory().as_ref() == Some(path))
+        })
 }
 
-/// Whether `session` runs at the 「未分類」 home folder (change 330): filed
-/// there, or moved out of it and still running where it started. Its files
-/// and changes would be a scan of the whole home folder.
+/// Whether `session` runs at the home folder (「未分類」 of change 330 or a
+/// pathless project of change 410): filed there, or moved out of it and still
+/// running where it started. Its files and changes would be a scan of the
+/// whole home folder.
 pub(crate) fn session_runs_at_home(session: &Session, projects: &[Project]) -> bool {
-    projects
+    let home = projects
         .iter()
-        .filter(|project| project.is_unsorted())
-        .any(|unsorted| {
-            session.project_id == unsorted.id
-                || session.worktree_path.as_ref() == Some(&unsorted.path)
-        })
+        .find(|project| project.is_unsorted())
+        .map(|project| project.path.clone())
+        .or_else(home_directory);
+    let project = projects
+        .iter()
+        .find(|project| project.id == session.project_id);
+    match session.worktree_path.as_ref() {
+        None => project.is_some_and(|project| project.is_unsorted() || project.is_pathless()),
+        Some(wt) => {
+            if folder_projects(projects).any(|project| &project.path == wt) {
+                false
+            } else {
+                project.is_some_and(Project::is_unsorted) || home.as_ref() == Some(wt)
+            }
+        }
+    }
 }
 
 /// What a person reads for `project`: 「未分類」 in the running language for
@@ -996,7 +1060,7 @@ impl OperonApp {
                 .projects
                 .iter()
                 .find(|project| project.id == from)
-                .map(|project| project.path.clone())
+                .and_then(Project::launch_directory)
         });
         let previous = self.store.clone();
         if let Some(stored) = self.store.sessions.iter_mut().find(|s| s.id == session_id) {
@@ -1182,11 +1246,9 @@ impl OperonApp {
             self.notice_briefly(tr("返事を待っているセッションはありません"));
             return;
         };
-        self.open_waiting_session(next);
+        self.open_session_in_terminal(next);
     }
 
-    /// Opens a session someone is waiting on, ⌘J's way or a pinned row's: the
-    /// keyboard goes to its pane when there is a live one to type into.
     /// A project's status chip was clicked: opens the group's next session.
     pub(crate) fn open_status_chip_session(
         &mut self,
@@ -1205,23 +1267,13 @@ impl OperonApp {
         let Some((session, index)) = next_status_chip_session(sessions, previous) else {
             return;
         };
-        self.open_waiting_session(session);
+        self.open_session_in_terminal(session);
         self.status_chip_cycle = Some(StatusChipCycle {
             project,
             group,
             session,
             index,
         });
-    }
-
-    pub(crate) fn open_waiting_session(&mut self, session_id: Uuid) {
-        self.open_session_in_terminal(session_id);
-        let running = self
-            .store
-            .sessions
-            .iter()
-            .any(|session| session.id == session_id && session.status == SessionStatus::Active);
-        self.terminal_focus_request = running.then_some(session_id);
     }
 
     /// Opens the session whose notification was clicked, the last one when
@@ -1231,19 +1283,54 @@ impl OperonApp {
         if self.sheet_holds_typing() {
             return;
         }
-        let Some(session_id) = self
+        let notification = self
             .notification_clicks
             .as_ref()
-            .and_then(|clicks| clicks.try_iter().last())
-        else {
+            .and_then(|clicks| clicks.try_iter().last());
+        let handoffs: Vec<Handoff> = self
+            .handoffs
+            .as_ref()
+            .map(|handoffs| handoffs.try_iter().collect())
+            .unwrap_or_default();
+        if notification.is_none() && handoffs.is_empty() {
             return;
-        };
+        }
         // macOS brings the application forward and leaves a window that was
         // minimised in the Dock.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.close_command_palette();
-        self.open_waiting_session(session_id);
+        let session_id = notification.or_else(|| {
+            handoffs
+                .into_iter()
+                .rev()
+                .find_map(|handoff| match handoff {
+                    Handoff::Open(id) => Some(id),
+                    Handoff::Show => None,
+                })
+        });
+        if let Some(session_id) = session_id {
+            self.close_command_palette();
+            self.open_session_in_terminal(session_id);
+        }
+    }
+
+    /// Takes in what macOS answers about notifications. A refusal is said once,
+    /// and again after a permission that was taken back; it waits for a notice
+    /// that is already up.
+    pub(crate) fn track_notification_permission(&mut self, answer: Option<bool>) {
+        self.notification_permission = answer;
+        if answer != Some(false) {
+            self.notification_refusal_told = false;
+        } else if self.store.notifications_enabled
+            && !self.notification_refusal_told
+            && self.notice.is_none()
+        {
+            self.notification_refusal_told = true;
+            self.notice = Some(
+                tr("macOS が Operon の通知を許可していないため、通知は表示されません。設定 → 通知 から許可できます。")
+                    .to_owned(),
+            );
+        }
     }
 
     /// What a pinned row says under its project line: the words that ended the
@@ -1389,6 +1476,8 @@ impl OperonApp {
         view
     }
 
+    /// Opens a session a person chose, from wherever they chose it: the
+    /// keyboard goes to its pane when there is a live one to type into.
     pub(crate) fn open_session_in_terminal(&mut self, session_id: Uuid) {
         if !self
             .store
@@ -1406,6 +1495,26 @@ impl OperonApp {
         // Fetch immediately instead of making the newly selected terminal wait
         // for the periodic two-second session poll.
         self.refresh_session_output(session_id);
+        self.focus_shown_terminal();
+    }
+
+    /// Asks for the keyboard for the terminal a person has just gone to, so
+    /// that what they type next arrives there (change 412). Only one that is
+    /// on screen and running: a request nothing honours now would take the
+    /// keyboard later, from whatever has it by then.
+    fn focus_shown_terminal(&mut self) {
+        let shown = match self.workspace.active() {
+            Some(WorkspaceTab::Session(id)) => Some(*id),
+            _ => None,
+        };
+        self.terminal_focus_request = shown.filter(|id| {
+            self.is_session_on_screen(*id)
+                && self
+                    .store
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == *id && session.status == SessionStatus::Active)
+        });
     }
 
     pub(crate) fn workspace_tab_project(&self, tab: &WorkspaceTab) -> Option<Uuid> {
@@ -1582,6 +1691,14 @@ impl OperonApp {
         self.close_workspace_tab(&WorkspaceTab::Session(session_id));
     }
 
+    /// Shows a tab a person went to, and gives its terminal the keyboard. A
+    /// tab that comes to the front by itself, or by a press inside its pane,
+    /// is only activated: the press says where the keyboard goes.
+    pub(crate) fn go_to_workspace_tab(&mut self, tab: &WorkspaceTab) {
+        self.activate_workspace_tab(tab);
+        self.focus_shown_terminal();
+    }
+
     pub(crate) fn activate_workspace_tab(&mut self, tab: &WorkspaceTab) {
         match tab {
             WorkspaceTab::Session(id) => self.select_session(*id),
@@ -1622,7 +1739,7 @@ impl OperonApp {
             }
         }
         if let Some(next) = self.workspace.active().cloned() {
-            self.activate_workspace_tab(&next);
+            self.go_to_workspace_tab(&next);
         }
     }
 
@@ -1656,6 +1773,7 @@ impl OperonApp {
                     self.page = Page::Sessions;
                     self.session_library_open = false;
                     self.select_session(*id);
+                    self.focus_shown_terminal();
                 }
                 WorkspaceTab::Document(id) => {
                     let Some(project) = self
@@ -1700,7 +1818,7 @@ impl OperonApp {
         let id = group.id;
         let tab = group.tabs[index].clone();
         self.workspace.select(id, &tab);
-        self.activate_workspace_tab(&tab);
+        self.go_to_workspace_tab(&tab);
     }
 
     /// Both paths that decide a session changed state call this, at the point

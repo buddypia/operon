@@ -1,0 +1,30 @@
+# Change 409. macOS が Operon の通知を拒否していることを知らせる
+#
+# The report: a click on a notification does not open its session. macOS's log
+# of 2026-12-27 on the reporting Mac: every notification of `local.operon` was
+# refused (didGrant: 0, shown "as none") on each day looked at from 2026-12-24,
+# and the ones clicked came from terminal-notifier, started by the person's own
+# Claude Code Stop hook with `-activate local.operon`. What change 401 opens a
+# session from was never on the screen, and Operon dropped macOS's answer.
+#
+# Allowed in System Settings at 14:23, the running build's next notification was
+# shown as a banner. Nothing in Operon can press that switch.
+#
+# Not seen: the new warning and button in the running application.
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "settings needs-you"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

@@ -1,0 +1,2 @@
+2026-12-27T15:24:34Z person store state.yaml 33e11597bd56d292 approve 「근본적인 해결책으로 진행해줘」: 알림 탭 시 "Operon は既に開いています" 오류의 근본 해결 요청에 대한 범위: 인스턴스 락 파일에 PID 기록. 머지는 포함하지 않음.
+2026-12-27T15:24:38Z person unsafe-and-path state.yaml 33e11597bd56d292 approve 「근본적인 해결책으로 진행해줘」: 알림 탭 시 "Operon は既に開いています" 오류의 근본 해결 요청에 대한 범위: main.rs 2차起動 핸드오프와 sys.rs 기존 AppKit dispatcher 분기 추가. 머지는 포함하지 않음.

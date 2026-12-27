@@ -137,7 +137,7 @@ impl OperonApp {
                             .projects
                             .iter()
                             .find(|p| p.id == session.project_id)
-                            .map(|p| p.path.clone())
+                            .and_then(Project::launch_directory)
                     })
                     .unwrap_or_default();
                 let native_id = session.native_session_id.clone().or_else(|| {
@@ -160,24 +160,74 @@ impl OperonApp {
     }
 
     /// Compact runtime meter in a session pane's header: context fullness,
-    /// prompt cache hit rate, and estimated cost. Drawn quietly when data
-    /// exists; omitted otherwise.
+    /// prompt cache hit rate, and estimated cost, each led by its semantic
+    /// icon. Drawn quietly when data exists; omitted otherwise.
     pub(crate) fn ui_session_meter(&self, ui: &mut egui::Ui, palette: &Palette, session: &Session) {
         let Some(meter) = self.meter.by_session.get(&session.id) else {
             return;
         };
-        let label = meter.compact_label();
-        if label.is_empty() {
+        if meter.compact_label().is_empty() {
             return;
         }
+        let tooltip = session_meter_tooltip(meter);
         meta_separator(ui, palette);
-        let ink = if meter.is_context_high() {
-            palette.warning
-        } else {
-            palette.text_muted
+        let mut wrote_any = false;
+        let sep = |ui: &mut egui::Ui, wrote: &mut bool| {
+            if *wrote {
+                ui.label(RichText::new("·").size(11.5).color(palette.text_faint));
+            }
+            *wrote = true;
         };
-        let response = ui.label(RichText::new(label).size(11.5).color(ink));
-        response.on_hover_text(session_meter_tooltip(meter));
+        if meter.last_context_tokens > 0 {
+            sep(ui, &mut wrote_any);
+            let ctx = format_compact_tokens(meter.last_context_tokens);
+            let text = if let Some(pct) = meter.context_percent() {
+                format!("{ICON_QUOTA} {ctx} ({pct}%)")
+            } else {
+                format!("{ICON_TOKENS} {ctx}")
+            };
+            let ink = if meter.is_context_high() {
+                palette.warning
+            } else {
+                palette.text_muted
+            };
+            ui.label(RichText::new(text).size(11.5).color(ink))
+                .on_hover_text(&tooltip);
+        } else if meter.input_tokens > 0 {
+            sep(ui, &mut wrote_any);
+            ui.label(
+                RichText::new(format!(
+                    "{ICON_TOKENS} {}",
+                    format_compact_tokens(meter.input_tokens)
+                ))
+                .size(11.5)
+                .color(palette.text_muted),
+            )
+            .on_hover_text(&tooltip);
+        }
+        if let Some(cache) = meter.cache_hit_percent() {
+            sep(ui, &mut wrote_any);
+            let ink = if cache >= 75 {
+                palette.success
+            } else {
+                palette.text_muted
+            };
+            ui.label(
+                RichText::new(format!("{ICON_CACHE} {cache}%"))
+                    .size(11.5)
+                    .color(ink),
+            )
+            .on_hover_text(&tooltip);
+        }
+        if let Some(cost) = meter.cost_usd {
+            sep(ui, &mut wrote_any);
+            ui.label(
+                RichText::new(format!("{ICON_COST} {}", format_usd(cost)))
+                    .size(11.5)
+                    .color(palette.text_muted),
+            )
+            .on_hover_text(&tooltip);
+        }
     }
 
     /// Compact 7-day local efficiency comparison across Codex CLI and Claude
@@ -192,18 +242,24 @@ impl OperonApp {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(tf!(
-                        "直近 {days} 日間のエージェント効率",
-                        days = self.meter.summary.window_days
+                    RichText::new(format!(
+                        "{ICON_QUOTA} {}",
+                        tf!(
+                            "直近 {days} 日間のエージェント効率",
+                            days = self.meter.summary.window_days
+                        )
                     ))
                     .size(13.5)
                     .strong()
                     .color(palette.text_strong),
                 );
                 ui.label(
-                    RichText::new(tr("ローカルログ集計（API 単価換算）"))
-                        .size(11.5)
-                        .color(palette.text_muted),
+                    RichText::new(format!(
+                        "{ICON_LOCAL_SAFE} {}",
+                        tr("ローカルログ集計（API 単価換算）")
+                    ))
+                    .size(11.5)
+                    .color(palette.text_muted),
                 );
             });
             ui.add_space(SPACE_XS);
@@ -224,9 +280,12 @@ impl OperonApp {
                     );
                     meta_separator(ui, palette);
                     ui.label(
-                        RichText::new(tf!(
-                            "入力 {tokens}",
-                            tokens = format_compact_tokens(row.input_tokens)
+                        RichText::new(format!(
+                            "{ICON_TOKENS} {}",
+                            tf!(
+                                "入力 {tokens}",
+                                tokens = format_compact_tokens(row.input_tokens)
+                            )
                         ))
                         .size(12.0)
                         .color(palette.text_muted),
@@ -239,9 +298,12 @@ impl OperonApp {
                             palette.text_muted
                         };
                         ui.label(
-                            RichText::new(tf!("キャッシュ {pct}%", pct = cache))
-                                .size(12.0)
-                                .color(cache_color),
+                            RichText::new(format!(
+                                "{ICON_CACHE} {}",
+                                tf!("キャッシュ {pct}%", pct = cache)
+                            ))
+                            .size(12.0)
+                            .color(cache_color),
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -257,7 +319,7 @@ impl OperonApp {
                             format_usd(row.cost_usd)
                         };
                         ui.label(
-                            RichText::new(cost_label)
+                            RichText::new(format!("{ICON_COST} {cost_label}"))
                                 .size(12.0)
                                 .strong()
                                 .color(palette.text_strong),
@@ -389,7 +451,7 @@ impl OperonApp {
             .store
             .projects
             .iter()
-            .find(|p| p.id == project_id)
+            .find(|p| p.id == project_id && p.has_folder())
             .map(|p| p.path.clone())
         else {
             return;

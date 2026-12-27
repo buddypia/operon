@@ -29,6 +29,7 @@ impl RegisteredProject {
 /// `apply_launch_project_pick` once the sheet has drawn.
 pub(crate) enum LaunchProjectPick {
     Switch(Uuid),
+    NewPathless,
     NewFolder,
 }
 
@@ -100,7 +101,7 @@ impl OperonApp {
         let path = path.canonicalize().unwrap_or(path);
         // The home folder added by hand is a project of its own, not 「未分類」.
         if let Some(existing) =
-            registered_projects(&self.store.projects).find(|project| project.path == path)
+            folder_projects(&self.store.projects).find(|project| project.path == path)
         {
             return Ok(RegisteredProject::Existing(existing.id));
         }
@@ -123,6 +124,188 @@ impl OperonApp {
         }
         self.ensure_item_appearance(project_id);
         Ok(RegisteredProject::New(project_id))
+    }
+
+    /// Links a physical folder on disk to an existing pathless project (change 410).
+    pub(crate) fn link_project_folder(&mut self, project_id: Uuid, path: PathBuf) -> bool {
+        let Some(is_pathless) = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .map(Project::is_pathless)
+        else {
+            return false;
+        };
+        if !is_pathless {
+            return false;
+        }
+        if !path.is_dir() {
+            self.notice = Some(tr("既存のフォルダを選んでください。").into());
+            return false;
+        }
+        let path = path.canonicalize().unwrap_or(path);
+        if folder_projects(&self.store.projects)
+            .any(|project| project.id != project_id && project.path == path)
+        {
+            self.notice =
+                Some(tr("そのフォルダは別のプロジェクトとして既に登録されています。").into());
+            return false;
+        }
+        let previous_store = self.store.clone();
+        let Some(project) = self
+            .store
+            .projects
+            .iter_mut()
+            .find(|project| project.id == project_id)
+        else {
+            return false;
+        };
+        project.path = path.clone();
+        let linked_project = project.clone();
+        if !self.persist() {
+            self.store = previous_store;
+            return false;
+        }
+        self.git_changes_cache.remove(&project_id);
+        self.git_status_badge_cache.remove(&project_id);
+        self.git_diff_cache.retain(|(id, _), _| *id != project_id);
+        self.git_diff_generations
+            .retain(|(id, _), _| *id != project_id);
+        self.git_history_cache.remove(&project_id);
+        self.worktree_cache.remove(&project_id);
+        self.pull_request_cache.remove(&project_id);
+        self.file_cache.remove(&project_id);
+        self.skill_cache.remove(&project_id);
+        self.rule_cache.remove(&project_id);
+        self.upstream_cache.remove(&project_id);
+        self.cli_sessions.remove(&project_id);
+        self.cached_github_issues.remove(&project_id);
+        self.blame_cache.retain(|(id, _), _| *id != project_id);
+        self.file_history_cache
+            .retain(|(id, _), _| *id != project_id);
+        self.revision_diff_cache
+            .retain(|(id, _, _), _| *id != project_id);
+        self.git_staged_files.remove(&project_id);
+        self.hunk_staged_files.remove(&project_id);
+        if self
+            .cached_land_base
+            .as_ref()
+            .is_some_and(|(id, _)| *id == project_id)
+        {
+            self.cached_land_base = None;
+        }
+        if self
+            .file_tree_cache
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == project_id)
+        {
+            self.file_tree_cache = None;
+        }
+        if self.selected_project == Some(project_id) {
+            self.launch_sheet_is_git = has_git_metadata(&path);
+            if self.launch_sheet_open {
+                self.request_files(&linked_project);
+            }
+        }
+        self.notice_briefly(tr("フォルダを関連付けました。"));
+        true
+    }
+
+    pub(crate) fn import_workspace(&mut self) {
+        let workspace = PathBuf::from(self.workspace_scan_input.trim());
+        if !workspace.is_dir() {
+            self.notice = Some(tr("ワークスペースフォルダを選んでください。").into());
+            return;
+        }
+        let workspace = workspace.canonicalize().unwrap_or(workspace);
+        if self
+            .background_tasks
+            .contains(&BackgroundKey::WorkspaceScan)
+        {
+            self.notice = Some(tr("ワークスペースのスキャンは実行中です。").into());
+            return;
+        }
+        let scan_root = workspace.clone();
+        self.spawn_background(BackgroundKey::WorkspaceScan, move || {
+            let (repositories, truncated) = scan_git_repositories(&scan_root, 3);
+            BackgroundResult::WorkspaceScan {
+                workspace: scan_root.clone(),
+                repositories,
+                truncated,
+            }
+        });
+        self.notice = Some(tr("ワークスペースをスキャンしています…").into());
+    }
+
+    pub(crate) fn finish_workspace_import(
+        &mut self,
+        workspace: PathBuf,
+        repositories: Vec<PathBuf>,
+        truncated: bool,
+    ) {
+        let previous_store = self.store.clone();
+        let was_empty = registered_projects(&previous_store.projects)
+            .next()
+            .is_none();
+        let (mut imported, mut first) = (0, None);
+        for path in repositories {
+            let path = path.canonicalize().unwrap_or(path);
+            if folder_projects(&self.store.projects).any(|project| project.path == path) {
+                continue;
+            }
+            let name = path
+                .strip_prefix(&workspace)
+                .ok()
+                .filter(|relative| !relative.as_os_str().is_empty())
+                .map(|relative| relative.display().to_string())
+                .or_else(|| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_else(|| "Project".into());
+            let id = Uuid::new_v4();
+            self.store.projects.push(Project {
+                id,
+                path,
+                name,
+                added_at: now(),
+            });
+            first.get_or_insert(id);
+            imported += 1;
+        }
+        if imported > 0 && !self.persist() {
+            self.store = previous_store;
+            return;
+        }
+        if imported > 0 {
+            self.sync_project_appearances();
+        }
+        if let Some(first) = first {
+            self.show_added_project(first);
+        }
+        self.workspace_scan_input.clear();
+        if was_empty {
+            // The column lists what was found (change 329).
+            self.page = Page::Sessions;
+            self.select_project(None);
+        }
+        self.notice = Some(if imported == 0 {
+            if truncated {
+                tr("ワークスペースのスキャン上限に達しましたが、新しい Git リポジトリは見つかりませんでした。対象フォルダを絞って再試行してください。")
+                    .into()
+            } else {
+                tr("3 階層以内に新しい Git リポジトリは見つかりませんでした。").into()
+            }
+        } else if truncated {
+            tf!("{imported} 件の Git プロジェクトを取り込みました。スキャンの上限に達したため、一部のフォルダは省略されている可能性があります。", imported = imported)
+        } else {
+            tf!(
+                "ワークスペースから {imported} 件の Git プロジェクトを取り込みました。",
+                imported = imported
+            )
+        });
     }
 
     /// The sheet's 「新しいプロジェクト…」 and 「フォルダを選択…」: the in-app
@@ -153,6 +336,7 @@ impl OperonApp {
     pub(crate) fn launch_sheet_shows(&self) -> bool {
         self.launch_sheet_open
             && self.folder_picker.is_none()
+            && self.pathless_project_sheet.is_none()
             && self.launch_progress.as_ref().is_none_or(|p| p.dismissed)
             && self.restore_progress.is_none()
     }
@@ -160,7 +344,10 @@ impl OperonApp {
     /// The session a drop is pasted into: the live pane the keyboard is on,
     /// unless a sheet that takes folders is in front of it.
     pub(crate) fn dropped_files_paste_into(&self, terminal: Option<Uuid>) -> Option<Uuid> {
-        if self.folder_picker.is_some() || self.launch_sheet_shows() {
+        if self.folder_picker.is_some()
+            || self.pathless_project_sheet.is_some()
+            || self.launch_sheet_shows()
+        {
             return None;
         }
         terminal
@@ -186,6 +373,9 @@ impl OperonApp {
     /// Dropped folders: the sheet's while it shows, added as projects
     /// otherwise.
     pub(crate) fn route_dropped_folders(&mut self, dropped: Vec<egui::DroppedFileHandle>) {
+        if self.pathless_project_sheet.is_some() {
+            return;
+        }
         if self.folder_picker.is_some() {
             self.fill_folder_picker_from_drop(&dropped);
             return;
@@ -240,7 +430,7 @@ impl OperonApp {
     /// The sheet takes `project_id`: switched to when it already shows a
     /// project, opened on it when it was asking for a folder.
     /// Pointing it at the project it shows keeps the form as it is.
-    fn point_launch_sheet_at(&mut self, project_id: Uuid) {
+    pub(crate) fn point_launch_sheet_at(&mut self, project_id: Uuid) {
         if self.selected_project == Some(project_id) {
             return;
         }
@@ -278,9 +468,9 @@ impl OperonApp {
         self.launch_project_filter.clear();
         self.launch_sheet_is_git = self
             .selected_project()
-            .is_some_and(|project| has_git_metadata(&project.path));
+            .is_some_and(|project| project.has_folder() && has_git_metadata(&project.path));
         if let Some(project) = self.selected_project().cloned() {
-            if !self.file_cache.contains_key(&project.id) {
+            if project.has_folder() && !self.file_cache.contains_key(&project.id) {
                 self.request_files(&project);
             }
         }
@@ -324,6 +514,11 @@ impl OperonApp {
                     }
                 }
                 ui.separator();
+                let new_pathless =
+                    format!("{ICON_ADD_PATHLESS_PROJECT}  {}", tr("フォルダなしで作成…"));
+                if ui.selectable_label(false, new_pathless).clicked() {
+                    pick = Some(LaunchProjectPick::NewPathless);
+                }
                 let new_project = tf!("{icon}  新しいプロジェクト…", icon = ICON_ADD);
                 if ui.selectable_label(false, new_project).clicked() {
                     pick = Some(LaunchProjectPick::NewFolder);
@@ -342,22 +537,33 @@ impl OperonApp {
     pub(crate) fn apply_launch_project_pick(&mut self, pick: LaunchProjectPick) {
         match pick {
             LaunchProjectPick::Switch(id) => self.switch_launch_project(id),
+            LaunchProjectPick::NewPathless => {
+                self.open_pathless_project_sheet(PathlessProjectTarget::LaunchSheet)
+            }
             LaunchProjectPick::NewFolder => self.choose_launch_project_folder(),
         }
     }
 
-    /// The sheet's body when there is no project yet. True when 「フォルダを
-    /// 選択…」 was pressed.
+    /// The sheet's body when there is no project yet.
     pub(crate) fn ui_launch_sheet_without_project(
         &self,
         ui: &mut egui::Ui,
         palette: &Palette,
-    ) -> bool {
+    ) -> Option<LaunchProjectPick> {
         ui.add_space(SPACE_SM);
         ui.label(RichText::new(tr("まだプロジェクトがありません。")).color(palette.text_strong));
         ui.label(tr("セッションを始めるフォルダを選んでください。"));
         ui.add_space(SPACE_SM);
-        let chosen = primary_button(ui, palette, ICON_FOLDER_OPEN, tr("フォルダを選択…")).clicked();
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            if primary_button(ui, palette, ICON_FOLDER_OPEN, tr("フォルダを選択…")).clicked()
+            {
+                pick = Some(LaunchProjectPick::NewFolder);
+            }
+            if secondary_button(ui, tr("フォルダなしで作成…")).clicked() {
+                pick = Some(LaunchProjectPick::NewPathless);
+            }
+        });
         ui.label(
             RichText::new(tr(
                 "Finder からフォルダをこのウィンドウにドロップしても追加できます。",
@@ -365,6 +571,110 @@ impl OperonApp {
             .small()
             .color(palette.text_muted),
         );
-        chosen
+        pick
+    }
+
+    pub(crate) fn launch_parallel_arena_sessions(&mut self, project: &Project) {
+        if !project.has_folder() {
+            self.launch_session();
+            return;
+        }
+        let providers = parallel_arena_agents(&self.arena_agents);
+        if providers.len() < 2 {
+            self.launch_session();
+            return;
+        }
+        if self.worktree_mutation_running(project.id) {
+            self.notice = Some(tr("worktree 操作の完了を待ってください。").into());
+            return;
+        }
+        if let Some(p) = providers
+            .iter()
+            .find(|p| !self.tools.agent_available(p.agent()))
+        {
+            self.notice = Some(tf!("{selected_agent} が PATH 上に見つかりません。インストールしてから、「設定」で「ツールを再確認」を押してください。", selected_agent = p.agent()));
+            return;
+        }
+        let slug: String = self
+            .session_name_input
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+        let base_branch = if slug.is_empty() {
+            format!("feature/arena-{}", now() % 100_000)
+        } else {
+            format!("feature/{slug}")
+        };
+        let (saved_goal, saved_depends, saved_agent, saved_acc, saved_name, saved_path, saved_proj) = (
+            self.goal_input.clone(),
+            self.depends_on_input,
+            self.selected_agent.clone(),
+            self.agent_account_input,
+            self.session_name_input.clone(),
+            self.session_path_input.clone(),
+            self.session_path_project,
+        );
+        for provider in providers {
+            let branch = arena_worktree_branch_name(&base_branch, provider);
+            match create_worktree_from_mainline(&project.path, &branch) {
+                Ok(created) => {
+                    self.session_path_input = created.destination.display().to_string();
+                    self.session_path_project = Some(project.id);
+                }
+                Err(error) => {
+                    self.select_agent(&saved_agent);
+                    self.agent_account_input = saved_acc;
+                    self.goal_input = saved_goal;
+                    self.depends_on_input = saved_depends;
+                    self.session_name_input = saved_name;
+                    self.session_path_input = saved_path;
+                    self.session_path_project = saved_proj;
+                    self.notice = Some(tf!(
+                        "worktree を作成できませんでした: {error}",
+                        error = error
+                    ));
+                    return;
+                }
+            }
+            self.select_agent(provider.agent());
+            if !self
+                .accounts
+                .for_agent(provider.agent())
+                .iter()
+                .any(|a| Some(a.id) == self.agent_account_input)
+            {
+                self.agent_account_input = None;
+            }
+            self.goal_input = saved_goal.clone();
+            self.depends_on_input = saved_depends;
+            self.resume_conversation_input.clear();
+            if self.launch_input_error().is_some() {
+                self.agent_extra_args_input.clear();
+                self.agent_flag_inputs.clear();
+            }
+            self.session_name_input = if saved_name.trim().is_empty() {
+                format!("arena-{}", provider.agent())
+            } else {
+                format!("{}-{}", saved_name.trim(), provider.agent())
+            };
+            self.launch_session();
+        }
+        self.select_agent(&saved_agent);
+        self.agent_account_input = saved_acc;
+        self.goal_input.clear();
+        self.session_name_input.clear();
+        self.session_path_input.clear();
+        self.session_path_project = None;
+        self.arena_mode_enabled = false;
+        self.request_worktrees(project);
     }
 }

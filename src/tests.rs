@@ -58750,6 +58750,91 @@ pub(crate) fn every_setting_is_in_one_section() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// Change 409: macOS can refuse Operon's notifications while Operon's own
+/// switch is on, and Operon said nothing about it. With the switch on, the
+/// section says where macOS is asked, for the install that is running.
+#[test]
+pub(crate) fn notification_409_settings_lead_to_the_macos_permission() {
+    let root = temporary_directory("settings-notification-409");
+    let mut app = test_app(root.join("store-v2.json"));
+    let hint = "通知が表示されないときは、macOS のシステム設定で Operon の通知を許可してください。";
+    let button = "macOS の通知設定を開く";
+    let refused = "macOS が Operon の通知を許可していないため、通知は表示されません。";
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for enabled in [false, true] {
+                app.store.notifications_enabled = enabled;
+                let texts = settings_texts(&mut app, SettingsSection::Notifications);
+                assert_eq!(texts.iter().any(|text| text == tr(hint)), enabled);
+                assert_eq!(texts.iter().any(|text| text.ends_with(tr(button))), enabled);
+            }
+            // Refused, it is a statement and no longer a guess.
+            app.notification_permission = Some(false);
+            let texts = settings_texts(&mut app, SettingsSection::Notifications);
+            assert!(texts.iter().any(|text| text == tr(refused)), "{texts:?}");
+            assert!(!texts.iter().any(|text| text == tr(hint)));
+            assert!(texts.iter().any(|text| text.ends_with(tr(button))));
+            app.notification_permission = Some(true);
+            let texts = settings_texts(&mut app, SettingsSection::Notifications);
+            assert!(!texts.iter().any(|text| text == tr(refused)));
+            app.notification_permission = None;
+        });
+    }
+    for (channel, bundle) in [
+        (Channel::Stable, "local.operon"),
+        (Channel::Dev, "local.operon.dev"),
+    ] {
+        assert_eq!(
+            crate::screens::notification_settings_url(channel),
+            format!("x-apple.systempreferences:com.apple.preference.notifications?id={bundle}")
+        );
+        let packaging = include_str!("../scripts/package-macos.sh");
+        assert!(packaging.contains(&format!("bundle_identifier=\"{bundle}\"\n")));
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 409: macOS's refusal was dropped by the callback that hears it. It is
+/// kept, and said once to a person whose switch is on.
+#[test]
+pub(crate) fn notification_409_a_refusal_by_macos_is_said_once() {
+    // The answer is one byte; the rest of the register is not part of it.
+    let answers = [0x100, 1].map(|granted| {
+        sys::auth_completion_invoke(std::ptr::null_mut(), granted, std::ptr::null_mut());
+        notification_permission()
+    });
+    assert_eq!(answers, [Some(false), Some(true)]);
+
+    let root = temporary_directory("notification-409-refusal");
+    let mut app = test_app(root.join("store-v2.json"));
+    let said = "macOS が Operon の通知を許可していないため、通知は表示されません。設定 → 通知 から許可できます。";
+    let mut after = |enabled: bool, notice: Option<&str>, answer: Option<bool>| {
+        app.store.notifications_enabled = enabled;
+        app.notice = notice.map(str::to_owned);
+        app.track_notification_permission(answer);
+        assert_eq!(app.notification_permission, answer);
+        app.notice.take()
+    };
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(after(true, None, None), None);
+        assert_eq!(after(true, None, Some(true)), None);
+        assert_eq!(after(false, None, Some(false)), None, "the switch is off");
+        let other = Some("別の知らせ");
+        assert_eq!(after(true, other, Some(false)).as_deref(), other);
+        assert_eq!(after(true, None, Some(false)).as_deref(), Some(said));
+        assert_eq!(after(true, None, Some(false)), None, "said once");
+        assert_eq!(after(true, None, Some(true)), None);
+        assert_eq!(after(true, None, Some(false)).as_deref(), Some(said));
+    });
+    let logic = include_str!("app.rs")
+        .split_once("fn logic(&mut self, ctx: &egui::Context")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .map(|(body, _)| body)
+        .expect("the frame's logic");
+    assert!(logic.contains("self.track_notification_permission(notification_permission());"));
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 094: a person sent to settings because a tool is missing lands on
 /// エージェント; the ⚙ button and the palette keep the section chosen last.
 #[test]
@@ -134051,6 +134136,692 @@ fn plan_usage_popover_opens_on_chip_click_and_wraps_user_statusline() {
     });
 }
 
+#[test]
+fn usage_weekly_reset_tzif_parser_and_clock_formatting() {
+    // 2026-12-27 is Sunday, 2027-01-01 is Friday.
+    let sun = parse_iso8601_epoch("2026-12-27T05:30:00Z").unwrap(); // 14:30 JST
+    assert_eq!(weekday_from_days((sun as i64) / 86_400), 0);
+    assert_eq!(civil_from_days((sun as i64) / 86_400), (2026, 12, 27));
+    let fri = parse_iso8601_epoch("2027-01-01T05:00:00Z").unwrap(); // 14:00 JST
+    assert_eq!(weekday_from_days((fri as i64) / 86_400), 5);
+    assert_eq!(civil_from_days((fri as i64) / 86_400), (2027, 1, 1));
+
+    // Synthetic v1 TZif: fixed +09:00 (32400 s).
+    let mut v1 = Vec::new();
+    v1.extend_from_slice(b"TZif\0");
+    v1.resize(20, 0);
+    for count in [0u32, 0, 0, 0, 1, 4] {
+        v1.extend_from_slice(&count.to_be_bytes());
+    }
+    v1.extend_from_slice(&32_400_i32.to_be_bytes());
+    v1.extend_from_slice(&[0, 0]);
+    v1.extend_from_slice(b"JST\0");
+    let tz1 = parse_tzif(&v1).expect("v1 tzif");
+    assert_eq!(tz1.offset_at(sun as i64), 32_400);
+
+    // Synthetic v2 TZif: -08:00 before 1_772_964_000, -07:00 after.
+    let mut v2 = Vec::new();
+    v2.extend_from_slice(b"TZif2");
+    v2.resize(20, 0);
+    for count in [0u32, 0, 0, 0, 1, 4] {
+        v2.extend_from_slice(&count.to_be_bytes());
+    }
+    v2.extend_from_slice(&(-28_800_i32).to_be_bytes());
+    v2.extend_from_slice(&[0, 0]);
+    v2.extend_from_slice(b"PST\0");
+    // v2 header + 64-bit transition.
+    let v2_start = v2.len();
+    v2.extend_from_slice(b"TZif2");
+    v2.resize(v2_start + 20, 0);
+    for count in [0u32, 0, 0, 1, 2, 8] {
+        v2.extend_from_slice(&count.to_be_bytes());
+    }
+    let switch_ts = 1_772_964_000_i64;
+    v2.extend_from_slice(&switch_ts.to_be_bytes());
+    v2.push(1); // type index 1 = PDT (-07:00)
+    v2.extend_from_slice(&(-28_800_i32).to_be_bytes());
+    v2.extend_from_slice(&[0, 0]);
+    v2.extend_from_slice(&(-25_200_i32).to_be_bytes());
+    v2.extend_from_slice(&[1, 4]);
+    v2.extend_from_slice(b"PST\0PDT\0");
+    let tz2 = parse_tzif(&v2).expect("v2 tzif");
+    assert_eq!(tz2.offset_at(switch_ts - 1), -28_800);
+    assert_eq!(tz2.offset_at(switch_ts), -25_200);
+    assert!(parse_tzif(b"not-tzif").is_none());
+
+    let jst = 32_400;
+    let same_day = sun + 3 * 3600 + 30 * 60; // 18:00 JST same day
+    let next_week = sun + 8 * 86_400; // 2027-01-04 14:30 JST
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(format_reset_clock_compact(same_day, sun, jst), "18:00");
+        assert_eq!(format_reset_clock_compact(fri, sun, jst), "金 14:00");
+        assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1(金) 14:00");
+        assert_eq!(format_reset_clock_compact(next_week, sun, jst), "1/4 14:30");
+    });
+    crate::i18n::with_test_language(Language::En, || {
+        assert_eq!(format_reset_clock_compact(fri, sun, jst), "Fri 14:00");
+        assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1 Fri 14:00");
+    });
+    crate::i18n::with_test_language(Language::Ko, || {
+        assert_eq!(format_reset_clock_compact(fri, sun, jst), "금 14:00");
+        assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1(금) 14:00");
+    });
+}
+
+#[test]
+fn usage_merge_rate_limits_keeps_unexpired_weekly_and_parses_extra_claude_buckets() {
+    let current = 1_800_000_000_u64;
+    let existing = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 80.0,
+            resets_at: Some(current - 10),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 39.0,
+            resets_at: Some(current + 5 * 86_400),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "expired".to_owned(),
+                label: "5h".to_owned(),
+                pool: None,
+                window: UsageWindow {
+                    used_percent: 50.0,
+                    resets_at: Some(current - 1),
+                },
+            },
+            QuotaBucket {
+                key: "seven_day".to_owned(),
+                label: "7d".to_owned(),
+                pool: None,
+                window: UsageWindow {
+                    used_percent: 39.0,
+                    resets_at: Some(current + 5 * 86_400),
+                },
+            },
+        ],
+        plan_tier: Some("Max".to_owned()),
+    };
+    let incoming = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 25.0,
+            resets_at: Some(current + 3600),
+        }),
+        seven_day: None,
+        buckets: Vec::new(),
+        plan_tier: None,
+    };
+    let merged = crate::account_usage::merge_rate_limits(Some(&existing), incoming, current);
+    assert_eq!(merged.five_hour.unwrap().used_percent, 25.0);
+    assert_eq!(merged.seven_day.unwrap().used_percent, 39.0);
+    assert_eq!(merged.plan_tier.as_deref(), Some("Max"));
+    assert_eq!(
+        merged
+            .buckets
+            .iter()
+            .map(|b| b.key.as_str())
+            .collect::<Vec<_>>(),
+        ["seven_day"]
+    );
+
+    // Partial incoming.buckets updates matching key while preserving unexpired sibling buckets.
+    let existing_buckets = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 10.0,
+            resets_at: Some(current + 3600),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 20.0,
+            resets_at: Some(current + 5 * 86_400),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 10.0,
+                    resets_at: Some(current + 3600),
+                },
+            },
+            QuotaBucket {
+                key: "gemini-weekly".to_owned(),
+                label: "7d".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 20.0,
+                    resets_at: Some(current + 5 * 86_400),
+                },
+            },
+        ],
+        plan_tier: Some("Google AI Ultra".to_owned()),
+    };
+    let merged_partial_bucket = crate::account_usage::merge_rate_limits(
+        Some(&existing_buckets),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 33.0,
+                resets_at: Some(current + 3000),
+            }),
+            seven_day: None,
+            buckets: vec![QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 33.0,
+                    resets_at: Some(current + 3000),
+                },
+            }],
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(merged_partial_bucket.buckets.len(), 2);
+    assert_eq!(
+        merged_partial_bucket
+            .buckets
+            .iter()
+            .find(|b| b.key == "gemini-5h")
+            .unwrap()
+            .window
+            .used_percent,
+        33.0
+    );
+    assert_eq!(
+        merged_partial_bucket
+            .buckets
+            .iter()
+            .find(|b| b.key == "gemini-weekly")
+            .unwrap()
+            .window
+            .used_percent,
+        20.0
+    );
+
+    // A plain top-level five_hour/seven_day update syncs matching bucket windows
+    // without leaving stale percentages inside preserved buckets.
+    let existing_named = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 12.0,
+            resets_at: Some(current + 3600),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 39.0,
+            resets_at: Some(current + 5 * 86_400),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "five_hour".to_owned(),
+                label: "5h".to_owned(),
+                pool: None,
+                window: UsageWindow {
+                    used_percent: 12.0,
+                    resets_at: Some(current + 3600),
+                },
+            },
+            QuotaBucket {
+                key: "seven_day".to_owned(),
+                label: "7d".to_owned(),
+                pool: None,
+                window: UsageWindow {
+                    used_percent: 39.0,
+                    resets_at: Some(current + 5 * 86_400),
+                },
+            },
+            QuotaBucket {
+                key: "seven_day_sonnet".to_owned(),
+                label: "7d".to_owned(),
+                pool: Some("Sonnet".to_owned()),
+                window: UsageWindow {
+                    used_percent: 18.0,
+                    resets_at: Some(current + 5 * 86_400),
+                },
+            },
+        ],
+        plan_tier: None,
+    };
+    let synced = crate::account_usage::merge_rate_limits(
+        Some(&existing_named),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 55.0,
+                resets_at: Some(current + 2400),
+            }),
+            seven_day: Some(UsageWindow {
+                used_percent: 44.0,
+                resets_at: Some(current + 4 * 86_400),
+            }),
+            buckets: Vec::new(),
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(
+        synced
+            .buckets
+            .iter()
+            .find(|b| b.key == "five_hour")
+            .unwrap()
+            .window
+            .used_percent,
+        55.0
+    );
+    assert_eq!(
+        synced
+            .buckets
+            .iter()
+            .find(|b| b.key == "seven_day")
+            .unwrap()
+            .window
+            .used_percent,
+        44.0
+    );
+    assert_eq!(
+        synced
+            .buckets
+            .iter()
+            .find(|b| b.key == "seven_day_sonnet")
+            .unwrap()
+            .window
+            .used_percent,
+        18.0
+    );
+
+    // Expired seven_day is dropped on a partial update.
+    let expired_existing = RateLimits {
+        seven_day: Some(UsageWindow {
+            used_percent: 90.0,
+            resets_at: Some(current - 5),
+        }),
+        ..RateLimits::default()
+    };
+    let merged_expired = crate::account_usage::merge_rate_limits(
+        Some(&expired_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 10.0,
+                resets_at: Some(current + 3600),
+            }),
+            ..RateLimits::default()
+        },
+        current,
+    );
+    assert!(merged_expired.seven_day.is_none());
+
+    // Extra Claude weekly buckets parse into QuotaBucket entries.
+    let claude = parse_rate_limits(&serde_json::json!({
+        "rate_limits": {
+            "five_hour": { "used_percentage": 12.0, "resets_at": current + 3600 },
+            "seven_day": { "used_percentage": 39.0, "resets_at": current + 5 * 86_400 },
+            "seven_day_sonnet": { "used_percentage": 18.0, "resets_at": current + 5 * 86_400 },
+            "seven_day_opus": { "used_percentage": 44.0, "resets_at": current + 5 * 86_400 }
+        }
+    }))
+    .expect("claude limits with extra buckets");
+    assert_eq!(claude.buckets.len(), 4);
+    assert!(claude.buckets.iter().any(|b| b.key == "seven_day_sonnet"
+        && b.pool.as_deref() == Some("Sonnet")
+        && b.label == "7d"));
+    assert!(claude.buckets.iter().any(|b| b.key == "seven_day_opus"
+        && b.pool.as_deref() == Some("Opus")
+        && b.label == "7d"));
+
+    // Codex weekly-only primary window (window_minutes >= 4320) maps to seven_day.
+    let codex_weekly = parse_codex_rate_limits(
+        &serde_json::json!({
+            "limit_id": "codex",
+            "primary": { "used_percent": 31.0, "window_minutes": 10080, "resets_at": current + 4 * 86_400 },
+            "secondary": null,
+            "plan_type": "pro"
+        }),
+        current,
+    )
+    .expect("codex weekly facts");
+    let limits = codex_weekly.limits.expect("codex weekly limits");
+    assert!(limits.five_hour.is_none());
+    assert_eq!(limits.seven_day.unwrap().used_percent, 31.0);
+
+    // End-to-end record_statusline_limits keeps unexpired seven_day across partial events.
+    let root = temporary_directory("usage-merge-e2e");
+    let mut app = test_app(root.join("store-v2.json"));
+    let now_ts = now();
+    app.apply_hook_event(HookEvent {
+        source: CliProvider::Claude,
+        session: "s-merge".to_owned(),
+        launch_token: String::new(),
+        event: STATUSLINE_EVENT.to_owned(),
+        cwd: None,
+        payload: serde_json::json!({
+            "rate_limits": {
+                "five_hour": { "used_percentage": 15.0, "resets_at": now_ts + 3600 },
+                "seven_day": { "used_percentage": 39.0, "resets_at": now_ts + 3 * 86_400 }
+            }
+        }),
+    });
+    app.apply_hook_event(HookEvent {
+        source: CliProvider::Claude,
+        session: "s-merge".to_owned(),
+        launch_token: String::new(),
+        event: STATUSLINE_EVENT.to_owned(),
+        cwd: None,
+        payload: serde_json::json!({
+            "rate_limits": {
+                "five_hour": { "used_percentage": 22.0, "resets_at": now_ts + 3600 }
+            }
+        }),
+    });
+    let owner = UsageOwner {
+        agent: "claude".to_owned(),
+        account: None,
+    };
+    let stored = &app.account_limits.get(&owner).expect("stored limits").0;
+    assert_eq!(stored.five_hour.unwrap().used_percent, 22.0);
+    assert_eq!(stored.seven_day.unwrap().used_percent, 39.0);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("usage-topbar-full");
+        let mut app = test_app(root.join("store-v2.json"));
+        let current = now();
+        // Antigravity: both 5h and 7d windows.
+        app.account_limits.insert(
+            UsageOwner {
+                agent: "gemini".to_owned(),
+                account: None,
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 15.0,
+                        resets_at: Some(current + 2 * 3600),
+                    }),
+                    seven_day: Some(UsageWindow {
+                        used_percent: 4.0,
+                        resets_at: Some(current + 5 * 86_400),
+                    }),
+                    buckets: Vec::new(),
+                    plan_tier: Some("Google AI Ultra".to_owned()),
+                },
+                current,
+            ),
+        );
+        // Claude: 7d only + local 7d tokens.
+        app.account_limits.insert(
+            UsageOwner {
+                agent: "claude".to_owned(),
+                account: None,
+            },
+            (
+                RateLimits {
+                    five_hour: None,
+                    seven_day: Some(UsageWindow {
+                        used_percent: 39.0,
+                        resets_at: Some(current + 2 * 86_400),
+                    }),
+                    buckets: Vec::new(),
+                    plan_tier: None,
+                },
+                current,
+            ),
+        );
+        app.meter.by_provider.insert(
+            CliProvider::Claude,
+            ProviderTokenBreakdown {
+                last_7d: TokenWindowTotals {
+                    calls: 12,
+                    input_tokens: 200_000,
+                    cached_tokens: 150_000,
+                    output_tokens: 20_000,
+                    cost_usd: 4.2,
+                    ..TokenWindowTotals::default()
+                },
+                ..ProviderTokenBreakdown::default()
+            },
+        );
+        // Codex Business: no percentage windows, local 7d tokens only.
+        app.plan_facts.insert(
+            UsageOwner {
+                agent: "codex".to_owned(),
+                account: None,
+            },
+            PlanFacts {
+                plan: Some("Business".to_owned()),
+                ..PlanFacts::default()
+            },
+        );
+        app.meter.by_provider.insert(
+            CliProvider::Codex,
+            ProviderTokenBreakdown {
+                last_7d: TokenWindowTotals {
+                    calls: 8,
+                    input_tokens: 120_000,
+                    output_tokens: 10_000,
+                    ..TokenWindowTotals::default()
+                },
+                ..ProviderTokenBreakdown::default()
+            },
+        );
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        let mut run_at = |width: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 820.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input.clone(), |ui| app.ui_topbar(ui));
+            let output = ctx.run_ui(input, |ui| app.ui_topbar(ui));
+            (output, app.usage_strip_rect)
+        };
+
+        let (wide, wide_strip) = run_at(1440.0);
+        let w5 = drawn_text_rects(&wide, |t| t == ICON_WINDOW_5H);
+        let w7 = drawn_text_rects(&wide, |t| t == ICON_WINDOW_7D);
+        let tokens = drawn_text_rects(&wide, |t| t.starts_with(ICON_TOKENS));
+        let resets = drawn_text_rects(&wide, |t| t.starts_with(ICON_REFRESH));
+        assert!(
+            !w5.is_empty(),
+            "Full topbar shows 5h window icon for dual-window account"
+        );
+        assert!(
+            w7.len() >= 2,
+            "Full topbar shows weekly icon for both Antigravity and Claude, got {}",
+            w7.len()
+        );
+        assert!(
+            tokens.len() >= 2,
+            "Full topbar shows token icon for single-window Claude and Codex Business, got {}",
+            tokens.len()
+        );
+        assert!(
+            resets.len() >= 3,
+            "Full topbar shows reset times for 5h, Antigravity 7d, and Claude 7d, got {}",
+            resets.len()
+        );
+        let sessions_tab = format!("{ICON_SHOW}  {}", tr("セッション"));
+        let tab = drawn_text_rect(&wide, |t| t == sessions_tab).expect("sessions tab");
+        if let Some(strip) = wide_strip {
+            assert!(
+                strip.left() > tab.right(),
+                "wide strip left {} must stay right of tab {}",
+                strip.left(),
+                tab.right()
+            );
+        }
+
+        // Medium 1280px width still displays both 5h and 7d windows cleanly clear of tabs.
+        let (med, med_strip) = run_at(1280.0);
+        assert!(
+            !drawn_text_rects(&med, |t| t == ICON_WINDOW_5H).is_empty(),
+            "1280px topbar keeps 5h window icon"
+        );
+        assert!(
+            drawn_text_rects(&med, |t| t == ICON_WINDOW_7D).len() >= 2,
+            "1280px topbar keeps weekly window icons for Antigravity and Claude"
+        );
+        let tab_med = drawn_text_rect(&med, |t| t == sessions_tab).expect("sessions tab");
+        if let Some(strip) = med_strip {
+            assert!(
+                strip.left() > tab_med.right(),
+                "1280px strip left {} must stay right of tab {}",
+                strip.left(),
+                tab_med.right()
+            );
+        }
+
+        // Narrow minimum window width must stay clear of the navigation tab.
+        let (narrow, narrow_strip) = run_at(760.0);
+        let tab_narrow = drawn_text_rect(&narrow, |t| t == sessions_tab).expect("sessions tab");
+        if let Some(strip) = narrow_strip {
+            assert!(
+                strip.left() > tab_narrow.right(),
+                "narrow strip left {} must stay right of tab {}",
+                strip.left(),
+                tab_narrow.right()
+            );
+        }
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("usage-popover-icons");
+        let mut app = test_app(root.join("store-v2.json"));
+        let current = now();
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.agent = "claude".to_owned();
+        let session_id = session.id;
+        app.store.sessions.push(session.clone());
+        app.account_limits.insert(
+            UsageOwner {
+                agent: "gemini".to_owned(),
+                account: None,
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 20.0,
+                        resets_at: Some(current + 2 * 3600),
+                    }),
+                    seven_day: Some(UsageWindow {
+                        used_percent: 10.0,
+                        resets_at: Some(current + 4 * 86_400),
+                    }),
+                    buckets: vec![
+                        QuotaBucket {
+                            key: "gemini-5h".to_owned(),
+                            label: "5h".to_owned(),
+                            pool: Some("Gemini".to_owned()),
+                            window: UsageWindow {
+                                used_percent: 20.0,
+                                resets_at: Some(current + 2 * 3600),
+                            },
+                        },
+                        QuotaBucket {
+                            key: "3p-weekly".to_owned(),
+                            label: "7d".to_owned(),
+                            pool: Some("Claude/GPT".to_owned()),
+                            window: UsageWindow {
+                                used_percent: 10.0,
+                                resets_at: Some(current + 4 * 86_400),
+                            },
+                        },
+                    ],
+                    plan_tier: Some("Google AI Ultra".to_owned()),
+                },
+                current,
+            ),
+        );
+        app.meter.by_provider.insert(
+            CliProvider::Gemini,
+            ProviderTokenBreakdown {
+                last_5h: TokenWindowTotals {
+                    calls: 3,
+                    input_tokens: 15_000,
+                    cached_tokens: 12_000,
+                    output_tokens: 2_000,
+                    cost_usd: 0.35,
+                    ..TokenWindowTotals::default()
+                },
+                last_7d: TokenWindowTotals {
+                    calls: 10,
+                    input_tokens: 90_000,
+                    cached_tokens: 72_000,
+                    output_tokens: 10_000,
+                    cost_usd: 2.1,
+                    ..TokenWindowTotals::default()
+                },
+                ..ProviderTokenBreakdown::default()
+            },
+        );
+        app.meter.by_session.insert(
+            session_id,
+            SessionMeter {
+                model: Some("claude-sonnet-4-6".to_owned()),
+                calls: 4,
+                input_tokens: 50_000,
+                cached_tokens: 40_000,
+                output_tokens: 5_000,
+                last_context_tokens: 48_000,
+                context_window: Some(200_000),
+                cost_usd: Some(0.42),
+                ..SessionMeter::default()
+            },
+        );
+        app.usage_popover_open = true;
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let mut draw = |ui: &mut egui::Ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+            ui.horizontal(|ui| {
+                app.ui_session_meter(ui, app.store.theme.palette(), &session);
+            });
+        };
+        let _ = ctx.run_ui(input.clone(), &mut draw);
+        let output = ctx.run_ui(input, &mut draw);
+        for (name, icon) in [
+            ("ICON_QUOTA", ICON_QUOTA),
+            ("ICON_LOCAL_SAFE", ICON_LOCAL_SAFE),
+            ("ICON_PLAN", ICON_PLAN),
+            ("ICON_WINDOW_5H", ICON_WINDOW_5H),
+            ("ICON_WINDOW_7D", ICON_WINDOW_7D),
+            ("ICON_REFRESH", ICON_REFRESH),
+            ("ICON_TOKENS", ICON_TOKENS),
+            ("ICON_CACHE", ICON_CACHE),
+            ("ICON_COST", ICON_COST),
+        ] {
+            assert!(
+                drawn_text_rect(&output, |t| t.contains(icon)).is_some(),
+                "expected {name} to be rendered"
+            );
+        }
+        assert!(drawn_text_rect(&output, |t| t.contains("Google AI Ultra")).is_some());
+        assert!(drawn_text_rect(&output, |t| t.contains("5 時間枠")).is_some());
+        assert!(drawn_text_rect(&output, |t| t.contains("7 日枠")).is_some());
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
 /// `scripts/ios-clear-stuck.py` with an iPhone that answers from files. Each
 /// list of processes is read once and the last one stays, as `gone` does after
 /// a process was stopped.
@@ -137637,5 +138408,837 @@ fn remote_407_icons_cannot_crowd_out_sessions() {
     assert!(sessions
         .iter()
         .all(|session| !session.unread && !session.pinned));
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R1: a pathless project stores an empty path, round-trips on
+/// reload, trims/caps its name, and refuses blank names.
+#[test]
+pub(crate) fn pathless_project_creation_persists_and_rejects_blank_names() {
+    let root = temporary_directory("pathless-410-persist");
+    let data_file = root.join("store-v2.json");
+    let mut app = test_app(data_file.clone());
+
+    assert_eq!(
+        app.register_pathless_project("   ".into()),
+        Err(ProjectAddition::Declined)
+    );
+    assert!(app.store.projects.is_empty());
+
+    let long_name = format!("  {}  ", "あ".repeat(95));
+    let id = app
+        .register_pathless_project(long_name)
+        .expect("valid name creates pathless project");
+    let project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .expect("project stored");
+    assert!(project.is_pathless());
+    assert!(!project.has_folder());
+    assert!(!project.is_unsorted());
+    assert_eq!(project.folder_path(), None);
+    assert_eq!(project.path, PathBuf::new());
+    assert_eq!(project.name.chars().count(), 80);
+    assert_eq!(project.launch_directory(), home_directory());
+
+    let raw = fs::read_to_string(&data_file).expect("store file exists");
+    assert!(
+        raw.contains("\"path\": \"\""),
+        "serialized empty path: {raw}"
+    );
+
+    let reloaded = load_store(&data_file).expect("reloads cleanly");
+    let reloaded_project = reloaded
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .expect("pathless project survives reload");
+    assert!(reloaded_project.is_pathless());
+    assert_eq!(reloaded_project.name, project.name);
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R2: all creation targets land in the right place and switching
+/// from the folder picker footer keeps the target.
+#[test]
+pub(crate) fn pathless_project_targets_route_column_group_and_launch_sheet() {
+    let root = temporary_directory("pathless-410-targets");
+    let mut app = test_app(root.join("store-v2.json"));
+    app.page = Page::Sessions;
+
+    // Projects target opens detail overview.
+    let p_projects = app.register_pathless_project("Hub".into()).unwrap();
+    app.apply_pathless_project_for_target(PathlessProjectTarget::Projects, p_projects);
+    assert_eq!(app.page, Page::Project);
+    assert_eq!(app.project_tab, ProjectTab::Overview);
+    assert_eq!(app.selected_project, Some(p_projects));
+
+    // SessionColumn target stays on Sessions and unfolds.
+    app.page = Page::Sessions;
+    let p_col = app.register_pathless_project("Notes".into()).unwrap();
+    app.apply_pathless_project_for_target(PathlessProjectTarget::SessionColumn, p_col);
+    assert_eq!(app.page, Page::Sessions);
+    assert_eq!(app.selected_project, Some(p_col));
+    assert!(app.session_arrangement.unfolded.contains(&p_col));
+
+    // Group target files into the group and unfolds it.
+    let group = app.create_project_group();
+    app.finish_group_rename(true);
+    app.toggle_group_fold(group);
+    let p_group = app.register_pathless_project("Design".into()).unwrap();
+    app.apply_pathless_project_for_target(PathlessProjectTarget::Group(group), p_group);
+    let entry = app
+        .session_arrangement
+        .groups
+        .iter()
+        .find(|g| g.id == group)
+        .unwrap();
+    assert_eq!(entry.projects, [p_group]);
+    assert!(!entry.folded);
+
+    // LaunchSheet target switches the open sheet in place.
+    app.launch_sheet_open = true;
+    app.goal_input = "調査を整理".into();
+    let p_launch = app.register_pathless_project("Research".into()).unwrap();
+    app.apply_pathless_project_for_target(PathlessProjectTarget::LaunchSheet, p_launch);
+    assert!(app.launch_sheet_open);
+    assert_eq!(app.selected_project, Some(p_launch));
+    assert_eq!(app.goal_input, "調査を整理");
+    assert!(!app.launch_sheet_is_git);
+
+    // Switching from the folder picker footer preserves target.
+    app.launch_sheet_open = false;
+    app.open_folder_picker(FolderPickerTarget::Group(group));
+    let ctx = egui::Context::default();
+    let frame = folder_317_laid_out(&mut app, &ctx);
+    let button = drawn_text_rect(&frame, |text| text == tr("フォルダなしで作成…"))
+        .expect("picker footer offers pathless creation");
+    click_at(&ctx, button.center(), |ctx| app.ui_folder_picker(ctx));
+    assert!(app.folder_picker.is_none());
+    assert_eq!(
+        app.pathless_project_sheet.as_ref().map(|s| s.target),
+        Some(PathlessProjectTarget::Group(group))
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R3: IME composition Enter/Escape never submits or closes the
+/// pathless creation sheet; non-IME Enter submits and Escape cancels.
+#[test]
+pub(crate) fn pathless_project_sheet_respects_ime_enter_and_escape() {
+    let root = temporary_directory("pathless-410-ime");
+    let mut app = test_app(root.join("store-v2.json"));
+    let ctx = egui::Context::default();
+    app.open_pathless_project_sheet(PathlessProjectTarget::SessionColumn);
+    app.pathless_project_sheet.as_mut().unwrap().name_input = "アイデア".into();
+
+    let key_press = |key: egui::Key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+
+    // IME Enter must not submit.
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: "あ".into(),
+        active_range_chars: None,
+    }));
+    input.events.push(key_press(egui::Key::Enter));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_some());
+    assert!(app.store.projects.is_empty());
+
+    // IME Escape keeps sheet open.
+    let mut input = egui::RawInput::default();
+    input.events.push(key_press(egui::Key::Escape));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_some());
+
+    // Commit+Enter ends composition and must not submit the sheet.
+    let mut input = egui::RawInput::default();
+    input
+        .events
+        .push(egui::Event::Ime(egui::ImeEvent::Commit("あ".into())));
+    input.events.push(key_press(egui::Key::Enter));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_some());
+    assert!(app.store.projects.is_empty());
+
+    // Next plain Escape cancels.
+    let mut input = egui::RawInput::default();
+    input.events.push(key_press(egui::Key::Escape));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_none());
+    assert!(app.store.projects.is_empty());
+
+    // Plain Enter submits and creates the project.
+    app.open_pathless_project_sheet(PathlessProjectTarget::SessionColumn);
+    app.pathless_project_sheet.as_mut().unwrap().name_input = "企画".into();
+    let mut input = egui::RawInput::default();
+    input.events.push(key_press(egui::Key::Enter));
+    let _ = ctx.run_ui(input, |ctx| app.ui_pathless_project_sheet(ctx));
+    assert!(app.pathless_project_sheet.is_none());
+    assert_eq!(app.store.projects.len(), 1);
+    assert_eq!(app.store.projects[0].name, "企画");
+    assert!(app.store.projects[0].is_pathless());
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R4: pathless sessions execute at `~` with auto_approve off, stay
+/// isolated from folder/inspector/knowledge/picker scans, and move freely.
+#[test]
+pub(crate) fn pathless_project_home_isolation_and_move_semantics() {
+    let root = temporary_directory("pathless-410-isolation");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let mut app = test_app(root.join("store-v2.json"));
+    let folder_id = match app.register_project_folder(repo.clone()).unwrap() {
+        RegisteredProject::New(id) | RegisteredProject::Existing(id) => id,
+    };
+    let pathless_id = app.register_pathless_project("Shared".into()).unwrap();
+    let home = home_directory().expect("HOME is set");
+
+    let roots = session_launch_roots(&app.store.projects, pathless_id);
+    assert_eq!(roots[0], (home.clone(), true));
+    let (launch_dir, auto_approve) = session_launch_folder(&roots, &home, home.clone(), true);
+    assert_eq!(launch_dir, home);
+    assert!(!auto_approve, "home folder never auto-approves");
+
+    let session_id = Uuid::new_v4();
+    app.store.sessions.push(Session {
+        id: session_id,
+        project_id: pathless_id,
+        name: "notes".into(),
+        goal: String::new(),
+        agent: "terminal".into(),
+        tmux_name: managed_tmux_name(session_id),
+        created_at: now(),
+        launched_at: None,
+        status: SessionStatus::Active,
+        worktree_path: Some(home.clone()),
+        branch: None,
+        agent_command: String::new(),
+        native_session_id: None,
+        native_session_path: None,
+        origin: Some(SessionOrigin::PlainTerminal),
+        depends_on: Vec::new(),
+        auto_named: false,
+    });
+    let session = app.store.sessions[0].clone();
+    assert_eq!(app.inspector_project(&session), None);
+    assert!(session_runs_at_home(&session, &app.store.projects));
+    assert!(
+        session_can_move(&session, &app.store.projects),
+        "movable even without UNSORTED_PROJECT_ID in store"
+    );
+    assert_eq!(
+        folder_projects(&app.store.projects)
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        vec![folder_id]
+    );
+    assert_eq!(
+        project_for_directory(&repo, &app.store.projects).map(|p| p.id),
+        Some(folder_id)
+    );
+    assert!(project_for_directory(&home, &app.store.projects).is_none());
+
+    let picker_start = folder_picker_start(&app.store.projects, Some(&home));
+    assert!(picker_start.contains(root.file_name().unwrap().to_str().unwrap()));
+    let places = folder_picker_places(&app.store.projects, Some(&home));
+    assert!(places
+        .iter()
+        .filter(|place| place.kind == FolderPlaceKind::Project)
+        .all(|place| !place.path.as_os_str().is_empty()));
+
+    // Move out of pathless into folder project; worktree stays home and stays protected.
+    assert!(app.move_session_to_project(session_id, folder_id));
+    let moved = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == session_id)
+        .unwrap()
+        .clone();
+    assert_eq!(moved.project_id, folder_id);
+    assert_eq!(moved.worktree_path, Some(home.clone()));
+    assert!(session_runs_at_home(&moved, &app.store.projects));
+    assert_eq!(app.inspector_project(&moved), None);
+
+    // Move back into pathless project.
+    assert!(app.move_session_to_project(session_id, pathless_id));
+    assert_eq!(app.store.sessions[0].project_id, pathless_id);
+
+    // Explicit folder registration at home is treated as a folder project, not home-isolated.
+    let explicit_home_proj = Project {
+        id: Uuid::new_v4(),
+        path: home.clone(),
+        name: "home".into(),
+        added_at: now(),
+    };
+    let home_session = Session {
+        project_id: explicit_home_proj.id,
+        ..moved.clone()
+    };
+    assert!(!session_runs_at_home(&home_session, &[explicit_home_proj]));
+    // Background folder requests are no-ops for pathless projects.
+    let pathless_project = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == pathless_id)
+        .unwrap()
+        .clone();
+    app.request_git_changes(&pathless_project);
+    app.request_files(&pathless_project);
+    app.request_worktrees(&pathless_project);
+    app.request_pull_requests(&pathless_project);
+    app.request_skills(&pathless_project);
+    app.request_rules(&pathless_project);
+    app.request_cli_sessions(&pathless_project, false);
+    app.capture_checkpoint(session_id, "home edit");
+    app.refresh_checkpoints(session_id);
+    app.restore_checkpoint(session_id, "0000000000000000000000000000000000000000");
+    assert!(app.background_tasks.is_empty());
+    assert_eq!(app.cached_land_worktree_base(&pathless_project), "main");
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R5: linking a folder rejects files and duplicates, updates the
+/// project, clears caches, and keeps `~` relaunchable for pre-link sessions.
+#[test]
+pub(crate) fn pathless_project_link_folder_validates_clears_caches_and_keeps_relaunch() {
+    let root = temporary_directory("pathless-410-link");
+    let existing_dir = root.join("existing");
+    let target_dir = root.join("target");
+    let not_a_dir = root.join("file.txt");
+    fs::create_dir_all(&existing_dir).unwrap();
+    fs::create_dir_all(&target_dir).unwrap();
+    fs::write(&not_a_dir, "hello").unwrap();
+
+    let mut app = test_app(root.join("store-v2.json"));
+    let _existing_id = match app.register_project_folder(existing_dir.clone()).unwrap() {
+        RegisteredProject::New(id) | RegisteredProject::Existing(id) => id,
+    };
+    let pathless_id = app.register_pathless_project("Grow".into()).unwrap();
+
+    // Non-directory and duplicate folders are refused.
+    assert!(!app.link_project_folder(pathless_id, not_a_dir));
+    assert!(!app.link_project_folder(pathless_id, existing_dir));
+    assert!(app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == pathless_id)
+        .unwrap()
+        .is_pathless());
+
+    // Seed caches that must clear on linking.
+    app.git_changes_cache.insert(
+        pathless_id,
+        Ok(GitChangesSnapshot {
+            status: String::new(),
+            files: Vec::new(),
+        }),
+    );
+    app.worktree_cache.insert(pathless_id, Ok(Vec::new()));
+    app.file_cache.insert(
+        pathless_id,
+        FileScanSnapshot {
+            paths: Vec::new(),
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+    app.cached_land_base = Some((pathless_id, "develop".into()));
+
+    assert!(app.link_project_folder(pathless_id, target_dir.clone()));
+    let linked = app
+        .store
+        .projects
+        .iter()
+        .find(|p| p.id == pathless_id)
+        .unwrap()
+        .clone();
+    assert!(linked.has_folder());
+    assert_eq!(linked.path, target_dir.canonicalize().unwrap());
+    assert!(!app.git_changes_cache.contains_key(&pathless_id));
+    assert!(!app.worktree_cache.contains_key(&pathless_id));
+    assert!(!app.file_cache.contains_key(&pathless_id));
+    assert!(app.cached_land_base.is_none());
+
+    // Older sessions at `~` stay relaunchable with auto_approve = false.
+    let home = home_directory().expect("HOME is set");
+    let roots = session_launch_roots(&app.store.projects, pathless_id);
+    let (launch_dir, auto_approve) = session_launch_folder(&roots, &home, linked.path, true);
+    assert_eq!(launch_dir, home);
+    assert!(!auto_approve);
+    fs::remove_dir_all(root).ok();
+}
+
+/// Change 410, R6: pathless UI menus hide folder-name reset and offer linking,
+/// detail tabs render placeholders without scanning, and launch picker keeps
+/// 「新しいプロジェクト…」 last.
+#[test]
+pub(crate) fn pathless_project_ui_menus_and_detail_placeholders() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("pathless-410-ui");
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let mut app = test_app(root.join("store-v2.json"));
+        let ctx = egui::Context::default();
+
+        // First-launch view offers pathless creation.
+        let first = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_first_launch(ui));
+        });
+        assert!(drawn_text_rect(&first, |t| t == "フォルダなしでプロジェクトを作成…").is_some());
+
+        // Pathless heading menu shows link action and hides folder-name reset.
+        let palette = app.store.theme.palette();
+        let pathless_menu = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_project_heading_menu(ui, palette, false, false, (&[], None));
+            });
+        });
+        assert!(drawn_text_rect(&pathless_menu, |t| t == "フォルダを関連付け…").is_some());
+        assert!(drawn_text_rect(&pathless_menu, |t| t == "フォルダ名に戻す").is_none());
+
+        // Folder heading menu keeps reset and hides link action.
+        let folder_menu = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_project_heading_menu(ui, palette, true, true, (&[], None));
+            });
+        });
+        assert!(drawn_text_rect(&folder_menu, |t| t == "フォルダ名に戻す").is_some());
+        assert!(drawn_text_rect(&folder_menu, |t| t == "フォルダを関連付け…").is_none());
+
+        // Detail overview and tab placeholders spawn no background tasks.
+        let pathless_id = app.register_pathless_project("Ops".into()).unwrap();
+        let pathless = app
+            .store
+            .projects
+            .iter()
+            .find(|p| p.id == pathless_id)
+            .unwrap()
+            .clone();
+        app.open_project_detail(pathless_id);
+        for tab in ProjectTab::all() {
+            app.project_tab = tab;
+            assert_eq!(app.project_tab_count(tab, pathless_id), None);
+            let frame = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_project_detail(ui, &pathless);
+                });
+            });
+            assert!(
+                drawn_text_rect(&frame, |t| t.contains("フォルダを関連付け…")).is_some(),
+                "tab {tab:?} offers folder linking"
+            );
+        }
+        assert!(app.background_tasks.is_empty());
+
+        // Launch sheet project picker keeps 「新しいプロジェクト…」 below 「フォルダなしで作成…」.
+        let _folder_id = app.register_project_folder(repo).unwrap();
+        app.open_project_session_setup(pathless_id);
+        let list = launch_294_open_project_list(&mut app, &ctx, "Ops");
+        let pathless_rect =
+            drawn_text_rect(&list, |t| t.contains("フォルダなしで作成…")).expect("pathless entry");
+        let new_rect =
+            drawn_text_rect(&list, |t| t.contains("新しいプロジェクト…")).expect("folder entry");
+        assert!(pathless_rect.center().y < new_rect.center().y);
+        fs::remove_dir_all(root).ok();
+    });
+}
+
+/// The app's keys and its workspace in one frame, as the window draws them.
+fn tab_412_frame(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 820.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    ctx.run_pass(input, |ctx| {
+        app.handle_app_shortcuts(ctx);
+        ctx.root_ui(|root| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(root, |ui| app.ui_terminal_workspace(ui))
+        });
+    })
+}
+
+/// Two running sessions with their tabs open and `second` in front, drawn, and
+/// the keyboard in no pane.
+fn tab_412_fixture(name: &str) -> (PathBuf, OperonApp, Uuid, Uuid, egui::Context) {
+    let root = temporary_directory(name);
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    app.tools.tmux = false;
+    app.show_session_inspector = false;
+    app.page = Page::Sessions;
+    app.session_library_open = false;
+    app.select_session(first);
+    app.select_session(second);
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        tab_412_frame(&mut app, &ctx, Vec::new());
+    }
+    assert_eq!(ctx.memory(|memory| memory.focused()), None);
+    (root, app, first, second, ctx)
+}
+
+fn tab_412_pane(session: Uuid) -> Option<egui::Id> {
+    Some(egui::Id::unique(("terminal-pane", session)))
+}
+
+/// Where the strip draws a session's tab: the topmost place its name is drawn
+/// right of the session column.
+fn tab_412_tab_pos(app: &mut OperonApp, ctx: &egui::Context, name: &str) -> egui::Pos2 {
+    text_positions(&tab_412_frame(app, ctx, Vec::new()))
+        .into_iter()
+        .filter(|(text, pos)| text == name && pos.x > SIDEBAR_DEFAULT_W)
+        .map(|(_, pos)| pos + egui::vec2(4.0, 4.0))
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the session's tab should be in the strip")
+}
+
+fn tab_412_click(app: &mut OperonApp, ctx: &egui::Context, pos: egui::Pos2) {
+    for pressed in [true, false] {
+        tab_412_frame(
+            app,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+/// Change 412: whichever way a person goes to a tab, its terminal has the
+/// keyboard in the same frame, so the next key is typed into it.
+#[test]
+pub(crate) fn tab_412_going_to_a_tab_gives_its_terminal_the_keyboard() {
+    let (root, mut app, first, second, ctx) = tab_412_fixture("tab-412-switch");
+    let name = |app: &OperonApp, id: Uuid| {
+        let session = app.store.sessions.iter().find(|s| s.id == id);
+        session.expect("the session is in the store").name.clone()
+    };
+    let focused = |ctx: &egui::Context| ctx.memory(|memory| memory.focused());
+
+    for id in [first, second] {
+        let name = name(&app, id);
+        let pos = tab_412_tab_pos(&mut app, &ctx, &name);
+        tab_412_click(&mut app, &ctx, pos);
+        assert_eq!(app.selected_session, Some(id));
+        assert_eq!(focused(&ctx), tab_412_pane(id), "a click on the tab {name}");
+        assert_eq!(app.terminal_focus_request, None, "the request is spent");
+    }
+
+    let shifted = shortcut_272_command(egui::Modifiers::SHIFT);
+    let command = shortcut_272_command(egui::Modifiers::NONE);
+    for (key, modifiers, expected) in [
+        (egui::Key::CloseCurlyBracket, shifted, first),
+        (egui::Key::OpenCurlyBracket, shifted, second),
+        (egui::Key::Tab, egui::Modifiers::CTRL, first),
+        (egui::Key::Tab, egui::Modifiers::CTRL, second),
+        // ⌘W shows the tab beside it, ⇧⌘T the closed one again.
+        (egui::Key::W, command, first),
+        (egui::Key::T, shifted, second),
+    ] {
+        tab_412_frame(&mut app, &ctx, vec![key_press(key, modifiers)]);
+        assert_eq!(app.selected_session, Some(expected), "{key:?}");
+        assert_eq!(focused(&ctx), tab_412_pane(expected), "{key:?}");
+    }
+
+    app.activate_palette_entry(&PaletteKind::Session(first));
+    tab_412_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(focused(&ctx), tab_412_pane(first), "a row of the palette");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 412: Enter or Space on a tab reached with the keyboard opens it, and
+/// is not also typed into the terminal it opens. A chord from another terminal
+/// presses nothing, so what follows it in the same frame is typing.
+#[test]
+pub(crate) fn tab_412_the_key_that_presses_a_tab_is_not_typed_into_its_terminal() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let (root, mut app, first, second, ctx) = tab_412_fixture("tab-412-key");
+        let pos = tab_412_tab_pos(&mut app, &ctx, "first");
+        tab_412_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        let label = ctx
+            .viewport(|viewport| {
+                viewport
+                    .prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, widgets)| widgets.iter())
+                    .filter(|widget| widget.sense.senses_click() && widget.rect.contains(pos))
+                    .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                    .map(|widget| widget.id)
+            })
+            .expect("the tab's label takes clicks");
+        ctx.memory_mut(|memory| memory.request_focus(label));
+        tab_412_frame(&mut app, &ctx, Vec::new());
+
+        tab_412_frame(&mut app, &ctx, vec![key_press(key, egui::Modifiers::NONE)]);
+        assert_eq!(app.selected_session, Some(first), "{key:?} opens the tab");
+        assert_ne!(
+            ctx.memory(|memory| memory.focused()),
+            tab_412_pane(first),
+            "{key:?} would be typed into the terminal"
+        );
+        tab_412_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(ctx.memory(|memory| memory.focused()), tab_412_pane(first));
+
+        tab_412_frame(
+            &mut app,
+            &ctx,
+            vec![
+                key_press(egui::Key::Tab, egui::Modifiers::CTRL),
+                key_press(key, egui::Modifiers::NONE),
+            ],
+        );
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            tab_412_pane(second),
+            "{key:?} right after ⌃Tab is typing"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// Change 412: the keyboard moves only with a person, and only to a terminal
+/// that can be typed into.
+#[test]
+pub(crate) fn tab_412_nothing_else_moves_the_keyboard() {
+    let (root, mut app, first, second, _ctx) = tab_412_fixture("tab-412-quiet");
+    // A press inside a pane says itself where the keyboard goes.
+    app.activate_workspace_tab(&WorkspaceTab::Session(first));
+    assert_eq!(app.terminal_focus_request, None, "a press in the pane");
+    // A session that ended by itself takes its tab with it.
+    app.close_finished_session_tab(first);
+    assert_eq!(app.selected_session, Some(second));
+    assert_eq!(app.terminal_focus_request, None, "a tab that closed itself");
+
+    app.reopen_closed_tab();
+    assert_eq!(app.terminal_focus_request, Some(first));
+    for session in &mut app.store.sessions {
+        session.status = SessionStatus::Exited;
+    }
+    app.step_workspace_tab(true);
+    assert_eq!(
+        app.terminal_focus_request, None,
+        "a terminal that has ended"
+    );
+
+    for session in &mut app.store.sessions {
+        session.status = SessionStatus::Active;
+    }
+    app.page = Page::Project;
+    app.close_session_tab(first);
+    assert_eq!(app.terminal_focus_request, None, "no terminal is on screen");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_the_lock_records_its_holders_pid() {
+    let root = temporary_root().join(format!("operon-handoff-pid-{}", Uuid::new_v4()));
+    let store = root.join("store.json");
+    let ready = root.join("ready");
+    let lock = instance_lock_file(&store).unwrap();
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::instance_lock_holder_process",
+            "--nocapture",
+        ])
+        .env("OPERON_TEST_INSTANCE_STORE", &store)
+        .env("OPERON_TEST_INSTANCE_READY", &ready)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..CHECKPOINT_POLLS {
+        if ready.exists() {
+            break;
+        }
+        assert!(holder.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ready.exists());
+    assert_eq!(instance_holder(&lock), Some(holder.id() as i32));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+
+    fs::write(&lock, "").unwrap();
+    assert_eq!(instance_holder(&lock), None);
+    fs::write(&lock, "not-a-pid\n").unwrap();
+    assert_eq!(instance_holder(&lock), None);
+    fs::write(&lock, "0\n").unwrap();
+    assert_eq!(instance_holder(&lock), None);
+    fs::write(&lock, "-42\n").unwrap();
+    assert_eq!(instance_holder(&lock), None);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_a_second_launch_delivers_its_click() {
+    let root = temporary_directory("handoff-413");
+    let socket = root.join(INSTANCE_SOCKET_NAME);
+    let (listener, handoffs) = InstanceListener::bind(&socket, None).unwrap();
+    assert_eq!(
+        fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let session = Uuid::new_v4();
+    send_handoff(&socket, Handoff::Open(session)).unwrap();
+    assert_eq!(
+        handoffs.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Handoff::Open(session)
+    );
+
+    send_handoff(&socket, Handoff::Show).unwrap();
+    assert_eq!(
+        handoffs.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Handoff::Show
+    );
+
+    drop(listener);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while socket.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!socket.exists());
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_garbage_is_refused() {
+    let root = temporary_directory("handoff-bad");
+    let socket = root.join(INSTANCE_SOCKET_NAME);
+    let (_listener, handoffs) = InstanceListener::bind(&socket, None).unwrap();
+
+    let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    stream.write_all(b"nonsense\n").unwrap();
+    stream.flush().unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert_eq!(reply.trim(), "error");
+    assert!(handoffs.recv_timeout(Duration::from_millis(100)).is_err());
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_no_listener_means_no_handoff() {
+    let root = temporary_directory("handoff-none");
+    let missing = root.join(INSTANCE_SOCKET_NAME);
+    assert!(send_handoff(&missing, Handoff::Show).is_err());
+
+    let lock = root.join(".operon-instance.lock");
+    fs::write(&lock, "").unwrap();
+    assert!(!hand_off_to_running_instance(&lock));
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_a_handed_off_click_opens_the_session() {
+    let root = temporary_directory("handoff-ui");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let other = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other,
+        path: root.join("other"),
+        name: "other".to_owned(),
+        added_at: now(),
+    });
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == second)
+        .unwrap()
+        .project_id = other;
+    app.open_session_in_terminal(first);
+    app.page = Page::Home;
+    app.open_command_palette();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.handoffs = Some(receiver);
+    let frame = |app: &mut OperonApp| {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.open_clicked_notification(ui.ctx());
+        });
+        let mut commands = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone();
+        commands.retain(|command| !matches!(command, egui::ViewportCommand::SetTheme(_)));
+        commands
+    };
+
+    // Show alone activates the window without switching away or closing the palette.
+    sender.send(Handoff::Show).unwrap();
+    assert_eq!(
+        frame(&mut app),
+        vec![
+            egui::ViewportCommand::Minimized(false),
+            egui::ViewportCommand::Focus
+        ]
+    );
+    assert_eq!((app.page, app.selected_session), (Page::Home, Some(first)));
+    assert!(app.command_palette_open);
+
+    // The last Open(id) wins even when followed by Show.
+    sender.send(Handoff::Open(first)).unwrap();
+    sender.send(Handoff::Open(second)).unwrap();
+    sender.send(Handoff::Show).unwrap();
+    let commands = frame(&mut app);
+    assert!(app.is_session_on_screen(second));
+    assert_eq!(app.workspace_project, Some(other));
+    assert_eq!(app.terminal_focus_request, Some(second));
+    assert!(!app.command_palette_open);
+    assert_eq!(
+        commands,
+        vec![
+            egui::ViewportCommand::Minimized(false),
+            egui::ViewportCommand::Focus
+        ]
+    );
+
+    // Behind a sheet holding typed text, the handoff waits for the sheet to close.
+    app.launch_sheet_open = true;
+    sender.send(Handoff::Open(first)).unwrap();
+    assert_eq!(frame(&mut app), vec![]);
+    assert!(app.is_session_on_screen(second));
+    app.launch_sheet_open = false;
+    frame(&mut app);
+    assert!(app.is_session_on_screen(first));
+
+    // A direct notification click takes precedence over a handed-off open.
+    let (click_sender, click_receiver) = std::sync::mpsc::channel();
+    app.notification_clicks = Some(click_receiver);
+    sender.send(Handoff::Open(first)).unwrap();
+    click_sender.send(second).unwrap();
+    frame(&mut app);
+    assert!(app.is_session_on_screen(second));
+
     fs::remove_dir_all(root).ok();
 }

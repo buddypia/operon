@@ -26,6 +26,7 @@ mod files;
 mod font_fallback;
 mod git;
 mod glyphs;
+mod handoff;
 mod history;
 mod i18n;
 mod i18n_tables;
@@ -56,6 +57,7 @@ pub(crate) use files::*;
 pub(crate) use font_fallback::*;
 pub(crate) use git::*;
 pub(crate) use glyphs::*;
+pub(crate) use handoff::*;
 pub(crate) use history::*;
 pub(crate) use knowledge::*;
 pub(crate) use markdown::*;
@@ -101,6 +103,11 @@ fn main() -> eframe::Result<()> {
     let instance_locks = match acquire_instance_locks(&data_file) {
         Ok(locks) => locks,
         Err(error) => {
+            if let InstanceLockError::AlreadyRunning(path) = &error {
+                if hand_off_to_running_instance(path) {
+                    return Ok(());
+                }
+            }
             let (title, guidance) = match &error {
                 InstanceLockError::AlreadyRunning(_) => (
                     tr("Operon は既に開いています"),
@@ -137,6 +144,9 @@ fn main() -> eframe::Result<()> {
         }
     };
     let options = native_options();
+    let handoff_socket = instance_lock_file(&data_file)
+        .ok()
+        .map(|lock| instance_socket_file(&lock));
     let result = eframe::run_native(
         APP_NAME,
         options,
@@ -148,6 +158,17 @@ fn main() -> eframe::Result<()> {
             let mut app =
                 OperonApp::new_with_instance_locks(instance_locks, migration, command_path_notice);
             app.notification_clicks = watch_notification_clicks(&creation.egui_ctx);
+            if let Some(socket) = handoff_socket {
+                match InstanceListener::bind(&socket, Some(creation.egui_ctx.clone())) {
+                    Ok((listener, handoffs)) => {
+                        app.instance_listener = Some(listener);
+                        app.handoffs = Some(handoffs);
+                    }
+                    Err(error) => {
+                        eprintln!("Operon: could not bind instance handoff socket: {error}");
+                    }
+                }
+            }
             Ok(Box::new(app))
         }),
     );

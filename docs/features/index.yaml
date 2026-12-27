@@ -128,7 +128,7 @@ features:
     screen: projects
     domain: code
     summary: 手元のフォルダをプロジェクトとして追加・スキャン・削除し、一覧から開く。初回は不足している準備を案内する。
-    paths: src/app/folder_picker.rs src/app/launch_projects.rs src/app/project_rename.rs src/app/project_appearance.rs src/models.rs src/app/screens.rs src/app.rs
+    paths: src/app/folder_picker.rs src/app/pathless_project.rs src/app/launch_projects.rs src/app/project_rename.rs src/app/project_appearance.rs src/models.rs src/app/screens.rs src/app.rs
     keywords: project projects プロジェクト scan add onboarding first-launch
     manual: プロジェクトを追加する
 
@@ -231,7 +231,7 @@ features:
     screen: app
     domain: data
     summary: セッションとプロジェクトの記録を端末内に安全に保存し、移行し、失われた tmux セッションを探し直せる。
-    paths: src/store.rs src/models.rs src/config.rs src/sys.rs src/app.rs
+    paths: src/store.rs src/handoff.rs src/models.rs src/config.rs src/sys.rs src/app.rs
     keywords: store migration persist schema lock data durability index 保存
     manual: 10. データの保存場所とプライバシー
 

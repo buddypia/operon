@@ -151,6 +151,8 @@ pub(crate) const ICON_MOVE: &str = icons::ARROW_BEND_UP_RIGHT;
 pub(crate) const ICON_UNSORTED: &str = icons::TRAY;
 /// 「プロジェクトを追加…」 (change 331).
 pub(crate) const ICON_ADD_PROJECT: &str = icons::FOLDER_PLUS;
+/// 「フォルダなしでプロジェクトを作成…」 (change 410).
+pub(crate) const ICON_ADD_PATHLESS_PROJECT: &str = icons::FOLDER_DASHED;
 /// 「プロジェクトを削除」, drawn in the danger colour (change 331).
 pub(crate) const ICON_DELETE: &str = icons::TRASH;
 /// A project group's heading and its 「グループへ移動」 entries (change 353).
@@ -161,6 +163,16 @@ pub(crate) const ICON_ADD_GROUP: &str = icons::FOLDER_SIMPLE_PLUS;
 pub(crate) const ICON_APPEARANCE: &str = icons::PALETTE;
 /// 「全体を表示」 on the knowledge map: fit every point in view.
 pub(crate) const ICON_FIT: &str = icons::ARROWS_OUT;
+/// Semantic marks for usage windows, tokens, prompt cache, cost, plan tier,
+/// quota gauge, and passive local-only telemetry source.
+pub(crate) const ICON_WINDOW_5H: &str = icons::CLOCK_COUNTDOWN;
+pub(crate) const ICON_WINDOW_7D: &str = icons::CALENDAR_DOTS;
+pub(crate) const ICON_TOKENS: &str = icons::COINS;
+pub(crate) const ICON_CACHE: &str = icons::LIGHTNING;
+pub(crate) const ICON_COST: &str = icons::CURRENCY_CIRCLE_DOLLAR;
+pub(crate) const ICON_PLAN: &str = icons::CROWN_SIMPLE;
+pub(crate) const ICON_QUOTA: &str = icons::GAUGE;
+pub(crate) const ICON_LOCAL_SAFE: &str = icons::SHIELD_CHECK;
 
 /// The whole vocabulary, so a test can check it rather than trusting that every
 /// name above happens to be spelled the way Phosphor spells it. A glyph missing
@@ -248,11 +260,20 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_MOVE", ICON_MOVE),
     ("ICON_UNSORTED", ICON_UNSORTED),
     ("ICON_ADD_PROJECT", ICON_ADD_PROJECT),
+    ("ICON_ADD_PATHLESS_PROJECT", ICON_ADD_PATHLESS_PROJECT),
     ("ICON_GROUP", ICON_GROUP),
     ("ICON_ADD_GROUP", ICON_ADD_GROUP),
     ("ICON_APPEARANCE", ICON_APPEARANCE),
     ("ICON_DELETE", ICON_DELETE),
     ("ICON_FIT", ICON_FIT),
+    ("ICON_WINDOW_5H", ICON_WINDOW_5H),
+    ("ICON_WINDOW_7D", ICON_WINDOW_7D),
+    ("ICON_TOKENS", ICON_TOKENS),
+    ("ICON_CACHE", ICON_CACHE),
+    ("ICON_COST", ICON_COST),
+    ("ICON_PLAN", ICON_PLAN),
+    ("ICON_QUOTA", ICON_QUOTA),
+    ("ICON_LOCAL_SAFE", ICON_LOCAL_SAFE),
 ];
 
 /// Each CLI's own product mark, so a card names an agent the way its vendor

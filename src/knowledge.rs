@@ -2646,9 +2646,8 @@ pub(crate) fn run_enabled_projects(
 /// Which project a directory belongs to: its git top level (or, without git,
 /// the directory and its ancestors) against each project's path and worktrees.
 pub(crate) fn project_for_directory(directory: &Path, projects: &[Project]) -> Option<Project> {
-    // Not the 「未分類」 home folder, which is above every folder a person
-    // works in (change 330).
-    let projects = registered_projects(projects).cloned().collect::<Vec<_>>();
+    // Not the 「未分類」 home folder (change 330) or a pathless project (change 410).
+    let projects = folder_projects(projects).cloned().collect::<Vec<_>>();
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let roots: Vec<PathBuf> = projects
         .iter()
@@ -2940,8 +2939,8 @@ pub(crate) fn knowledge_brief_cli(
 /// The registered project whose folder holds `directory`, by path alone.
 fn project_containing<'a>(directory: &Path, projects: &'a [Project]) -> Option<&'a Project> {
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    // Not the 「未分類」 home folder, which contains them all (change 330).
-    let roots: Vec<(&Project, PathBuf)> = registered_projects(projects)
+    // Not the 「未分類」 home folder (change 330) or a pathless project (change 410).
+    let roots: Vec<(&Project, PathBuf)> = folder_projects(projects)
         .map(|project| (project, canonical(&project.path)))
         .collect();
     let directory = canonical(directory);

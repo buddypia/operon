@@ -45,6 +45,7 @@ pub(crate) fn plan_usage_cache_path(data_file: &Path) -> PathBuf {
 }
 
 pub(crate) fn load_plan_usage_cache(data_file: &Path) -> HashMap<UsageOwner, (RateLimits, u64)> {
+    warm_local_timezone();
     let path = plan_usage_cache_path(data_file);
     let Ok(file) = fs::File::open(&path) else {
         return HashMap::new();
@@ -145,6 +146,7 @@ pub(crate) fn default_login_dir(agent: &str) -> Option<PathBuf> {
 
 /// Read every target. Runs on a background worker.
 pub(crate) fn collect_plan_facts(targets: &[PlanTarget]) -> HashMap<UsageOwner, PlanFacts> {
+    warm_local_timezone();
     targets
         .iter()
         .filter_map(|target| {
@@ -337,8 +339,19 @@ pub(crate) fn parse_codex_rate_limits(
             resets_at,
         })
     };
-    let five_hour = window("primary");
-    let seven_day = window("secondary");
+    let primary_win = window("primary");
+    let secondary_win = window("secondary");
+    let primary_is_weekly = secondary_win.is_none()
+        && limits
+            .get("primary")
+            .and_then(|w| w.get("window_minutes"))
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|minutes| minutes >= 4_320);
+    let (five_hour, seven_day) = if primary_is_weekly {
+        (None, primary_win)
+    } else {
+        (primary_win, secondary_win)
+    };
     let rate_limits = (five_hour.is_some() || seven_day.is_some()).then_some(RateLimits {
         five_hour,
         seven_day,

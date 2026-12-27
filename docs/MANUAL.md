@@ -162,6 +162,8 @@ the path you had. The same sheet opens from **New project…** in the
 it. **Scan a workspace…**, in the same **+** menu, imports every Git
 repository found up to three levels below a folder.
 
+For work without a folder yet or a shared space inside a group, choose **Create project without a folder…** from the first-launch screen, the column **+** or empty-space menu, a group menu, the **New Session** project picker, or the footer of the folder picker. Sessions run in your home folder (`~`) with auto-approve turned off and Git, file, and knowledge scanning disabled. When a folder is ready, attach it later with **Link folder…** from the project header, detail tabs, or the sidebar project menu.
+
 ### Start a session
 
 Press **New session** (⌘N) from any page. A sheet opens over the current page:
@@ -271,7 +273,7 @@ Each session tab and left-column row leads with its CLI's mark, its state a
 badge on the corner holding the state's mark (a running terminal shows none); the **+** right after the last tab
 asks what to start — a terminal or one of the agents — and
 ⌘T opens a plain terminal directly. ⇧⌘] and ⇧⌘[, or ⌃Tab and ⌃⇧Tab, move to the next
-and previous tab. A
+and previous tab. The terminal you switch to takes the keyboard, so you can type straight away. A
 group can be split by dragging a tab to an edge of the workspace — up to four
 groups, each at least 320 × 200 points — and a divider resizes them. Each
 project keeps its own tabs and layout when you switch.
@@ -419,7 +421,10 @@ project that a paired phone added is never trusted automatically.
 **Settings → Notifications → Notify when a turn finishes, input is needed, or a session exits**
 shows a macOS notification when an agent finishes a turn, stops on a prompt, or
 exits. macOS asks for permission the first time you turn it on. Clicking a
-notification opens that session's terminal.
+notification opens that session's terminal. If none appear, choose **Open macOS
+notification settings** in the same place and allow them for Operon. A
+notification that something else sent, such as a hook of your CLI, does not open
+the session when clicked.
 
 ### Other indicators
 
@@ -445,12 +450,18 @@ notification opens that session's terminal.
   CREDENTIAL, or COOKIE, `Bearer` and `Basic` values, credentials in URLs, and
   common token prefixes. This is not a guarantee: `-pSECRET`, `-p secret`, and
   quoted values with spaces are shown as they are.
-- The toolbar shows the remaining quota of each account as a small chip: the
-  percentage left in its tightest window and the time until that window resets.
-  Hover for every window. As many chips are drawn as fit, six at most; the rest become **+N**. A
-  chip turns amber at 20% left and red at 10%. Operon makes no request for it: it
-  reads what Claude Code, Codex, and Antigravity already write on this Mac.
-  OpenCode and Grok Build report nothing and show **—**.
+- The toolbar shows the remaining quota of each account as a small chip with
+  its vendor icon and semantic icons for windows, resets, tokens, cache, cost,
+  and plan. When room allows, it shows both the 5-hour and 7-day windows
+  (including the weekly reset's local weekday and clock time) or, for
+  single-window and Codex Business accounts, local token totals beside the
+  window or plan. In a narrower window chips step down cleanly before any that
+  do not fit become **+N**, and clicking a chip opens the detail popover with
+  every bucket and local token breakdown. A chip turns amber at 20% left and
+  red at 10%. Operon makes no external request for it: it passively reads what
+  Claude Code and Antigravity pass through their status line and what Codex
+  writes into local rollout logs. OpenCode and Grok Build report nothing and
+  show **—**.
 - For Claude Code and Codex sessions, a runtime meter shows context use, the
   prompt-cache hit rate, and an estimated API cost. **Home** compares the last
   seven days.

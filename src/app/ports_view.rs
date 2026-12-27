@@ -424,13 +424,14 @@ impl OperonApp {
         // every folder a session is working in.
         // Not the 「未分類」 home folder, which would own every listener under
         // it that no project claims (change 330).
-        let projects: Vec<(Uuid, PathBuf)> = registered_projects(&self.store.projects)
+        let projects: Vec<(Uuid, PathBuf)> = folder_projects(&self.store.projects)
             .map(|project| (project.id, project.path.clone()))
             .collect();
         let mut sessions: Vec<(Uuid, PathBuf)> = self
             .store
             .sessions
             .iter()
+            .filter(|session| !session_runs_at_home(session, &self.store.projects))
             .filter_map(|session| {
                 session
                     .worktree_path
@@ -466,7 +467,7 @@ impl OperonApp {
             self.store
                 .projects
                 .iter()
-                .find(|project| project.id == session.project_id)
+                .find(|project| project.id == session.project_id && project.has_folder())
                 .map(|project| &project.path)
         });
         let mut own = Vec::new();

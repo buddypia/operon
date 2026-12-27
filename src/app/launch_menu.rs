@@ -141,7 +141,7 @@ impl OperonApp {
             .iter()
             .find(|p| Some(p.id) == project_id)
             .cloned()?;
-        if !self.hook_settings.inherit_tab_folder {
+        if !self.hook_settings.inherit_tab_folder || !project.has_folder() {
             return Some((project, String::new()));
         }
         let path = match tab {
@@ -270,12 +270,11 @@ impl OperonApp {
             &settings.flags,
             &settings.extra_args,
         )?;
-        let worktree_path = resolve_selected_session_path(
-            project.id,
-            &project.path,
-            Some(project.id),
-            &path_input,
-        )?;
+        let base_dir = project
+            .launch_directory()
+            .ok_or_else(|| tr("ホームフォルダが見つかりません").to_owned())?;
+        let worktree_path =
+            resolve_selected_session_path(project.id, &base_dir, Some(project.id), &path_input)?;
         Ok(PaneAgentLaunch::Start(PaneAgentStart {
             project,
             worktree_path,

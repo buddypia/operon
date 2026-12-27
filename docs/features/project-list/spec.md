@@ -21,6 +21,7 @@
 17. The session page's column opens the picker with `FolderPickerTarget::SessionColumn` (its + menu, a right-click on its empty space or a project name, and its empty state's 「プロジェクトを追加…」). A folder opened there is registered as behaviour 7 does, but the page stays the session page, and the project is unfolded in the column and made the workspace's project (`apply_column_project_folder`, `docs/features/session-column/spec.md` behaviour 16). A group heading's 「プロジェクトを追加…」 opens it with `FolderPickerTarget::Group` instead: the folder is handled the same way, then filed into that group (`apply_group_project_folder`, change 370; session-column behaviour 23). Pinned by `column_319_a_project_added_from_the_column_stays_on_the_session_page`, `column_319_a_registered_folder_is_unfolded_and_chosen`, `change_370_a_project_added_from_a_group_joins_it`.
 18. The 「未分類」 project of the session column (change 330, `UNSORTED_PROJECT_ID`) is a store record at the home folder but no project here: `registered_projects` leaves it out of the first-launch check, the folder picker's start and places, the launch sheet's project choices, ⌘N and ⌘2 fallbacks, port ownership and orphan-terminal adoption, and it opens no detail. Adding the home folder by hand registers a real project beside it. Pinned by `unsorted_330_is_left_out_of_every_project_list`.
 19. Change 406. The project detail header shows the project's 28×28 icon badge (`PROJECT_DETAIL_ICON_SIZE`) beside its name and offers 「アイコンと色を変更…」 (clicking the badge, its toolbar button, or its context menu) to open the shared appearance picker.
+20. Change 410. A project may be created by name without a physical folder (`register_pathless_project`, stored as `path: PathBuf::new()` without modifying `Project` in `src/models.rs`, distinct from `UNSORTED_PROJECT_ID`). Creation opens the IME-safe modal sheet `ui_pathless_project_sheet` from the first-run view (「フォルダなしでプロジェクトを作成…」), the session column's `+`, empty-space menu and empty state (`ColumnAdd::PathlessProject`), a group heading menu (`PathlessProjectTarget::Group`), the launch sheet's project picker and empty state (`LaunchProjectPick::NewPathless`), and the folder picker footer (「フォルダなしで作成…」). Sessions in a pathless project run in the home folder (`~`) with `auto_approve` forced off; repository/folder scanning (Git, worktrees, PRs, files, skills/rules, knowledge, ports, CLI scan, orphan adoption, `.operon/run.sh`, terminal path scanning) is disabled via `folder_projects` and `Project::has_folder`. The detail overview and folder-backed tabs offer 「フォルダを関連付け…」 (`FolderPickerTarget::LinkProject`, `link_project_folder`) to attach a real directory later (rejecting non-folders and folders already registered to another project, clearing per-project caches, and keeping `~` in `session_launch_roots` so older sessions can still relaunch).
 
 ## States
 - Empty: first-run view above, in the centre of the session page beside the column's 「プロジェクトがありません」.
@@ -74,9 +75,11 @@
 - Symbols:
 - `src/app/screens.rs::ui_project_centre`, `ui_first_launch`, `ui_project_detail`: the centre of `Page::Project`: the first-run view, or 「ターミナルに戻る」, the header, the delete confirmation and the tab row.
 - `src/app.rs::open_project_detail`, `open_chosen_project_detail`, `Page::has_session_column`: the ways into the detail (change 329).
-- `src/app.rs::try_add_project_path`: add or open an existing project and set the notice.
-- `src/app.rs::add_dropped_folders`: drop handling and the summary notice.
-- `src/app.rs::import_workspace` and `finish_workspace_import`: scan task and its import and notice.
+- `src/app/pathless_project.rs::try_add_project_path`: add or open an existing project and set the notice.
+- `src/app/pathless_project.rs::add_dropped_folders`: drop handling and the summary notice.
+- `src/app/pathless_project.rs::register_pathless_project`, `ui_pathless_project_sheet`, `apply_pathless_project_for_target`, `ui_pathless_overview`, `ui_pathless_tab_placeholder`: pathless project creation, IME-safe modal, target routing, and detail placeholders (change 410).
+- `src/app/launch_projects.rs::import_workspace` and `finish_workspace_import`: scan task and its import and notice.
+- `src/app/launch_projects.rs::link_project_folder`: attach a directory to a pathless project later (change 410).
 - `src/app.rs::remove_project`: guarded removal of a project's records.
 - `src/app.rs::ProjectTab`: tab order, labels, `project_tab_count`.
 - `src/app/launch_projects.rs::register_project_folder`: shared folder registration (`RegisteredProject`).
@@ -104,6 +107,7 @@
 - `backlog_346_column_scan_opens_picker_and_imports_workspace`: column scan opens the in-app folder picker and imports the workspace.
 - `model_check_backlog_346_folder_picker_view_survives_saves_downgrades_and_relaunches`: folder picker sort and show-hidden preferences persist across restarts.
 - `project_appearance_sidebar_and_picker_ui_flow`: clicking the project detail header icon opens the appearance picker for that project (change 406).
+- `pathless_project_creation_persists_and_rejects_blank_names`, `pathless_project_targets_route_column_group_and_launch_sheet`, `pathless_project_sheet_respects_ime_enter_and_escape`, `pathless_project_home_isolation_and_move_semantics`, `pathless_project_link_folder_validates_clears_caches_and_keeps_relaunch`, `pathless_project_ui_menus_and_detail_placeholders`: pathless project creation, IME safety, routing, home isolation, folder linking, and UI placeholders (change 410).
 
 ## Decisions inherited
 - Change 044: delete was confirmed in place on the card; since change 329 it is confirmed in the detail, which the column's 「プロジェクトを削除」 opens.
