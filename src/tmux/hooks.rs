@@ -3729,16 +3729,89 @@ pub(crate) fn parse_rate_limits(payload: &serde_json::Value) -> Option<RateLimit
     if let Some(limits) = payload.get("rate_limits") {
         let five_hour = parse_usage_window(limits.get("five_hour"));
         let seven_day = parse_usage_window(limits.get("seven_day"));
-        if five_hour.is_some() || seven_day.is_some() {
+        let mut extra_buckets = Vec::new();
+        if let Some(obj) = limits.as_object() {
+            let mut extra_keys: Vec<&String> = obj
+                .keys()
+                .filter(|k| k.as_str() != "five_hour" && k.as_str() != "seven_day")
+                .collect();
+            extra_keys.sort();
+            for key in extra_keys {
+                let Some(window) = parse_usage_window(obj.get(key)) else {
+                    continue;
+                };
+                let (label, pool) = claude_rate_limit_bucket_label(key);
+                extra_buckets.push(QuotaBucket {
+                    key: key.clone(),
+                    label,
+                    pool,
+                    window,
+                });
+            }
+        }
+        let buckets = if extra_buckets.is_empty() {
+            Vec::new()
+        } else {
+            let mut all = Vec::with_capacity(extra_buckets.len() + 2);
+            if let Some(window) = five_hour {
+                all.push(QuotaBucket {
+                    key: "five_hour".to_owned(),
+                    label: "5h".to_owned(),
+                    pool: None,
+                    window,
+                });
+            }
+            if let Some(window) = seven_day {
+                all.push(QuotaBucket {
+                    key: "seven_day".to_owned(),
+                    label: "7d".to_owned(),
+                    pool: None,
+                    window,
+                });
+            }
+            all.extend(extra_buckets);
+            all
+        };
+        if five_hour.is_some() || seven_day.is_some() || !buckets.is_empty() {
             return Some(RateLimits {
                 five_hour,
                 seven_day,
-                buckets: Vec::new(),
+                buckets,
                 plan_tier: None,
             });
         }
     }
     parse_antigravity_quota(payload)
+}
+
+fn claude_rate_limit_bucket_label(key: &str) -> (String, Option<String>) {
+    let title_case = |raw: &str| {
+        raw.split('_')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if let Some(suffix) = key.strip_prefix("seven_day_") {
+        let pool = match suffix {
+            "sonnet" => "Sonnet".to_owned(),
+            "opus" => "Opus".to_owned(),
+            "haiku" => "Haiku".to_owned(),
+            other => title_case(other),
+        };
+        ("7d".to_owned(), (!pool.is_empty()).then_some(pool))
+    } else if let Some(suffix) = key.strip_prefix("five_hour_") {
+        let pool = title_case(suffix);
+        ("5h".to_owned(), (!pool.is_empty()).then_some(pool))
+    } else {
+        (key.to_owned(), None)
+    }
 }
 
 /// Read Antigravity CLI's `quota` map into `RateLimits`.
