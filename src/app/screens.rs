@@ -6485,14 +6485,7 @@ impl OperonApp {
                     {
                         terminal_response.request_focus();
                     }
-                    // ⌘J opened this session for an answer: the keyboard
-                    // follows, once, so the reply can be typed straight away.
-                    if self.terminal_focus_request == Some(session_id) {
-                        self.terminal_focus_request = None;
-                        if session.status == SessionStatus::Active && !has_focus {
-                            terminal_response.request_focus();
-                        }
-                    }
+                    self.honour_terminal_focus_request(session, &terminal_response);
                     self.ui_terminal_path_menu(ui, session_id);
 
                     // Where a composition parks: on the caret the rows drew
@@ -7210,7 +7203,7 @@ impl OperonApp {
             tab_strips.push((*group, strip.response.rect, tab_rects));
             if let Some(tab) = chosen {
                 self.workspace.select(*group, &tab);
-                self.activate_workspace_tab(&tab);
+                self.go_to_workspace_tab(&tab);
             }
             if let Some(tab) = close {
                 self.close_workspace_tab(&tab);
@@ -7335,7 +7328,7 @@ impl OperonApp {
                         .map_or(slot, |g| tab_insert_index(&g.tabs, &tab, slot));
                     if self.workspace.insert_tab(&tab, group, index) {
                         self.follow_tab_drop(group);
-                        self.activate_workspace_tab(&tab);
+                        self.go_to_workspace_tab(&tab);
                     }
                     self.workspace_drag = None;
                     self.finish_layout_drag();
@@ -7373,7 +7366,7 @@ impl OperonApp {
                         ui.label(pane_drop_hint(drop, !fits));
                     });
                     if released && fits && self.workspace.move_tab(&tab, id, drop, center) {
-                        self.activate_workspace_tab(&tab);
+                        self.go_to_workspace_tab(&tab);
                     }
                 }
                 if released {
@@ -8141,7 +8134,7 @@ impl OperonApp {
             self.close_session_tab(session);
         }
         if let Some(id) = open {
-            self.open_waiting_session(id);
+            self.open_session_in_terminal(id);
         }
         if let Some((project, item)) = open_status {
             self.open_status_chip_session(project, item.group, &item.sessions);
