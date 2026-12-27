@@ -68,4 +68,4 @@ domains:
     owns: ローカルの記録（アトミックな書き込み・ロック・形式の移行）、保存される型、子プロセスの実行と上限、macOS の呼び出し。
     excludes: 何を記録するかの判断は各領域が、記録の一覧や復元の画面はセッションとエージェント連携が担当する。
     adjacent: sessions agents code knowledge shell
-    modules: src/store.rs src/models.rs src/exec.rs src/sys.rs
+    modules: src/store.rs src/handoff.rs src/models.rs src/exec.rs src/sys.rs

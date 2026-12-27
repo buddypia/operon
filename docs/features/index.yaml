@@ -231,7 +231,7 @@ features:
     screen: app
     domain: data
     summary: セッションとプロジェクトの記録を端末内に安全に保存し、移行し、失われた tmux セッションを探し直せる。
-    paths: src/store.rs src/models.rs src/config.rs src/sys.rs src/app.rs
+    paths: src/store.rs src/handoff.rs src/models.rs src/config.rs src/sys.rs src/app.rs
     keywords: store migration persist schema lock data durability index 保存
     manual: 10. データの保存場所とプライバシー
 

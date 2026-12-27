@@ -1283,19 +1283,35 @@ impl OperonApp {
         if self.sheet_holds_typing() {
             return;
         }
-        let Some(session_id) = self
+        let notification = self
             .notification_clicks
             .as_ref()
-            .and_then(|clicks| clicks.try_iter().last())
-        else {
+            .and_then(|clicks| clicks.try_iter().last());
+        let handoffs: Vec<Handoff> = self
+            .handoffs
+            .as_ref()
+            .map(|handoffs| handoffs.try_iter().collect())
+            .unwrap_or_default();
+        if notification.is_none() && handoffs.is_empty() {
             return;
-        };
+        }
         // macOS brings the application forward and leaves a window that was
         // minimised in the Dock.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.close_command_palette();
-        self.open_session_in_terminal(session_id);
+        let session_id = notification.or_else(|| {
+            handoffs
+                .into_iter()
+                .rev()
+                .find_map(|handoff| match handoff {
+                    Handoff::Open(id) => Some(id),
+                    Handoff::Show => None,
+                })
+        });
+        if let Some(session_id) = session_id {
+            self.close_command_palette();
+            self.open_session_in_terminal(session_id);
+        }
     }
 
     /// Takes in what macOS answers about notifications. A refusal is said once,
