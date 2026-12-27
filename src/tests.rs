@@ -133557,6 +133557,508 @@ fn plan_usage_popover_opens_on_chip_click_and_wraps_user_statusline() {
     });
 }
 
+#[test]
+fn usage_weekly_reset_tzif_parser_and_clock_formatting() {
+    // 2026-12-27 is Sunday, 2027-01-01 is Friday.
+    let sun = parse_iso8601_epoch("2026-12-27T05:30:00Z").unwrap(); // 14:30 JST
+    assert_eq!(weekday_from_days((sun as i64) / 86_400), 0);
+    assert_eq!(civil_from_days((sun as i64) / 86_400), (2026, 12, 27));
+    let fri = parse_iso8601_epoch("2027-01-01T05:00:00Z").unwrap(); // 14:00 JST
+    assert_eq!(weekday_from_days((fri as i64) / 86_400), 5);
+    assert_eq!(civil_from_days((fri as i64) / 86_400), (2027, 1, 1));
+
+    // Synthetic v1 TZif: fixed +09:00 (32400 s).
+    let mut v1 = Vec::new();
+    v1.extend_from_slice(b"TZif\0");
+    v1.resize(20, 0);
+    for count in [0u32, 0, 0, 0, 1, 4] {
+        v1.extend_from_slice(&count.to_be_bytes());
+    }
+    v1.extend_from_slice(&32_400_i32.to_be_bytes());
+    v1.extend_from_slice(&[0, 0]);
+    v1.extend_from_slice(b"JST\0");
+    let tz1 = parse_tzif(&v1).expect("v1 tzif");
+    assert_eq!(tz1.offset_at(sun as i64), 32_400);
+
+    // Synthetic v2 TZif: -08:00 before 1_772_964_000, -07:00 after.
+    let mut v2 = Vec::new();
+    v2.extend_from_slice(b"TZif2");
+    v2.resize(20, 0);
+    for count in [0u32, 0, 0, 0, 1, 4] {
+        v2.extend_from_slice(&count.to_be_bytes());
+    }
+    v2.extend_from_slice(&(-28_800_i32).to_be_bytes());
+    v2.extend_from_slice(&[0, 0]);
+    v2.extend_from_slice(b"PST\0");
+    // v2 header + 64-bit transition.
+    let v2_start = v2.len();
+    v2.extend_from_slice(b"TZif2");
+    v2.resize(v2_start + 20, 0);
+    for count in [0u32, 0, 0, 1, 2, 8] {
+        v2.extend_from_slice(&count.to_be_bytes());
+    }
+    let switch_ts = 1_772_964_000_i64;
+    v2.extend_from_slice(&switch_ts.to_be_bytes());
+    v2.push(1); // type index 1 = PDT (-07:00)
+    v2.extend_from_slice(&(-28_800_i32).to_be_bytes());
+    v2.extend_from_slice(&[0, 0]);
+    v2.extend_from_slice(&(-25_200_i32).to_be_bytes());
+    v2.extend_from_slice(&[1, 4]);
+    v2.extend_from_slice(b"PST\0PDT\0");
+    let tz2 = parse_tzif(&v2).expect("v2 tzif");
+    assert_eq!(tz2.offset_at(switch_ts - 1), -28_800);
+    assert_eq!(tz2.offset_at(switch_ts), -25_200);
+    assert!(parse_tzif(b"not-tzif").is_none());
+
+    let jst = 32_400;
+    let same_day = sun + 3 * 3600 + 30 * 60; // 18:00 JST same day
+    let next_week = sun + 8 * 86_400; // 2027-01-04 14:30 JST
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(format_reset_clock_compact(same_day, sun, jst), "18:00");
+        assert_eq!(format_reset_clock_compact(fri, sun, jst), "金 14:00");
+        assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1(金) 14:00");
+        assert_eq!(format_reset_clock_compact(next_week, sun, jst), "1/4 14:30");
+    });
+    crate::i18n::with_test_language(Language::En, || {
+        assert_eq!(format_reset_clock_compact(fri, sun, jst), "Fri 14:00");
+        assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1 Fri 14:00");
+    });
+    crate::i18n::with_test_language(Language::Ko, || {
+        assert_eq!(format_reset_clock_compact(fri, sun, jst), "금 14:00");
+        assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1(금) 14:00");
+    });
+}
+
+#[test]
+fn usage_merge_rate_limits_keeps_unexpired_weekly_and_parses_extra_claude_buckets() {
+    let current = 1_800_000_000_u64;
+    let existing = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 80.0,
+            resets_at: Some(current - 10),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 39.0,
+            resets_at: Some(current + 5 * 86_400),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "expired".to_owned(),
+                label: "5h".to_owned(),
+                pool: None,
+                window: UsageWindow {
+                    used_percent: 50.0,
+                    resets_at: Some(current - 1),
+                },
+            },
+            QuotaBucket {
+                key: "seven_day".to_owned(),
+                label: "7d".to_owned(),
+                pool: None,
+                window: UsageWindow {
+                    used_percent: 39.0,
+                    resets_at: Some(current + 5 * 86_400),
+                },
+            },
+        ],
+        plan_tier: Some("Max".to_owned()),
+    };
+    let incoming = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 25.0,
+            resets_at: Some(current + 3600),
+        }),
+        seven_day: None,
+        buckets: Vec::new(),
+        plan_tier: None,
+    };
+    let merged = crate::account_usage::merge_rate_limits(Some(&existing), incoming, current);
+    assert_eq!(merged.five_hour.unwrap().used_percent, 25.0);
+    assert_eq!(merged.seven_day.unwrap().used_percent, 39.0);
+    assert_eq!(merged.plan_tier.as_deref(), Some("Max"));
+    assert_eq!(
+        merged
+            .buckets
+            .iter()
+            .map(|b| b.key.as_str())
+            .collect::<Vec<_>>(),
+        ["seven_day"]
+    );
+
+    // Expired seven_day is dropped on a partial update.
+    let expired_existing = RateLimits {
+        seven_day: Some(UsageWindow {
+            used_percent: 90.0,
+            resets_at: Some(current - 5),
+        }),
+        ..RateLimits::default()
+    };
+    let merged_expired = crate::account_usage::merge_rate_limits(
+        Some(&expired_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 10.0,
+                resets_at: Some(current + 3600),
+            }),
+            ..RateLimits::default()
+        },
+        current,
+    );
+    assert!(merged_expired.seven_day.is_none());
+
+    // Extra Claude weekly buckets parse into QuotaBucket entries.
+    let claude = parse_rate_limits(&serde_json::json!({
+        "rate_limits": {
+            "five_hour": { "used_percentage": 12.0, "resets_at": current + 3600 },
+            "seven_day": { "used_percentage": 39.0, "resets_at": current + 5 * 86_400 },
+            "seven_day_sonnet": { "used_percentage": 18.0, "resets_at": current + 5 * 86_400 },
+            "seven_day_opus": { "used_percentage": 44.0, "resets_at": current + 5 * 86_400 }
+        }
+    }))
+    .expect("claude limits with extra buckets");
+    assert_eq!(claude.buckets.len(), 4);
+    assert!(claude.buckets.iter().any(|b| b.key == "seven_day_sonnet"
+        && b.pool.as_deref() == Some("Sonnet")
+        && b.label == "7d"));
+    assert!(claude.buckets.iter().any(|b| b.key == "seven_day_opus"
+        && b.pool.as_deref() == Some("Opus")
+        && b.label == "7d"));
+
+    // Codex weekly-only primary window (window_minutes >= 4320) maps to seven_day.
+    let codex_weekly = parse_codex_rate_limits(
+        &serde_json::json!({
+            "limit_id": "codex",
+            "primary": { "used_percent": 31.0, "window_minutes": 10080, "resets_at": current + 4 * 86_400 },
+            "secondary": null,
+            "plan_type": "pro"
+        }),
+        current,
+    )
+    .expect("codex weekly facts");
+    let limits = codex_weekly.limits.expect("codex weekly limits");
+    assert!(limits.five_hour.is_none());
+    assert_eq!(limits.seven_day.unwrap().used_percent, 31.0);
+
+    // End-to-end record_statusline_limits keeps unexpired seven_day across partial events.
+    let root = temporary_directory("usage-merge-e2e");
+    let mut app = test_app(root.join("store-v2.json"));
+    let now_ts = now();
+    app.apply_hook_event(HookEvent {
+        source: CliProvider::Claude,
+        session: "s-merge".to_owned(),
+        launch_token: String::new(),
+        event: STATUSLINE_EVENT.to_owned(),
+        cwd: None,
+        payload: serde_json::json!({
+            "rate_limits": {
+                "five_hour": { "used_percentage": 15.0, "resets_at": now_ts + 3600 },
+                "seven_day": { "used_percentage": 39.0, "resets_at": now_ts + 3 * 86_400 }
+            }
+        }),
+    });
+    app.apply_hook_event(HookEvent {
+        source: CliProvider::Claude,
+        session: "s-merge".to_owned(),
+        launch_token: String::new(),
+        event: STATUSLINE_EVENT.to_owned(),
+        cwd: None,
+        payload: serde_json::json!({
+            "rate_limits": {
+                "five_hour": { "used_percentage": 22.0, "resets_at": now_ts + 3600 }
+            }
+        }),
+    });
+    let owner = UsageOwner {
+        agent: "claude".to_owned(),
+        account: None,
+    };
+    let stored = &app.account_limits.get(&owner).expect("stored limits").0;
+    assert_eq!(stored.five_hour.unwrap().used_percent, 22.0);
+    assert_eq!(stored.seven_day.unwrap().used_percent, 39.0);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("usage-topbar-full");
+        let mut app = test_app(root.join("store-v2.json"));
+        let current = now();
+        // Antigravity: both 5h and 7d windows.
+        app.account_limits.insert(
+            UsageOwner {
+                agent: "gemini".to_owned(),
+                account: None,
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 15.0,
+                        resets_at: Some(current + 2 * 3600),
+                    }),
+                    seven_day: Some(UsageWindow {
+                        used_percent: 4.0,
+                        resets_at: Some(current + 5 * 86_400),
+                    }),
+                    buckets: Vec::new(),
+                    plan_tier: Some("Google AI Ultra".to_owned()),
+                },
+                current,
+            ),
+        );
+        // Claude: 7d only + local 7d tokens.
+        app.account_limits.insert(
+            UsageOwner {
+                agent: "claude".to_owned(),
+                account: None,
+            },
+            (
+                RateLimits {
+                    five_hour: None,
+                    seven_day: Some(UsageWindow {
+                        used_percent: 39.0,
+                        resets_at: Some(current + 2 * 86_400),
+                    }),
+                    buckets: Vec::new(),
+                    plan_tier: None,
+                },
+                current,
+            ),
+        );
+        app.meter.by_provider.insert(
+            CliProvider::Claude,
+            ProviderTokenBreakdown {
+                last_7d: TokenWindowTotals {
+                    calls: 12,
+                    input_tokens: 200_000,
+                    cached_tokens: 150_000,
+                    output_tokens: 20_000,
+                    cost_usd: 4.2,
+                    ..TokenWindowTotals::default()
+                },
+                ..ProviderTokenBreakdown::default()
+            },
+        );
+        // Codex Business: no percentage windows, local 7d tokens only.
+        app.plan_facts.insert(
+            UsageOwner {
+                agent: "codex".to_owned(),
+                account: None,
+            },
+            PlanFacts {
+                plan: Some("Business".to_owned()),
+                ..PlanFacts::default()
+            },
+        );
+        app.meter.by_provider.insert(
+            CliProvider::Codex,
+            ProviderTokenBreakdown {
+                last_7d: TokenWindowTotals {
+                    calls: 8,
+                    input_tokens: 120_000,
+                    output_tokens: 10_000,
+                    ..TokenWindowTotals::default()
+                },
+                ..ProviderTokenBreakdown::default()
+            },
+        );
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        let mut run_at = |width: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 820.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input.clone(), |ui| app.ui_topbar(ui));
+            let output = ctx.run_ui(input, |ui| app.ui_topbar(ui));
+            (output, app.usage_strip_rect)
+        };
+
+        let (wide, wide_strip) = run_at(1440.0);
+        let w5 = drawn_text_rects(&wide, |t| t == ICON_WINDOW_5H);
+        let w7 = drawn_text_rects(&wide, |t| t == ICON_WINDOW_7D);
+        let tokens = drawn_text_rects(&wide, |t| t.starts_with(ICON_TOKENS));
+        let resets = drawn_text_rects(&wide, |t| t.starts_with(ICON_REFRESH));
+        assert!(
+            !w5.is_empty(),
+            "Full topbar shows 5h window icon for dual-window account"
+        );
+        assert!(
+            w7.len() >= 2,
+            "Full topbar shows weekly icon for both Antigravity and Claude, got {}",
+            w7.len()
+        );
+        assert!(
+            tokens.len() >= 2,
+            "Full topbar shows token icon for single-window Claude and Codex Business, got {}",
+            tokens.len()
+        );
+        assert!(
+            resets.len() >= 3,
+            "Full topbar shows reset times for 5h, Antigravity 7d, and Claude 7d, got {}",
+            resets.len()
+        );
+        let sessions_tab = format!("{ICON_SHOW}  {}", tr("セッション"));
+        let tab = drawn_text_rect(&wide, |t| t == sessions_tab).expect("sessions tab");
+        if let Some(strip) = wide_strip {
+            assert!(
+                strip.left() > tab.right(),
+                "wide strip left {} must stay right of tab {}",
+                strip.left(),
+                tab.right()
+            );
+        }
+
+        // Narrow minimum window width must stay clear of the navigation tab.
+        let (narrow, narrow_strip) = run_at(760.0);
+        let tab_narrow = drawn_text_rect(&narrow, |t| t == sessions_tab).expect("sessions tab");
+        if let Some(strip) = narrow_strip {
+            assert!(
+                strip.left() > tab_narrow.right(),
+                "narrow strip left {} must stay right of tab {}",
+                strip.left(),
+                tab_narrow.right()
+            );
+        }
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("usage-popover-icons");
+        let mut app = test_app(root.join("store-v2.json"));
+        let current = now();
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.agent = "claude".to_owned();
+        let session_id = session.id;
+        app.store.sessions.push(session.clone());
+        app.account_limits.insert(
+            UsageOwner {
+                agent: "gemini".to_owned(),
+                account: None,
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 20.0,
+                        resets_at: Some(current + 2 * 3600),
+                    }),
+                    seven_day: Some(UsageWindow {
+                        used_percent: 10.0,
+                        resets_at: Some(current + 4 * 86_400),
+                    }),
+                    buckets: vec![
+                        QuotaBucket {
+                            key: "gemini-5h".to_owned(),
+                            label: "5h".to_owned(),
+                            pool: Some("Gemini".to_owned()),
+                            window: UsageWindow {
+                                used_percent: 20.0,
+                                resets_at: Some(current + 2 * 3600),
+                            },
+                        },
+                        QuotaBucket {
+                            key: "3p-weekly".to_owned(),
+                            label: "7d".to_owned(),
+                            pool: Some("Claude/GPT".to_owned()),
+                            window: UsageWindow {
+                                used_percent: 10.0,
+                                resets_at: Some(current + 4 * 86_400),
+                            },
+                        },
+                    ],
+                    plan_tier: Some("Google AI Ultra".to_owned()),
+                },
+                current,
+            ),
+        );
+        app.meter.by_provider.insert(
+            CliProvider::Gemini,
+            ProviderTokenBreakdown {
+                last_5h: TokenWindowTotals {
+                    calls: 3,
+                    input_tokens: 15_000,
+                    cached_tokens: 12_000,
+                    output_tokens: 2_000,
+                    cost_usd: 0.35,
+                    ..TokenWindowTotals::default()
+                },
+                last_7d: TokenWindowTotals {
+                    calls: 10,
+                    input_tokens: 90_000,
+                    cached_tokens: 72_000,
+                    output_tokens: 10_000,
+                    cost_usd: 2.1,
+                    ..TokenWindowTotals::default()
+                },
+                ..ProviderTokenBreakdown::default()
+            },
+        );
+        app.meter.by_session.insert(
+            session_id,
+            SessionMeter {
+                model: Some("claude-sonnet-4-6".to_owned()),
+                calls: 4,
+                input_tokens: 50_000,
+                cached_tokens: 40_000,
+                output_tokens: 5_000,
+                last_context_tokens: 48_000,
+                context_window: Some(200_000),
+                cost_usd: Some(0.42),
+                ..SessionMeter::default()
+            },
+        );
+        app.usage_popover_open = true;
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let mut draw = |ui: &mut egui::Ui| {
+            app.ui_topbar(ui);
+            app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+            ui.horizontal(|ui| {
+                app.ui_session_meter(ui, app.store.theme.palette(), &session);
+            });
+        };
+        let _ = ctx.run_ui(input.clone(), &mut draw);
+        let output = ctx.run_ui(input, &mut draw);
+        for (name, icon) in [
+            ("ICON_QUOTA", ICON_QUOTA),
+            ("ICON_LOCAL_SAFE", ICON_LOCAL_SAFE),
+            ("ICON_PLAN", ICON_PLAN),
+            ("ICON_WINDOW_5H", ICON_WINDOW_5H),
+            ("ICON_WINDOW_7D", ICON_WINDOW_7D),
+            ("ICON_REFRESH", ICON_REFRESH),
+            ("ICON_TOKENS", ICON_TOKENS),
+            ("ICON_CACHE", ICON_CACHE),
+            ("ICON_COST", ICON_COST),
+        ] {
+            assert!(
+                drawn_text_rect(&output, |t| t.contains(icon)).is_some(),
+                "expected {name} to be rendered"
+            );
+        }
+        assert!(drawn_text_rect(&output, |t| t.contains("Google AI Ultra")).is_some());
+        assert!(drawn_text_rect(&output, |t| t.contains("5 時間枠")).is_some());
+        assert!(drawn_text_rect(&output, |t| t.contains("7 日枠")).is_some());
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
 /// `scripts/ios-clear-stuck.py` with an iPhone that answers from files. Each
 /// list of processes is read once and the last one stays, as `gone` does after
 /// a process was stopped.

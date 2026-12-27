@@ -61,10 +61,45 @@ impl UsageEntry {
     }
 
     /// When the tightest window resets, if that is still ahead.
+    #[cfg(test)]
     pub(crate) fn resets_at(&self, now: u64) -> Option<u64> {
         let (limits, _) = self.limits.as_ref()?;
         let (_, window) = tightest_window(limits, now)?;
         window.resets_at.filter(|at| *at > now)
+    }
+
+    pub(crate) fn five_hour_window(&self) -> Option<UsageWindow> {
+        self.limits.as_ref()?.0.five_hour
+    }
+
+    pub(crate) fn seven_day_window(&self) -> Option<UsageWindow> {
+        self.limits.as_ref()?.0.seven_day
+    }
+
+    /// Best local token total (`input + output`) to surface when room allows.
+    pub(crate) fn recent_tokens(&self) -> Option<u64> {
+        let sum = |t: &TokenWindowTotals| t.input_tokens.saturating_add(t.output_tokens);
+        if self.is_api {
+            if self.active_tokens > 0 {
+                return Some(self.active_tokens);
+            }
+            return self
+                .provider_tokens
+                .as_ref()
+                .map(|p| sum(&p.last_7d))
+                .filter(|&n| n > 0);
+        }
+        self.provider_tokens
+            .as_ref()
+            .map(|p| sum(&p.last_7d))
+            .filter(|&n| n > 0)
+            .or_else(|| {
+                self.provider_tokens
+                    .as_ref()
+                    .map(|p| sum(&p.last_5h))
+                    .filter(|&n| n > 0)
+            })
+            .or((self.active_tokens > 0).then_some(self.active_tokens))
     }
 
     pub(crate) fn plan_name(&self) -> Option<&str> {
@@ -85,6 +120,45 @@ impl UsageEntry {
     }
 }
 
+/// Merge an incoming status-line `RateLimits` reading with the previous one so
+/// partial payloads (e.g. `five_hour` without `seven_day`) keep unexpired
+/// windows instead of erasing them.
+pub(crate) fn merge_rate_limits(
+    existing: Option<&RateLimits>,
+    incoming: RateLimits,
+    current: u64,
+) -> RateLimits {
+    let unexpired = |window: UsageWindow| window.resets_at.is_none_or(|at| at > current);
+    let five_hour = incoming
+        .five_hour
+        .or_else(|| existing.and_then(|e| e.five_hour).filter(|w| unexpired(*w)));
+    let seven_day = incoming
+        .seven_day
+        .or_else(|| existing.and_then(|e| e.seven_day).filter(|w| unexpired(*w)));
+    let buckets = if !incoming.buckets.is_empty() {
+        incoming.buckets
+    } else {
+        existing
+            .map(|e| {
+                e.buckets
+                    .iter()
+                    .filter(|b| unexpired(b.window))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let plan_tier = incoming
+        .plan_tier
+        .or_else(|| existing.and_then(|e| e.plan_tier.clone()));
+    RateLimits {
+        five_hour,
+        seven_day,
+        buckets,
+        plan_tier,
+    }
+}
+
 impl OperonApp {
     /// Store a status-line reading under the posting session's account and
     /// persist the cache on a background worker.
@@ -102,7 +176,13 @@ impl OperonApp {
             agent: event.source.agent().to_owned(),
             account,
         };
-        self.account_limits.insert(owner, (limits, now()));
+        let current = now();
+        let merged = merge_rate_limits(
+            self.account_limits.get(&owner).map(|(prev, _)| prev),
+            limits,
+            current,
+        );
+        self.account_limits.insert(owner, (merged, current));
         self.schedule_plan_usage_cache_save();
     }
 
@@ -405,12 +485,7 @@ impl OperonApp {
         let current = now();
         // Laid out before any is placed: a right-to-left row does not stop at
         // the navigation on its left, it runs over it (change 393).
-        let mut chips: Vec<(&UsageEntry, UsageChip)> = entries
-            .iter()
-            .take(MAX_USAGE_CHIPS)
-            .map(|entry| (entry, UsageChip::new(ui, palette, entry, current)))
-            .collect();
-        let more = |hidden: usize| {
+        let more_galley = |hidden: usize| {
             (hidden > 0).then(|| {
                 ui.painter().layout_no_wrap(
                     format!("+{hidden}"),
@@ -419,23 +494,46 @@ impl OperonApp {
                 )
             })
         };
-        let room = ui.available_width() - SPACE_SM;
-        while more(entries.len() - chips.len())
-            .map(|galley| galley.size().x)
-            .into_iter()
-            .chain(chips.iter().map(|(_, chip)| chip.width))
-            .map(|width| width + SPACE_XS)
-            .sum::<f32>()
-            > room
-        {
-            // Not even the count fits: the strip gives way to the navigation.
-            if chips.pop().is_none() {
-                self.usage_strip_rect = None;
-                return None;
+        let room = (ui.available_width() - SPACE_SM).max(0.0);
+        let fits = |chips: &[(&UsageEntry, UsageChip)], extra: Option<&egui::Galley>| -> bool {
+            extra
+                .map(|galley| galley.size().x)
+                .into_iter()
+                .chain(chips.iter().map(|(_, chip)| chip.width))
+                .map(|width| width + SPACE_XS)
+                .sum::<f32>()
+                <= room
+        };
+        let visible_entries: Vec<&UsageEntry> = entries.iter().take(MAX_USAGE_CHIPS).collect();
+        let initial_more = more_galley(entries.len().saturating_sub(visible_entries.len()));
+        let build_all = |detail: ChipDetail| -> Vec<(&UsageEntry, UsageChip)> {
+            visible_entries
+                .iter()
+                .map(|&entry| (entry, UsageChip::new(ui, palette, entry, current, detail)))
+                .collect()
+        };
+        let mut chips = build_all(ChipDetail::Full);
+        let mut more = initial_more.clone();
+        if !fits(&chips, more.as_deref()) {
+            let dual = build_all(ChipDetail::DualCompact);
+            if fits(&dual, more.as_deref()) {
+                chips = dual;
+            } else {
+                chips = build_all(ChipDetail::Compact);
+                while !fits(
+                    &chips,
+                    more_galley(entries.len().saturating_sub(chips.len())).as_deref(),
+                ) {
+                    // Not even the count fits: the strip gives way to the navigation.
+                    if chips.pop().is_none() {
+                        self.usage_strip_rect = None;
+                        return None;
+                    }
+                }
+                more = more_galley(entries.len().saturating_sub(chips.len()));
             }
         }
         let hidden = &entries[chips.len()..];
-        let more = more(hidden.len());
         let mut clicked_owner: Option<Option<UsageOwner>> = None;
         let show_hover = !self.usage_popover_open;
         let popover_open = self.usage_popover_open;
@@ -549,12 +647,15 @@ impl OperonApp {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.label(
-                                    RichText::new(tr("AI プラン・使用量"))
-                                        .size(14.0)
-                                        .strong()
-                                        .color(palette.text_strong),
+                                    RichText::new(format!(
+                                        "{ICON_QUOTA}  {}",
+                                        tr("AI プラン・使用量")
+                                    ))
+                                    .size(14.0)
+                                    .strong()
+                                    .color(palette.text_strong),
                                 );
-                                let subtitle = if refreshing {
+                                let timing = if refreshing {
                                     tr("更新中…").to_owned()
                                 } else if let Some(at) = last_refreshed {
                                     tf!(
@@ -565,7 +666,12 @@ impl OperonApp {
                                     tr("15 秒ごとに自動更新").to_owned()
                                 };
                                 ui.label(
-                                    RichText::new(subtitle).size(11.5).color(palette.text_faint),
+                                    RichText::new(format!(
+                                        "{ICON_LOCAL_SAFE} {} · {timing}",
+                                        tr("ローカル取得")
+                                    ))
+                                    .size(11.5)
+                                    .color(palette.text_faint),
                                 );
                             });
                             ui.with_layout(
@@ -651,23 +757,29 @@ fn usage_popover_card(
 ) {
     card_frame(palette).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        // Card header: CLI icon, account title, plan badge, source & age.
+        // Card header: CLI icon, account badge, title, plan badge, source & age.
         ui.horizontal(|ui| {
             agent_icon(ui, &entry.owner.agent, 16.0);
+            ui.label(
+                RichText::new(entry.badge_icon)
+                    .size(12.0)
+                    .color(entry.accent),
+            );
             ui.label(
                 RichText::new(usage_entry_title(entry))
                     .size(13.5)
                     .strong()
                     .color(palette.text_strong),
             );
-            let badge_text = if entry.is_api {
-                Some("API")
-            } else {
-                entry.plan_name()
-            };
-            if let Some(plan) = badge_text {
+            if entry.is_api {
                 ui.label(
-                    RichText::new(plan)
+                    RichText::new(format!("{ICON_ACCOUNT_API} API"))
+                        .size(11.5)
+                        .color(palette.text_muted),
+                );
+            } else if let Some(plan) = entry.plan_name() {
+                ui.label(
+                    RichText::new(format!("{ICON_PLAN} {plan}"))
                         .size(11.5)
                         .color(palette.text_muted),
                 );
@@ -681,9 +793,9 @@ fn usage_popover_card(
                     };
                     let age_text = relative_time(current.saturating_sub(*age));
                     let text = if source_label.is_empty() {
-                        age_text
+                        format!("{ICON_LOCAL_SAFE} {age_text}")
                     } else {
-                        format!("{source_label} · {age_text}")
+                        format!("{ICON_LOCAL_SAFE} {source_label} · {age_text}")
                     };
                     let ink = if entry.is_stale() {
                         palette.warning
@@ -701,27 +813,37 @@ fn usage_popover_card(
             let stale = entry.is_stale();
             if !limits.buckets.is_empty() {
                 for bucket in &limits.buckets {
-                    let label = match bucket.pool.as_deref() {
-                        Some(pool) => format!("{pool} · {}", bucket_label(&bucket.label)),
-                        None => bucket_label(&bucket.label).to_owned(),
-                    };
-                    popover_window_row(ui, palette, &label, bucket.window, current, stale);
+                    let icon = bucket_window_icon(&bucket.label);
+                    let label = bucket_label(&bucket.label);
+                    popover_window_row(
+                        ui,
+                        palette,
+                        icon,
+                        bucket.pool.as_deref(),
+                        label,
+                        bucket.window,
+                        current,
+                        stale,
+                    );
                 }
             } else {
-                for (name, window) in [
-                    (tr("5 時間枠"), limits.five_hour),
-                    (tr("7 日枠"), limits.seven_day),
+                for (icon, name, window) in [
+                    (ICON_WINDOW_5H, tr("5 時間枠"), limits.five_hour),
+                    (ICON_WINDOW_7D, tr("7 日枠"), limits.seven_day),
                 ] {
                     if let Some(window) = window {
-                        popover_window_row(ui, palette, name, window, current, stale);
+                        popover_window_row(ui, palette, icon, None, name, window, current, stale);
                     }
                 }
             }
             if stale {
                 ui.label(
-                    RichText::new(tr("古い値の可能性があります"))
-                        .size(11.5)
-                        .color(palette.warning),
+                    RichText::new(format!(
+                        "{ICON_ATTENTION} {}",
+                        tr("古い値の可能性があります")
+                    ))
+                    .size(11.5)
+                    .color(palette.warning),
                 );
             }
             let exhausted = entry
@@ -729,8 +851,9 @@ fn usage_popover_card(
                 .is_some_and(|remaining| remaining <= USAGE_DANGER_REMAINING);
             if exhausted && entry.has_alternative {
                 ui.label(
-                    RichText::new(tr(
-                        "上限が近いです。リセットを待つか、別のアカウントでセッションを起動できます。",
+                    RichText::new(format!(
+                        "{ICON_ATTENTION} {}",
+                        tr("上限が近いです。リセットを待つか、別のアカウントでセッションを起動できます。")
                     ))
                     .size(11.5)
                     .color(palette.warning),
@@ -738,12 +861,15 @@ fn usage_popover_card(
             }
         } else if !entry.is_api {
             ui.add_space(SPACE_XS);
-            if matches!(entry.statusline_state, Some(StatusLineInstallState::UserOwned(_)))
-                && reports_usage(&entry.owner.agent)
+            if matches!(
+                entry.statusline_state,
+                Some(StatusLineInstallState::UserOwned(_))
+            ) && reports_usage(&entry.owner.agent)
             {
                 ui.label(
-                    RichText::new(tr(
-                        "既存の StatusLine を保持しているため、リアルタイム残量とリセット時刻を取得できていません。",
+                    RichText::new(format!(
+                        "{ICON_ATTENTION} {}",
+                        tr("既存の StatusLine を保持しているため、リアルタイム残量とリセット時刻を取得できていません。")
                     ))
                     .size(12.0)
                     .color(palette.warning),
@@ -795,24 +921,33 @@ fn usage_popover_card(
 
         if facts.is_some_and(|facts| facts.limit_reached) {
             ui.label(
-                RichText::new(tr("利用上限に達しています。"))
-                    .size(12.0)
-                    .color(palette.danger),
+                RichText::new(format!(
+                    "{ICON_ATTENTION} {}",
+                    tr("利用上限に達しています。")
+                ))
+                .size(12.0)
+                .color(palette.danger),
             );
         }
         match facts.and_then(|facts| facts.extra_usage) {
             Some(true) => {
                 ui.label(
-                    RichText::new(tr("追加使用: オン（上限後は従量課金で継続）"))
-                        .size(12.0)
-                        .color(palette.text_muted),
+                    RichText::new(format!(
+                        "{ICON_COST} {}",
+                        tr("追加使用: オン（上限後は従量課金で継続）")
+                    ))
+                    .size(12.0)
+                    .color(palette.text_muted),
                 );
             }
             Some(false) => {
                 ui.label(
-                    RichText::new(tr("追加使用: オフ（上限に達すると次のリセットまで停止）"))
-                        .size(12.0)
-                        .color(palette.text_muted),
+                    RichText::new(format!(
+                        "{ICON_COST} {}",
+                        tr("追加使用: オフ（上限に達すると次のリセットまで停止）")
+                    ))
+                    .size(12.0)
+                    .color(palette.text_muted),
                 );
             }
             None => {}
@@ -820,23 +955,29 @@ fn usage_popover_card(
         match facts.and_then(|facts| facts.credits) {
             Some(CodexCredits::Unlimited) => {
                 ui.label(
-                    RichText::new(tr("クレジット: 無制限"))
+                    RichText::new(format!("{ICON_COST} {}", tr("クレジット: 無制限")))
                         .size(12.0)
                         .color(palette.text_muted),
                 );
             }
             Some(CodexCredits::Balance(balance)) => {
                 ui.label(
-                    RichText::new(tf!("クレジット残高: {p0}", p0 = format_usd(balance)))
-                        .size(12.0)
-                        .color(palette.text_muted),
+                    RichText::new(format!(
+                        "{ICON_COST} {}",
+                        tf!("クレジット残高: {p0}", p0 = format_usd(balance))
+                    ))
+                    .size(12.0)
+                    .color(palette.text_muted),
                 );
             }
             Some(CodexCredits::Available) => {
                 ui.label(
-                    RichText::new(tr("クレジット: あり（上限後も利用可）"))
-                        .size(12.0)
-                        .color(palette.text_muted),
+                    RichText::new(format!(
+                        "{ICON_COST} {}",
+                        tr("クレジット: あり（上限後も利用可）")
+                    ))
+                    .size(12.0)
+                    .color(palette.text_muted),
                 );
             }
             None => {}
@@ -844,17 +985,21 @@ fn usage_popover_card(
         if entry.is_api {
             ui.add_space(SPACE_XS);
             ui.label(
-                RichText::new(tr(
-                    "API キー課金: プランの上限はなく、使った分だけ請求されます。",
+                RichText::new(format!(
+                    "{ICON_COST} {}",
+                    tr("API キー課金: プランの上限はなく、使った分だけ請求されます。")
                 ))
                 .size(12.0)
                 .color(palette.text_muted),
             );
             if let Some(cost) = entry.api_cost {
                 ui.label(
-                    RichText::new(tf!(
-                        "開いているセッションの推定コスト: {p0}",
-                        p0 = format_usd(cost)
+                    RichText::new(format!(
+                        "{ICON_COST} {}",
+                        tf!(
+                            "開いているセッションの推定コスト: {p0}",
+                            p0 = format_usd(cost)
+                        )
                     ))
                     .size(12.0)
                     .color(palette.text),
@@ -862,7 +1007,7 @@ fn usage_popover_card(
             }
             if let Some(env) = &entry.api_env {
                 ui.label(
-                    RichText::new(tf!("キー: {p0}", p0 = env))
+                    RichText::new(format!("{ICON_ACCOUNT_API} {}", tf!("キー: {p0}", p0 = env)))
                         .size(11.5)
                         .color(palette.text_faint),
                 );
@@ -880,40 +1025,49 @@ fn usage_popover_card(
             ui.separator();
             ui.add_space(SPACE_XS);
             ui.label(
-                RichText::new(tr("ローカルログ集計トークン"))
+                RichText::new(format!("{ICON_TOKENS} {}", tr("ローカルログ集計トークン")))
                     .size(11.5)
                     .color(palette.text_faint),
             );
             if let Some(breakdown) = &entry.provider_tokens {
-                for (label, totals) in [
-                    (tr("直近 5 時間"), &breakdown.last_5h),
-                    (tr("直近 24 時間"), &breakdown.last_24h),
-                    (tr("直近 7 日間"), &breakdown.last_7d),
+                for (period_icon, label, totals) in [
+                    (ICON_WINDOW_5H, tr("直近 5 時間"), &breakdown.last_5h),
+                    (ICON_QUOTA, tr("直近 24 時間"), &breakdown.last_24h),
+                    (ICON_WINDOW_7D, tr("直近 7 日間"), &breakdown.last_7d),
                 ] {
                     if totals.is_empty() {
                         continue;
                     }
-                    popover_token_row(ui, palette, label, totals);
+                    popover_token_row(ui, palette, period_icon, label, totals);
                 }
             }
             if entry.active_sessions > 0 && entry.active_tokens > 0 {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tf!("実行中 ({p0})", p0 = entry.active_sessions))
-                            .size(12.0)
-                            .color(palette.text_muted),
+                        RichText::new(format!(
+                            "{ICON_STATUS_RUNNING} {}",
+                            tf!("実行中 ({p0})", p0 = entry.active_sessions)
+                        ))
+                        .size(12.0)
+                        .color(palette.text_muted),
                     );
                     ui.label(
-                        RichText::new(format_compact_tokens(entry.active_tokens))
-                            .size(12.0)
-                            .color(palette.text),
+                        RichText::new(format!(
+                            "{ICON_TOKENS} {}",
+                            format_compact_tokens(entry.active_tokens)
+                        ))
+                        .size(12.0)
+                        .color(palette.text),
                     );
                     if entry.active_cost > 0.0 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
-                                RichText::new(format_usd(entry.active_cost))
-                                    .size(12.0)
-                                    .color(palette.text_strong),
+                                RichText::new(format!(
+                                    "{ICON_COST} {}",
+                                    format_usd(entry.active_cost)
+                                ))
+                                .size(12.0)
+                                .color(palette.text_strong),
                             );
                         });
                     }
@@ -931,9 +1085,33 @@ fn bucket_label(label: &str) -> &str {
     }
 }
 
+fn bucket_window_icon(label: &str) -> &'static str {
+    let low = label.to_ascii_lowercase();
+    if low.contains("7d") || low.contains("week") || low.contains("seven") {
+        ICON_WINDOW_7D
+    } else {
+        ICON_WINDOW_5H
+    }
+}
+
+fn draw_pool_icons(ui: &mut egui::Ui, pool: &str) {
+    match pool {
+        "Gemini" => agent_icon(ui, "gemini", 12.0),
+        "Claude/GPT" => {
+            agent_icon(ui, "claude", 12.0);
+            agent_icon(ui, "codex", 12.0);
+        }
+        "Sonnet" | "Opus" | "Haiku" => agent_icon(ui, "claude", 12.0),
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn popover_window_row(
     ui: &mut egui::Ui,
     palette: &Palette,
+    window_icon: &str,
+    pool: Option<&str>,
     name: &str,
     window: UsageWindow,
     current: u64,
@@ -944,16 +1122,29 @@ fn popover_window_row(
     let ink = remaining_ink(palette, remaining, stale);
     let reset_text = match window.resets_at {
         Some(resets_at) if resets_at > current => {
-            tf!(
-                "{p0}でリセット",
-                p0 = time_until_detailed_from(resets_at, current)
+            format!(
+                "{ICON_REFRESH} {}",
+                format_reset_with_clock(resets_at, current)
             )
         }
-        Some(_) => tr("リセット済み（次回応答で更新）").to_owned(),
+        Some(_) => format!("{ICON_REFRESH} {}", tr("リセット済み（次回応答で更新）")),
         None => tr("リセット時刻なし").to_owned(),
     };
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).size(12.0).color(palette.text));
+        ui.spacing_mut().item_spacing.x = SPACE_XS;
+        if let Some(pool) = pool {
+            draw_pool_icons(ui, pool);
+            ui.label(
+                RichText::new(format!("{pool} ·"))
+                    .size(12.0)
+                    .color(palette.text_muted),
+            );
+        }
+        ui.label(
+            RichText::new(format!("{window_icon} {name}"))
+                .size(12.0)
+                .color(palette.text),
+        );
         ui.label(
             RichText::new(tf!(
                 "残り {p0}%（使用 {p1}%）",
@@ -989,35 +1180,47 @@ fn popover_window_row(
 fn popover_token_row(
     ui: &mut egui::Ui,
     palette: &Palette,
+    period_icon: &str,
     label: &str,
     totals: &TokenWindowTotals,
 ) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(12.0).color(palette.text_muted));
+        ui.spacing_mut().item_spacing.x = SPACE_XS;
         ui.label(
-            RichText::new(tf!(
-                "入力 {p0} · 出力 {p1}",
-                p0 = format_compact_tokens(totals.input_tokens),
-                p1 = format_compact_tokens(totals.output_tokens)
+            RichText::new(format!("{period_icon} {label}"))
+                .size(12.0)
+                .color(palette.text_muted),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{ICON_TOKENS} {}",
+                tf!(
+                    "入力 {p0} · 出力 {p1}",
+                    p0 = format_compact_tokens(totals.input_tokens),
+                    p1 = format_compact_tokens(totals.output_tokens)
+                )
             ))
             .size(12.0)
             .color(palette.text),
         );
         if let Some(cache) = totals.cache_hit_percent() {
             ui.label(
-                RichText::new(tf!("キャッシュ {pct}%", pct = cache))
-                    .size(11.5)
-                    .color(if cache >= 75 {
-                        palette.success
-                    } else {
-                        palette.text_faint
-                    }),
+                RichText::new(format!(
+                    "{ICON_CACHE} {}",
+                    tf!("キャッシュ {pct}%", pct = cache)
+                ))
+                .size(11.5)
+                .color(if cache >= 75 {
+                    palette.success
+                } else {
+                    palette.text_faint
+                }),
             );
         }
         if totals.cost_usd > 0.0 {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format_usd(totals.cost_usd))
+                    RichText::new(format!("{ICON_COST} {}", format_usd(totals.cost_usd)))
                         .size(12.0)
                         .color(palette.text_strong),
                 );
@@ -1056,73 +1259,267 @@ fn remaining_ink(palette: &Palette, remaining: f32, stale: bool) -> Color32 {
     }
 }
 
-/// `[CLI icon][badge] ▰▱ 残38% ↻2時間` — one click/hover target, painted in one
-/// rect so the right-to-left toolbar cannot reorder its parts. Laid out apart
-/// from being drawn, so the strip knows how many fit before it places one.
+/// Responsive detail tier for toolbar usage chips: shows both windows,
+/// weekly reset clock, and local tokens when room allows, stepping down
+/// cleanly so chips never collide with the navigation tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChipDetail {
+    Full,
+    DualCompact,
+    Compact,
+}
+
+enum ChipPart {
+    Icon {
+        texture: egui::TextureHandle,
+        size: f32,
+    },
+    Text {
+        galley: std::sync::Arc<egui::Galley>,
+        color: Color32,
+    },
+    Bar {
+        width: f32,
+        height: f32,
+        remaining: f32,
+        color: Color32,
+    },
+    Divider,
+}
+
+impl ChipPart {
+    fn width(&self) -> f32 {
+        match self {
+            Self::Icon { size, .. } => *size,
+            Self::Text { galley, .. } => galley.size().x,
+            Self::Bar { width, .. } => *width,
+            Self::Divider => 1.0,
+        }
+    }
+}
+
+/// One click/hover target painted in a single rect so the right-to-left toolbar
+/// cannot reorder its parts. Laid out apart from being drawn, so the strip
+/// picks the richest detail tier that fits before placing any chip.
 struct UsageChip {
-    remaining: Option<f32>,
-    ink: Color32,
-    texture: Option<egui::TextureHandle>,
-    badge: std::sync::Arc<egui::Galley>,
-    label: std::sync::Arc<egui::Galley>,
-    reset: Option<std::sync::Arc<egui::Galley>>,
+    parts: Vec<ChipPart>,
+    height: f32,
     width: f32,
 }
 
 impl UsageChip {
-    const ICON: f32 = 13.0;
-    const BAR: egui::Vec2 = egui::vec2(14.0, 4.0);
     const PAD: f32 = 4.0;
-    const GAP: f32 = 2.5;
+    const GAP: f32 = 2.0;
 
-    fn new(ui: &egui::Ui, palette: &Palette, entry: &UsageEntry, current: u64) -> Self {
-        let remaining = entry.remaining_percent(current);
-        let stale = entry.is_stale();
+    fn new(
+        ui: &egui::Ui,
+        palette: &Palette,
+        entry: &UsageEntry,
+        current: u64,
+        detail: ChipDetail,
+    ) -> Self {
         let font = FontId::proportional(11.5);
-        let (text, ink) = match remaining {
-            Some(remaining) => (
-                tf!("残{p0}%", p0 = remaining.round()),
-                remaining_ink(palette, remaining, stale),
-            ),
-            None if entry.is_api => ("API".to_owned(), palette.text_muted),
-            None => (
-                entry
-                    .plan_name()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| "—".to_owned()),
-                palette.text_faint,
-            ),
+        let stale = entry.is_stale();
+        let (icon_size, height) = match detail {
+            ChipDetail::Full | ChipDetail::DualCompact => (14.0, 22.0),
+            ChipDetail::Compact => (13.0, 20.0),
         };
-        let badge =
-            ui.painter()
-                .layout_no_wrap(entry.badge_icon.to_owned(), font.clone(), entry.accent);
-        let label = ui.painter().layout_no_wrap(text, font.clone(), ink);
-        let reset = entry.resets_at(current).map(|resets_at| {
-            ui.painter().layout_no_wrap(
-                format!("{ICON_REFRESH}{}", time_until_compact(resets_at)),
-                font,
-                palette.text_faint,
-            )
-        });
-        let texture = agent_icon_texture(ui.ctx(), &entry.owner.agent);
-        let mut width = Self::PAD + badge.size().x + Self::GAP + label.size().x + Self::PAD;
-        if let Some(reset) = &reset {
-            width += Self::GAP + reset.size().x;
+        let mut parts = Vec::with_capacity(12);
+        let layout = |text: String, color: Color32| ChipPart::Text {
+            galley: ui.painter().layout_no_wrap(text, font.clone(), color),
+            color,
+        };
+        let has_agent_icon = if let Some(texture) = agent_icon_texture(ui.ctx(), &entry.owner.agent)
+        {
+            parts.push(ChipPart::Icon {
+                texture,
+                size: icon_size,
+            });
+            true
+        } else {
+            false
+        };
+        if !has_agent_icon || entry.owner.account.is_some() || entry.has_alternative {
+            parts.push(layout(entry.badge_icon.to_owned(), entry.accent));
         }
-        if texture.is_some() {
-            width += Self::ICON + Self::GAP;
+
+        let push_window = |parts: &mut Vec<ChipPart>,
+                           slot: usize,
+                           window: UsageWindow,
+                           show_bar: bool,
+                           bar_w: f32,
+                           verbose_pct: bool,
+                           always_icon: bool| {
+            let remaining = (100.0 - effective_used(window, current)).clamp(0.0, 100.0);
+            let ink = remaining_ink(palette, remaining, stale);
+            let win_icon = if slot == 1 {
+                ICON_WINDOW_7D
+            } else {
+                ICON_WINDOW_5H
+            };
+            if always_icon {
+                parts.push(layout(win_icon.to_owned(), ink));
+            }
+            if show_bar {
+                parts.push(ChipPart::Bar {
+                    width: bar_w,
+                    height: 4.0,
+                    remaining,
+                    color: ink,
+                });
+            }
+            let pct_text = if verbose_pct {
+                if !always_icon && slot == 1 {
+                    format!("{ICON_WINDOW_7D}{}", tf!("残{p0}%", p0 = remaining.round()))
+                } else {
+                    tf!("残{p0}%", p0 = remaining.round())
+                }
+            } else {
+                format!("{}%", remaining.round())
+            };
+            parts.push(layout(pct_text, ink));
+            if let Some(resets_at) = window.resets_at.filter(|at| *at > current) {
+                let reset_label = if slot == 1 {
+                    format_weekly_reset_chip(resets_at, current)
+                } else {
+                    time_until_compact_from(resets_at, current)
+                };
+                parts.push(layout(
+                    format!("{ICON_REFRESH}{reset_label}"),
+                    palette.text_faint,
+                ));
+            }
+        };
+
+        let five = entry.five_hour_window();
+        let seven = entry.seven_day_window();
+        match detail {
+            ChipDetail::Full => match (five, seven) {
+                (Some(w5), Some(w7)) => {
+                    push_window(&mut parts, 0, w5, true, 14.0, false, true);
+                    parts.push(ChipPart::Divider);
+                    push_window(&mut parts, 1, w7, true, 14.0, false, true);
+                }
+                (Some(w5), None) => {
+                    push_window(&mut parts, 0, w5, true, 14.0, false, true);
+                    if let Some(tokens) = entry.recent_tokens() {
+                        parts.push(ChipPart::Divider);
+                        parts.push(layout(
+                            format!("{ICON_TOKENS}{}", format_compact_tokens(tokens)),
+                            palette.text_muted,
+                        ));
+                    }
+                }
+                (None, Some(w7)) => {
+                    push_window(&mut parts, 1, w7, true, 14.0, false, true);
+                    if let Some(tokens) = entry.recent_tokens() {
+                        parts.push(ChipPart::Divider);
+                        parts.push(layout(
+                            format!("{ICON_TOKENS}{}", format_compact_tokens(tokens)),
+                            palette.text_muted,
+                        ));
+                    }
+                }
+                (None, None) if entry.is_api => {
+                    parts.push(layout("API".to_owned(), palette.text_muted));
+                    if let Some(cost) = entry.api_cost {
+                        parts.push(ChipPart::Divider);
+                        parts.push(layout(
+                            format!("{ICON_COST}{}", format_usd(cost)),
+                            palette.text_muted,
+                        ));
+                    } else if let Some(tokens) = entry.recent_tokens() {
+                        parts.push(ChipPart::Divider);
+                        parts.push(layout(
+                            format!("{ICON_TOKENS}{}", format_compact_tokens(tokens)),
+                            palette.text_muted,
+                        ));
+                    }
+                }
+                (None, None) => {
+                    let plan_label = match entry.plan_name() {
+                        Some(plan) => format!("{ICON_PLAN} {plan}"),
+                        None => "—".to_owned(),
+                    };
+                    parts.push(layout(plan_label, palette.text_faint));
+                    if let Some(tokens) = entry.recent_tokens() {
+                        parts.push(ChipPart::Divider);
+                        parts.push(layout(
+                            format!("{ICON_TOKENS}{}", format_compact_tokens(tokens)),
+                            palette.text_muted,
+                        ));
+                    }
+                }
+            },
+            ChipDetail::DualCompact => match (five, seven) {
+                (Some(w5), Some(w7)) => {
+                    push_window(&mut parts, 0, w5, false, 0.0, false, true);
+                    parts.push(ChipPart::Divider);
+                    push_window(&mut parts, 1, w7, false, 0.0, false, true);
+                }
+                (Some(w5), None) => {
+                    push_window(&mut parts, 0, w5, true, 12.0, true, true);
+                }
+                (None, Some(w7)) => {
+                    push_window(&mut parts, 1, w7, true, 12.0, true, true);
+                }
+                (None, None) if entry.is_api => {
+                    parts.push(layout("API".to_owned(), palette.text_muted));
+                    if let Some(cost) = entry.api_cost {
+                        parts.push(layout(
+                            format!("{ICON_COST}{}", format_usd(cost)),
+                            palette.text_muted,
+                        ));
+                    } else if let Some(tokens) = entry.recent_tokens() {
+                        parts.push(layout(
+                            format!("{ICON_TOKENS}{}", format_compact_tokens(tokens)),
+                            palette.text_muted,
+                        ));
+                    }
+                }
+                (None, None) => {
+                    let text = entry
+                        .plan_name()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "—".to_owned());
+                    parts.push(layout(text, palette.text_faint));
+                    if let Some(tokens) = entry.recent_tokens() {
+                        parts.push(layout(
+                            format!("{ICON_TOKENS}{}", format_compact_tokens(tokens)),
+                            palette.text_muted,
+                        ));
+                    }
+                }
+            },
+            ChipDetail::Compact => {
+                let tightest = entry
+                    .limits
+                    .as_ref()
+                    .and_then(|(limits, _)| tightest_window(limits, current));
+                match tightest {
+                    Some((slot, window)) => {
+                        push_window(&mut parts, slot, window, true, 12.0, true, false);
+                    }
+                    None if entry.is_api => {
+                        parts.push(layout("API".to_owned(), palette.text_muted));
+                    }
+                    None => {
+                        let text = entry
+                            .plan_name()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| "—".to_owned());
+                        parts.push(layout(text, palette.text_faint));
+                    }
+                }
+            }
         }
-        if remaining.is_some() {
-            width += Self::BAR.x + Self::GAP;
-        }
+
+        let gaps = parts.len().saturating_sub(1) as f32 * Self::GAP;
+        let content: f32 = parts.iter().map(ChipPart::width).sum();
         Self {
-            remaining,
-            ink,
-            texture,
-            badge,
-            label,
-            reset,
-            width,
+            parts,
+            height,
+            width: Self::PAD * 2.0 + content + gaps,
         }
     }
 
@@ -1134,15 +1531,10 @@ impl UsageChip {
         active: bool,
     ) -> egui::Response {
         let Self {
-            remaining,
-            ink,
-            texture,
-            badge,
-            label,
-            reset,
+            parts,
+            height,
             width,
         } = self;
-        let height = 20.0;
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
         if !ui.is_rect_visible(rect) {
@@ -1170,40 +1562,45 @@ impl UsageChip {
         );
         let mut x = rect.left() + Self::PAD;
         let cy = rect.center().y;
-        if let Some(texture) = texture {
-            let icon = egui::Rect::from_center_size(
-                egui::pos2(x + Self::ICON / 2.0, cy),
-                egui::vec2(Self::ICON, Self::ICON),
-            );
-            egui::Image::new((texture.id(), icon.size())).paint_at(ui, icon);
-            x += Self::ICON + Self::GAP;
-        }
-        let badge_width = badge.size().x;
-        painter.galley(
-            egui::pos2(x, cy - badge.size().y / 2.0),
-            badge,
-            entry.accent,
-        );
-        x += badge_width + Self::GAP;
-        if let Some(remaining) = remaining {
-            let track = egui::Rect::from_min_size(egui::pos2(x, cy - Self::BAR.y / 2.0), Self::BAR);
-            painter.rect_filled(track, egui::CornerRadius::same(2), palette.border);
-            let filled = egui::Rect::from_min_size(
-                track.min,
-                egui::vec2(Self::BAR.x * remaining / 100.0, Self::BAR.y),
-            );
-            painter.rect_filled(filled, egui::CornerRadius::same(2), ink);
-            x += Self::BAR.x + Self::GAP;
-        }
-        let label_width = label.size().x;
-        painter.galley(egui::pos2(x, cy - label.size().y / 2.0), label, ink);
-        if let Some(reset) = reset {
-            x += label_width + Self::GAP;
-            painter.galley(
-                egui::pos2(x, cy - reset.size().y / 2.0),
-                reset,
-                palette.text_faint,
-            );
+        for part in parts {
+            let part_w = part.width();
+            match part {
+                ChipPart::Icon { texture, size } => {
+                    let icon = egui::Rect::from_center_size(
+                        egui::pos2(x + size / 2.0, cy),
+                        egui::vec2(size, size),
+                    );
+                    egui::Image::new((texture.id(), icon.size())).paint_at(ui, icon);
+                }
+                ChipPart::Text { galley, color } => {
+                    let y = cy - galley.size().y / 2.0;
+                    painter.galley(egui::pos2(x, y), galley, color);
+                }
+                ChipPart::Bar {
+                    width: bar_w,
+                    height: bar_h,
+                    remaining,
+                    color,
+                } => {
+                    let track = egui::Rect::from_min_size(
+                        egui::pos2(x, cy - bar_h / 2.0),
+                        egui::vec2(bar_w, bar_h),
+                    );
+                    painter.rect_filled(track, egui::CornerRadius::same(2), palette.border);
+                    let filled = egui::Rect::from_min_size(
+                        track.min,
+                        egui::vec2(bar_w * remaining / 100.0, bar_h),
+                    );
+                    painter.rect_filled(filled, egui::CornerRadius::same(2), color);
+                }
+                ChipPart::Divider => {
+                    painter.line_segment(
+                        [egui::pos2(x + 0.5, cy - 5.0), egui::pos2(x + 0.5, cy + 5.0)],
+                        egui::Stroke::new(1.0, palette.border_subtle),
+                    );
+                }
+            }
+            x += part_w + Self::GAP;
         }
         response
     }
@@ -1211,34 +1608,50 @@ impl UsageChip {
 
 /// Everything worth knowing about one login's plan, one fact a line.
 fn usage_tooltip(ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry, current: u64) {
-    ui.set_max_width(340.0);
+    ui.set_max_width(380.0);
     let mode = if entry.is_api { "API" } else { "Plan" };
-    ui.label(
-        RichText::new(format!("{} ({mode})", usage_entry_title(entry)))
-            .strong()
-            .color(palette.text_strong),
-    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = SPACE_XS;
+        agent_icon(ui, &entry.owner.agent, 16.0);
+        ui.label(
+            RichText::new(entry.badge_icon)
+                .size(12.0)
+                .color(entry.accent),
+        );
+        ui.label(
+            RichText::new(format!("{} ({mode})", usage_entry_title(entry)))
+                .strong()
+                .color(palette.text_strong),
+        );
+    });
     let facts = entry.facts.as_ref();
     if let Some(plan) = entry.plan_name() {
-        ui.label(tf!("プラン: {p0}", p0 = plan));
+        ui.label(format!("{ICON_PLAN} {}", tf!("プラン: {p0}", p0 = plan)));
     }
     if let Some((limits, age)) = &entry.limits {
         let stale = entry.is_stale();
         if !limits.buckets.is_empty() {
             for bucket in &limits.buckets {
-                let label = match bucket.pool.as_deref() {
-                    Some(pool) => format!("{pool} · {}", bucket_label(&bucket.label)),
-                    None => bucket_label(&bucket.label).to_owned(),
-                };
-                tooltip_window_line(ui, palette, &label, bucket.window, current, stale);
+                let icon = bucket_window_icon(&bucket.label);
+                let label = bucket_label(&bucket.label);
+                tooltip_window_line(
+                    ui,
+                    palette,
+                    icon,
+                    bucket.pool.as_deref(),
+                    label,
+                    bucket.window,
+                    current,
+                    stale,
+                );
             }
         } else {
-            for (name, window) in [
-                (tr("5 時間枠"), limits.five_hour),
-                (tr("7 日枠"), limits.seven_day),
+            for (icon, name, window) in [
+                (ICON_WINDOW_5H, tr("5 時間枠"), limits.five_hour),
+                (ICON_WINDOW_7D, tr("7 日枠"), limits.seven_day),
             ] {
                 if let Some(window) = window {
-                    tooltip_window_line(ui, palette, name, window, current, stale);
+                    tooltip_window_line(ui, palette, icon, None, name, window, current, stale);
                 }
             }
         }
@@ -1248,11 +1661,14 @@ fn usage_tooltip(ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry, curre
         );
         if stale {
             ui.label(
-                RichText::new(tf!("{p0}（古い値の可能性があります）", p0 = read))
-                    .color(palette.text_faint),
+                RichText::new(format!(
+                    "{ICON_ATTENTION} {}",
+                    tf!("{p0}（古い値の可能性があります）", p0 = read)
+                ))
+                .color(palette.text_faint),
             );
         } else {
-            ui.label(RichText::new(read).color(palette.text_faint));
+            ui.label(RichText::new(format!("{ICON_LOCAL_SAFE} {read}")).color(palette.text_faint));
         }
     } else if !reports_usage(&entry.owner.agent) {
         ui.label(
@@ -1271,18 +1687,42 @@ fn usage_tooltip(ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry, curre
     }
     if let Some(breakdown) = &entry.provider_tokens {
         if !breakdown.last_5h.is_empty() {
-            ui.label(
-                RichText::new(tf!(
+            let mut text = format!(
+                "{ICON_TOKENS} {}",
+                tf!(
                     "直近 5 時間: 入力 {p0} · 出力 {p1}",
                     p0 = format_compact_tokens(breakdown.last_5h.input_tokens),
                     p1 = format_compact_tokens(breakdown.last_5h.output_tokens)
-                ))
-                .color(palette.text_muted),
+                )
             );
+            if let Some(cache) = breakdown.last_5h.cache_hit_percent() {
+                text.push_str(&format!(" · {ICON_CACHE} {cache}%"));
+            }
+            ui.label(RichText::new(text).color(palette.text_muted));
+        }
+        if !breakdown.last_7d.is_empty() {
+            let mut text = format!(
+                "{ICON_WINDOW_7D} {}",
+                tf!(
+                    "直近 7 日間: 入力 {p0} · 出力 {p1}",
+                    p0 = format_compact_tokens(breakdown.last_7d.input_tokens),
+                    p1 = format_compact_tokens(breakdown.last_7d.output_tokens)
+                )
+            );
+            if let Some(cache) = breakdown.last_7d.cache_hit_percent() {
+                text.push_str(&format!(" · {ICON_CACHE} {cache}%"));
+            }
+            ui.label(RichText::new(text).color(palette.text_muted));
         }
     }
     if facts.is_some_and(|facts| facts.limit_reached) {
-        ui.label(RichText::new(tr("利用上限に達しています。")).color(palette.danger));
+        ui.label(
+            RichText::new(format!(
+                "{ICON_ATTENTION} {}",
+                tr("利用上限に達しています。")
+            ))
+            .color(palette.danger),
+        );
     }
     ui.label(
         RichText::new(tr("クリックで詳細と手動更新を開く"))
@@ -1291,9 +1731,12 @@ fn usage_tooltip(ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry, curre
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tooltip_window_line(
     ui: &mut egui::Ui,
     palette: &Palette,
+    window_icon: &str,
+    pool: Option<&str>,
     name: &str,
     window: UsageWindow,
     current: u64,
@@ -1301,21 +1744,35 @@ fn tooltip_window_line(
 ) {
     let used = effective_used(window, current);
     let remaining = (100.0 - used).clamp(0.0, 100.0);
-    let line = match window.resets_at {
-        Some(resets_at) if resets_at > current => tf!(
-            "{p0}: 残り {p1}%（使用 {p2}%）· {p3}でリセット",
-            p0 = name,
-            p1 = remaining.round(),
-            p2 = used.round(),
-            p3 = time_until_detailed_from(resets_at, current)
-        ),
-        Some(_) => tf!("{p0}: リセット済み", p0 = name),
-        None => tf!(
-            "{p0}: 残り {p1}%（使用 {p2}%）",
-            p0 = name,
-            p1 = remaining.round(),
-            p2 = used.round()
-        ),
-    };
-    ui.label(RichText::new(line).color(remaining_ink(palette, remaining, stale)));
+    let ink = remaining_ink(palette, remaining, stale);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = SPACE_XS;
+        if let Some(pool) = pool {
+            draw_pool_icons(ui, pool);
+            ui.label(RichText::new(format!("{pool} ·")).color(palette.text_muted));
+        }
+        let line = match window.resets_at {
+            Some(resets_at) if resets_at > current => format!(
+                "{window_icon} {} · {ICON_REFRESH} {}",
+                tf!(
+                    "{p0}: 残り {p1}%（使用 {p2}%）",
+                    p0 = name,
+                    p1 = remaining.round(),
+                    p2 = used.round()
+                ),
+                format_reset_with_clock(resets_at, current)
+            ),
+            Some(_) => format!("{window_icon} {}", tf!("{p0}: リセット済み", p0 = name)),
+            None => format!(
+                "{window_icon} {}",
+                tf!(
+                    "{p0}: 残り {p1}%（使用 {p2}%）",
+                    p0 = name,
+                    p1 = remaining.round(),
+                    p2 = used.round()
+                )
+            ),
+        };
+        ui.label(RichText::new(line).color(ink));
+    });
 }
