@@ -427,7 +427,9 @@ pub(crate) fn acquire_instance_lock(
             p0 = parent.display()
         ))
     })?;
-    lock_file_exclusively(&path)
+    let mut file = lock_file_exclusively(&path)?;
+    record_instance_holder(&mut file);
+    Ok(file)
 }
 
 pub(crate) fn lock_file_exclusively(

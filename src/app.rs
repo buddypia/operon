@@ -827,6 +827,9 @@ pub(crate) struct OperonApp {
     pub(crate) hook_events: Option<Receiver<HookEvent>>,
     /// The sessions of the notifications the person clicked (change 401).
     pub(crate) notification_clicks: Option<Receiver<Uuid>>,
+    /// The socket a second launch hands off to, and what arrived on it (change 413).
+    pub(crate) instance_listener: Option<InstanceListener>,
+    pub(crate) handoffs: Option<Receiver<Handoff>>,
     /// Whether macOS shows Operon's notifications, once it has answered, and
     /// whether the person was told that it does not (change 409).
     pub(crate) notification_permission: Option<bool>,
@@ -1513,6 +1516,8 @@ impl OperonApp {
             hook_listener: None,
             hook_events: None,
             notification_clicks: None,
+            instance_listener: None,
+            handoffs: None,
             notification_permission: None,
             notification_refusal_told: false,
             hook_status: HashMap::new(),

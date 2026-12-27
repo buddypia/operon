@@ -138563,3 +138563,188 @@ pub(crate) fn tab_412_nothing_else_moves_the_keyboard() {
     assert_eq!(app.terminal_focus_request, None, "no terminal is on screen");
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+pub(crate) fn handoff_413_the_lock_records_its_holders_pid() {
+    let root = temporary_root().join(format!("operon-handoff-pid-{}", Uuid::new_v4()));
+    let store = root.join("store.json");
+    let ready = root.join("ready");
+    let lock = instance_lock_file(&store).unwrap();
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::instance_lock_holder_process",
+            "--nocapture",
+        ])
+        .env("OPERON_TEST_INSTANCE_STORE", &store)
+        .env("OPERON_TEST_INSTANCE_READY", &ready)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..CHECKPOINT_POLLS {
+        if ready.exists() {
+            break;
+        }
+        assert!(holder.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ready.exists());
+    assert_eq!(instance_holder(&lock), Some(holder.id() as i32));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+
+    fs::write(&lock, "").unwrap();
+    assert_eq!(instance_holder(&lock), None);
+    fs::write(&lock, "not-a-pid\n").unwrap();
+    assert_eq!(instance_holder(&lock), None);
+    fs::write(&lock, "0\n").unwrap();
+    assert_eq!(instance_holder(&lock), None);
+    fs::write(&lock, "-42\n").unwrap();
+    assert_eq!(instance_holder(&lock), None);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_a_second_launch_delivers_its_click() {
+    let root = temporary_directory("handoff-413");
+    let socket = root.join(INSTANCE_SOCKET_NAME);
+    let (listener, handoffs) = InstanceListener::bind(&socket, None).unwrap();
+    assert_eq!(
+        fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let session = Uuid::new_v4();
+    send_handoff(&socket, Handoff::Open(session)).unwrap();
+    assert_eq!(
+        handoffs.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Handoff::Open(session)
+    );
+
+    send_handoff(&socket, Handoff::Show).unwrap();
+    assert_eq!(
+        handoffs.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Handoff::Show
+    );
+
+    drop(listener);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while socket.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!socket.exists());
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_garbage_is_refused() {
+    let root = temporary_directory("handoff-bad");
+    let socket = root.join(INSTANCE_SOCKET_NAME);
+    let (_listener, handoffs) = InstanceListener::bind(&socket, None).unwrap();
+
+    let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    stream.write_all(b"nonsense\n").unwrap();
+    stream.flush().unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert_eq!(reply.trim(), "error");
+    assert!(handoffs.recv_timeout(Duration::from_millis(100)).is_err());
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_no_listener_means_no_handoff() {
+    let root = temporary_directory("handoff-none");
+    let missing = root.join(INSTANCE_SOCKET_NAME);
+    assert!(send_handoff(&missing, Handoff::Show).is_err());
+
+    let lock = root.join(".operon-instance.lock");
+    fs::write(&lock, "").unwrap();
+    assert!(!hand_off_to_running_instance(&lock));
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+pub(crate) fn handoff_413_a_handed_off_click_opens_the_session() {
+    let root = temporary_directory("handoff-ui");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let other = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other,
+        path: root.join("other"),
+        name: "other".to_owned(),
+        added_at: now(),
+    });
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == second)
+        .unwrap()
+        .project_id = other;
+    app.open_session_in_terminal(first);
+    app.page = Page::Home;
+    app.open_command_palette();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.handoffs = Some(receiver);
+    let frame = |app: &mut OperonApp| {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.open_clicked_notification(ui.ctx());
+        });
+        let mut commands = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone();
+        commands.retain(|command| !matches!(command, egui::ViewportCommand::SetTheme(_)));
+        commands
+    };
+
+    // Show alone activates the window without switching away or closing the palette.
+    sender.send(Handoff::Show).unwrap();
+    assert_eq!(
+        frame(&mut app),
+        vec![
+            egui::ViewportCommand::Minimized(false),
+            egui::ViewportCommand::Focus
+        ]
+    );
+    assert_eq!((app.page, app.selected_session), (Page::Home, Some(first)));
+    assert!(app.command_palette_open);
+
+    // The last Open(id) wins even when followed by Show.
+    sender.send(Handoff::Open(first)).unwrap();
+    sender.send(Handoff::Open(second)).unwrap();
+    sender.send(Handoff::Show).unwrap();
+    let commands = frame(&mut app);
+    assert!(app.is_session_on_screen(second));
+    assert_eq!(app.workspace_project, Some(other));
+    assert_eq!(app.terminal_focus_request, Some(second));
+    assert!(!app.command_palette_open);
+    assert_eq!(
+        commands,
+        vec![
+            egui::ViewportCommand::Minimized(false),
+            egui::ViewportCommand::Focus
+        ]
+    );
+
+    // Behind a sheet holding typed text, the handoff waits for the sheet to close.
+    app.launch_sheet_open = true;
+    sender.send(Handoff::Open(first)).unwrap();
+    assert_eq!(frame(&mut app), vec![]);
+    assert!(app.is_session_on_screen(second));
+    app.launch_sheet_open = false;
+    frame(&mut app);
+    assert!(app.is_session_on_screen(first));
+
+    // A direct notification click takes precedence over a handed-off open.
+    let (click_sender, click_receiver) = std::sync::mpsc::channel();
+    app.notification_clicks = Some(click_receiver);
+    sender.send(Handoff::Open(first)).unwrap();
+    click_sender.send(second).unwrap();
+    frame(&mut app);
+    assert!(app.is_session_on_screen(second));
+
+    fs::remove_dir_all(root).ok();
+}

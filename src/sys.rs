@@ -55,7 +55,7 @@ pub(crate) extern "C" fn auth_completion_invoke(
     let answer = if granted & 0xff == 0 { 1 } else { 2 };
     NOTIFICATION_PERMISSION.store(answer, Ordering::SeqCst);
     if let Ok(listener) = NOTIFICATION_CLICKS.lock() {
-        if let Some((_, ctx)) = listener.as_ref() {
+        if let Some((_, Some(ctx))) = listener.as_ref() {
             ctx.request_repaint();
         }
     }
@@ -114,6 +114,16 @@ enum NativeNotificationAction<'a> {
     CheckBundle,
     /// Hands clicks to `notification_clicked`; asks for no permission.
     WatchClicks,
+    /// Finishes launching a second bundle instance long enough to catch a click.
+    CatchLaunchClick {
+        wait: Duration,
+        clicks: &'a std::sync::mpsc::Receiver<Uuid>,
+        found: &'a mut Option<Uuid>,
+    },
+    /// Brings the already-running process forward by PID.
+    ActivateProcess {
+        pid: i32,
+    },
     RequestAuthorization,
     Send {
         title: &'a str,
@@ -144,9 +154,9 @@ unsafe fn to_nsstring(s: &str) -> *mut c_void {
 const NOTIFICATION_SESSION_KEY: &str = "session";
 
 /// Who hears about a clicked notification, and the window that then has to
-/// draw. Set once, by `listen_for_notification_clicks`.
+/// draw (none while a second launch waits to hand off).
 static NOTIFICATION_CLICKS: std::sync::Mutex<
-    Option<(std::sync::mpsc::Sender<Uuid>, egui::Context)>,
+    Option<(std::sync::mpsc::Sender<Uuid>, Option<egui::Context>)>,
 > = std::sync::Mutex::new(None);
 
 /// The request macOS is handed for one notification, autoreleased.
@@ -304,7 +314,9 @@ unsafe extern "C" fn notification_clicked(
         if let Ok(listener) = NOTIFICATION_CLICKS.lock() {
             if let Some((sender, ctx)) = listener.as_ref() {
                 let _ = sender.send(session);
-                ctx.request_repaint();
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
             }
         }
     }
@@ -351,9 +363,160 @@ pub(crate) fn listen_for_notification_clicks(
 ) -> std::sync::mpsc::Receiver<Uuid> {
     let (sender, receiver) = std::sync::mpsc::channel();
     if let Ok(mut listener) = NOTIFICATION_CLICKS.lock() {
-        *listener = Some((sender, ctx.clone()));
+        *listener = Some((sender, Some(ctx.clone())));
     }
     receiver
+}
+
+fn listen_for_notification_clicks_without_window() -> std::sync::mpsc::Receiver<Uuid> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Ok(mut listener) = NOTIFICATION_CLICKS.lock() {
+        *listener = Some((sender, None));
+    }
+    receiver
+}
+
+type MsgSendF64 = unsafe extern "C" fn(*mut c_void, *mut c_void, f64) -> *mut c_void;
+type MsgSendPid = unsafe extern "C" fn(*mut c_void, *mut c_void, libc::pid_t) -> *mut c_void;
+type MsgSendActivate = unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> bool;
+type MsgSendNextEvent = unsafe extern "C" fn(
+    *mut c_void,
+    *mut c_void,
+    usize,
+    *mut c_void,
+    *mut c_void,
+    bool,
+) -> *mut c_void;
+
+/// Finishes launching AppKit just long enough to catch a notification click
+/// handed to a second instance of the bundle.
+///
+/// # Safety
+/// Main thread only, inside an autorelease pool, before any window or event
+/// loop exists; UserNotifications is loaded and `center` is a valid
+/// `UNUserNotificationCenter`.
+unsafe fn catch_launch_click_impl(
+    center: *mut c_void,
+    wait: Duration,
+    clicks: &std::sync::mpsc::Receiver<Uuid>,
+    found: &mut Option<Uuid>,
+) -> Result<bool> {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_f64: MsgSendF64 = std::mem::transmute(objc_msgSend as *const ());
+    let next_event: MsgSendNextEvent = std::mem::transmute(objc_msgSend as *const ());
+    let cls_app = objc_getClass(c"NSApplication".as_ptr());
+    let cls_date = objc_getClass(c"NSDate".as_ptr());
+    if cls_app.is_null() || cls_date.is_null() {
+        return Ok(false);
+    }
+    let app = msg_send_0(cls_app, sel_registerName(c"sharedApplication".as_ptr()));
+    if app.is_null() {
+        return Ok(false);
+    }
+    install_notification_delegate(center)?;
+    msg_send_0(app, sel_registerName(c"finishLaunching".as_ptr()));
+    let sel_next = sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:".as_ptr());
+    let sel_send = sel_registerName(c"sendEvent:".as_ptr());
+    let sel_date = sel_registerName(c"dateWithTimeIntervalSinceNow:".as_ptr());
+    let mode = to_nsstring("kCFRunLoopDefaultMode");
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Ok(session) = clicks.try_recv() {
+            *found = Some(session);
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        let until = msg_send_f64(cls_date, sel_date, 0.05);
+        let event = next_event(app, sel_next, usize::MAX, until, mode, true);
+        if !event.is_null() {
+            msg_send_1(app, sel_send, event);
+        }
+    }
+}
+
+/// Catches the notification click that launched a second instance of this
+/// bundle. Returns `None` outside a bundle or when no click arrives in `wait`.
+pub(crate) fn launch_notification_click(wait: Duration) -> Option<Uuid> {
+    if !is_bundled_app() {
+        return None;
+    }
+    let clicks = listen_for_notification_clicks_without_window();
+    let mut found = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::CatchLaunchClick {
+        wait,
+        clicks: &clicks,
+        found: &mut found,
+    });
+    found
+}
+
+/// # Safety
+/// Main thread only, inside an autorelease pool: calls `NSRunningApplication`
+/// and `NSApplication`.
+unsafe fn activate_process_impl(pid: i32) -> bool {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_pid: MsgSendPid = std::mem::transmute(objc_msgSend as *const ());
+    let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+    let activate: MsgSendActivate = std::mem::transmute(objc_msgSend as *const ());
+    let cls_running = objc_getClass(c"NSRunningApplication".as_ptr());
+    if cls_running.is_null() {
+        return false;
+    }
+    let target = msg_send_pid(
+        cls_running,
+        sel_registerName(c"runningApplicationWithProcessIdentifier:".as_ptr()),
+        pid,
+    );
+    if target.is_null() {
+        return false;
+    }
+    let cls_app = objc_getClass(c"NSApplication".as_ptr());
+    if !cls_app.is_null() {
+        let app = msg_send_0(cls_app, sel_registerName(c"sharedApplication".as_ptr()));
+        let sel_yield = sel_registerName(c"yieldActivationToApplication:".as_ptr());
+        if !app.is_null()
+            && responds(
+                app,
+                sel_registerName(c"respondsToSelector:".as_ptr()),
+                sel_yield,
+            )
+        {
+            msg_send_1(app, sel_yield, target);
+        }
+    }
+    // NSApplicationActivateAllWindows (1) | NSApplicationActivateIgnoringOtherApps (2)
+    activate(
+        target,
+        sel_registerName(c"activateWithOptions:".as_ptr()),
+        1 | 2,
+    )
+}
+
+/// Brings the running process `pid` forward instead of launching another copy.
+pub(crate) fn activate_process(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    matches!(
+        dispatch_macos_notification_native(NativeNotificationAction::ActivateProcess { pid }),
+        Ok(true)
+    )
+}
+
+/// # Safety
+/// Main thread only: `center` is a valid `UNUserNotificationCenter`.
+unsafe fn install_notification_delegate(center: *mut c_void) -> Result<()> {
+    let delegate = notification_delegate();
+    if delegate.is_null() {
+        bail!("Failed to create the notification delegate");
+    }
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    msg_send_1(center, sel_registerName(c"setDelegate:".as_ptr()), delegate);
+    Ok(())
 }
 
 /// Starts hearing which notification was clicked. Called while the application
@@ -396,6 +559,9 @@ unsafe fn dispatch_macos_notification_native_impl(
         if matches!(action, NativeNotificationAction::CheckBundle) {
             return Ok(true);
         }
+        if let NativeNotificationAction::ActivateProcess { pid } = action {
+            return Ok(activate_process_impl(pid));
+        }
 
         libc::dlopen(
             c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications".as_ptr(),
@@ -411,14 +577,22 @@ unsafe fn dispatch_macos_notification_native_impl(
         if center.is_null() {
             bail!("currentNotificationCenter returned nil");
         }
-        if matches!(action, NativeNotificationAction::WatchClicks) {
-            let delegate = notification_delegate();
-            if delegate.is_null() {
-                bail!("Failed to create the notification delegate");
+        match action {
+            NativeNotificationAction::WatchClicks => {
+                install_notification_delegate(center)?;
+                return Ok(true);
             }
-            let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
-            msg_send_1(center, sel_registerName(c"setDelegate:".as_ptr()), delegate);
-            return Ok(true);
+            NativeNotificationAction::CatchLaunchClick {
+                wait,
+                clicks,
+                found,
+            } => {
+                return catch_launch_click_impl(center, wait, clicks, found);
+            }
+            NativeNotificationAction::CheckBundle
+            | NativeNotificationAction::ActivateProcess { .. } => unreachable!(),
+            NativeNotificationAction::RequestAuthorization
+            | NativeNotificationAction::Send { .. } => {}
         }
 
         let sel_request_auth =
@@ -441,7 +615,10 @@ unsafe fn dispatch_macos_notification_native_impl(
         );
 
         match action {
-            NativeNotificationAction::CheckBundle | NativeNotificationAction::WatchClicks => {
+            NativeNotificationAction::CheckBundle
+            | NativeNotificationAction::WatchClicks
+            | NativeNotificationAction::CatchLaunchClick { .. }
+            | NativeNotificationAction::ActivateProcess { .. } => {
                 unreachable!()
             }
             NativeNotificationAction::RequestAuthorization => Ok(true),
@@ -463,7 +640,13 @@ unsafe fn dispatch_macos_notification_native_impl(
 }
 
 fn dispatch_macos_notification_native(action: NativeNotificationAction<'_>) -> Result<bool> {
-    // SAFETY: Interacts with macOS UserNotifications Objective-C runtime via FFI within an autorelease pool.
+    // SAFETY: Interacts with macOS UserNotifications and AppKit Objective-C
+    // runtime via FFI within an autorelease pool. `CatchLaunchClick` and
+    // `ActivateProcess` run only on the main thread from `main()` before
+    // `eframe` opens a window; every class and object is checked for nil before
+    // it is messaged, `yieldActivationToApplication:` is guarded by
+    // `respondsToSelector:`, and each `objc_msgSend` cast matches its
+    // selector's signature (`f64`, `usize`, `bool`, `pid_t`).
     unsafe { dispatch_macos_notification_native_impl(action) }
 }
 
