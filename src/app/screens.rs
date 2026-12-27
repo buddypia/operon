@@ -4751,7 +4751,7 @@ impl OperonApp {
                 match section {
                     SettingsSection::Appearance => self.ui_settings_appearance(ui, palette),
                     SettingsSection::Agents => self.ui_settings_agents(ui, palette),
-                    SettingsSection::Notifications => self.ui_settings_notifications(ui),
+                    SettingsSection::Notifications => self.ui_settings_notifications(ui, palette),
                     SettingsSection::Data => self.ui_settings_data(ui),
                     SettingsSection::Keys => self.ui_settings_keys(ui, palette),
                     SettingsSection::Remote => self.ui_settings_remote(ui, palette),
@@ -5067,7 +5067,7 @@ impl OperonApp {
         self.ui_hooks_setup_card(ui, palette, &tools);
     }
 
-    fn ui_settings_notifications(&mut self, ui: &mut egui::Ui) {
+    fn ui_settings_notifications(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let previous_notifications_enabled = self.store.notifications_enabled;
         if ui
             .checkbox(
@@ -5081,6 +5081,45 @@ impl OperonApp {
             } else if self.store.notifications_enabled {
                 request_notification_authorization();
             }
+        }
+        if !self.store.notifications_enabled {
+            return;
+        }
+        // macOS keeps a switch of its own, and drops what is sent while that
+        // one is off without a word to the person (change 409).
+        ui.add_space(SPACE_SM);
+        if self.notification_permission == Some(false) {
+            // Back from System Settings, the answer may be another one.
+            let returned = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::WindowFocused(true)))
+            });
+            if returned {
+                request_notification_authorization();
+            }
+            banner(ui, palette, ICON_ATTENTION, palette.warning, |ui| {
+                ui.label(tr(
+                    "macOS が Operon の通知を許可していないため、通知は表示されません。",
+                ));
+            });
+            ui.add_space(SPACE_SM);
+        } else {
+            ui.label(
+                RichText::new(tr(
+                    "通知が表示されないときは、macOS のシステム設定で Operon の通知を許可してください。",
+                ))
+                .small()
+                .weak(),
+            );
+        }
+        if icon_text_button(ui, ICON_OPEN_EXTERNAL, tr("macOS の通知設定を開く")).clicked()
+        {
+            let url = notification_settings_url(channel());
+            self.request_system_action(tr("macOS の通知設定を開く"), move || {
+                open_url(&url)
+            });
         }
     }
 
@@ -9394,4 +9433,15 @@ impl OperonApp {
         self.arena_mode_enabled = false;
         self.request_worktrees(project);
     }
+}
+
+/// The page of System Settings that holds the notification switch of this
+/// install. The pane's name is the one from before macOS 13, which later
+/// versions still answer to.
+pub(crate) fn notification_settings_url(channel: Channel) -> String {
+    let bundle = match channel {
+        Channel::Stable => "local.operon",
+        Channel::Dev => "local.operon.dev",
+    };
+    format!("x-apple.systempreferences:com.apple.preference.notifications?id={bundle}")
 }

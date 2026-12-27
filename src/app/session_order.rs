@@ -1246,6 +1246,25 @@ impl OperonApp {
         self.open_waiting_session(session_id);
     }
 
+    /// Takes in what macOS answers about notifications. A refusal is said once,
+    /// and again after a permission that was taken back; it waits for a notice
+    /// that is already up.
+    pub(crate) fn track_notification_permission(&mut self, answer: Option<bool>) {
+        self.notification_permission = answer;
+        if answer != Some(false) {
+            self.notification_refusal_told = false;
+        } else if self.store.notifications_enabled
+            && !self.notification_refusal_told
+            && self.notice.is_none()
+        {
+            self.notification_refusal_told = true;
+            self.notice = Some(
+                tr("macOS が Operon の通知を許可していないため、通知は表示されません。設定 → 通知 から許可できます。")
+                    .to_owned(),
+            );
+        }
+    }
+
     /// What a pinned row says under its project line: the words that ended the
     /// agent's turn, or that it is waiting on a permission or an answer.
     pub(crate) fn session_attention_line(&self, session_id: Uuid) -> Option<&str> {
