@@ -442,12 +442,18 @@ notification opens that session's terminal.
   CREDENTIAL, or COOKIE, `Bearer` and `Basic` values, credentials in URLs, and
   common token prefixes. This is not a guarantee: `-pSECRET`, `-p secret`, and
   quoted values with spaces are shown as they are.
-- The toolbar shows the remaining quota of each account as a small chip: the
-  percentage left in its tightest window and the time until that window resets.
-  Hover for every window. As many chips are drawn as fit, six at most; the rest become **+N**. A
-  chip turns amber at 20% left and red at 10%. Operon makes no request for it: it
-  reads what Claude Code, Codex, and Antigravity already write on this Mac.
-  OpenCode and Grok Build report nothing and show **—**.
+- The toolbar shows the remaining quota of each account as a small chip with
+  its vendor icon and semantic icons for windows, resets, tokens, cache, cost,
+  and plan. When room allows, it shows both the 5-hour and 7-day windows
+  (including the weekly reset's local weekday and clock time) or, for
+  single-window and Codex Business accounts, local token totals beside the
+  window or plan. In a narrower window chips step down cleanly before any that
+  do not fit become **+N**, and clicking a chip opens the detail popover with
+  every bucket and local token breakdown. A chip turns amber at 20% left and
+  red at 10%. Operon makes no external request for it: it passively reads what
+  Claude Code and Antigravity pass through their status line and what Codex
+  writes into local rollout logs. OpenCode and Grok Build report nothing and
+  show **—**.
 - For Claude Code and Codex sessions, a runtime meter shows context use, the
   prompt-cache hit rate, and an estimated API cost. **Home** compares the last
   seven days.

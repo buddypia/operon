@@ -45,6 +45,7 @@ pub(crate) fn plan_usage_cache_path(data_file: &Path) -> PathBuf {
 }
 
 pub(crate) fn load_plan_usage_cache(data_file: &Path) -> HashMap<UsageOwner, (RateLimits, u64)> {
+    warm_local_timezone();
     let path = plan_usage_cache_path(data_file);
     let Ok(file) = fs::File::open(&path) else {
         return HashMap::new();

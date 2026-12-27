@@ -133685,6 +133685,170 @@ fn usage_merge_rate_limits_keeps_unexpired_weekly_and_parses_extra_claude_bucket
         ["seven_day"]
     );
 
+    // Partial incoming.buckets updates matching key while preserving unexpired sibling buckets.
+    let existing_buckets = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 10.0,
+            resets_at: Some(current + 3600),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 20.0,
+            resets_at: Some(current + 5 * 86_400),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 10.0,
+                    resets_at: Some(current + 3600),
+                },
+            },
+            QuotaBucket {
+                key: "gemini-weekly".to_owned(),
+                label: "7d".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 20.0,
+                    resets_at: Some(current + 5 * 86_400),
+                },
+            },
+        ],
+        plan_tier: Some("Google AI Ultra".to_owned()),
+    };
+    let merged_partial_bucket = crate::account_usage::merge_rate_limits(
+        Some(&existing_buckets),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 33.0,
+                resets_at: Some(current + 3000),
+            }),
+            seven_day: None,
+            buckets: vec![QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 33.0,
+                    resets_at: Some(current + 3000),
+                },
+            }],
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(merged_partial_bucket.buckets.len(), 2);
+    assert_eq!(
+        merged_partial_bucket
+            .buckets
+            .iter()
+            .find(|b| b.key == "gemini-5h")
+            .unwrap()
+            .window
+            .used_percent,
+        33.0
+    );
+    assert_eq!(
+        merged_partial_bucket
+            .buckets
+            .iter()
+            .find(|b| b.key == "gemini-weekly")
+            .unwrap()
+            .window
+            .used_percent,
+        20.0
+    );
+
+    // A plain top-level five_hour/seven_day update syncs matching bucket windows
+    // without leaving stale percentages inside preserved buckets.
+    let existing_named = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 12.0,
+            resets_at: Some(current + 3600),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 39.0,
+            resets_at: Some(current + 5 * 86_400),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "five_hour".to_owned(),
+                label: "5h".to_owned(),
+                pool: None,
+                window: UsageWindow {
+                    used_percent: 12.0,
+                    resets_at: Some(current + 3600),
+                },
+            },
+            QuotaBucket {
+                key: "seven_day".to_owned(),
+                label: "7d".to_owned(),
+                pool: None,
+                window: UsageWindow {
+                    used_percent: 39.0,
+                    resets_at: Some(current + 5 * 86_400),
+                },
+            },
+            QuotaBucket {
+                key: "seven_day_sonnet".to_owned(),
+                label: "7d".to_owned(),
+                pool: Some("Sonnet".to_owned()),
+                window: UsageWindow {
+                    used_percent: 18.0,
+                    resets_at: Some(current + 5 * 86_400),
+                },
+            },
+        ],
+        plan_tier: None,
+    };
+    let synced = crate::account_usage::merge_rate_limits(
+        Some(&existing_named),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 55.0,
+                resets_at: Some(current + 2400),
+            }),
+            seven_day: Some(UsageWindow {
+                used_percent: 44.0,
+                resets_at: Some(current + 4 * 86_400),
+            }),
+            buckets: Vec::new(),
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(
+        synced
+            .buckets
+            .iter()
+            .find(|b| b.key == "five_hour")
+            .unwrap()
+            .window
+            .used_percent,
+        55.0
+    );
+    assert_eq!(
+        synced
+            .buckets
+            .iter()
+            .find(|b| b.key == "seven_day")
+            .unwrap()
+            .window
+            .used_percent,
+        44.0
+    );
+    assert_eq!(
+        synced
+            .buckets
+            .iter()
+            .find(|b| b.key == "seven_day_sonnet")
+            .unwrap()
+            .window
+            .used_percent,
+        18.0
+    );
+
     // Expired seven_day is dropped on a partial update.
     let expired_existing = RateLimits {
         seven_day: Some(UsageWindow {
@@ -133911,6 +134075,26 @@ fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly
                 "wide strip left {} must stay right of tab {}",
                 strip.left(),
                 tab.right()
+            );
+        }
+
+        // Medium 1280px width still displays both 5h and 7d windows cleanly clear of tabs.
+        let (med, med_strip) = run_at(1280.0);
+        assert!(
+            !drawn_text_rects(&med, |t| t == ICON_WINDOW_5H).is_empty(),
+            "1280px topbar keeps 5h window icon"
+        );
+        assert!(
+            drawn_text_rects(&med, |t| t == ICON_WINDOW_7D).len() >= 2,
+            "1280px topbar keeps weekly window icons for Antigravity and Claude"
+        );
+        let tab_med = drawn_text_rect(&med, |t| t == sessions_tab).expect("sessions tab");
+        if let Some(strip) = med_strip {
+            assert!(
+                strip.left() > tab_med.right(),
+                "1280px strip left {} must stay right of tab {}",
+                strip.left(),
+                tab_med.right()
             );
         }
 

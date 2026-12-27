@@ -135,19 +135,25 @@ pub(crate) fn merge_rate_limits(
     let seven_day = incoming
         .seven_day
         .or_else(|| existing.and_then(|e| e.seven_day).filter(|w| unexpired(*w)));
-    let buckets = if !incoming.buckets.is_empty() {
-        incoming.buckets
-    } else {
-        existing
-            .map(|e| {
-                e.buckets
-                    .iter()
-                    .filter(|b| unexpired(b.window))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    let mut buckets = incoming.buckets;
+    if let Some(existing) = existing {
+        for bucket in &existing.buckets {
+            if unexpired(bucket.window) && !buckets.iter().any(|b| b.key == bucket.key) {
+                buckets.push(bucket.clone());
+            }
+        }
+    }
+    for bucket in &mut buckets {
+        if bucket.key == "five_hour" {
+            if let Some(window) = incoming.five_hour {
+                bucket.window = window;
+            }
+        } else if bucket.key == "seven_day" {
+            if let Some(window) = incoming.seven_day {
+                bucket.window = window;
+            }
+        }
+    }
     let plan_tier = incoming
         .plan_tier
         .or_else(|| existing.and_then(|e| e.plan_tier.clone()));
@@ -604,7 +610,7 @@ impl OperonApp {
         }
         let current = now();
         let screen = ctx.content_rect();
-        let width = 440.0_f32.min((screen.width() - SPACE_LG * 2.0).max(240.0));
+        let width = 460.0_f32.min((screen.width() - SPACE_LG * 2.0).max(240.0));
         let max_height = (screen.height() - TOOLBAR_HEIGHT - SPACE_XL).clamp(240.0, 560.0);
         let anchor = self.usage_strip_rect;
         let x = match anchor {
@@ -1145,21 +1151,16 @@ fn popover_window_row(
                 .size(12.0)
                 .color(palette.text),
         );
-        ui.label(
-            RichText::new(tf!(
-                "残り {p0}%（使用 {p1}%）",
-                p0 = remaining.round(),
-                p1 = used.round()
-            ))
-            .size(12.0)
-            .strong()
-            .color(ink),
-        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
-                RichText::new(reset_text)
-                    .size(11.5)
-                    .color(palette.text_faint),
+                RichText::new(tf!(
+                    "残り {p0}%（使用 {p1}%）",
+                    p0 = remaining.round(),
+                    p1 = used.round()
+                ))
+                .size(12.0)
+                .strong()
+                .color(ink),
             );
         });
     });
@@ -1174,7 +1175,12 @@ fn popover_window_row(
         );
         painter.rect_filled(filled, egui::CornerRadius::same(3), ink);
     }
-    ui.add_space(2.0);
+    ui.label(
+        RichText::new(reset_text)
+            .size(11.5)
+            .color(palette.text_faint),
+    );
+    ui.add_space(SPACE_XS);
 }
 
 fn popover_token_row(
@@ -1458,10 +1464,10 @@ impl UsageChip {
                     push_window(&mut parts, 1, w7, false, 0.0, false, true);
                 }
                 (Some(w5), None) => {
-                    push_window(&mut parts, 0, w5, true, 12.0, true, true);
+                    push_window(&mut parts, 0, w5, true, 12.0, false, true);
                 }
                 (None, Some(w7)) => {
-                    push_window(&mut parts, 1, w7, true, 12.0, true, true);
+                    push_window(&mut parts, 1, w7, true, 12.0, false, true);
                 }
                 (None, None) if entry.is_api => {
                     parts.push(layout("API".to_owned(), palette.text_muted));

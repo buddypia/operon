@@ -1,6 +1,6 @@
 # Verification obligations for change 411 (weekly reset schedules and semantic/vendor usage icons).
 # Digest is written exclusively by `python3 scripts/change.py verify`.
-digest: "1f072e955738ea41"
+digest: "d5d13ed927d4c85c"
 
 obligations:
   - F1 empirical-test :: cargo test --locked usage_weekly_reset_tzif_parser_and_clock_formatting

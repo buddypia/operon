@@ -565,9 +565,19 @@ fn weekday_clock_detailed(weekday: u8, month: u32, day: u32, time: &str) -> Stri
 
 /// Compact local reset time for a toolbar chip: `18:00` today, `金 14:00` /
 /// `Fri 14:00` / `금 14:00` within 7 days, or `1/4 14:00` further out.
+#[cfg(test)]
 pub(crate) fn format_reset_clock_compact(resets_at: u64, current: u64, offset_secs: i32) -> String {
-    let (cy, cm, cd, _, _, _) = local_datetime(current, offset_secs);
-    let (ry, rm, rd, rw, rh, rmin) = local_datetime(resets_at, offset_secs);
+    format_reset_clock_compact_offsets(resets_at, current, offset_secs, offset_secs)
+}
+
+fn format_reset_clock_compact_offsets(
+    resets_at: u64,
+    current: u64,
+    current_offset_secs: i32,
+    reset_offset_secs: i32,
+) -> String {
+    let (cy, cm, cd, _, _, _) = local_datetime(current, current_offset_secs);
+    let (ry, rm, rd, rw, rh, rmin) = local_datetime(resets_at, reset_offset_secs);
     let time = format!("{rh:02}:{rmin:02}");
     if (cy, cm, cd) == (ry, rm, rd) && resets_at.saturating_sub(current) < 86_400 {
         time
@@ -580,13 +590,23 @@ pub(crate) fn format_reset_clock_compact(resets_at: u64, current: u64, offset_se
 
 /// Detailed local reset date/clock for popovers and tooltips: `18:00` today,
 /// otherwise `1/2(金) 14:00` / `1/2 Fri 14:00` / `1/2(금) 14:00`.
+#[cfg(test)]
 pub(crate) fn format_reset_clock_detailed(
     resets_at: u64,
     current: u64,
     offset_secs: i32,
 ) -> String {
-    let (cy, cm, cd, _, _, _) = local_datetime(current, offset_secs);
-    let (ry, rm, rd, rw, rh, rmin) = local_datetime(resets_at, offset_secs);
+    format_reset_clock_detailed_offsets(resets_at, current, offset_secs, offset_secs)
+}
+
+fn format_reset_clock_detailed_offsets(
+    resets_at: u64,
+    current: u64,
+    current_offset_secs: i32,
+    reset_offset_secs: i32,
+) -> String {
+    let (cy, cm, cd, _, _, _) = local_datetime(current, current_offset_secs);
+    let (ry, rm, rd, rw, rh, rmin) = local_datetime(resets_at, reset_offset_secs);
     let time = format!("{rh:02}:{rmin:02}");
     if (cy, cm, cd) == (ry, rm, rd) && resets_at.saturating_sub(current) < 86_400 {
         time
@@ -599,7 +619,10 @@ pub(crate) fn format_reset_clock_detailed(
 /// timezone when available, falling back to relative duration.
 pub(crate) fn format_weekly_reset_chip(resets_at: u64, current: u64) -> String {
     match local_tz_offset_at(resets_at) {
-        Some(offset) => format_reset_clock_compact(resets_at, current, offset),
+        Some(reset_offset) => {
+            let current_offset = local_tz_offset_at(current).unwrap_or(reset_offset);
+            format_reset_clock_compact_offsets(resets_at, current, current_offset, reset_offset)
+        }
         None => time_until_compact_from(resets_at, current),
     }
 }
@@ -609,11 +632,19 @@ pub(crate) fn format_weekly_reset_chip(resets_at: u64, current: u64) -> String {
 pub(crate) fn format_reset_with_clock(resets_at: u64, current: u64) -> String {
     let countdown = time_until_detailed_from(resets_at, current);
     match local_tz_offset_at(resets_at) {
-        Some(offset) => format!(
-            "{} · {}",
-            format_reset_clock_detailed(resets_at, current, offset),
-            countdown
-        ),
+        Some(reset_offset) => {
+            let current_offset = local_tz_offset_at(current).unwrap_or(reset_offset);
+            format!(
+                "{} · {}",
+                format_reset_clock_detailed_offsets(
+                    resets_at,
+                    current,
+                    current_offset,
+                    reset_offset,
+                ),
+                countdown
+            )
+        }
         None => tf!("{p0}でリセット", p0 = countdown),
     }
 }

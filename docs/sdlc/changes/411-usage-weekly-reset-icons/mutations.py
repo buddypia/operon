@@ -37,6 +37,12 @@ MUTATIONS = {
         "                    push_window(&mut parts, 0, w5, true, 14.0, false, true);",
         "usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly",
     ),
+    "merge-leaves-stale-bucket-window": (
+        ROOT / "src/app/account_usage.rs",
+        "        if bucket.key == \"five_hour\" {",
+        "        if false {",
+        "usage_merge_rate_limits_keeps_unexpired_weekly_and_parses_extra_claude_buckets",
+    ),
 }
 
 sys.dont_write_bytecode = True

@@ -254,9 +254,12 @@ impl OperonApp {
                     .color(palette.text_strong),
                 );
                 ui.label(
-                    RichText::new(tr("ローカルログ集計（API 単価換算）"))
-                        .size(11.5)
-                        .color(palette.text_muted),
+                    RichText::new(format!(
+                        "{ICON_LOCAL_SAFE} {}",
+                        tr("ローカルログ集計（API 単価換算）")
+                    ))
+                    .size(11.5)
+                    .color(palette.text_muted),
                 );
             });
             ui.add_space(SPACE_XS);
