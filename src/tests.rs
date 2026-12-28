@@ -16562,7 +16562,9 @@ pub(crate) fn runtime_381_claude_starts_the_hook_itself() {
     let data_file = root.join("this install").join("store-v2.json");
     let claude_root = claude_config_root(&root.join("home"));
     fs::create_dir_all(&claude_root).unwrap();
-    let socket = hook_socket_path(&data_file);
+    // Beside the installs rather than in one: macOS caps a socket's path at
+    // 103 bytes, and the temporary directory already spends most of them.
+    let socket = root.join("hook.sock");
     let (_listener, events) = HookListener::bind(&socket, None).unwrap();
     write_hook_runtime(&data_file, &socket, &[CliProvider::Claude]).unwrap();
     let handler_of = |event: &str| {
