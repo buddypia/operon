@@ -95,7 +95,9 @@ final class TerminalSelectableTextView: UITextView {
     var allowsPaste = false
     var onCopy: ((String) -> Void)?
     var onPaste: ((String) -> Void)?
+    var suppressesAutomaticScrollToVisible = false
     private var lastLayoutSize: CGSize = .zero
+    private var unwrappedContentSize: CGSize?
 
     init() {
         let storage = NSTextStorage()
@@ -108,6 +110,7 @@ final class TerminalSelectableTextView: UITextView {
         isEditable = false
         isSelectable = true
         isScrollEnabled = true
+        isDirectionalLockEnabled = true
         alwaysBounceVertical = true
         backgroundColor = UIColor(OperonPalette.bgTerminal)
         tintColor = UIColor(OperonPalette.accent)
@@ -125,10 +128,53 @@ final class TerminalSelectableTextView: UITextView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override var contentSize: CGSize {
+        get { super.contentSize }
+        set {
+            if !textContainer.widthTracksTextView, let unwrapped = unwrappedContentSize {
+                super.contentSize = CGSize(
+                    width: max(bounds.width, unwrapped.width),
+                    height: max(bounds.height, unwrapped.height)
+                )
+            } else {
+                super.contentSize = newValue
+            }
+        }
+    }
+
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+        guard !suppressesAutomaticScrollToVisible else { return }
+        super.scrollRectToVisible(rect, animated: animated)
+    }
+
     override func layoutSubviews() {
+        let preservedX = contentOffset.x
+        let shouldPreserveX = !textContainer.widthTracksTextView && unwrappedContentSize != nil
         super.layoutSubviews()
-        if !textContainer.widthTracksTextView && bounds.size != lastLayoutSize {
-            updateUnwrappedContentSize()
+        if !textContainer.widthTracksTextView {
+            if bounds.size != lastLayoutSize || unwrappedContentSize == nil {
+                updateUnwrappedContentSize()
+            } else if let unwrapped = unwrappedContentSize {
+                let enforced = CGSize(
+                    width: max(bounds.width, unwrapped.width),
+                    height: max(bounds.height, unwrapped.height)
+                )
+                if abs(super.contentSize.width - enforced.width) > 0.5
+                    || abs(super.contentSize.height - enforced.height) > 0.5
+                {
+                    super.contentSize = enforced
+                }
+            }
+            if shouldPreserveX && !isTracking && !isDragging && !isDecelerating {
+                let target = resolvedOffset(
+                    saved: CGPoint(x: preservedX, y: contentOffset.y),
+                    wrapLines: false,
+                    followBottom: false
+                )
+                if abs(contentOffset.x - target.x) > 0.5 {
+                    super.setContentOffset(CGPoint(x: target.x, y: contentOffset.y), animated: false)
+                }
+            }
         }
     }
 
@@ -167,29 +213,62 @@ final class TerminalSelectableTextView: UITextView {
         onPaste?(text)
     }
 
+    func clearUnwrappedContentSize() {
+        unwrappedContentSize = nil
+    }
+
     func updateUnwrappedContentSize() {
         lastLayoutSize = bounds.size
-        guard !textContainer.widthTracksTextView else { return }
+        guard !textContainer.widthTracksTextView else {
+            unwrappedContentSize = nil
+            return
+        }
         layoutManager.ensureLayout(for: textContainer)
         let used = layoutManager.usedRect(for: textContainer)
         let width = max(bounds.width, ceil(used.maxX) + textContainerInset.left + textContainerInset.right)
         let height = max(bounds.height, ceil(used.maxY) + textContainerInset.top + textContainerInset.bottom)
         let next = CGSize(width: width, height: height)
-        if abs(contentSize.width - next.width) > 0.5 || abs(contentSize.height - next.height) > 0.5 {
-            contentSize = next
+        unwrappedContentSize = next
+        if abs(super.contentSize.width - next.width) > 0.5 || abs(super.contentSize.height - next.height) > 0.5 {
+            super.contentSize = next
         }
     }
 
-    func scrollToBottom(animated: Bool) {
+    func resolvedOffset(
+        saved: CGPoint,
+        wrapLines: Bool,
+        followBottom: Bool,
+        resetHorizontal: Bool = false
+    ) -> CGPoint {
+        let resolved = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: Double(saved.x), y: Double(saved.y)),
+            contentWidth: Double(contentSize.width),
+            contentHeight: Double(contentSize.height),
+            viewportWidth: Double(bounds.width),
+            viewportHeight: Double(bounds.height),
+            insetLeft: Double(adjustedContentInset.left),
+            insetRight: Double(adjustedContentInset.right),
+            insetTop: Double(adjustedContentInset.top),
+            insetBottom: Double(adjustedContentInset.bottom),
+            wrapLines: wrapLines,
+            followBottom: followBottom,
+            resetHorizontal: resetHorizontal
+        )
+        return CGPoint(x: resolved.x, y: resolved.y)
+    }
+
+    func scrollToBottom(animated: Bool, preservingHorizontalOffset: CGFloat? = nil) {
         layoutManager.ensureLayout(for: textContainer)
         if !textContainer.widthTracksTextView {
             updateUnwrappedContentSize()
         }
-        let minOffsetY = -adjustedContentInset.top
-        let maxOffsetY = contentSize.height - bounds.height + adjustedContentInset.bottom
-        let targetY = max(minOffsetY, maxOffsetY)
-        if abs(contentOffset.y - targetY) > 1 {
-            setContentOffset(CGPoint(x: contentOffset.x, y: targetY), animated: animated)
+        let target = resolvedOffset(
+            saved: CGPoint(x: preservingHorizontalOffset ?? contentOffset.x, y: contentOffset.y),
+            wrapLines: textContainer.widthTracksTextView,
+            followBottom: true
+        )
+        if abs(contentOffset.x - target.x) > 1 || abs(contentOffset.y - target.y) > 1 {
+            setContentOffset(target, animated: animated)
         }
     }
 }
@@ -263,7 +342,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             fontSize: fontSize,
             wrapLines: wrapLines
         )
-        context.coordinator.apply(initial, to: textView, scrollToBottom: follow)
+        context.coordinator.apply(initial, to: textView, scrollToBottom: follow, resetHorizontal: true)
         return textView
     }
 
@@ -286,10 +365,11 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             coordinator.lastSessionId = sessionId
             coordinator.lastAlternateScreen = isAlternateScreen
             coordinator.lastClearTrigger = clearSelectionTrigger
+            coordinator.dragStartOffset = nil
             coordinator.scrollTracker.reset()
             coordinator.clearSelection(in: textView)
             coordinator.gate.reset(to: snapshot)
-            coordinator.apply(snapshot, to: textView, scrollToBottom: follow)
+            coordinator.apply(snapshot, to: textView, scrollToBottom: follow, resetHorizontal: true)
             coordinator.lastFollow = follow
             return
         }
@@ -311,9 +391,18 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             return
         }
 
-        if let next = coordinator.gate.receive(snapshot) {
+        var staleScrollFlush: TerminalRenderSnapshot?
+        if coordinator.gate.isScrolling
+            && !textView.isDragging
+            && !textView.isDecelerating
+            && !textView.isTracking
+        {
+            coordinator.dragStartOffset = nil
+            staleScrollFlush = coordinator.gate.setScrolling(false)
+        }
+        if let next = coordinator.gate.receive(snapshot) ?? staleScrollFlush {
             coordinator.apply(next, to: textView, scrollToBottom: follow)
-        } else if follow && !coordinator.lastFollow && !coordinator.gate.isSelecting {
+        } else if follow && !coordinator.lastFollow && !coordinator.gate.isPaused {
             textView.scrollToBottom(animated: true)
         }
         coordinator.lastFollow = follow
@@ -327,6 +416,8 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         var lastAlternateScreen: Bool
         var lastClearTrigger: Int
         var lastFollow: Bool
+        var dragStartOffset: TerminalScrollOffset?
+        private var applyGeneration: UInt64 = 0
         private var hadSelectionBeforeTap = false
         private var pinchBaseFontSize: Double?
         private var isUpdatingProgrammatically = false
@@ -341,17 +432,40 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         }
 
         func clearSelection(in textView: TerminalSelectableTextView) {
+            let savedOffset = textView.contentOffset
             isUpdatingProgrammatically = true
+            textView.suppressesAutomaticScrollToVisible = true
+            defer {
+                textView.suppressesAutomaticScrollToVisible = false
+                isUpdatingProgrammatically = false
+            }
             textView.selectedRange = NSRange(location: 0, length: 0)
-            isUpdatingProgrammatically = false
+            if abs(textView.contentOffset.x - savedOffset.x) > 0.5
+                || abs(textView.contentOffset.y - savedOffset.y) > 0.5
+            {
+                textView.setContentOffset(savedOffset, animated: false)
+            }
             setSelectingBinding(false)
         }
 
-        func apply(_ snapshot: TerminalRenderSnapshot, to textView: TerminalSelectableTextView, scrollToBottom: Bool) {
+        func apply(
+            _ snapshot: TerminalRenderSnapshot,
+            to textView: TerminalSelectableTextView,
+            scrollToBottom: Bool,
+            resetHorizontal: Bool = false
+        ) {
+            applyGeneration &+= 1
+            let generation = applyGeneration
             isUpdatingProgrammatically = true
-            defer { isUpdatingProgrammatically = false }
+            textView.suppressesAutomaticScrollToVisible = true
+            defer {
+                textView.suppressesAutomaticScrollToVisible = false
+                isUpdatingProgrammatically = false
+            }
 
+            let savedOffset = textView.contentOffset
             if snapshot.wrapLines {
+                textView.clearUnwrappedContentSize()
                 textView.textContainer.widthTracksTextView = true
                 textView.textContainer.size = CGSize(
                     width: max(1, textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right),
@@ -368,9 +482,9 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                 textView.alwaysBounceHorizontal = true
             }
 
-            let savedOffset = textView.contentOffset
+            let built: NSAttributedString
             if snapshot.lines.isEmpty {
-                textView.attributedText = NSAttributedString(
+                built = NSAttributedString(
                     string: snapshot.placeholder,
                     attributes: [
                         .font: UIFont.monospacedSystemFont(ofSize: CGFloat(snapshot.fontSize), weight: .regular),
@@ -378,25 +492,56 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                     ]
                 )
             } else {
-                textView.attributedText = TerminalAttributedText.build(
+                built = TerminalAttributedText.build(
                     lines: snapshot.lines,
                     fontSize: CGFloat(snapshot.fontSize)
                 )
             }
 
+            if textView.selectedRange != NSRange(location: 0, length: 0) {
+                textView.selectedRange = NSRange(location: 0, length: 0)
+            }
+            textView.textStorage.beginEditing()
+            textView.textStorage.setAttributedString(built)
+            textView.textStorage.endEditing()
+
             if !snapshot.wrapLines {
                 textView.updateUnwrappedContentSize()
+            } else {
+                textView.layoutManager.ensureLayout(for: textView.textContainer)
+            }
+
+            let target = textView.resolvedOffset(
+                saved: savedOffset,
+                wrapLines: snapshot.wrapLines,
+                followBottom: scrollToBottom,
+                resetHorizontal: resetHorizontal
+            )
+            if abs(textView.contentOffset.x - target.x) > 0.5
+                || abs(textView.contentOffset.y - target.y) > 0.5
+            {
+                textView.setContentOffset(target, animated: false)
             }
 
             if scrollToBottom {
+                let preservedX = snapshot.wrapLines ? nil : target.x
                 DispatchQueue.main.async { [weak textView] in
-                    guard let textView, !self.gate.isSelecting, self.parent.follow else { return }
+                    guard let textView,
+                          self.applyGeneration == generation,
+                          !self.gate.isPaused,
+                          self.parent.follow,
+                          !textView.isTracking,
+                          !textView.isDragging,
+                          !textView.isDecelerating
+                    else { return }
                     self.isUpdatingProgrammatically = true
-                    textView.scrollToBottom(animated: false)
-                    self.isUpdatingProgrammatically = false
+                    textView.suppressesAutomaticScrollToVisible = true
+                    defer {
+                        textView.suppressesAutomaticScrollToVisible = false
+                        self.isUpdatingProgrammatically = false
+                    }
+                    textView.scrollToBottom(animated: false, preservingHorizontalOffset: preservedX)
                 }
-            } else {
-                textView.setContentOffset(savedOffset, animated: false)
             }
         }
 
@@ -433,11 +578,49 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             return UIMenu(children: suggestedActions + [pasteAction])
         }
 
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            applyGeneration &+= 1
+            dragStartOffset = TerminalScrollOffset(
+                x: Double(scrollView.contentOffset.x),
+                y: Double(scrollView.contentOffset.y)
+            )
+            _ = gate.setScrolling(true)
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                finishUserScroll(in: scrollView)
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            finishUserScroll(in: scrollView)
+        }
+
+        private func finishUserScroll(in scrollView: UIScrollView) {
+            dragStartOffset = nil
+            guard let pending = gate.setScrolling(false),
+                  let terminal = scrollView as? TerminalSelectableTextView
+            else { return }
+            apply(pending, to: terminal, scrollToBottom: parent.follow)
+        }
+
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !isUpdatingProgrammatically,
                   !gate.isSelecting,
                   scrollView.isDragging || scrollView.isTracking
             else { return }
+            if let dragStartOffset,
+               TerminalScrollOffset.isHorizontalDrag(
+                   from: dragStartOffset,
+                   to: TerminalScrollOffset(
+                       x: Double(scrollView.contentOffset.x),
+                       y: Double(scrollView.contentOffset.y)
+                   )
+               )
+            {
+                return
+            }
             let insetTop = Double(scrollView.adjustedContentInset.top)
             let insetBottom = Double(scrollView.adjustedContentInset.bottom)
             let viewportHeight = Double(scrollView.bounds.height) - insetTop - insetBottom
@@ -466,6 +649,11 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                 }
             case .remoteScroll(let notches):
                 if parent.canRemoteScroll {
+                    if let terminal = scrollView as? TerminalSelectableTextView,
+                       let pending = gate.setScrolling(false)
+                    {
+                        apply(pending, to: terminal, scrollToBottom: false)
+                    }
                     let callback = parent.onRemoteScroll
                     DispatchQueue.main.async {
                         callback(notches)

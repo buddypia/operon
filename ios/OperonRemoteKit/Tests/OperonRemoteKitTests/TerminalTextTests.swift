@@ -394,4 +394,152 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertFalse(gate.isSelecting)
         XCTAssertNil(gate.setSelecting(false))
     }
+
+    func testTerminalScrollOffsetPreservesAndClampsHorizontalPosition() {
+        // Live frame with followBottom keeps horizontal pan while snapping y to bottom.
+        let followed = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 260, y: 0),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 0,
+            insetRight: 0,
+            insetTop: 0,
+            insetBottom: 20,
+            wrapLines: false,
+            followBottom: true
+        )
+        XCTAssertEqual(followed, TerminalScrollOffset(x: 260, y: 620))
+
+        // Shrinking content clamps horizontal offset to the new maxX.
+        let clampedRight = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 260, y: 100),
+            contentWidth: 500,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 0,
+            insetRight: 10,
+            insetTop: 0,
+            insetBottom: 0,
+            wrapLines: false,
+            followBottom: true
+        )
+        XCTAssertEqual(clampedRight, TerminalScrollOffset(x: 120, y: 600))
+
+        // Negative rubber-band x clamps to -insetLeft.
+        let clampedLeft = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: -40, y: 50),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 16,
+            insetRight: 0,
+            insetTop: 0,
+            insetBottom: 0,
+            wrapLines: false,
+            followBottom: true
+        )
+        XCTAssertEqual(clampedLeft, TerminalScrollOffset(x: -16, y: 600))
+
+        // Wrapping enabled resets x to -insetLeft.
+        let wrapped = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 260, y: 50),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 12,
+            insetRight: 0,
+            insetTop: 0,
+            insetBottom: 0,
+            wrapLines: true,
+            followBottom: true
+        )
+        XCTAssertEqual(wrapped, TerminalScrollOffset(x: -12, y: 600))
+
+        // Session switch resetHorizontal resets x to -insetLeft.
+        let switched = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 260, y: 50),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 8,
+            insetRight: 0,
+            insetTop: 0,
+            insetBottom: 0,
+            wrapLines: false,
+            followBottom: true,
+            resetHorizontal: true
+        )
+        XCTAssertEqual(switched, TerminalScrollOffset(x: -8, y: 600))
+
+        // Non-following mode preserves both x and y clamped.
+        let paused = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 240, y: 310),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            wrapLines: false,
+            followBottom: false
+        )
+        XCTAssertEqual(paused, TerminalScrollOffset(x: 240, y: 310))
+
+        // Horizontal drag discrimination.
+        XCTAssertTrue(
+            TerminalScrollOffset.isHorizontalDrag(
+                from: TerminalScrollOffset(x: 0, y: 0),
+                to: TerminalScrollOffset(x: 40, y: 12)
+            )
+        )
+        XCTAssertFalse(
+            TerminalScrollOffset.isHorizontalDrag(
+                from: TerminalScrollOffset(x: 200, y: 0),
+                to: TerminalScrollOffset(x: 205, y: -40)
+            )
+        )
+        XCTAssertFalse(
+            TerminalScrollOffset.isHorizontalDrag(
+                from: TerminalScrollOffset(x: 0, y: 0),
+                to: TerminalScrollOffset(x: 4, y: 1)
+            )
+        )
+    }
+
+    func testSelectionUpdateGateDefersUpdatesDuringActiveScroll() {
+        var gate = SelectionUpdateGate(initial: "v1")
+        XCTAssertNil(gate.setScrolling(true))
+        XCTAssertTrue(gate.isScrolling)
+        XCTAssertTrue(gate.isPaused)
+
+        XCTAssertNil(gate.receive("v2"))
+        XCTAssertNil(gate.receive("v3"))
+        XCTAssertEqual(gate.displayed, "v1")
+
+        XCTAssertEqual(gate.setScrolling(false), "v3")
+        XCTAssertEqual(gate.displayed, "v3")
+        XCTAssertFalse(gate.isPaused)
+        XCTAssertNil(gate.setScrolling(false))
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.setScrolling(true))
+        XCTAssertNil(gate.receive("v4"))
+        XCTAssertNil(gate.setScrolling(false))
+        XCTAssertTrue(gate.isPaused)
+        XCTAssertEqual(gate.displayed, "v3")
+        XCTAssertEqual(gate.setSelecting(false), "v4")
+        XCTAssertFalse(gate.isPaused)
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.setScrolling(true))
+        gate.reset(to: "fresh")
+        XCTAssertFalse(gate.isSelecting)
+        XCTAssertFalse(gate.isScrolling)
+        XCTAssertFalse(gate.isPaused)
+        XCTAssertEqual(gate.displayed, "fresh")
+    }
 }
