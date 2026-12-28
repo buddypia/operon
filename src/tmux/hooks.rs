@@ -3331,6 +3331,7 @@ pub(crate) struct HookReading {
     pub(crate) last_message: Option<String>,
     pub(crate) session_id: Option<String>,
     pub(crate) transcript_path: Option<String>,
+    pub(crate) cwd: Option<PathBuf>,
     /// The CLI's id for the tool call a tool event is about.
     pub(crate) tool_use_id: Option<String>,
     /// The call itself — tool name and input — as a hash, for Claude: the one
@@ -3544,6 +3545,11 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
         last_message,
         session_id,
         transcript_path,
+        cwd: event
+            .cwd
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
         tool_use_id,
         tool_call,
         tool_finished,

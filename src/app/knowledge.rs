@@ -633,6 +633,7 @@ impl OperonApp {
             branch: None,
             updated_at: 0,
             path: path.to_path_buf(),
+            cwd: None,
         };
         self.resume_cli_session(&project, &session);
     }

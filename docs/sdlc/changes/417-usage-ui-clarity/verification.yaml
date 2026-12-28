@@ -1,0 +1,10 @@
+# Verification obligations for change 417 (AI plan usage UI clarity and alignment).
+# Digest is written exclusively by `python3 scripts/change.py verify`.
+digest: "5a39a2e84f969032"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked format_compact_tokens_scales_billions_and_format_usd_adds_commas
+  - F2 empirical-test :: cargo test --locked usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly
+  - F3 empirical-test :: cargo test --locked usage_popover_and_session_meter_render_semantic_and_vendor_icons
+  - F4 empirical-test :: cargo test --locked usage_popover_has_no_overlapping_text_and_supports_account_tabs
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/417-usage-ui-clarity/mutations.py

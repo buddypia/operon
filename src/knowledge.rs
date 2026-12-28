@@ -323,8 +323,19 @@ pub(crate) fn add_verified_column(connection: &rusqlite::Connection) -> Result<(
     }
 }
 
+/// Cached contiguous `f32` embedding matrix for `entries`, validated by
+/// `(PRAGMA data_version, PRAGMA schema_version, total_changes())` when the
+/// connection is in autocommit mode so any local or cross-connection write
+/// invalidates it immediately.
+struct CachedEntryVectors {
+    version: (i64, i64, i64),
+    ids: Vec<i64>,
+    flat: Vec<f32>,
+}
+
 pub(crate) struct KnowledgeDatabase {
     connection: rusqlite::Connection,
+    vector_cache: std::cell::RefCell<Option<CachedEntryVectors>>,
 }
 
 fn sql_error(error: rusqlite::Error) -> anyhow::Error {
@@ -371,7 +382,10 @@ impl KnowledgeDatabase {
                 .execute_batch("PRAGMA user_version = 1;")
                 .map_err(sql_error)?;
         }
-        let database = Self { connection };
+        let database = Self {
+            connection,
+            vector_cache: std::cell::RefCell::new(None),
+        };
         match database.meta("schema_version")? {
             None => database.set_meta("schema_version", &KNOWLEDGE_SCHEMA_VERSION.to_string())?,
             Some(version)
@@ -593,92 +607,172 @@ impl KnowledgeDatabase {
         Ok(by_entry)
     }
 
-    fn sources_for_entry(&self, entry_id: i64) -> Result<Vec<KnowledgeSource>> {
-        let mut statement = self
-            .connection
-            .prepare_cached(
-                "SELECT provider, session_id, transcript_path, exchange_index, recorded_at
-                 FROM sources WHERE entry_id = ?1 ORDER BY id",
-            )
-            .map_err(sql_error)?;
-        let mut rows = statement.query(params![entry_id]).map_err(sql_error)?;
-        let mut sources = Vec::new();
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            let provider: String = row.get(0).map_err(sql_error)?;
-            let Some(provider) = provider_from_key(&provider) else {
-                continue;
-            };
-            let session_id: String = row.get(1).map_err(sql_error)?;
-            let path: String = row.get(2).map_err(sql_error)?;
-            let exchange: i64 = row.get(3).map_err(sql_error)?;
-            let recorded: i64 = row.get(4).map_err(sql_error)?;
-            sources.push(KnowledgeSource {
-                provider,
-                session_id,
-                transcript_path: PathBuf::from(path),
-                exchange_index: exchange.max(0) as usize,
-                recorded_at: recorded.max(0) as u64,
-            });
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn entries_by_ids(&self, ids: &[i64]) -> Result<HashMap<i64, KnowledgeEntry>> {
+        const ENTRY_BATCH_SQL: &str =
+            "SELECT id, kind, title, body, created_at, reinforced_at, referenced_at,
+                    reference_count, recurrences, pinned, verified
+             FROM entries
+             WHERE id IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)";
+        const SOURCE_BATCH_SQL: &str =
+            "SELECT entry_id, provider, session_id, transcript_path, exchange_index, recorded_at
+             FROM sources
+             WHERE entry_id IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ORDER BY id";
+
+        let mut map: HashMap<i64, KnowledgeEntry> = HashMap::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(map);
         }
-        Ok(sources)
+        let mut entry_stmt = self
+            .connection
+            .prepare_cached(ENTRY_BATCH_SQL)
+            .map_err(sql_error)?;
+        let mut source_stmt = self
+            .connection
+            .prepare_cached(SOURCE_BATCH_SQL)
+            .map_err(sql_error)?;
+
+        let mut flush_batch = |batch: &[i64; 16]| -> Result<()> {
+            let params = params![
+                batch[0], batch[1], batch[2], batch[3], batch[4], batch[5], batch[6], batch[7],
+                batch[8], batch[9], batch[10], batch[11], batch[12], batch[13], batch[14],
+                batch[15]
+            ];
+            let mut rows = entry_stmt.query(params).map_err(sql_error)?;
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                let id: i64 = row.get(0).map_err(sql_error)?;
+                let kind: String = row.get(1).map_err(sql_error)?;
+                let title: String = row.get(2).map_err(sql_error)?;
+                let body: String = row.get(3).map_err(sql_error)?;
+                let created: i64 = row.get(4).map_err(sql_error)?;
+                let reinforced: i64 = row.get(5).map_err(sql_error)?;
+                let referenced: i64 = row.get(6).map_err(sql_error)?;
+                let references: i64 = row.get(7).map_err(sql_error)?;
+                let recurrences: i64 = row.get(8).map_err(sql_error)?;
+                let pinned: i64 = row.get(9).map_err(sql_error)?;
+                let verified: i64 = row.get(10).map_err(sql_error)?;
+                map.insert(
+                    id,
+                    KnowledgeEntry {
+                        id,
+                        kind: KnowledgeKind::from_key(&kind).unwrap_or(KnowledgeKind::Fact),
+                        title,
+                        body,
+                        created_at: created.max(0) as u64,
+                        reinforced_at: reinforced.max(0) as u64,
+                        referenced_at: referenced.max(0) as u64,
+                        reference_count: references.max(0) as u32,
+                        recurrences: recurrences.max(0) as u32,
+                        pinned: pinned != 0,
+                        verified: verified != 0,
+                        sources: Vec::new(),
+                    },
+                );
+            }
+            drop(rows);
+
+            let mut srows = source_stmt.query(params).map_err(sql_error)?;
+            while let Some(row) = srows.next().map_err(sql_error)? {
+                let entry_id: i64 = row.get(0).map_err(sql_error)?;
+                let provider: String = row.get(1).map_err(sql_error)?;
+                let Some(provider) = provider_from_key(&provider) else {
+                    continue;
+                };
+                let session_id: String = row.get(2).map_err(sql_error)?;
+                let path: String = row.get(3).map_err(sql_error)?;
+                let exchange: i64 = row.get(4).map_err(sql_error)?;
+                let recorded: i64 = row.get(5).map_err(sql_error)?;
+                if let Some(entry) = map.get_mut(&entry_id) {
+                    entry.sources.push(KnowledgeSource {
+                        provider,
+                        session_id,
+                        transcript_path: PathBuf::from(path),
+                        exchange_index: exchange.max(0) as usize,
+                        recorded_at: recorded.max(0) as u64,
+                    });
+                }
+            }
+            Ok(())
+        };
+
+        let mut seen: HashSet<i64> = HashSet::with_capacity(ids.len());
+        let mut batch = [0i64; 16];
+        let mut len = 0usize;
+        for &id in ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            batch[len] = id;
+            len += 1;
+            if len == 16 {
+                flush_batch(&batch)?;
+                len = 0;
+            }
+        }
+        if len > 0 {
+            let fill = batch[0];
+            batch[len..].fill(fill);
+            flush_batch(&batch)?;
+        }
+        Ok(map)
     }
 
-    fn entry_by_id(&self, id: i64) -> Result<Option<KnowledgeEntry>> {
-        let mut statement = self
+    fn entry_vector_version(&self) -> Result<(i64, i64, i64)> {
+        let data_version: i64 = self
             .connection
-            .prepare_cached(
-                "SELECT kind, title, body, created_at, reinforced_at, referenced_at,
-                        reference_count, recurrences, pinned, verified
-                 FROM entries WHERE id = ?1",
-            )
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
             .map_err(sql_error)?;
-        let row = statement
-            .query_row(params![id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, i64>(7)?,
-                    row.get::<_, i64>(8)?,
-                    row.get::<_, i64>(9)?,
-                ))
-            })
-            .optional()
+        let schema_version: i64 = self
+            .connection
+            .query_row("PRAGMA schema_version", [], |row| row.get(0))
             .map_err(sql_error)?;
-        let Some((
-            kind,
-            title,
-            body,
-            created,
-            reinforced,
-            referenced,
-            references,
-            recurrences,
-            pinned,
-            verified,
-        )) = row
-        else {
-            return Ok(None);
-        };
-        let sources = self.sources_for_entry(id)?;
-        Ok(Some(KnowledgeEntry {
-            id,
-            kind: KnowledgeKind::from_key(&kind).unwrap_or(KnowledgeKind::Fact),
-            title,
-            body,
-            created_at: created.max(0) as u64,
-            reinforced_at: reinforced.max(0) as u64,
-            referenced_at: referenced.max(0) as u64,
-            reference_count: references.max(0) as u32,
-            recurrences: recurrences.max(0) as u32,
-            pinned: pinned != 0,
-            verified: verified != 0,
-            sources,
-        }))
+        let total_changes: i64 = self
+            .connection
+            .prepare_cached("SELECT total_changes()")
+            .map_err(sql_error)?
+            .query_row([], |row| row.get(0))
+            .map_err(sql_error)?;
+        Ok((data_version, schema_version, total_changes))
+    }
+
+    fn with_cached_entry_vectors<R>(&self, f: impl FnOnce(&[i64], &[f32]) -> R) -> Result<R> {
+        let version = self.entry_vector_version()?;
+        {
+            let mut slot = self.vector_cache.borrow_mut();
+            let needs_reload = slot.as_ref().is_none_or(|cached| cached.version != version);
+            if needs_reload {
+                let mut ids = Vec::new();
+                let mut flat = Vec::new();
+                let mut statement = self
+                    .connection
+                    .prepare_cached("SELECT id, vector FROM entries")
+                    .map_err(sql_error)?;
+                let mut rows = statement.query([]).map_err(sql_error)?;
+                while let Some(row) = rows.next().map_err(sql_error)? {
+                    let id: i64 = row.get(0).map_err(sql_error)?;
+                    let blob = row
+                        .get_ref(1)
+                        .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
+                        .map_err(sql_error)?;
+                    if blob.len() != EMBEDDING_DIMENSIONS * 4 {
+                        continue;
+                    }
+                    ids.push(id);
+                    flat.reserve(EMBEDDING_DIMENSIONS);
+                    for bytes in blob.as_chunks::<4>().0 {
+                        flat.push(f32::from_le_bytes(*bytes));
+                    }
+                }
+                *slot = Some(CachedEntryVectors { version, ids, flat });
+            }
+        }
+        let slot = self.vector_cache.borrow();
+        let (ids, flat) = slot
+            .as_ref()
+            .map(|c| (c.ids.as_slice(), c.flat.as_slice()))
+            .unwrap_or((&[], &[]));
+        Ok(f(ids, flat))
     }
 
     fn vectors(&self, query: &str) -> Result<Vec<(i64, Vec<f32>)>> {
@@ -2417,7 +2511,18 @@ pub(crate) fn search_entries(
         return Ok(Vec::new());
     };
     let mut heap = std::collections::BinaryHeap::with_capacity(limit.min(KNOWLEDGE_MAX_ENTRIES));
-    {
+    if database.connection.is_autocommit() && query_vector.len() == EMBEDDING_DIMENSIONS {
+        database.with_cached_entry_vectors(|ids, flat| {
+            let mut order = 0usize;
+            for (&id, vec) in ids.iter().zip(flat.as_chunks::<EMBEDDING_DIMENSIONS>().0) {
+                let similarity = cosine(vec, &query_vector);
+                if similarity >= KNOWLEDGE_SEARCH_MIN_COSINE {
+                    push_top_k(&mut heap, limit, similarity, order, id);
+                    order += 1;
+                }
+            }
+        })?;
+    } else {
         let mut statement = database
             .connection
             .prepare_cached("SELECT id, vector FROM entries")
@@ -2440,9 +2545,11 @@ pub(crate) fn search_entries(
         }
     }
     let top = finish_top_k(heap);
+    let top_ids: Vec<i64> = top.iter().map(|c| c.item).collect();
+    let mut fetched = database.entries_by_ids(&top_ids)?;
     let mut hits = Vec::with_capacity(top.len());
     for candidate in top {
-        if let Some(entry) = database.entry_by_id(candidate.item)? {
+        if let Some(entry) = fetched.remove(&candidate.item) {
             hits.push(KnowledgeHit {
                 entry,
                 similarity: candidate.similarity,

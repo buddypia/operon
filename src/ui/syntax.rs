@@ -1,12 +1,17 @@
 use crate::*;
-use std::{cell::RefCell, fmt::Write as _, str::FromStr, sync::OnceLock};
+use std::{
+    cell::RefCell,
+    fmt::Write as _,
+    hash::{Hash, Hasher},
+    str::FromStr,
+    sync::OnceLock,
+};
 use syntect::{
-    easy::HighlightLines,
     highlighting::{
-        Color as SyntectColor, FontStyle, ScopeSelectors, StyleModifier, Theme, ThemeItem,
-        ThemeSettings,
+        Color as SyntectColor, FontStyle, Highlighter, ScopeSelectors, StyleModifier, Theme,
+        ThemeItem, ThemeSettings,
     },
-    parsing::{SyntaxReference, SyntaxSet},
+    parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
 
@@ -154,19 +159,45 @@ impl EditorTextLayoutCache {
             key.text == text && key.language == language && key.colours == colours
         });
         if !cache_hit {
-            let line_count = text.lines().count().max(1);
-            let widest_line = text
-                .lines()
-                .map(|line| line.chars().count())
-                .max()
-                .unwrap_or(0);
+            let mut raw_lines = 0usize;
+            let mut widest_line = 0usize;
+            for line in text.lines() {
+                raw_lines += 1;
+                let width = if line.is_ascii() {
+                    line.len()
+                } else {
+                    line.chars().count()
+                };
+                if width > widest_line {
+                    widest_line = width;
+                }
+            }
+            let line_count = raw_lines.max(1);
             let digits = line_count.checked_ilog10().map_or(1, |d| d as usize + 1);
             let mut line_numbers = String::with_capacity(line_count * (digits + 1));
+            let mut num_buf = [b' '; 24];
             for number in 1..=line_count {
                 if number > 1 {
                     line_numbers.push('\n');
                 }
-                let _ = write!(line_numbers, "{number:>digits$}");
+                let mut n = number;
+                let mut pos = num_buf.len();
+                loop {
+                    pos -= 1;
+                    num_buf[pos] = b'0' + (n % 10) as u8;
+                    n /= 10;
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let len = num_buf.len() - pos;
+                let pad = digits.saturating_sub(len);
+                for _ in 0..pad {
+                    line_numbers.push(' ');
+                }
+                if let Ok(s) = std::str::from_utf8(&num_buf[pos..]) {
+                    line_numbers.push_str(s);
+                }
             }
             self.layout = CachedEditorTextLayout {
                 syntax: syntax_layout(text, language, palette),
@@ -486,6 +517,7 @@ pub(crate) fn viewer_chunk_layout(
         .get(chunk)
         .map_or(1, |first| *first as usize);
     let mut gutter = String::with_capacity(digits + VIEWER_GUTTER_GAP.len());
+    let mut section_cursor = 0usize;
     ranges
         .iter()
         .enumerate()
@@ -513,7 +545,12 @@ pub(crate) fn viewer_chunk_layout(
                     ..Default::default()
                 },
             );
-            append_slice(&mut row, &job, range.start - base..range.end - base);
+            append_slice_from(
+                &mut row,
+                &job,
+                range.start - base..range.end - base,
+                &mut section_cursor,
+            );
             ViewerRowLayout {
                 job: row,
                 galley: None,
@@ -524,13 +561,30 @@ pub(crate) fn viewer_chunk_layout(
         .collect()
 }
 
-/// Append the part of `job` that covers `range` to `into`, its sections cut
-/// to fit.
-fn append_slice(into: &mut LayoutJob, job: &LayoutJob, range: std::ops::Range<usize>) {
+/// Append the part of `job` that covers `range` to `into`, advancing
+/// `section_cursor` monotonically so slicing a chunk of rows is O(rows + sections)
+/// rather than O(rows * sections).
+fn append_slice_from(
+    into: &mut LayoutJob,
+    job: &LayoutJob,
+    range: std::ops::Range<usize>,
+    section_cursor: &mut usize,
+) {
     let offset = into.text.len();
     into.text
         .push_str(job.text.get(range.clone()).unwrap_or(""));
-    for section in &job.sections {
+    let sections = &job.sections;
+    while *section_cursor < sections.len()
+        && sections[*section_cursor].byte_range.end.0 <= range.start
+    {
+        *section_cursor += 1;
+    }
+    let mut i = *section_cursor;
+    while i < sections.len() {
+        let section = &sections[i];
+        if section.byte_range.start.0 >= range.end {
+            break;
+        }
         let start = section.byte_range.start.0.max(range.start);
         let end = section.byte_range.end.0.min(range.end);
         if start < end {
@@ -541,8 +595,250 @@ fn append_slice(into: &mut LayoutJob, job: &LayoutJob, range: std::ops::Range<us
                 format: section.format.clone(),
             });
         }
+        if section.byte_range.end.0 <= range.end {
+            *section_cursor = i + 1;
+        }
+        i += 1;
     }
     into.wrap.max_width = f32::INFINITY;
+}
+
+type ParsedLine = (std::ops::Range<usize>, Vec<(usize, ScopeStackOp)>);
+type ParsedChunk = (Vec<ParsedLine>, ParseState);
+
+struct ParsedSyntaxLines {
+    hash: u64,
+    language: EditorLanguage,
+    text: String,
+    /// Per-line `(byte_range, scope_ops)` produced by `syntect::parsing::ParseState`.
+    lines: Vec<ParsedLine>,
+}
+
+fn parse_syntax_chunk(
+    text: &str,
+    base_offset: usize,
+    syntax_set: &SyntaxSet,
+    mut state: ParseState,
+) -> Result<ParsedChunk, syntect::parsing::ParsingError> {
+    let mut out = Vec::with_capacity(text.len() / 32 + 1);
+    let mut rel = 0usize;
+    for line in LinesWithEndings::from(text) {
+        let ops = state.parse_line(line, syntax_set)?;
+        let start = base_offset + rel;
+        let end = start + line.len();
+        out.push((start..end, ops));
+        rel += line.len();
+    }
+    Ok((out, state))
+}
+
+fn parse_syntax_lines(
+    text: &str,
+    syntax: &SyntaxReference,
+    syntax_set: &SyntaxSet,
+) -> Option<Vec<ParsedLine>> {
+    // Parallel speculative parsing for large inputs: split at `\n` boundaries
+    // across CPU cores, then verify `ParseState` continuity across boundaries.
+    // Whenever a chunk starts in the default state (the common case outside
+    // multi-line comments/strings), its parallel parse is exact with zero rework.
+    let threads = if text.len() >= 16_384 {
+        std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1)
+            .min(8)
+    } else {
+        1
+    };
+    if threads <= 1 {
+        return parse_syntax_chunk(text, 0, syntax_set, ParseState::new(syntax))
+            .ok()
+            .map(|(lines, _)| lines);
+    }
+
+    let bytes = text.as_bytes();
+    let mut splits = Vec::with_capacity(threads + 1);
+    splits.push(0usize);
+    for t in 1..threads {
+        let target = text.len() * t / threads;
+        let Some(&prev) = splits.last() else { break };
+        if target <= prev {
+            continue;
+        }
+        if let Some(rel) = bytes[target..].iter().position(|&b| b == b'\n') {
+            let cut = target + rel + 1;
+            if cut < text.len() && cut > prev {
+                splits.push(cut);
+            }
+        }
+    }
+    splits.push(text.len());
+    if splits.len() <= 2 {
+        return parse_syntax_chunk(text, 0, syntax_set, ParseState::new(syntax))
+            .ok()
+            .map(|(lines, _)| lines);
+    }
+
+    // `ParseState::new(syntax)` has `first_line = true`, which transitions to
+    // `first_line = false` after line 0. Chunks 1..N begin after at least one
+    // line, so their expected ground-level entry state is `steady_state`.
+    let mut steady_state = ParseState::new(syntax);
+    if steady_state.parse_line("\n", syntax_set).is_err() {
+        return parse_syntax_chunk(text, 0, syntax_set, ParseState::new(syntax))
+            .ok()
+            .map(|(lines, _)| lines);
+    }
+
+    let chunk_count = splits.len() - 1;
+    let steady_ref = &steady_state;
+    let mut chunk_results: Vec<Option<ParsedChunk>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..chunk_count)
+            .map(|idx| {
+                let start = splits[idx];
+                let end = splits[idx + 1];
+                let slice = &text[start..end];
+                let init_state = if idx == 0 {
+                    ParseState::new(syntax)
+                } else {
+                    steady_ref.clone()
+                };
+                scope.spawn(move || parse_syntax_chunk(slice, start, syntax_set, init_state).ok())
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().ok().flatten())
+            .collect()
+    });
+
+    let mut combined_len = 0usize;
+    let mut carry_state = steady_state.clone();
+    for idx in 0..chunk_count {
+        let slot = chunk_results[idx].as_mut()?;
+        if idx > 0 && carry_state != steady_state {
+            let start = splits[idx];
+            let end = splits[idx + 1];
+            let (fixed_lines, fixed_end) =
+                parse_syntax_chunk(&text[start..end], start, syntax_set, carry_state).ok()?;
+            *slot = (fixed_lines, fixed_end);
+        }
+        combined_len += slot.0.len();
+        carry_state = slot.1.clone();
+    }
+
+    let mut all = Vec::with_capacity(combined_len);
+    for slot in chunk_results {
+        let (lines, _) = slot?;
+        all.extend(lines);
+    }
+    Some(all)
+}
+
+fn with_parsed_syntax_lines<R>(
+    text: &str,
+    language: EditorLanguage,
+    syntax: &SyntaxReference,
+    syntax_set: &SyntaxSet,
+    f: impl FnOnce(&[ParsedLine]) -> R,
+) -> Option<R> {
+    const MAX_PARSED_CACHE: usize = 8;
+    const MAX_CACHED_TEXT_BYTES: usize = 512 * 1024;
+
+    if text.len() > MAX_CACHED_TEXT_BYTES {
+        let lines = parse_syntax_lines(text, syntax, syntax_set)?;
+        return Some(f(&lines));
+    }
+
+    let mut h = FastHasher::new();
+    language.hash(&mut h);
+    text.hash(&mut h);
+    let hash = h.finish();
+
+    thread_local! {
+        static PARSED_CACHE: RefCell<Vec<Arc<ParsedSyntaxLines>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    let cached = PARSED_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        cache
+            .iter()
+            .find(|entry| entry.hash == hash && entry.language == language && entry.text == text)
+            .cloned()
+    });
+    if let Some(entry) = cached {
+        return Some(f(&entry.lines));
+    }
+
+    let lines = parse_syntax_lines(text, syntax, syntax_set)?;
+    let entry = Arc::new(ParsedSyntaxLines {
+        hash,
+        language,
+        text: text.to_owned(),
+        lines,
+    });
+    let result = f(&entry.lines);
+    PARSED_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MAX_PARSED_CACHE {
+            cache.remove(0);
+        }
+        cache.push(entry);
+    });
+    Some(result)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CachedTokenStyle {
+    colour: Color32,
+    italics: bool,
+    underline: bool,
+}
+
+type ScopeStyleMap =
+    HashMap<u64, Vec<(Vec<Scope>, CachedTokenStyle)>, std::hash::BuildHasherDefault<FastHasher>>;
+
+struct CachedThemeEntry {
+    key: SyntaxColours,
+    theme: Theme,
+    styles: ScopeStyleMap,
+    style_entries: usize,
+}
+
+impl CachedThemeEntry {
+    fn style_for(&mut self, scopes: &[Scope]) -> CachedTokenStyle {
+        let mut h = FastHasher::new();
+        scopes.len().hash(&mut h);
+        for scope in scopes {
+            scope.hash(&mut h);
+        }
+        let hash = h.finish();
+        if let Some(bucket) = self.styles.get(&hash) {
+            if let Some((_, style)) = bucket.iter().find(|(k, _)| k.as_slice() == scopes) {
+                return *style;
+            }
+        }
+        let highlighter = Highlighter::new(&self.theme);
+        let style = highlighter.style_for_stack(scopes);
+        let resolved = CachedTokenStyle {
+            colour: Color32::from_rgba_unmultiplied(
+                style.foreground.r,
+                style.foreground.g,
+                style.foreground.b,
+                style.foreground.a,
+            ),
+            italics: style.font_style.contains(FontStyle::ITALIC),
+            underline: style.font_style.contains(FontStyle::UNDERLINE),
+        };
+        if self.style_entries >= 4096 {
+            self.styles.clear();
+            self.style_entries = 0;
+        }
+        self.styles
+            .entry(hash)
+            .or_default()
+            .push((scopes.to_vec(), resolved));
+        self.style_entries += 1;
+        resolved
+    }
 }
 
 /// Build a semantic-colour layout from Syntect's bundled syntax definitions.
@@ -557,47 +853,74 @@ pub(crate) fn syntax_layout(text: &str, language: EditorLanguage, palette: &Pale
     let syntax_set = syntax_set();
     let syntax =
         syntax_for(syntax_set, language).unwrap_or_else(|| syntax_set.find_syntax_plain_text());
-    with_semantic_theme(palette, |theme| {
-        let mut highlighter = HighlightLines::new(syntax, theme);
-        let mut layout = LayoutJob {
-            text: text.to_owned(),
-            ..Default::default()
-        };
-
-        for line in LinesWithEndings::from(text) {
-            let Ok(ranges) = highlighter.highlight_line(line, syntax_set) else {
-                return plain_layout(text, palette);
+    with_parsed_syntax_lines(text, language, syntax, syntax_set, |parsed_lines| {
+        with_semantic_theme_entry(palette, |entry| {
+            let mut stack = ScopeStack::new();
+            let mut current_style = entry.style_for(stack.as_slice());
+            let mut layout = LayoutJob {
+                text: text.to_owned(),
+                sections: Vec::with_capacity(parsed_lines.len().saturating_mul(4)),
+                ..Default::default()
             };
-            for (style, range) in ranges {
-                let colour = Color32::from_rgba_unmultiplied(
-                    style.foreground.r,
-                    style.foreground.g,
-                    style.foreground.b,
-                    style.foreground.a,
-                );
-                layout.sections.push(egui::text::LayoutSection {
-                    leading_space: 0.0,
-                    byte_range: {
-                        let bytes = range_in(text, range);
-                        egui::text::ByteIndex(bytes.start)..egui::text::ByteIndex(bytes.end)
-                    },
-                    format: TextFormat {
-                        font_id: FontId::monospace(MONOSPACE_SIZE),
-                        color: colour,
-                        italics: style.font_style.contains(FontStyle::ITALIC),
-                        underline: if style.font_style.contains(FontStyle::UNDERLINE) {
-                            egui::Stroke::new(1.0_f32, colour)
-                        } else {
-                            egui::Stroke::NONE
+            let base_font = FontId::monospace(MONOSPACE_SIZE);
+            let push_span =
+                |layout: &mut LayoutJob, start: usize, end: usize, token: CachedTokenStyle| {
+                    let start = egui::text::ByteIndex(start);
+                    let end = egui::text::ByteIndex(end);
+                    let underline = if token.underline {
+                        egui::Stroke::new(1.0_f32, token.colour)
+                    } else {
+                        egui::Stroke::NONE
+                    };
+                    if let Some(last) = layout.sections.last_mut() {
+                        if last.byte_range.end == start
+                            && last.format.color == token.colour
+                            && last.format.italics == token.italics
+                            && last.format.underline == underline
+                        {
+                            last.byte_range.end = end;
+                            return;
+                        }
+                    }
+                    layout.sections.push(egui::text::LayoutSection {
+                        leading_space: 0.0,
+                        byte_range: start..end,
+                        format: TextFormat {
+                            font_id: base_font.clone(),
+                            color: token.colour,
+                            italics: token.italics,
+                            underline,
+                            ..Default::default()
                         },
-                        ..Default::default()
-                    },
-                });
+                    });
+                };
+
+            for (line_range, ops) in parsed_lines {
+                let base = line_range.start;
+                let line_len = line_range.end - base;
+                let mut prev = 0usize;
+                let mut i = 0usize;
+                while i < ops.len() {
+                    let pos = ops[i].0.min(line_len);
+                    if pos > prev {
+                        push_span(&mut layout, base + prev, base + pos, current_style);
+                        prev = pos;
+                    }
+                    while i < ops.len() && ops[i].0.min(line_len) == pos {
+                        let _ = stack.apply(&ops[i].1);
+                        i += 1;
+                    }
+                    current_style = entry.style_for(stack.as_slice());
+                }
+                if prev < line_len {
+                    push_span(&mut layout, base + prev, base + line_len, current_style);
+                }
             }
-        }
-        layout.wrap.max_width = f32::INFINITY;
-        layout
+            layout.wrap.max_width = f32::INFINITY;
+            layout
+        })
     })
+    .unwrap_or_else(|| plain_layout(text, palette))
 }
 
 fn plain_layout(text: &str, palette: &Palette) -> LayoutJob {
@@ -655,35 +978,33 @@ fn syntax_for(syntax_set: &SyntaxSet, language: EditorLanguage) -> Option<&Synta
         .find_map(|token| syntax_set.find_syntax_by_token(token))
 }
 
-fn with_semantic_theme<R>(palette: &Palette, f: impl FnOnce(&Theme) -> R) -> R {
+fn with_semantic_theme_entry<R>(
+    palette: &Palette,
+    f: impl FnOnce(&mut CachedThemeEntry) -> R,
+) -> R {
     const MAX_CACHED_THEMES: usize = 8;
     thread_local! {
-        static THEME_CACHE: RefCell<Vec<(SyntaxColours, Theme)>> = const { RefCell::new(Vec::new()) };
+        static THEME_CACHE: RefCell<Vec<CachedThemeEntry>> = const { RefCell::new(Vec::new()) };
     }
     let key = SyntaxColours::from(palette);
     THEME_CACHE.with(|cache| {
-        let pos = {
-            let mut cache = cache.borrow_mut();
-            if let Some(pos) = cache.iter().position(|(cached_key, _)| *cached_key == key) {
-                pos
-            } else {
-                let theme = semantic_theme(palette);
-                if cache.len() >= MAX_CACHED_THEMES {
-                    cache.remove(0);
-                }
-                cache.push((key, theme));
-                cache.len() - 1
+        let mut cache = cache.borrow_mut();
+        let pos = if let Some(pos) = cache.iter().position(|entry| entry.key == key) {
+            pos
+        } else {
+            let entry = CachedThemeEntry {
+                key,
+                theme: semantic_theme(palette),
+                styles: ScopeStyleMap::default(),
+                style_entries: 0,
+            };
+            if cache.len() >= MAX_CACHED_THEMES {
+                cache.remove(0);
             }
+            cache.push(entry);
+            cache.len() - 1
         };
-        let cache = cache.borrow();
-        match cache.get(pos) {
-            Some((_, theme)) => f(theme),
-            None => {
-                drop(cache);
-                let theme = semantic_theme(palette);
-                f(&theme)
-            }
-        }
+        f(&mut cache[pos])
     })
 }
 
@@ -767,11 +1088,55 @@ fn syntect_colour(colour: Color32) -> SyntectColor {
     }
 }
 
-fn range_in(whole: &str, range: &str) -> std::ops::Range<usize> {
-    let whole_start = whole.as_ptr() as usize;
-    let range_start = range.as_ptr() as usize;
-    let start = range_start
-        .checked_sub(whole_start)
-        .expect("syntax range belongs to its source text");
-    start..start + range.len()
+#[cfg(test)]
+pub(crate) fn syntax_layout_reference(
+    text: &str,
+    language: EditorLanguage,
+    palette: &Palette,
+) -> LayoutJob {
+    if text.is_empty() || language == EditorLanguage::Plain {
+        return plain_layout(text, palette);
+    }
+    let syntax_set = syntax_set();
+    let syntax =
+        syntax_for(syntax_set, language).unwrap_or_else(|| syntax_set.find_syntax_plain_text());
+    let theme = semantic_theme(palette);
+    let mut highlighter = syntect::easy::HighlightLines::new(syntax, &theme);
+    let mut layout = LayoutJob {
+        text: text.to_owned(),
+        ..Default::default()
+    };
+    let whole_start = text.as_ptr() as usize;
+    for line in LinesWithEndings::from(text) {
+        let Ok(ranges) = highlighter.highlight_line(line, syntax_set) else {
+            return plain_layout(text, palette);
+        };
+        for (style, range) in ranges {
+            let colour = Color32::from_rgba_unmultiplied(
+                style.foreground.r,
+                style.foreground.g,
+                style.foreground.b,
+                style.foreground.a,
+            );
+            let start = range.as_ptr() as usize - whole_start;
+            let end = start + range.len();
+            layout.sections.push(egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: egui::text::ByteIndex(start)..egui::text::ByteIndex(end),
+                format: TextFormat {
+                    font_id: FontId::monospace(MONOSPACE_SIZE),
+                    color: colour,
+                    italics: style.font_style.contains(FontStyle::ITALIC),
+                    underline: if style.font_style.contains(FontStyle::UNDERLINE) {
+                        egui::Stroke::new(1.0_f32, colour)
+                    } else {
+                        egui::Stroke::NONE
+                    },
+                    ..Default::default()
+                },
+            });
+        }
+    }
+    layout.wrap.max_width = f32::INFINITY;
+    layout
 }

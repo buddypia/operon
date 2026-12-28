@@ -130,8 +130,9 @@ impl OperonApp {
                     return None;
                 }
                 let workspace = session
-                    .worktree_path
+                    .native_session_cwd
                     .clone()
+                    .or_else(|| session.worktree_path.clone())
                     .or_else(|| {
                         self.store
                             .projects
@@ -639,6 +640,11 @@ impl OperonApp {
             project_id = Some(session.project_id);
             if self.hook_settings.auto_sync_worktree_path {
                 if session.worktree_path.as_deref() != Some(resolved_path.as_path()) {
+                    if cli_provider_for_agent(&session.agent).is_some()
+                        && session.native_session_cwd.is_none()
+                    {
+                        session.native_session_cwd = session.worktree_path.clone();
+                    }
                     session.worktree_path = Some(resolved_path.clone());
                     changed = true;
                     workspace_changed = true;

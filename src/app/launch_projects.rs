@@ -201,6 +201,7 @@ impl OperonApp {
             .is_some_and(|(id, _, _)| *id == project_id)
         {
             self.file_tree_cache = None;
+            self.file_tree_cache_fp = None;
         }
         if self.selected_project == Some(project_id) {
             self.launch_sheet_is_git = has_git_metadata(&path);

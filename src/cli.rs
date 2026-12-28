@@ -96,6 +96,7 @@ pub(crate) struct CliSession {
     pub(crate) branch: Option<String>,
     pub(crate) updated_at: u64,
     pub(crate) path: PathBuf,
+    pub(crate) cwd: Option<PathBuf>,
 }
 
 /// A cross-CLI handoff bundle prepared from a local source transcript snapshot.
@@ -270,6 +271,7 @@ pub(crate) fn parse_claude_cli_session_limited(
     let mut title = None;
     let mut last_user_message = None;
     let mut branch = None;
+    let mut cwd = None;
     let mut saw_message = false;
     let mut started_at = None;
     let mut lines_read = 0;
@@ -296,6 +298,13 @@ pub(crate) fn parse_claude_cli_session_limited(
                 .get("timestamp")
                 .and_then(|value| value.as_str())
                 .and_then(parse_rfc3339_utc_seconds);
+        }
+        if cwd.is_none() {
+            cwd = value
+                .get("cwd")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from);
         }
         match value.get("type").and_then(|value| value.as_str()) {
             Some("custom-title") => {
@@ -353,6 +362,7 @@ pub(crate) fn parse_claude_cli_session_limited(
                 .map(|duration| duration.as_secs())
                 .unwrap_or_default(),
             path: path.to_path_buf(),
+            cwd,
         }),
         started_at,
         bytes_read,
@@ -644,6 +654,126 @@ pub(crate) fn claude_session_registry_root() -> Option<PathBuf> {
     claude_store_root().map(|root| root.join(CLAUDE_SESSION_REGISTRY_DIRECTORY))
 }
 
+/// Allowance for a terminal adopted by the session poll, which observes a
+/// CLI after it has already started (poll interval plus launch latency).
+pub(crate) const TERMINAL_ADOPT_POLL_SKEW_SECONDS: u64 = 35;
+
+/// Expands seed directories with canonical spellings and linked git worktrees
+/// (never expanding `$HOME` itself, so unrelated repositories under home are
+/// never pulled into recovery).
+pub(crate) fn expanded_recovery_workspaces(seeds: &[PathBuf]) -> Vec<PathBuf> {
+    let home = home_directory().map(|p| p.canonicalize().unwrap_or(p));
+    let mut out = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !path.as_os_str().is_empty() && !out.contains(&path) {
+            out.push(path);
+        }
+    };
+    for seed in seeds {
+        if seed.as_os_str().is_empty() {
+            continue;
+        }
+        let canonical = seed.canonicalize().ok();
+        push_unique(seed.clone());
+        if let Some(canon) = canonical.clone() {
+            push_unique(canon);
+        }
+        if home
+            .as_deref()
+            .is_some_and(|h| canonical.as_deref().unwrap_or(seed.as_path()) == h)
+        {
+            continue;
+        }
+        if let Ok(worktrees) = list_worktrees(seed) {
+            for wt in worktrees {
+                let wt_canon = wt.path.canonicalize().ok();
+                push_unique(wt.path);
+                if let Some(canon) = wt_canon {
+                    push_unique(canon);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `candidate` matches one of `workspaces` either exactly or as a
+/// subdirectory beneath a non-`$HOME` workspace. Record paths are compared as
+/// written and never canonicalized.
+pub(crate) fn path_matches_recovery_workspaces(candidate: &Path, workspaces: &[PathBuf]) -> bool {
+    let home = home_directory().map(|p| p.canonicalize().unwrap_or(p));
+    workspaces.iter().any(|workspace| {
+        if candidate == workspace {
+            return true;
+        }
+        if home.as_deref() == Some(workspace.as_path()) {
+            return false;
+        }
+        candidate.starts_with(workspace)
+    })
+}
+
+/// Whether a Claude registry entry's `tmux` field (`"<session>:<window>.<pane>"`)
+/// names `tmux_name`.
+pub(crate) fn claude_registry_matches_tmux(entry_tmux: &str, tmux_name: &str) -> bool {
+    !tmux_name.is_empty()
+        && (entry_tmux == tmux_name
+            || entry_tmux
+                .split_once(':')
+                .is_some_and(|(session, _)| session == tmux_name))
+}
+
+/// Reads the first non-empty `"cwd"` recorded inside a Claude JSONL transcript.
+pub(crate) fn claude_transcript_cwd(path: &Path) -> Option<PathBuf> {
+    let file = fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file.take(TRANSCRIPT_FILE_MAX_BYTES));
+    let mut line = String::new();
+    for _ in 0..TRANSCRIPT_FILE_LINE_LIMIT {
+        line.clear();
+        if !matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(cwd) = value
+            .get("cwd")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+        {
+            return Some(PathBuf::from(cwd));
+        }
+    }
+    None
+}
+
+/// Reads `session_meta.payload.cwd` from a Codex rollout JSONL file.
+pub(crate) fn codex_transcript_cwd(path: &Path) -> Option<PathBuf> {
+    let file = fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file.take(TRANSCRIPT_FILE_MAX_BYTES));
+    let mut line = String::new();
+    for _ in 0..128 {
+        line.clear();
+        if !matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if value.get("type").and_then(|v| v.as_str()) == Some("session_meta") {
+            if let Some(cwd) = value
+                .get("payload")
+                .and_then(|payload| payload.get("cwd"))
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+            {
+                return Some(PathBuf::from(cwd));
+            }
+        }
+    }
+    None
+}
+
 /// Where Claude Code keeps one conversation's transcript. The registry and the
 /// project scan both need this path, so they build it the same way: a workspace
 /// is identified by `encode_claude_project_path` and nothing else.
@@ -661,9 +791,63 @@ pub(crate) fn claude_transcript_path_in(
     path.is_file().then_some(path)
 }
 
+/// Finds a Claude transcript across `workspaces` first, then falls back to a
+/// bounded scan of `projects_root` subdirectories so a conversation created
+/// before a worktree switch or subdirectory `cd` is still located. Returns
+/// `(transcript_path, recorded_cwd)`.
+pub(crate) fn claude_transcript_path_in_workspaces(
+    projects_root: &Path,
+    workspaces: &[PathBuf],
+    native_session_id: &str,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    if !is_safe_cli_session_id(native_session_id) {
+        return None;
+    }
+    let file_name = format!("{native_session_id}.jsonl");
+    let mut seen_dirs = HashSet::new();
+    for workspace in workspaces {
+        let encoded = encode_claude_project_path(workspace);
+        if !seen_dirs.insert(encoded.clone()) {
+            continue;
+        }
+        let candidate = projects_root.join(encoded).join(&file_name);
+        if candidate.is_file() {
+            let cwd = claude_transcript_cwd(&candidate).or_else(|| Some(workspace.clone()));
+            return Some((candidate, cwd));
+        }
+    }
+    let entries = fs::read_dir(projects_root).ok()?;
+    for entry in entries.flatten().take(FILE_SCAN_VISIT_LIMIT) {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() || !file_type.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        if seen_dirs.contains(&dir_name) {
+            continue;
+        }
+        let candidate = entry.path().join(&file_name);
+        if candidate.is_file() {
+            let cwd = claude_transcript_cwd(&candidate);
+            return Some((candidate, cwd));
+        }
+    }
+    None
+}
+
 pub(crate) fn native_session_path_for_project(
     provider: CliProvider,
     project: &Path,
+    native_session_id: &str,
+) -> Option<PathBuf> {
+    native_session_path_for_workspaces(provider, &[project.to_path_buf()], native_session_id)
+}
+
+pub(crate) fn native_session_path_for_workspaces(
+    provider: CliProvider,
+    workspaces: &[PathBuf],
     native_session_id: &str,
 ) -> Option<PathBuf> {
     if !is_safe_cli_session_id(native_session_id) {
@@ -671,21 +855,17 @@ pub(crate) fn native_session_path_for_project(
     }
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     match provider {
-        CliProvider::Claude => {
-            claude_transcript_path_in(&claude_projects_root()?, project, native_session_id)
-        }
+        CliProvider::Claude => claude_transcript_path_in_workspaces(
+            &claude_projects_root()?,
+            workspaces,
+            native_session_id,
+        )
+        .map(|(path, _)| path),
         CliProvider::Codex => {
-            let sessions = scan_codex_cli_sessions_in(
-                &home.join(".codex").join("sessions"),
-                &home.join(".codex").join("session_index.jsonl"),
-                project,
-                160,
-            );
-            sessions
-                .sessions
-                .into_iter()
-                .find(|session| session.native_id == native_session_id)
-                .map(|session| session.path)
+            let mut ids = HashSet::new();
+            ids.insert(native_session_id);
+            codex_rollout_paths_in(&home.join(".codex").join("sessions"), &ids)
+                .remove(native_session_id)
         }
         CliProvider::Gemini => {
             crate::history::antigravity_conversation_transcript_path(native_session_id)
@@ -860,6 +1040,144 @@ pub(crate) fn opencode_session_exists(session_id: &str) -> bool {
         .is_some_and(|home| opencode_session_exists_in(&opencode_database_path(&home), session_id))
 }
 
+/// Reads the working directory OpenCode stored for `session_id` (checking
+/// `session_v2` first, then legacy `session`).
+pub(crate) fn opencode_session_directory_in(database: &Path, session_id: &str) -> Option<PathBuf> {
+    if !database.is_file() {
+        return None;
+    }
+    let connection = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = connection.busy_timeout(Duration::from_millis(500));
+    for query in [
+        "SELECT directory FROM session_v2 WHERE id = ?1 LIMIT 1",
+        "SELECT directory FROM session WHERE id = ?1 LIMIT 1",
+    ] {
+        if let Ok(dir) = connection.query_row(query, rusqlite::params![session_id], |row| {
+            row.get::<_, String>(0)
+        }) {
+            if !dir.is_empty() {
+                return Some(PathBuf::from(dir));
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn opencode_session_directory(session_id: &str) -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|home| opencode_session_directory_in(&opencode_database_path(&home), session_id))
+}
+
+/// Recovers an OpenCode session created in `workspaces` near `launched_at`.
+/// Both `session_v2` and legacy `session` tables are read defensively in
+/// read-only mode; timestamps stored in milliseconds or seconds are normalized,
+/// and ambiguous ties are rejected.
+pub(crate) fn recover_managed_opencode_session_in(
+    database: &Path,
+    workspaces: &[PathBuf],
+    launched_at: u64,
+    skew_seconds: u64,
+) -> UiResult<Option<CliSession>> {
+    if !database.is_file() {
+        return Ok(None);
+    }
+    let expanded = expanded_recovery_workspaces(workspaces);
+    if expanded.is_empty() {
+        return Ok(None);
+    }
+    let connection = match rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        Ok(conn) => conn,
+        Err(_) => return Ok(None),
+    };
+    let _ = connection.busy_timeout(Duration::from_millis(500));
+    let cutoff = launched_at.saturating_sub(skew_seconds) as i64;
+    let mut by_id: HashMap<String, (u64, CliSession)> = HashMap::new();
+    let normalize_epoch = |raw: i64| -> u64 {
+        let secs = raw.max(0) as u64;
+        if secs > 100_000_000_000 {
+            secs / 1_000
+        } else {
+            secs
+        }
+    };
+    for query in [
+        "SELECT id, directory, title, time_created, time_updated FROM session_v2 \
+         WHERE (CASE WHEN time_updated > 100000000000 THEN time_updated / 1000 ELSE time_updated END) >= ?1",
+        "SELECT id, directory, title, time_created, time_updated FROM session \
+         WHERE (CASE WHEN time_updated > 100000000000 THEN time_updated / 1000 ELSE time_updated END) >= ?1",
+    ] {
+        let Ok(mut stmt) = connection.prepare(query) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map(rusqlite::params![cutoff], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        }) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            let (id, directory, title, time_created, time_updated) = row;
+            if !is_safe_cli_session_id(&id) || directory.is_empty() || by_id.contains_key(&id) {
+                continue;
+            }
+            let dir_path = PathBuf::from(&directory);
+            if !path_matches_recovery_workspaces(&dir_path, &expanded) {
+                continue;
+            }
+            let created_secs = normalize_epoch(time_created);
+            if created_secs.saturating_add(skew_seconds) < launched_at {
+                continue;
+            }
+            let updated_secs = normalize_epoch(time_updated);
+            by_id.insert(
+                id.clone(),
+                (
+                    created_secs.abs_diff(launched_at),
+                    CliSession {
+                        provider: CliProvider::OpenCode,
+                        native_id: id.clone(),
+                        id,
+                        title: title.filter(|t| !t.trim().is_empty()),
+                        last_user_message: None,
+                        branch: None,
+                        updated_at: updated_secs,
+                        path: database.to_path_buf(),
+                        cwd: Some(dir_path),
+                    },
+                ),
+            );
+        }
+    }
+    let mut matches: Vec<(u64, CliSession)> = by_id.into_values().collect();
+    matches.sort_by_key(|(distance, _)| *distance);
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(_, session)] => Ok(Some(session.clone())),
+        [(first_distance, session), (second_distance, _), ..]
+            if first_distance < second_distance =>
+        {
+            Ok(Some(session.clone()))
+        }
+        _ => Err(tr(
+            "この管理セッションに一致する OpenCode 履歴が複数あります。誤った会話を復元しないよう、中止します",
+        )
+        .into()),
+    }
+}
+
 pub(crate) fn validate_session_transcript_for_resume(
     provider: CliProvider,
     workspace: &Path,
@@ -883,79 +1201,85 @@ pub(crate) fn validate_session_transcript_for_resume(
 /// time cannot work: the live conversation keeps being written, so it drifts
 /// away from the terminal's start while an abandoned older transcript stays
 /// frozen next to it and wins. A tie is deliberately rejected.
-pub(crate) fn recover_managed_claude_session(
-    workspace: &Path,
-    created_at: u64,
-    goal: &str,
-) -> UiResult<Option<CliSession>> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-        tr("ホームディレクトリを取得できないため、Claude の履歴を読めません。").to_owned()
-    })?;
-    recover_managed_claude_session_in(
-        &home
-            .join(CLAUDE_STORE_DIRECTORY)
-            .join(CLAUDE_PROJECTS_DIRECTORY),
-        workspace,
-        created_at,
-        goal,
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn recover_managed_claude_session_in(
     projects_root: &Path,
     workspace: &Path,
     created_at: u64,
     goal: &str,
 ) -> UiResult<Option<CliSession>> {
+    recover_managed_claude_session_in_workspaces(
+        projects_root,
+        &[workspace.to_path_buf()],
+        created_at,
+        goal,
+        MANAGED_SESSION_CLOCK_SKEW_SECONDS,
+    )
+}
+
+pub(crate) fn recover_managed_claude_session_in_workspaces(
+    projects_root: &Path,
+    workspaces: &[PathBuf],
+    created_at: u64,
+    goal: &str,
+    skew_seconds: u64,
+) -> UiResult<Option<CliSession>> {
     let task = session_display_goal(goal);
-    if task.is_empty() {
-        return Ok(None);
-    }
-    let directory = projects_root.join(encode_claude_project_path(workspace));
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(tf!(
-                "Claude 履歴 {p0} の読み取り: {error}",
-                error = error,
-                p0 = directory.display()
-            ))
-        }
-    };
+    let expanded = expanded_recovery_workspaces(workspaces);
+    let mut seen_dirs = HashSet::new();
+    let mut seen_paths = HashSet::new();
     let mut candidates = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().ok().is_none_or(|kind| !kind.is_file())
-            || path
-                .extension()
-                .is_none_or(|extension| extension != "jsonl")
-            || path
-                .file_stem()
-                .is_some_and(|stem| stem.to_string_lossy().starts_with("agent-"))
-        {
+    for workspace in &expanded {
+        let encoded = encode_claude_project_path(workspace);
+        if !seen_dirs.insert(encoded.clone()) {
             continue;
         }
-        let Ok(modified) = entry.metadata().and_then(|metadata| metadata.modified()) else {
-            continue;
+        let directory = projects_root.join(encoded);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(tf!(
+                    "Claude 履歴 {p0} の読み取り: {error}",
+                    error = error,
+                    p0 = directory.display()
+                ))
+            }
         };
-        let updated_at = modified
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or_default();
-        // A transcript untouched since before this terminal existed cannot hold
-        // its conversation. Dropping those first keeps the full parse below
-        // bounded without ranking by a time that moves while a session is live.
-        if updated_at.saturating_add(MANAGED_SESSION_CLOCK_SKEW_SECONDS) < created_at {
-            continue;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().ok().is_none_or(|kind| !kind.is_file())
+                || path
+                    .extension()
+                    .is_none_or(|extension| extension != "jsonl")
+                || path
+                    .file_stem()
+                    .is_some_and(|stem| stem.to_string_lossy().starts_with("agent-"))
+                || !seen_paths.insert(path.clone())
+            {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|metadata| metadata.modified()) else {
+                continue;
+            };
+            let updated_at = modified
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or_default();
+            // A transcript untouched since before this terminal existed cannot hold
+            // its conversation. Dropping those first keeps the full parse below
+            // bounded without ranking by a time that moves while a session is live.
+            if updated_at.saturating_add(skew_seconds) < created_at {
+                continue;
+            }
+            candidates.push((updated_at, workspace.clone(), path));
         }
-        candidates.push((updated_at, path));
     }
-    candidates.sort_by_key(|(updated_at, _)| *updated_at);
+    candidates.sort_by_key(|(updated_at, _, _)| *updated_at);
     let mut matches = Vec::new();
     let mut remaining_bytes = TRANSCRIPT_SEARCH_BYTE_LIMIT;
     let mut remaining_lines = TRANSCRIPT_SEARCH_LINE_LIMIT;
-    for (updated_at, path) in candidates.into_iter().take(24) {
+    for (updated_at, workspace, path) in candidates.into_iter().take(24) {
         if remaining_bytes == 0 || remaining_lines == 0 {
             break;
         }
@@ -969,26 +1293,27 @@ pub(crate) fn recover_managed_claude_session_in(
         // A transcript with no timestamped record of its own can only be dated
         // by the file itself.
         let started_at = scan.started_at.unwrap_or(updated_at);
-        if started_at.saturating_add(MANAGED_SESSION_CLOCK_SKEW_SECONDS) < created_at {
+        if started_at.saturating_add(skew_seconds) < created_at {
             continue;
         }
-        if let Some(session) = scan.session {
-            let resumes_the_task = session
-                .last_user_message
-                .as_deref()
-                .is_some_and(|message| message.trim() == task);
-            matches.push((
-                started_at.saturating_sub(created_at),
-                resumes_the_task,
-                session,
-            ));
+        if let Some(mut session) = scan.session {
+            if session.cwd.is_none() {
+                session.cwd = Some(workspace);
+            }
+            let resumes_the_task = !task.is_empty()
+                && session
+                    .last_user_message
+                    .as_deref()
+                    .is_some_and(|message| message.trim() == task);
+            matches.push((started_at.abs_diff(created_at), resumes_the_task, session));
         }
     }
     // The launch task confirms a candidate but cannot be required: a terminal
-    // that has been used since is no longer sitting on its first request.
-    if matches
-        .iter()
-        .any(|(_, resumes_the_task, _)| *resumes_the_task)
+    // that has been used since (or adopted from a plain shell) has no task to match.
+    if !task.is_empty()
+        && matches
+            .iter()
+            .any(|(_, resumes_the_task, _)| *resumes_the_task)
     {
         matches.retain(|(_, resumes_the_task, _)| *resumes_the_task);
     }
@@ -1012,26 +1337,28 @@ pub(crate) const MANAGED_SESSION_CLOCK_SKEW_SECONDS: u64 = 5;
 /// candidates, because a live conversation keeps being written while an
 /// abandoned older one stays frozen next to the terminal's start. A tie is
 /// deliberately rejected rather than restoring the wrong conversation.
-pub(crate) fn recover_managed_codex_session(
-    workspace: &Path,
-    created_at: u64,
-) -> UiResult<Option<CliSession>> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-        tr("ホームディレクトリを取得できないため、Codex の履歴を読めません。").to_owned()
-    })?;
-    recover_managed_codex_session_in(
-        &home.join(".codex").join("sessions"),
-        &home.join(".codex").join("session_index.jsonl"),
-        workspace,
-        created_at,
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn recover_managed_codex_session_in(
     sessions_root: &Path,
     title_index: &Path,
     workspace: &Path,
     created_at: u64,
+) -> UiResult<Option<CliSession>> {
+    recover_managed_codex_session_in_workspaces(
+        sessions_root,
+        title_index,
+        &[workspace.to_path_buf()],
+        created_at,
+        MANAGED_SESSION_CLOCK_SKEW_SECONDS,
+    )
+}
+
+pub(crate) fn recover_managed_codex_session_in_workspaces(
+    sessions_root: &Path,
+    title_index: &Path,
+    workspaces: &[PathBuf],
+    created_at: u64,
+    skew_seconds: u64,
 ) -> UiResult<Option<CliSession>> {
     let limits = TranscriptSearchLimits::default();
     let titles = read_codex_session_titles(title_index, limits.bytes, limits.lines);
@@ -1040,7 +1367,7 @@ pub(crate) fn recover_managed_codex_session_in(
         limits.candidates,
         limits.visited_entries,
     );
-    let allowed_paths = project_and_worktree_paths(workspace);
+    let allowed_paths = expanded_recovery_workspaces(workspaces);
     let mut matches = Vec::new();
     let mut remaining_bytes = limits.bytes.saturating_sub(titles.scanned_bytes);
     let mut remaining_lines = limits.lines.saturating_sub(titles.scanned_lines);
@@ -1057,13 +1384,13 @@ pub(crate) fn recover_managed_codex_session_in(
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_secs())
             .unwrap_or_default();
-        if updated_at.saturating_add(MANAGED_SESSION_CLOCK_SKEW_SECONDS) < created_at {
+        if updated_at.saturating_add(skew_seconds) < created_at {
             continue;
         }
-        let scan = parse_codex_cli_session_limited(
+        let scan = parse_codex_cli_session_limited_with_matcher(
             &path,
             &titles.titles,
-            &allowed_paths,
+            |cwd| path_matches_recovery_workspaces(cwd, &allowed_paths),
             remaining_bytes,
             remaining_lines.min(TRANSCRIPT_FILE_LINE_LIMIT),
         );
@@ -1075,10 +1402,10 @@ pub(crate) fn recover_managed_codex_session_in(
         // A transcript with no timestamped record of its own can only be dated
         // by the file itself.
         let started_at = scan.started_at.unwrap_or(updated_at);
-        if started_at.saturating_add(MANAGED_SESSION_CLOCK_SKEW_SECONDS) < created_at {
+        if started_at.saturating_add(skew_seconds) < created_at {
             continue;
         }
-        matches.push((started_at.saturating_sub(created_at), session));
+        matches.push((started_at.abs_diff(created_at), session));
     }
     matches.sort_by_key(|(distance, _)| *distance);
     match matches.as_slice() {
@@ -1113,28 +1440,33 @@ pub(crate) fn recover_managed_codex_session_in(
 /// `Created conversation` (46 logs only reopen conversations, none only create
 /// them) and its last occurrence always names the same conversation the process
 /// last switched to and redrew.
-pub(crate) fn recover_managed_antigravity_session(
-    workspace: &Path,
-    launched_at: u64,
-) -> UiResult<Option<CliSession>> {
-    recover_managed_antigravity_session_in(
-        &antigravity_history_index_path()?,
-        workspace,
-        launched_at,
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn recover_managed_antigravity_session_in(
     history_path: &Path,
     workspace: &Path,
     launched_at: u64,
 ) -> UiResult<Option<CliSession>> {
+    recover_managed_antigravity_session_in_workspaces(
+        history_path,
+        &[workspace.to_path_buf()],
+        launched_at,
+        MANAGED_SESSION_CLOCK_SKEW_SECONDS,
+    )
+}
+
+pub(crate) fn recover_managed_antigravity_session_in_workspaces(
+    history_path: &Path,
+    workspaces: &[PathBuf],
+    launched_at: u64,
+    skew_seconds: u64,
+) -> UiResult<Option<CliSession>> {
     let store = history_path.parent().unwrap_or(Path::new("."));
-    let allowed_paths = project_and_worktree_paths(workspace);
-    if let Some(conversation) = antigravity_terminal_conversation(
+    let allowed_paths = expanded_recovery_workspaces(workspaces);
+    if let Some((conversation, matched_cwd)) = antigravity_terminal_conversation_in_workspaces(
         &store.join(ANTIGRAVITY_LOG_DIRECTORY_NAME),
         &allowed_paths,
         launched_at,
+        skew_seconds,
     ) {
         let transcript = antigravity_conversation_transcript_in(store, &conversation);
         // Without a transcript there is nothing to restore, and the log alone
@@ -1149,6 +1481,7 @@ pub(crate) fn recover_managed_antigravity_session_in(
                 branch: None,
                 updated_at,
                 path: transcript,
+                cwd: matched_cwd,
             }));
         }
     }
@@ -1157,19 +1490,20 @@ pub(crate) fn recover_managed_antigravity_session_in(
     // by when its own transcript began: the index entry's time is the time of a
     // typed turn, which says nothing about when the conversation started, so an
     // older conversation the user returned to must not win.
-    let index = read_antigravity_history_index(history_path, &allowed_paths);
+    let (index, cwds) = read_antigravity_history_index_workspaces(history_path, &allowed_paths);
     let mut matches = Vec::new();
-    for session in antigravity_cli_sessions(store, history_path, index.conversations, 96) {
+    for mut session in antigravity_cli_sessions(store, history_path, index.conversations, 96) {
         if !is_antigravity_conversation_transcript(&session.path) {
             continue;
         }
         let Some(started_at) = antigravity_transcript_started_at(&session.path) else {
             continue;
         };
-        if started_at.saturating_add(MANAGED_SESSION_CLOCK_SKEW_SECONDS) < launched_at {
+        if started_at.saturating_add(skew_seconds) < launched_at {
             continue;
         }
-        matches.push((started_at.saturating_sub(launched_at), session));
+        session.cwd = cwds.get(&session.native_id).cloned();
+        matches.push((started_at.abs_diff(launched_at), session));
     }
     matches.sort_by_key(|(distance, _)| *distance);
     match matches.as_slice() {
@@ -1228,6 +1562,8 @@ pub(crate) struct ClaudeRegisteredSession {
     pub(crate) session_id: String,
     pub(crate) workspace: PathBuf,
     pub(crate) started_at: u64,
+    pub(crate) tmux: Option<String>,
+    pub(crate) updated_at: Option<u64>,
 }
 
 /// Read every entry Claude Code has published. An unreadable or absent registry
@@ -1276,10 +1612,21 @@ pub(crate) fn read_claude_session_registry_in(
         else {
             continue;
         };
+        let tmux = value
+            .get("tmux")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let updated_at = value
+            .get("updatedAt")
+            .and_then(|value| value.as_u64())
+            .map(|millis| millis / 1_000);
         sessions.push(ClaudeRegisteredSession {
             session_id: session_id.to_owned(),
             workspace: PathBuf::from(workspace),
             started_at,
+            tmux,
+            updated_at,
         });
     }
     sessions
@@ -1292,101 +1639,176 @@ pub(crate) fn read_claude_session_registry_in(
 /// a registry that names the stored conversation has *positively confirmed* the
 /// stored identity, and no weaker inference may then overrule it. A registry
 /// with nothing to say leaves the older checks to run.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegisteredConversation {
     Unknown,
     Named(String),
 }
 
-/// The conversation Claude Code says this terminal is on.
-///
-/// This cannot be inferred from the transcripts. `/clear` starts a new
-/// conversation in the same terminal, and both the abandoned one and the live
-/// one begin *after* the terminal was created — the abandoned one closest to it,
-/// so every ranking by start time picks the wrong file, and file modification
-/// time picks the wrong file the other way. The registry is rewritten when a
-/// terminal rotates, so it is the only local record that is not a guess. On the
-/// machine this was written for, 13 of 30 live entries named a conversation that
-/// began after the process did, by as much as thirteen hours, and two named one
-/// that began before it.
-///
-/// The correlation is by workspace and by when the CLI process started, against
-/// the same allowance already used to date a transcript against its terminal.
-/// A workspace is identified by `encode_claude_project_path`, the normalization
-/// the transcript directory itself is keyed by, so the registry and the
-/// transcripts cannot disagree about which workspace an entry belongs to — and
-/// because it canonicalizes, a workspace reached through a symlink still
-/// matches the path Claude Code resolved.
+/// Richer registry match carrying the entry's recorded workspace and start time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RegisteredConversationMatch {
+    Unknown,
+    Named {
+        session_id: String,
+        workspace: PathBuf,
+        started_at: u64,
+    },
+}
+
+#[cfg(test)]
 pub(crate) fn registered_claude_conversation_in(
     registry_root: &Path,
     workspace: &Path,
     launched_at: u64,
     recorded_id: Option<&str>,
 ) -> UiResult<RegisteredConversation> {
-    let encoded = encode_claude_project_path(workspace);
-    let mut named: Vec<String> = read_claude_session_registry_in(registry_root)
+    match registered_claude_conversation_in_workspaces(
+        registry_root,
+        &[workspace.to_path_buf()],
+        launched_at,
+        recorded_id,
+        None,
+        MANAGED_SESSION_CLOCK_SKEW_SECONDS,
+    )? {
+        RegisteredConversationMatch::Unknown => Ok(RegisteredConversation::Unknown),
+        RegisteredConversationMatch::Named { session_id, .. } => {
+            Ok(RegisteredConversation::Named(session_id))
+        }
+    }
+}
+
+/// Matches a Claude registry entry first by exact `tmux` session name (which
+/// survives cwd switches and poll lag), then by expanded workspaces and clock
+/// skew allowance.
+pub(crate) fn registered_claude_conversation_in_workspaces(
+    registry_root: &Path,
+    workspaces: &[PathBuf],
+    launched_at: u64,
+    recorded_id: Option<&str>,
+    tmux_name: Option<&str>,
+    skew_seconds: u64,
+) -> UiResult<RegisteredConversationMatch> {
+    let entries = read_claude_session_registry_in(registry_root);
+    let pick_unique =
+        |mut candidates: Vec<ClaudeRegisteredSession>| -> Option<RegisteredConversationMatch> {
+            let mut ids: Vec<String> = candidates.iter().map(|e| e.session_id.clone()).collect();
+            ids.sort();
+            ids.dedup();
+            if ids.is_empty() {
+                return None;
+            }
+            if ids.len() == 1 {
+                let entry = candidates
+                    .into_iter()
+                    .max_by_key(|e| e.updated_at.unwrap_or(e.started_at))?;
+                return Some(RegisteredConversationMatch::Named {
+                    session_id: entry.session_id,
+                    workspace: entry.workspace,
+                    started_at: entry.started_at,
+                });
+            }
+            if let Some(id) = recorded_id.filter(|id| ids.iter().any(|named| named == id)) {
+                let entry = candidates
+                    .into_iter()
+                    .filter(|e| e.session_id == id)
+                    .max_by_key(|e| e.updated_at.unwrap_or(e.started_at))?;
+                return Some(RegisteredConversationMatch::Named {
+                    session_id: entry.session_id,
+                    workspace: entry.workspace,
+                    started_at: entry.started_at,
+                });
+            }
+            candidates.sort_by_key(|e| e.started_at.abs_diff(launched_at));
+            if candidates.len() >= 2
+                && candidates[0].started_at.abs_diff(launched_at)
+                    < candidates[1].started_at.abs_diff(launched_at)
+                && candidates[0].session_id != candidates[1].session_id
+            {
+                let entry = candidates.remove(0);
+                return Some(RegisteredConversationMatch::Named {
+                    session_id: entry.session_id,
+                    workspace: entry.workspace,
+                    started_at: entry.started_at,
+                });
+            }
+            None
+        };
+
+    // Priority 1: exact tmux session match (survives cwd drift and poll lag).
+    if let Some(tmux_name) = tmux_name.filter(|name| !name.is_empty()) {
+        let tmux_matches: Vec<ClaudeRegisteredSession> = entries
+            .iter()
+            .filter(|entry| {
+                entry
+                    .tmux
+                    .as_deref()
+                    .is_some_and(|entry_tmux| claude_registry_matches_tmux(entry_tmux, tmux_name))
+            })
+            .cloned()
+            .collect();
+        if let Some(found) = pick_unique(tmux_matches) {
+            return Ok(found);
+        }
+    }
+
+    // Priority 2: expanded workspaces + clock skew allowance.
+    let expanded = expanded_recovery_workspaces(workspaces);
+    let encoded_workspaces: HashSet<String> = expanded
+        .iter()
+        .map(|workspace| encode_claude_project_path(workspace))
+        .collect();
+    let matched: Vec<ClaudeRegisteredSession> = entries
         .into_iter()
-        .filter(|entry| encode_claude_project_path(&entry.workspace) == encoded)
         .filter(|entry| {
-            entry.started_at.abs_diff(launched_at) <= MANAGED_SESSION_CLOCK_SKEW_SECONDS
+            encoded_workspaces.contains(&encode_claude_project_path(&entry.workspace))
+                || path_matches_recovery_workspaces(&entry.workspace, &expanded)
         })
-        .map(|entry| entry.session_id)
+        .filter(|entry| entry.started_at.abs_diff(launched_at) <= skew_seconds)
+        .collect();
+    let mut named: Vec<String> = matched
+        .iter()
+        .map(|entry| entry.session_id.clone())
         .collect();
     named.sort();
     named.dedup();
     match named.len() {
-        0 => Ok(RegisteredConversation::Unknown),
-        1 => Ok(RegisteredConversation::Named(named.remove(0))),
-        // Two terminals were opened in this workspace at the same moment. If one
-        // of them is still on the conversation this record was launched with,
-        // that entry is this terminal and the other belongs to its neighbour:
-        // a terminal that has not rotated goes on publishing its launch ID. That
-        // is evidence, not a tie-break, and without it two terminals started
-        // together would both become unresumable.
+        0 => Ok(RegisteredConversationMatch::Unknown),
+        1 => {
+            let entry = matched
+                .into_iter()
+                .max_by_key(|e| e.updated_at.unwrap_or(e.started_at))
+                .expect("non-empty matched");
+            Ok(RegisteredConversationMatch::Named {
+                session_id: entry.session_id,
+                workspace: entry.workspace,
+                started_at: entry.started_at,
+            })
+        }
         _ => match recorded_id.filter(|id| named.iter().any(|named| named == id)) {
-            Some(recorded_id) => Ok(RegisteredConversation::Named(recorded_id.to_owned())),
-            // Both have moved on. Choosing between them is the mistake this
-            // whole function exists to stop.
+            Some(recorded_id) => {
+                let entry = matched
+                    .into_iter()
+                    .filter(|e| e.session_id == recorded_id)
+                    .max_by_key(|e| e.updated_at.unwrap_or(e.started_at))
+                    .expect("recorded_id present");
+                Ok(RegisteredConversationMatch::Named {
+                    session_id: entry.session_id,
+                    workspace: entry.workspace,
+                    started_at: entry.started_at,
+                })
+            }
             None => Err(tr("このワークスペースで同時に開始された Claude ターミナルが複数あり、どの会話がこのターミナルのものか判別できません。誤った会話を復元しないよう、中止します。").into()),
         },
     }
 }
 
-/// Correct a stored Claude identity that is not the conversation this terminal
-/// is in, and return `None` when the stored one is still right.
-///
-/// The stored identity is the `--session-id` the terminal was launched with, and
-/// a terminal does not stay on one conversation: `/clear` moves it to a new one,
-/// under a new ID, in a new file, and the stored ID goes on naming the first.
-/// So the terminal's own registry entry is consulted first and outranks
-/// everything else, including for a terminal launched as a resume — a resumed
-/// terminal rotates too. Only when the registry has nothing to say does the
-/// older check apply: that a transcript which began before the terminal existed
-/// cannot be its.
-pub(crate) fn corrected_managed_claude_conversation(
-    session: &Session,
-    workspace: &Path,
-    recorded_transcript: Option<&Path>,
-) -> UiResult<Option<CliSession>> {
-    let (Some(registry_root), Some(projects_root)) =
-        (claude_session_registry_root(), claude_projects_root())
-    else {
-        return Ok(None);
-    };
-    corrected_managed_claude_conversation_in(
-        &registry_root,
-        &projects_root,
-        session,
-        workspace,
-        recorded_transcript,
-    )
-}
-
-/// `corrected_managed_claude_conversation` rooted at the two directories rather
-/// than at `HOME`, so that a guard can build one and exercise the whole
-/// decision — which evidence is consulted, and in which order — rather than the
-/// pieces it is assembled from. Testing the pieces is how the rename in lesson
-/// 004 passed a green suite: the check was covered and its caller was not.
+/// `corrected_managed_claude_conversation_in_workspaces` rooted at the two
+/// directories rather than at `HOME`, so that a guard can build one and
+/// exercise the whole decision — which evidence is consulted, and in which
+/// order — rather than the pieces it is assembled from.
+#[cfg(test)]
 pub(crate) fn corrected_managed_claude_conversation_in(
     registry_root: &Path,
     projects_root: &Path,
@@ -1394,51 +1816,98 @@ pub(crate) fn corrected_managed_claude_conversation_in(
     workspace: &Path,
     recorded_transcript: Option<&Path>,
 ) -> UiResult<Option<CliSession>> {
+    corrected_managed_claude_conversation_in_workspaces(
+        registry_root,
+        projects_root,
+        session,
+        &[workspace.to_path_buf()],
+        recorded_transcript,
+    )
+}
+
+pub(crate) fn corrected_managed_claude_conversation_in_workspaces(
+    registry_root: &Path,
+    projects_root: &Path,
+    session: &Session,
+    workspaces: &[PathBuf],
+    recorded_transcript: Option<&Path>,
+) -> UiResult<Option<CliSession>> {
     if cli_provider_for_agent(&session.agent) != Some(CliProvider::Claude) {
         return Ok(None);
     }
     let recorded_id = session.native_session_id.as_deref();
-    // A record written before the launch time was kept can only be dated by
-    // when it was created, which is within the same allowance of the launch.
+    let adopted_from_terminal = terminal_provenance(session).is_some();
+    let skew_seconds = if adopted_from_terminal {
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS
+    } else {
+        MANAGED_SESSION_CLOCK_SKEW_SECONDS
+    };
     let launched_at = session.launched_at.unwrap_or(session.created_at);
-    match registered_claude_conversation_in(registry_root, workspace, launched_at, recorded_id)? {
-        // The registry named the conversation this record already holds. That
-        // is a positive confirmation of the stored identity, so the weaker
-        // checks below do not get to overrule it: a terminal moved onto an
-        // older conversation from inside Claude Code has a stored ID that
-        // began before the terminal did, and the start-time check would send a
-        // confirmed identity off to be "recovered".
-        RegisteredConversation::Named(registered) if Some(registered.as_str()) == recorded_id => {
+    let expanded = expanded_recovery_workspaces(workspaces);
+    let tmux_name = (!session.tmux_name.is_empty()).then_some(session.tmux_name.as_str());
+    match registered_claude_conversation_in_workspaces(
+        registry_root,
+        &expanded,
+        launched_at,
+        recorded_id,
+        tmux_name,
+        skew_seconds,
+    )? {
+        RegisteredConversationMatch::Named {
+            session_id: registered,
+            ..
+        } if Some(registered.as_str()) == recorded_id => {
             return Ok(None);
         }
-        RegisteredConversation::Named(registered) => {
-            let Some(path) = claude_transcript_path_in(projects_root, workspace, &registered)
-            else {
+        RegisteredConversationMatch::Named {
+            session_id: registered,
+            workspace: reg_workspace,
+            ..
+        } => {
+            let mut search_workspaces = Vec::with_capacity(expanded.len() + 1);
+            search_workspaces.push(reg_workspace.clone());
+            search_workspaces.extend(expanded.iter().cloned());
+            let Some((path, transcript_cwd)) = claude_transcript_path_in_workspaces(
+                projects_root,
+                &search_workspaces,
+                &registered,
+            ) else {
                 return Err(tr("このターミナルは新しい会話を開始したばかりで、まだ会話ログが書かれていません。1 度メッセージを送ってから、もう一度お試しください。").into());
             };
-            return Ok(Some(claude_cli_session_at(&path)));
+            let mut found = claude_cli_session_at(&path);
+            if found.cwd.is_none() {
+                found.cwd = transcript_cwd.or(Some(reg_workspace));
+            }
+            return Ok(Some(found));
         }
-        // Claude Code before the registry existed, or a terminal it has no
-        // entry for. Everything below is the behaviour such a machine had.
-        RegisteredConversation::Unknown => {}
+        RegisteredConversationMatch::Unknown => {}
     }
-    // A terminal launched as a resume legitimately reopens a conversation that
-    // began long before its own record, so the start-time check below cannot
-    // judge it. The registry above can, and already has.
     if is_native_resume_command(&session.agent_command) {
         return Ok(None);
     }
     let Some(recorded_transcript) = recorded_transcript else {
         return Ok(None);
     };
-    if claude_transcript_can_belong_to_managed_session(recorded_transcript, session.created_at) {
+    let reference_time = if adopted_from_terminal {
+        launched_at
+    } else {
+        session.created_at
+    };
+    if claude_transcript_can_belong_to_managed_session(recorded_transcript, reference_time) {
         return Ok(None);
     }
-    match recover_managed_claude_session_in(
+    if session_display_goal(&session.goal).is_empty() {
+        return Err(
+            tr("このターミナルに記録されていた Claude 会話は、ターミナルが作られる前に終わった別の会話でした。実際の会話ログを特定できません。「ローカル CLI セッションを検出」から該当する会話を選んでください。")
+                .into(),
+        );
+    }
+    match recover_managed_claude_session_in_workspaces(
         projects_root,
-        workspace,
-        session.created_at,
+        &expanded,
+        reference_time,
         &session.goal,
+        skew_seconds,
     )? {
         Some(recovered) => Ok(Some(recovered)),
         None => Err(
@@ -1476,6 +1945,7 @@ fn claude_cli_session_at(path: &Path) -> CliSession {
             .map(|duration| duration.as_secs())
             .unwrap_or_default(),
         path: path.to_path_buf(),
+        cwd: claude_transcript_cwd(path),
     })
 }
 
@@ -1696,6 +2166,22 @@ pub(crate) fn parse_codex_cli_session_limited(
     max_bytes: u64,
     max_lines: usize,
 ) -> CliSessionFileScan {
+    parse_codex_cli_session_limited_with_matcher(
+        path,
+        titles,
+        |cwd| allowed_paths.contains(cwd),
+        max_bytes,
+        max_lines,
+    )
+}
+
+fn parse_codex_cli_session_limited_with_matcher(
+    path: &Path,
+    titles: &HashMap<String, String>,
+    matches_cwd: impl Fn(&Path) -> bool,
+    max_bytes: u64,
+    max_lines: usize,
+) -> CliSessionFileScan {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(_) => {
@@ -1752,6 +2238,13 @@ pub(crate) fn parse_codex_cli_session_limited(
                 .and_then(|value| value.as_str())
                 .and_then(parse_rfc3339_utc_seconds);
         }
+        if cwd.is_none() {
+            cwd = value
+                .get("cwd")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from);
+        }
         let payload = value.get("payload");
         if value.get("type").and_then(|value| value.as_str()) == Some("session_meta") {
             session_id = payload
@@ -1787,7 +2280,7 @@ pub(crate) fn parse_codex_cli_session_limited(
         .unwrap_or(true);
     let session = session_id.and_then(|id| {
         let cwd = cwd?;
-        allowed_paths.contains(&cwd).then(|| CliSession {
+        matches_cwd(&cwd).then(|| CliSession {
             title: titles.get(&id).cloned(),
             provider: CliProvider::Codex,
             native_id: id.clone(),
@@ -1801,6 +2294,7 @@ pub(crate) fn parse_codex_cli_session_limited(
                 .map(|duration| duration.as_secs())
                 .unwrap_or_default(),
             path: path.to_path_buf(),
+            cwd: Some(cwd),
         })
     });
     CliSessionFileScan {
@@ -1881,6 +2375,7 @@ pub(crate) fn antigravity_cli_sessions(
                 } else {
                     history_path.to_path_buf()
                 },
+                cwd: None,
             }
         })
         .collect()
@@ -1893,34 +2388,63 @@ pub(crate) fn read_antigravity_history_index(
     history_path: &Path,
     allowed_paths: &HashSet<PathBuf>,
 ) -> AntigravityIndexScan {
+    read_antigravity_history_index_with_matcher(history_path, |workspace| {
+        allowed_paths.contains(workspace)
+    })
+    .0
+}
+
+pub(crate) fn read_antigravity_history_index_workspaces(
+    history_path: &Path,
+    allowed_paths: &[PathBuf],
+) -> (AntigravityIndexScan, HashMap<String, PathBuf>) {
+    read_antigravity_history_index_with_matcher(history_path, |workspace| {
+        path_matches_recovery_workspaces(workspace, allowed_paths)
+    })
+}
+
+fn read_antigravity_history_index_with_matcher(
+    history_path: &Path,
+    matches_workspace: impl Fn(&Path) -> bool,
+) -> (AntigravityIndexScan, HashMap<String, PathBuf>) {
     let file = match fs::File::open(history_path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return AntigravityIndexScan::default()
+            return (AntigravityIndexScan::default(), HashMap::new())
         }
         Err(_) => {
-            return AntigravityIndexScan {
-                unreadable_entries: 1,
-                ..AntigravityIndexScan::default()
-            }
+            return (
+                AntigravityIndexScan {
+                    unreadable_entries: 1,
+                    ..AntigravityIndexScan::default()
+                },
+                HashMap::new(),
+            )
         }
     };
     let metadata = match file.metadata() {
         Ok(metadata) => metadata,
         Err(_) => {
-            return AntigravityIndexScan {
-                unreadable_entries: 1,
-                ..AntigravityIndexScan::default()
-            }
+            return (
+                AntigravityIndexScan {
+                    unreadable_entries: 1,
+                    ..AntigravityIndexScan::default()
+                },
+                HashMap::new(),
+            )
         }
     };
     if metadata.len() > TRANSCRIPT_FILE_MAX_BYTES {
-        return AntigravityIndexScan {
-            truncated: true,
-            ..AntigravityIndexScan::default()
-        };
+        return (
+            AntigravityIndexScan {
+                truncated: true,
+                ..AntigravityIndexScan::default()
+            },
+            HashMap::new(),
+        );
     }
     let mut scan = AntigravityIndexScan::default();
+    let mut cwds = HashMap::new();
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     for line_number in 0..TRANSCRIPT_FILE_LINE_LIMIT {
@@ -1939,7 +2463,7 @@ pub(crate) fn read_antigravity_history_index(
         let Some(workspace) = value.get("workspace").and_then(|value| value.as_str()) else {
             continue;
         };
-        if !allowed_paths.contains(Path::new(workspace)) {
+        if !matches_workspace(Path::new(workspace)) {
             continue;
         }
         let timestamp = value
@@ -1968,13 +2492,14 @@ pub(crate) fn read_antigravity_history_index(
             .is_none_or(|(previous, _)| timestamp >= *previous);
         if replace {
             scan.conversations
-                .insert(conversation_id, (timestamp, title));
+                .insert(conversation_id.clone(), (timestamp, title));
+            cwds.insert(conversation_id, PathBuf::from(workspace));
         }
         if line_number + 1 == TRANSCRIPT_FILE_LINE_LIMIT {
             scan.truncated = true;
         }
     }
-    scan
+    (scan, cwds)
 }
 
 /// List `agy`'s per-process logs, newest process first, with the moment each
@@ -2091,28 +2616,30 @@ pub(crate) fn scan_antigravity_log_conversations(
 /// leaves the earlier conversation behind. A launch that failed before creating
 /// one is skipped rather than treated as the answer, which is what lets a retry
 /// resolve to the conversation of its own attempt.
-pub(crate) fn antigravity_terminal_conversation(
+pub(crate) fn antigravity_terminal_conversation_in_workspaces(
     log_directory: &Path,
-    allowed_paths: &HashSet<PathBuf>,
+    allowed_paths: &[PathBuf],
     launched_at: u64,
-) -> Option<String> {
+    skew_seconds: u64,
+) -> Option<(String, Option<PathBuf>)> {
     let mut scan = AntigravityLogScan::default();
     let mut logs = antigravity_process_logs(log_directory, &mut scan);
-    logs.retain(|(started_at, _)| {
-        started_at.saturating_add(MANAGED_SESSION_CLOCK_SKEW_SECONDS) >= launched_at
-    });
+    logs.retain(|(started_at, _)| started_at.saturating_add(skew_seconds) >= launched_at);
     logs.reverse();
     let mut budget = ANTIGRAVITY_LOG_SCAN_BYTE_LIMIT;
     for (_, log) in logs {
         if budget == 0 {
             return None;
         }
-        let Some(read) = read_antigravity_log_conversations(&log, allowed_paths, &mut budget)
+        let Some((read, matched_cwd)) =
+            read_antigravity_log_conversations_with_matcher(&log, &mut budget, |workspaces| {
+                antigravity_log_workspace_matches_recovery(workspaces, allowed_paths)
+            })
         else {
             continue;
         };
         if let Some(conversation_id) = read.conversation_ids.last() {
-            return Some(conversation_id.clone());
+            return Some((conversation_id.clone(), matched_cwd));
         }
     }
     None
@@ -2127,11 +2654,24 @@ pub(crate) fn read_antigravity_log_conversations(
     allowed_paths: &HashSet<PathBuf>,
     budget: &mut u64,
 ) -> Option<AntigravityLogScan> {
+    read_antigravity_log_conversations_with_matcher(path, budget, |workspaces| {
+        antigravity_log_workspace_matches(workspaces, allowed_paths)
+            .then(|| PathBuf::from(workspaces))
+    })
+    .map(|(scan, _)| scan)
+}
+
+fn read_antigravity_log_conversations_with_matcher(
+    path: &Path,
+    budget: &mut u64,
+    match_workspaces: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<(AntigravityLogScan, Option<PathBuf>)> {
     let file = fs::File::open(path).ok()?;
     let readable = (*budget).min(TRANSCRIPT_FILE_MAX_BYTES);
     let mut reader = BufReader::new(file.take(readable));
     let mut line = String::new();
     let mut scan = AntigravityLogScan::default();
+    let mut matched_cwd: Option<PathBuf> = None;
     let mut workspace_matched = false;
     let mut read_bytes = 0;
     for line_number in 0..TRANSCRIPT_FILE_LINE_LIMIT {
@@ -2148,9 +2688,10 @@ pub(crate) fn read_antigravity_log_conversations(
         read_bytes += count as u64;
         if !workspace_matched {
             if let Some(workspaces) = antigravity_log_workspaces(&line) {
-                if !antigravity_log_workspace_matches(workspaces, allowed_paths) {
+                let Some(cwd) = match_workspaces(workspaces) else {
                     break;
-                }
+                };
+                matched_cwd = Some(cwd);
                 workspace_matched = true;
                 continue;
             }
@@ -2170,7 +2711,7 @@ pub(crate) fn read_antigravity_log_conversations(
         }
     }
     *budget = budget.saturating_sub(read_bytes);
-    Some(scan)
+    Some((scan, matched_cwd))
 }
 
 pub(crate) fn antigravity_log_workspaces(line: &str) -> Option<&str> {
@@ -2191,6 +2732,17 @@ pub(crate) fn antigravity_log_workspace_matches(
     std::iter::once(workspaces)
         .chain(workspaces.split(' '))
         .any(|candidate| allowed_paths.contains(Path::new(candidate)))
+}
+
+fn antigravity_log_workspace_matches_recovery(
+    workspaces: &str,
+    allowed_paths: &[PathBuf],
+) -> Option<PathBuf> {
+    std::iter::once(workspaces)
+        .chain(workspaces.split(' '))
+        .filter(|candidate| !candidate.is_empty())
+        .find(|candidate| path_matches_recovery_workspaces(Path::new(candidate), allowed_paths))
+        .map(PathBuf::from)
 }
 
 /// `agy` logs this line every time its terminal attaches to a conversation, so
@@ -2222,82 +2774,90 @@ pub(crate) fn scan_claude_cli_sessions_in_with_limits(
     limit: usize,
     limits: TranscriptSearchLimits,
 ) -> CliSessionScan {
-    let encoded = encode_claude_project_path(project);
-    let directory = root.join(encoded);
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return CliSessionScan::default();
-        }
-        Err(_) => {
-            return CliSessionScan {
-                unreadable_entries: 1,
-                ..CliSessionScan::default()
-            };
-        }
-    };
+    let mut seen_dirs = HashSet::new();
+    let mut seen_paths = HashSet::new();
     let candidate_limit = limits.candidates;
-    let mut newest = BinaryHeap::<Reverse<(SystemTime, PathBuf)>>::new();
+    let mut newest = BinaryHeap::<Reverse<(SystemTime, PathBuf, PathBuf)>>::new();
     let mut truncated = false;
     let mut unreadable_entries = 0;
-    for (visited, entry) in entries.enumerate() {
-        if visited >= limits.visited_entries {
-            truncated = true;
-            break;
+    let mut visited = 0usize;
+    let mut workspaces: Vec<PathBuf> = project_and_worktree_paths(project).into_iter().collect();
+    workspaces.sort();
+    for workspace in workspaces {
+        let encoded = encode_claude_project_path(&workspace);
+        if !seen_dirs.insert(encoded.clone()) {
+            continue;
         }
-        let entry = match entry {
-            Ok(entry) => entry,
+        let directory = root.join(encoded);
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
                 unreadable_entries += 1;
                 continue;
             }
         };
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(_) => {
-                unreadable_entries += 1;
+        for entry in entries {
+            if visited >= limits.visited_entries {
+                truncated = true;
+                break;
+            }
+            visited += 1;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    unreadable_entries += 1;
+                    continue;
+                }
+            };
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => {
+                    unreadable_entries += 1;
+                    continue;
+                }
+            };
+            if file_type.is_symlink() || !file_type.is_file() {
                 continue;
             }
-        };
-        if file_type.is_symlink() || !file_type.is_file() {
-            continue;
-        }
-        let path = entry.path();
-        if path
-            .extension()
-            .is_none_or(|extension| extension != "jsonl")
-            || path
-                .file_stem()
-                .is_some_and(|stem| stem.to_string_lossy().starts_with("agent-"))
-        {
-            continue;
-        }
-        let modified = match entry.metadata().and_then(|metadata| metadata.modified()) {
-            Ok(modified) => modified,
-            Err(_) => {
-                unreadable_entries += 1;
+            let path = entry.path();
+            if path
+                .extension()
+                .is_none_or(|extension| extension != "jsonl")
+                || path
+                    .file_stem()
+                    .is_some_and(|stem| stem.to_string_lossy().starts_with("agent-"))
+                || !seen_paths.insert(path.clone())
+            {
                 continue;
             }
-        };
-        if candidate_limit == 0 {
-            truncated = true;
-            continue;
-        }
-        newest.push(Reverse((modified, path)));
-        if newest.len() > candidate_limit {
-            newest.pop();
-            truncated = true;
+            let modified = match entry.metadata().and_then(|metadata| metadata.modified()) {
+                Ok(modified) => modified,
+                Err(_) => {
+                    unreadable_entries += 1;
+                    continue;
+                }
+            };
+            if candidate_limit == 0 {
+                truncated = true;
+                continue;
+            }
+            newest.push(Reverse((modified, path, workspace.clone())));
+            if newest.len() > candidate_limit {
+                newest.pop();
+                truncated = true;
+            }
         }
     }
     let mut candidates = newest
         .into_iter()
-        .map(|Reverse((modified, path))| (modified, path))
+        .map(|Reverse((modified, path, workspace))| (modified, path, workspace))
         .collect::<Vec<_>>();
-    candidates.sort_by_key(|(modified, _)| Reverse(*modified));
-    let mut sessions = Vec::new();
+    candidates.sort_by_key(|(modified, _, _)| Reverse(*modified));
+    let mut sessions_by_id: HashMap<String, CliSession> = HashMap::new();
     let mut remaining_bytes = limits.bytes;
     let mut remaining_lines = limits.lines;
-    for (_, path) in candidates {
+    for (_, path, workspace) in candidates {
         if remaining_bytes == 0 || remaining_lines == 0 {
             truncated = true;
             break;
@@ -2313,10 +2873,19 @@ pub(crate) fn scan_claude_cli_sessions_in_with_limits(
         if file_scan.unreadable {
             unreadable_entries += 1;
         }
-        if let Some(session) = file_scan.session {
-            sessions.push(session);
+        if let Some(mut session) = file_scan.session {
+            if session.cwd.is_none() {
+                session.cwd = Some(workspace);
+            }
+            let replace = sessions_by_id
+                .get(&session.native_id)
+                .is_none_or(|existing| session.updated_at >= existing.updated_at);
+            if replace {
+                sessions_by_id.insert(session.native_id.clone(), session);
+            }
         }
     }
+    let mut sessions: Vec<CliSession> = sessions_by_id.into_values().collect();
     sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
     if sessions.len() > limit {
         truncated = true;

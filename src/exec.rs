@@ -158,13 +158,19 @@ pub(crate) fn run_command_cancellable(
                 }
                 let mut guard = shared.lock();
                 if guard.generation == seen_generation && !guard.output.stdout.truncated {
-                    let wait_for = wait_step.min(deadline - now);
+                    let both_ended = guard.output.stdout.ended && guard.output.stderr.ended;
+                    let step = if both_ended {
+                        Duration::from_micros(100)
+                    } else {
+                        wait_step
+                    };
+                    let wait_for = step.min(deadline - now);
                     let (next_guard, result) = shared
                         .cvar
                         .wait_timeout(guard, wait_for)
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard = next_guard;
-                    if result.timed_out() {
+                    if result.timed_out() && !both_ended {
                         wait_step = (wait_step * 2).min(Duration::from_millis(25));
                     }
                 }
@@ -467,7 +473,7 @@ struct CapturedStream {
 impl CapturedStream {
     fn new(limit: usize) -> Self {
         Self {
-            bytes: Vec::with_capacity(limit.min(64 * 1024)),
+            bytes: Vec::new(),
             limit,
             truncated: false,
             ended: false,

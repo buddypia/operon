@@ -1,9 +1,19 @@
+import LocalAuthentication
 import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
-    @AppStorage("operon.biometric_lock") private var biometricLockEnabled: Bool = false
     @State private var confirmForget = false
+    @State private var lockErrorMessage: String?
+
+    private var biometricLockBinding: Binding<Bool> {
+        Binding(
+            get: { manager.biometricLockEnabled },
+            set: { newValue in
+                updateBiometricLock(enabled: newValue)
+            }
+        )
+    }
 
     var body: some View {
         List {
@@ -31,7 +41,7 @@ struct SettingsView: View {
             }
 
             Section("セキュリティ") {
-                Toggle("Face ID / パスコードロック", isOn: $biometricLockEnabled)
+                Toggle("Face ID / パスコードロック", isOn: biometricLockBinding)
                     .tint(OperonPalette.accent)
             }
 
@@ -58,6 +68,55 @@ struct SettingsView: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("このiPhoneに保存されているホスト情報のみ削除します。再接続するにはMacから新しいQRコードをスキャンしてください。")
+        }
+        .alert(
+            "ロック設定を変更できません",
+            isPresented: Binding(
+                get: { lockErrorMessage != nil },
+                set: { if !$0 { lockErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                lockErrorMessage = nil
+            }
+        } message: {
+            Text(lockErrorMessage ?? "")
+        }
+    }
+
+    private func updateBiometricLock(enabled: Bool) {
+        let context = LAContext()
+        var authError: NSError?
+        if enabled {
+            guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+                lockErrorMessage = authError?.localizedDescription
+                    ?? "デバイス認証を利用できません。iOSの「設定」でパスコードまたはFace IDを有効にしてください。"
+                return
+            }
+            if !manager.setBiometricLockEnabled(true) {
+                lockErrorMessage = "ロック設定を保存できませんでした。"
+            }
+            return
+        }
+
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            lockErrorMessage = authError?.localizedDescription
+                ?? "デバイス認証を利用できないため、ロックを解除できません。"
+            return
+        }
+        context.evaluatePolicy(
+            .deviceOwnerAuthentication,
+            localizedReason: "Face ID / パスコードロックを解除するために認証してください。"
+        ) { success, err in
+            Task { @MainActor in
+                if success {
+                    if !manager.setBiometricLockEnabled(false) {
+                        lockErrorMessage = "ロック設定を保存できませんでした。"
+                    }
+                } else if let err {
+                    lockErrorMessage = err.localizedDescription
+                }
+            }
         }
     }
 

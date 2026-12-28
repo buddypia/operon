@@ -71,6 +71,7 @@ const state = {
   sessions: [],
   selectedSessionId: null,
   subscribedSessionId: null,
+  pendingTerminalOutput: null,
   reqCounter: 0,
   reconnectTimer: null,
   watch: null,
@@ -142,7 +143,19 @@ function renderSessions() {
     ui.attentionBanner.classList.add("hidden");
   }
 
+  const prevSelected = state.selectedSessionId;
+  const selectedEnded = Boolean(prevSelected && !state.sessions.some((s) => s.id === prevSelected));
+  if (selectedEnded) {
+    state.pendingTerminalOutput = null;
+    ui.liveTerminal.textContent = "";
+    ui.termSessionLabel.textContent = "Select a session from Sessions tab";
+    if (!ui.panelTerminal.classList.contains("hidden")) {
+      void showSessionsTab();
+    }
+  }
+
   if (state.sessions.length === 0) {
+    state.selectedSessionId = null;
     const empty = document.createElement("p");
     empty.className = "muted";
     empty.textContent = "No running agent sessions reported by Operon.";
@@ -196,8 +209,25 @@ async function sendEncryptedCommand(cmd) {
   state.ws.send(JSON.stringify(env));
 }
 
+function hasSelectionIn(el) {
+  const sel = window.getSelection?.();
+  if (!sel || sel.isCollapsed) return false;
+  return Boolean(
+    (sel.anchorNode && el.contains(sel.anchorNode)) ||
+      (sel.focusNode && el.contains(sel.focusNode))
+  );
+}
+
+function flushPendingTerminalOutput() {
+  if (state.pendingTerminalOutput === null) return;
+  if (hasSelectionIn(ui.liveTerminal)) return;
+  ui.liveTerminal.textContent = state.pendingTerminalOutput;
+  state.pendingTerminalOutput = null;
+}
+
 async function selectSession(sessionId) {
   state.selectedSessionId = sessionId;
+  state.pendingTerminalOutput = null;
   renderSessions();
   ui.detailPreview.classList.add("hidden");
   ui.detailPreview.textContent = "";
@@ -210,6 +240,18 @@ async function selectSession(sessionId) {
   });
   if (!ui.panelTerminal.classList.contains("hidden")) {
     await subscribeTerminal(sessionId);
+  }
+}
+
+async function showSessionsTab() {
+  ui.tabSessions.classList.add("active");
+  ui.tabTerminal.classList.remove("active");
+  ui.panelSessions.classList.remove("hidden");
+  ui.panelTerminal.classList.add("hidden");
+  if (state.subscribedSessionId) {
+    const sid = state.subscribedSessionId;
+    state.subscribedSessionId = null;
+    await sendEncryptedCommand({ type: "unsubscribe_terminal", request_id: nextReqId(), session_id: sid });
   }
 }
 
@@ -277,7 +319,13 @@ async function handleRemoteEvent(ev) {
     }
     case "terminal_frame": {
       if (ev.session_id === state.selectedSessionId) {
-        ui.liveTerminal.textContent = ev.output || "";
+        const next = ev.output || "";
+        if (hasSelectionIn(ui.liveTerminal)) {
+          state.pendingTerminalOutput = next;
+        } else {
+          state.pendingTerminalOutput = null;
+          ui.liveTerminal.textContent = next;
+        }
       }
       break;
     }
@@ -531,16 +579,8 @@ function wireEvents() {
     }
   });
 
-  ui.tabSessions.addEventListener("click", async () => {
-    ui.tabSessions.classList.add("active");
-    ui.tabTerminal.classList.remove("active");
-    ui.panelSessions.classList.remove("hidden");
-    ui.panelTerminal.classList.add("hidden");
-    if (state.subscribedSessionId) {
-      const sid = state.subscribedSessionId;
-      state.subscribedSessionId = null;
-      await sendEncryptedCommand({ type: "unsubscribe_terminal", request_id: nextReqId(), session_id: sid });
-    }
+  ui.tabSessions.addEventListener("click", () => {
+    void showSessionsTab();
   });
 
   const openTerminalTab = async () => {
@@ -661,6 +701,8 @@ function wireEvents() {
     showUnpaired("");
     setStatus("offline", "Not paired");
   });
+
+  document.addEventListener("selectionchange", flushPendingTerminalOutput);
 }
 
 async function boot() {

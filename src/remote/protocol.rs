@@ -56,6 +56,7 @@ pub(crate) enum ApprovalAction {
     Down,
     Tab,
     BackTab,
+    Space,
     // `snake_case` puts no underscore before a digit: without these names the
     // host read only `digit1`, and dropped every choice a client sent
     // (change 396).
@@ -81,6 +82,7 @@ impl ApprovalAction {
             Self::Down => "down",
             Self::Tab => "tab",
             Self::BackTab => "back_tab",
+            Self::Space => "space",
             Self::Digit1 => "digit_1",
             Self::Digit2 => "digit_2",
             Self::Digit3 => "digit_3",
@@ -105,6 +107,7 @@ impl ApprovalAction {
             Self::Down => vec![TerminalInput::Key("Down".to_owned())],
             Self::Tab => vec![TerminalInput::Key("Tab".to_owned())],
             Self::BackTab => vec![TerminalInput::Key("BTab".to_owned())],
+            Self::Space => vec![TerminalInput::Key("Space".to_owned())],
             Self::Digit1 => vec![TerminalInput::Text("1".to_owned())],
             Self::Digit2 => vec![TerminalInput::Text("2".to_owned())],
             Self::Digit3 => vec![TerminalInput::Text("3".to_owned())],
@@ -151,12 +154,21 @@ pub(crate) enum RemoteCommand {
         request_id: String,
         session_id: Uuid,
         data: String,
+        #[serde(default)]
+        paste: bool,
     },
     ResizeTerminal {
         request_id: String,
         session_id: Uuid,
         cols: u16,
         rows: u16,
+    },
+    /// Scrolls an alternate-screen terminal pane by `lines` wheel notches:
+    /// positive scrolls up toward older output, negative scrolls down.
+    ScrollTerminal {
+        request_id: String,
+        session_id: Uuid,
+        lines: i16,
     },
     /// Starts `agent` (a `WORKSPACE_LAUNCH_CHOICES` value) in the project's
     /// own folder (change 358), optionally overriding its `--model`.
@@ -201,6 +213,10 @@ pub(crate) enum RemoteCommand {
     GetWaitingInbox {
         request_id: String,
     },
+    /// Triggers a local refresh of plan usage and token meters on the Mac host.
+    RefreshUsage {
+        request_id: String,
+    },
     Ping {
         ts: u64,
     },
@@ -233,6 +249,7 @@ pub(crate) enum RemoteWorkspaceAction {
     RestartSession {
         session_id: Uuid,
     },
+    RefreshUsage,
 }
 
 impl RemoteWorkspaceAction {
@@ -269,6 +286,7 @@ impl RemoteWorkspaceAction {
             RemoteCommand::RestartSession { session_id, .. } => Some(Self::RestartSession {
                 session_id: *session_id,
             }),
+            RemoteCommand::RefreshUsage { .. } => Some(Self::RefreshUsage),
             _ => None,
         }
     }
@@ -289,6 +307,7 @@ pub(crate) struct RemoteLayout {
     pub(crate) launch_choices: Vec<String>,
     pub(crate) launch_models: BTreeMap<String, Vec<AgentModelOption>>,
     pub(crate) archived_sessions: Vec<Uuid>,
+    pub(crate) account_usage: Vec<RemoteAccountUsageEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +338,120 @@ pub(crate) struct RemoteAppearance {
     pub(crate) thumbnail: Option<String>,
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteUsageWindow {
+    /// Percentage spent in tenths (0..=1000), keeping `RemoteLayout: Eq`.
+    pub(crate) used_tenths: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resets_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteQuotaBucket {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pool: Option<String>,
+    pub(crate) window: RemoteUsageWindow,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteTokenWindow {
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) calls: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) output_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) cost_milli_usd: u64,
+}
+
+impl RemoteTokenWindow {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.calls == 0 && self.input_tokens == 0 && self.output_tokens == 0
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteProviderTokens {
+    #[serde(default)]
+    pub(crate) last_5h: RemoteTokenWindow,
+    #[serde(default)]
+    pub(crate) last_24h: RemoteTokenWindow,
+    #[serde(default)]
+    pub(crate) last_7d: RemoteTokenWindow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum RemoteCodexCredits {
+    Unlimited,
+    Balance { milli_usd: i64 },
+    Available,
+}
+
+/// Wire snapshot of one account's AI plan, quota windows, and local token
+/// totals. Never carries local folder paths, config paths, or API env names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteAccountUsageEntry {
+    pub(crate) id: String,
+    pub(crate) agent: String,
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) badge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) accent_rgb: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) is_api: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
+    /// Epoch seconds when the limits reading was recorded (never relative age).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recorded_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) five_hour: Option<RemoteUsageWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) seven_day: Option<RemoteUsageWindow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) buckets: Vec<RemoteQuotaBucket>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) limit_reached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) extra_usage: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) credits: Option<RemoteCodexCredits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) api_cost_milli_usd: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub(crate) active_sessions: usize,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) active_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) active_cost_milli_usd: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_tokens: Option<RemoteProviderTokens>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) reports_usage: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_alternative: bool,
+    /// Optional non-sensitive reason telemetry is missing (`statusline_user_owned` or `hooks_disabled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) telemetry_hint: Option<String>,
+}
+
 impl RemoteCommand {
     pub(crate) fn action_name(&self) -> &'static str {
         match self {
@@ -330,6 +463,7 @@ impl RemoteCommand {
             Self::SendApproval { .. } => "send_approval",
             Self::SendRawInput { .. } => "send_raw_input",
             Self::ResizeTerminal { .. } => "resize_terminal",
+            Self::ScrollTerminal { .. } => "scroll_terminal",
             Self::CreateSession { .. } => "create_session",
             Self::CreateGroup { .. } => "create_group",
             Self::AddProject { .. } => "add_project",
@@ -337,6 +471,7 @@ impl RemoteCommand {
             Self::StopSession { .. } => "stop_session",
             Self::RestartSession { .. } => "restart_session",
             Self::GetWaitingInbox { .. } => "get_waiting_inbox",
+            Self::RefreshUsage { .. } => "refresh_usage",
             Self::Ping { .. } => "ping",
         }
     }
@@ -351,13 +486,15 @@ impl RemoteCommand {
             | Self::SendApproval { request_id, .. }
             | Self::SendRawInput { request_id, .. }
             | Self::ResizeTerminal { request_id, .. }
+            | Self::ScrollTerminal { request_id, .. }
             | Self::CreateSession { request_id, .. }
             | Self::CreateGroup { request_id, .. }
             | Self::AddProject { request_id, .. }
             | Self::SetSessionArchived { request_id, .. }
             | Self::StopSession { request_id, .. }
             | Self::RestartSession { request_id, .. }
-            | Self::GetWaitingInbox { request_id } => Some(request_id),
+            | Self::GetWaitingInbox { request_id }
+            | Self::RefreshUsage { request_id } => Some(request_id),
             Self::Ping { .. } => None,
         }
     }
@@ -371,6 +508,7 @@ impl RemoteCommand {
             | Self::SendApproval { session_id, .. }
             | Self::SendRawInput { session_id, .. }
             | Self::ResizeTerminal { session_id, .. }
+            | Self::ScrollTerminal { session_id, .. }
             | Self::SetSessionArchived { session_id, .. }
             | Self::StopSession { session_id, .. }
             | Self::RestartSession { session_id, .. } => Some(*session_id),
@@ -379,6 +517,7 @@ impl RemoteCommand {
             | Self::CreateGroup { .. }
             | Self::AddProject { .. }
             | Self::GetWaitingInbox { .. }
+            | Self::RefreshUsage { .. }
             | Self::Ping { .. } => None,
         }
     }
@@ -486,6 +625,8 @@ pub(crate) enum RemoteEvent {
         launch_choices: Vec<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         launch_models: BTreeMap<String, Vec<AgentModelOption>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        account_usage: Vec<RemoteAccountUsageEntry>,
     },
     SessionDetail {
         request_id: String,
@@ -504,6 +645,8 @@ pub(crate) enum RemoteEvent {
         cursor: Option<(u16, u16)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         digest: Option<AgentDigestDto>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alternate_screen: bool,
     },
     WaitingInbox {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -540,8 +683,11 @@ pub(crate) fn check_command_permission(
         | RemoteCommand::SubscribeTerminal { .. }
         | RemoteCommand::UnsubscribeTerminal { .. }
         | RemoteCommand::GetWaitingInbox { .. }
+        | RemoteCommand::RefreshUsage { .. }
         | RemoteCommand::Ping { .. } => Ok(()),
-        RemoteCommand::SendPrompt { .. } | RemoteCommand::SendApproval { .. } => {
+        RemoteCommand::SendPrompt { .. }
+        | RemoteCommand::SendApproval { .. }
+        | RemoteCommand::ScrollTerminal { .. } => {
             if mode.allows_chat_and_approve() {
                 Ok(())
             } else {

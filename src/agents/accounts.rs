@@ -63,6 +63,18 @@ impl AccountBadge {
         }
     }
 
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Work => "work",
+            Self::Personal => "personal",
+            Self::Api => "api",
+            Self::Team => "team",
+            Self::Star => "star",
+            Self::Shield => "shield",
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::User => tr("標準"),
@@ -181,6 +193,14 @@ impl AgentAccount {
             ICON_ACCOUNT_API
         } else {
             self.badge.icon()
+        }
+    }
+
+    pub(crate) fn badge_wire_name(&self) -> &'static str {
+        if self.badge == AccountBadge::User && self.is_api() {
+            "api"
+        } else {
+            self.badge.wire_name()
         }
     }
 

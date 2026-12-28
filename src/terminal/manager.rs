@@ -1180,6 +1180,14 @@ impl PtyTerminalManager {
         self.read_engine(session_id, TerminalEngine::plain_lines)
     }
 
+    pub(crate) fn search_matches(
+        &self,
+        session_id: Uuid,
+        query: &str,
+    ) -> Option<Vec<TerminalMatch>> {
+        self.read_engine(session_id, |engine| engine.search_matches(query))
+    }
+
     pub(crate) fn plain_text(&self, session_id: Uuid) -> Option<String> {
         self.read_engine(session_id, TerminalEngine::plain_text)
     }

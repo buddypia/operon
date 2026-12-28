@@ -35,8 +35,27 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(TerminalKeys.modified("[", ctrl: true, alt: false), "\u{1B}")
         XCTAssertEqual(TerminalKeys.modified("b", ctrl: false, alt: true), "\u{1B}b")
         XCTAssertEqual(TerminalKeys.modified(TerminalKeys.right, ctrl: true, alt: false), "\u{1B}[1;5C")
+        XCTAssertEqual(TerminalKeys.modified(TerminalKeys.space, ctrl: true, alt: false), "\u{0}")
         XCTAssertEqual(TerminalKeys.modified("あ", ctrl: true, alt: false), "あ")
         XCTAssertEqual(TerminalKeys.modified("x", ctrl: false, alt: false), "x")
+        XCTAssertEqual(TerminalKeys.space, " ")
+        XCTAssertEqual(TerminalKeys.shiftEnter, "\u{1B}[13;2u")
+        XCTAssertEqual(TerminalKeys.ctrlO, "\u{0F}")
+        XCTAssertEqual(TerminalKeys.ctrlT, "\u{14}")
+        XCTAssertEqual(TerminalKeys.ctrlL, "\u{0C}")
+        XCTAssertEqual(TerminalKeys.ctrlU, "\u{15}")
+        XCTAssertEqual(TerminalKeys.ctrlB, "\u{02}")
+        XCTAssertEqual(TerminalKeys.ctrlG, "\u{07}")
+        XCTAssertEqual(TerminalKeys.ctrlX, "\u{18}")
+        XCTAssertEqual(TerminalKeys.ctrlZ, "\u{1A}")
+    }
+
+    func testSpaceApprovalActionRoundTrips() throws {
+        let cmd = RemoteCommand.sendApproval(requestId: "r-space", sessionId: "s1", action: .space)
+        let encoded = try JSONEncoder().encode(cmd)
+        let json = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        XCTAssertEqual(json?["action"] as? String, "space")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: encoded), cmd)
     }
 
     func testPasteAndCopyCarryPlainText() {
@@ -69,7 +88,7 @@ final class TerminalTextTests: XCTestCase {
          "launch_models":{"claude":[{"id":"opus","label":"Opus"}]}}
         """
         let event = try JSONDecoder().decode(RemoteEvent.self, from: Data(snapshot.utf8))
-        guard case .snapshot(_, _, let projects, _, let groups, let choices, let launchModels) = event else {
+        guard case .snapshot(_, _, let projects, _, let groups, let choices, let launchModels, _) = event else {
             return XCTFail("not a snapshot")
         }
         XCTAssertTrue(projects[0].unsorted)
@@ -78,7 +97,7 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(launchModels, ["claude": [RemoteModelOption(id: "opus", label: "Opus")]])
 
         let old = #"{"type":"snapshot","permission_mode":"read_only","projects":[{"id":"p","name":"n"}],"sessions":[]}"#
-        guard case .snapshot(_, _, let oldProjects, _, let oldGroups, _, let oldModels) = try JSONDecoder().decode(RemoteEvent.self, from: Data(old.utf8)) else {
+        guard case .snapshot(_, _, let oldProjects, _, let oldGroups, _, let oldModels, _) = try JSONDecoder().decode(RemoteEvent.self, from: Data(old.utf8)) else {
             return XCTFail("not a snapshot")
         }
         XCTAssertFalse(oldProjects[0].unsorted)
@@ -124,12 +143,13 @@ final class TerminalTextTests: XCTestCase {
           }
         }
         """
-        guard case .terminalFrame(let sid, let fp, let output, _, let digest) = try JSONDecoder().decode(RemoteEvent.self, from: Data(frameJson.utf8)) else {
+        guard case .terminalFrame(let sid, let fp, let output, _, let digest, let altScreen) = try JSONDecoder().decode(RemoteEvent.self, from: Data(frameJson.utf8)) else {
             return XCTFail("not a terminal frame")
         }
         XCTAssertEqual(sid, "s1")
         XCTAssertEqual(fp, 42)
         XCTAssertEqual(output, "hello")
+        XCTAssertFalse(altScreen)
         XCTAssertEqual(digest?.messages.count, 1)
         XCTAssertEqual(digest?.pendingPrompt?.options.first?.approvalAction, .digit1)
 
@@ -154,5 +174,224 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(reqId, "r12")
         XCTAssertEqual(items.count, 1)
         XCTAssertEqual(items[0].projectName, "Operon")
+    }
+
+    func testTrimTrailingBlankLinesHandlesNewSessionsAndStyledSpaces() {
+        // Fresh terminal: 1 prompt line + 50 trailing blank lines.
+        let freshTerminal = "user@mac ~ % \n" + String(repeating: "\n", count: 50)
+        let trimmedTerminal = TerminalText.trimTrailingBlankLines(TerminalText.lines(freshTerminal))
+        XCTAssertEqual(TerminalText.plain(trimmedTerminal), "user@mac ~ % ")
+
+        // Fresh agy: 9 lines + 45 blank lines, keeping middle blank lines.
+        let freshAgy = "Antigravity CLI\n\n> \n? for shortcuts\n" + String(repeating: "   \n", count: 45)
+        let trimmedAgy = TerminalText.trimTrailingBlankLines(TerminalText.lines(freshAgy))
+        XCTAssertEqual(TerminalText.plain(trimmedAgy), "Antigravity CLI\n\n> \n? for shortcuts")
+
+        // All blank -> empty.
+        let allBlank = String(repeating: " \n", count: 10)
+        XCTAssertEqual(TerminalText.trimTrailingBlankLines(TerminalText.lines(allBlank)), [])
+
+        // Trailing line with background colour is kept.
+        let styled = TerminalText.lines("prompt\n\u{1B}[44m   \u{1B}[0m\n\n")
+        let trimmedStyled = TerminalText.trimTrailingBlankLines(styled)
+        XCTAssertEqual(trimmedStyled.count, 2)
+    }
+
+    func testScrollTerminalCommandAndAlternateScreenFrameRoundTrip() throws {
+        let cmd = RemoteCommand.scrollTerminal(requestId: "r20", sessionId: "S1", lines: 5)
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(cmd)) as? [String: Any]
+        XCTAssertEqual(json?["type"] as? String, "scroll_terminal")
+        XCTAssertEqual(json?["session_id"] as? String, "s1")
+        XCTAssertEqual(json?["lines"] as? Int, 5)
+        let decoded = try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(cmd))
+        XCTAssertEqual(
+            decoded,
+            .scrollTerminal(requestId: "r20", sessionId: "s1", lines: 5)
+        )
+
+        let altJson = """
+        {"type":"terminal_frame","session_id":"s1","fingerprint":7,"output":"hi","alternate_screen":true}
+        """
+        guard case .terminalFrame(_, _, _, _, _, let altOn) = try JSONDecoder().decode(RemoteEvent.self, from: Data(altJson.utf8)) else {
+            return XCTFail("not a terminal frame")
+        }
+        XCTAssertTrue(altOn)
+
+        let legacyJson = """
+        {"type":"terminal_frame","session_id":"s1","fingerprint":7,"output":"hi"}
+        """
+        guard case .terminalFrame(_, _, _, _, _, let altOff) = try JSONDecoder().decode(RemoteEvent.self, from: Data(legacyJson.utf8)) else {
+            return XCTFail("not a terminal frame")
+        }
+        XCTAssertFalse(altOff)
+    }
+
+    func testTerminalScrollTrackerFollowAndAlternateScreenOverscroll() {
+        var tracker = TerminalScrollTracker()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        // Initial layout at bottom of tall content.
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: -400, bottomMaxY: 592, viewportHeight: 600,
+                alternateScreen: false, isFollowing: true, now: t0
+            ),
+            .none
+        )
+
+        // Content grows while following -> must NOT pause follow.
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: -440, bottomMaxY: 592, viewportHeight: 600,
+                alternateScreen: false, isFollowing: true, now: t0.addingTimeInterval(0.1)
+            ),
+            .none
+        )
+
+        // User scrolls up with stable content height -> pause follow.
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: -300, bottomMaxY: 732, viewportHeight: 600,
+                alternateScreen: false, isFollowing: true, now: t0.addingTimeInterval(0.2)
+            ),
+            .pauseFollow
+        )
+
+        // Normal screen pull past top never sends remoteScroll.
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: 60, bottomMaxY: 1092, viewportHeight: 600,
+                alternateScreen: false, isFollowing: false, now: t0.addingTimeInterval(0.5)
+            ),
+            .none
+        )
+
+        // User scrolls back down to bottom on normal screen -> resume follow.
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: -440, bottomMaxY: 592, viewportHeight: 600,
+                alternateScreen: false, isFollowing: false, now: t0.addingTimeInterval(0.8)
+            ),
+            .resumeFollow
+        )
+
+        // Alternate screen: scrolling back down does not prematurely resume follow.
+        tracker.reset()
+        _ = tracker.evaluate(
+            topMinY: -100, bottomMaxY: 700, viewportHeight: 600,
+            alternateScreen: true, isFollowing: false, now: t0
+        )
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: -200, bottomMaxY: 600, viewportHeight: 600,
+                alternateScreen: true, isFollowing: false, now: t0.addingTimeInterval(0.1)
+            ),
+            .none
+        )
+
+        // Alternate screen pull down past top sends +5 and respects cooldown.
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: 40, bottomMaxY: 840, viewportHeight: 600,
+                alternateScreen: true, isFollowing: false, now: t0.addingTimeInterval(0.5)
+            ),
+            .remoteScroll(5)
+        )
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: 44, bottomMaxY: 844, viewportHeight: 600,
+                alternateScreen: true, isFollowing: false, now: t0.addingTimeInterval(0.55)
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: 44, bottomMaxY: 844, viewportHeight: 600,
+                alternateScreen: true, isFollowing: false, now: t0.addingTimeInterval(0.7)
+            ),
+            .remoteScroll(5)
+        )
+
+        // Tall alternate screen pull up past bottom sends -5.
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: -240, bottomMaxY: 560, viewportHeight: 600,
+                alternateScreen: true, isFollowing: false, now: t0.addingTimeInterval(1.0)
+            ),
+            .remoteScroll(-5)
+        )
+
+        // Short alternate screen fitting viewport pull up past bottom sends -5.
+        tracker.reset()
+        XCTAssertEqual(
+            tracker.evaluate(
+                topMinY: -30, bottomMaxY: 170, viewportHeight: 600,
+                alternateScreen: true, isFollowing: true, now: t0
+            ),
+            .remoteScroll(-5)
+        )
+    }
+
+    func testPasteChunksNormalizeLineBreaksAndRespectUtf8Ceiling() {
+        XCTAssertEqual(TerminalKeys.pasteChunks(""), [])
+        XCTAssertEqual(TerminalKeys.pasteChunks("a\r\nb\rc\nd"), ["a\nb\nc\nd"])
+        let japanese = String(repeating: "あいう", count: 10) // 90 UTF-8 bytes
+        let chunks = TerminalKeys.pasteChunks(japanese, maxBytes: 20)
+        XCTAssertTrue(chunks.count > 1)
+        XCTAssertEqual(chunks.joined(), japanese)
+        XCTAssertTrue(chunks.allSatisfy { $0.utf8.count <= 20 })
+        let korean = String(repeating: "한글", count: 5) // 30 UTF-8 bytes
+        let koChunks = TerminalKeys.pasteChunks(korean, maxBytes: 12)
+        XCTAssertEqual(koChunks.joined(), korean)
+        XCTAssertTrue(koChunks.allSatisfy { $0.utf8.count <= 12 })
+    }
+
+    func testSendRawInputPasteFlagIsOptionalAndBackwardCompatible() throws {
+        let pasteCmd = RemoteCommand.sendRawInput(requestId: "p1", sessionId: "S1", data: "a\nb", paste: true)
+        let pasteData = try JSONEncoder().encode(pasteCmd)
+        let pasteJson = try JSONSerialization.jsonObject(with: pasteData) as? [String: Any]
+        XCTAssertEqual(pasteJson?["paste"] as? Bool, true)
+        XCTAssertEqual(
+            try JSONDecoder().decode(RemoteCommand.self, from: pasteData),
+            .sendRawInput(requestId: "p1", sessionId: "s1", data: "a\nb", paste: true)
+        )
+
+        let rawCmd = RemoteCommand.sendRawInput(requestId: "p2", sessionId: "s1", data: "ls\r")
+        let rawData = try JSONEncoder().encode(rawCmd)
+        let rawJson = try JSONSerialization.jsonObject(with: rawData) as? [String: Any]
+        XCTAssertNil(rawJson?["paste"])
+
+        let legacyJson = #"{"type":"send_raw_input","request_id":"p3","session_id":"s1","data":"ok"}"#
+        XCTAssertEqual(
+            try JSONDecoder().decode(RemoteCommand.self, from: Data(legacyJson.utf8)),
+            .sendRawInput(requestId: "p3", sessionId: "s1", data: "ok", paste: false)
+        )
+    }
+
+    func testSelectionUpdateGateFreezesUpdatesUntilSelectionEnds() {
+        var gate = SelectionUpdateGate(initial: "v1")
+        XCTAssertNil(gate.receive("v1"))
+        XCTAssertEqual(gate.receive("v2"), "v2")
+        XCTAssertEqual(gate.displayed, "v2")
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.receive("v3"))
+        XCTAssertNil(gate.receive("v4"))
+        XCTAssertEqual(gate.displayed, "v2")
+
+        XCTAssertEqual(gate.setSelecting(false), "v4")
+        XCTAssertEqual(gate.displayed, "v4")
+        XCTAssertNil(gate.setSelecting(false))
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.receive("v4"))
+        XCTAssertNil(gate.setSelecting(false))
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.receive("v5"))
+        gate.reset(to: "other")
+        XCTAssertEqual(gate.displayed, "other")
+        XCTAssertFalse(gate.isSelecting)
+        XCTAssertNil(gate.setSelecting(false))
     }
 }

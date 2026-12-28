@@ -45,16 +45,36 @@ pub(crate) fn terminal_empty_placeholder(
 }
 
 pub(crate) fn terminal_output_fingerprint(output: &str) -> u64 {
-    const K: u64 = 0x517c_c1b7_2722_0a95;
+    const K1: u64 = 0x517c_c1b7_2722_0a95;
+    const K2: u64 = 0x9e37_79b9_7f4a_7c15;
+    const K3: u64 = 0xbf58_476d_1ce4_e5b9;
+    const K4: u64 = 0x94d0_49bb_1331_11eb;
     let bytes = output.as_bytes();
-    let mut hash: u64 = (bytes.len() as u64).wrapping_mul(K) ^ 0x9e37_79b9_7f4a_7c15;
-    let (chunks, remainder) = bytes.as_chunks::<8>();
+    let mut h0: u64 = (bytes.len() as u64).wrapping_mul(K1) ^ K2;
+    let mut h1: u64 = (bytes.len() as u64).wrapping_mul(K2) ^ K3;
+    let mut h2: u64 = (bytes.len() as u64).wrapping_mul(K3) ^ K4;
+    let mut h3: u64 = (bytes.len() as u64).wrapping_mul(K4) ^ K1;
+    let (blocks, rest) = bytes.as_chunks::<32>();
+    for &[b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31] in
+        blocks
+    {
+        let w0 = u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]);
+        let w1 = u64::from_le_bytes([b8, b9, b10, b11, b12, b13, b14, b15]);
+        let w2 = u64::from_le_bytes([b16, b17, b18, b19, b20, b21, b22, b23]);
+        let w3 = u64::from_le_bytes([b24, b25, b26, b27, b28, b29, b30, b31]);
+        h0 = (h0.rotate_left(5) ^ w0).wrapping_mul(K1);
+        h1 = (h1.rotate_left(7) ^ w1).wrapping_mul(K2);
+        h2 = (h2.rotate_left(11) ^ w2).wrapping_mul(K3);
+        h3 = (h3.rotate_left(13) ^ w3).wrapping_mul(K4);
+    }
+    let mut hash = h0 ^ h1.rotate_left(17) ^ h2.rotate_left(31) ^ h3.rotate_left(47);
+    let (chunks, remainder) = rest.as_chunks::<8>();
     for &chunk in chunks {
         let word = u64::from_le_bytes(chunk);
-        hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(K1);
     }
     for &byte in remainder {
-        hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(K);
+        hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(K1);
     }
     hash ^= hash >> 32;
     hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
@@ -1570,8 +1590,8 @@ impl OperonApp {
             return;
         }
         let query = search.query.clone();
-        let matches = if let Some(lines) = self.pty_terminals.plain_lines(session_id) {
-            terminal_search_matches_plain(&lines, &query)
+        let matches = if let Some(found) = self.pty_terminals.search_matches(session_id, &query) {
+            found
         } else {
             self.terminal_layouts
                 .get(&session_id)

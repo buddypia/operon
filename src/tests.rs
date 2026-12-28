@@ -275,6 +275,7 @@ pub(crate) fn full_history_restore_persists_a_resumable_session_before_launching
         branch: None,
         updated_at: now(),
         path: root.join("source.jsonl"),
+        cwd: None,
     };
     let managed_session_id = Uuid::new_v4();
     let native_session_id = "22222222-2222-2222-2222-222222222222".to_owned();
@@ -347,6 +348,7 @@ pub(crate) fn compact_handoff_bundle_bounds_turns_and_bytes_and_strips_tool_spam
         branch: Some("feature/handoff".into()),
         updated_at: now(),
         path: PathBuf::from("/tmp/rollout.jsonl"),
+        cwd: None,
     };
     let mut turns: Vec<(&'static str, String)> =
         vec![("user", "Initial goal: keep handoff compact".into())];
@@ -397,6 +399,7 @@ fn long_japanese_handoff_source() -> CliSession {
         branch: None,
         updated_at: now(),
         path: PathBuf::from("/tmp/rollout.jsonl"),
+        cwd: None,
     }
 }
 
@@ -989,6 +992,7 @@ pub(crate) fn compact_handoff_bundle_peels_nested_envelopes_and_preserves_displa
         branch: None,
         updated_at: now(),
         path: PathBuf::from("/tmp/claude.jsonl"),
+        cwd: None,
     };
     let first_turns = vec![
         ("user", "Real user request".to_owned()),
@@ -1014,6 +1018,7 @@ pub(crate) fn compact_handoff_bundle_peels_nested_envelopes_and_preserves_displa
         branch: None,
         updated_at: now(),
         path: PathBuf::from("/tmp/codex.jsonl"),
+        cwd: None,
     };
     let second_turns = vec![
         ("user", tracked),
@@ -1066,6 +1071,7 @@ pub(crate) fn import_full_cli_history_writes_handoff_bundle_and_manifest_without
         branch: Some("main".into()),
         updated_at: now(),
         path: source_path,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -1131,6 +1137,7 @@ pub(crate) fn finish_full_history_import_launches_fresh_session_with_handoff_bun
         branch: None,
         updated_at: now(),
         path: root.join("source.jsonl"),
+        cwd: None,
     };
     let managed_session_id = Uuid::new_v4();
     let native_session_id = "33333333-3333-3333-3333-333333333333".to_owned();
@@ -1203,6 +1210,7 @@ pub(crate) fn handoff_fixture(name: &str) -> (PathBuf, Project, CliSession, Path
         branch: None,
         updated_at: now(),
         path: source_path,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -1758,6 +1766,7 @@ pub(crate) fn finish_full_history_import_says_when_a_bundle_was_reused() {
         branch: None,
         updated_at: now(),
         path: root.join("source.jsonl"),
+        cwd: None,
     };
     let created_at = now() - 180;
     let imported = |reused_bundle_created_at| ImportedNativeSession {
@@ -1892,6 +1901,7 @@ pub(crate) fn codex_app_server_restores_a_short_transcript_into_a_resumable_term
         branch: None,
         updated_at: now(),
         path: source_path,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -1959,6 +1969,7 @@ pub(crate) fn a_saved_antigravity_conversation_restores_into_a_resumable_codex_t
         branch: None,
         updated_at: now(),
         path: transcript,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -2032,6 +2043,7 @@ pub(crate) fn a_saved_codex_conversation_restores_into_a_resumable_antigravity_t
         branch: None,
         updated_at: now(),
         path: rollout,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -2108,6 +2120,7 @@ pub(crate) fn a_saved_codex_conversation_restores_into_a_resumable_claude_termin
         branch: None,
         updated_at: now(),
         path: rollout,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -2189,6 +2202,7 @@ pub(crate) fn a_saved_antigravity_conversation_restores_into_a_resumable_claude_
         branch: None,
         updated_at: now(),
         path: transcript,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -2272,6 +2286,7 @@ pub(crate) fn antigravity_restore_writes_a_resumable_conversation_holding_the_so
         branch: None,
         updated_at: now(),
         path: source_path,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -4449,6 +4464,7 @@ pub(crate) fn a_restore_names_the_last_request_of_the_conversation_it_reads() {
         branch: None,
         updated_at: now(),
         path: transcript.clone(),
+        cwd: None,
     };
     assert_eq!(
         restore_source_last_user_message(&source, &transcript).as_deref(),
@@ -4632,6 +4648,7 @@ pub(crate) fn every_restore_source_resolves_to_the_file_that_holds_its_conversat
     let jsonl = root.join("conversation.jsonl");
     fs::write(&jsonl, "").unwrap();
     let session = |provider: CliProvider, path: PathBuf| CliSession {
+        cwd: None,
         provider,
         native_id: "11111111-1111-1111-1111-111111111111".into(),
         id: "11111111-1111-1111-1111-111111111111".into(),
@@ -5375,6 +5392,7 @@ pub(crate) fn a_panicked_job_leaves_nothing_waiting_on_screen() {
             agent_command: "claude".to_owned(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -7262,6 +7280,7 @@ pub(crate) fn matches_only_the_native_session_with_its_unique_launch_token() {
         branch: None,
         updated_at: 100,
         path: PathBuf::from("/tmp/codex.jsonl"),
+        cwd: None,
     };
     assert!(matches_native_session_for_launch(
         &matching,
@@ -7290,6 +7309,7 @@ pub(crate) fn refuses_ambiguous_native_session_matches() {
         branch: None,
         updated_at: 100,
         path: PathBuf::from("/tmp/codex-a.jsonl"),
+        cwd: None,
     };
     assert!(unique_native_session_match(vec![session.clone(), session]).is_err());
 }
@@ -13973,6 +13993,7 @@ pub(crate) fn keeps_native_references_local_without_copying_a_transcript() {
             branch: None,
             updated_at: 42,
             path: root.join("external-session.jsonl"),
+            cwd: None,
         }],
     );
 
@@ -14080,6 +14101,7 @@ pub(crate) fn names_a_restored_session_after_its_conversation() {
         branch: None,
         updated_at: 0,
         path: PathBuf::from("/tmp/operon-restore-name.jsonl"),
+        cwd: None,
     };
     assert_eq!(
         restored_session_name(&source),
@@ -14127,6 +14149,7 @@ pub(crate) fn a_restored_session_is_named_by_its_conversation_title_not_its_last
         branch: None,
         updated_at: 0,
         path: PathBuf::from("/tmp/operon-restore-nudge.jsonl"),
+        cwd: None,
     };
     assert_eq!(
         restored_session_name(&source),
@@ -14886,7 +14909,7 @@ fn pane_listing_381(rows: &str) -> String {
     rows.lines()
         .map(|row| {
             let mut fields: Vec<&str> = row.splitn(5, '\t').collect();
-            fields.insert(4, "1700000000\t%1:1:80x24:0:0,0:0");
+            fields.insert(4, "1700000000\t%1:1:80x24:0:0,0:0\t/tmp/pane");
             fields.join("\t") + "\n"
         })
         .collect()
@@ -15553,6 +15576,9 @@ pub(crate) fn runtime_381_when_a_reading_stands() {
         at: 102,
         screen: None,
         cli: None,
+        cli_pid: None,
+        adopted_cli: None,
+        pane_cwd: None,
         process: None,
     };
     assert!(reading.stands("claude", &mark(Some(100)), 103));
@@ -16167,7 +16193,7 @@ pub(crate) fn runtime_381_where_a_client_is_sent_on_to() {
 /// about the session on it, nor about one whose line may be missing its name.
 #[test]
 pub(crate) fn runtime_381_a_line_cut_short_says_nothing() {
-    let whole = "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\toperon-one\n";
+    let whole = "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\t/tmp/pane\toperon-one\n";
     let fields: Vec<_> = whole.trim_end().split('\t').collect();
     let state =
         |listing: &str, name: &str| tmux_panes_result(true, listing, "").observation(name).state;
@@ -16230,6 +16256,9 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
                 hash: 7,
             }),
             cli: None,
+            cli_pid: None,
+            adopted_cli: None,
+            pane_cwd: None,
             process: None,
         },
         TerminalCapture {
@@ -16238,7 +16267,7 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
         },
     );
     let line = format!(
-        "1\t0\t\t\t{}\t{}\t{tmux_name}\n",
+        "1\t0\t\t\t{}\t{}\t/tmp/pane\t{tmux_name}\n",
         now - 5,
         mark.shape.trim_end()
     );
@@ -20158,6 +20187,7 @@ pub(crate) fn test_session(id: Uuid, status: SessionStatus) -> Session {
         agent_command: "cat".into(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -41010,6 +41040,7 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -41240,6 +41271,7 @@ fn app_with_two_sessions(root: &Path) -> (OperonApp, Uuid, Uuid) {
             agent_command: "claude".to_owned(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -41687,6 +41719,7 @@ fn app_with_palette_content(root: &Path) -> (OperonApp, Uuid, Uuid) {
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -41863,6 +41896,7 @@ pub(crate) fn ranking_the_palette_over_a_full_store_stays_inside_a_frame() {
                 agent_command: "claude".to_owned(),
                 native_session_id: None,
                 native_session_path: None,
+                native_session_cwd: None,
                 origin: None,
                 depends_on: Vec::new(),
                 auto_named: false,
@@ -48943,6 +48977,7 @@ pub(crate) fn the_card_shows_the_command_the_restart_will_run() {
         agent_command: "claude --dangerously-skip-permissions --model opus".into(),
         native_session_id: Some("abc-123".into()),
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -58243,6 +58278,7 @@ pub(crate) fn the_history_card_offers_the_destination_model_and_effort() {
             branch: None,
             updated_at: now(),
             path: root.join("source.jsonl"),
+            cwd: None,
         }],
     );
     app.recent_agent_settings.handoff.insert(
@@ -58707,7 +58743,7 @@ pub(crate) fn settings_has_five_sections() {
 pub(crate) fn every_setting_is_in_one_section() {
     let root = temporary_directory("settings-sections");
     let mut app = test_app(root.join("store-v2.json"));
-    let expected: [(&str, SettingsSection); 12] = [
+    let expected: [(&str, SettingsSection); 13] = [
         (tr("テーマ"), SettingsSection::Appearance),
         (
             tr("ターミナルとコードのフォント"),
@@ -58729,6 +58765,7 @@ pub(crate) fn every_setting_is_in_one_section() {
             SettingsSection::Notifications,
         ),
         (tr("データフォルダを表示"), SettingsSection::Data),
+        (tr("セッションの自動整理"), SettingsSection::Data),
         (tr("tmux をスキャン"), SettingsSection::Data),
         (tr("キー割り当てファイルを開く"), SettingsSection::Keys),
         (
@@ -59178,6 +59215,82 @@ pub(crate) fn the_ci_wait_gives_up_when_no_run_appears() {
     assert!(
         !calls.contains("run watch"),
         "存在しない run を watch しました: {calls}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn the_ci_wait_uses_gh_event_listen_for_open_pr_and_falls_back_on_error() {
+    let root = temporary_directory("ci-wait-events");
+    let repository = root.join("repo");
+    fs::create_dir_all(&repository).unwrap();
+    ci_gate_git(&repository, &["init", "-q", "--initial-branch=main"]);
+    let head = ci_gate_commit(&repository, "a.txt", "a\n");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = "#!/bin/sh\n\
+        printf '%s\\n' \"$*\" >> \"$FAKE_GH_LOG\"\n\
+        case \"$1 $2 $3\" in\n\
+        'run list '*) echo 4242; exit 0 ;;\n\
+        'pr list '*) echo 'https://github.com/buddypia/operon/pull/42'; exit 0 ;;\n\
+        'event subscription create') echo 'sub-123'; exit 0 ;;\n\
+        'event subscription delete') exit 0 ;;\n\
+        'event listen '*) exit \"$(cat \"$(dirname \"$FAKE_GH_LOG\")/listen-rc\")\" ;;\n\
+        'run view '*) \n\
+          views=$(grep -c '^run view' \"$FAKE_GH_LOG\")\n\
+          if [ \"$views\" -eq 1 ]; then printf 'in_progress\\t\\n'; else printf 'completed\\tsuccess\\n'; fi\n\
+          exit 0 ;;\n\
+        'run watch '*) exit \"$FAKE_GH_WATCH_STATUS\" ;;\n\
+        esac\n\
+        exit 1\n";
+    fs::write(bin.join("gh"), gh).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // Event path: listen returns 8 (step timeout), next view reports completed/success.
+    fs::write(root.join("listen-rc"), "8").unwrap();
+    let (code, said, calls) = ci_wait_run(&root, &repository, &path, 0, 0, 10);
+    assert_eq!(code, Some(0), "event path failed: {said}\n{calls}");
+    assert!(
+        calls.contains(&format!("pr list --search {head}")),
+        "did not resolve PR for {head}: {calls}"
+    );
+    assert!(
+        calls.contains("event listen --subscription sub-123 --count 1"),
+        "did not listen on subscription: {calls}"
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|l| l == &"event subscription delete sub-123")
+            .count(),
+        1,
+        "did not delete subscription once: {calls}"
+    );
+    assert!(
+        !calls.contains("run watch"),
+        "unexpected run watch on event path: {calls}"
+    );
+
+    // Fallback path: listen fails (exit 1) -> deletes subscription and falls back to run watch.
+    fs::write(root.join("listen-rc"), "1").unwrap();
+    let (code_fb, said_fb, calls_fb) = ci_wait_run(&root, &repository, &path, 0, 0, 10);
+    assert_eq!(code_fb, Some(0), "fallback failed: {said_fb}\n{calls_fb}");
+    assert_eq!(
+        calls_fb
+            .lines()
+            .filter(|l| l == &"event subscription delete sub-123")
+            .count(),
+        1,
+        "did not delete subscription before fallback: {calls_fb}"
+    );
+    assert!(
+        calls_fb.contains("run watch 4242 --exit-status"),
+        "did not fall back to run watch: {calls_fb}"
     );
     let _ = fs::remove_dir_all(&root);
 }
@@ -64624,6 +64737,7 @@ fn claude_session(path: &Path, id: &str) -> CliSession {
         branch: None,
         updated_at: 0,
         path: path.to_path_buf(),
+        cwd: None,
     }
 }
 
@@ -69637,6 +69751,7 @@ fn run_script_session(project_id: Uuid, worktree: &Path, status: SessionStatus) 
         agent_command: "bash run.sh".into(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: Some(SessionOrigin::PlainTerminal),
         depends_on: Vec::new(),
         auto_named: false,
@@ -73545,6 +73660,7 @@ fn terminal_workspace_tab_switch_does_not_rebuild_unchanged_panes() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -73678,6 +73794,7 @@ fn terminal_workspace_split_only_builds_affected_panes() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -73793,6 +73910,7 @@ fn adversarial_focus_toggle_between_split_panes() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -74383,6 +74501,7 @@ fn adversarial_rapid_20_cycle_focus_toggle_zero_misses() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -74496,6 +74615,7 @@ fn adversarial_varying_content_and_cursor_positions_focus_invariance() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -74620,6 +74740,7 @@ fn adversarial_multi_split_configurations_focus_invariance() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -74759,6 +74880,7 @@ fn adversarial_secondary_factors_during_focus_toggle() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -75101,6 +75223,7 @@ fn adversarial_rapid_tab_cycling_zero_leak_zero_redundant_builds() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -75221,6 +75344,7 @@ fn adversarial_deeply_nested_asymmetric_split_isolation() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -75350,6 +75474,7 @@ fn adversarial_concurrent_sibling_mutation_during_tab_switch() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -84101,6 +84226,7 @@ pub(crate) fn ide_261_format_code_context_and_extract_terminal_error() {
         auto_named: false,
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: Some(SessionOrigin::PlainTerminal),
     });
     app.session_output.insert(
@@ -84145,6 +84271,7 @@ fn sends_342_app(label: &str) -> (OperonApp, Uuid, Uuid, PathBuf) {
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -84938,6 +85065,7 @@ fn relaunch_270_session(
     let id = Uuid::new_v4();
     let plain = matches!(agent, "terminal" | "existing terminal");
     Session {
+        native_session_cwd: None,
         id,
         project_id,
         name: "s".to_owned(),
@@ -85809,6 +85937,9 @@ pub(crate) fn sessions_running_at_the_quit_come_back_when_their_terminal_is_gone
 /// not — leave the selection, the page, and the notice where they were.
 pub(crate) fn the_relaunch_says_how_many_sessions_it_reopened() {
     let mut fixture = relaunch_270_fixture("relaunch-notice-270");
+    // Change 416 heals a deleted worktree_path back to an existing project root;
+    // mark the project folder itself missing so the relaunches fail as this test expects.
+    fixture.app.store.projects[0].path = fixture.root.join("gone");
     fixture.app.store.notifications_enabled = true;
     // The clean exit is announced as finished, which is right and is not what
     // this asks; only the crash about to be undone must stay quiet.
@@ -87499,6 +87630,21 @@ pub(crate) fn a_terminal_takes_the_kind_of_the_cli_seen_running_in_it() {
         app.store.sessions.push(session.clone());
     }
     let poll = |app: &mut OperonApp, clis: Vec<(Uuid, CliProvider)>| {
+        let clis = clis
+            .into_iter()
+            .map(|(id, provider)| {
+                (
+                    id,
+                    AdoptedCliObservation {
+                        provider,
+                        pid: Some(100),
+                        started_at: None,
+                        cwd: None,
+                        native_session_id: None,
+                    },
+                )
+            })
+            .collect();
         app.background_tasks.insert(BackgroundKey::SessionPoll);
         app.background_sender
             .send(BackgroundResult::SessionPoll {
@@ -92471,6 +92617,7 @@ pub(crate) fn pane_288_f1_stale_native_resolution_after_shell_conversion_is_igno
                 branch: None,
                 updated_at: 1,
                 path: root.join("stale.jsonl"),
+                cwd: None,
             }),
         })
         .unwrap();
@@ -98672,6 +98819,7 @@ pub(crate) fn pane_303_adopted_or_untracked_cli_recovers_conversation_on_crash_a
         codex_sessions: Some(codex_sessions),
         codex_title_index: Some(codex_index),
         antigravity_history: Some(agy_history),
+        opencode_db: None,
     });
     app.workspace.open(WorkspaceTab::Session(adopted_id));
     app.apply_session_poll(
@@ -118448,6 +118596,7 @@ pub(crate) fn backlog_346_hung_cli_detection_and_safe_auto_restore() {
         agent_command: "claude".into(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -122601,6 +122750,7 @@ pub(crate) fn remote_350_permission_matrix_read_only_chat_and_full_control() {
         request_id: "r4".to_owned(),
         session_id: sid,
         data: "\x03".to_owned(),
+        paste: false,
     };
     let resize = RemoteCommand::ResizeTerminal {
         request_id: "r5".to_owned(),
@@ -125753,6 +125903,68 @@ pub(crate) fn remote_session_archive_syncs_mac_workspace_tabs_and_snapshot() {
             RemoteCommand::SetSessionArchived { archived: true, .. }
         ));
 
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn remote_418_stopped_session_leaves_snapshot_while_siblings_stay() {
+    use crate::remote::protocol::*;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-418-stopped-session");
+        let (mut app, first, second) = app_with_two_sessions(&root);
+
+        let snapshot_ids = |app: &mut OperonApp| -> Vec<(Uuid, String)> {
+            let layout = app.remote_layout();
+            let snapshot = app.agent_snapshot(0);
+            let event = crate::remote::bridge::snapshot_event(
+                None,
+                RemotePermissionMode::FullControl,
+                &snapshot,
+                &layout,
+            );
+            let RemoteEvent::Snapshot { sessions, .. } = event else {
+                panic!("not a snapshot");
+            };
+            sessions.into_iter().map(|s| (s.id, s.state)).collect()
+        };
+
+        let before = snapshot_ids(&mut app);
+        assert!(before.iter().any(|(id, _)| *id == first));
+        assert!(before.iter().any(|(id, _)| *id == second));
+
+        assert_eq!(
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::StopSession {
+                session_id: first,
+            }),
+            Ok(None)
+        );
+        let stopping = snapshot_ids(&mut app);
+        assert_eq!(
+            stopping
+                .iter()
+                .find(|(id, _)| *id == first)
+                .map(|(_, state)| state.as_str()),
+            Some("stopping")
+        );
+
+        app.background_sender
+            .send(BackgroundResult::SessionStopped {
+                session_id: first,
+                result: Ok(()),
+            })
+            .unwrap();
+        app.process_background_results();
+
+        let after = snapshot_ids(&mut app);
+        assert!(
+            !after.iter().any(|(id, _)| *id == first),
+            "stopped session must leave the remote snapshot so the phone exits it"
+        );
+        assert!(
+            after.iter().any(|(id, _)| *id == second),
+            "sibling sessions stay in the remote snapshot"
+        );
         fs::remove_dir_all(&root).ok();
     });
 }
@@ -130947,6 +131159,7 @@ pub(crate) fn branch_and_worktree_auto_rename_respects_manual_names_and_mainline
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -131188,6 +131401,7 @@ pub(crate) fn model_check_369_session_auto_named_and_hook_settings_round_trip() 
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named,
@@ -131691,6 +131905,7 @@ pub(crate) fn statusline_readings_are_filed_per_account() {
             agent_command: "claude".to_owned(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -134531,6 +134746,7 @@ fn usage_merge_rate_limits_keeps_unexpired_weekly_and_parses_extra_claude_bucket
 #[test]
 fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly() {
     crate::i18n::with_test_language(Language::Ja, || {
+        warm_local_timezone();
         let root = temporary_directory("usage-topbar-full");
         let mut app = test_app(root.join("store-v2.json"));
         let current = now();
@@ -134630,10 +134846,16 @@ fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly
         };
 
         let (wide, wide_strip) = run_at(1440.0);
-        let w5 = drawn_text_rects(&wide, |t| t == ICON_WINDOW_5H);
-        let w7 = drawn_text_rects(&wide, |t| t == ICON_WINDOW_7D);
+        let header_pills = drawn_text_rects(&wide, |t| t.starts_with(ICON_QUOTA));
+        let w5 = drawn_text_rects(&wide, |t| t.starts_with(ICON_WINDOW_5H));
+        let w7 = drawn_text_rects(&wide, |t| t.starts_with(ICON_WINDOW_7D));
         let tokens = drawn_text_rects(&wide, |t| t.starts_with(ICON_TOKENS));
+        let tok_texts = painted_text_rects(&wide.shapes);
         let resets = drawn_text_rects(&wide, |t| t.starts_with(ICON_REFRESH));
+        assert!(
+            !header_pills.is_empty(),
+            "Full topbar shows leading plan usage header pill with ICON_QUOTA"
+        );
         assert!(
             !w5.is_empty(),
             "Full topbar shows 5h window icon for dual-window account"
@@ -134644,9 +134866,15 @@ fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly
             w7.len()
         );
         assert!(
-            tokens.len() >= 2,
-            "Full topbar shows token icon for single-window Claude and Codex Business, got {}",
+            tokens.len() == 1,
+            "Full topbar shows token icon only for non-percentage Codex Business, got {}",
             tokens.len()
+        );
+        assert!(
+            tok_texts
+                .iter()
+                .any(|(t, _)| t.starts_with(ICON_TOKENS) && t.contains("7d") && t.contains("tok")),
+            "Codex Business fallback chip labels period and tok unit"
         );
         assert!(
             resets.len() >= 3,
@@ -134664,14 +134892,18 @@ fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly
             );
         }
 
-        // Medium 1280px width still displays both 5h and 7d windows cleanly clear of tabs.
+        // Medium 1280px width still displays both 5h and 7d windows and header cleanly clear of tabs.
         let (med, med_strip) = run_at(1280.0);
         assert!(
-            !drawn_text_rects(&med, |t| t == ICON_WINDOW_5H).is_empty(),
+            !drawn_text_rects(&med, |t| t.starts_with(ICON_QUOTA)).is_empty(),
+            "1280px topbar keeps leading plan header icon"
+        );
+        assert!(
+            !drawn_text_rects(&med, |t| t.starts_with(ICON_WINDOW_5H)).is_empty(),
             "1280px topbar keeps 5h window icon"
         );
         assert!(
-            drawn_text_rects(&med, |t| t == ICON_WINDOW_7D).len() >= 2,
+            drawn_text_rects(&med, |t| t.starts_with(ICON_WINDOW_7D)).len() >= 2,
             "1280px topbar keeps weekly window icons for Antigravity and Claude"
         );
         let tab_med = drawn_text_rect(&med, |t| t == sessions_tab).expect("sessions tab");
@@ -134760,6 +134992,14 @@ fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
                     cost_usd: 0.35,
                     ..TokenWindowTotals::default()
                 },
+                last_24h: TokenWindowTotals {
+                    calls: 6,
+                    input_tokens: 45_000,
+                    cached_tokens: 36_000,
+                    output_tokens: 5_000,
+                    cost_usd: 0.95,
+                    ..TokenWindowTotals::default()
+                },
                 last_7d: TokenWindowTotals {
                     calls: 10,
                     input_tokens: 90_000,
@@ -134786,6 +135026,10 @@ fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
             },
         );
         app.usage_popover_open = true;
+        app.usage_popover_focus = Some(UsageOwner {
+            agent: "gemini".to_owned(),
+            account: None,
+        });
 
         let ctx = egui::Context::default();
         configure_macos_fonts(&ctx, TerminalFont::default());
@@ -134811,6 +135055,7 @@ fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
             ("ICON_LOCAL_SAFE", ICON_LOCAL_SAFE),
             ("ICON_PLAN", ICON_PLAN),
             ("ICON_WINDOW_5H", ICON_WINDOW_5H),
+            ("ICON_WINDOW_24H", ICON_WINDOW_24H),
             ("ICON_WINDOW_7D", ICON_WINDOW_7D),
             ("ICON_REFRESH", ICON_REFRESH),
             ("ICON_TOKENS", ICON_TOKENS),
@@ -134827,6 +135072,291 @@ fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
         assert!(drawn_text_rect(&output, |t| t.contains("7 日枠")).is_some());
         fs::remove_dir_all(&root).ok();
     });
+}
+
+#[test]
+fn format_compact_tokens_scales_billions_and_format_usd_adds_commas() {
+    assert_eq!(format_compact_tokens(120_800_000_000), "121B");
+    assert_eq!(format_compact_tokens(12_080_390_000), "12.1B");
+    assert_eq!(format_compact_tokens(11_979_140_000), "12.0B");
+    assert_eq!(format_compact_tokens(1_616_690_000), "1.62B");
+    assert_eq!(format_compact_tokens(928_540_000), "929M");
+    assert_eq!(format_compact_tokens(75_540_000), "75.5M");
+    assert_eq!(format_compact_tokens(1_250_000), "1.25M");
+    assert_eq!(format_compact_tokens(756_000), "756K");
+    assert_eq!(format_compact_tokens(1_250), "1.2K");
+    assert_eq!(format_compact_tokens(420), "420");
+
+    assert_eq!(format_usd(7288.91), "$7,288.91");
+    assert_eq!(format_usd(1_234_567.89), "$1,234,567.89");
+    assert_eq!(format_usd(999.999), "$1,000.00");
+    assert_eq!(format_usd(51.59), "$51.59");
+    assert_eq!(format_usd(0.004), "$0.004");
+    assert_eq!(format_usd(-1234.5), "-$1,234.50");
+}
+
+#[test]
+fn usage_popover_has_no_overlapping_text_and_supports_account_tabs() {
+    let assert_no_overlap = |label: &str, shapes: &[egui::epaint::ClippedShape], pop_top: f32| {
+        let texts: Vec<(String, egui::Rect)> = painted_text_rects(shapes)
+            .into_iter()
+            .filter(|(_, rect)| rect.top() >= pop_top)
+            .collect();
+        for i in 0..texts.len() {
+            for j in (i + 1)..texts.len() {
+                let (ref ta, ra) = texts[i];
+                let (ref tb, rb) = texts[j];
+                assert!(
+                    !ra.shrink(0.5).intersects(rb.shrink(0.5)),
+                    "{label}: overlapping texts {ta:?} ({ra:?}) and {tb:?} ({rb:?})"
+                );
+            }
+        }
+    };
+
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let root = temporary_directory("usage-popover-overlap");
+            let mut app = test_app(root.join("store-v2.json"));
+            let current = now();
+            let claude_owner = UsageOwner {
+                agent: "claude".to_owned(),
+                account: None,
+            };
+            let codex_owner = UsageOwner {
+                agent: "codex".to_owned(),
+                account: None,
+            };
+            app.account_limits.insert(
+                claude_owner.clone(),
+                (
+                    RateLimits {
+                        five_hour: None,
+                        seven_day: Some(UsageWindow {
+                            used_percent: 88.0,
+                            resets_at: Some(current + 31 * 3600),
+                        }),
+                        buckets: Vec::new(),
+                        plan_tier: Some("Ultra".to_owned()),
+                    },
+                    current,
+                ),
+            );
+            app.plan_facts.insert(
+                claude_owner.clone(),
+                PlanFacts {
+                    plan: Some("Ultra".to_owned()),
+                    extra_usage: Some(false),
+                    ..PlanFacts::default()
+                },
+            );
+            app.meter.by_provider.insert(
+                CliProvider::Claude,
+                ProviderTokenBreakdown {
+                    last_5h: TokenWindowTotals {
+                        calls: 42,
+                        input_tokens: 75_540_000,
+                        cached_tokens: 71_000_000,
+                        output_tokens: 756_000,
+                        cost_usd: 51.59,
+                        ..TokenWindowTotals::default()
+                    },
+                    last_24h: TokenWindowTotals {
+                        calls: 310,
+                        input_tokens: 1_195_470_000,
+                        cached_tokens: 1_147_000_000,
+                        output_tokens: 10_050_000,
+                        cost_usd: 713.35,
+                        ..TokenWindowTotals::default()
+                    },
+                    last_7d: TokenWindowTotals {
+                        calls: 2_100,
+                        input_tokens: 11_979_140_000,
+                        cached_tokens: 11_600_000_000,
+                        output_tokens: 101_250_000,
+                        cost_usd: 7_288.91,
+                        ..TokenWindowTotals::default()
+                    },
+                    latest_activity_at: Some(current),
+                },
+            );
+            for idx in 0..18 {
+                let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+                session.agent = "claude".to_owned();
+                app.meter.by_session.insert(
+                    session.id,
+                    SessionMeter {
+                        calls: 1,
+                        input_tokens: 89_816_000,
+                        output_tokens: 100,
+                        cost_usd: Some(if idx < 16 { 2.0 } else { 0.0 }),
+                        ..SessionMeter::default()
+                    },
+                );
+                app.store.sessions.push(session);
+            }
+            app.plan_facts.insert(
+                codex_owner.clone(),
+                PlanFacts {
+                    plan: Some("Business".to_owned()),
+                    credits: Some(CodexCredits::Available),
+                    ..PlanFacts::default()
+                },
+            );
+            app.meter.by_provider.insert(
+                CliProvider::Codex,
+                ProviderTokenBreakdown {
+                    last_7d: TokenWindowTotals {
+                        calls: 80,
+                        input_tokens: 928_540_000,
+                        output_tokens: 5_000_000,
+                        ..TokenWindowTotals::default()
+                    },
+                    ..ProviderTokenBreakdown::default()
+                },
+            );
+            app.account_limits.insert(
+                UsageOwner {
+                    agent: "gemini".to_owned(),
+                    account: None,
+                },
+                (
+                    RateLimits {
+                        five_hour: Some(UsageWindow {
+                            used_percent: 6.0,
+                            resets_at: Some(current + 3 * 3600),
+                        }),
+                        seven_day: Some(UsageWindow {
+                            used_percent: 27.0,
+                            resets_at: Some(current + 4 * 86_400),
+                        }),
+                        buckets: Vec::new(),
+                        plan_tier: Some("Google AI Ultra".to_owned()),
+                    },
+                    current,
+                ),
+            );
+            let mut grok_session = test_session(Uuid::new_v4(), SessionStatus::Active);
+            grok_session.agent = "grok".to_owned();
+            app.store.sessions.push(grok_session);
+            app.last_plan_refreshed_at = Some(current);
+            app.usage_popover_open = true;
+
+            let ctx = egui::Context::default();
+            configure_macos_fonts(&ctx, TerminalFont::default());
+            apply_interface_metrics(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 820.0),
+                )),
+                ..Default::default()
+            };
+            let draw = |app: &mut OperonApp, raw: egui::RawInput| {
+                ctx.run_ui(raw, |ui| {
+                    app.ui_topbar(ui);
+                    app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+                })
+            };
+            let _ = draw(&mut app, input.clone());
+            let _ = draw(&mut app, input.clone());
+            let all_out = draw(&mut app, input.clone());
+            let pop_top = TOOLBAR_HEIGHT + 1.0;
+            assert_no_overlap(&format!("{language:?}-all"), &all_out.shapes, pop_top);
+            assert!(
+                drawn_text_rect(&all_out, |t| t.contains("12.0B")).is_some(),
+                "{language:?}: expected billion-scaled 12.0B"
+            );
+            assert!(
+                drawn_text_rect(&all_out, |t| t.contains("$7,288.91")).is_some(),
+                "{language:?}: expected comma-formatted $7,288.91"
+            );
+            assert!(
+                drawn_text_rect(&all_out, |t| t.contains("11979.14M")).is_none(),
+                "{language:?}: raw millions 11979.14M must not appear"
+            );
+
+            // Switch to focused Claude tab by clicking the topmost tab pill (not card header).
+            let claude_tab = painted_text_rects(&all_out.shapes)
+                .into_iter()
+                .filter(|(t, r)| t == "Claude Code" && r.top() >= pop_top)
+                .min_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+                .expect("Claude Code tab pill")
+                .1
+                .center();
+            let mut click_down = input.clone();
+            click_down.events = vec![
+                egui::Event::PointerMoved(claude_tab),
+                egui::Event::PointerButton {
+                    pos: claude_tab,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = draw(&mut app, click_down);
+            let mut click_up = input.clone();
+            click_up.events = vec![egui::Event::PointerButton {
+                pos: claude_tab,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            let _ = draw(&mut app, click_up);
+            let _ = draw(&mut app, input.clone());
+            let focused_out = draw(&mut app, input.clone());
+            assert_eq!(app.usage_popover_focus, Some(claude_owner));
+            assert_no_overlap(
+                &format!("{language:?}-focused"),
+                &focused_out.shapes,
+                pop_top,
+            );
+            assert!(
+                !painted_text_rects(&focused_out.shapes)
+                    .into_iter()
+                    .any(|(t, r)| r.top() >= pop_top && t.contains("Business")),
+                "{language:?}: focused Claude view should hide Codex Business card"
+            );
+
+            // Switch back to All mode via the leading All tab pill.
+            let all_label = tf!("すべて ({p0})", p0 = 4);
+            let all_tab = painted_text_rects(&focused_out.shapes)
+                .into_iter()
+                .filter(|(t, r)| r.top() >= pop_top && t.contains(&all_label))
+                .min_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+                .expect("All tab pill")
+                .1
+                .center();
+            let mut all_down = input.clone();
+            all_down.events = vec![
+                egui::Event::PointerMoved(all_tab),
+                egui::Event::PointerButton {
+                    pos: all_tab,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = draw(&mut app, all_down);
+            let mut all_up = input.clone();
+            all_up.events = vec![egui::Event::PointerButton {
+                pos: all_tab,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            let _ = draw(&mut app, all_up);
+            let restored = draw(&mut app, input);
+            assert_eq!(app.usage_popover_focus, None);
+            assert!(
+                painted_text_rects(&restored.shapes)
+                    .into_iter()
+                    .any(|(t, r)| r.top() >= pop_top && t.contains("Business")),
+                "{language:?}: All tab restores Codex Business card"
+            );
+            fs::remove_dir_all(&root).ok();
+        });
+    }
 }
 
 /// `scripts/ios-clear-stuck.py` with an iPhone that answers from files. Each
@@ -138392,6 +138922,7 @@ fn remote_407_icons_cannot_crowd_out_sessions() {
         appearance: None,
     });
     layout.appearances.clear();
+    layout.account_usage.clear();
     snapshot.sessions[0].name.clear();
     let base = snapshot_event(None, mode, &snapshot, &layout);
     let room = REMOTE_MAX_SNAPSHOT_BYTES - serde_json::to_vec(&base).unwrap().len();
@@ -138399,23 +138930,177 @@ fn remote_407_icons_cannot_crowd_out_sessions() {
     layout.groups[0].position = Some(1);
     layout.pinned.insert(snapshot.sessions[0].id);
     layout.unread.insert(snapshot.sessions[1].id);
+    layout.account_usage = app.remote_account_usage();
     let full = snapshot_event(None, mode, &snapshot, &layout);
     assert_eq!(
         serde_json::to_vec(&full).unwrap().len(),
         REMOTE_MAX_SNAPSHOT_BYTES - 1
     );
     let RemoteEvent::Snapshot {
-        sessions, groups, ..
+        sessions,
+        groups,
+        account_usage,
+        ..
     } = full
     else {
         panic!("expected snapshot")
     };
     assert_eq!(sessions.len(), 2);
     assert!(groups[0].position.is_none());
+    assert!(account_usage.is_empty());
     assert!(sessions
         .iter()
         .all(|session| !session.unread && !session.pinned));
     fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn remote_420_paste_reaches_tmux_as_bracketed_paste_and_strips_paste_end() {
+    use crate::remote::bridge::execute_remote_command;
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+
+    let sid = Uuid::new_v4();
+    let legacy: RemoteCommand = serde_json::from_str(&format!(
+        r#"{{"type":"send_raw_input","request_id":"r1","session_id":"{sid}","data":"a\nb"}}"#
+    ))
+    .unwrap();
+    assert!(matches!(
+        legacy,
+        RemoteCommand::SendRawInput { paste: false, .. }
+    ));
+
+    let pasted: RemoteCommand = serde_json::from_str(&format!(
+        r#"{{"type":"send_raw_input","request_id":"r2","session_id":"{sid}","data":"line1\nline2\u001b[201~tail","paste":true}}"#
+    ))
+    .unwrap();
+    assert!(matches!(
+        pasted,
+        RemoteCommand::SendRawInput { paste: true, .. }
+    ));
+
+    let only_end = RemoteCommand::SendRawInput {
+        request_id: "r3".to_owned(),
+        session_id: sid,
+        data: "\x1b[201~".to_owned(),
+        paste: true,
+    };
+
+    let root = temporary_directory("remote-420-paste");
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "work".to_owned(),
+        agent: "claude".to_owned(),
+        folder: root.clone(),
+        tmux_name: "op-test-paste".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let layout = RemoteLayout::default();
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut target = FakeRemoteTargetHost {
+        sent: Vec::new(),
+        resizes: Vec::new(),
+        capture_text: String::new(),
+        diff_text: None,
+    };
+
+    for denied_mode in [
+        RemotePermissionMode::ReadOnly,
+        RemotePermissionMode::ChatAndApprove,
+    ] {
+        let (events, audit) = execute_remote_command(
+            &pasted,
+            denied_mode,
+            &snapshot,
+            &layout,
+            "c1",
+            "Phone",
+            &mut subs,
+            &mut fps,
+            &mut target,
+        );
+        assert!(target.sent.is_empty());
+        assert!(audit.is_some_and(|a| !a.allowed));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, RemoteEvent::CommandResult { ok: false, .. })));
+    }
+
+    let (events, audit) = execute_remote_command(
+        &pasted,
+        RemotePermissionMode::FullControl,
+        &snapshot,
+        &layout,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(audit.is_some_and(|a| a.allowed));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert_eq!(
+        target.sent,
+        vec![(
+            "op-test-paste".to_owned(),
+            vec![TerminalInput::Paste("line1\nline2tail".to_owned())],
+        )]
+    );
+
+    target.sent.clear();
+    let (events, audit) = execute_remote_command(
+        &only_end,
+        RemotePermissionMode::FullControl,
+        &snapshot,
+        &layout,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(audit.is_some_and(|a| a.allowed));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert!(target.sent.is_empty());
+
+    let (events, audit) = execute_remote_command(
+        &legacy,
+        RemotePermissionMode::FullControl,
+        &snapshot,
+        &layout,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(audit.is_some_and(|a| a.allowed));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert_eq!(
+        target.sent,
+        vec![(
+            "op-test-paste".to_owned(),
+            vec![
+                TerminalInput::Text("a".to_owned()),
+                TerminalInput::Key("Enter".to_owned()),
+                TerminalInput::Text("b".to_owned()),
+            ],
+        )]
+    );
+
+    fs::remove_dir_all(&root).ok();
 }
 
 /// Change 410, R1: a pathless project stores an empty path, round-trips on
@@ -138632,6 +139317,7 @@ pub(crate) fn pathless_project_home_isolation_and_move_semantics() {
         agent_command: String::new(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: Some(SessionOrigin::PlainTerminal),
         depends_on: Vec::new(),
         auto_named: false,
@@ -139248,4 +139934,4459 @@ pub(crate) fn handoff_413_a_handed_off_click_opens_the_session() {
     assert!(app.is_session_on_screen(second));
 
     fs::remove_dir_all(root).ok();
+}
+
+/// Change 414: TerminalGridRenderCache hashes rows for O(1) reuse/fallback and
+/// caches single-codepoint non-ASCII glyphs (CJK, NFD Hangul, box drawing)
+/// across rows while clearing cleanly on font/pixel-density changes.
+#[test]
+pub(crate) fn perf_414_terminal_grid_cjk_glyph_cache_and_hash_reuse() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(60, 8, 200, false);
+    // Dense box-drawing + Japanese + NFD Hangul + emoji across rows.
+    let border = "─".repeat(40);
+    let payload = format!(
+        "┌{border}┐\r\n│日本語テスト \u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} 🎉│\r\n│同じ行を繰り返す 日本語テスト│\r\n└{border}┘"
+    );
+    engine.feed(payload.as_bytes());
+
+    let before = cache.rows_built();
+    let (paint, cell, output) = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    assert_eq!(cache.rows_built() - before, 8);
+    let (_, texts) = cursor_290_shapes(&output);
+    // Verify NFD Hangul was composed to NFC and placed at its exact column.
+    assert!(
+        texts.iter().any(|(_, shape)| shape.galley.text() == "한"),
+        "NFD Hangul must compose to NFC syllable"
+    );
+    let expected_top_left = paint.grid_rect.min;
+    assert!(
+        texts.iter().any(|(_, shape)| shape.galley.text() == "┌"
+            && (shape.pos - expected_top_left).length() <= 1.0),
+        "box corner must sit at (0, 0)"
+    );
+
+    // Steady frame rebuilds zero rows.
+    let before = cache.rows_built();
+    let _ = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    assert_eq!(cache.rows_built() - before, 0);
+
+    // Reordering rows (clear + redraw shifted by 2 rows) hits hash fallback.
+    engine.feed(b"\x1b[8;1H\r\n\r\nnew-a\r\nnew-b");
+    let before = cache.rows_built();
+    let _ = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    assert_eq!(
+        cache.rows_built() - before,
+        2,
+        "only the 2 newly scrolled-in rows must rebuild"
+    );
+
+    // Pixel density change must clear both row and glyph caches.
+    ctx.set_pixels_per_point(2.0);
+    let before = cache.rows_built();
+    let _ = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    assert_eq!(cache.rows_built() - before, 8);
+    let _ = cell;
+}
+
+/// Change 414: `TerminalEngine::search_matches` (zero per-row allocation)
+/// produces the exact same matches as `terminal_search_matches_plain(&plain_lines())`
+/// across ASCII case-folding, CJK wide columns, NFD/NFC Hangul, empty queries,
+/// and the `TERMINAL_SEARCH_MAX_MATCHES` cap.
+#[test]
+pub(crate) fn perf_414_terminal_engine_search_matches_equivalence() {
+    let mut engine = TerminalEngine::new(80, 10, 500, false);
+    let lines_input = [
+        "Error: failed in src/main.rs:42",
+        "日本語ERRORテストとerrorの混在",
+        "NFD Hangul: \u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} match",
+        "",
+        "single-char x and X and x",
+        "overlapping aaa aaaa",
+    ];
+    for (i, line) in lines_input.iter().enumerate() {
+        if i > 0 {
+            engine.feed(b"\r\n");
+        }
+        engine.feed(line.as_bytes());
+    }
+    let plain = engine.plain_lines();
+    for query in [
+        "",
+        "error",
+        "ERROR",
+        "日本語",
+        "한글",
+        "\u{1112}\u{1161}\u{11AB}",
+        "x",
+        "aa",
+        "not_present_anywhere",
+    ] {
+        let fast = engine.search_matches(query);
+        let oracle = terminal_search_matches_plain(&plain, query);
+        assert_eq!(fast, oracle, "mismatch for query {query:?}");
+    }
+}
+
+/// Change 414: Virtualized `file_tree_rows_cached_with_fp` preserves exact
+/// total scroll height, skips offscreen rows in O(1), and invalidates when
+/// `tree_fp` or `expanded` changes.
+#[test]
+pub(crate) fn perf_414_file_tree_virtualization_and_fp_invalidation() {
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let project_id = Uuid::new_v4();
+    let paths: Vec<PathBuf> = (0..500)
+        .map(|i| PathBuf::from(format!("dir/file_{i:04}.rs")))
+        .collect();
+    let tree_a = build_file_tree(&paths);
+    let fp_a = file_tree_fingerprint(&tree_a);
+    let mut paths_b = paths.clone();
+    paths_b[499] = PathBuf::from("dir/renamed_last.rs");
+    let tree_b = build_file_tree(&paths_b);
+    let fp_b = file_tree_fingerprint(&tree_b);
+    assert_ne!(fp_a, fp_b);
+
+    let mut expanded = HashSet::new();
+    expanded.insert((project_id, PathBuf::from("dir")));
+    let badges = HashMap::new();
+    let mut cache = FileTreeRowCache::default();
+
+    let measure_height = |tree: &[FileTreeNode], fp: Option<u64>, cache: &mut FileTreeRowCache| {
+        let mut total_h = 0.0_f32;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(260.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            let top = ui.cursor().min.y;
+                            let mut actions = Vec::new();
+                            file_tree_rows_cached_with_fp(
+                                ui,
+                                tree,
+                                fp,
+                                project_id,
+                                &expanded,
+                                &badges,
+                                None,
+                                false,
+                                palette,
+                                &mut actions,
+                                Some(cache),
+                            );
+                            total_h = ui.cursor().min.y - top;
+                        });
+                });
+            },
+        );
+        total_h
+    };
+
+    let h_cached = measure_height(&tree_a, Some(fp_a), &mut cache);
+    assert_eq!(cache.builds(), 1);
+    let h_steady = measure_height(&tree_a, Some(fp_a), &mut cache);
+    assert_eq!(cache.builds(), 1);
+    assert_eq!(cache.hits(), 1);
+    assert!((h_cached - h_steady).abs() < 0.01);
+
+    // Compare total height against uncached direct traversal.
+    let mut h_uncached = 0.0_f32;
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(260.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        let top = ui.cursor().min.y;
+                        let mut actions = Vec::new();
+                        file_tree_rows(
+                            ui,
+                            &tree_a,
+                            project_id,
+                            &expanded,
+                            &badges,
+                            None,
+                            false,
+                            0,
+                            palette,
+                            &mut actions,
+                        );
+                        h_uncached = ui.cursor().min.y - top;
+                    });
+            });
+        },
+    );
+    assert!(
+        (h_cached - h_uncached).abs() <= 2.0,
+        "virtualized height {h_cached} must match uncached height {h_uncached}"
+    );
+
+    // Changing tree_fp invalidates cache.
+    let _ = measure_height(&tree_b, Some(fp_b), &mut cache);
+    assert_eq!(cache.builds(), 2);
+
+    // Empty tree must not panic.
+    let empty: Vec<FileTreeNode> = Vec::new();
+    let _ = measure_height(&empty, Some(file_tree_fingerprint(&empty)), &mut cache);
+    assert_eq!(cache.builds(), 3);
+}
+
+/// Change 414: `viewer_chunk_layout` O(rows + sections) cursor slicing handles
+/// multi-line block comments spanning row boundaries, empty lines, and wrapped
+/// continuation lines identically to full slicing.
+#[test]
+pub(crate) fn perf_414_viewer_chunk_layout_linear_slicing_and_section_coalescing() {
+    let mut text = String::new();
+    text.push_str("/* block comment\n");
+    text.push_str("   line two of comment\n");
+    text.push_str("   line three */\n");
+    text.push('\n');
+    for i in 0..80 {
+        text.push_str(&format!(
+            "pub fn func_{i:02}(x: usize) -> usize {{ x + {i} }}\n"
+        ));
+    }
+    let rows = viewer_rows(&text);
+    let layouts = viewer_chunk_layout(
+        &rows,
+        &text,
+        0,
+        EditorLanguage::Rust,
+        AppTheme::Dark.palette(),
+    );
+    assert_eq!(layouts.len(), rows.len().min(VIEWER_CHUNK_ROWS));
+    assert_eq!(layouts[0].text(), "/* block comment");
+    assert_eq!(layouts[1].text(), "   line two of comment");
+    assert_eq!(layouts[2].text(), "   line three */");
+    assert_eq!(layouts[3].text(), "");
+    assert_eq!(
+        layouts[4].text(),
+        "pub fn func_00(x: usize) -> usize { x + 0 }"
+    );
+    // Every non-empty row inside the block comment must still have comment sections.
+    for row in &layouts[0..=2] {
+        assert!(row.job.sections.len() >= 2, "gutter + comment section");
+    }
+    // Coalescing adjacent identical sections in syntax_layout keeps byte coverage exact.
+    let job = syntax_layout(&text, EditorLanguage::Rust, AppTheme::Dark.palette());
+    let covered: usize = job
+        .sections
+        .iter()
+        .map(|s| s.byte_range.end.0 - s.byte_range.start.0)
+        .sum();
+    assert_eq!(covered, text.len());
+}
+
+/// Change 414: Parallel 4-way blocked `map_neighbours` and 8-lane `cosine_blob`
+/// preserve exact deterministic ordering, tie-breaking, and NaN/zero handling.
+#[test]
+pub(crate) fn perf_414_knowledge_map_parallel_and_simd_determinism() {
+    // 260 entries triggers the parallel 4-way blocked path in `map_neighbours`.
+    let count = 260;
+    let dims = 64;
+    let mut vectors: Vec<Option<Vec<f32>>> = Vec::with_capacity(count);
+    for i in 0..count {
+        if i % 37 == 0 {
+            vectors.push(None);
+            continue;
+        }
+        // Duplicate vectors every 10 entries to exercise deterministic tie-breaking.
+        let bucket = i % 10;
+        let mut v = vec![0.0_f32; dims];
+        v[bucket] = 1.0;
+        v[(bucket + 1) % dims] = 0.5;
+        vectors.push(Some(normalised(&v)));
+    }
+    let first = map_neighbours(&vectors, 8);
+    let second = map_neighbours(&vectors, 8);
+    assert_eq!(
+        first, second,
+        "parallel map_neighbours must be deterministic"
+    );
+    // Verify tie-breaking puts lower indices first on identical vectors.
+    let list = &first[1];
+    assert_eq!(list.len(), 8);
+    for pair in list.windows(2) {
+        assert!(
+            pair[0].1 > pair[1].1 || (pair[0].1 == pair[1].1 && pair[0].0 < pair[1].0),
+            "neighbours must be sorted by similarity desc, then index asc: {list:?}"
+        );
+    }
+}
+
+/// Change 414: `track_attention` steady frames and session removal transitions,
+/// plus `CachedPaletteView` pinned `Arc<ViewerRows>` invalidation.
+#[test]
+pub(crate) fn perf_414_track_attention_and_palette_pinned_viewer() {
+    let root = temporary_directory("perf-414-attention-palette");
+    let (mut app, project_id, ids) = session_285_app(&root, &["wait-a", "wait-b"]);
+    app.page = Page::Home;
+    app.selected_session = None;
+    let t0 = Instant::now();
+    app.note_session_activity_change(ids[0]);
+    app.track_attention(t0);
+    assert_eq!(app.attention_order, vec![ids[0]]);
+    // Steady frame keeps identical order.
+    app.track_attention(t0 + Duration::from_secs(1));
+    assert_eq!(app.attention_order, vec![ids[0]]);
+    // Second session enters.
+    app.note_session_activity_change(ids[1]);
+    app.track_attention(t0 + Duration::from_secs(2));
+    assert_eq!(app.attention_order, vec![ids[0], ids[1]]);
+    // First session removed from store.sessions must be pruned from attention_order.
+    app.store.sessions.retain(|s| s.id != ids[0]);
+    app.track_attention(t0 + Duration::from_secs(3));
+    assert_eq!(app.attention_order, vec![ids[1]]);
+
+    // Palette pinned Arc<ViewerRows>: hit on same viewer, invalidate when replaced.
+    let doc_a = "fn alpha_marker_414() {}\n".to_owned();
+    let doc_b = "fn betaa_marker_414() {}\n".to_owned();
+    assert_eq!(doc_a.len(), doc_b.len());
+    app.open_documents.push(OpenDocument {
+        project: project_id,
+        root: root.clone(),
+        path: PathBuf::from("src/ro.rs"),
+        branch: None,
+        project_rooted: true,
+        disk: doc_a.clone(),
+        buffer: String::new(),
+        read_only: Some("ro".to_owned()),
+        save_error: None,
+        external_change: false,
+        image_data: None,
+        viewer: Some(Arc::new(viewer_rows(&doc_a))),
+    });
+    app.open_command_palette();
+    app.command_search = "marker_414".to_owned();
+    let _ = app.palette_visible_entries_cached();
+    let b1 = app.palette_cache.builds;
+    let _ = app.palette_visible_entries_cached();
+    assert_eq!(app.palette_cache.builds, b1, "steady viewer must hit cache");
+    assert_eq!(app.palette_cache.pinned_viewers.len(), 1);
+    // Replace with new read-only viewer of identical byte length -> must invalidate.
+    app.open_documents[0].disk = doc_b.clone();
+    app.open_documents[0].viewer = Some(Arc::new(viewer_rows(&doc_b)));
+    let (entries, _) = app.palette_visible_entries_cached();
+    assert_eq!(app.palette_cache.builds, b1 + 1);
+    assert!(entries.iter().any(|e| e.label.contains("betaa_marker_414")));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_sgr_huge_number_does_not_overflow() {
+    let palette = AppTheme::Dark.palette();
+    let mut style = TerminalTextStyle::default();
+    // 12 digits exceeds u32::MAX; must not panic and must ignore the invalid param
+    // while still applying valid sibling params.
+    apply_terminal_sgr("999999999999;1;99999999999999999999", &mut style, &palette);
+    assert!(style.bright, "valid sibling SGR 1 must still apply");
+    let mut style_plus = TerminalTextStyle::default();
+    apply_terminal_sgr("+1", &mut style_plus, &palette);
+    assert!(style_plus.bright, "leading '+' matches str::parse::<u16>");
+}
+
+#[test]
+pub(crate) fn perf_414_r2_terminal_search_control_byte_columns() {
+    // Control bytes (0x00..=0x1F, 0x7F) have 0 display columns even though they are ASCII.
+    let matches = search_terminal_lines(["\tfoo", "\x07\x1bfoo", "a\x7ffoo"].into_iter(), "foo");
+    assert_eq!(
+        matches,
+        vec![
+            TerminalMatch {
+                line: 0,
+                column: 0,
+                columns: 3,
+            },
+            TerminalMatch {
+                line: 1,
+                column: 0,
+                columns: 3,
+            },
+            TerminalMatch {
+                line: 2,
+                column: 1,
+                columns: 3,
+            },
+        ]
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_cosine_mismatched_lengths() {
+    let left = [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 9.0, 9.0];
+    let right = [1.0, 0.0, 0.0, 0.0];
+    let expected: f32 = left.iter().zip(&right).map(|(a, b)| a * b).sum();
+    assert!((cosine(&left, &right) - expected).abs() < 1e-6);
+    assert!((cosine(&right, &left) - expected).abs() < 1e-6);
+}
+
+#[test]
+pub(crate) fn perf_414_r2_file_tree_virtualization_renders_all_visible_rows() {
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let project_id = Uuid::new_v4();
+    let paths: Vec<PathBuf> = (0..100)
+        .map(|i| PathBuf::from(format!("file_{i:03}.rs")))
+        .collect();
+    let tree = build_file_tree(&paths);
+    let expanded = HashSet::new();
+    let badges = HashMap::new();
+
+    let count_painted_files = |use_cache: bool| -> Vec<String> {
+        let mut cache = FileTreeRowCache::default();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(260.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(380.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            let mut actions = Vec::new();
+                            if use_cache {
+                                file_tree_rows_cached(
+                                    ui,
+                                    &tree,
+                                    project_id,
+                                    &expanded,
+                                    &badges,
+                                    None,
+                                    false,
+                                    palette,
+                                    &mut actions,
+                                    Some(&mut cache),
+                                );
+                            } else {
+                                file_tree_rows(
+                                    ui,
+                                    &tree,
+                                    project_id,
+                                    &expanded,
+                                    &badges,
+                                    None,
+                                    false,
+                                    0,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                        });
+                });
+            },
+        );
+        let mut names: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .filter(|s| s.starts_with("file_"))
+            .collect();
+        names.sort();
+        names
+    };
+
+    let uncached = count_painted_files(false);
+    let cached = count_painted_files(true);
+    assert_eq!(
+        cached, uncached,
+        "virtualized file tree must paint the exact same visible files as uncached"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_markdown_cached_link_wrapping_matches_uncached() {
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let md = "Intro text before [a helpful link](https://example.com) followed by a longer explanation that wraps cleanly across lines without leaving a huge empty gap.\n";
+    let rendered = render_markdown(md, palette);
+    let RenderedBlock::Paragraph(ref spans) = rendered.blocks[0] else {
+        panic!("expected paragraph");
+    };
+
+    let measure = |use_cached: bool| -> (f32, Vec<(String, i32, i32)>) {
+        let mut h = 0.0;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(260.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_max_width(240.0);
+                    let y0 = ui.cursor().top();
+                    if use_cached {
+                        markdown_view(ui, &rendered, palette);
+                    } else {
+                        ui.add_space(6.0);
+                        markdown_line(
+                            ui,
+                            spans,
+                            palette,
+                            MarkdownInk {
+                                size: 14.0,
+                                strong: false,
+                                color: palette.text,
+                            },
+                        );
+                    }
+                    h = ui.cursor().top() - y0;
+                });
+            },
+        );
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.pos.x.round() as i32,
+                    t.pos.y.round() as i32,
+                )),
+                _ => None,
+            })
+            .collect();
+        (h, texts)
+    };
+
+    let (uncached_h, uncached_texts) = measure(false);
+    let (cached_h1, cached_texts1) = measure(true);
+    let (cached_h2, cached_texts2) = measure(true);
+    assert!(
+        (cached_h1 - uncached_h).abs() <= 1.0 && (cached_h2 - uncached_h).abs() <= 1.0,
+        "cached link paragraph height ({cached_h1}, {cached_h2}) diverged from uncached ({uncached_h}); uncached={uncached_texts:?} cached1={cached_texts1:?}"
+    );
+    assert_eq!(
+        cached_texts1, uncached_texts,
+        "frame 1 text positions diverged from uncached markdown_line"
+    );
+    assert_eq!(
+        cached_texts2, uncached_texts,
+        "frame 2 text positions diverged from uncached markdown_line"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_palette_path_hash_no_concatenation_collision() {
+    let root = temporary_directory("perf-414-r2-palette-hash");
+    let (mut app, project_id, _) = session_285_app(&root, &["s1"]);
+    app.open_command_palette();
+    app.command_search = "abcdefgh".to_owned();
+    // Use 8-byte aligned lengths so FastHasher::write processes identical 8-byte chunks
+    // if no length prefix separates paths.
+    app.file_cache.insert(
+        project_id,
+        FileScanSnapshot {
+            paths: vec![PathBuf::from("abcdefgh"), PathBuf::from("ijklmnop")],
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+    let _ = app.palette_visible_entries_cached();
+    let builds_before = app.palette_cache.builds;
+
+    app.file_cache.insert(
+        project_id,
+        FileScanSnapshot {
+            paths: vec![PathBuf::from("abcdefghijklmnop"), PathBuf::from("")],
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+    let (entries, _) = app.palette_visible_entries_cached();
+    assert_eq!(
+        app.palette_cache.builds,
+        builds_before + 1,
+        "changing [\"abcdefgh\", \"ijklmnop\"] to [\"abcdefghijklmnop\", \"\"] must invalidate palette cache"
+    );
+    assert!(!entries.iter().any(|e| e.label == "abcdefgh"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_sync_visible_sessions_handles_duplicate_panes() {
+    let root = temporary_directory("perf-414-r2-dup-panes");
+    let (mut app, _project_id, ids) = session_285_app(&root, &["a", "b"]);
+    let g1 = Uuid::new_v4();
+    let g2 = Uuid::new_v4();
+    app.workspace_initialized = true;
+    app.workspace.groups = vec![
+        WorkspaceGroup {
+            id: g1,
+            tabs: vec![WorkspaceTab::Session(ids[0])],
+            active: 0,
+        },
+        WorkspaceGroup {
+            id: g2,
+            tabs: vec![WorkspaceTab::Session(ids[0])],
+            active: 0,
+        },
+    ];
+    app.workspace.layout = PaneLayout::from_root_for_test(PaneNode::Split {
+        side_by_side: true,
+        share: 0.5,
+        first: Box::new(PaneNode::Leaf(g1)),
+        second: Box::new(PaneNode::Leaf(g2)),
+    });
+    assert_eq!(app.terminals_on_screen(), vec![ids[0], ids[0]]);
+    app.last_visible_sessions = [ids[0], ids[1]].into_iter().collect();
+    if let Ok(mut vis) = app.visible_sessions.write() {
+        *vis = app.last_visible_sessions.clone();
+    }
+    app.sync_visible_sessions_and_streams(true);
+    let expected: HashSet<Uuid> = [ids[0]].into_iter().collect();
+    assert_eq!(
+        app.last_visible_sessions, expected,
+        "duplicate visible panes [A, A] must still evict B from last_visible_sessions"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_diff_fingerprint_guards_direct_cache_overwrite() {
+    let root = temporary_directory("perf-414-r2-diff-fp");
+    let (mut app, project_id, _) = session_285_app(&root, &["s1"]);
+    let key = (project_id, None);
+    let diff_a =
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,1 @@\n-old\n+new_a\n";
+    let diff_b =
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,1 @@\n-old\n+new_b\n";
+    let parsed_a = parse_unified_diff(diff_a);
+    let fp_a = compute_diff_files_hash(&parsed_a);
+    app.diff_file_fingerprints.insert(
+        key.clone(),
+        (parsed_a.as_ptr() as usize, parsed_a.len(), fp_a),
+    );
+    app.diff_file_cache.insert(key.clone(), parsed_a);
+    assert_eq!(
+        app.diff_files_fp(&key, &app.diff_file_cache[&key]),
+        Some(fp_a)
+    );
+
+    // Direct overwrite of `diff_file_cache` without clearing `diff_file_fingerprints`
+    // must reject the stale fingerprint (pointer/len guard).
+    let parsed_b = parse_unified_diff(diff_b);
+    let fp_b = compute_diff_files_hash(&parsed_b);
+    assert_ne!(fp_a, fp_b);
+    // Keep a dummy Vec alive at the old capacity or replace with different len/ptr.
+    let mut parsed_b_extra = parsed_b.clone();
+    parsed_b_extra.extend(parse_unified_diff(
+        "diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1,1 +1,1 @@\n-x\n+y\n",
+    ));
+    app.diff_file_cache.insert(key.clone(), parsed_b_extra);
+    assert_eq!(
+        app.diff_files_fp(&key, &app.diff_file_cache[&key]),
+        None,
+        "mutated diff_file_cache entry must not reuse stale fingerprint"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_file_tree_virtualization_mid_scroll_exact() {
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let project_id = Uuid::new_v4();
+    let paths: Vec<PathBuf> = (0..1000)
+        .map(|i| PathBuf::from(format!("f_{i:04}.rs")))
+        .collect();
+    let tree = build_file_tree(&paths);
+    let expanded = HashSet::new();
+    let badges = HashMap::new();
+
+    let render_scrolled = |use_cache: bool| -> Vec<(String, i32)> {
+        let mut cache = FileTreeRowCache::default();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(260.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .vertical_scroll_offset(12_500.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            let mut actions = Vec::new();
+                            if use_cache {
+                                file_tree_rows_cached(
+                                    ui,
+                                    &tree,
+                                    project_id,
+                                    &expanded,
+                                    &badges,
+                                    None,
+                                    false,
+                                    palette,
+                                    &mut actions,
+                                    Some(&mut cache),
+                                );
+                            } else {
+                                file_tree_rows(
+                                    ui,
+                                    &tree,
+                                    project_id,
+                                    &expanded,
+                                    &badges,
+                                    None,
+                                    false,
+                                    0,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                        });
+                });
+            },
+        );
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("f_") => {
+                    Some((t.galley.text().to_owned(), t.pos.y.round() as i32))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let uncached = render_scrolled(false);
+    let cached = render_scrolled(true);
+    assert!(!uncached.is_empty(), "scrolled viewport must paint rows");
+    assert_eq!(
+        cached, uncached,
+        "scrolled virtualized tree must match uncached file names and exact Y coordinates"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_terminal_glyph_cache_combining_styles_and_eviction() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(80, 6, 100, false);
+    // Test combining accent, variation selector, and distinct SGR styles on same CJK char.
+    engine.feed(
+        "e\u{0301} \u{2764}\u{FE0F} \x1b[31m漢\x1b[32m漢\x1b[3m漢\x1b[4m漢\x1b[9m漢\x1b[0m\r\n"
+            .as_bytes(),
+    );
+    let (_, _, output) = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    let (_, texts) = cursor_290_shapes(&output);
+    let han_shapes: Vec<_> = texts
+        .iter()
+        .filter(|(_, s)| s.galley.text() == "漢")
+        .collect();
+    assert_eq!(han_shapes.len(), 5, "all 5 styled 漢 glyphs must render");
+    // Distinct colors / italic / underline / strikeout must not alias in glyph_galleys.
+    let first_fmt = &han_shapes[0].1.galley.job.sections[0].format;
+    let second_fmt = &han_shapes[1].1.galley.job.sections[0].format;
+    let third_fmt = &han_shapes[2].1.galley.job.sections[0].format;
+    assert_ne!(first_fmt.color, second_fmt.color, "red vs green 漢");
+    assert!(third_fmt.italics, "italic 漢");
+    assert!(
+        texts
+            .iter()
+            .any(|(_, s)| s.galley.text().contains("e\u{0301}")),
+        "combining acute e must render"
+    );
+
+    // Exercise >4096 distinct glyphs to verify bounded eviction clears cleanly.
+    let mut big_engine = TerminalEngine::new(80, 4, 100, false);
+    let mut codepoint = 0x4E00u32;
+    for _ in 0..55 {
+        let mut line = String::from("\x1b[2J\x1b[H");
+        for _ in 0..80 {
+            if let Some(ch) = char::from_u32(codepoint) {
+                line.push(ch);
+            }
+            codepoint += 1;
+        }
+        big_engine.feed(line.as_bytes());
+        let _ = terminal_grid_frame(&ctx, &big_engine, &mut cache, "", &[], None);
+    }
+}
+
+#[test]
+pub(crate) fn perf_414_r2_markdown_consecutive_links_ids_hover_click_and_counters() {
+    let palette = AppTheme::Dark.palette();
+    let md = "Paragraph one with [first-link](https://example.com/one)\n\n\
+              Paragraph two with [second-link](https://example.com/two)\n";
+    let mut cache = MarkdownPreviewCache::default();
+    let doc = cache.document_for(md, palette);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 400.0));
+
+    let run = |events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    markdown_view(ui, doc, palette);
+                });
+            },
+        )
+    };
+
+    // Frame 1 (miss): both link paragraphs build cached spans.
+    let out1 = run(Vec::new());
+    assert_eq!(doc.span_galley_builds(), 2);
+    assert_eq!(doc.span_galley_hits(), 0);
+    let mut rect1 = None;
+    let mut rect2 = None;
+    for clipped in &out1.shapes {
+        if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+            let r = ts.galley.rows.first().map_or_else(
+                || egui::Rect::from_min_size(ts.pos, ts.galley.size()),
+                |row| {
+                    let row_rect = row.rect();
+                    let min_x = row.glyphs.first().map_or(row_rect.left(), |g| g.pos.x);
+                    let max_x = row
+                        .glyphs
+                        .last()
+                        .map_or(row_rect.right(), |g| g.pos.x + g.advance_width);
+                    egui::Rect::from_min_max(
+                        ts.pos + egui::vec2(min_x, row_rect.top()),
+                        ts.pos + egui::vec2(max_x, row_rect.bottom()),
+                    )
+                },
+            );
+            if ts.galley.text() == "first-link" {
+                rect1 = Some(r);
+            } else if ts.galley.text() == "second-link" {
+                rect2 = Some(r);
+            }
+        }
+    }
+    let rect1 = rect1.expect("first-link galley must be drawn");
+    let rect2 = rect2.expect("second-link galley must be drawn");
+    assert!(
+        rect1.bottom() < rect2.top(),
+        "consecutive link paragraphs must occupy distinct vertical rects: {rect1:?} vs {rect2:?}"
+    );
+
+    let has_underline_near = |out: &egui::FullOutput, rect: egui::Rect| -> bool {
+        out.shapes.iter().any(|clipped| {
+            if let egui::epaint::Shape::LineSegment { points, stroke } = &clipped.shape {
+                stroke.color == palette.link
+                    && (points[0].y - rect.bottom()).abs() <= 4.0
+                    && points[0].x >= rect.left() - 2.0
+                    && points[1].x <= rect.right() + 2.0
+            } else {
+                false
+            }
+        })
+    };
+
+    // Frame 2 (hit): hover first-link only -> underline appears only under first-link.
+    let p1 = rect1.center();
+    let p2 = rect2.center();
+    let out_hover1 = run(vec![egui::Event::PointerMoved(p1)]);
+    assert_eq!(doc.span_galley_builds(), 2);
+    assert_eq!(doc.span_galley_hits(), 2);
+    assert!(
+        has_underline_near(&out_hover1, rect1),
+        "hovering first-link on cached frame must underline first-link (cursor={:?}, rect1={rect1:?}, shapes={:?})",
+        out_hover1.platform_output.cursor_icon,
+        out_hover1
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::LineSegment { points, stroke } => {
+                    Some(("line", points[0], points[1], stroke.color))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !has_underline_near(&out_hover1, rect2),
+        "hovering first-link must not underline second-link"
+    );
+
+    // Frame 3 (hit): hover second-link only -> underline switches to second-link.
+    let out_hover2 = run(vec![egui::Event::PointerMoved(p2)]);
+    assert_eq!(doc.span_galley_builds(), 2);
+    assert_eq!(doc.span_galley_hits(), 4);
+    assert!(
+        has_underline_near(&out_hover2, rect2),
+        "hovering second-link on cached frame must underline second-link"
+    );
+    assert!(
+        !has_underline_near(&out_hover2, rect1),
+        "hovering second-link must not underline first-link"
+    );
+
+    // Click first-link across two cached frames -> emits only /one.
+    let _ = run(vec![
+        egui::Event::PointerMoved(p1),
+        egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let out_click1 = run(vec![
+        egui::Event::PointerMoved(p1),
+        egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let urls1: Vec<&str> = out_click1
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => Some(u.url.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(urls1, vec!["https://example.com/one"]);
+
+    // Click second-link across two cached frames -> emits only /two.
+    let _ = run(vec![
+        egui::Event::PointerMoved(p2),
+        egui::Event::PointerButton {
+            pos: p2,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let out_click2 = run(vec![
+        egui::Event::PointerMoved(p2),
+        egui::Event::PointerButton {
+            pos: p2,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let urls2: Vec<&str> = out_click2
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => Some(u.url.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(urls2, vec!["https://example.com/two"]);
+    assert_eq!(doc.span_galley_builds(), 2);
+    assert_eq!(doc.span_galley_hits(), 12);
+}
+
+#[test]
+pub(crate) fn perf_414_r2_palette_file_cache_in_place_mutation_invalidates() {
+    let root = temporary_directory("perf-414-r2-file-cache-inplace");
+    let (mut app, project_id, _) = session_285_app(&root, &["s1"]);
+    app.open_command_palette();
+    app.command_search = "mutated_in_place".to_owned();
+    app.file_cache.insert(
+        project_id,
+        FileScanSnapshot {
+            paths: vec![
+                PathBuf::from("src/original_a.rs"),
+                PathBuf::from("src/b.rs"),
+            ],
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+    let (before, _) = app.palette_visible_entries_cached();
+    assert!(!before.iter().any(|e| e.label.contains("mutated_in_place")));
+    let builds_before = app.palette_cache.builds;
+
+    // Mutate paths[0] in place via get_mut without replacing the outer Vec.
+    app.file_cache.get_mut(&project_id).unwrap().paths[0] =
+        PathBuf::from("src/mutated_in_place.rs");
+    let (after, _) = app.palette_visible_entries_cached();
+    assert_eq!(app.palette_cache.builds, builds_before + 1);
+    assert!(after.iter().any(|e| e.label == "mutated_in_place.rs"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_parallel_terminal_and_syntax_equivalence_across_multiline_state() {
+    let palette = AppTheme::Dark.palette();
+
+    // 1. >64 KiB terminal output with an unreset red SGR carrying across chunk boundaries.
+    let mut ansi = String::with_capacity(96 * 1024);
+    ansi.push_str("\x1b[31mstart red\n");
+    for i in 0..1_800 {
+        if i == 1_200 {
+            ansi.push_str("\x1b[0mreset line 1200\n");
+        } else {
+            ansi.push_str(&format!(
+                "carried line {i:04} padding_text_for_parallel_chunking_boundary\n"
+            ));
+        }
+    }
+    let parallel_jobs = terminal_line_layouts(&ansi, palette);
+    let mut seq_style = TerminalTextStyle::default();
+    let mut seq_jobs = Vec::new();
+    for raw in ansi.split('\n') {
+        let mut job = LayoutJob::default();
+        seq_style = append_terminal_line(&mut job, raw.trim_end_matches('\r'), seq_style, palette);
+        seq_jobs.push(job);
+    }
+    assert_eq!(parallel_jobs.len(), seq_jobs.len());
+    for (idx, (p, s)) in parallel_jobs.iter().zip(seq_jobs.iter()).enumerate() {
+        assert_eq!(p.text, s.text, "text mismatch at line {idx}");
+        assert_eq!(p.sections, s.sections, "sections mismatch at line {idx}");
+    }
+
+    // 2. >16 KiB Rust source with a multi-line block comment spanning parallel chunk splits.
+    let mut rust_src = String::with_capacity(32 * 1024);
+    rust_src.push_str("/* start multiline comment\n");
+    for i in 0..600 {
+        rust_src.push_str(&format!(
+            "pub fn fake_code_inside_comment_{i:04}() -> usize {{ {i} }}\n"
+        ));
+    }
+    rust_src.push_str("*/\npub fn real_code_after_comment() -> usize { 42 }\n");
+    let job = syntax_layout(&rust_src, EditorLanguage::Rust, palette);
+    assert_eq!(job.text, rust_src);
+    let mid_needle = "pub fn fake_code_inside_comment_0400";
+    let mid_pos = rust_src.find(mid_needle).unwrap();
+    let mid_sec = job
+        .sections
+        .iter()
+        .find(|s| s.byte_range.start.0 <= mid_pos && mid_pos < s.byte_range.end.0)
+        .expect("section covering commented line");
+    assert_eq!(
+        mid_sec.format.color, palette.text_muted,
+        "line inside multi-line block comment across chunk boundary must stay comment-colored"
+    );
+    assert!(mid_sec.format.italics);
+    let real_pos = rust_src.find("pub fn real_code_after_comment").unwrap();
+    let real_sec = job
+        .sections
+        .iter()
+        .find(|s| s.byte_range.start.0 <= real_pos && real_pos < s.byte_range.end.0)
+        .expect("section covering real code");
+    assert_ne!(
+        real_sec.format.color, palette.text_muted,
+        "code after closing */ must leave comment state"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_knowledge_search_cache_invalidates_on_mutations() {
+    let root = temporary_directory("perf-414-r2-knowledge-cache");
+    let embedder = KnowledgeTestEmbedder::new();
+    let (database, db_path) = enabled_knowledge_database(&root);
+    let q_vec = embedder
+        .embed(&[query_input("cache invalidation test")])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let id1 = insert_entry_row(&database, ("first entry", "body 1"), &q_vec, false);
+
+    // Warm the cache on connection 1.
+    let hits1 = search_entries(&database, &embedder, "cache invalidation test", 10).unwrap();
+    assert_eq!(hits1.len(), 1);
+    assert_eq!(hits1[0].entry.id, id1);
+
+    // Cross-connection write (second KnowledgeDatabase handle) must invalidate via PRAGMA data_version.
+    let database2 = KnowledgeDatabase::open(&db_path).unwrap();
+    let id2 = insert_entry_row(&database2, ("second entry", "body 2"), &q_vec, false);
+    let hits2 = search_entries(&database, &embedder, "cache invalidation test", 10).unwrap();
+    assert_eq!(hits2.len(), 2);
+    assert!(hits2.iter().any(|h| h.entry.id == id2));
+
+    // Uncommitted transaction + rollback must not poison cached vectors.
+    database
+        .connection_for_tests()
+        .execute_batch("BEGIN")
+        .unwrap();
+    let _temp_id = insert_entry_row(&database, ("rolled back", "temp"), &q_vec, false);
+    let hits_in_txn = search_entries(&database, &embedder, "cache invalidation test", 10).unwrap();
+    assert_eq!(hits_in_txn.len(), 3);
+    database
+        .connection_for_tests()
+        .execute_batch("ROLLBACK")
+        .unwrap();
+    let hits_after_rb =
+        search_entries(&database, &embedder, "cache invalidation test", 10).unwrap();
+    assert_eq!(hits_after_rb.len(), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_bmh_search_and_diff_byte_trim_equivalence() {
+    let lines = terminal_test_lines(&[
+        "alpha target_needle BETA Target_Needle",
+        "日本語 \u{1100}\u{1161} target_needle \x07bell target_needle",
+        "ababa aa a",
+    ]);
+    assert_eq!(terminal_search_matches(&lines, "target_needle").len(), 4);
+    assert_eq!(terminal_search_matches(&lines, "TARGET_NEEDLE").len(), 4);
+    let decomposed_match = terminal_search_matches(&lines, "가");
+    assert_eq!(decomposed_match.len(), 1);
+    assert_eq!(decomposed_match[0].line, 1);
+    assert_eq!(decomposed_match[0].column, 7);
+    assert_eq!(terminal_search_matches(&lines, "aa").len(), 1);
+    assert_eq!(terminal_search_matches(&lines, "a").len(), 13);
+
+    // Diff byte-trimming across identifier and whitespace boundaries.
+    let diff = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,3 +1,3 @@
+-let foo_bar = 1;
+-ab   cd ef gh
+-日本語テスト文
++let foo_qux = 1;
++ab  cd ef gh
++日本語変更文
+";
+    let parsed = parse_unified_diff(diff);
+    assert_eq!(parsed.len(), 1);
+    let removed: Vec<&DiffLine> = parsed[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind == DiffLineKind::Removed)
+        .collect();
+    let added: Vec<&DiffLine> = parsed[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind == DiffLineKind::Added)
+        .collect();
+    assert_eq!(removed[0].highlights, vec![4..11]);
+    assert_eq!(added[0].highlights, vec![4..11]);
+    assert_eq!(removed[1].highlights, vec![2..5]);
+    assert_eq!(added[1].highlights, vec![2..4]);
+    assert!(!removed[2].highlights.is_empty());
+    assert!(!added[2].highlights.is_empty());
+}
+
+#[test]
+pub(crate) fn perf_414_r3_knowledge_map_extreme_coords_and_coincident_points() {
+    let make_entry = |id: i64| KnowledgeEntry {
+        id,
+        kind: KnowledgeKind::Fact,
+        title: format!("entry {id}"),
+        body: format!("body {id}"),
+        created_at: 100,
+        reinforced_at: 100,
+        referenced_at: 0,
+        reference_count: 0,
+        recurrences: 1,
+        pinned: false,
+        verified: false,
+        sources: Vec::new(),
+    };
+    let entries: Vec<KnowledgeEntry> = (1..=6).map(make_entry).collect();
+    let vectors: Vec<(i64, Vec<f32>)> = (1..=6)
+        .map(|id| {
+            let mut v = vec![0.0_f32; 8];
+            v[(id as usize) % 8] = 1.0;
+            v[0] += 0.25;
+            (id, v)
+        })
+        .collect();
+    // Anchored saved positions at extreme float coordinates (saturating `as i32` to i32::MAX / i32::MIN)
+    // plus two coincident points and one unanchored point to force `simulate()` through `fallback_heads`.
+    let fps: Vec<u64> = vectors.iter().map(|(_, v)| vector_hash(v)).collect();
+    let saved = vec![
+        SavedPosition {
+            entry_id: 1,
+            x: 1e15,
+            y: 1e15,
+            vector_hash: fps[0],
+        },
+        SavedPosition {
+            entry_id: 2,
+            x: -1e15,
+            y: -1e15,
+            vector_hash: fps[1],
+        },
+        SavedPosition {
+            entry_id: 3,
+            x: 0.0,
+            y: 0.0,
+            vector_hash: fps[2],
+        },
+        SavedPosition {
+            entry_id: 4,
+            x: 0.0,
+            y: 0.0,
+            vector_hash: fps[3],
+        },
+    ];
+    let out1 = compute_map(&entries, &vectors, &saved, None, 200);
+    let out2 = compute_map(&entries, &vectors, &saved, None, 200);
+    assert_eq!(out1.map.points, out2.map.points, "must be deterministic");
+    for pt in &out1.map.points {
+        assert!(
+            pt[0].is_finite() && pt[1].is_finite(),
+            "non-finite point: {pt:?}"
+        );
+    }
+}
+
+#[test]
+pub(crate) fn perf_414_r3_markdown_single_accesskit_and_wrapped_link_hover() {
+    let palette = AppTheme::Dark.palette();
+    let md = "# Heading One\n\n\
+              Plain paragraph text that should remain selectable and accessible.\n\n\
+              Leading plain text before a [very long link label that definitely wraps onto a second line](https://example.com/wrap)\n";
+    let mut cache = MarkdownPreviewCache::default();
+    let doc = cache.document_for(md, palette);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 480.0));
+
+    let run = |events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    markdown_view(ui, doc, palette);
+                });
+            },
+        )
+    };
+
+    // Frame 1 (miss): check AccessKit has Label nodes for the heading and plain paragraph.
+    let out1 = run(Vec::new());
+    let a11y_texts: Vec<String> = out1
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .map(|u| {
+            u.nodes
+                .iter()
+                .filter_map(|(_, node)| node.value().or_else(|| node.label()).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        a11y_texts
+            .iter()
+            .any(|t| t.contains("Plain paragraph text that should remain selectable")),
+        "Markdown plain paragraph must still expose AccessKit label/selectable text; got {a11y_texts:?}"
+    );
+
+    // Find wrapped link galley on Frame 1.
+    let mut link_shape: Option<(egui::Pos2, Arc<egui::Galley>)> = None;
+    let mut lead_rect: Option<egui::Rect> = None;
+    for clipped in &out1.shapes {
+        if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+            if ts.galley.text().contains("very long link label") {
+                link_shape = Some((ts.pos, Arc::clone(&ts.galley)));
+            } else if ts.galley.text().contains("Leading plain text") {
+                lead_rect = Some(egui::Rect::from_min_size(ts.pos, ts.galley.size()));
+            }
+        }
+    }
+    let (link_pos, link_galley) = link_shape.expect("wrapped link galley must be drawn");
+    let lead_rect = lead_rect.expect("leading plain text galley must be drawn");
+    assert!(
+        link_galley.rows.len() >= 2,
+        "link must wrap across at least 2 rows at width 240; got {} rows",
+        link_galley.rows.len()
+    );
+
+    // Frame 2 (hit): hover over the second row of the wrapped link -> verify underline on row 0 does NOT extend under leading plain text!
+    let row0 = &link_galley.rows[0];
+    let row1 = &link_galley.rows[1];
+    let row0_glyph_left = row0.glyphs.first().map_or(row0.rect().left(), |g| g.pos.x);
+    let hover_pt = link_pos + row1.rect().center().to_vec2();
+    let out_hover = run(vec![egui::Event::PointerMoved(hover_pt)]);
+    let underlines: Vec<(egui::Pos2, egui::Pos2)> = out_hover
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        underlines.len() >= 2,
+        "hovering wrapped link must underline all {} rows; got {:?}",
+        link_galley.rows.len(),
+        underlines
+    );
+    assert!(
+        underlines[0].0.x >= link_pos.x + row0_glyph_left - 1.0,
+        "row-0 underline must start at link text ({}), not leading plain text (lead_rect={lead_rect:?}, underline={:?})",
+        link_pos.x + row0_glyph_left,
+        underlines[0]
+    );
+
+    // Hovering over the leading plain text MUST NOT underline the link!
+    let lead_pt = lead_rect.center();
+    let out_lead = run(vec![egui::Event::PointerMoved(lead_pt)]);
+    let lead_underlines: Vec<_> = out_lead
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        lead_underlines.is_empty(),
+        "hovering leading plain text before a wrapped link must NOT trigger link hover/underline; got {lead_underlines:?}"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r3_terminal_sgr_and_targets_and_bmh_differential() {
+    let palette = AppTheme::Dark.palette();
+
+    // 1. SGR differential: semicolon-only fast path vs forced colon-path fallback (by appending a no-op ':999' subparam? No, compare against `apply_terminal_sgr` with exact expected states).
+    let sgr_cases = [
+        "",
+        "0",
+        "1;31",
+        "38;5;196;48;2;10;20;30",
+        "38;5;196;",
+        "38;2;255;0",
+        "38;2;1;2;3;1",
+        "38;9;31",
+        "+31",
+        "+;32",
+        "999999;32",
+        "38;5;999999;31",
+        "58;2;1;2;3;31",
+        "58;5;10;32",
+        ";;;1;;33;",
+    ];
+    for case in sgr_cases {
+        let mut fast = TerminalTextStyle {
+            foreground: Some(palette.ansi[2]),
+            background: Some(palette.ansi[4]),
+            bright: true,
+            inverse: true,
+        };
+        apply_terminal_sgr(case, &mut fast, palette);
+        // Reference: split on ';', parse u16 (empty -> 0), apply_numeric_sgr_parameters via a colon-containing copy?
+        // Simulate exact original `apply_terminal_sgr` logic:
+        let mut expected = TerminalTextStyle {
+            foreground: Some(palette.ansi[2]),
+            background: Some(palette.ansi[4]),
+            bright: true,
+            inverse: true,
+        };
+        if case.is_empty() {
+            expected = TerminalTextStyle::default();
+        } else {
+            let nums: Vec<u16> = case
+                .split(';')
+                .filter_map(|tok| {
+                    if tok.is_empty() {
+                        Some(0)
+                    } else {
+                        tok.parse::<u16>().ok()
+                    }
+                })
+                .collect();
+            let mut idx = 0;
+            while idx < nums.len() {
+                match nums[idx] {
+                    0 => expected = TerminalTextStyle::default(),
+                    1 => expected.bright = true,
+                    7 => expected.inverse = true,
+                    22 => expected.bright = false,
+                    27 => expected.inverse = false,
+                    30..=37 => {
+                        expected.foreground =
+                            Some(terminal_ansi_color((nums[idx] - 30) as u8, false, palette))
+                    }
+                    38 => {
+                        let last = nums.len().saturating_sub(1);
+                        match nums.get(idx + 1).copied() {
+                            Some(5) => {
+                                if let Some(&v) = nums.get(idx + 2) {
+                                    expected.foreground =
+                                        Some(terminal_ansi_256_color(v.min(255) as u8, palette));
+                                }
+                                idx = (idx + 2).min(last);
+                            }
+                            Some(2) => {
+                                if let (Some(&r), Some(&g), Some(&b)) =
+                                    (nums.get(idx + 2), nums.get(idx + 3), nums.get(idx + 4))
+                                {
+                                    expected.foreground = Some(Color32::from_rgb(
+                                        r.min(255) as u8,
+                                        g.min(255) as u8,
+                                        b.min(255) as u8,
+                                    ));
+                                }
+                                idx = (idx + 4).min(last);
+                            }
+                            _ => {}
+                        }
+                    }
+                    39 => expected.foreground = None,
+                    40..=47 => {
+                        expected.background =
+                            Some(terminal_ansi_color((nums[idx] - 40) as u8, false, palette))
+                    }
+                    48 => {
+                        let last = nums.len().saturating_sub(1);
+                        match nums.get(idx + 1).copied() {
+                            Some(5) => {
+                                if let Some(&v) = nums.get(idx + 2) {
+                                    expected.background =
+                                        Some(terminal_ansi_256_color(v.min(255) as u8, palette));
+                                }
+                                idx = (idx + 2).min(last);
+                            }
+                            Some(2) => {
+                                if let (Some(&r), Some(&g), Some(&b)) =
+                                    (nums.get(idx + 2), nums.get(idx + 3), nums.get(idx + 4))
+                                {
+                                    expected.background = Some(Color32::from_rgb(
+                                        r.min(255) as u8,
+                                        g.min(255) as u8,
+                                        b.min(255) as u8,
+                                    ));
+                                }
+                                idx = (idx + 4).min(last);
+                            }
+                            _ => {}
+                        }
+                    }
+                    49 => expected.background = None,
+                    58 => {
+                        let last = nums.len().saturating_sub(1);
+                        match nums.get(idx + 1).copied() {
+                            Some(5) => idx = (idx + 2).min(last),
+                            Some(2) => idx = (idx + 4).min(last),
+                            _ => {}
+                        }
+                    }
+                    90..=97 => {
+                        expected.foreground =
+                            Some(terminal_ansi_color((nums[idx] - 90) as u8, true, palette))
+                    }
+                    100..=107 => {
+                        expected.background =
+                            Some(terminal_ansi_color((nums[idx] - 100) as u8, true, palette))
+                    }
+                    _ => {}
+                }
+                idx += 1;
+            }
+        }
+        assert_eq!(fast, expected, "SGR mismatch for case {case:?}");
+    }
+
+    // 2. terminal_targets edge cases (especially mixed ASCII/Unicode, control chars, tool calls, URLs).
+    let target_cases = [
+        "日本語 https://example.com/path, src/lib.rs:42",
+        "prefix \x07 Read(src/main.rs:10) suffix src/app.rs:9",
+        "file://src/main.rs:5. and https://example.com/日本語/test)",
+        "foo(Read(src/main.rs)) bar",
+        "Read(日本語/main.rs:3) next src/x.rs:1",
+    ];
+    for line in target_cases {
+        let got = terminal_targets(line);
+        assert!(!got.is_empty(), "expected targets for {line:?}");
+        // Verify column of every target matches terminal_display_columns of prefix.
+        for t in &got {
+            assert!(t.columns > 0, "zero-width target in {line:?}: {t:?}");
+        }
+    }
+    // Specifically check column after non-ASCII URL followed by ASCII path!
+    let mixed = "https://example.com/日本語 src/lib.rs:42";
+    let targets = terminal_targets(mixed);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].column, 0);
+    assert_eq!(
+        targets[0].columns,
+        terminal_display_columns("https://example.com/日本語")
+    );
+    assert_eq!(
+        targets[1].column,
+        terminal_display_columns("https://example.com/日本語 ")
+    );
+    assert_eq!(targets[1].columns, "src/lib.rs:42".len());
+
+    // Specifically check column after non-ASCII tool call followed by ASCII path!
+    let mixed_tool = "Read(日本語/main.rs:3) src/x.rs:1";
+    let tool_targets = terminal_targets(mixed_tool);
+    assert_eq!(tool_targets.len(), 2);
+    assert_eq!(tool_targets[0].column, 0);
+    assert_eq!(
+        tool_targets[0].columns,
+        terminal_display_columns("Read(日本語/main.rs:3)")
+    );
+    assert_eq!(
+        tool_targets[1].column,
+        terminal_display_columns("Read(日本語/main.rs:3) ")
+    );
+
+    // 3. BMH search differential against naive scan.
+    let haystacks = [
+        "aaaaa",
+        "ababa ababa ABABA",
+        "日本語 \u{1100}\u{1161}\u{11A8} foo Bar FOO_BAR \x07baz",
+        "🎉🎊🎈 needle 🎉 Needle NEEDLE",
+        "x\t\x00abcABCabc",
+    ];
+    let needles = [
+        "a", "aa", "aba", "foo", "FOO_BAR", "needle", "가", "각", "🎉", "abc",
+    ];
+    let jobs = terminal_test_lines(&haystacks);
+    for needle in needles {
+        let got = terminal_search_matches(&jobs, needle);
+        // Naive reference:
+        let composed_needle = compose_hangul(needle);
+        let nb = composed_needle.as_bytes();
+        let n_cols = terminal_display_columns(&composed_needle);
+        let mut expected = Vec::new();
+        for (li, raw) in haystacks.iter().enumerate() {
+            let line = compose_hangul(raw);
+            let lb = line.as_bytes();
+            let mut pos = 0;
+            while pos + nb.len() <= lb.len() {
+                if lb[pos..pos + nb.len()].eq_ignore_ascii_case(nb) {
+                    expected.push(TerminalMatch {
+                        line: li,
+                        column: terminal_display_columns(&line[..pos]),
+                        columns: n_cols,
+                    });
+                    pos += nb.len();
+                } else {
+                    pos += 1;
+                }
+            }
+        }
+        assert_eq!(got, expected, "BMH search mismatch for needle {needle:?}");
+    }
+}
+
+#[test]
+pub(crate) fn perf_414_r3_markdown_wrapped_link_hover_and_frame1() {
+    let palette = AppTheme::Dark.palette();
+    let md = "Leading plain text before a [very long link label that definitely wraps onto a second line](https://example.com/wrap)\n";
+    let mut cache = MarkdownPreviewCache::default();
+    let doc = cache.document_for(md, palette);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 480.0));
+
+    let run = |events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    markdown_view(ui, doc, palette);
+                });
+            },
+        )
+    };
+
+    let out1 = run(Vec::new());
+    let mut link_shape: Option<(egui::Pos2, Arc<egui::Galley>)> = None;
+    let mut lead_rect: Option<egui::Rect> = None;
+    for clipped in &out1.shapes {
+        if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+            if ts.galley.text().contains("very long link label") {
+                link_shape = Some((ts.pos, Arc::clone(&ts.galley)));
+            } else if ts.galley.text().contains("Leading plain text") {
+                lead_rect = Some(egui::Rect::from_min_size(ts.pos, ts.galley.size()));
+            }
+        }
+    }
+    let (link_pos, link_galley) = link_shape.expect("wrapped link galley must be drawn");
+    let lead_rect = lead_rect.expect("leading plain text galley must be drawn");
+    assert!(
+        link_galley.rows.len() >= 2,
+        "link must wrap across >= 2 rows at width 240; got {} rows",
+        link_galley.rows.len()
+    );
+
+    let row0 = &link_galley.rows[0];
+    let row1 = &link_galley.rows[1];
+    let row0_glyph_left = row0.glyphs.first().map_or(row0.rect().left(), |g| g.pos.x);
+    let hover_pt = link_pos + row1.rect().center().to_vec2();
+    let out_hover = run(vec![egui::Event::PointerMoved(hover_pt)]);
+    let underlines: Vec<(egui::Pos2, egui::Pos2)> = out_hover
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        underlines.len() >= 2,
+        "hovering wrapped link must underline all {} rows; got {:?}",
+        link_galley.rows.len(),
+        underlines
+    );
+    assert!(
+        underlines[0].0.x >= link_pos.x + row0_glyph_left - 1.0,
+        "row-0 underline must start at link text ({}), not leading plain text (lead_rect={lead_rect:?}, underline={:?})",
+        link_pos.x + row0_glyph_left,
+        underlines[0]
+    );
+
+    // Hovering over the leading plain text MUST NOT underline the link!
+    let lead_pt = lead_rect.center();
+    let out_lead = run(vec![egui::Event::PointerMoved(lead_pt)]);
+    let lead_underlines: Vec<_> = out_lead
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        lead_underlines.is_empty(),
+        "hovering leading plain text before a wrapped link must NOT trigger link hover/underline; got {lead_underlines:?} (lead_rect={lead_rect:?}, link_pos={link_pos:?}, row0_rect={:?})",
+        row0.rect()
+    );
+
+    // Also verify a cache MISS frame on an already-warmed egui::Context (e.g. after document re-parse)
+    // shares the exact same deterministic widget IDs and hovers immediately without stealing hover!
+    let mut cache_miss = MarkdownPreviewCache::default();
+    let doc_miss = cache_miss.document_for(md, palette);
+    let out_miss_hover = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::PointerMoved(hover_pt)],
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                markdown_view(ui, doc_miss, palette);
+            });
+        },
+    );
+    assert_eq!(doc_miss.span_galley_builds(), 1);
+    assert_eq!(doc_miss.span_galley_hits(), 0);
+    let miss_underlines: Vec<_> = out_miss_hover
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        miss_underlines.len() >= 2,
+        "hovering wrapped link on a cache MISS frame must also underline immediately; got {miss_underlines:?}"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r3_syntax_differential_vs_highlight_lines_all_languages_and_themes() {
+    let all_languages = [
+        EditorLanguage::Plain,
+        EditorLanguage::Markdown,
+        EditorLanguage::Rust,
+        EditorLanguage::JavaScript,
+        EditorLanguage::TypeScript,
+        EditorLanguage::Python,
+        EditorLanguage::Go,
+        EditorLanguage::Ruby,
+        EditorLanguage::Shell,
+        EditorLanguage::C,
+        EditorLanguage::Cpp,
+        EditorLanguage::Swift,
+        EditorLanguage::Kotlin,
+        EditorLanguage::Java,
+        EditorLanguage::CSharp,
+        EditorLanguage::ObjectiveC,
+        EditorLanguage::Php,
+        EditorLanguage::Vue,
+        EditorLanguage::Sql,
+        EditorLanguage::Html,
+        EditorLanguage::Xml,
+        EditorLanguage::Css,
+        EditorLanguage::Json,
+        EditorLanguage::Toml,
+        EditorLanguage::Yaml,
+        EditorLanguage::Ini,
+        EditorLanguage::Dockerfile,
+        EditorLanguage::Makefile,
+        EditorLanguage::Lua,
+    ];
+    let themes = [AppTheme::Dark, AppTheme::Light, AppTheme::HighContrast];
+
+    let sample_for = |lang: EditorLanguage| -> String {
+        match lang {
+            EditorLanguage::Rust => {
+                "#!/usr/bin/env rust\n/* multi\nline */ pub fn f() -> &'static str { r#\"raw\nline\"# }\n".to_owned()
+            }
+            EditorLanguage::Python => {
+                "#!/usr/bin/env python3\n\"\"\"docstring\nspanning lines\"\"\"\ndef f(x=1):\n    return f'val={x}' # comment\n".to_owned()
+            }
+            EditorLanguage::Shell => {
+                "#!/bin/bash\ncat <<'EOF'\ninside heredoc\nEOF\necho \"hello $USER\"\n".to_owned()
+            }
+            EditorLanguage::Markdown => {
+                "# Title\n\n```rust\nlet x = 1;\n```\n\n> quote with *em* and **bold** and [link](https://example.com)\n".to_owned()
+            }
+            EditorLanguage::Yaml => {
+                "---\nkey: |\n  multiline block\n  second line\nlist:\n  - 123\n  - true\n".to_owned()
+            }
+            EditorLanguage::Html | EditorLanguage::Xml | EditorLanguage::Vue => {
+                "<!-- comment\nline2 --><div class=\"a\"><script>const x = 1;</script></div>\n".to_owned()
+            }
+            EditorLanguage::Json => "{\"a\": [1, true, null, \"str\\n\"], \"b\": 2.5}\n".to_owned(),
+            EditorLanguage::Sql => "/* block\ncomment */ SELECT id, 'str' FROM entries WHERE id > 10;\n".to_owned(),
+            EditorLanguage::Makefile => "all: build\n\t@echo \"hello\" # comment\n".to_owned(),
+            _ => "/* block\ncomment */\n// line comment\nfn test(x) { return \"hello\\n\" + 42; }\r\n".to_owned(),
+        }
+    };
+
+    let expand_per_byte = |job: &LayoutJob| -> Vec<(Color32, bool, bool)> {
+        let mut out = vec![(Color32::TRANSPARENT, false, false); job.text.len()];
+        for sec in &job.sections {
+            let entry = (
+                sec.format.color,
+                sec.format.italics,
+                sec.format.underline != egui::Stroke::NONE,
+            );
+            for slot in &mut out[sec.byte_range.start.0..sec.byte_range.end.0] {
+                *slot = entry;
+            }
+        }
+        out
+    };
+
+    for lang in all_languages {
+        let short = sample_for(lang);
+        let mut long = String::with_capacity(22 * 1024);
+        while long.len() < 20 * 1024 {
+            long.push_str(&short);
+        }
+        for theme in themes {
+            let palette = theme.palette();
+            for (kind, src) in [("short", short.as_str()), ("long_parallel", long.as_str())] {
+                let got = syntax_layout(src, lang, palette);
+                let expected = syntax_layout_reference(src, lang, palette);
+                assert_eq!(got.text, expected.text);
+                let got_bytes = expand_per_byte(&got);
+                let exp_bytes = expand_per_byte(&expected);
+                if got_bytes != exp_bytes {
+                    let first_diff = got_bytes
+                        .iter()
+                        .zip(&exp_bytes)
+                        .position(|(a, b)| a != b)
+                        .unwrap();
+                    panic!(
+                        "syntax_layout diverged from HighlightLines for {lang:?} / {theme:?} / {kind} at byte {first_diff}: got {:?} vs expected {:?} around {:?}",
+                        got_bytes[first_diff],
+                        exp_bytes[first_diff],
+                        &src[first_diff.saturating_sub(20)..(first_diff + 40).min(src.len())]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+pub(crate) fn perf_414_r3_knowledge_search_multi_chunk_and_corrupt_blobs() {
+    let root = temporary_directory("perf-414-r3-knowledge-multi-chunk");
+    let embedder = KnowledgeTestEmbedder::new();
+    let (database, _) = enabled_knowledge_database(&root);
+    let q_vec = embedder
+        .embed(&[query_input("multi chunk test")])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let q_blob = vector_to_blob(&q_vec);
+    // Insert 25 valid entries (>16 chunk size) with sources, plus 1 entry with a corrupt short vector blob.
+    let mut ids = Vec::with_capacity(25);
+    for i in 0..25 {
+        let id = insert_entry_row(
+            &database,
+            (&format!("entry {i}"), &format!("body {i}")),
+            &q_vec,
+            false,
+        );
+        ids.push(id);
+        database
+            .connection_for_tests()
+            .execute(
+                "INSERT INTO sources (entry_id, provider, session_id, transcript_path, exchange_index, recorded_at, text, vector)
+                 VALUES (?1, 'claude', ?2, '/tmp/t.jsonl', ?3, 100, 'src text', ?4)",
+                rusqlite::params![id, format!("s-{i}"), i as i64, &q_blob],
+            )
+            .unwrap();
+    }
+    // Insert corrupt blob directly.
+    database
+        .connection_for_tests()
+        .execute(
+            "INSERT INTO entries (kind, title, body, vector, created_at, reinforced_at, referenced_at, reference_count, recurrences, pinned, verified)
+             VALUES ('fact', 'corrupt', 'short blob', ?1, 1, 1, 0, 0, 1, 0, 0)",
+            rusqlite::params![vec![0u8; 12]],
+        )
+        .unwrap();
+
+    let hits = search_entries(&database, &embedder, "multi chunk test", 25).unwrap();
+    assert_eq!(hits.len(), 25);
+    for hit in &hits {
+        assert_eq!(
+            hit.entry.sources.len(),
+            1,
+            "entry {} must have exactly 1 source",
+            hit.entry.id
+        );
+    }
+
+    // Duplicate IDs split across 16-ID chunk boundaries must neither duplicate nor drop sources.
+    let mut dup_ids = ids[..16].to_vec();
+    dup_ids.push(ids[0]);
+    dup_ids.push(ids[1]);
+    dup_ids.push(ids[16]);
+    let fetched = database.entries_by_ids(&dup_ids).unwrap();
+    assert_eq!(fetched.len(), 17);
+    assert_eq!(fetched[&ids[0]].sources.len(), 1);
+    assert_eq!(fetched[&ids[1]].sources.len(), 1);
+    assert_eq!(fetched[&ids[16]].sources.len(), 1);
+    fs::remove_dir_all(&root).ok();
+}
+
+// ── Change 416: crash recovery across plain terminals and worktree moves ────
+
+fn crash_416_git_repo(root: &Path) -> (PathBuf, PathBuf) {
+    let repo = root.join("repo");
+    let wt = root.join("wt-feature");
+    fs::create_dir_all(&repo).unwrap();
+    let run_git = |dir: &Path, args: &[&str]| {
+        let out = git_command(dir)
+            .args(args)
+            .output()
+            .expect("git must run in test");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&repo, &["init", "-b", "main"]);
+    run_git(&repo, &["config", "user.email", "test@operon.invalid"]);
+    run_git(&repo, &["config", "user.name", "Operon Test"]);
+    fs::write(repo.join("README.md"), "init\n").unwrap();
+    run_git(&repo, &["add", "README.md"]);
+    run_git(&repo, &["commit", "-m", "init"]);
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/move",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    (
+        repo.canonicalize().unwrap_or(repo),
+        wt.canonicalize().unwrap_or(wt),
+    )
+}
+
+#[test]
+pub(crate) fn crash_416_worktree_sync_preserves_native_session_cwd_and_resumes_from_original_dir() {
+    let root = temporary_directory("crash-416-worktree-sync");
+    let (repo, wt) = crash_416_git_repo(&root);
+    let wt2 = root.join("wt-second");
+    let out = git_command(&repo)
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "feature/second",
+            wt2.to_str().unwrap(),
+            "main",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let wt2 = wt2.canonicalize().unwrap_or(wt2);
+
+    let claude_projects = root.join("claude-projects");
+    let repo_slug_dir = claude_projects.join(encode_claude_project_path(&repo));
+    fs::create_dir_all(&repo_slug_dir).unwrap();
+    let conv_id = Uuid::new_v4().to_string();
+    let transcript = repo_slug_dir.join(format!("{conv_id}.jsonl"));
+    fs::write(
+        &transcript,
+        format!(
+            "{{\"type\":\"user\",\"cwd\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":\"fix resume\"}}}}\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+
+    let project = relaunch_270_project(&repo);
+    let mut session = relaunch_270_session(project.id, "claude", SessionStatus::Active, None);
+    session.worktree_path = Some(repo.clone());
+    session.native_session_id = Some(conv_id.clone());
+    session.native_session_cwd = None;
+    session.agent_command = "claude".into();
+    let session_id = session.id;
+
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.push(session);
+    let tools = ToolStatus {
+        tmux: true,
+        claude: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(root.join("store.json"), store, tools, None);
+    app.hook_settings.auto_sync_worktree_path = true;
+    app.cli_recovery_roots = Some(CliRecoveryRoots {
+        claude_projects: Some(claude_projects),
+        ..CliRecoveryRoots::default()
+    });
+
+    // Move session to linked worktree via workspace sync.
+    app.background_tasks
+        .insert(BackgroundKey::SessionWorkspaceSync(session_id));
+    app.background_sender
+        .send(BackgroundResult::SessionWorkspaceSynced {
+            session_id,
+            worktree_path: Some(wt.clone()),
+            branch: Some("feature/move".into()),
+            is_mainline: false,
+            is_linked_worktree: true,
+        })
+        .unwrap();
+    app.process_background_results();
+
+    let after = relaunch_270_find(&app, session_id).clone();
+    assert_eq!(after.worktree_path.as_deref(), Some(wt.as_path()));
+    assert_eq!(
+        after.native_session_cwd.as_deref(),
+        Some(repo.as_path()),
+        "worktree sync must preserve the original repo cwd where the CLI stores its conversation"
+    );
+
+    // Second worktree move must not overwrite native_session_cwd.
+    app.background_tasks
+        .insert(BackgroundKey::SessionWorkspaceSync(session_id));
+    app.background_sender
+        .send(BackgroundResult::SessionWorkspaceSynced {
+            session_id,
+            worktree_path: Some(wt2.clone()),
+            branch: Some("feature/second".into()),
+            is_mainline: false,
+            is_linked_worktree: true,
+        })
+        .unwrap();
+    app.process_background_results();
+
+    let after_second = relaunch_270_find(&app, session_id).clone();
+    assert_eq!(after_second.worktree_path.as_deref(), Some(wt2.as_path()));
+    assert_eq!(
+        after_second.native_session_cwd.as_deref(),
+        Some(repo.as_path())
+    );
+
+    // Launch directory prefers native_session_cwd only for resume commands.
+    let mut resume_session = after_second.clone();
+    resume_session.agent_command = CliProvider::Claude.native_resume_command(&conv_id);
+    assert_eq!(session_launch_directory(&resume_session, &wt2), repo);
+    assert_eq!(session_launch_directory(&after_second, &repo), wt2);
+
+    // Resume resolution locates the transcript under the original repo slug and returns its cwd.
+    let resolved = app
+        .resolve_or_recover_native_session(&after_second, CliProvider::Claude, &wt2)
+        .unwrap()
+        .expect("Claude resume must succeed after worktree move");
+    match resolved {
+        NativeResume::Ready {
+            native_id,
+            path,
+            cwd,
+            ..
+        } => {
+            assert_eq!(native_id, conv_id);
+            assert_eq!(path.as_deref(), Some(transcript.as_path()));
+            assert_eq!(cwd.as_deref(), Some(repo.as_path()));
+        }
+        other => panic!("expected NativeResume::Ready, got {other:?}"),
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_legacy_worktree_session_recovers_transcript_and_deleted_worktree_fallback()
+{
+    let root = temporary_directory("crash-416-legacy-deleted-wt");
+    let (repo, wt) = crash_416_git_repo(&root);
+    let claude_projects = root.join("claude-projects");
+    let repo_slug_dir = claude_projects.join(encode_claude_project_path(&repo));
+    fs::create_dir_all(&repo_slug_dir).unwrap();
+
+    // Legacy transcript without a "cwd" field inside the JSONL (tests parent slug reverse match).
+    let conv_id = Uuid::new_v4().to_string();
+    let transcript = repo_slug_dir.join(format!("{conv_id}.jsonl"));
+    fs::write(
+        &transcript,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"legacy\"}}\n",
+    )
+    .unwrap();
+
+    // Unlisted directory slug transcript with explicit "cwd" (tests bounded projects_root scan).
+    let scan_id = Uuid::new_v4().to_string();
+    let unlisted_dir = claude_projects.join("-unrelated-slug-cache");
+    fs::create_dir_all(&unlisted_dir).unwrap();
+    let unlisted_transcript = unlisted_dir.join(format!("{scan_id}.jsonl"));
+    fs::write(
+        &unlisted_transcript,
+        format!(
+            "{{\"type\":\"user\",\"cwd\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":\"moved\"}}}}\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+
+    let (found_path, found_cwd) =
+        claude_transcript_path_in_workspaces(&claude_projects, &[wt.clone()], &scan_id)
+            .expect("bounded projects_root scan must locate transcript by session id");
+    assert_eq!(found_path, unlisted_transcript);
+    assert_eq!(found_cwd.as_deref(), Some(repo.as_path()));
+
+    let project = relaunch_270_project(&repo);
+    let mut legacy = relaunch_270_session(project.id, "claude", SessionStatus::Lost, None);
+    legacy.worktree_path = Some(wt.clone());
+    legacy.native_session_id = Some(conv_id.clone());
+    legacy.native_session_path = None;
+    legacy.native_session_cwd = None;
+    legacy.agent_command = "claude".into();
+    let legacy_id = legacy.id;
+
+    let mut plain = relaunch_270_session(
+        project.id,
+        "terminal",
+        SessionStatus::Lost,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    plain.worktree_path = Some(wt.clone());
+    let plain_id = plain.id;
+
+    let mut shell_reopen = relaunch_270_session(
+        project.id,
+        "claude",
+        SessionStatus::Exited,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    shell_reopen.worktree_path = Some(repo.clone());
+    shell_reopen.native_session_cwd = Some(repo.clone());
+    shell_reopen.native_session_id = Some(conv_id.clone());
+    let shell_id = shell_reopen.id;
+
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.extend([legacy.clone(), plain, shell_reopen]);
+    let tools = ToolStatus {
+        tmux: true,
+        claude: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(root.join("store.json"), store, tools, None);
+    app.relaunch_candidates.clear();
+    app.cli_recovery_roots = Some(CliRecoveryRoots {
+        claude_projects: Some(claude_projects),
+        ..CliRecoveryRoots::default()
+    });
+
+    // Legacy recovery while worktree still exists resolves back to original repo dir.
+    let resolved = app
+        .resolve_or_recover_native_session(&legacy, CliProvider::Claude, &wt)
+        .unwrap()
+        .expect("legacy worktree record must recover transcript from repo dir");
+    match resolved {
+        NativeResume::Ready { path, cwd, .. } => {
+            assert_eq!(path.as_deref(), Some(transcript.as_path()));
+            assert_eq!(cwd.as_deref(), Some(repo.as_path()));
+        }
+        other => panic!("expected NativeResume::Ready, got {other:?}"),
+    }
+
+    // Delete the linked worktree and prune it; relaunch must heal both CLI and plain terminal paths.
+    fs::remove_dir_all(&wt).unwrap();
+    let _ = git_command(&repo).args(["worktree", "prune"]).output();
+
+    if tool_available("tmux") {
+        let cli_attempt = app.relaunch_lost_session_attempt(legacy_id);
+        assert_eq!(cli_attempt, RelaunchAttempt::Launched);
+        let cli_after = relaunch_270_find(&app, legacy_id).clone();
+        assert_eq!(cli_after.worktree_path.as_deref(), Some(repo.as_path()));
+        assert_eq!(
+            cli_after.native_session_cwd.as_deref(),
+            Some(repo.as_path())
+        );
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(legacy_id),
+            Duration::from_secs(15),
+        );
+        let _ = close_tmux_session_confirming_gone(&cli_after.tmux_name);
+
+        let plain_attempt = app.relaunch_lost_session_attempt(plain_id);
+        assert_eq!(plain_attempt, RelaunchAttempt::Launched);
+        let plain_after = relaunch_270_find(&app, plain_id).clone();
+        assert_eq!(plain_after.worktree_path.as_deref(), Some(repo.as_path()));
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(plain_id),
+            Duration::from_secs(15),
+        );
+        let _ = close_tmux_session_confirming_gone(&plain_after.tmux_name);
+
+        let shell_attempt = app.reopen_exited_session_as_shell_attempt(shell_id);
+        assert_eq!(shell_attempt, RelaunchAttempt::Launched);
+        let shell_after = relaunch_270_find(&app, shell_id).clone();
+        assert_eq!(shell_after.agent, "terminal");
+        assert_eq!(shell_after.native_session_id, None);
+        assert_eq!(shell_after.native_session_cwd, None);
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(shell_id),
+            Duration::from_secs(15),
+        );
+        let _ = close_tmux_session_confirming_gone(&shell_after.tmux_name);
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_claude_registry_tmux_priority_and_hook_cwd_semantics() {
+    let root = temporary_directory("crash-416-claude-registry");
+    let repo = root.join("repo");
+    let drifted = root.join("drifted");
+    let registry_root = root.join("registry");
+    let projects_root = root.join("projects");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&drifted).unwrap();
+    fs::create_dir_all(&registry_root).unwrap();
+    let drifted_dir = projects_root.join(encode_claude_project_path(&drifted));
+    fs::create_dir_all(&drifted_dir).unwrap();
+
+    let id_tmux = Uuid::new_v4().to_string();
+    let id_other = Uuid::new_v4().to_string();
+    let launched_at = 1_780_000_000u64;
+    let far_time = launched_at.saturating_sub(500);
+    fs::write(
+        drifted_dir.join(format!("{id_tmux}.jsonl")),
+        format!(
+            "{{\"type\":\"user\",\"cwd\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n",
+            drifted.display()
+        ),
+    )
+    .unwrap();
+    // Exact tmux match must win even across drifted cwd and timestamps past skew.
+    fs::write(
+        registry_root.join("1001.json"),
+        format!(
+            "{{\"pid\":1001,\"sessionId\":\"{id_tmux}\",\"cwd\":\"{}\",\"startedAt\":{},\"tmux\":\"operon-abc:0.0\"}}",
+            drifted.display(),
+            far_time * 1000
+        ),
+    )
+    .unwrap();
+    fs::write(
+        registry_root.join("1002.json"),
+        format!(
+            "{{\"pid\":1002,\"sessionId\":\"{id_other}\",\"cwd\":\"{}\",\"startedAt\":{},\"tmux\":\"operon-xyz:0.0\"}}",
+            repo.display(),
+            launched_at * 1000
+        ),
+    )
+    .unwrap();
+
+    match registered_claude_conversation_in_workspaces(
+        &registry_root,
+        &[repo.clone()],
+        launched_at,
+        None,
+        Some("operon-abc"),
+        MANAGED_SESSION_CLOCK_SKEW_SECONDS,
+    )
+    .unwrap()
+    {
+        RegisteredConversationMatch::Named {
+            session_id,
+            workspace,
+            ..
+        } => {
+            assert_eq!(session_id, id_tmux);
+            assert_eq!(workspace, drifted);
+        }
+        other => panic!("expected Named tmux match, got {other:?}"),
+    }
+
+    let project = relaunch_270_project(&repo);
+    let mut session = relaunch_270_session(project.id, "claude", SessionStatus::Active, None);
+    session.tmux_name = "operon-abc".into();
+    session.launched_at = Some(launched_at);
+    session.native_session_id = Some(Uuid::new_v4().to_string());
+    session.worktree_path = Some(repo.clone());
+    let corrected = corrected_managed_claude_conversation_in_workspaces(
+        &registry_root,
+        &projects_root,
+        &session,
+        &[repo.clone()],
+        None,
+    )
+    .unwrap()
+    .expect("tmux-matched registry entry must correct stale session id");
+    assert_eq!(corrected.native_id, id_tmux);
+    assert_eq!(corrected.cwd.as_deref(), Some(drifted.as_path()));
+
+    // Ambiguous workspace entries with no tmux match and unknown recorded_id must return Err.
+    let amb_root = root.join("registry-amb");
+    fs::create_dir_all(&amb_root).unwrap();
+    let amb_a = Uuid::new_v4().to_string();
+    let amb_b = Uuid::new_v4().to_string();
+    for (pid, id) in [(2001, &amb_a), (2002, &amb_b)] {
+        fs::write(
+            amb_root.join(format!("{pid}.json")),
+            format!(
+                "{{\"pid\":{pid},\"sessionId\":\"{id}\",\"cwd\":\"{}\",\"startedAt\":{}}}",
+                repo.display(),
+                launched_at * 1000
+            ),
+        )
+        .unwrap();
+    }
+    let err = corrected_managed_claude_conversation_in_workspaces(
+        &amb_root,
+        &projects_root,
+        &session,
+        &[repo.clone()],
+        None,
+    );
+    assert!(err.is_err(), "ambiguous registry tie must not be swallowed");
+
+    // adopt_native_identity cwd semantics: initial capture, no overwrite on same ID, update on /clear, backfill when None.
+    let mut term = relaunch_270_session(
+        project.id,
+        "terminal",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    term.worktree_path = Some(repo.clone());
+    let term_id = term.id;
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.push(term);
+    let mut app =
+        OperonApp::from_state(root.join("store.json"), store, ToolStatus::default(), None);
+
+    let hook = |id: &str, cwd: Option<&Path>| HookReading {
+        source: CliProvider::Claude,
+        activity: AgentActivity::Working,
+        boundary: false,
+        new_conversation: false,
+        tool: None,
+        last_message: None,
+        session_id: Some(id.to_owned()),
+        transcript_path: None,
+        cwd: cwd.map(Path::to_path_buf),
+        tool_use_id: None,
+        tool_call: None,
+        tool_finished: false,
+    };
+    let id1 = Uuid::new_v4().to_string();
+    let id2 = Uuid::new_v4().to_string();
+    app.adopt_native_identity(term_id, &hook(&id1, Some(&repo)));
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_cwd
+            .as_deref(),
+        Some(repo.as_path())
+    );
+    // Same session id with a different cwd (e.g., CwdChanged) must preserve native_session_cwd.
+    app.adopt_native_identity(term_id, &hook(&id1, Some(&drifted)));
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_cwd
+            .as_deref(),
+        Some(repo.as_path()),
+        "same session id must not overwrite native_session_cwd"
+    );
+    // Rotated session id (/clear) updates native_session_cwd.
+    app.adopt_native_identity(term_id, &hook(&id2, Some(&drifted)));
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_cwd
+            .as_deref(),
+        Some(drifted.as_path())
+    );
+    // Legacy missing native_session_cwd backfills even when session id is unchanged.
+    relaunch_270_find_mut(&mut app, term_id).native_session_cwd = None;
+    app.adopt_native_identity(term_id, &hook(&id2, Some(&repo)));
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_cwd
+            .as_deref(),
+        Some(repo.as_path())
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_plain_terminal_cd_tracking_and_home_boundary() {
+    let root = temporary_directory("crash-416-terminal-cwd");
+    let (repo, wt) = crash_416_git_repo(&root);
+    let sub = repo.join("packages/core");
+    let nested = repo.join("nested-proj");
+    let nested_sub = nested.join("src");
+    let outside = root.join("outside");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&nested_sub).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let proj_main = relaunch_270_project(&repo);
+    let proj_nested = Project {
+        id: Uuid::new_v4(),
+        path: nested.clone(),
+        name: "nested".into(),
+        added_at: now(),
+    };
+    let proj_pathless = Project {
+        id: Uuid::new_v4(),
+        path: PathBuf::new(),
+        name: "unclassified".into(),
+        added_at: now(),
+    };
+
+    let mut term = relaunch_270_session(
+        proj_main.id,
+        "terminal",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    term.worktree_path = Some(repo.clone());
+    let term_id = term.id;
+
+    let mut pathless_term = relaunch_270_session(
+        proj_pathless.id,
+        "terminal",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    let pathless_id = pathless_term.id;
+
+    let projects = vec![
+        proj_main.clone(),
+        proj_nested.clone(),
+        proj_pathless.clone(),
+    ];
+    let plain_sessions = vec![
+        (term_id, proj_main.id, Some(repo.clone())),
+        (pathless_id, proj_pathless.id, None),
+    ];
+
+    // Owned subdir and linked worktree pass; unowned dir is filtered out.
+    let kept_sub =
+        filter_owned_plain_terminal_cwds(&[(term_id, sub.clone())], &plain_sessions, &projects);
+    assert_eq!(kept_sub, vec![(term_id, sub.clone())]);
+
+    let kept_wt =
+        filter_owned_plain_terminal_cwds(&[(term_id, wt.clone())], &plain_sessions, &projects);
+    assert_eq!(kept_wt, vec![(term_id, wt.clone())]);
+
+    let kept_outside =
+        filter_owned_plain_terminal_cwds(&[(term_id, outside.clone())], &plain_sessions, &projects);
+    assert!(kept_outside.is_empty());
+
+    // apply_plain_terminal_cwds persists the updated path with no disk I/O.
+    let mut store = Store::default();
+    store.projects = projects.clone();
+    store.sessions.extend([term, pathless_term.clone()]);
+    let mut app =
+        OperonApp::from_state(root.join("store.json"), store, ToolStatus::default(), None);
+    app.apply_plain_terminal_cwds(&kept_sub);
+    assert_eq!(
+        relaunch_270_find(&app, term_id).worktree_path.as_deref(),
+        Some(sub.as_path())
+    );
+
+    // $HOME boundary enforcement across every helper.
+    if let Some(home) = home_directory().map(|p| p.canonicalize().unwrap_or(p)) {
+        let fake_child = home.join("operon-nonexistent-child-416");
+        assert!(is_allowed_session_path(&home, &home));
+        assert!(!is_allowed_session_path(&home, &fake_child));
+        assert!(is_allowed_session_path(&repo, &sub));
+        assert!(is_allowed_session_path(&repo, &wt));
+
+        let roots = vec![
+            (home.clone(), true),
+            (repo.clone(), false),
+            (nested.clone(), false),
+        ];
+        assert_eq!(session_path_owner(&roots, &home), Some(home.as_path()));
+        assert_eq!(session_path_owner(&roots, &fake_child), None);
+        assert_eq!(
+            session_path_owner(&roots, &nested_sub),
+            Some(nested.as_path()),
+            "longest prefix owner must win for nested projects"
+        );
+        assert_eq!(
+            session_path_owner(&roots, &wt.join("dir")),
+            Some(repo.as_path())
+        );
+
+        let expanded_home = expanded_recovery_workspaces(&[home.clone()]);
+        assert!(expanded_home.contains(&home));
+        assert!(path_matches_recovery_workspaces(&home, &expanded_home));
+        assert!(!path_matches_recovery_workspaces(
+            &fake_child,
+            &expanded_home
+        ));
+        let expanded_repo = expanded_recovery_workspaces(&[repo.clone()]);
+        assert!(path_matches_recovery_workspaces(&sub, &expanded_repo));
+
+        // Read-only probe of one existing child directory inside $HOME for filter_owned_plain_terminal_cwds.
+        if let Some(existing_child) = fs::read_dir(&home)
+            .ok()
+            .and_then(|iter| iter.flatten().map(|e| e.path()).find(|p| p.is_dir()))
+        {
+            pathless_term.worktree_path = Some(home.clone());
+            let home_sessions = vec![(pathless_id, proj_pathless.id, Some(home))];
+            let rejected = filter_owned_plain_terminal_cwds(
+                &[(pathless_id, existing_child)],
+                &home_sessions,
+                &projects,
+            );
+            assert!(
+                rejected.is_empty(),
+                "pathless/$HOME project must never claim a subdirectory under $HOME"
+            );
+        }
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_manual_cli_recovery_across_claude_codex_antigravity_and_opencode() {
+    let root = temporary_directory("crash-416-multi-cli");
+    let (repo, wt) = crash_416_git_repo(&root);
+    let sub = repo.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let launched_at = 1_785_000_000u64;
+
+    // 1. Empty-goal Claude recovery across workspace + poll skew.
+    let claude_projects = root.join("claude-projects");
+    let repo_dir = claude_projects.join(encode_claude_project_path(&repo));
+    fs::create_dir_all(&repo_dir).unwrap();
+    let claude_id = Uuid::new_v4().to_string();
+    let claude_file = repo_dir.join(format!("{claude_id}.jsonl"));
+    let ts_iso = chrono_iso_for_test(launched_at + 20);
+    fs::write(
+        &claude_file,
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"{ts_iso}\",\"cwd\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":\"hello\"}}}}\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+    let claude_found = recover_managed_claude_session_in_workspaces(
+        &claude_projects,
+        &[wt.clone()],
+        launched_at,
+        "",
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    )
+    .unwrap()
+    .expect("empty-goal Claude session must recover via expanded workspace");
+    assert_eq!(claude_found.native_id, claude_id);
+    assert_eq!(claude_found.cwd.as_deref(), Some(repo.as_path()));
+
+    // 2. Codex -C parsing, >160 rollout direct UUID lookup, and subdirectory recovery.
+    assert_eq!(
+        codex_cd_from_process_args(&format!("codex -C {}", repo.display()), None),
+        Some(repo.clone())
+    );
+    assert_eq!(
+        codex_cd_from_process_args(&format!("codex --cd={}", wt.display()), None),
+        Some(wt.clone())
+    );
+    assert_eq!(
+        codex_cd_from_process_args("codex -C sub", Some(&repo)),
+        Some(sub.canonicalize().unwrap_or_else(|_| sub.clone()))
+    );
+    let codex_sessions = root.join("codex-sessions");
+    let codex_index = root.join("codex-index.jsonl");
+    fs::create_dir_all(&codex_sessions).unwrap();
+    fs::write(&codex_index, "").unwrap();
+    let target_codex_id = Uuid::new_v4().to_string();
+    let target_rollout = codex_sessions.join(format!(
+        "rollout-2026-11-01T00-00-00-{target_codex_id}.jsonl"
+    ));
+    fs::write(
+        &target_rollout,
+        format!(
+            "{{\"type\":\"session_meta\",\"timestamp\":\"{ts_iso}\",\"payload\":{{\"id\":\"{target_codex_id}\",\"cwd\":\"{}\"}}}}\n\
+             {{\"type\":\"event_msg\",\"timestamp\":\"{ts_iso}\",\"payload\":{{\"type\":\"user_message\",\"message\":\"sub task\"}}}}\n",
+            sub.display()
+        ),
+    )
+    .unwrap();
+    for i in 0..170 {
+        let dummy_id = format!("dummy-{i:04}");
+        fs::write(
+            codex_sessions.join(format!("rollout-2026-12-01T00-00-00-{dummy_id}.jsonl")),
+            "",
+        )
+        .unwrap();
+    }
+    let mut wanted = HashSet::new();
+    wanted.insert(target_codex_id.as_str());
+    let rollouts = codex_rollout_paths_in(&codex_sessions, &wanted);
+    assert_eq!(
+        rollouts.get(&target_codex_id).map(PathBuf::as_path),
+        Some(target_rollout.as_path()),
+        "codex_rollout_paths_in must find rollout beyond the old 160-file cap"
+    );
+    let codex_found = recover_managed_codex_session_in_workspaces(
+        &codex_sessions,
+        &codex_index,
+        &[repo.clone()],
+        launched_at,
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    )
+    .unwrap()
+    .expect("Codex session in repo subdirectory must recover");
+    assert_eq!(codex_found.native_id, target_codex_id);
+
+    // 3. Antigravity subdirectory log matching + cwd capture.
+    let agy_store = root.join("agy");
+    let agy_logs = agy_store.join(ANTIGRAVITY_LOG_DIRECTORY_NAME);
+    let agy_history = agy_store.join("history.jsonl");
+    fs::create_dir_all(&agy_logs).unwrap();
+    fs::write(&agy_history, "").unwrap();
+    let agy_id = "agy-sub-416";
+    let agy_log = agy_logs.join(format!(
+        "{ANTIGRAVITY_LOG_FILE_PREFIX}416{ANTIGRAVITY_LOG_FILE_SUFFIX}"
+    ));
+    fs::write(
+        &agy_log,
+        format!(
+            "starting server workspaceDirs=[{}]\nStreaming conversation {agy_id}\n",
+            sub.display()
+        ),
+    )
+    .unwrap();
+    let agy_transcript = antigravity_conversation_transcript_in(&agy_store, agy_id);
+    fs::create_dir_all(agy_transcript.parent().unwrap()).unwrap();
+    fs::write(
+        &agy_transcript,
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-08-19T08:36:07Z\",\"content\":\"sub agy\"}\n",
+    )
+    .unwrap();
+    let agy_found = recover_managed_antigravity_session_in_workspaces(
+        &agy_history,
+        &[repo.clone()],
+        0,
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    )
+    .unwrap()
+    .expect("Antigravity log in subdirectory must recover");
+    assert_eq!(agy_found.native_id, agy_id);
+    assert_eq!(agy_found.cwd.as_deref(), Some(sub.as_path()));
+
+    // 4. OpenCode SQLite: session_v2 (ms), legacy session (s), tie refusal, end-to-end resume.
+    let oc_db = root.join("opencode.db");
+    let conn = rusqlite::Connection::open(&oc_db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);
+         CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params!["ses-v2-1", sub.to_string_lossy().to_string(), "v2 task", (launched_at + 2) as i64 * 1000, (launched_at + 10) as i64 * 1000],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO session (id, directory, title, time_created, time_updated) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params!["ses-v1-1", repo.to_string_lossy().to_string(), "legacy task", (launched_at + 8) as i64, (launched_at + 9) as i64],
+    )
+    .unwrap();
+    assert_eq!(
+        opencode_session_directory_in(&oc_db, "ses-v2-1").as_deref(),
+        Some(sub.as_path())
+    );
+    assert_eq!(
+        opencode_session_directory_in(&oc_db, "ses-v1-1").as_deref(),
+        Some(repo.as_path())
+    );
+    let oc_found = recover_managed_opencode_session_in(
+        &oc_db,
+        &[repo.clone()],
+        launched_at,
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    )
+    .unwrap()
+    .expect("closest OpenCode session must recover across ms and s timestamps");
+    assert_eq!(oc_found.native_id, "ses-v2-1");
+    assert_eq!(oc_found.cwd.as_deref(), Some(sub.as_path()));
+
+    // Tie refusal when two sessions are equidistant from launched_at.
+    conn.execute(
+        "INSERT INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params!["ses-v2-tie", repo.to_string_lossy().to_string(), "tie task", (launched_at + 2) as i64 * 1000, (launched_at + 10) as i64 * 1000],
+    )
+    .unwrap();
+    let tie_err = recover_managed_opencode_session_in(
+        &oc_db,
+        &[repo.clone()],
+        launched_at,
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    );
+    assert!(tie_err.is_err(), "ambiguous OpenCode tie must be refused");
+
+    // End-to-end resolve_or_recover_native_session for OpenCode with explicit saved ID.
+    let project = relaunch_270_project(&repo);
+    let mut oc_session = relaunch_270_session(project.id, "opencode", SessionStatus::Lost, None);
+    oc_session.native_session_id = Some("ses-v1-1".into());
+    oc_session.worktree_path = Some(wt);
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.push(oc_session.clone());
+    let tools = ToolStatus {
+        tmux: true,
+        opencode: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(root.join("store.json"), store, tools, None);
+    app.cli_recovery_roots = Some(CliRecoveryRoots {
+        opencode_db: Some(oc_db),
+        ..CliRecoveryRoots::default()
+    });
+    match app
+        .resolve_or_recover_native_session(&oc_session, CliProvider::OpenCode, &repo)
+        .unwrap()
+        .expect("OpenCode explicit session must resolve from injected DB")
+    {
+        NativeResume::Ready { native_id, cwd, .. } => {
+            assert_eq!(native_id, "ses-v1-1");
+            assert_eq!(cwd.as_deref(), Some(repo.as_path()));
+        }
+        other => panic!("expected NativeResume::Ready, got {other:?}"),
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_process_args_parsers_and_same_provider_relaunch() {
+    // 1. native_session_id_from_process_args across all 5 CLIs + leading-dash guard.
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Claude, "claude --resume abc-123"),
+        Some("abc-123".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Claude, "claude -r def_456"),
+        Some("def_456".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Claude, "claude --session-id=ghi-789"),
+        Some("ghi-789".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(
+            CliProvider::Claude,
+            "claude --resume --dangerously-skip-permissions"
+        ),
+        None
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Claude, "claude --resume -r"),
+        None
+    );
+    assert_eq!(
+        native_session_id_from_process_args(
+            CliProvider::Codex,
+            "codex resume -C /tmp/repo -m o3 --sandbox read-only 01950abc-1234"
+        ),
+        Some("01950abc-1234".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Codex, "codex resume --last"),
+        None
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Gemini, "agy --conversation agy-123"),
+        Some("agy-123".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Gemini, "agy --conversation=agy-456"),
+        Some("agy-456".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::OpenCode, "opencode --session ses-1"),
+        Some("ses-1".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::OpenCode, "opencode -s ses-2"),
+        Some("ses-2".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Grok, "grok --resume grok-1"),
+        Some("grok-1".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Grok, "grok -r grok-2"),
+        Some("grok-2".into())
+    );
+
+    // 2. Pure parsers.
+    assert_eq!(parse_ps_etime_secs("05:12"), Some(312));
+    assert_eq!(parse_ps_etime_secs("02:05:12"), Some(7_512));
+    assert_eq!(parse_ps_etime_secs("3-01:02:03"), Some(262_923));
+    assert_eq!(parse_ps_etime_secs(""), None);
+    assert_eq!(parse_ps_etime_secs("bad"), None);
+
+    assert_eq!(
+        parse_lsof_cwd("p123\nfcwd\nn/Users/dev/repo\n"),
+        Some(PathBuf::from("/Users/dev/repo"))
+    );
+    assert_eq!(parse_lsof_cwd("p123\nfcwd\nnrelative/path\n"), None);
+    assert_eq!(parse_lsof_cwd("p123\nfcwd\nn\n"), None);
+
+    assert!(claude_registry_matches_tmux("operon-123", "operon-123"));
+    assert!(claude_registry_matches_tmux("operon-123:0.1", "operon-123"));
+    assert!(!claude_registry_matches_tmux(
+        "operon-1234:0.0",
+        "operon-123"
+    ));
+    assert!(!claude_registry_matches_tmux("operon-123:0.0", ""));
+
+    // 3. Same-provider relaunch detection in adopt_terminal_cli_observed.
+    let root = temporary_directory("crash-416-same-provider");
+    let repo = root.join("repo");
+    let wt = root.join("wt");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&wt).unwrap();
+    let t0 = 1_786_000_000u64;
+    let project = relaunch_270_project(&repo);
+    let mut term = relaunch_270_session(
+        project.id,
+        "claude",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    term.launched_at = Some(t0);
+    term.native_session_id = Some("old-id".into());
+    term.worktree_path = Some(repo.clone());
+    term.native_session_cwd = Some(repo.clone());
+    let term_id = term.id;
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.push(term);
+    let mut app =
+        OperonApp::from_state(root.join("store.json"), store, ToolStatus::default(), None);
+    app.hook_settings.auto_sync_worktree_path = true;
+
+    let newer = t0 + MANAGED_SESSION_CLOCK_SKEW_SECONDS + 10;
+    app.adopt_terminal_cli_observed(
+        term_id,
+        AdoptedCliObservation {
+            provider: CliProvider::Claude,
+            pid: Some(500),
+            started_at: Some(newer),
+            cwd: Some(wt.clone()),
+            native_session_id: None,
+        },
+    );
+    let after_newer = relaunch_270_find(&app, term_id).clone();
+    assert_eq!(after_newer.launched_at, Some(newer));
+    assert_eq!(after_newer.native_session_id, None);
+    assert_eq!(
+        after_newer.native_session_cwd.as_deref(),
+        Some(wt.as_path())
+    );
+    assert!(
+        app.background_tasks
+            .contains(&BackgroundKey::SessionWorkspaceSync(term_id)),
+        "cwd change on same-provider relaunch must trigger off-thread workspace sync"
+    );
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::SessionWorkspaceSync(term_id),
+        Duration::from_secs(10),
+    );
+
+    // Explicit new native_session_id updates even without a newer started_at.
+    app.adopt_terminal_cli_observed(
+        term_id,
+        AdoptedCliObservation {
+            provider: CliProvider::Claude,
+            pid: Some(501),
+            started_at: Some(newer),
+            cwd: Some(wt.clone()),
+            native_session_id: Some("new-explicit-id".into()),
+        },
+    );
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_id
+            .as_deref(),
+        Some("new-explicit-id")
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn remote_scroll_trims_trailing_blank_lines_and_keeps_middle_blanks() {
+    use crate::remote::bridge::{prepare_terminal_output, trim_trailing_blank_lines};
+
+    // Fresh plain terminal: 1 prompt line + 50 trailing blank lines.
+    let fresh_terminal = format!("user@mac ~ % \n{}", "\n".repeat(50));
+    assert_eq!(trim_trailing_blank_lines(&fresh_terminal), "user@mac ~ % ");
+    assert_eq!(
+        prepare_terminal_output(&fresh_terminal, false),
+        "user@mac ~ % "
+    );
+
+    // Fresh agy: 9 lines with middle blank line + 45 trailing blank lines.
+    let agy_head = [
+        "  ▄▀▀▄  Antigravity CLI",
+        " ▀▀▀▀▀▀  user@example.com",
+        "",
+        "────────────────────────",
+        ">",
+        "────────────────────────",
+        "? for shortcuts",
+        "ctx:0%",
+        "ready",
+    ]
+    .join("\n");
+    let fresh_agy = format!("{agy_head}\n{}", "   \n".repeat(45));
+    assert_eq!(prepare_terminal_output(&fresh_agy, false), agy_head);
+
+    // ANSI-only trailing blank lines are dropped while middle blank lines stay.
+    let ansi_blanks = "first\n\nsecond\n\x1b[0m   \n\x1b[2m\t\n";
+    assert_eq!(
+        prepare_terminal_output(ansi_blanks, false),
+        "first\n\nsecond"
+    );
+
+    // All-blank output collapses to empty.
+    assert_eq!(prepare_terminal_output("\n  \n\x1b[0m\n", false), "");
+
+    // Dense ANSI output exceeding the JSON budget snaps cleanly to a line
+    // boundary and fits under the 34 KiB JSON budget.
+    let mut dense = String::new();
+    for i in 0..900 {
+        dense.push_str(&format!("\x1b[32mline-{i:04}\x1b[0m payload\n"));
+    }
+    let prepared = prepare_terminal_output(&dense, false);
+    assert!(
+        serde_json::to_string(&prepared).unwrap().len() <= 34 * 1024,
+        "prepared output JSON must stay within 34 KiB budget"
+    );
+    assert!(
+        prepared.starts_with("\x1b[32mline-"),
+        "line 0 must start on a line boundary, got: {:?}",
+        &prepared[..prepared.len().min(32)]
+    );
+}
+
+#[test]
+pub(crate) fn remote_scroll_command_permissions_and_alternate_screen_wheel() {
+    use crate::remote::bridge::{execute_remote_command, remote_scroll_inputs, RemoteTargetHost};
+    use crate::remote::protocol::{
+        check_command_permission, RemoteCommand, RemoteEvent, RemoteLayout,
+    };
+
+    struct AltScreenTargetHost {
+        sent: Vec<Vec<TerminalInput>>,
+        capture_text: String,
+        mouse: TerminalMouse,
+        pane_rows: u16,
+    }
+
+    impl RemoteTargetHost for AltScreenTargetHost {
+        fn send_input(&mut self, _tmux_name: &str, input: &[TerminalInput]) -> Result<()> {
+            self.sent.push(input.to_vec());
+            Ok(())
+        }
+
+        fn resize(&mut self, _tmux_name: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+
+        fn capture_with_cursor(&mut self, _tmux_name: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.capture_text.clone(),
+                cursor: Some(TerminalCursor {
+                    x: 0,
+                    y: 0,
+                    pane_rows: self.pane_rows,
+                    mouse: self.mouse,
+                }),
+            })
+        }
+
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let sid = Uuid::new_v4();
+    let scroll_cmd = RemoteCommand::ScrollTerminal {
+        request_id: "s1".to_owned(),
+        session_id: sid,
+        lines: 25,
+    };
+    assert!(check_command_permission(RemotePermissionMode::ReadOnly, &scroll_cmd).is_err());
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &scroll_cmd).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &scroll_cmd).is_ok());
+
+    let sgr = TerminalMouse {
+        alternate: true,
+        tracking: true,
+        sgr: true,
+    };
+    let up_inputs = remote_scroll_inputs(sgr, 25, 30);
+    let up_bytes: Vec<u8> = up_inputs
+        .iter()
+        .flat_map(|inp| match inp {
+            TerminalInput::Bytes(b) => b.as_slice(),
+            _ => &[],
+        })
+        .copied()
+        .collect();
+    let up_text = String::from_utf8(up_bytes).unwrap();
+    assert_eq!(up_text.matches("\x1b[<64;").count(), 25);
+
+    let down_inputs = remote_scroll_inputs(sgr, -80, 30);
+    let down_bytes: Vec<u8> = down_inputs
+        .iter()
+        .flat_map(|inp| match inp {
+            TerminalInput::Bytes(b) => b.as_slice(),
+            _ => &[],
+        })
+        .copied()
+        .collect();
+    let down_text = String::from_utf8(down_bytes).unwrap();
+    assert_eq!(
+        down_text.matches("\x1b[<65;").count(),
+        50,
+        "scroll notches must be clamped to 50"
+    );
+    assert!(remote_scroll_inputs(TerminalMouse::default(), 5, 30).is_empty());
+
+    let root = temporary_directory("remote-scroll-419");
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "claude".to_owned(),
+        agent: "claude".to_owned(),
+        folder: root.clone(),
+        tmux_name: "op-scroll-test".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut alt_host = AltScreenTargetHost {
+        sent: Vec::new(),
+        capture_text: "hello\n\n\n".to_owned(),
+        mouse: sgr,
+        pane_rows: 30,
+    };
+
+    let (events, _) = execute_remote_command(
+        &RemoteCommand::SubscribeTerminal {
+            request_id: "sub1".to_owned(),
+            session_id: sid,
+        },
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut alt_host,
+    );
+    let frame = events
+        .iter()
+        .find(|e| matches!(e, RemoteEvent::TerminalFrame { .. }))
+        .expect("terminal frame");
+    assert!(matches!(
+        frame,
+        RemoteEvent::TerminalFrame {
+            output,
+            alternate_screen: true,
+            ..
+        } if output == "hello"
+    ));
+
+    let (scroll_events, scroll_audit) = execute_remote_command(
+        &scroll_cmd,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut alt_host,
+    );
+    assert!(scroll_audit.is_none());
+    assert!(scroll_events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert_eq!(alt_host.sent.len(), 1);
+
+    // Normal screen: alternate_screen is omitted on wire and scroll is a no-op.
+    alt_host.mouse = TerminalMouse::default();
+    alt_host.sent.clear();
+    let (plain_events, _) = execute_remote_command(
+        &RemoteCommand::SubscribeTerminal {
+            request_id: "sub2".to_owned(),
+            session_id: sid,
+        },
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut alt_host,
+    );
+    let plain_frame = plain_events
+        .iter()
+        .find(|e| matches!(e, RemoteEvent::TerminalFrame { .. }))
+        .expect("plain terminal frame");
+    let plain_json = serde_json::to_string(plain_frame).unwrap();
+    assert!(!plain_json.contains("alternate_screen"));
+
+    let (plain_scroll, _) = execute_remote_command(
+        &scroll_cmd,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut alt_host,
+    );
+    assert!(plain_scroll
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert!(alt_host.sent.is_empty());
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn remote_422_space_approval_and_shift_enter_reach_tmux_as_keys() {
+    use crate::remote::agent_view::approval_inputs;
+    use crate::remote::bridge::{
+        execute_remote_command, raw_input_to_terminal_inputs, RemoteTargetHost,
+    };
+    use crate::remote::protocol::{ApprovalAction, RemoteCommand, RemoteEvent, RemoteLayout};
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentSnapshot};
+
+    let decoded: RemoteCommand = serde_json::from_value(serde_json::json!({
+        "type": "send_approval",
+        "request_id": "r-space",
+        "session_id": Uuid::nil(),
+        "action": "space",
+    }))
+    .expect("host must deserialize space approval action");
+    let RemoteCommand::SendApproval { action, .. } = decoded else {
+        panic!("expected SendApproval");
+    };
+    assert_eq!(action, ApprovalAction::Space);
+    assert_eq!(action.label(), "space");
+    assert_eq!(
+        serde_json::to_value(action).unwrap(),
+        serde_json::json!("space")
+    );
+    assert_eq!(
+        approval_inputs("❯ Option A\n", "waiting", ApprovalAction::Space).unwrap(),
+        vec![TerminalInput::Key("Space".to_owned())]
+    );
+
+    struct CaptureHost {
+        sent: Vec<TerminalInput>,
+    }
+    impl RemoteTargetHost for CaptureHost {
+        fn send_input(&mut self, _tmux: &str, input: &[TerminalInput]) -> Result<()> {
+            self.sent.extend_from_slice(input);
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: "❯ Option A\n".to_owned(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let id = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: Vec::new(),
+        sessions: vec![AgentEntry {
+            id,
+            project_id: Uuid::new_v4(),
+            name: "agy-1".to_owned(),
+            agent: "gemini".to_owned(),
+            branch: None,
+            folder: PathBuf::from("/tmp/operon"),
+            tmux_name: "op-agy".to_owned(),
+            state: "waiting".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let command = RemoteCommand::SendApproval {
+        request_id: "r1".to_owned(),
+        session_id: id,
+        action: ApprovalAction::Space,
+    };
+    let mut host = CaptureHost { sent: Vec::new() };
+    let (events, audit) = execute_remote_command(
+        &command,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "client-1",
+        "iPhone",
+        &mut HashSet::new(),
+        &mut HashMap::new(),
+        &mut host,
+    );
+    assert!(matches!(
+        events.first(),
+        Some(RemoteEvent::CommandResult { ok: true, .. })
+    ));
+    assert_eq!(audit.map(|entry| entry.allowed), Some(true));
+    assert_eq!(host.sent, vec![TerminalInput::Key("Space".to_owned())]);
+
+    assert_eq!(
+        raw_input_to_terminal_inputs(" "),
+        vec![TerminalInput::Text(" ".to_owned())]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\0"),
+        vec![TerminalInput::Key("C-Space".to_owned())]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1b[13;2u"),
+        vec![TerminalInput::Key("C-j".to_owned())]
+    );
+}
+
+#[test]
+pub(crate) fn remote_422_ios_cli_commands_and_space_key_are_wired() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog = fs::read_to_string(
+        root.join("ios/OperonRemoteKit/Sources/OperonRemoteKit/SlashCommands.swift"),
+    )
+    .unwrap();
+    let agy_section = catalog
+        .split_once("case \"gemini\", \"agy\":")
+        .and_then(|(_, rest)| rest.split_once("case \"claude\":"))
+        .expect("gemini/agy section in SlashCommands.swift")
+        .0;
+    for expected in [
+        "\"/swarm\"",
+        "\"/goal\"",
+        "\"/teamwork\"",
+        "\"/plan\"",
+        "\"/grill-me\"",
+        "\"/boost\"",
+    ] {
+        assert!(
+            agy_section.contains(expected),
+            "missing {expected} in agy catalog"
+        );
+    }
+    assert!(
+        !agy_section.contains("\"/compress\"") && !agy_section.contains("\"/restore\""),
+        "stale Gemini CLI commands remained in agy catalog"
+    );
+    assert!(catalog.contains("case \"grok\":"));
+
+    let session_view =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SessionView.swift")).unwrap();
+    for expected in [
+        "key(\"Space\", TerminalKeys.space, tint: OperonPalette.accent)",
+        "approval(\"Space\", .space, OperonPalette.accent)",
+        "SlashCommandSheet(",
+        "TerminalKeys.shiftEnter",
+        "TerminalKeys.ctrlO",
+        "TerminalKeys.ctrlT",
+        "TerminalKeys.ctrlL",
+        "TerminalKeys.ctrlU",
+        "key(\"@\", \"@\")",
+    ] {
+        assert!(
+            session_view.contains(expected),
+            "missing {expected} in SessionView.swift"
+        );
+    }
+
+    let key_input =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/TerminalKeyInput.swift")).unwrap();
+    assert!(key_input.contains("TerminalKeys.shiftEnter"));
+
+    let sheet =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SlashCommandSheet.swift")).unwrap();
+    assert!(sheet.contains("RecentSlashCommandsStore"));
+}
+
+#[test]
+fn remote_421_account_usage_reaches_phone_with_plan_and_tokens() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    let root = temporary_directory("remote-421-usage");
+    let mut app = test_app(root.join("store-v2.json"));
+    let secret_claude_dir = root.join("secret-claude-profile");
+    fs::create_dir_all(&secret_claude_dir).unwrap();
+    let secret_statusline_path = "/Users/me/.claude/custom-statusline.sh";
+    let secret_api_env = "ANTHROPIC_API_KEY_TOP_SECRET";
+
+    let claude_account = AgentAccount {
+        id: Uuid::new_v4(),
+        agent: "claude".to_owned(),
+        name: "仕事".to_owned(),
+        path: secret_claude_dir.clone(),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::Blue,
+    };
+    let codex_account = AgentAccount {
+        id: Uuid::new_v4(),
+        agent: "codex".to_owned(),
+        name: "Codex".to_owned(),
+        path: root.join("secret-codex-home"),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Personal,
+        color: AccountColor::Green,
+    };
+    let api_account = AgentAccount {
+        id: Uuid::new_v4(),
+        agent: "claude".to_owned(),
+        name: "API".to_owned(),
+        path: PathBuf::new(),
+        auth_mode: AccountAuthMode::Api,
+        api_key_env: secret_api_env.to_owned(),
+        source_env: "SECRET_SOURCE_ENV".to_owned(),
+        use_keychain: false,
+        badge: AccountBadge::User,
+        color: AccountColor::Amber,
+    };
+    app.accounts.accounts = vec![
+        claude_account.clone(),
+        codex_account.clone(),
+        api_account.clone(),
+    ];
+
+    app.hooks_enabled = true;
+    app.hook_installs.push(HookInstall {
+        provider: CliProvider::Claude,
+        state: HookInstallState::Installed,
+        statusline_state: StatusLineInstallState::UserOwned(secret_statusline_path.to_owned()),
+        missing_accounts: Vec::new(),
+    });
+
+    let current = now();
+    let claude_owner = UsageOwner {
+        agent: "claude".to_owned(),
+        account: Some(claude_account.id),
+    };
+    let codex_owner = UsageOwner {
+        agent: "codex".to_owned(),
+        account: Some(codex_account.id),
+    };
+    let api_owner = UsageOwner {
+        agent: "claude".to_owned(),
+        account: Some(api_account.id),
+    };
+
+    app.account_limits.insert(
+        claude_owner.clone(),
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 42.5,
+                    resets_at: Some(current + 3_600),
+                }),
+                seven_day: Some(UsageWindow {
+                    used_percent: 18.0,
+                    resets_at: Some(current + 86_400),
+                }),
+                buckets: vec![QuotaBucket {
+                    key: "seven_day_sonnet".to_owned(),
+                    label: "Sonnet".to_owned(),
+                    pool: Some("Claude".to_owned()),
+                    window: UsageWindow {
+                        used_percent: 25.0,
+                        resets_at: Some(current + 72_000),
+                    },
+                }],
+                plan_tier: None,
+            },
+            current - 60,
+        ),
+    );
+    app.plan_facts.insert(
+        claude_owner.clone(),
+        PlanFacts {
+            plan: Some("Max 20x".to_owned()),
+            extra_usage: Some(true),
+            credits: None,
+            limits: None,
+            limit_reached: false,
+            read_at: Some(current - 60),
+        },
+    );
+    app.plan_facts.insert(
+        codex_owner.clone(),
+        PlanFacts {
+            plan: Some("Plus".to_owned()),
+            extra_usage: None,
+            credits: Some(CodexCredits::Balance(12.345)),
+            limits: Some(RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 55.0,
+                    resets_at: Some(current + 1_800),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            }),
+            limit_reached: true,
+            read_at: Some(current - 30),
+        },
+    );
+
+    let mut api_session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    api_session.agent = "claude".to_owned();
+    let api_session_id = api_session.id;
+    app.store.sessions.push(api_session);
+    app.accounts
+        .remember_session(api_session_id, Some(api_account.id));
+    app.meter.by_session.insert(
+        api_session_id,
+        SessionMeter {
+            model: Some("claude-sonnet-4".to_owned()),
+            calls: 4,
+            input_tokens: 100_000,
+            cached_tokens: 80_000,
+            cache_write_tokens: 0,
+            output_tokens: 20_000,
+            last_context_tokens: 120_000,
+            context_window: Some(200_000),
+            cost_usd: Some(0.42),
+            last_turn_at: Some(current - 10),
+        },
+    );
+    app.meter.by_provider.insert(
+        CliProvider::Claude,
+        ProviderTokenBreakdown {
+            last_5h: TokenWindowTotals {
+                calls: 5,
+                input_tokens: 100_000,
+                cached_tokens: 75_000,
+                cache_write_tokens: 0,
+                output_tokens: 20_000,
+                cost_usd: 1.25,
+            },
+            last_24h: TokenWindowTotals {
+                calls: 12,
+                input_tokens: 300_000,
+                cached_tokens: 210_000,
+                cache_write_tokens: 0,
+                output_tokens: 50_000,
+                cost_usd: 3.5,
+            },
+            last_7d: TokenWindowTotals {
+                calls: 40,
+                input_tokens: 1_000_000,
+                cached_tokens: 700_000,
+                cache_write_tokens: 0,
+                output_tokens: 200_000,
+                cost_usd: 12.34,
+            },
+            latest_activity_at: Some(current - 10),
+        },
+    );
+
+    let layout = app.remote_layout();
+    let snapshot = app.agent_snapshot(0);
+    let event = snapshot_event(None, RemotePermissionMode::ReadOnly, &snapshot, &layout);
+    let json = serde_json::to_string(&event).unwrap();
+    assert!(!json.contains(&secret_claude_dir.to_string_lossy().into_owned()));
+    assert!(!json.contains("secret-codex-home"));
+    assert!(!json.contains(secret_statusline_path));
+    assert!(!json.contains(secret_api_env));
+    assert!(!json.contains("SECRET_SOURCE_ENV"));
+
+    let (delivered, error) = remote_390_deliver(&event);
+    assert_eq!(error, None);
+    let Some(RemoteEvent::Snapshot { account_usage, .. }) = delivered else {
+        panic!("phone did not receive snapshot");
+    };
+    let claude = account_usage
+        .iter()
+        .find(|e| e.id == format!("claude:{}", claude_account.id))
+        .expect("missing claude account usage");
+    assert_eq!(claude.badge.as_deref(), Some("work"));
+    assert_eq!(claude.plan.as_deref(), Some("Max 20x"));
+    assert_eq!(claude.source.as_deref(), Some("statusline"));
+    assert_eq!(claude.recorded_at, Some(current - 60));
+    assert_eq!(claude.five_hour.as_ref().unwrap().used_tenths, 425);
+    assert_eq!(claude.seven_day.as_ref().unwrap().used_tenths, 180);
+    assert_eq!(claude.buckets.len(), 1);
+    assert_eq!(claude.buckets[0].key, "seven_day_sonnet");
+    assert_eq!(claude.extra_usage, Some(true));
+    assert_eq!(
+        claude.telemetry_hint.as_deref(),
+        Some("statusline_user_owned")
+    );
+    let tokens = claude.provider_tokens.as_ref().unwrap();
+    assert_eq!(tokens.last_5h.input_tokens, 100_000);
+    assert_eq!(tokens.last_24h.output_tokens, 50_000);
+    assert_eq!(tokens.last_7d.cost_milli_usd, 12_340);
+
+    let codex = account_usage
+        .iter()
+        .find(|e| e.id == format!("codex:{}", codex_account.id))
+        .expect("missing codex account usage");
+    assert_eq!(codex.badge.as_deref(), Some("personal"));
+    assert_eq!(codex.plan.as_deref(), Some("Plus"));
+    assert_eq!(codex.source.as_deref(), Some("codex_log"));
+    assert!(codex.limit_reached);
+    assert_eq!(
+        codex.credits,
+        Some(RemoteCodexCredits::Balance { milli_usd: 12_345 })
+    );
+
+    let api = account_usage
+        .iter()
+        .find(|e| e.id == format!("claude:{}", api_account.id))
+        .expect("missing api account usage");
+    assert!(api.is_api);
+    assert_eq!(api.badge.as_deref(), Some("api"));
+    assert_eq!(api.active_sessions, 1);
+    assert_eq!(api.active_tokens, 120_000);
+    assert_eq!(api.active_cost_milli_usd, 420);
+    assert_eq!(api.api_cost_milli_usd, Some(420));
+
+    // Confirm owner keys stay isolated from unrelated accounts.
+    assert!(!app.account_limits.contains_key(&api_owner));
+    assert!(app.remote_layout() == layout);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_421_account_usage_cannot_crowd_out_sessions() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    let root = temporary_directory("remote-421-budget");
+    let (mut app, _, _) = app_with_two_sessions(&root);
+    let mut layout = app.remote_layout();
+    let mut snapshot = app.agent_snapshot(0);
+    let mode = RemotePermissionMode::ReadOnly;
+    let base = snapshot_event(None, mode, &snapshot, &layout);
+    let room = REMOTE_MAX_SNAPSHOT_BYTES - serde_json::to_vec(&base).unwrap().len();
+    snapshot.sessions[0].name.push_str(&"x".repeat(room - 250));
+    layout.account_usage = (0..6)
+        .map(|idx| RemoteAccountUsageEntry {
+            id: format!("claude:acct-{idx}"),
+            agent: "claude".to_owned(),
+            name: format!("Account {idx} {}", "y".repeat(120)),
+            badge: Some("work".to_owned()),
+            accent_rgb: Some([76, 141, 246]),
+            is_api: false,
+            plan: Some("Max 20x".to_owned()),
+            source: Some("statusline".to_owned()),
+            recorded_at: Some(1_700_000_000),
+            five_hour: Some(RemoteUsageWindow {
+                used_tenths: 500,
+                resets_at: Some(1_700_003_600),
+            }),
+            seven_day: None,
+            buckets: Vec::new(),
+            limit_reached: false,
+            extra_usage: None,
+            credits: None,
+            api_cost_milli_usd: None,
+            active_sessions: 1,
+            active_tokens: 1000,
+            active_cost_milli_usd: 10,
+            provider_tokens: None,
+            reports_usage: true,
+            has_alternative: true,
+            telemetry_hint: None,
+        })
+        .collect();
+    let event = snapshot_event(None, mode, &snapshot, &layout);
+    assert!(serde_json::to_vec(&event).unwrap().len() <= REMOTE_MAX_SNAPSHOT_BYTES);
+    let RemoteEvent::Snapshot {
+        sessions,
+        account_usage,
+        ..
+    } = event
+    else {
+        panic!("expected snapshot");
+    };
+    assert_eq!(sessions.len(), 2);
+    assert!(account_usage.len() < layout.account_usage.len());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_421_refresh_usage_allowed_in_read_only() {
+    use crate::remote::protocol::*;
+    let cmd = RemoteCommand::RefreshUsage {
+        request_id: "r-usage".to_owned(),
+    };
+    for mode in [
+        RemotePermissionMode::ReadOnly,
+        RemotePermissionMode::ChatAndApprove,
+        RemotePermissionMode::FullControl,
+    ] {
+        assert!(check_command_permission(mode, &cmd).is_ok());
+    }
+    let action = RemoteWorkspaceAction::from_command(&cmd);
+    assert_eq!(action, Some(RemoteWorkspaceAction::RefreshUsage));
+    let wire: RemoteCommand =
+        serde_json::from_str(r#"{"type":"refresh_usage","request_id":"u1"}"#).unwrap();
+    assert!(matches!(wire, RemoteCommand::RefreshUsage { ref request_id } if request_id == "u1"));
+
+    let root = temporary_directory("remote-421-refresh");
+    let mut app = test_app(root.join("store-v2.json"));
+    app.last_plan_poll = Some(Instant::now());
+    let result = app.apply_remote_workspace_action(&RemoteWorkspaceAction::RefreshUsage);
+    assert_eq!(result, Ok(None));
+    assert!(app.last_plan_poll.is_none());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_stops_idle_cli_archived_and_plain_terminal_sessions() {
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-targets");
+    let day = 24 * 60 * 60;
+    app.tools.tmux = true;
+    app.auto_cleanup.idle_stop_hours = 24;
+
+    // CLI agent idle via meter timestamp, plus an older plain terminal via window_activity.
+    let plain_id = Uuid::new_v4();
+    let mut plain = app.store.sessions[0].clone();
+    plain.id = plain_id;
+    plain.name = "plain-shell".into();
+    plain.agent = "terminal".into();
+    plain.tmux_name = "operon-plain-423".into();
+    plain.native_session_id = None;
+    plain.origin = Some(SessionOrigin::PlainTerminal);
+    app.store.sessions.push(plain);
+    app.session_last_output.insert(plain_id, at - 2 * day);
+
+    // An archived custom session without native_session_id is still eligible when idle.
+    let archived_id = Uuid::new_v4();
+    let mut archived = app.store.sessions[0].clone();
+    archived.id = archived_id;
+    archived.name = "archived-custom".into();
+    archived.agent = "custom".into();
+    archived.tmux_name = "operon-arch-423".into();
+    archived.native_session_id = None;
+    app.store.sessions.push(archived);
+    working_278_settle(&mut app, archived_id, AgentActivity::Idle);
+    app.workspace_seen_sessions.insert(archived_id);
+    app.session_last_output.insert(archived_id, at - day);
+
+    // A NotStarted CLI session without native_session_id is eligible via window_activity.
+    let not_started_id = Uuid::new_v4();
+    let mut not_started = app.store.sessions[0].clone();
+    not_started.id = not_started_id;
+    not_started.name = "not-started".into();
+    not_started.tmux_name = "operon-ns-423".into();
+    not_started.native_session_id = None;
+    app.store.sessions.push(not_started);
+    working_278_settle(&mut app, not_started_id, AgentActivity::Idle);
+    app.awaiting_first_request.insert(not_started_id);
+    app.session_last_output
+        .insert(not_started_id, at - day - 60);
+
+    // First = -3d, second = -2d, not_started = -1d60s, archived = -1d.
+    let (cli, plain_targets) = app.auto_idle_stop_candidates(at);
+    assert_eq!(cli, vec![first, second, not_started_id, archived_id]);
+    assert_eq!(
+        plain_targets,
+        vec![(plain_id, "operon-plain-423".to_owned())]
+    );
+
+    // Exact boundary: 1 second short of threshold must NOT qualify.
+    idle_392_answered(&mut app, first, Some(at - day + 1));
+    app.session_last_output.insert(plain_id, at - day + 1);
+    let (cli, plain_targets) = app.auto_idle_stop_candidates(at);
+    assert!(!cli.contains(&first));
+    assert!(plain_targets.is_empty());
+
+    // Exact threshold qualifies.
+    idle_392_answered(&mut app, first, Some(at - day));
+    app.session_last_output.insert(plain_id, at - day);
+    let (cli, plain_targets) = app.auto_idle_stop_candidates(at);
+    assert!(cli.contains(&first));
+    assert_eq!(plain_targets.len(), 1);
+
+    // Plain terminal not in Running status (e.g. Starting) is skipped.
+    if let Some(s) = app.store.sessions.iter_mut().find(|s| s.id == plain_id) {
+        s.status = SessionStatus::Starting;
+    }
+    assert!(app.auto_idle_stop_candidates(at).1.is_empty());
+    if let Some(s) = app.store.sessions.iter_mut().find(|s| s.id == plain_id) {
+        s.status = SessionStatus::Active;
+    }
+
+    // Disabling auto-stop (0) returns empty.
+    app.auto_cleanup.idle_stop_hours = 0;
+    assert_eq!(app.auto_idle_stop_candidates(at), (Vec::new(), Vec::new()));
+
+    // Verify a plain terminal whose window_activity became fresh during probe is skipped.
+    app.auto_cleanup.idle_stop_hours = 24;
+    app.session_last_output.insert(plain_id, at);
+    app.finish_auto_idle_terminal_probe(vec![plain_id], at);
+    assert!(!app.cancellation_pending(plain_id));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_protects_active_pinned_port_dependent_and_open_custom() {
+    type Change = fn(&mut OperonApp, Uuid);
+    let cases: [(&str, Change); 9] = [
+        ("working", |app, id| {
+            working_278_settle(app, id, AgentActivity::Working);
+        }),
+        ("awaiting-input", |app, id| {
+            working_278_settle(app, id, AgentActivity::AwaitingInput);
+        }),
+        ("unread", |app, id| {
+            app.unread_sessions.insert(id);
+        }),
+        ("pinned", |app, id| {
+            app.session_arrangement.pinned.push(id);
+        }),
+        ("setup", |app, id| {
+            app.setup_sessions.insert(id);
+        }),
+        ("queued-dependent", |app, id| {
+            let mut waiting = app.store.sessions[0].clone();
+            waiting.id = Uuid::new_v4();
+            waiting.status = SessionStatus::Queued;
+            waiting.depends_on = vec![id];
+            app.store.sessions.push(waiting);
+        }),
+        ("owning-port", |app, _| {
+            let folder = app.store.projects[0].path.join("served-423");
+            app.store.sessions[0].worktree_path = Some(folder.clone());
+            let project_id = app.store.sessions[0].project_id;
+            app.listening_ports.push(AttributedPort {
+                port: port_262(200, "vite", 5173),
+                directory: Some(folder.clone()),
+                root: Some(Arc::new(PortRoot {
+                    path: folder.clone(),
+                    spellings: vec![folder],
+                    project_id,
+                    label: String::new(),
+                })),
+                process: None,
+            });
+        }),
+        ("open-custom-without-native-id", |app, id| {
+            if let Some(session) = app.store.sessions.iter_mut().find(|s| s.id == id) {
+                session.agent = "custom".into();
+                session.native_session_id = None;
+            }
+            app.workspace.open(WorkspaceTab::Session(id));
+            app.workspace_seen_sessions.insert(id);
+        }),
+        ("stopping", |app, id| {
+            app.background_tasks.insert(BackgroundKey::SessionStop(id));
+        }),
+    ];
+    for (name, change) in cases {
+        let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-protect");
+        app.tools.tmux = true;
+        change(&mut app, first);
+        let (cli, plain) = app.auto_idle_stop_candidates(at);
+        assert_eq!(cli, vec![second], "{name}");
+        assert!(plain.is_empty(), "{name}");
+        fs::remove_dir_all(&root).ok();
+    }
+    // Before first port scan, nobody is eligible.
+    let (root, mut app, _, _, at) = idle_392_app("auto-cleanup-423-no-ports");
+    app.tools.tmux = true;
+    app.ports_scanned_at = None;
+    assert_eq!(app.auto_idle_stop_candidates(at), (Vec::new(), Vec::new()));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_finish_auto_stop_records_cancelled_closes_tab_and_ended_at() {
+    let (root, mut app, first, second, _) = idle_392_app("auto-cleanup-423-finish");
+    app.workspace.open(WorkspaceTab::Session(first));
+    app.workspace.open(WorkspaceTab::Session(second));
+    app.unread_sessions.insert(first);
+    app.store.pending_cancellations.push(first);
+    app.store.pending_cancellations.push(second);
+
+    app.finish_auto_idle_stop(vec![(first, Ok(())), (second, Err("still alive".into()))]);
+
+    let s_first = app.store.sessions.iter().find(|s| s.id == first).unwrap();
+    let s_second = app.store.sessions.iter().find(|s| s.id == second).unwrap();
+    assert_eq!(s_first.status, SessionStatus::Cancelled);
+    assert_eq!(s_second.status, SessionStatus::Active);
+    assert!(!app.cancellation_pending(first));
+    assert!(app.cancellation_pending(second));
+    assert!(!app.session_has_a_tab(first));
+    assert!(!app.unread_sessions.contains(&first));
+    assert!(app.auto_cleanup.ended_at.contains_key(&first));
+    assert!(!app.auto_cleanup.ended_at.contains_key(&second));
+    assert!(app.notice.is_some());
+
+    let (reloaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&app.data_file);
+    assert!(aside.is_none());
+    assert!(reloaded.ended_at.contains_key(&first));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_prunes_expired_ended_sessions_and_cleans_tabs_and_caches() {
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-prune");
+    let day = 24 * 60 * 60;
+    app.auto_cleanup.prune_ended_days = 7;
+
+    // `first` ended 8 days ago; `second` ended 6 days ago (kept).
+    if let Some(s) = app.store.sessions.iter_mut().find(|s| s.id == first) {
+        s.status = SessionStatus::Exited;
+    }
+    if let Some(s) = app.store.sessions.iter_mut().find(|s| s.id == second) {
+        s.status = SessionStatus::Failed;
+    }
+    app.auto_cleanup.ended_at.insert(first, at - 8 * day);
+    app.auto_cleanup.ended_at.insert(second, at - 6 * day);
+
+    // Populate tabs, closed_tabs, caches, arrangement, and account mapping for `first`.
+    app.workspace.open(WorkspaceTab::Session(first));
+    app.closed_tabs.push(WorkspaceTab::Session(first));
+    app.workspace_seen_sessions.insert(first);
+    app.session_last_output.insert(first, at - 8 * day);
+    app.session_arrangement.sessions.push(first);
+    app.accounts.sessions.push(SessionAccount {
+        session: first,
+        account: Uuid::new_v4(),
+    });
+    app.accounts.accounts.push(AgentAccount {
+        id: app.accounts.sessions[0].account,
+        agent: "claude".into(),
+        name: "work".into(),
+        path: root.join("acct"),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::None,
+    });
+
+    // When disabled (0), nothing is pruned.
+    app.auto_cleanup.prune_ended_days = 0;
+    assert_eq!(app.prune_expired_ended_sessions(at), 0);
+    assert!(app.store.sessions.iter().any(|s| s.id == first));
+
+    // Legacy ended session without recorded `ended_at` uses launched_at / meter fallback.
+    let legacy_id = Uuid::new_v4();
+    let mut legacy = app.store.sessions[0].clone();
+    legacy.id = legacy_id;
+    legacy.status = SessionStatus::Lost;
+    legacy.created_at = at - 10 * day;
+    legacy.launched_at = Some(at - 9 * day);
+    app.store.sessions.push(legacy);
+
+    // Active session must never be pruned even with old timestamps.
+    let active_id = Uuid::new_v4();
+    let mut active = app.store.sessions[0].clone();
+    active.id = active_id;
+    active.status = SessionStatus::Active;
+    active.created_at = at - 30 * day;
+    app.store.sessions.push(active);
+
+    app.auto_cleanup.prune_ended_days = 7;
+    assert_eq!(app.prune_expired_ended_sessions(at), 2);
+    assert!(!app.store.sessions.iter().any(|s| s.id == first));
+    assert!(!app.store.sessions.iter().any(|s| s.id == legacy_id));
+    assert!(app.store.sessions.iter().any(|s| s.id == second));
+    assert!(app.store.sessions.iter().any(|s| s.id == active_id));
+    assert!(!app.session_has_a_tab(first));
+    assert!(app.closed_tabs.is_empty());
+    assert!(!app.workspace_seen_sessions.contains(&first));
+    assert!(!app.session_last_output.contains_key(&first));
+    assert!(!app.meter.by_session.contains_key(&first));
+    assert!(!app.session_arrangement.sessions.contains(&first));
+    assert!(!app.accounts.sessions.iter().any(|r| r.session == first));
+    assert!(!app.auto_cleanup.ended_at.contains_key(&first));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_prune_protects_pinned_selected_dependent_and_relaunching() {
+    type Change = fn(&mut OperonApp, Uuid);
+    let cases: [(&str, Change); 6] = [
+        ("pinned", |app, id| {
+            app.session_arrangement.pinned.push(id);
+        }),
+        ("selected", |app, id| {
+            app.selected_session = Some(id);
+        }),
+        ("pending-cancel", |app, id| {
+            app.store.pending_cancellations.push(id);
+        }),
+        ("relaunch-candidate", |app, id| {
+            app.relaunch_candidates.insert(id);
+        }),
+        ("terminal-close-running", |app, id| {
+            app.background_tasks
+                .insert(BackgroundKey::TerminalClose(id));
+        }),
+        ("queued-dependent", |app, id| {
+            let mut waiting = app.store.sessions[0].clone();
+            waiting.id = Uuid::new_v4();
+            waiting.status = SessionStatus::Queued;
+            waiting.depends_on = vec![id];
+            app.store.sessions.push(waiting);
+        }),
+    ];
+    let day = 24 * 60 * 60;
+    for (name, change) in cases {
+        let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-prune-protect");
+        app.auto_cleanup.prune_ended_days = 7;
+        for session in &mut app.store.sessions {
+            session.status = SessionStatus::Cancelled;
+            app.auto_cleanup.ended_at.insert(session.id, at - 10 * day);
+        }
+        change(&mut app, first);
+        let expired: Vec<Uuid> = app
+            .expired_ended_session_ids(at)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(expired, vec![second], "{name}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn auto_cleanup_423_settings_ui_and_sidecar_round_trip() {
+    let root = temporary_directory("auto-cleanup-423-settings");
+    let data_file = root.join("store-v2.json");
+    let mut app = test_app(data_file.clone());
+    assert_eq!(
+        app.auto_cleanup.idle_stop_hours,
+        DEFAULT_AUTO_STOP_IDLE_HOURS
+    );
+    assert_eq!(
+        app.auto_cleanup.prune_ended_days,
+        DEFAULT_AUTO_PRUNE_ENDED_DAYS
+    );
+    assert!(app.set_auto_cleanup_policy(12, 3));
+    let (loaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&data_file);
+    assert!(aside.is_none());
+    assert_eq!(loaded.idle_stop_hours, 12);
+    assert_eq!(loaded.prune_ended_days, 3);
+
+    // Reverting on save failure leaves policy unchanged and surfaces a notice.
+    let bad_root = root.join("not-a-dir");
+    fs::write(&bad_root, b"file").unwrap();
+    app.data_file = bad_root.join("store-v2.json");
+    assert!(!app.set_auto_cleanup_policy(1, 1));
+    assert_eq!(app.auto_cleanup.idle_stop_hours, 12);
+    assert_eq!(app.auto_cleanup.prune_ended_days, 3);
+    assert!(app.notice.is_some());
+    app.data_file = data_file;
+
+    // Labels and Settings → Data copy in all languages.
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let texts = settings_texts(&mut app, SettingsSection::Data);
+            assert!(texts.iter().any(|t| t == tr("セッションの自動整理")));
+            assert!(texts
+                .iter()
+                .any(|t| t == tr("使っていないセッションを自動停止")));
+            assert!(texts
+                .iter()
+                .any(|t| t == tr("終了済みセッションの記録を自動削除")));
+            assert_eq!(auto_cleanup::auto_stop_duration_label(0), tr("オフ"));
+            assert_eq!(
+                auto_cleanup::auto_stop_duration_label(72),
+                tf!("{p0}日", p0 = 3)
+            );
+            assert_eq!(auto_cleanup::auto_prune_duration_label(0), tr("オフ"));
+            assert_eq!(
+                auto_cleanup::auto_prune_duration_label(7),
+                tf!("{p0}日", p0 = 7)
+            );
+        });
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_observer_reports_window_activity_for_alive_panes() {
+    let id = Uuid::new_v4();
+    let expected_ts = 1_790_000_123u64;
+    let stdout =
+        format!("1\t0\t\t/dev/ttys999\t{expected_ts}\t%0:1:80x24:0:0,0:0\t/tmp\toperon-423\n");
+    let panes = tmux_panes_result(true, &stdout, "");
+    let observer = SessionObserver::default();
+    let readings = observer.observe(
+        &[PolledSession {
+            id,
+            tmux_name: "operon-423".into(),
+            agent: "terminal".into(),
+            from_terminal: true,
+            transcript: None,
+            working: false,
+        }],
+        &panes,
+    );
+    assert_eq!(readings.last_outputs, vec![(id, expected_ts)]);
+}
+
+struct PairedLoopback424 {
+    root: PathBuf,
+    handle: crate::remote::bridge::RemoteBridgeHandle,
+    client_to_relay_tx: std::sync::mpsc::Sender<serde_json::Value>,
+    relay_to_client_rx: std::sync::mpsc::Receiver<serde_json::Value>,
+    client_session: crate::remote::crypto::E2eeSession,
+    hello_value: serde_json::Value,
+    server: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for PairedLoopback424 {
+    fn drop(&mut self) {
+        self.handle.shutdown();
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+        fs::remove_dir_all(&self.root).ok();
+    }
+}
+
+fn start_paired_remote_424_loopback(label: &str) -> PairedLoopback424 {
+    use crate::remote::bridge::{BridgeControl, BridgeEvent, RemoteBridgeHandle};
+    use crate::remote::crypto::{
+        decode_b64url, parse_pairing_uri, ClientHandshake, EncryptedEnvelope, HandshakeMode,
+        ServerHelloMsg,
+    };
+    use crate::remote::protocol::{RelayFrame, RemoteEvent};
+    use crate::{HostIdentity, RemotePermissionMode, RemoteSettings};
+    use p256::ecdsa::SigningKey;
+    use p256::elliptic_curve::Generate;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use tungstenite::Message;
+
+    let root = temporary_directory(label);
+    let data_file = root.join("store-v2.json");
+    let app = test_app(data_file.clone());
+    let identity = HostIdentity::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let relay_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let (client_to_relay_tx, client_to_relay_rx) = mpsc::channel::<serde_json::Value>();
+    let (relay_to_client_tx, relay_to_client_rx) = mpsc::channel::<serde_json::Value>();
+    let (connected_tx, connected_rx) = mpsc::channel::<()>();
+
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept bridge");
+        let mut ws = tungstenite::accept(stream).expect("ws handshake");
+        let _ = connected_tx.send(());
+        let _ = ws.get_mut().set_nonblocking(true);
+
+        let peer_id = "peer-424".to_owned();
+        let mut sent_connected = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if sent_connected {
+                while let Ok(frame) = client_to_relay_rx.try_recv() {
+                    let wrapped = RelayFrame::PeerFrame {
+                        peer_id: peer_id.clone(),
+                        frame,
+                    };
+                    if ws
+                        .send(Message::Text(
+                            serde_json::to_string(&wrapped).unwrap().into(),
+                        ))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            let mut closed = false;
+            loop {
+                match ws.read() {
+                    Ok(Message::Text(txt)) => {
+                        if let Ok(frame) = serde_json::from_str::<RelayFrame>(&txt) {
+                            match frame {
+                                RelayFrame::RelayPolicy {
+                                    pairing_gate_hash, ..
+                                } => {
+                                    if pairing_gate_hash.is_some() && !sent_connected {
+                                        sent_connected = true;
+                                        let _ = ws.send(Message::Text(
+                                            serde_json::to_string(&RelayFrame::PeerConnected {
+                                                peer_id: peer_id.clone(),
+                                            })
+                                            .unwrap()
+                                            .into(),
+                                        ));
+                                    }
+                                }
+                                RelayFrame::PeerFrame { frame, .. } => {
+                                    let _ = relay_to_client_tx.send(frame);
+                                }
+                                RelayFrame::DisconnectPeer { .. } => {
+                                    let _ = relay_to_client_tx
+                                        .send(serde_json::json!({ "type": "relay_disconnected" }));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Ok(Message::Close(_)) => {
+                        closed = true;
+                        break;
+                    }
+                    Err(tungstenite::Error::Io(e))
+                        if e.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        break;
+                    }
+                    Err(_) => {
+                        closed = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if closed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let settings = RemoteSettings {
+        enabled: true,
+        relay_url,
+        permission_mode: RemotePermissionMode::ChatAndApprove,
+        ..RemoteSettings::default()
+    };
+    let handle = RemoteBridgeHandle::start(
+        data_file,
+        identity,
+        settings,
+        app.agent_snapshot(crate::now()),
+    );
+    connected_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("bridge connected");
+    handle.send(BridgeControl::StartPairing);
+
+    let mut pairing_uri = None;
+    let wait_until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < wait_until && pairing_uri.is_none() {
+        for ev in handle.drain_events() {
+            if let BridgeEvent::Status(status) = ev {
+                if status.pairing_active {
+                    pairing_uri = status.pairing_uri;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let payload = parse_pairing_uri(&pairing_uri.expect("pairing URI")).unwrap();
+    let mut pair_code = [0u8; 32];
+    pair_code.copy_from_slice(&decode_b64url(&payload.pc).unwrap());
+
+    let client_sk = SigningKey::generate();
+    let (hello, client_hs) = ClientHandshake::start(
+        payload.ch,
+        decode_b64url(&payload.hp).unwrap(),
+        Uuid::new_v4(),
+        client_sk,
+        HandshakeMode::Pair,
+        Some(pair_code),
+        "Security Test Phone".to_owned(),
+    );
+    let hello_value = serde_json::to_value(&hello).unwrap();
+    client_to_relay_tx.send(hello_value.clone()).unwrap();
+
+    let server_hello_val = relay_to_client_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("server_hello");
+    let server_hello: ServerHelloMsg = serde_json::from_value(server_hello_val).unwrap();
+    let (finish_env, mut client_session) = client_hs.finish(&server_hello).unwrap();
+    client_to_relay_tx
+        .send(serde_json::to_value(finish_env).unwrap())
+        .unwrap();
+
+    let mut saw_welcome = false;
+    let mut saw_paired = false;
+    let hs_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < hs_deadline && !(saw_welcome && saw_paired) {
+        while let Ok(val) = relay_to_client_rx.try_recv() {
+            if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                if let Ok(RemoteEvent::Welcome { .. }) = client_session.decrypt_json(&env) {
+                    saw_welcome = true;
+                }
+            }
+        }
+        for ev in handle.drain_events() {
+            if matches!(ev, BridgeEvent::DevicePaired(_)) {
+                saw_paired = true;
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(saw_welcome && saw_paired);
+
+    PairedLoopback424 {
+        root,
+        handle,
+        client_to_relay_tx,
+        relay_to_client_rx,
+        client_session,
+        hello_value,
+        server: Some(server),
+    }
+}
+
+fn wait_for_relay_disconnect_424(
+    rx: &std::sync::mpsc::Receiver<serde_json::Value>,
+    session: &mut crate::remote::crypto::E2eeSession,
+) -> (bool, bool) {
+    use crate::remote::crypto::EncryptedEnvelope;
+    use crate::remote::protocol::RemoteEvent;
+
+    let mut saw_disconnect = false;
+    let mut saw_rate_limited = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !saw_disconnect {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(val) => {
+                if val.get("type").and_then(serde_json::Value::as_str) == Some("relay_disconnected")
+                {
+                    saw_disconnect = true;
+                } else if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                    if let Ok(RemoteEvent::CommandResult {
+                        code: Some(ref code),
+                        ..
+                    }) = session.decrypt_json(&env)
+                    {
+                        if code == "RATE_LIMITED" {
+                            saw_rate_limited = true;
+                        }
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    (saw_disconnect, saw_rate_limited)
+}
+
+#[test]
+fn remote_424_hello_cannot_overwrite_established_peer() {
+    use crate::remote::bridge::{BridgeControl, BridgeEvent};
+
+    let lb = start_paired_remote_424_loopback("remote-424-hello");
+    // Open a fresh pairing offer so a replayed pair hello would be accepted if
+    // the established-peer guard were absent.
+    lb.handle.send(BridgeControl::StartPairing);
+    let ready_deadline = Instant::now() + Duration::from_secs(5);
+    let mut offer_active = false;
+    while Instant::now() < ready_deadline && !offer_active {
+        for ev in lb.handle.drain_events() {
+            if let BridgeEvent::Status(status) = ev {
+                if status.pairing_active {
+                    offer_active = true;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(offer_active);
+
+    lb.client_to_relay_tx.send(lb.hello_value.clone()).unwrap();
+    let mut saw_disconnect = false;
+    let mut saw_server_hello = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !saw_disconnect && !saw_server_hello {
+        if let Ok(val) = lb
+            .relay_to_client_rx
+            .recv_timeout(Duration::from_millis(100))
+        {
+            match val.get("type").and_then(serde_json::Value::as_str) {
+                Some("relay_disconnected") => saw_disconnect = true,
+                Some("server_hello") => saw_server_hello = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        !saw_server_hello,
+        "a valid hello on an established peer must never trigger server_hello"
+    );
+    assert!(
+        saw_disconnect,
+        "a second hello on an established peer must disconnect it instead of overwriting"
+    );
+}
+
+#[test]
+fn remote_424_invalid_ciphertext_disconnects_even_when_rate_limited_and_rejects_oversized_plaintext(
+) {
+    use crate::remote::bridge::MAX_DECRYPTED_JSON_BYTES;
+    use crate::remote::crypto::EncryptedEnvelope;
+    use crate::remote::protocol::RemoteCommand;
+
+    // 1. Exhaust rate limit burst (60), then send invalid ciphertext: must disconnect, not RATE_LIMITED.
+    {
+        let mut lb = start_paired_remote_424_loopback("remote-424-auth-order");
+        for ts in 0..65_u64 {
+            let env = lb
+                .client_session
+                .encrypt_json(&RemoteCommand::Ping { ts })
+                .unwrap();
+            lb.client_to_relay_tx
+                .send(serde_json::to_value(env).unwrap())
+                .unwrap();
+        }
+        // Drain queued pong / rate-limit responses before injecting tampered ciphertext.
+        thread::sleep(Duration::from_millis(120));
+        while lb.relay_to_client_rx.try_recv().is_ok() {}
+
+        let forged = EncryptedEnvelope {
+            msg_type: "enc".to_owned(),
+            seq: 999,
+            ct: "AAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        };
+        lb.client_to_relay_tx
+            .send(serde_json::to_value(forged).unwrap())
+            .unwrap();
+        let (saw_disconnect, saw_rate_limited) =
+            wait_for_relay_disconnect_424(&lb.relay_to_client_rx, &mut lb.client_session);
+        assert!(saw_disconnect, "invalid ciphertext must disconnect peer");
+        assert!(
+            !saw_rate_limited,
+            "invalid ciphertext must not receive an encrypted RATE_LIMITED reply"
+        );
+    }
+
+    // 2. Validly encrypted plaintext exceeding MAX_DECRYPTED_JSON_BYTES must disconnect.
+    {
+        let mut lb = start_paired_remote_424_loopback("remote-424-oversize");
+        let oversized = RemoteCommand::GetSnapshot {
+            request_id: "x".repeat(MAX_DECRYPTED_JSON_BYTES + 128),
+        };
+        let env = lb.client_session.encrypt_json(&oversized).unwrap();
+        lb.client_to_relay_tx
+            .send(serde_json::to_value(env).unwrap())
+            .unwrap();
+        let (saw_disconnect, _) =
+            wait_for_relay_disconnect_424(&lb.relay_to_client_rx, &mut lb.client_session);
+        assert!(
+            saw_disconnect,
+            "plaintext over MAX_DECRYPTED_JSON_BYTES must disconnect peer"
+        );
+    }
+}
+
+#[test]
+fn remote_424_add_project_blocks_sensitive_system_and_credential_paths() {
+    use crate::remote::protocol::RemoteWorkspaceAction;
+    use crate::remote::{is_blocked_remote_project_path, is_blocked_remote_project_path_with_home};
+
+    for system_path in ["/", "/etc", "/etc/ssh", "/System", "/Library", "/var/db"] {
+        assert!(
+            is_blocked_remote_project_path(Path::new(system_path)),
+            "expected blocked system path: {system_path}"
+        );
+    }
+
+    let root = temporary_directory("remote-424-paths");
+    let fake_home = root.join("home");
+    let ssh_dir = fake_home.join(".ssh");
+    let aws_dir = fake_home.join(".aws");
+    let gnupg_dir = fake_home.join(".gnupg");
+    let keychains_dir = fake_home.join("Library/Keychains");
+    let project_dir = fake_home.join("dev/my-app");
+    for dir in [&ssh_dir, &aws_dir, &gnupg_dir, &keychains_dir, &project_dir] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    for secret_dir in [&ssh_dir, &aws_dir, &gnupg_dir, &keychains_dir] {
+        assert!(
+            is_blocked_remote_project_path_with_home(secret_dir, Some(&fake_home)),
+            "expected blocked credential dir: {}",
+            secret_dir.display()
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let symlink_to_ssh = fake_home.join("dev/harmless-link");
+        std::os::unix::fs::symlink(&ssh_dir, &symlink_to_ssh).unwrap();
+        assert!(
+            is_blocked_remote_project_path_with_home(&symlink_to_ssh, Some(&fake_home)),
+            "symlink to credential directory must be blocked"
+        );
+    }
+
+    assert!(!is_blocked_remote_project_path_with_home(
+        &project_dir,
+        Some(&fake_home)
+    ));
+    assert!(!is_blocked_remote_project_path(&root));
+
+    let mut app = test_app(root.join("store-v2.json"));
+    let denied = app.apply_remote_workspace_action(&RemoteWorkspaceAction::AddProject {
+        path: "/etc".to_owned(),
+        group_id: None,
+    });
+    assert!(denied.is_err());
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_424_secret_redaction_masks_aws_sts_modern_api_keys_and_url_passwords() {
+    use crate::remote::agent_view::redact_remote_secrets;
+
+    let sample = [
+        "aws=ASIAIOSFODNN7EXAMPLE",
+        "or=sk-or-v1-1234567890abcdef1234",
+        "groq=gsk_1234567890abcdef1234",
+        "pplx=pplx-1234567890abcdef1234",
+        "xai=xai-1234567890abcdef1234",
+        "slack=xoxe-1234567890abcdef1234",
+        "db=postgres://appuser:supersecretpass@db.example:5432/prod",
+        "redis://:redispass@cache.example:6379/0",
+        "url=https://example.com/docs/getting-started",
+        "env=postgres://appuser:$DB_PASS@db.example:5432/prod",
+    ]
+    .join("\n");
+
+    let redacted = redact_remote_secrets(&sample);
+    assert!(!redacted.contains("ASIAIOSFODNN7EXAMPLE"));
+    assert!(!redacted.contains("sk-or-v1-1234567890abcdef1234"));
+    assert!(!redacted.contains("gsk_1234567890abcdef1234"));
+    assert!(!redacted.contains("pplx-1234567890abcdef1234"));
+    assert!(!redacted.contains("xai-1234567890abcdef1234"));
+    assert!(!redacted.contains("xoxe-1234567890abcdef1234"));
+    assert!(!redacted.contains("supersecretpass"));
+    assert!(!redacted.contains("redispass"));
+    assert!(redacted.contains("postgres://appuser:[REDACTED]@db.example:5432/prod"));
+    assert!(redacted.contains("redis://:[REDACTED]@cache.example:6379/0"));
+    assert!(redacted.contains("https://example.com/docs/getting-started"));
+    assert!(redacted.contains("postgres://appuser:$DB_PASS@db.example:5432/prod"));
 }

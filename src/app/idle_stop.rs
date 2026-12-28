@@ -124,10 +124,14 @@ impl OperonApp {
         self.store
             .pending_cancellations
             .retain(|pending| !stopped.contains(pending));
+        let ended_at = now();
         for session in &mut self.store.sessions {
             if stopped.contains(&session.id) {
                 session.status = SessionStatus::Cancelled;
             }
+        }
+        for &id in &stopped {
+            self.record_session_ended_now(id, ended_at);
         }
         if stopped.len() + settled > 0 {
             self.notice = None;
@@ -152,6 +156,7 @@ impl OperonApp {
                 self.clear_cancelled_unread_and_close_tab(id);
             }
         }
+        self.save_auto_cleanup_if_dirty();
     }
 
     pub(crate) fn ui_idle_stop_sheet(&mut self, ctx: &egui::Context) {

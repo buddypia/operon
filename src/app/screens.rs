@@ -544,22 +544,29 @@ impl OperonApp {
                 .or_else(|| registered_projects(&self.store.projects).next())
             {
                 proj.id.hash(&mut h);
+                self.file_cache.generation().hash(&mut h);
                 if let Some(scan) = self.file_cache.get(&proj.id) {
-                    scan.paths.hash(&mut h);
+                    scan.paths.len().hash(&mut h);
                 }
             }
             self.open_documents.len().hash(&mut h);
             for d in &self.open_documents {
                 d.project.hash(&mut h);
-                d.path.hash(&mut h);
+                h.write(d.path.as_os_str().as_encoded_bytes());
                 d.viewer.is_some().hash(&mut h);
                 d.buffer.is_empty().hash(&mut h);
-                let active_text = if d.buffer.is_empty() && d.viewer.is_some() {
-                    &d.disk
+                if d.buffer.is_empty() {
+                    if let Some(viewer) = &d.viewer {
+                        // Read-only viewer snapshots are immutable; `palette_cache.pinned_viewers`
+                        // keeps the `Arc<ViewerRows>` alive so its pointer cannot be reused.
+                        (Arc::as_ptr(viewer) as usize).hash(&mut h);
+                        d.disk.len().hash(&mut h);
+                    } else {
+                        d.buffer.hash(&mut h);
+                    }
                 } else {
-                    &d.buffer
-                };
-                active_text.hash(&mut h);
+                    d.buffer.hash(&mut h);
+                }
             }
         }
         h.finish()
@@ -579,6 +586,12 @@ impl OperonApp {
         self.palette_cache.fingerprint = Some(fp);
         self.palette_cache.entries = Arc::clone(&entries);
         self.palette_cache.overflow = overflow;
+        self.palette_cache.pinned_viewers = self
+            .open_documents
+            .iter()
+            .filter(|d| d.buffer.is_empty())
+            .filter_map(|d| d.viewer.as_ref().map(Arc::clone))
+            .collect();
         self.palette_cache.builds += 1;
         (entries, overflow)
     }
@@ -3126,6 +3139,7 @@ impl OperonApp {
         }
         let mut hunk_action = None;
         if let Some(files) = self.diff_file_cache.get(&key) {
+            let files_fp = self.diff_files_fp(&key, files);
             // The footer takes a row when there is anything to say, so
             // the pane above it is measured with that row already spent
             // rather than being pushed off the bottom by it.
@@ -3135,16 +3149,18 @@ impl OperonApp {
                 0.0
             };
             let height = (ui.available_height() - 6.0 - footer).max(160.0);
-            if diff_pane_with_actions(
-                ui,
-                files,
-                &mut self.collapsed_diff_files,
-                palette,
-                height,
-                project.id,
-                &mut self.diff_annotations,
-                &mut hunk_action,
-            ) {
+            if with_diff_files_fp(files, files_fp, || {
+                diff_pane_with_actions(
+                    ui,
+                    files,
+                    &mut self.collapsed_diff_files,
+                    palette,
+                    height,
+                    project.id,
+                    &mut self.diff_annotations,
+                    &mut hunk_action,
+                )
+            }) {
                 self.diff_comments_dirty = true;
             }
         }
@@ -3458,6 +3474,7 @@ impl OperonApp {
                 self.request_files(project);
                 self.invalidate_project_file_views(project.id);
                 self.file_tree_cache = None;
+                self.file_tree_cache_fp = None;
             }
         });
         if self
@@ -3492,7 +3509,10 @@ impl OperonApp {
                     .cloned()
                     .collect()
             };
-            self.file_tree_cache = Some((project.id, filter.clone(), build_file_tree(&matching)));
+            let tree = build_file_tree(&matching);
+            let fp = file_tree_fingerprint(&tree);
+            self.file_tree_cache_fp = Some((tree.as_ptr() as usize, tree.len(), fp));
+            self.file_tree_cache = Some((project.id, filter.clone(), tree));
         }
         let active_doc = self.tree_highlighted_document().cloned();
         let mut row_cache = std::mem::take(&mut self.file_tree_row_cache);
@@ -3501,6 +3521,9 @@ impl OperonApp {
             self.file_tree_row_cache = row_cache;
             return;
         };
+        let tree_fp = self.file_tree_cache_fp.and_then(|(ptr, len, fp)| {
+            (ptr == tree.as_ptr() as usize && len == tree.len()).then_some(fp)
+        });
         if tree.is_empty() {
             ui.label(
                 RichText::new(if filter.is_empty() {
@@ -3521,9 +3544,10 @@ impl OperonApp {
             .max_height(height - 44.0)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                file_tree_rows_cached(
+                file_tree_rows_cached_with_fp(
                     ui,
                     tree,
+                    tree_fp,
                     project.id,
                     expanded,
                     &badges,
@@ -5105,6 +5129,53 @@ impl OperonApp {
                 self.request_system_action(tr("Finder で表示"), move || reveal_path(&path));
             }
         }
+        ui.add_space(18.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new(tr("セッションの自動整理")).strong());
+            ui.label(
+                RichText::new(tr(
+                    "一定時間使っていないセッションを自動停止し、古い終了済みセッションの記録を Operon から整理します。ピン留め中・作業中・サーバー稼働中のセッションは対象外で、CLI 本体の会話履歴は残ります。",
+                ))
+                .small()
+                .weak(),
+            );
+            ui.add_space(SPACE_SM);
+            let mut next_idle_hours = self.auto_cleanup.idle_stop_hours;
+            ui.horizontal(|ui| {
+                ui.label(tr("使っていないセッションを自動停止"));
+                egui::ComboBox::from_id_salt("auto-stop-idle-hours")
+                    .selected_text(auto_cleanup::auto_stop_duration_label(next_idle_hours))
+                    .show_ui(ui, |ui| {
+                        for &hours in AUTO_STOP_IDLE_HOUR_OPTIONS {
+                            ui.selectable_value(
+                                &mut next_idle_hours,
+                                hours,
+                                auto_cleanup::auto_stop_duration_label(hours),
+                            );
+                        }
+                    });
+            });
+            let mut next_prune_days = self.auto_cleanup.prune_ended_days;
+            ui.horizontal(|ui| {
+                ui.label(tr("終了済みセッションの記録を自動削除"));
+                egui::ComboBox::from_id_salt("auto-prune-ended-days")
+                    .selected_text(auto_cleanup::auto_prune_duration_label(next_prune_days))
+                    .show_ui(ui, |ui| {
+                        for &days in AUTO_PRUNE_ENDED_DAY_OPTIONS {
+                            ui.selectable_value(
+                                &mut next_prune_days,
+                                days,
+                                auto_cleanup::auto_prune_duration_label(days),
+                            );
+                        }
+                    });
+            });
+            if next_idle_hours != self.auto_cleanup.idle_stop_hours
+                || next_prune_days != self.auto_cleanup.prune_ended_days
+            {
+                self.set_auto_cleanup_policy(next_idle_hours, next_prune_days);
+            }
+        });
         ui.add_space(18.0);
         ui.separator();
         ui.add_space(8.0);

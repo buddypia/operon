@@ -371,7 +371,18 @@ const DIFF_WORD_MIN_COMMON: f32 = 0.25;
 /// The two runs are paired by position — the first removed line against the
 /// first added one — and the surplus of the longer run is left alone, because
 /// a line with no counterpart was inserted or deleted rather than rewritten.
+/// Reusable scratch buffers for `mark_rewritten_words` so word-level diffing
+/// across thousands of rewritten lines performs zero per-line DP allocations.
+#[derive(Default)]
+struct LcsScratch {
+    old_tokens: WordSpans,
+    new_tokens: WordSpans,
+    table: Vec<u8>,
+    pairs: Vec<(usize, usize)>,
+}
+
 fn mark_rewritten_words(lines: &mut [DiffLine]) {
+    let mut scratch = LcsScratch::default();
     let mut at = 0;
     while at < lines.len() {
         if lines[at].kind != DiffLineKind::Removed {
@@ -392,7 +403,8 @@ fn mark_rewritten_words(lines: &mut [DiffLine]) {
             let (before, after) = lines.split_at_mut(added_start);
             let old = &mut before[removed_start + offset];
             let new = &mut after[offset];
-            if let Some((old_spans, new_spans)) = changed_spans(&old.text, &new.text) {
+            if let Some((old_spans, new_spans)) = changed_spans(&old.text, &new.text, &mut scratch)
+            {
                 old.highlights = old_spans;
                 new.highlights = new_spans;
             }
@@ -406,12 +418,70 @@ type WordSpans = Vec<std::ops::Range<usize>>;
 
 /// The spans that differ between two versions of one line, or `None` where the
 /// two have too little in common to be called the same line.
-fn changed_spans(old: &str, new: &str) -> Option<(WordSpans, WordSpans)> {
+#[inline]
+fn ascii_same_token_run(a: u8, b: u8) -> bool {
+    ((a.is_ascii_alphanumeric() || a == b'_') && (b.is_ascii_alphanumeric() || b == b'_'))
+        || (a.is_ascii_whitespace() && b.is_ascii_whitespace())
+}
+
+fn changed_spans(old: &str, new: &str, scratch: &mut LcsScratch) -> Option<(WordSpans, WordSpans)> {
     if old == new || old.is_empty() || new.is_empty() {
         return None;
     }
-    let old_tokens = word_tokens(old);
-    let new_tokens = word_tokens(new);
+    let (old_slice, new_slice, base_offset) = if old.is_ascii() && new.is_ascii() {
+        let ob = old.as_bytes();
+        let nb = new.as_bytes();
+        let min_len = ob.len().min(nb.len());
+        let mut prefix_bytes = 0usize;
+        while prefix_bytes < min_len && ob[prefix_bytes] == nb[prefix_bytes] {
+            prefix_bytes += 1;
+        }
+        // Back up to an exact shared token boundary so tokenization of the
+        // trimmed middle produces identical token boundaries to full-line scan.
+        while prefix_bytes > 0 {
+            let prev = ob[prefix_bytes - 1];
+            let splits_old =
+                prefix_bytes < ob.len() && ascii_same_token_run(prev, ob[prefix_bytes]);
+            let splits_new =
+                prefix_bytes < nb.len() && ascii_same_token_run(prev, nb[prefix_bytes]);
+            if splits_old || splits_new {
+                prefix_bytes -= 1;
+            } else {
+                break;
+            }
+        }
+        let max_suffix = (ob.len() - prefix_bytes).min(nb.len() - prefix_bytes);
+        let mut suffix_bytes = 0usize;
+        while suffix_bytes < max_suffix
+            && ob[ob.len() - 1 - suffix_bytes] == nb[nb.len() - 1 - suffix_bytes]
+        {
+            suffix_bytes += 1;
+        }
+        while suffix_bytes > 0 {
+            let oa = ob.len() - suffix_bytes;
+            let na = nb.len() - suffix_bytes;
+            let next = ob[oa];
+            let splits_old = oa > prefix_bytes && ascii_same_token_run(ob[oa - 1], next);
+            let splits_new = na > prefix_bytes && ascii_same_token_run(nb[na - 1], next);
+            if splits_old || splits_new {
+                suffix_bytes -= 1;
+            } else {
+                break;
+            }
+        }
+        (
+            &old[prefix_bytes..ob.len() - suffix_bytes],
+            &new[prefix_bytes..nb.len() - suffix_bytes],
+            prefix_bytes,
+        )
+    } else {
+        (old, new, 0)
+    };
+
+    word_tokens_into(old_slice, &mut scratch.old_tokens);
+    word_tokens_into(new_slice, &mut scratch.new_tokens);
+    let old_tokens = &scratch.old_tokens;
+    let new_tokens = &scratch.new_tokens;
     fn token<'a>(text: &'a str, range: &std::ops::Range<usize>) -> &'a str {
         &text[range.clone()]
     }
@@ -422,15 +492,15 @@ fn changed_spans(old: &str, new: &str) -> Option<(WordSpans, WordSpans)> {
     let mut prefix = 0;
     while prefix < old_tokens.len()
         && prefix < new_tokens.len()
-        && token(old, &old_tokens[prefix]) == token(new, &new_tokens[prefix])
+        && token(old_slice, &old_tokens[prefix]) == token(new_slice, &new_tokens[prefix])
     {
         prefix += 1;
     }
     let mut suffix = 0;
     while suffix < old_tokens.len() - prefix
         && suffix < new_tokens.len() - prefix
-        && token(old, &old_tokens[old_tokens.len() - 1 - suffix])
-            == token(new, &new_tokens[new_tokens.len() - 1 - suffix])
+        && token(old_slice, &old_tokens[old_tokens.len() - 1 - suffix])
+            == token(new_slice, &new_tokens[new_tokens.len() - 1 - suffix])
     {
         suffix += 1;
     }
@@ -439,39 +509,73 @@ fn changed_spans(old: &str, new: &str) -> Option<(WordSpans, WordSpans)> {
 
     let mut old_spans = Vec::new();
     let mut new_spans = Vec::new();
-    if old_middle.len() > DIFF_WORD_TOKEN_LIMIT || new_middle.len() > DIFF_WORD_TOKEN_LIMIT {
+    if old_middle.len() > DIFF_WORD_TOKEN_LIMIT
+        || new_middle.len() > DIFF_WORD_TOKEN_LIMIT
+        || (old_middle.len() <= 1 && new_middle.len() <= 1)
+    {
         for range in &old_tokens[old_middle] {
-            push_merged_token(&mut old_spans, range.clone());
+            push_merged_token(
+                &mut old_spans,
+                (range.start + base_offset)..(range.end + base_offset),
+            );
         }
         for range in &new_tokens[new_middle] {
-            push_merged_token(&mut new_spans, range.clone());
+            push_merged_token(
+                &mut new_spans,
+                (range.start + base_offset)..(range.end + base_offset),
+            );
         }
-    } else {
+    } else if !old_middle.is_empty() && !new_middle.is_empty() {
         let mut old_buf = [""; DIFF_WORD_TOKEN_LIMIT];
         let mut new_buf = [""; DIFF_WORD_TOKEN_LIMIT];
         for (dst, range) in old_buf.iter_mut().zip(&old_tokens[old_middle.clone()]) {
-            *dst = token(old, range);
+            *dst = token(old_slice, range);
         }
         for (dst, range) in new_buf.iter_mut().zip(&new_tokens[new_middle.clone()]) {
-            *dst = token(new, range);
+            *dst = token(new_slice, range);
         }
         let old_words = &old_buf[..old_middle.len()];
         let new_words = &new_buf[..new_middle.len()];
-        let common = longest_common_subsequence(old_words, new_words);
+        longest_common_subsequence_into(
+            old_words,
+            new_words,
+            &mut scratch.table,
+            &mut scratch.pairs,
+        );
         let (mut old_at, mut new_at) = (0, 0);
-        for (old_index, new_index) in common
+        for (old_index, new_index) in scratch
+            .pairs
             .iter()
             .copied()
             .chain([(old_words.len(), new_words.len())])
         {
             for range in &old_tokens[old_middle.start + old_at..old_middle.start + old_index] {
-                push_merged_token(&mut old_spans, range.clone());
+                push_merged_token(
+                    &mut old_spans,
+                    (range.start + base_offset)..(range.end + base_offset),
+                );
             }
             for range in &new_tokens[new_middle.start + new_at..new_middle.start + new_index] {
-                push_merged_token(&mut new_spans, range.clone());
+                push_merged_token(
+                    &mut new_spans,
+                    (range.start + base_offset)..(range.end + base_offset),
+                );
             }
             old_at = old_index + 1;
             new_at = new_index + 1;
+        }
+    } else {
+        for range in &old_tokens[old_middle] {
+            push_merged_token(
+                &mut old_spans,
+                (range.start + base_offset)..(range.end + base_offset),
+            );
+        }
+        for range in &new_tokens[new_middle] {
+            push_merged_token(
+                &mut new_spans,
+                (range.start + base_offset)..(range.end + base_offset),
+            );
         }
     }
 
@@ -502,7 +606,31 @@ fn changed_spans(old: &str, new: &str) -> Option<(WordSpans, WordSpans)> {
 /// There the character is the unit, which is also how a reader of those
 /// scripts sees the change; adjacent marked characters merge back into one
 /// band afterwards.
-fn word_tokens(text: &str) -> WordSpans {
+fn word_tokens_into(text: &str, tokens: &mut WordSpans) {
+    tokens.clear();
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            let start = i;
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+            } else if b.is_ascii_whitespace() {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+            tokens.push(start..i);
+        }
+        return;
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Class {
         Word,
@@ -522,7 +650,6 @@ fn word_tokens(text: &str) -> WordSpans {
             Class::Single
         }
     };
-    let mut tokens = Vec::new();
     let mut characters = text.char_indices().peekable();
     while let Some((start, first)) = characters.next() {
         let mut end = start + first.len_utf8();
@@ -538,7 +665,6 @@ fn word_tokens(text: &str) -> WordSpans {
         }
         tokens.push(start..end);
     }
-    tokens
 }
 
 /// Whether this character belongs to a script that puts no space between its
@@ -572,37 +698,66 @@ fn push_merged_token(spans: &mut WordSpans, token: std::ops::Range<usize>) {
 
 /// The indices of a longest common subsequence of two token lists.
 ///
-/// Bounded by `DIFF_WORD_TOKEN_LIMIT` at the only call site, which is what
-/// keeps the table below small enough to build for every changed line of a
-/// large diff.
-fn longest_common_subsequence(left: &[&str], right: &[&str]) -> Vec<(usize, usize)> {
+/// Bounded by `DIFF_WORD_TOKEN_LIMIT` (128 <= u8::MAX) at the only call site,
+/// so each DP entry fits in 1 byte (16 KiB worst-case, resident in L1 cache),
+/// and the caller's scratch buffers are reused across every changed line pair.
+fn longest_common_subsequence_into(
+    left: &[&str],
+    right: &[&str],
+    table: &mut Vec<u8>,
+    pairs: &mut Vec<(usize, usize)>,
+) {
+    use std::hash::{Hash, Hasher};
+
+    pairs.clear();
     let (rows, columns) = (left.len(), right.len());
-    let mut table = vec![0u32; (rows + 1) * (columns + 1)];
+    if rows == 0 || columns == 0 {
+        return;
+    }
+    let mut left_hashes = [0u64; DIFF_WORD_TOKEN_LIMIT];
+    let mut right_hashes = [0u64; DIFF_WORD_TOKEN_LIMIT];
+    for (dst, token) in left_hashes[..rows].iter_mut().zip(left) {
+        let mut h = FastHasher::new();
+        token.hash(&mut h);
+        *dst = h.finish();
+    }
+    for (dst, token) in right_hashes[..columns].iter_mut().zip(right) {
+        let mut h = FastHasher::new();
+        token.hash(&mut h);
+        *dst = h.finish();
+    }
+
+    let stride = columns + 1;
+    let needed = (rows + 1) * stride;
+    table.clear();
+    table.resize(needed, 0);
     for row in (0..rows).rev() {
+        let l_hash = left_hashes[row];
+        let l_tok = left[row];
+        let row_base = row * stride;
+        let next_base = row_base + stride;
         for column in (0..columns).rev() {
-            let at = row * (columns + 1) + column;
-            table[at] = if left[row] == right[column] {
-                table[at + columns + 2] + 1
+            let at = row_base + column;
+            table[at] = if l_hash == right_hashes[column] && l_tok == right[column] {
+                table[next_base + column + 1] + 1
             } else {
-                table[at + 1].max(table[at + columns + 1])
+                table[at + 1].max(table[next_base + column])
             };
         }
     }
-    let mut pairs = Vec::new();
     let (mut row, mut column) = (0, 0);
     while row < rows && column < columns {
-        let at = row * (columns + 1) + column;
-        if left[row] == right[column] {
+        let at = row * stride + column;
+        if left_hashes[row] == right_hashes[column] && left[row] == right[column] {
             pairs.push((row, column));
             row += 1;
             column += 1;
-        } else if table[at + columns + 1] >= table[at + 1] {
+        } else if table[at + stride] >= table[at + 1] {
             row += 1;
         } else {
             column += 1;
         }
     }
-    pairs
 }
 
 /// The two paths on a `diff --git a/old b/new` line.
@@ -1283,23 +1438,27 @@ pub(crate) fn create_worktree_from_mainline(
     ))
 }
 
-pub(crate) fn is_git_worktree_for_project(project: &Path, candidate: &Path) -> bool {
-    list_worktrees(project).is_ok_and(|worktrees| {
-        worktrees
-            .into_iter()
-            .any(|worktree| worktree.path == candidate)
-    })
-}
-
 pub(crate) fn is_allowed_session_path(project: &Path, candidate: &Path) -> bool {
-    let normalized_project = project
-        .canonicalize()
-        .unwrap_or_else(|_| project.to_path_buf());
-    let normalized_candidate = candidate
-        .canonicalize()
-        .unwrap_or_else(|_| candidate.to_path_buf());
-    normalized_candidate == normalized_project
-        || is_git_worktree_for_project(&normalized_project, &normalized_candidate)
+    let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let normalized_project = normalize(project);
+    let normalized_candidate = normalize(candidate);
+    if normalized_candidate == normalized_project {
+        return true;
+    }
+    // Never prefix-match under the home folder (used by 「未分類」 and pathless
+    // projects): unrelated repositories live inside `$HOME`.
+    if home_directory().is_some_and(|home| normalize(&home) == normalized_project) {
+        return false;
+    }
+    if normalized_candidate.starts_with(&normalized_project) {
+        return true;
+    }
+    list_worktrees(&normalized_project).is_ok_and(|worktrees| {
+        worktrees.into_iter().any(|worktree| {
+            let wt_path = normalize(&worktree.path);
+            normalized_candidate == wt_path || normalized_candidate.starts_with(&wt_path)
+        })
+    })
 }
 
 /// The registered folder a session's working directory belongs to, or `None`
@@ -1308,24 +1467,62 @@ pub(crate) fn is_allowed_session_path(project: &Path, candidate: &Path) -> bool 
 /// every other. Each folder is compared before any `git worktree list` runs,
 /// so a session at a project's root never costs a child process per project.
 /// A `root_only` folder — the 「未分類」 project's home folder — owns only
-/// itself: the home folder may be a repository, and its worktrees are not
-/// a project's.
+/// itself: the home folder may be a repository, and its worktrees and
+/// subdirectories are not a project's. Non-root-only projects also own their
+/// linked worktrees and subdirectories beneath either, with the longest prefix
+/// winning ties so nested repositories and worktrees resolve accurately.
 pub(crate) fn session_path_owner<'a>(
     roots: &'a [(PathBuf, bool)],
     candidate: &Path,
 ) -> Option<&'a Path> {
     let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let candidate = normalize(candidate);
-    roots
+    let normalized_roots: Vec<PathBuf> = roots.iter().map(|(root, _)| normalize(root)).collect();
+    // Pass 1: exact root match across all projects (including root_only).
+    if let Some((root, _)) = roots
         .iter()
-        .find(|(root, _)| normalize(root) == candidate)
-        .or_else(|| {
-            roots
-                .iter()
-                .filter(|(_, root_only)| !root_only)
-                .find(|(root, _)| is_git_worktree_for_project(&normalize(root), &candidate))
-        })
-        .map(|(root, _)| root.as_path())
+        .zip(&normalized_roots)
+        .find(|(_, normalized)| **normalized == candidate)
+        .map(|(entry, _)| entry)
+    {
+        return Some(root.as_path());
+    }
+    let home = home_directory().map(|home| normalize(&home));
+    // Pass 2: exact linked worktree match across non-root_only projects,
+    // caching worktree paths for the subdirectory prefix pass below.
+    let mut worktrees_by_root: Vec<(usize, Vec<PathBuf>)> = Vec::new();
+    for (index, ((_, root_only), normalized_root)) in
+        roots.iter().zip(&normalized_roots).enumerate()
+    {
+        if *root_only {
+            continue;
+        }
+        let worktrees: Vec<PathBuf> = list_worktrees(normalized_root)
+            .map(|items| items.into_iter().map(|wt| normalize(&wt.path)).collect())
+            .unwrap_or_default();
+        if worktrees.contains(&candidate) {
+            return Some(roots[index].0.as_path());
+        }
+        worktrees_by_root.push((index, worktrees));
+    }
+    // Pass 3: longest subdirectory prefix under any non-root_only root or its
+    // linked worktrees (never under `$HOME`).
+    let mut best: Option<(usize, usize)> = None;
+    for (index, worktrees) in worktrees_by_root {
+        let root_path = &normalized_roots[index];
+        for dir in std::iter::once(root_path).chain(worktrees.iter()) {
+            if home.as_deref() == Some(dir.as_path()) {
+                continue;
+            }
+            if candidate.starts_with(dir) {
+                let depth = dir.components().count();
+                if best.is_none_or(|(best_depth, _)| depth > best_depth) {
+                    best = Some((depth, index));
+                }
+            }
+        }
+    }
+    best.map(|(_, index)| roots[index].0.as_path())
 }
 
 /// Returns true when `branch` is empty, `"HEAD"`, `"main"`, `"master"`, or the
@@ -1384,7 +1581,7 @@ pub(crate) fn format_branch_tab_name(branch: &str, shorten: bool) -> String {
 
 /// Minimal quote-aware POSIX shell tokenizer (single quotes, double quotes,
 /// backslash escapes) for inspecting command lines in hook payloads.
-fn shell_split_tokens(input: &str) -> Vec<String> {
+pub(crate) fn shell_split_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;

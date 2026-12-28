@@ -1,3 +1,4 @@
+import OperonRemoteKit
 import SwiftUI
 
 struct OwnerLoginView: View {
@@ -84,22 +85,33 @@ struct OwnerLoginView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("閉じる") {
+                        password = ""
                         manager.authChallenge = nil
                     }
                 }
+            }
+            .onDisappear {
+                password = ""
             }
         }
     }
 
     private func submitLogin() {
         guard !isSubmitting, !password.isEmpty else { return }
+        guard password.count <= RelayAuthClient.maxPasswordLength else {
+            errorMessage = "パスワードが長すぎます（最大\(RelayAuthClient.maxPasswordLength)文字）"
+            password = ""
+            return
+        }
         isSubmitting = true
         errorMessage = nil
+        let submitted = password
         Task {
             do {
-                try await manager.submitOwnerLogin(password: password)
+                try await manager.submitOwnerLogin(password: submitted)
                 password = ""
             } catch {
+                password = ""
                 errorMessage = error.localizedDescription
             }
             isSubmitting = false

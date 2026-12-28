@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { ChannelRelay } from "../src/index.ts";
+import { isValidPushEndpoint, sanitizePushSubscription, sendPushTickle } from "../src/webpush.ts";
 
 function createMockDurableEnv(initialNow = 1_000) {
   let nowSec = initialNow;
@@ -298,4 +299,114 @@ test("a host connection that is closing is not the host", async () => {
   await relay.webSocketMessage(phone, JSON.stringify({ type: "enc", v: 1 }));
   assert.equal(host.sent.length, sent);
   assert.equal(phone.closed?.code, 1013);
+});
+
+test("Web Push SSRF allowlist, subscription sanitization, and redirect refusal", async () => {
+  // Valid standard Web Push endpoints pass
+  assert.equal(isValidPushEndpoint("https://web.push.apple.com/QAbc123"), true);
+  assert.equal(isValidPushEndpoint("https://updates.push.services.mozilla.com/wpush/v2/abc"), true);
+  assert.equal(isValidPushEndpoint("https://fcm.googleapis.com/fcm/send/abc"), true);
+  assert.equal(isValidPushEndpoint("https://wns2-bl2p.notify.windows.com/w/?token=abc"), true);
+
+  // SSRF / smuggling endpoints are rejected
+  for (const bad of [
+    "http://fcm.googleapis.com/fcm/send/abc",
+    "https://evil.example/hook",
+    "https://127.0.0.1/internal",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://[::1]/internal",
+    "https://localhost/internal",
+    "https://user:pass@" + "fcm.googleapis.com/fcm/send/abc",
+    "https://fcm.googleapis.com:8443/fcm/send/abc",
+    "https://fcm.googleapis.com.evil.example/send",
+    "https://fcm.googleapis.com/send\r\nX-Injected: 1",
+  ]) {
+    assert.equal(isValidPushEndpoint(bad), false, `expected rejected push endpoint: ${bad}`);
+  }
+
+  // Extra fields stripped and invalid keys rejected
+  const clean = sanitizePushSubscription({
+    endpoint: "https://fcm.googleapis.com/fcm/send/test",
+    expirationTime: null,
+    keys: { p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQ", auth: "tBHItJI5svbpez7KI4CCXg", extra: "drop" },
+    bloat: "x".repeat(10_000),
+  });
+  assert.deepEqual(clean, {
+    endpoint: "https://fcm.googleapis.com/fcm/send/test",
+    expirationTime: null,
+    keys: { p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQ", auth: "tBHItJI5svbpez7KI4CCXg" },
+  });
+  assert.equal(
+    sanitizePushSubscription({
+      endpoint: "https://fcm.googleapis.com/fcm/send/test",
+      keys: { p256dh: "bad key with spaces" },
+    }),
+    null,
+  );
+  assert.equal(sanitizePushSubscription({ endpoint: "https://evil.example/hook" }), null);
+
+  // sendPushTickle sends redirect: "error" and rejects untrusted hosts before signing
+  const keyPair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const jwk = await crypto.subtle.exportKey("jwk", keyPair.privateKey);
+  let capturedInit = null;
+  const vapidConfig = {
+    subject: "mailto:admin@example.com",
+    publicKeyB64Url: "BTestPublicKey",
+    privateKeyRawOrJwk: JSON.stringify(jwk),
+  };
+  const outcome = await sendPushTickle(
+    { endpoint: "https://fcm.googleapis.com/fcm/send/test" },
+    vapidConfig,
+    async (_url, init) => {
+      capturedInit = init;
+      return new Response(null, { status: 201 });
+    },
+  );
+  assert.equal(outcome, "ok");
+  assert.equal(capturedInit?.redirect, "error");
+  assert.ok(capturedInit?.signal);
+
+  const blocked = await sendPushTickle(
+    { endpoint: "https://evil.example/hook" },
+    vapidConfig,
+    async () => {
+      throw new Error("fetch must not be called for disallowed endpoint");
+    },
+  );
+  assert.equal(blocked, "gone");
+});
+
+test("relay_policy Kill Switch closes active pairedViaGate sockets", async () => {
+  const ch = "cc".repeat(32);
+  const gateHash = "55".repeat(32);
+  const { relay, createdPairs } = createMockDurableEnv(1_000);
+
+  await relay.fetch(wsReq(`https://relay.test/ws/host/${ch}`, { Authorization: `Bearer ${"a".repeat(64)}` }));
+  const hostWs = createdPairs.at(-1);
+
+  await relay.webSocketMessage(
+    hostWs,
+    JSON.stringify({
+      type: "relay_policy",
+      pairing_gate_hash: gateHash,
+      pairing_open_until: 1_300,
+      allowed_client_hashes: [],
+    }),
+  );
+
+  const pairRes = await relay.fetch(wsReq(`https://relay.test/ws/client/${ch}?gate=${gateHash}`));
+  assert.equal(pairRes.status, 200);
+  const pairingClient = createdPairs.at(-1);
+
+  // Clearing both allowlist and pairing gate closes lingering pairedViaGate socket
+  await relay.webSocketMessage(
+    hostWs,
+    JSON.stringify({
+      type: "relay_policy",
+      pairing_gate_hash: null,
+      pairing_open_until: 0,
+      allowed_client_hashes: [],
+    }),
+  );
+  assert.equal(pairingClient.closed?.code, 4001);
 });

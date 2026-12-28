@@ -166,6 +166,7 @@ pub(crate) const ICON_FIT: &str = icons::ARROWS_OUT;
 /// Semantic marks for usage windows, tokens, prompt cache, cost, plan tier,
 /// quota gauge, and passive local-only telemetry source.
 pub(crate) const ICON_WINDOW_5H: &str = icons::CLOCK_COUNTDOWN;
+pub(crate) const ICON_WINDOW_24H: &str = icons::CLOCK;
 pub(crate) const ICON_WINDOW_7D: &str = icons::CALENDAR_DOTS;
 pub(crate) const ICON_TOKENS: &str = icons::COINS;
 pub(crate) const ICON_CACHE: &str = icons::LIGHTNING;
@@ -267,6 +268,7 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_DELETE", ICON_DELETE),
     ("ICON_FIT", ICON_FIT),
     ("ICON_WINDOW_5H", ICON_WINDOW_5H),
+    ("ICON_WINDOW_24H", ICON_WINDOW_24H),
     ("ICON_WINDOW_7D", ICON_WINDOW_7D),
     ("ICON_TOKENS", ICON_TOKENS),
     ("ICON_CACHE", ICON_CACHE),

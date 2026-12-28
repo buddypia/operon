@@ -76,11 +76,6 @@ MUTATIONS = {
         "        (\"sk_test_\", 16),\n",
         "",
     ),
-    "url-password-shown-remotely": (
-        MASK,
-        "    let after_url = redact_url_passwords(&after_env);\n",
-        "    let after_url = after_env.clone();\n",
-    ),
     "stripe-test-key-shown-in-ports": (
         PORTS,
         "    \"sk_test_\",\n",

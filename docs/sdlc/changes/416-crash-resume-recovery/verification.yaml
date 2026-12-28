@@ -1,0 +1,39 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "487d4fb978ed4201"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked crash_416_worktree_sync_preserves_native_session_cwd_and_resumes_from_original_dir
+  - F2 empirical-test :: cargo test --locked crash_416_legacy_worktree_session_recovers_transcript_and_deleted_worktree_fallback
+  - F3 empirical-test :: cargo test --locked crash_416_claude_registry_tmux_priority_and_hook_cwd_semantics
+  - F4 empirical-test :: cargo test --locked crash_416_plain_terminal_cd_tracking_and_home_boundary
+  - F5 empirical-test :: cargo test --locked crash_416_manual_cli_recovery_across_claude_codex_antigravity_and_opencode
+  - F6 empirical-test :: cargo test --locked crash_416_process_args_parsers_and_same_provider_relaunch
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/416-crash-resume-recovery/mutations.py
+  - I2 formal-model :: cargo test --locked model_check_store_survives_every_interruption_of_a_write
+  - I3 empirical-test :: cargo test --locked a_repeated_hook_reading_copies_no_store
+  - I4 empirical-test :: cargo test --locked pane_303_unresumable_open_tab_falls_back_to_plain_terminal_with_cooldown
+  - I5 empirical-test :: cargo test --locked move_330_a_moved_session_relaunches_where_it_ran
+  - I6 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break

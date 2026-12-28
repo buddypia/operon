@@ -111,13 +111,104 @@ export async function createVapidJwt(
   return `${signingInput}.${sigB64}`;
 }
 
+export const MAX_PUSH_ENDPOINT_LEN = 2048;
+export const MAX_PUSH_KEY_LEN = 256;
+const PUSH_REQUEST_TIMEOUT_MS = 10_000;
+const ALLOWED_PUSH_DOMAINS = [
+  "push.apple.com",
+  "push.services.mozilla.com",
+  "fcm.googleapis.com",
+  "android.googleapis.com",
+  "notify.windows.com",
+  "push.opera.com",
+  "push.samsungosp.com",
+];
+const PUSH_KEY_RE = /^[A-Za-z0-9+/_-]{1,256}={0,2}$/;
+const IPV4_LITERAL_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
+const NUMERIC_HOST_RE = /^(\d+|0x[0-9a-f]+)$/i;
+const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f]/;
+
 export function isValidPushEndpoint(endpoint: string): boolean {
+  if (
+    typeof endpoint !== "string" ||
+    endpoint.length === 0 ||
+    endpoint.length > MAX_PUSH_ENDPOINT_LEN ||
+    CONTROL_OR_SPACE_RE.test(endpoint)
+  ) {
+    return false;
+  }
   try {
     const parsed = new URL(endpoint);
-    return parsed.protocol === "https:" && endpoint.length <= 2048;
+    if (parsed.protocol !== "https:") {
+      return false;
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      return false;
+    }
+    if (parsed.port !== "" && parsed.port !== "443") {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host.endsWith(".") ||
+      host.startsWith("[") ||
+      host.includes(":") ||
+      IPV4_LITERAL_RE.test(host) ||
+      NUMERIC_HOST_RE.test(host) ||
+      host === "localhost" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal")
+    ) {
+      return false;
+    }
+    return ALLOWED_PUSH_DOMAINS.some(
+      (domain) => host === domain || host.endsWith(`.${domain}`),
+    );
   } catch {
     return false;
   }
+}
+
+export function sanitizePushSubscription(raw: unknown): WebPushSubscription | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.endpoint !== "string" || !isValidPushEndpoint(obj.endpoint)) {
+    return null;
+  }
+  const out: WebPushSubscription = { endpoint: obj.endpoint };
+  if (obj.expirationTime !== undefined) {
+    if (
+      obj.expirationTime !== null &&
+      (typeof obj.expirationTime !== "number" || !Number.isFinite(obj.expirationTime))
+    ) {
+      return null;
+    }
+    out.expirationTime = obj.expirationTime;
+  }
+  if (obj.keys !== undefined && obj.keys !== null) {
+    if (typeof obj.keys !== "object" || Array.isArray(obj.keys)) {
+      return null;
+    }
+    const rawKeys = obj.keys as Record<string, unknown>;
+    const cleanKeys: { p256dh?: string; auth?: string } = {};
+    for (const keyName of ["p256dh", "auth"] as const) {
+      const value = rawKeys[keyName];
+      if (value === undefined) {
+        continue;
+      }
+      if (typeof value !== "string" || value.length > MAX_PUSH_KEY_LEN || !PUSH_KEY_RE.test(value)) {
+        return null;
+      }
+      cleanKeys[keyName] = value;
+    }
+    if (Object.keys(cleanKeys).length > 0) {
+      out.keys = cleanKeys;
+    }
+  }
+  return out;
 }
 
 /**
@@ -136,6 +227,8 @@ export async function sendPushTickle(
   const jwt = await createVapidJwt(url.origin, config);
   const response = await fetchFn(subscription.endpoint, {
     method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(PUSH_REQUEST_TIMEOUT_MS),
     headers: {
       Authorization: `vapid t=${jwt}, k=${config.publicKeyB64Url}`,
       TTL: "120",

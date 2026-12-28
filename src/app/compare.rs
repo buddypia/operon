@@ -247,18 +247,25 @@ impl OperonApp {
             editable: base.is_head(),
             scroll_to_change: compare.scroll_to,
         };
+        let files_fp = if base.is_head() {
+            self.diff_files_fp(&head_key, files)
+        } else {
+            None
+        };
         let mut hunk_action = None;
-        let outcome = diff_pane_with_view(
-            ui,
-            files,
-            &mut self.collapsed_diff_files,
-            palette,
-            height,
-            project.id,
-            &mut self.diff_annotations,
-            &mut hunk_action,
-            &view,
-        );
+        let outcome = with_diff_files_fp(files, files_fp, || {
+            diff_pane_with_view(
+                ui,
+                files,
+                &mut self.collapsed_diff_files,
+                palette,
+                height,
+                project.id,
+                &mut self.diff_annotations,
+                &mut hunk_action,
+                &view,
+            )
+        });
         if outcome.notes_changed {
             self.diff_comments_dirty = true;
         }

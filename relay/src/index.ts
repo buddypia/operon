@@ -1,5 +1,7 @@
 import {
   AUTH_GATE_DO_NAME,
+  MAX_LOGIN_BODY_BYTES,
+  MAX_LOGIN_PASSWORD_LEN,
   checkSameOriginForBrowser,
   clientIpHash,
   createSessionToken,
@@ -12,30 +14,36 @@ import {
   verifyPasswordPbkdf2,
   verifySessionToken,
 } from "./auth.ts";
-import { ChannelRelay, constantTimeEqualHex, type Env } from "./channel_do.ts";
+import { ChannelRelay, constantTimeEqualHex, sha256Hex, type Env } from "./channel_do.ts";
 
 export { ChannelRelay };
 
 const CHANNEL_ID_RE = /^[0-9a-f]{64}$/i;
+const MAX_PUSH_BODY_BYTES = 4_096;
 
-function securityHeaders(): HeadersInit {
+function securityHeaders(url?: URL): HeadersInit {
+  const connectSrc = url
+    ? `'self' ${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}`
+    : "'self' wss:";
   return {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-    "Content-Security-Policy":
-      "default-src 'self'; connect-src 'self' wss: ws:; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    "Content-Security-Policy": `default-src 'self'; connect-src ${connectSrc}; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
   };
 }
 
-function withSecurityHeaders(response: Response, options: { noStore?: boolean } = {}): Response {
+function withSecurityHeaders(
+  response: Response,
+  options: { noStore?: boolean; url?: URL } = {},
+): Response {
   if (response.status === 101) {
     return response;
   }
   const headers = new Headers(response.headers);
-  const extra = securityHeaders() as Record<string, string>;
+  const extra = securityHeaders(options.url) as Record<string, string>;
   for (const [k, v] of Object.entries(extra)) {
     headers.set(k, v);
   }
@@ -53,6 +61,7 @@ function jsonResponse(
   body: unknown,
   status = 200,
   extraHeaders: Record<string, string> = {},
+  url?: URL,
 ): Response {
   return withSecurityHeaders(
     new Response(JSON.stringify(body), {
@@ -63,14 +72,15 @@ function jsonResponse(
         ...extraHeaders,
       },
     }),
+    { url },
   );
 }
 
-function jsonError(message: string, status: number): Response {
-  return jsonResponse({ error: message }, status);
+function jsonError(message: string, status: number, url?: URL): Response {
+  return jsonResponse({ error: message }, status, {}, url);
 }
 
-function htmlResponse(html: string, status = 200): Response {
+function htmlResponse(html: string, status = 200, url?: URL): Response {
   return withSecurityHeaders(
     new Response(html, {
       status,
@@ -79,10 +89,53 @@ function htmlResponse(html: string, status = 200): Response {
         "Cache-Control": "no-store",
       },
     }),
+    { url },
   );
 }
 
-function checkDeployToken(request: Request, env: Env, required: boolean): boolean {
+async function readTextWithLimit(request: Request, maxBytes: number): Promise<string | null> {
+  const contentLength = request.headers.get("Content-Length");
+  if (contentLength !== null) {
+    const declared = Number.parseInt(contentLength, 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return null;
+    }
+  }
+  if (!request.body) {
+    return "";
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+async function checkDeployToken(request: Request, env: Env, required: boolean): Promise<boolean> {
   const configured = env.RELAY_DEPLOY_TOKEN?.trim() ?? "";
   if (!configured) {
     return !required;
@@ -91,7 +144,11 @@ function checkDeployToken(request: Request, env: Env, required: boolean): boolea
   if (!provided) {
     return false;
   }
-  return constantTimeEqualHex(configured, provided);
+  const [configuredHash, providedHash] = await Promise.all([
+    sha256Hex(`operon-deploy-token-v1:${configured}`),
+    sha256Hex(`operon-deploy-token-v1:${provided}`),
+  ]);
+  return constantTimeEqualHex(configuredHash, providedHash);
 }
 
 async function callAuthRateDo(
@@ -114,9 +171,34 @@ async function callAuthRateDo(
   };
 }
 
+async function revokeSessionJti(env: Env, jti: string, expiresAt: number): Promise<void> {
+  const stub = env.CHANNELS.get(env.CHANNELS.idFromName(AUTH_GATE_DO_NAME));
+  await stub.fetch(
+    new Request("https://relay.internal/auth/session-revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jti, expiresAt }),
+    }),
+  );
+}
+
+async function isSessionJtiRevoked(env: Env, jti: string): Promise<boolean> {
+  const stub = env.CHANNELS.get(env.CHANNELS.idFromName(AUTH_GATE_DO_NAME));
+  const res = await stub.fetch(
+    new Request("https://relay.internal/auth/session-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jti }),
+    }),
+  );
+  const data = (await res.json()) as { revoked?: boolean };
+  return data.revoked === true;
+}
+
 async function isRequestAuthenticated(
   request: Request,
   url: URL,
+  env: Env,
   sessionSecret: string,
 ): Promise<boolean> {
   const token = extractSessionToken(request, url);
@@ -124,7 +206,10 @@ async function isRequestAuthenticated(
     return false;
   }
   const check = await verifySessionToken(token, sessionSecret);
-  return check.valid;
+  if (!check.valid || !check.jti) {
+    return false;
+  }
+  return !(await isSessionJtiRevoked(env, check.jti));
 }
 
 export default {
@@ -135,56 +220,70 @@ export default {
     // Fail-closed lock / misconfiguration state blocks every operational route.
     if (authState.mode === "locked" || authState.mode === "misconfigured") {
       if (url.pathname === "/api/auth/status" && request.method === "GET") {
-        return jsonResponse({
-          authRequired: true,
-          authenticated: false,
-          locked: authState.mode === "locked",
-          misconfigured: authState.mode === "misconfigured",
-        });
+        return jsonResponse(
+          {
+            authRequired: true,
+            authenticated: false,
+            locked: authState.mode === "locked",
+            misconfigured: authState.mode === "misconfigured",
+          },
+          200,
+          {},
+          url,
+        );
       }
       if (url.pathname === "/styles.css" && request.method === "GET" && env.ASSETS) {
-        return withSecurityHeaders(await env.ASSETS.fetch(request));
+        return withSecurityHeaders(await env.ASSETS.fetch(request), { url });
       }
       if ((url.pathname === "/" || url.pathname === "/login") && request.method === "GET") {
         return htmlResponse(
           renderLockedHtml(authState.mode === "misconfigured" ? authState.reason : undefined),
           503,
+          url,
         );
       }
       if (url.pathname.startsWith("/ws/host/")) {
-        return jsonError("Relay owner lock active", 403);
+        return jsonError("Relay owner lock active", 403, url);
       }
-      return jsonError("Owner authentication locked or misconfigured", 503);
+      return jsonError("Owner authentication locked or misconfigured", 503, url);
     }
 
     // Auth status / login / logout endpoints.
     if (url.pathname === "/api/auth/status" && request.method === "GET") {
       if (authState.mode === "open") {
-        return jsonResponse({ authRequired: false, authenticated: true });
+        return jsonResponse({ authRequired: false, authenticated: true }, 200, {}, url);
       }
-      const authenticated = await isRequestAuthenticated(request, url, authState.sessionSecret);
-      return jsonResponse({ authRequired: true, authenticated });
+      const authenticated = await isRequestAuthenticated(request, url, env, authState.sessionSecret);
+      return jsonResponse({ authRequired: true, authenticated }, 200, {}, url);
     }
 
     if (url.pathname === "/api/auth/login" && request.method === "POST") {
       if (authState.mode === "open") {
-        return jsonResponse({ ok: true, authRequired: false });
+        return jsonResponse({ ok: true, authRequired: false }, 200, {}, url);
       }
       if (!checkSameOriginForBrowser(request, url)) {
-        return jsonError("Cross-origin request rejected", 403);
+        return jsonError("Cross-origin request rejected", 403, url);
       }
       const contentType = request.headers.get("Content-Type")?.toLowerCase() ?? "";
       if (!contentType.includes("application/json")) {
-        return jsonError("Expected application/json", 415);
+        return jsonError("Expected application/json", 415, url);
+      }
+      const rawBody = await readTextWithLimit(request, MAX_LOGIN_BODY_BYTES);
+      if (rawBody === null) {
+        return jsonError("Request body too large", 413, url);
       }
       let payload: { password?: unknown };
       try {
-        payload = (await request.json()) as { password?: unknown };
+        payload = JSON.parse(rawBody) as { password?: unknown };
       } catch {
-        return jsonError("Invalid JSON body", 400);
+        return jsonError("Invalid JSON body", 400, url);
       }
-      if (typeof payload.password !== "string" || payload.password.length === 0) {
-        return jsonError("Password is required", 400);
+      if (
+        typeof payload.password !== "string" ||
+        payload.password.length === 0 ||
+        payload.password.length > MAX_LOGIN_PASSWORD_LEN
+      ) {
+        return jsonError("Invalid password length", 400, url);
       }
 
       const ipHash = await clientIpHash(request);
@@ -194,6 +293,7 @@ export default {
           { error: "Too many failed login attempts", retryAfterSec: rateCheck.retryAfterSec },
           429,
           { "Retry-After": String(rateCheck.retryAfterSec) },
+          url,
         );
       }
 
@@ -205,9 +305,10 @@ export default {
             { error: "Too many failed login attempts", retryAfterSec: failOutcome.retryAfterSec },
             429,
             { "Retry-After": String(failOutcome.retryAfterSec) },
+            url,
           );
         }
-        return jsonError("Invalid owner password", 401);
+        return jsonError("Invalid owner password", 401, url);
       }
 
       await callAuthRateDo(env, "/auth/rate-reset", ipHash);
@@ -217,26 +318,45 @@ export default {
         ? { ok: true, expiresAt, sessionToken: token }
         : { ok: true, expiresAt };
 
-      return jsonResponse(responseBody, 200, {
-        "Set-Cookie": formatSetSessionCookie(token, authState.ttlSec, url),
-      });
+      return jsonResponse(
+        responseBody,
+        200,
+        {
+          "Set-Cookie": formatSetSessionCookie(token, authState.ttlSec, url),
+        },
+        url,
+      );
     }
 
     if (url.pathname === "/api/auth/logout" && request.method === "POST") {
       if (!checkSameOriginForBrowser(request, url)) {
-        return jsonError("Cross-origin request rejected", 403);
+        return jsonError("Cross-origin request rejected", 403, url);
       }
-      return jsonResponse({ ok: true }, 200, {
-        "Set-Cookie": formatClearSessionCookie(url),
-      });
+      if (authState.mode === "enabled") {
+        const token = extractSessionToken(request, url);
+        if (token) {
+          const check = await verifySessionToken(token, authState.sessionSecret);
+          if (check.valid && check.jti && typeof check.expiresAt === "number") {
+            await revokeSessionJti(env, check.jti, check.expiresAt);
+          }
+        }
+      }
+      return jsonResponse(
+        { ok: true },
+        200,
+        {
+          "Set-Cookie": formatClearSessionCookie(url),
+        },
+        url,
+      );
     }
 
     // Mac host WebSocket authenticates with X-Operon-Relay-Token + channel host bearer token.
     const wsMatch = /^\/ws\/(host|client)\/([0-9a-f]{64})$/i.exec(url.pathname);
     if (wsMatch && wsMatch[1].toLowerCase() === "host") {
       const channelId = wsMatch[2].toLowerCase();
-      if (!checkDeployToken(request, env, authState.mode === "enabled")) {
-        return jsonError("Invalid or missing relay deploy token", 403);
+      if (!(await checkDeployToken(request, env, authState.mode === "enabled"))) {
+        return jsonError("Invalid or missing relay deploy token", 403, url);
       }
       const stub = env.CHANNELS.get(env.CHANNELS.idFromName(channelId));
       const forwardUrl = new URL(request.url);
@@ -248,53 +368,72 @@ export default {
     if (authState.mode === "enabled") {
       if ((url.pathname === "/styles.css" || url.pathname === "/login.js") && request.method === "GET") {
         if (env.ASSETS) {
-          return withSecurityHeaders(await env.ASSETS.fetch(request));
+          return withSecurityHeaders(await env.ASSETS.fetch(request), { url });
         }
-        return jsonError("Static asset unavailable", 404);
+        return jsonError("Static asset unavailable", 404, url);
       }
 
-      const authenticated = await isRequestAuthenticated(request, url, authState.sessionSecret);
+      const authenticated = await isRequestAuthenticated(request, url, env, authState.sessionSecret);
       if (!authenticated) {
         if ((url.pathname === "/" || url.pathname === "/login") && request.method === "GET") {
-          return htmlResponse(renderLoginHtml(), 200);
+          return htmlResponse(renderLoginHtml(), 200, url);
         }
-        return jsonError("Authentication required", 401);
+        return jsonError("Authentication required", 401, url);
       }
 
       if (url.pathname === "/login" && request.method === "GET") {
-        return Response.redirect(new URL("/", url).toString(), 302);
+        return withSecurityHeaders(Response.redirect(new URL("/", url).toString(), 302), {
+          noStore: true,
+          url,
+        });
       }
     }
 
     if (url.pathname === "/api/health" && request.method === "GET") {
-      return jsonResponse({
-        ok: true,
-        service: "operon-relay",
-        version: 1,
-        authRequired: authState.mode !== "open",
-        pushConfigured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY),
-      });
+      return jsonResponse(
+        {
+          ok: true,
+          service: "operon-relay",
+          version: 1,
+          authRequired: authState.mode !== "open",
+          pushConfigured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY),
+        },
+        200,
+        {},
+        url,
+      );
     }
 
     if (url.pathname === "/api/push/vapid-public-key" && request.method === "GET") {
-      return jsonResponse({ publicKey: env.VAPID_PUBLIC_KEY?.trim() || null });
+      return jsonResponse({ publicKey: env.VAPID_PUBLIC_KEY?.trim() || null }, 200, {}, url);
     }
 
     if (url.pathname === "/api/push/subscribe" && request.method === "POST") {
+      if (!checkSameOriginForBrowser(request, url)) {
+        return jsonError("Cross-origin request rejected", 403, url);
+      }
+      const contentType = request.headers.get("Content-Type")?.toLowerCase() ?? "";
+      if (!contentType.includes("application/json")) {
+        return jsonError("Expected application/json", 415, url);
+      }
+      const rawBody = await readTextWithLimit(request, MAX_PUSH_BODY_BYTES);
+      if (rawBody === null) {
+        return jsonError("Request body too large", 413, url);
+      }
       let cloned: { channelId?: string; clientAllowHash?: string; subscription?: unknown };
       try {
-        cloned = (await request.clone().json()) as {
+        cloned = JSON.parse(rawBody) as {
           channelId?: string;
           clientAllowHash?: string;
           subscription?: unknown;
         };
       } catch {
-        return jsonError("Invalid JSON body", 400);
+        return jsonError("Invalid JSON body", 400, url);
       }
 
       const channelId = cloned.channelId?.toLowerCase() ?? "";
       if (!CHANNEL_ID_RE.test(channelId)) {
-        return jsonError("Invalid channelId", 400);
+        return jsonError("Invalid channelId", 400, url);
       }
       const stub = env.CHANNELS.get(env.CHANNELS.idFromName(channelId));
       const doReq = new Request("https://relay.internal/push/subscribe", {
@@ -305,10 +444,13 @@ export default {
           subscription: cloned.subscription,
         }),
       });
-      return withSecurityHeaders(await stub.fetch(doReq), { noStore: true });
+      return withSecurityHeaders(await stub.fetch(doReq), { noStore: true, url });
     }
 
     if (wsMatch) {
+      if (!checkSameOriginForBrowser(request, url)) {
+        return jsonError("Cross-origin WebSocket rejected", 403, url);
+      }
       const channelId = wsMatch[2].toLowerCase();
       const stub = env.CHANNELS.get(env.CHANNELS.idFromName(channelId));
       const forwardUrl = new URL(request.url);
@@ -319,9 +461,10 @@ export default {
     if (env.ASSETS) {
       return withSecurityHeaders(await env.ASSETS.fetch(request), {
         noStore: authState.mode !== "open",
+        url,
       });
     }
 
-    return jsonError("Not found", 404);
+    return jsonError("Not found", 404, url);
   },
 };

@@ -12,4 +12,7 @@ pub(crate) use bridge::*;
 pub(crate) use config::*;
 pub(crate) use ui::RemotePublished;
 #[cfg(test)]
-pub(crate) use ui::REMOTE_PUBLISH_INTERVAL;
+pub(crate) use ui::{
+    is_blocked_remote_project_path, is_blocked_remote_project_path_with_home,
+    REMOTE_PUBLISH_INTERVAL,
+};

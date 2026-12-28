@@ -72,9 +72,13 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var groups: [RemoteGroupEntry] = []
     @Published private(set) var launchChoices: [String] = []
     @Published private(set) var launchModels: [String: [RemoteModelOption]] = [:]
+    @Published private(set) var accountUsage: [RemoteAccountUsageEntry] = []
+    @Published private(set) var lastUsageUpdatedAt: Date?
+    @Published private(set) var isRefreshingUsage: Bool = false
     /// The subscribed session's screen, styled (change 358).
     @Published private(set) var terminalLines: [[TerminalSpan]] = []
     @Published private(set) var terminalDigest: AgentDigest?
+    @Published private(set) var terminalAlternateScreen: Bool = false
     @Published private(set) var terminalSessionId: String?
     @Published private(set) var subscribedSessionId: String?
     @Published private(set) var waitingInbox: [WaitingInboxItem] = []
@@ -85,11 +89,17 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var archivedSessionIds: Set<String> = []
     private var pendingArchiveOverrides: [String: Bool] = [:]
     @Published private(set) var authRequired: Bool = false
+    @Published private(set) var biometricLockEnabled: Bool = false
     @Published var authChallenge: AuthChallenge?
     @Published var showingScanner: Bool = false
 
     private let keychain = KeychainStore.shared
     private let authClient = RelayAuthClient()
+    private let wsSession: URLSession = RelayAuthClient.makeHardenedSession(
+        timeoutIntervalForRequest: 20,
+        timeoutIntervalForResource: 0
+    )
+    private static let maxWebSocketFrameBytes = 65_536
     private var wsTask: URLSessionWebSocketTask?
     /// The connection's one way out: frames leave in the order they were
     /// numbered, or the host drops the peer as a replay.
@@ -104,6 +114,9 @@ final class RemoteConnectionManager: ObservableObject {
     private var intentionalDisconnect = false
     /// Workspace actions waiting for the host's answer, by request id.
     private var pendingResults: [String: (Result<String?, RemoteActionError>) -> Void] = [:]
+    /// Best-effort requests (like usage refresh on older Macs) whose errors
+    /// should not surface in the command error banner.
+    private var silentRequestIds: Set<String> = []
     /// Keystrokes gathered for one frame, so fast typing and pastes go as a
     /// few ordered messages rather than one per key (change 358).
     private var rawInputBuffer: (sessionId: String, data: String)?
@@ -116,6 +129,25 @@ final class RemoteConnectionManager: ObservableObject {
             self.phase = .error("Keychainの初期化に失敗しました")
         }
         self.pairedHost = keychain.loadPairedHost()
+        self.biometricLockEnabled = keychain.loadBiometricLockEnabled()
+    }
+
+    @discardableResult
+    func setBiometricLockEnabled(_ enabled: Bool) -> Bool {
+        do {
+            try keychain.saveBiometricLockEnabled(enabled)
+            biometricLockEnabled = enabled
+            return true
+        } catch {
+            lastCommandError = "ロック設定の保存に失敗しました"
+            return false
+        }
+    }
+
+    func pauseForLock() {
+        cancelReconnect()
+        closeCurrentSocket()
+        phase = .offline
     }
 
     func startupIfNeeded() {
@@ -143,7 +175,7 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func session(_ id: String) -> RemoteSessionEntry? {
-        sessions.first(where: { $0.id == id })
+        sessions.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame })
     }
 
     /// The project's sessions this phone lists: every one not archived here.
@@ -395,6 +427,26 @@ final class RemoteConnectionManager: ObservableObject {
         }
     }
 
+    func usageEntries(forAgent agent: String) -> [RemoteAccountUsageEntry] {
+        let target = AccountUsageFormat.canonicalAgentId(agent)
+        return accountUsage.filter { $0.canonicalAgent == target }
+    }
+
+    func refreshUsage() {
+        guard wsTask != nil, e2eeSession != nil else { return }
+        isRefreshingUsage = true
+        let requestId = nextReqId()
+        silentRequestIds.insert(requestId)
+        pendingResults[requestId] = { [weak self] _ in
+            guard let self else { return }
+            self.isRefreshingUsage = false
+            if self.wsTask != nil, self.e2eeSession != nil {
+                self.sendCommand(.getSnapshot(requestId: self.nextReqId()))
+            }
+        }
+        sendCommand(.refreshUsage(requestId: requestId))
+    }
+
     func forgetPairedHost() {
         cancelReconnect()
         closeCurrentSocket()
@@ -403,10 +455,14 @@ final class RemoteConnectionManager: ObservableObject {
         projects = []
         sessions = []
         groups = []
+        accountUsage = []
+        lastUsageUpdatedAt = nil
+        isRefreshingUsage = false
         selectedSessionId = nil
         sessionDetail = nil
         terminalLines = []
         terminalDigest = nil
+        terminalAlternateScreen = false
         terminalSessionId = nil
         subscribedSessionId = nil
         waitingInbox = []
@@ -420,6 +476,9 @@ final class RemoteConnectionManager: ObservableObject {
     func refreshSnapshot() {
         sendCommand(.getSnapshot(requestId: nextReqId()))
         sendCommand(.getWaitingInbox(requestId: nextReqId()))
+        if phase.isOnline {
+            refreshUsage()
+        }
     }
 
     func refreshWaitingInbox() {
@@ -444,6 +503,7 @@ final class RemoteConnectionManager: ObservableObject {
         if terminalSessionId != sessionId {
             terminalLines = []
             terminalDigest = nil
+            terminalAlternateScreen = false
             terminalSessionId = sessionId
         }
         subscribedSessionId = sessionId
@@ -507,8 +567,24 @@ final class RemoteConnectionManager: ObservableObject {
         }
     }
 
+    /// Sends clipboard text as bracketed paste chunks so multi-line text does
+    /// not trigger Enter on every line break.
+    func sendPaste(_ text: String, sessionId: String) {
+        let chunks = TerminalKeys.pasteChunks(text)
+        guard !chunks.isEmpty else { return }
+        flushRawInput()
+        for chunk in chunks {
+            sendCommand(.sendRawInput(requestId: nextReqId(), sessionId: sessionId, data: chunk, paste: true))
+        }
+    }
+
     func resizeTerminal(cols: UInt16, rows: UInt16, sessionId: String) {
         sendCommand(.resizeTerminal(requestId: nextReqId(), sessionId: sessionId, cols: cols, rows: rows))
+    }
+
+    func scrollTerminal(lines: Int16, sessionId: String) {
+        guard lines != 0 else { return }
+        sendCommand(.scrollTerminal(requestId: nextReqId(), sessionId: sessionId, lines: lines))
     }
 
     // MARK: - Internal Networking & E2EE
@@ -630,7 +706,8 @@ final class RemoteConnectionManager: ObservableObject {
             return
         }
 
-        let task = URLSession.shared.webSocketTask(with: request)
+        let task = wsSession.webSocketTask(with: request)
+        task.maximumMessageSize = Self.maxWebSocketFrameBytes
         let outbox = OrderedFrameSender(
             transport: { text in try await task.send(.string(text)) },
             onFailure: { [weak self] error in
@@ -737,19 +814,28 @@ final class RemoteConnectionManager: ObservableObject {
                 sendCommand(.subscribeTerminal(requestId: nextReqId(), sessionId: sessionId))
             }
 
-        case .snapshot(_, let mode, let projects, let sessions, let groups, let launchChoices, let launchModels):
+        case .snapshot(_, let mode, let projects, let sessions, let groups, let launchChoices, let launchModels, let accountUsage):
             self.permissionMode = mode
             self.projects = projects
             self.sessions = sessions
             self.groups = groups
             self.launchChoices = launchChoices
             self.launchModels = launchModels
+            self.accountUsage = accountUsage
+            self.lastUsageUpdatedAt = Date()
+            self.isRefreshingUsage = false
             let liveById = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.archived) })
             pendingArchiveOverrides = pendingArchiveOverrides.filter { sessionId, wanted in
                 guard let hostArchived = liveById[sessionId] else { return false }
                 return hostArchived != wanted
             }
             recomputeArchivedSessionIds()
+            if let termId = terminalSessionId,
+               !sessions.contains(where: { $0.id.caseInsensitiveCompare(termId) == .orderedSame }) {
+                terminalSessionId = nil
+                terminalLines = []
+                terminalDigest = nil
+            }
 
         case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
             guard sessionId == selectedSessionId else { return }
@@ -760,11 +846,12 @@ final class RemoteConnectionManager: ObservableObject {
                 diffSummary: diffSummary
             )
 
-        case .terminalFrame(let sessionId, _, let output, _, let digest):
+        case .terminalFrame(let sessionId, _, let output, _, let digest, let alternateScreen):
             if sessionId.lowercased() == subscribedSessionId?.lowercased() {
                 self.terminalSessionId = subscribedSessionId
-                self.terminalLines = TerminalText.lines(output)
+                self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(output))
                 self.terminalDigest = digest
+                self.terminalAlternateScreen = alternateScreen
             }
 
         case .waitingInbox(_, let items):
@@ -772,10 +859,13 @@ final class RemoteConnectionManager: ObservableObject {
 
         case .commandResult(let requestId, let ok, let code, let message, let createdId):
             let failure = message ?? code ?? "コマンドが拒否されました"
+            let silent = silentRequestIds.remove(requestId) != nil
             if let completion = pendingResults.removeValue(forKey: requestId) {
                 completion(ok ? .success(createdId) : .failure(RemoteActionError(message: failure)))
             }
-            self.lastCommandError = ok ? nil : failure
+            if !silent {
+                self.lastCommandError = ok ? nil : failure
+            }
 
         case .pong:
             break
@@ -793,6 +883,9 @@ final class RemoteConnectionManager: ObservableObject {
             sessions = []
             projects = []
             groups = []
+            accountUsage = []
+            lastUsageUpdatedAt = nil
+            isRefreshingUsage = false
             waitingInbox = []
             terminalDigest = nil
             pendingArchiveOverrides = [:]
@@ -856,6 +949,8 @@ final class RemoteConnectionManager: ObservableObject {
     private func failPendingResults() {
         let pending = pendingResults
         pendingResults = [:]
+        silentRequestIds.removeAll()
+        isRefreshingUsage = false
         for completion in pending.values {
             completion(.failure(RemoteActionError(message: "接続が切れました")))
         }

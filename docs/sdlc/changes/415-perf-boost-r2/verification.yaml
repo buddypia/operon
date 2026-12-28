@@ -1,0 +1,44 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "925697ae1f128b7a"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked perf_414_terminal_grid_cjk_glyph_cache_and_hash_reuse
+  - F2 empirical-test :: cargo test --locked perf_414_file_tree_virtualization_and_fp_invalidation
+  - F3 empirical-test :: cargo test --locked perf_414_knowledge_map_parallel_and_simd_determinism
+  - F4 empirical-test :: cargo test --locked perf_414_r2_sgr_huge_number_does_not_overflow
+  - F5 empirical-test :: cargo test --locked perf_414_r2_file_tree_virtualization_mid_scroll_exact
+  - F6 empirical-test :: cargo test --locked perf_414_r2_markdown_cached_link_wrapping_matches_uncached
+  - F7 empirical-test :: cargo test --locked perf_414_r2_knowledge_search_cache_invalidates_on_mutations
+  - F8 empirical-test :: cargo test --locked perf_414_r2_parallel_terminal_and_syntax_equivalence_across_multiline_state
+  - F9 empirical-test :: cargo test --locked perf_414_r3_knowledge_map_extreme_coords_and_coincident_points
+  - F10 empirical-test :: cargo test --locked perf_414_r3_markdown_single_accesskit_and_wrapped_link_hover
+  - F11 empirical-test :: cargo test --locked perf_414_r3_syntax_differential_vs_highlight_lines_all_languages_and_themes
+  - F12 empirical-test :: cargo test --locked perf_414_r3_knowledge_search_multi_chunk_and_corrupt_blobs
+  - F13 empirical-test :: cargo test --locked perf_414_r3_terminal_sgr_and_targets_and_bmh_differential
+  - F14 empirical-test :: cargo test --locked chal2_b6_tmux_panes_and_extended_ps_edge_cases
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/415-perf-boost-r2/mutations.py
+  - I2 formal-model :: cargo test --locked model_check_store_survives_every_interruption_of_a_write
+  - I3 formal-model :: cargo test --locked model_check_perf_322_cache_equivalence_and_can_move_tab

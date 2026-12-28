@@ -13,8 +13,12 @@ const BRIDGE_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const TERMINAL_STREAM_INTERVAL: Duration = Duration::from_millis(180);
 const MAX_BACKOFF_SECS: u64 = 30;
 const MAX_TERMINAL_OUTPUT_BYTES: usize = 24 * 1024;
+const MAX_TERMINAL_OUTPUT_JSON_BYTES: usize = 34 * 1024;
 const MAX_DETAIL_TAIL_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_DIFF_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_DECRYPTED_JSON_BYTES: usize = 32 * 1024;
+const PENDING_HANDSHAKE_TTL: Duration = Duration::from_secs(30);
+const MAX_PENDING_PEERS: usize = 16;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RemoteBridgeStatus {
@@ -181,7 +185,10 @@ impl Drop for RemoteBridgeHandle {
 }
 
 enum PeerState {
-    Pending(PendingHostHandshake),
+    Pending {
+        handshake: PendingHostHandshake,
+        created_at: Instant,
+    },
     Established(EstablishedPeer),
 }
 
@@ -698,6 +705,68 @@ fn handle_peer_frame(
 ) {
     let msg_type = frame.get("type").and_then(serde_json::Value::as_str);
     if msg_type == Some("hello") {
+        if matches!(rt.peers.get(peer_id), Some(PeerState::Established(_))) {
+            let client_id = match rt.peers.remove(peer_id) {
+                Some(PeerState::Established(est)) => est.client_id.to_string(),
+                _ => String::new(),
+            };
+            rt.record_audit(
+                event_tx,
+                AuditEntry {
+                    timestamp: crate::now(),
+                    client_id,
+                    device_name: "Unknown".to_owned(),
+                    action: "handshake_hello".to_owned(),
+                    target_session: None,
+                    allowed: false,
+                    detail: "Unexpected hello on established peer".to_owned(),
+                },
+            );
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: peer_id.to_owned(),
+                },
+            );
+            return;
+        }
+        let expired_pending: Vec<String> = rt
+            .peers
+            .iter()
+            .filter_map(|(pid, state)| match state {
+                PeerState::Pending { created_at, .. }
+                    if created_at.elapsed() > PENDING_HANDSHAKE_TTL =>
+                {
+                    Some(pid.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for expired_id in expired_pending {
+            rt.peers.remove(&expired_id);
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: expired_id,
+                },
+            );
+        }
+        let pending_count = rt
+            .peers
+            .values()
+            .filter(|state| matches!(state, PeerState::Pending { .. }))
+            .count();
+        if pending_count >= MAX_PENDING_PEERS
+            && !matches!(rt.peers.get(peer_id), Some(PeerState::Pending { .. }))
+        {
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: peer_id.to_owned(),
+                },
+            );
+            return;
+        }
         let Ok(hello) = serde_json::from_value::<ClientHelloMsg>(frame) else {
             let _ = send_relay_frame(
                 ws,
@@ -725,8 +794,13 @@ fn handle_peer_frame(
                         },
                     );
                 }
-                rt.peers
-                    .insert(peer_id.to_owned(), PeerState::Pending(pending));
+                rt.peers.insert(
+                    peer_id.to_owned(),
+                    PeerState::Pending {
+                        handshake: pending,
+                        created_at: Instant::now(),
+                    },
+                );
             }
             Err(err) => {
                 rt.record_audit(
@@ -760,7 +834,31 @@ fn handle_peer_frame(
     };
 
     match rt.peers.remove(peer_id) {
-        Some(PeerState::Pending(pending)) => {
+        Some(PeerState::Pending {
+            handshake: pending,
+            created_at,
+        }) => {
+            if created_at.elapsed() > PENDING_HANDSHAKE_TTL {
+                rt.record_audit(
+                    event_tx,
+                    AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: pending.client_id.to_string(),
+                        device_name: "Unknown".to_owned(),
+                        action: "handshake_finish".to_owned(),
+                        target_session: None,
+                        allowed: false,
+                        detail: "Handshake timed out".to_owned(),
+                    },
+                );
+                let _ = send_relay_frame(
+                    ws,
+                    &RelayFrame::DisconnectPeer {
+                        peer_id: peer_id.to_owned(),
+                    },
+                );
+                return;
+            }
             let mode = pending.mode;
             let client_id = pending.client_id;
             let client_pub_b64 = pending.client_pub_b64.clone();
@@ -880,19 +978,6 @@ fn handle_peer_frame(
             }
         }
         Some(PeerState::Established(mut peer)) => {
-            if !peer.rate_limiter.allow(Instant::now()) {
-                let err_ev = RemoteEvent::CommandResult {
-                    request_id: String::new(),
-                    ok: false,
-                    code: Some("RATE_LIMITED".to_owned()),
-                    message: Some("Too many remote commands".to_owned()),
-                    created_id: None,
-                };
-                send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &err_ev);
-                rt.peers
-                    .insert(peer_id.to_owned(), PeerState::Established(peer));
-                return;
-            }
             let Ok(plaintext) = peer.session.decrypt_bytes(&env) else {
                 rt.record_audit(
                     event_tx,
@@ -915,6 +1000,40 @@ fn handle_peer_frame(
                 );
                 return;
             };
+            if plaintext.len() > MAX_DECRYPTED_JSON_BYTES {
+                rt.record_audit(
+                    event_tx,
+                    AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: peer.client_id.to_string(),
+                        device_name: peer.device_name.clone(),
+                        action: "frame_too_large".to_owned(),
+                        target_session: None,
+                        allowed: false,
+                        detail: "Decrypted frame exceeds 32 KiB limit".to_owned(),
+                    },
+                );
+                let _ = send_relay_frame(
+                    ws,
+                    &RelayFrame::DisconnectPeer {
+                        peer_id: peer_id.to_owned(),
+                    },
+                );
+                return;
+            }
+            if !peer.rate_limiter.allow(Instant::now()) {
+                let err_ev = RemoteEvent::CommandResult {
+                    request_id: String::new(),
+                    ok: false,
+                    code: Some("RATE_LIMITED".to_owned()),
+                    message: Some("Too many remote commands".to_owned()),
+                    created_id: None,
+                };
+                send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &err_ev);
+                rt.peers
+                    .insert(peer_id.to_owned(), PeerState::Established(peer));
+                return;
+            }
             if let Ok(cmd) = serde_json::from_slice::<RemoteCommand>(&plaintext) {
                 // A workspace action is the window's to carry out; it answers
                 // through `BridgeControl::WorkspaceReply`.
@@ -1180,9 +1299,9 @@ pub(crate) fn execute_remote_command_with_redaction(
                 created_id: None,
             }];
             if let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) {
-                let sanitized = maybe_redact(&cap.output, redact_secrets);
-                let output = truncate_tail_utf8(&sanitized, MAX_TERMINAL_OUTPUT_BYTES);
-                let fp = terminal_output_fingerprint(&output);
+                let output = prepare_terminal_output(&cap.output, redact_secrets);
+                let alternate_screen = cap.cursor.is_some_and(|c| c.mouse.alternate);
+                let fp = terminal_frame_fingerprint(&output, alternate_screen, &entry.state);
                 let digest = extract_agent_digest(&entry.agent, &entry.state, &output);
                 last_terminal_fingerprints.insert(*session_id, fp);
                 events.push(RemoteEvent::TerminalFrame {
@@ -1191,6 +1310,7 @@ pub(crate) fn execute_remote_command_with_redaction(
                     output,
                     cursor: cap.cursor.map(|c| (c.x, c.y)),
                     digest,
+                    alternate_screen,
                 });
             }
             (events, None)
@@ -1300,6 +1420,7 @@ pub(crate) fn execute_remote_command_with_redaction(
             request_id,
             session_id,
             data,
+            paste,
         } => {
             if data.is_empty() || data.len() > REMOTE_MAX_RAW_BYTES {
                 return (
@@ -1330,6 +1451,40 @@ pub(crate) fn execute_remote_command_with_redaction(
                     device_name,
                 );
             };
+            if *paste {
+                let cleaned = crate::terminal::engine::strip_paste_end(data);
+                if cleaned.is_empty() {
+                    return (
+                        vec![RemoteEvent::CommandResult {
+                            request_id: request_id.clone(),
+                            ok: true,
+                            code: None,
+                            message: None,
+                            created_id: None,
+                        }],
+                        Some(AuditEntry {
+                            timestamp: crate::now(),
+                            client_id: client_id.to_owned(),
+                            device_name: device_name.to_owned(),
+                            action: "send_raw_input".to_owned(),
+                            target_session: Some(session_id.to_string()),
+                            allowed: true,
+                            detail: "Ignored empty paste after stripping paste-end".to_owned(),
+                        }),
+                    );
+                }
+                let result =
+                    target_host.send_input(&entry.tmux_name, &[TerminalInput::Paste(cleaned)]);
+                return command_outcome_with_audit(
+                    request_id,
+                    *session_id,
+                    "send_raw_input",
+                    client_id,
+                    device_name,
+                    format!("Sent pasted input ({} bytes)", data.len()),
+                    result,
+                );
+            }
             let inputs = raw_input_to_terminal_inputs(data);
             let result = target_host.send_input(&entry.tmux_name, &inputs);
             command_outcome_with_audit(
@@ -1347,7 +1502,8 @@ pub(crate) fn execute_remote_command_with_redaction(
         | RemoteCommand::AddProject { request_id, .. }
         | RemoteCommand::SetSessionArchived { request_id, .. }
         | RemoteCommand::StopSession { request_id, .. }
-        | RemoteCommand::RestartSession { request_id, .. } => (
+        | RemoteCommand::RestartSession { request_id, .. }
+        | RemoteCommand::RefreshUsage { request_id } => (
             vec![RemoteEvent::CommandResult {
                 request_id: request_id.clone(),
                 ok: false,
@@ -1383,6 +1539,66 @@ pub(crate) fn execute_remote_command_with_redaction(
                 format!("Resized terminal to {}x{}", clamped.0, clamped.1),
                 result,
             )
+        }
+        RemoteCommand::ScrollTerminal {
+            request_id,
+            session_id,
+            lines,
+        } => {
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some("SESSION_NOT_FOUND".to_owned()),
+                        message: Some("Session not found in managed workspace".to_owned()),
+                        created_id: None,
+                    }],
+                    None,
+                );
+            };
+            let event = match target_host.capture_with_cursor(&entry.tmux_name) {
+                Ok(cap) => {
+                    let inputs = cap
+                        .cursor
+                        .map(|c| remote_scroll_inputs(c.mouse, *lines, c.pane_rows))
+                        .unwrap_or_default();
+                    if inputs.is_empty() {
+                        RemoteEvent::CommandResult {
+                            request_id: request_id.clone(),
+                            ok: true,
+                            code: None,
+                            message: None,
+                            created_id: None,
+                        }
+                    } else {
+                        match target_host.send_input(&entry.tmux_name, &inputs) {
+                            Ok(()) => RemoteEvent::CommandResult {
+                                request_id: request_id.clone(),
+                                ok: true,
+                                code: None,
+                                message: None,
+                                created_id: None,
+                            },
+                            Err(err) => RemoteEvent::CommandResult {
+                                request_id: request_id.clone(),
+                                ok: false,
+                                code: Some("EXECUTION_FAILED".to_owned()),
+                                message: Some(err.to_string()),
+                                created_id: None,
+                            },
+                        }
+                    }
+                }
+                Err(err) => RemoteEvent::CommandResult {
+                    request_id: request_id.clone(),
+                    ok: false,
+                    code: Some("EXECUTION_FAILED".to_owned()),
+                    message: Some(err.to_string()),
+                    created_id: None,
+                },
+            };
+            (vec![event], None)
         }
     }
 }
@@ -1481,6 +1697,7 @@ fn poll_subscribed_terminals(
         u64,
         String,
         Option<(u16, u16)>,
+        bool,
         Option<crate::remote::agent_view::AgentDigestDto>,
     );
     let mut frames: HashMap<Uuid, CachedTerminalFrame> = HashMap::new();
@@ -1491,13 +1708,19 @@ fn poll_subscribed_terminals(
         let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) else {
             continue;
         };
-        let sanitized = maybe_redact(&cap.output, rt.settings.redact_secrets);
-        let output = truncate_tail_utf8(&sanitized, MAX_TERMINAL_OUTPUT_BYTES);
-        let fp = terminal_output_fingerprint(&output);
+        let output = prepare_terminal_output(&cap.output, rt.settings.redact_secrets);
+        let alternate_screen = cap.cursor.is_some_and(|c| c.mouse.alternate);
+        let fp = terminal_frame_fingerprint(&output, alternate_screen, &entry.state);
         let digest = extract_agent_digest(&entry.agent, &entry.state, &output);
         frames.insert(
             session_id,
-            (fp, output, cap.cursor.map(|c| (c.x, c.y)), digest),
+            (
+                fp,
+                output,
+                cap.cursor.map(|c| (c.x, c.y)),
+                alternate_screen,
+                digest,
+            ),
         );
     }
     for (peer_id, peer) in &mut rt.peers {
@@ -1505,7 +1728,8 @@ fn poll_subscribed_terminals(
             continue;
         };
         for &session_id in &est.subscribed_sessions {
-            let Some((fp, output, cursor, digest)) = frames.get(&session_id) else {
+            let Some((fp, output, cursor, alternate_screen, digest)) = frames.get(&session_id)
+            else {
                 continue;
             };
             if est.last_terminal_fingerprints.get(&session_id) == Some(fp) {
@@ -1518,6 +1742,7 @@ fn poll_subscribed_terminals(
                 output: output.clone(),
                 cursor: *cursor,
                 digest: digest.clone(),
+                alternate_screen: *alternate_screen,
             };
             send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
@@ -1558,8 +1783,7 @@ pub(crate) fn build_waiting_inbox(
             .capture_with_cursor(&entry.tmux_name)
             .ok()
             .and_then(|cap| {
-                let sanitized = maybe_redact(&cap.output, redact_secrets);
-                let tail = truncate_tail_utf8(&sanitized, MAX_TERMINAL_OUTPUT_BYTES);
+                let tail = prepare_terminal_output(&cap.output, redact_secrets);
                 extract_agent_digest(&entry.agent, &entry.state, &tail)
             });
         let (summary, pending_prompt) = match digest {
@@ -1637,6 +1861,7 @@ fn answer_workspace_request(
         RemoteWorkspaceAction::RestartSession { session_id } => {
             ("restart_session", session_id.to_string())
         }
+        RemoteWorkspaceAction::RefreshUsage => ("refresh_usage", "usage".to_owned()),
     };
     let event = match &result {
         Ok(created_id) => RemoteEvent::CommandResult {
@@ -1734,12 +1959,14 @@ pub(crate) fn snapshot_event(
             .collect(),
         launch_choices: layout.launch_choices.clone(),
         launch_models: layout.launch_models.clone(),
+        account_usage: Vec::new(),
     };
     let mut room = REMOTE_MAX_SNAPSHOT_BYTES.saturating_sub(json_len(&event));
     if let RemoteEvent::Snapshot {
         projects,
         groups,
         sessions: kept,
+        account_usage,
         ..
     } = &mut event
     {
@@ -1758,6 +1985,21 @@ pub(crate) fn snapshot_event(
                 && reserve_bytes(&mut room, r#","pinned":true"#.len());
             session.unread = layout.unread.contains(&session.id)
                 && reserve_bytes(&mut room, r#","unread":true"#.len());
+        }
+        // Account usage goes after sessions and flags so telemetry can never
+        // displace a session from the snapshot frame.
+        for entry in &layout.account_usage {
+            let overhead = if account_usage.is_empty() {
+                r#","account_usage":[]"#.len()
+            } else {
+                1
+            };
+            let size = json_len(entry).saturating_add(overhead);
+            if reserve_bytes(&mut room, size) {
+                account_usage.push(entry.clone());
+            } else {
+                break;
+            }
         }
         // Send positions as a set. A partial order would move groups past
         // their neighbours on a phone using the legacy fallback.
@@ -1911,7 +2153,9 @@ fn disconnect_client_by_id(
         .iter()
         .filter_map(|(pid, state)| match state {
             PeerState::Established(est) if est.client_id == client_id => Some(pid.clone()),
-            PeerState::Pending(pending) if pending.client_id == client_id => Some(pid.clone()),
+            PeerState::Pending {
+                handshake: pending, ..
+            } if pending.client_id == client_id => Some(pid.clone()),
             _ => None,
         })
         .collect();
@@ -2026,6 +2270,11 @@ fn escape_sequence_input(rest: &[char]) -> (usize, TerminalInput) {
             let mut parts = params.split(';');
             let first = parts.next().unwrap_or("");
             let modifier = parts.next().and_then(|m| m.parse::<u8>().ok());
+            // CSI-u Shift+Enter: send C-j directly (change 264) without passing
+            // through `with_modifier`, which would turn it into `S-C-j`.
+            if last == 'u' && first == "13" && modifier == Some(2) {
+                return (end + 1, TerminalInput::Key("C-j".to_owned()));
+            }
             let base = match (last, first) {
                 ('A', _) => Some("Up"),
                 ('B', _) => Some("Down"),
@@ -2112,6 +2361,103 @@ fn truncate_head_utf8(s: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     format!("{}…", &s[..end])
+}
+
+pub(crate) fn trim_trailing_blank_lines(text: &str) -> &str {
+    let mut end = text.len();
+    loop {
+        if end == 0 {
+            return "";
+        }
+        let without_nl = text[..end].strip_suffix('\n').unwrap_or(&text[..end]);
+        let line_start = without_nl.rfind('\n').map_or(0, |pos| pos + 1);
+        let line = &without_nl[line_start..];
+        if crate::strip_ansi_codes(line).trim().is_empty() {
+            end = if line_start == 0 { 0 } else { line_start - 1 };
+        } else {
+            return without_nl;
+        }
+    }
+}
+
+pub(crate) fn prepare_terminal_output(raw: &str, redact_secrets: bool) -> String {
+    let sanitized = maybe_redact(raw, redact_secrets);
+    let trimmed = trim_trailing_blank_lines(&sanitized);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut slice = if trimmed.len() <= MAX_TERMINAL_OUTPUT_BYTES {
+        trimmed
+    } else {
+        let mut start = trimmed.len() - MAX_TERMINAL_OUTPUT_BYTES;
+        while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+            start += 1;
+        }
+        let tail = &trimmed[start..];
+        // Snap past the first newline so line 0 never starts mid-line or
+        // mid-ANSI escape sequence.
+        match tail.find('\n') {
+            Some(pos) if pos + 1 < tail.len() => &tail[pos + 1..],
+            _ => tail,
+        }
+    };
+    while serde_json::to_string(slice).map_or(usize::MAX, |j| j.len())
+        > MAX_TERMINAL_OUTPUT_JSON_BYTES
+    {
+        if let Some(pos) = slice.find('\n') {
+            if pos + 1 < slice.len() {
+                slice = &slice[pos + 1..];
+                continue;
+            }
+        }
+        let drop_bytes = (slice.len() / 8).max(1);
+        let mut next = drop_bytes.min(slice.len());
+        while next < slice.len() && !slice.is_char_boundary(next) {
+            next += 1;
+        }
+        slice = &slice[next..];
+        if slice.is_empty() {
+            break;
+        }
+    }
+    slice.to_owned()
+}
+
+fn terminal_frame_fingerprint(output: &str, alternate_screen: bool, state: &str) -> u64 {
+    let output_fp = terminal_output_fingerprint(output);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &byte in bytes {
+            *h ^= u64::from(byte);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    feed(&mut hash, &output_fp.to_le_bytes());
+    feed(&mut hash, &[u8::from(alternate_screen)]);
+    feed(&mut hash, state.as_bytes());
+    hash
+}
+
+pub(crate) fn remote_scroll_inputs(
+    mouse: TerminalMouse,
+    lines: i16,
+    pane_rows: u16,
+) -> Vec<TerminalInput> {
+    if !mouse.alternate || lines == 0 {
+        return Vec::new();
+    }
+    let clamped = i32::from(lines).clamp(-50, 50);
+    let sign = clamped.signum();
+    let mut remaining = clamped.unsigned_abs();
+    let row = (pane_rows / 3).max(1);
+    let max_step = TERMINAL_WHEEL_MAX_NOTCHES;
+    let mut inputs = Vec::new();
+    while remaining > 0 {
+        let step = remaining.min(max_step);
+        inputs.extend(terminal_wheel_input(mouse, sign * step as i32, 10, row));
+        remaining -= step;
+    }
+    inputs
 }
 
 fn truncate_tail_utf8(s: &str, max_bytes: usize) -> String {

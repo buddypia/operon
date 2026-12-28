@@ -40,6 +40,11 @@ pub(crate) struct Session {
     pub(crate) native_session_id: Option<String>,
     #[serde(default)]
     pub(crate) native_session_path: Option<PathBuf>,
+    /// Working directory where the provider created or tracks
+    /// `native_session_id`, kept separate from `worktree_path` so switching
+    /// worktrees during a run does not break transcript lookup or resume.
+    #[serde(default)]
+    pub(crate) native_session_cwd: Option<PathBuf>,
     /// How this terminal came to exist, when it did not start as a plain
     /// launch. `None` on records written before this was kept, and on ordinary
     /// launches, where there is nothing extra to say.
@@ -177,6 +182,9 @@ pub(crate) struct FileTreeNode {
     /// Empty for a file. A directory always has at least one child, or the
     /// scan would not have implied it.
     pub(crate) children: Vec<FileTreeNode>,
+    /// Precomputed content hash of `(name, path, children)` computed bottom-up
+    /// in `build_file_tree`, so `file_tree_fingerprint` runs in O(top-level roots).
+    pub(crate) subtree_hash: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

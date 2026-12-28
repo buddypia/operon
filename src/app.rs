@@ -4,6 +4,7 @@ pub(crate) mod account_usage;
 pub(crate) mod agent_send;
 pub(crate) use agent_send::AgentSend;
 pub(crate) mod agent_snapshot;
+pub(crate) mod auto_cleanup;
 pub(crate) mod broadcast;
 pub(crate) mod column_add;
 pub(crate) use column_add::*;
@@ -186,6 +187,12 @@ pub(crate) enum BackgroundKey {
     AgentSend(Uuid),
     /// Stopping the unused sessions the person confirmed (change 392).
     IdleStop,
+    /// Automatically stopping unused idle/archived sessions (change 423).
+    AutoIdleStop,
+    /// Probing idle plain terminals before automatic stop (change 423).
+    AutoIdleTerminalProbe,
+    /// Killing leftover dead tmux panes after pruning old ended records (change 423).
+    PrunedTerminalCleanup,
 }
 
 impl BackgroundKey {
@@ -349,6 +356,9 @@ pub(crate) enum BackgroundResult {
         result: UiResult<()>,
     },
     IdleSessionsStopped(Vec<(Uuid, UiResult<()>)>),
+    AutoIdleSessionsStopped(Vec<(Uuid, UiResult<()>)>),
+    AutoIdleTerminalsProbed(Vec<Uuid>),
+    PrunedTerminalsCleaned,
     ClosedTerminalProbed {
         session_id: Uuid,
         idle: bool,
@@ -708,7 +718,7 @@ pub(crate) struct OperonApp {
     pub(crate) git_history_cache: HashMap<Uuid, UiResult<String>>,
     pub(crate) worktree_cache: HashMap<Uuid, UiResult<Vec<Worktree>>>,
     pub(crate) pull_request_cache: HashMap<Uuid, UiResult<Vec<PullRequest>>>,
-    pub(crate) file_cache: HashMap<Uuid, FileScanSnapshot>,
+    pub(crate) file_cache: VersionedMap<Uuid, FileScanSnapshot>,
     /// Every file the editor has open, in the order their tabs sit in.
     pub(crate) open_documents: Vec<OpenDocument>,
     /// Which tab is in front. A pair rather than an index into the vector
@@ -733,10 +743,16 @@ pub(crate) struct OperonApp {
     /// thousand paths back into a tree is cheap once and wasteful sixty times
     /// a second.
     pub(crate) file_tree_cache: Option<(Uuid, String, Vec<FileTreeNode>)>,
+    /// Precomputed `(ptr, len, hash)` of `file_tree_cache` so steady frames skip
+    /// re-hashing every node of a 10k-file tree while guarding against direct mutations.
+    pub(crate) file_tree_cache_fp: Option<(usize, usize, u64)>,
     /// Parsed diffs, keyed the same way `git_diff_cache` is. Parsing 180 KiB of
     /// diff on every frame would be the whole frame; this is the same bargain
     /// `terminal_layouts` makes with its captured output.
     pub(crate) diff_file_cache: HashMap<(Uuid, Option<String>), Vec<DiffFile>>,
+    /// Precomputed `(ptr, len, hash)` of `diff_file_cache` entries (computed once
+    /// on parse, cleared alongside `diff_file_cache`, validated by slice identity).
+    pub(crate) diff_file_fingerprints: HashMap<(Uuid, Option<String>), (usize, usize, u64)>,
     /// One bounded layout cache for the one document visible in the editor.
     pub(crate) editor_text_layout_cache: EditorTextLayoutCache,
     /// The same bargain for the rendered view of that document: the parse and
@@ -875,6 +891,12 @@ pub(crate) struct OperonApp {
     pub(crate) broadcast_sheet: Option<broadcast::BroadcastSheet>,
     /// The sheet that stops the sessions unused for a day (change 392).
     pub(crate) idle_stop_sheet: Option<idle_stop::IdleStopSheet>,
+    /// Automatic session cleanup policy and per-session end times (change 423).
+    pub(crate) auto_cleanup: auto_cleanup::AutoCleanupState,
+    pub(crate) auto_cleanup_dirty: bool,
+    pub(crate) last_auto_cleanup_check: Instant,
+    /// Latest tmux `window_activity` epoch seconds observed per session (change 423).
+    pub(crate) session_last_output: HashMap<Uuid, u64>,
     /// The in-app folder picker, while it shows (change 317).
     pub(crate) folder_picker: Option<FolderPicker>,
     /// The pathless-project creation sheet, while it shows (change 410).
@@ -1133,6 +1155,11 @@ pub(crate) struct CachedPaletteView {
     pub(crate) overflow: usize,
     pub(crate) builds: usize,
     pub(crate) hits: usize,
+    /// Cloned `Arc<ViewerRows>` for read-only documents whose pointer identity
+    /// stood in for hashing megabytes of `disk` text. Keeping a clone alive
+    /// prevents the allocator from reusing the address while this cache holds
+    /// its fingerprint.
+    pub(crate) pinned_viewers: Vec<Arc<ViewerRows>>,
 }
 
 impl CachedPaletteView {
@@ -1140,6 +1167,7 @@ impl CachedPaletteView {
         self.fingerprint = None;
         self.entries = Arc::new(Vec::new());
         self.overflow = 0;
+        self.pinned_viewers.clear();
     }
 }
 
@@ -1346,6 +1374,8 @@ impl OperonApp {
         set_aside.extend(aside);
         let (appearance, aside) = ProjectAppearanceRuntime::load(&data_file);
         set_aside.extend(aside);
+        let (auto_cleanup, aside) = auto_cleanup::load_auto_cleanup_reporting(&data_file);
+        set_aside.extend(aside);
         for aside in set_aside {
             notice = with_set_aside_notice(notice, &aside);
         }
@@ -1466,7 +1496,7 @@ impl OperonApp {
             git_history_cache: HashMap::new(),
             worktree_cache: HashMap::new(),
             pull_request_cache: HashMap::new(),
-            file_cache: HashMap::new(),
+            file_cache: VersionedMap::new(),
             open_documents: Vec::new(),
             active_document: None,
             editor_view: EditorView::Edit,
@@ -1477,7 +1507,9 @@ impl OperonApp {
             expanded_directories: HashSet::new(),
             collapsed_diff_files: HashSet::new(),
             file_tree_cache: None,
+            file_tree_cache_fp: None,
             diff_file_cache: HashMap::new(),
+            diff_file_fingerprints: HashMap::new(),
             editor_text_layout_cache: EditorTextLayoutCache::default(),
             markdown_preview_cache: MarkdownPreviewCache::default(),
             last_editor_file_watch: None,
@@ -1542,6 +1574,10 @@ impl OperonApp {
             remote_error: None,
             broadcast_sheet: None,
             idle_stop_sheet: None,
+            auto_cleanup,
+            auto_cleanup_dirty: false,
+            last_auto_cleanup_check: Instant::now(),
+            session_last_output: HashMap::new(),
             folder_picker: None,
             pathless_project_sheet: None,
             folder_picker_view,
@@ -2114,6 +2150,7 @@ impl OperonApp {
                     // from it, when the text is the same (change 277).
                     if self.git_diff_cache.get(&key) != Some(&result) {
                         self.diff_file_cache.remove(&key);
+                        self.diff_file_fingerprints.remove(&key);
                         self.git_diff_cache.insert(key, result);
                     }
                 }
@@ -2170,6 +2207,7 @@ impl OperonApp {
                     self.file_cache.insert(project_id, scan);
                     self.forget_terminal_path_misses();
                     self.file_tree_cache = None;
+                    self.file_tree_cache_fp = None;
                     self.session_file_tree_cache = None;
                     self.session_filter_results = None;
                 }
@@ -2219,8 +2257,10 @@ impl OperonApp {
                     laid_out,
                 } => {
                     self.background_tasks.remove(&BackgroundKey::SessionPoll);
-                    for (session_id, provider) in readings.clis {
-                        self.adopt_terminal_cli(session_id, provider);
+                    self.apply_session_last_outputs(&readings.last_outputs);
+                    self.apply_plain_terminal_cwds(&readings.pane_cwds);
+                    for (session_id, obs) in readings.clis {
+                        self.adopt_terminal_cli_observed(session_id, obs);
                     }
                     self.terminal_prelaid.extend(laid_out);
                     self.apply_session_poll(
@@ -2405,6 +2445,8 @@ impl OperonApp {
                                 progress.dismissed = false;
                             }
                             if self.persist() {
+                                self.record_session_ended_now(session_id, now());
+                                self.save_auto_cleanup_if_dirty();
                                 self.notice = Some(tf!(
                                     "セッションを開始できませんでした: {error}",
                                     error = error
@@ -2472,6 +2514,8 @@ impl OperonApp {
                                 progress.dismissed = false;
                             }
                             if self.persist() {
+                                self.record_session_ended_now(session_id, now());
+                                self.save_auto_cleanup_if_dirty();
                                 self.notice = Some(tf!(
                                     "空のターミナルを開始できませんでした: {error}",
                                     error = error
@@ -2486,6 +2530,19 @@ impl OperonApp {
                 BackgroundResult::IdleSessionsStopped(results) => {
                     self.background_tasks.remove(&BackgroundKey::IdleStop);
                     self.finish_idle_stop(results);
+                }
+                BackgroundResult::AutoIdleSessionsStopped(results) => {
+                    self.background_tasks.remove(&BackgroundKey::AutoIdleStop);
+                    self.finish_auto_idle_stop(results);
+                }
+                BackgroundResult::AutoIdleTerminalsProbed(idle_ids) => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::AutoIdleTerminalProbe);
+                    self.finish_auto_idle_terminal_probe(idle_ids, now());
+                }
+                BackgroundResult::PrunedTerminalsCleaned => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::PrunedTerminalCleanup);
                 }
                 BackgroundResult::SessionStopped { session_id, result } => {
                     self.background_tasks
@@ -2508,6 +2565,8 @@ impl OperonApp {
                                 tr("セッションをキャンセルしました。"),
                                 tr("tmux セッションはキャンセルされました"),
                             );
+                            self.record_session_ended_now(session_id, now());
+                            self.save_auto_cleanup_if_dirty();
                             if remove_requested {
                                 self.remove_session_record(session_id);
                             } else {
@@ -2538,6 +2597,8 @@ impl OperonApp {
                                     tr("セッションをキャンセルしました。"),
                                     tr("tmux セッションはキャンセルされました"),
                                 );
+                                self.record_session_ended_now(session_id, now());
+                                self.save_auto_cleanup_if_dirty();
                                 if remove_requested {
                                     self.remove_session_record(session_id);
                                 } else {
@@ -3094,6 +3155,7 @@ impl OperonApp {
                                 agent_command: String::new(),
                                 native_session_id: None,
                                 native_session_path: None,
+                                native_session_cwd: None,
                                 origin: Some(SessionOrigin::Adopted),
                                 depends_on: Vec::new(),
                                 auto_named: false,
@@ -3461,6 +3523,7 @@ impl OperonApp {
         let key = (project_id, Some(file.clone()));
         self.git_diff_cache.remove(&key);
         self.diff_file_cache.remove(&key);
+        self.diff_file_fingerprints.remove(&key);
         Some(file)
     }
 
@@ -3897,6 +3960,8 @@ impl OperonApp {
         }
         self.git_diff_cache.retain(|(id, _), _| *id != project_id);
         self.diff_file_cache.retain(|(id, _), _| *id != project_id);
+        self.diff_file_fingerprints
+            .retain(|(id, _), _| *id != project_id);
     }
 
     fn advance_git_diff_generation(&mut self, key: (Uuid, Option<String>)) {
@@ -3976,7 +4041,22 @@ impl OperonApp {
             Some(Ok(diff)) => parse_unified_diff(diff),
             _ => Vec::new(),
         };
+        let fp = compute_diff_files_hash(&parsed);
+        let identity = (parsed.as_ptr() as usize, parsed.len(), fp);
+        self.diff_file_fingerprints.insert(key.clone(), identity);
         self.diff_file_cache.insert(key, parsed);
+    }
+
+    pub(crate) fn diff_files_fp(
+        &self,
+        key: &(Uuid, Option<String>),
+        files: &[DiffFile],
+    ) -> Option<u64> {
+        self.diff_file_fingerprints
+            .get(key)
+            .and_then(|&(ptr, len, fp)| {
+                (ptr == files.as_ptr() as usize && len == files.len()).then_some(fp)
+            })
     }
 
     /// Returns a borrowed reference to the cached git status badges for `project_id`,
@@ -4103,10 +4183,39 @@ impl OperonApp {
                 streamed: self.pty_terminals.has_live(session.id),
             })
             .collect::<Vec<_>>();
+        let plain_sessions: Vec<(Uuid, Uuid, Option<PathBuf>)> = self
+            .store
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.status == SessionStatus::Active
+                    && matches!(session.agent.as_str(), "terminal" | "existing terminal")
+            })
+            .map(|session| {
+                (
+                    session.id,
+                    session.project_id,
+                    session.worktree_path.clone(),
+                )
+            })
+            .collect();
+        let projects: Vec<Project> = if plain_sessions.is_empty() {
+            Vec::new()
+        } else {
+            self.store.projects.clone()
+        };
         let theme = self.store.theme;
         let observer = Arc::clone(&self.session_observer);
         self.spawn_background(BackgroundKey::SessionPoll, move || {
-            poll_sessions(&observer, &active, &shown, theme)
+            let mut result = poll_sessions(&observer, &active, &shown, theme);
+            if let BackgroundResult::SessionPoll { readings, .. } = &mut result {
+                readings.pane_cwds = filter_owned_plain_terminal_cwds(
+                    &readings.pane_cwds,
+                    &plain_sessions,
+                    &projects,
+                );
+            }
+            result
         });
     }
 
@@ -4125,6 +4234,7 @@ impl OperonApp {
         let mut exited_ids = Vec::new();
         let mut failed = Vec::new();
         let mut completed_cancellations = Vec::new();
+        let mut ended_now = Vec::new();
         let mut finished_setups: Vec<(Uuid, Option<i32>)> = Vec::new();
         let mut reopen_shells = Vec::new();
         let mut relaunch = Vec::new();
@@ -4165,6 +4275,7 @@ impl OperonApp {
                     exited_looked.push(id);
                     previous_store.get_or_insert_with(|| self.store.clone());
                     completed_cancellations.push(id);
+                    ended_now.push(id);
                     self.store.sessions[idx].status = SessionStatus::Cancelled;
                     changed = true;
                 } else if observation.state == TmuxState::Alive {
@@ -4203,6 +4314,7 @@ impl OperonApp {
                     lost_looked.push(id);
                     previous_store.get_or_insert_with(|| self.store.clone());
                     completed_cancellations.push(id);
+                    ended_now.push(id);
                     self.store.sessions[idx].status = SessionStatus::Cancelled;
                     changed = true;
                 } else if observation.state == TmuxState::Alive {
@@ -4295,6 +4407,9 @@ impl OperonApp {
                 {
                     finished_setups.push((id, observation.exit_status));
                 }
+                if auto_cleanup::is_session_ended_status(&next) {
+                    ended_now.push(id);
+                }
                 session.status = next;
                 changed = true;
             }
@@ -4315,6 +4430,13 @@ impl OperonApp {
                 self.store = previous_store;
             }
             return;
+        }
+        if !ended_now.is_empty() {
+            let ended_at = now();
+            for id in ended_now {
+                self.record_session_ended_now(id, ended_at);
+            }
+            self.save_auto_cleanup_if_dirty();
         }
         for id in looked {
             self.relaunch_candidates.remove(&id);
@@ -4678,24 +4800,42 @@ impl OperonApp {
             return;
         }
         let path = reading.transcript_path.as_ref().map(PathBuf::from);
+        let hook_cwd = reading
+            .cwd
+            .clone()
+            .filter(|cwd| !cwd.as_os_str().is_empty());
         // Asked before the store is cloned: every hook event repeats the reading.
         let Some(index) = self.store.sessions.iter().position(|session| {
             // The kind changes even when the reported ID is the one already
             // recorded (change 270).
-            session.id == session_id
-                && (session.agent != reading.source.agent()
-                    && terminal_provenance(session).is_some()
-                    || session.native_session_id.as_deref() != Some(native_id.as_str())
-                    || path.is_some() && session.native_session_path != path)
+            let kind_changed =
+                session.agent != reading.source.agent() && terminal_provenance(session).is_some();
+            let id_changed = session.native_session_id.as_deref() != Some(native_id.as_str());
+            let path_changed = path.is_some() && session.native_session_path != path;
+            let cwd_changed = hook_cwd.is_some()
+                && (session.native_session_cwd.is_none() || id_changed || kind_changed)
+                && session.native_session_cwd != hook_cwd;
+            session.id == session_id && (kind_changed || id_changed || path_changed || cwd_changed)
         }) else {
             return;
         };
         let previous_store = self.store.clone();
         let session = &mut self.store.sessions[index];
+        let kind_changed =
+            session.agent != reading.source.agent() && terminal_provenance(session).is_some();
+        let id_changed = session.native_session_id.as_deref() != Some(native_id.as_str());
         take_cli_kind(session, reading.source);
+        if kind_changed && session.launched_at.is_none() {
+            session.launched_at = Some(now());
+        }
         session.native_session_id = Some(native_id);
         if path.is_some() {
             session.native_session_path = path;
+        }
+        if hook_cwd.is_some()
+            && (session.native_session_cwd.is_none() || id_changed || kind_changed)
+        {
+            session.native_session_cwd = hook_cwd;
         }
         if !self.persist() {
             self.store = previous_store;
@@ -4707,24 +4847,18 @@ impl OperonApp {
     /// CLI's hook speaks, which for Codex is never and for Antigravity is the
     /// first prompt. The conversation recorded under the previous kind is
     /// another CLI's, or none; this one's arrives with its first hook event.
+    #[cfg(test)]
     pub(crate) fn adopt_terminal_cli(&mut self, session_id: Uuid, provider: CliProvider) {
-        // Asked before the store is cloned: every poll repeats the reading.
-        let Some(index) = self.store.sessions.iter().position(|session| {
-            session.id == session_id
-                && session.agent != provider.agent()
-                && terminal_provenance(session).is_some()
-        }) else {
-            return;
-        };
-        let previous_store = self.store.clone();
-        let session = &mut self.store.sessions[index];
-        take_cli_kind(session, provider);
-        session.launched_at = Some(now());
-        session.native_session_id = None;
-        session.native_session_path = None;
-        if !self.persist() {
-            self.store = previous_store;
-        }
+        self.adopt_terminal_cli_observed(
+            session_id,
+            AdoptedCliObservation {
+                provider,
+                pid: None,
+                started_at: None,
+                cwd: None,
+                native_session_id: None,
+            },
+        );
     }
 
     pub(crate) fn terminal_total_lines(&self, session_id: Uuid) -> usize {
@@ -4890,6 +5024,8 @@ impl OperonApp {
             self.store = previous_store;
             return;
         }
+        self.record_session_ended_now(session_id, now());
+        self.save_auto_cleanup_if_dirty();
         self.clear_cancelled_unread_and_close_tab(session_id);
         self.notice = Some(tr("キュー内のセッションをキャンセルしました。").into());
     }
@@ -5165,6 +5301,8 @@ impl OperonApp {
             agent_command: agent_command.clone(),
             native_session_id,
             native_session_path: None,
+            native_session_cwd: cli_provider_for_agent(&self.selected_agent)
+                .map(|_| worktree_path.clone()),
             origin: None,
             depends_on,
             auto_named: false,
@@ -5276,6 +5414,7 @@ impl OperonApp {
             agent_command: String::new(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
             auto_named: false,
@@ -5415,6 +5554,7 @@ impl OperonApp {
             agent_command: command.to_owned(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
             auto_named: false,
@@ -5726,9 +5866,18 @@ impl OperonApp {
             .cloned()
             .collect::<Vec<_>>();
         self.spawn_background(key, move || {
-            let result = projects
+            let roots: Vec<(PathBuf, bool)> = projects
                 .iter()
-                .find(|project| is_allowed_session_path(&project.path, &orphan.cwd))
+                .map(|project| (project.path.clone(), false))
+                .collect();
+            let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            let result = session_path_owner(&roots, &orphan.cwd)
+                .and_then(|owner| {
+                    let owner = normalize(owner);
+                    projects
+                        .iter()
+                        .find(|project| normalize(&project.path) == owner)
+                })
                 .map(|project| (project.id, git_branch(&orphan.cwd).ok()))
                 .ok_or_else(|| {
                     tr("先に、このターミナルの作業ディレクトリを含むプロジェクトを登録してください。")
@@ -5794,6 +5943,18 @@ impl OperonApp {
         }
         let id = Uuid::new_v4();
         let tmux_name = managed_tmux_name(id);
+        let resume_dir = cli_session
+            .cwd
+            .clone()
+            .filter(|path| {
+                path.is_dir()
+                    && if project.has_folder() {
+                        is_allowed_session_path(&project.path, path)
+                    } else {
+                        project.launch_directory().as_deref() == Some(path.as_path())
+                    }
+            })
+            .or_else(|| project.launch_directory());
         let previous_store = self.store.clone();
         self.store.sessions.push(Session {
             id,
@@ -5810,11 +5971,12 @@ impl OperonApp {
             created_at: now(),
             launched_at: None,
             status: SessionStatus::Starting,
-            worktree_path: project.launch_directory(),
+            worktree_path: resume_dir.clone(),
             branch: cli_session.branch.clone(),
             agent_command: cli_session.provider.native_resume_command(&cli_session.id),
             native_session_id: Some(cli_session.native_id.clone()),
             native_session_path: Some(cli_session.path.clone()),
+            native_session_cwd: resume_dir,
             origin: Some(SessionOrigin::Resumed {
                 from: cli_session.provider,
             }),
@@ -5886,117 +6048,6 @@ impl OperonApp {
                 result: resolve_codex_session_after_launch(&resolve_dir, &tracking_token),
             },
         );
-    }
-
-    /// Everything a resume checks before it reopens a conversation: an ID that
-    /// is safe to put on a command line, the tools on `PATH`, the identity
-    /// Claude actually holds for this terminal, and a transcript that exists
-    /// (repaired when its last line was cut off). The manual 「再開」 and the
-    /// relaunch at start-up both reopen through this. `Err` is the sentence
-    /// that says why not.
-    pub(crate) fn prepare_native_resume(
-        &self,
-        source: &Session,
-        provider: CliProvider,
-    ) -> Result<NativeResume, String> {
-        let workspace = self.session_workspace_path(source);
-        self.resolve_or_recover_native_session(source, provider, &workspace)?
-            .ok_or_else(|| {
-                tr("このターミナルにはネイティブ再開 ID がまだ保存されていません。初回起動の完了を待つか、ローカル CLI セッションを検出してください。")
-                    .into()
-            })
-    }
-
-    pub(crate) fn resume_managed_native_session(&mut self, source_id: Uuid) {
-        self.clear_auto_restore_cooldown(source_id);
-        let Some(source) = self
-            .store
-            .sessions
-            .iter()
-            .find(|session| session.id == source_id)
-            .cloned()
-        else {
-            return;
-        };
-        let Some(provider) = cli_provider_for_agent(&source.agent) else {
-            return;
-        };
-        let (native_session_id, native_session_path) = match self
-            .prepare_native_resume(&source, provider)
-        {
-            Err(notice) => {
-                self.notice = Some(notice);
-                return;
-            }
-            Ok(NativeResume::NoTranscript) => {
-                self.notice = Some(
-                        tr("会話ログが記録される前に終了したため、会話 ID からの再開はできません。新しいセッションとして開始します。")
-                            .into(),
-                    );
-                // Not `start_session`: for a stopped session with an ID
-                // that hands it straight back here, until the stack runs
-                // out (change 270).
-                self.launch_session_record(source_id, LaunchFocus::Bring);
-                return;
-            }
-            Ok(NativeResume::Ready {
-                native_id,
-                path,
-                repaired_bytes,
-            }) => {
-                if let Some(removed_bytes) = repaired_bytes {
-                    self.notice = Some(tf!(
-                            "強制終了で破損したトランスクリプトの末尾（{removed_bytes} バイト）を安全に修復して再開します。",
-                            removed_bytes = removed_bytes
-                        ));
-                }
-                (native_id, path)
-            }
-        };
-        let id = Uuid::new_v4();
-        let tmux_name = managed_tmux_name(id);
-        let previous_store = self.store.clone();
-        self.store.sessions.push(Session {
-            id,
-            project_id: source.project_id,
-            // Reopening a conversation keeps its title: naming the mechanism
-            // would only push the subject of the work out of view, and every
-            // resumed session would read the same way.
-            name: session_title(&source),
-            goal: source.goal,
-            agent: provider.agent().into(),
-            tmux_name,
-            created_at: now(),
-            launched_at: None,
-            status: SessionStatus::Starting,
-            worktree_path: source.worktree_path,
-            branch: source.branch,
-            // Reopening the conversation reopens the agent that was having it:
-            // the model, the mode, and the switches this terminal was launched
-            // with travel with the resume, minus the ones that would contradict
-            // it.
-            agent_command: resume_command_with_launch_options(
-                provider,
-                &source.agent,
-                &source.agent_command,
-                &native_session_id,
-            ),
-            native_session_id: Some(native_session_id),
-            native_session_path,
-            origin: Some(SessionOrigin::Resumed { from: provider }),
-            depends_on: Vec::new(),
-            auto_named: false,
-        });
-        if !self.persist() {
-            self.store = previous_store;
-            return;
-        }
-        // Change 027 made a resume carry the options its launch was started
-        // with. The login is one of those: reopening a work conversation under
-        // a personal account is a refusal at best, and a second conversation
-        // nobody meant to start at worst.
-        self.remember_session_account(id, self.accounts.account_of_session(source_id));
-        self.start_session(id);
     }
 
     pub(crate) fn remember_cli_sessions(&mut self, project_id: Uuid, cli_sessions: &[CliSession]) {
@@ -6176,6 +6227,8 @@ impl OperonApp {
             agent_command: imported.agent_command.clone(),
             native_session_id: imported.native_session_id.clone(),
             native_session_path,
+            native_session_cwd: cli_provider_for_agent(target)
+                .and_then(|_| project.launch_directory()),
             origin: Some(SessionOrigin::Restored {
                 from: source.provider,
             }),
@@ -6254,27 +6307,70 @@ impl OperonApp {
         // though their stored launch command still carries the durable ID.
         let command_native_session_id =
             native_session_id_from_agent_command(source_provider, &source.agent_command);
-        let fallback_dir = project.launch_directory().unwrap_or_default();
+        let recovery_workspaces = self.session_recovery_workspaces(&source);
+        let expanded_workspaces = expanded_recovery_workspaces(&recovery_workspaces);
+        let adopted_from_terminal = terminal_provenance(&source).is_some();
+        let skew_seconds = if adopted_from_terminal {
+            TERMINAL_ADOPT_POLL_SKEW_SECONDS
+        } else {
+            MANAGED_SESSION_CLOCK_SKEW_SECONDS
+        };
         let recovered_source = if source.native_session_id.is_none()
             && command_native_session_id.is_none()
         {
-            let workspace = source.worktree_path.as_deref().unwrap_or(&fallback_dir);
+            let started_at = source.launched_at.unwrap_or(source.created_at);
             let recovered = match source_provider {
-                CliProvider::Claude => {
-                    recover_managed_claude_session(workspace, source.created_at, &source.goal)
-                }
-                CliProvider::Codex => recover_managed_codex_session(workspace, source.created_at),
+                CliProvider::Claude => claude_projects_root()
+                    .map(|projects_root| {
+                        recover_managed_claude_session_in_workspaces(
+                            &projects_root,
+                            &expanded_workspaces,
+                            started_at,
+                            &source.goal,
+                            skew_seconds,
+                        )
+                    })
+                    .unwrap_or(Ok(None)),
+                CliProvider::Codex => std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| {
+                        recover_managed_codex_session_in_workspaces(
+                            &home.join(".codex").join("sessions"),
+                            &home.join(".codex").join("session_index.jsonl"),
+                            &expanded_workspaces,
+                            started_at,
+                            skew_seconds,
+                        )
+                    })
+                    .unwrap_or(Ok(None)),
                 // Antigravity's conversation is identified by which `agy`
                 // process this terminal is, so it needs the launch rather than
                 // the record: a queued terminal starts once its dependencies
                 // finish, and a retried one starts again.
-                CliProvider::Gemini => recover_managed_antigravity_session(
-                    workspace,
-                    source.launched_at.unwrap_or(source.created_at),
-                ),
-                // Both are launched with an ID Operon chose, so a terminal of
-                // theirs without one has no conversation to find.
-                CliProvider::OpenCode | CliProvider::Grok => Ok(None),
+                CliProvider::Gemini => antigravity_history_index_path()
+                    .map_err(|error| error.to_string())
+                    .and_then(|history_path| {
+                        recover_managed_antigravity_session_in_workspaces(
+                            &history_path,
+                            &expanded_workspaces,
+                            started_at,
+                            skew_seconds,
+                        )
+                    }),
+                // OpenCode stores sessions in SQLite; Grok Build has no local
+                // conversation scan without an ID.
+                CliProvider::OpenCode => std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| {
+                        recover_managed_opencode_session_in(
+                            &opencode_database_path(&home),
+                            &expanded_workspaces,
+                            started_at,
+                            skew_seconds,
+                        )
+                    })
+                    .unwrap_or(Ok(None)),
+                CliProvider::Grok => Ok(None),
             };
             match recovered {
                 Ok(session) => session,
@@ -6308,8 +6404,11 @@ impl OperonApp {
                     .map(|session| session.path.clone())
             })
             .or_else(|| {
-                let workspace = source.worktree_path.as_deref().unwrap_or(&fallback_dir);
-                native_session_path_for_project(source_provider, workspace, &native_session_id)
+                native_session_path_for_workspaces(
+                    source_provider,
+                    &expanded_workspaces,
+                    &native_session_id,
+                )
             });
         let Some(native_session_path) = native_session_path else {
             self.notice = Some(
@@ -6321,18 +6420,27 @@ impl OperonApp {
         // Restoring the wrong conversation is indistinguishable from a restore
         // that did nothing, so re-read the terminal's own conversation whenever
         // the stored identity cannot be its.
-        let workspace = source.worktree_path.clone().unwrap_or(fallback_dir);
-        let (native_session_id, native_session_path) = match corrected_managed_claude_conversation(
-            &source,
-            &workspace,
-            Some(&native_session_path),
+        let (native_session_id, native_session_path) = match (
+            claude_session_registry_root(),
+            claude_projects_root(),
         ) {
-            Ok(Some(corrected)) => (corrected.native_id, corrected.path),
-            Ok(None) => (native_session_id, native_session_path),
-            Err(error) => {
-                self.notice = Some(tf!("このセッションの実際の Claude 会話を特定できませんでした。元の会話は変更されていません: {error}", error = error));
-                return;
+            (Some(registry_root), Some(projects_root)) => {
+                match corrected_managed_claude_conversation_in_workspaces(
+                    &registry_root,
+                    &projects_root,
+                    &source,
+                    &expanded_workspaces,
+                    Some(&native_session_path),
+                ) {
+                    Ok(Some(corrected)) => (corrected.native_id, corrected.path),
+                    Ok(None) => (native_session_id, native_session_path),
+                    Err(error) => {
+                        self.notice = Some(tf!("このセッションの実際の Claude 会話を特定できませんでした。元の会話は変更されていません: {error}", error = error));
+                        return;
+                    }
+                }
             }
+            _ => (native_session_id, native_session_path),
         };
         if source.native_session_id.as_deref() != Some(&native_session_id)
             || source.native_session_path.as_deref() != Some(native_session_path.as_path())
@@ -6366,6 +6474,7 @@ impl OperonApp {
                 branch: source.branch.clone(),
                 updated_at: source.created_at,
                 path: native_session_path,
+                cwd: source.native_session_cwd.clone(),
             },
             target,
         );
@@ -6896,6 +7005,8 @@ impl OperonApp {
         self.terminal_capture_missing.remove(&session_id);
         self.lost_tabs_on_load.remove(&session_id);
         self.exited_tabs_on_load.remove(&session_id);
+        self.clear_session_ended_timestamp(session_id);
+        self.save_auto_cleanup_if_dirty();
         let auto_approve_workspace_prompts = self.store.auto_approve_workspace_prompts;
         // Every registered folder, the session's own first: a session moved
         // to another project still runs where it started (change 330).
@@ -6947,10 +7058,7 @@ impl OperonApp {
             self.session_library_open = false;
         }
         self.spawn_background(BackgroundKey::SessionStart(session_id), move || {
-            let directory = session
-                .worktree_path
-                .clone()
-                .unwrap_or_else(|| project_path.clone());
+            let directory = session_launch_directory(&session, &project_path);
             let (project_path, auto_approve) = session_launch_folder(
                 &launch_roots,
                 &directory,
@@ -7001,7 +7109,8 @@ impl OperonApp {
         if self
             .background_tasks
             .contains(&BackgroundKey::SessionStop(session_id))
-            || (self.idle_stop_running() && self.cancellation_pending(session_id))
+            || ((self.idle_stop_running() || self.auto_idle_stop_running())
+                && self.cancellation_pending(session_id))
         {
             return;
         }
@@ -7219,9 +7328,28 @@ impl OperonApp {
             self.store = previous_store;
             return;
         }
+        self.cleanup_removed_session_state(session_id);
+        self.save_auto_cleanup_if_dirty();
+        self.notice =
+            Some(tr("セッションの記録を削除しました。ファイルと worktree は残っています。").into());
+    }
+
+    pub(crate) fn cleanup_removed_session_state(&mut self, session_id: Uuid) {
+        let tab = WorkspaceTab::Session(session_id);
+        self.workspace.retain(|candidate| *candidate != tab);
+        for (tabs, selected) in self.project_workspaces.values_mut() {
+            tabs.retain(|candidate| *candidate != tab);
+            if *selected == Some(session_id) {
+                *selected = None;
+            }
+        }
+        self.closed_tabs.retain(|candidate| *candidate != tab);
+        self.workspace_seen_sessions.remove(&session_id);
         self.session_output.remove(&session_id);
+        self.session_last_output.remove(&session_id);
         self.terminal_capture_missing.remove(&session_id);
         self.explicit_output_requests.remove(&session_id);
+        self.exited_tabs_on_load.remove(&session_id);
         self.lost_tabs_on_load.remove(&session_id);
         self.terminal_layouts.remove(&session_id);
         self.terminal_incremental_layouts.remove(&session_id);
@@ -7243,9 +7371,18 @@ impl OperonApp {
         self.session_prompt_turns.remove(&session_id);
         self.remove_after_close.remove(&session_id);
         self.unread_sessions.remove(&session_id);
+        self.attention_since.remove(&session_id);
+        self.attention_order.retain(|id| *id != session_id);
+        self.working_since.remove(&session_id);
+        self.working_since_epoch.remove(&session_id);
+        self.meter.by_session.remove(&session_id);
+        self.scheduled_auto_restore.remove(&session_id);
+        self.last_auto_restore.remove(&session_id);
+        self.auto_restore_streak.remove(&session_id);
         self.hook_status.remove(&session_id);
         self.awaiting_first_request.remove(&session_id);
         self.hook_launch_tokens.remove(&session_id);
+        self.clear_session_ended_timestamp(session_id);
         if self.unread_hold == Some(session_id) {
             self.unread_hold = None;
         }
@@ -7260,8 +7397,6 @@ impl OperonApp {
         if self.terminal_path_menu.as_ref().map(|(id, _)| *id) == Some(session_id) {
             self.terminal_path_menu = None;
         }
-        self.notice =
-            Some(tr("セッションの記録を削除しました。ファイルと worktree は残っています。").into());
     }
 
     pub(crate) fn refresh_session_output(&mut self, session_id: Uuid) {
@@ -7340,6 +7475,7 @@ impl eframe::App for OperonApp {
             self.poll_sessions_when_due(focused, Instant::now());
             self.poll_meter_when_due(focused, Instant::now());
             self.poll_plan_usage_when_due(focused, Instant::now());
+            self.tick_auto_cleanup(Instant::now(), now());
         }
         ctx.request_repaint_after(self.next_wake(focused, Instant::now()));
         // A toast leaves on time even when nothing else would wake the frame.
@@ -7433,13 +7569,23 @@ impl eframe::App for OperonApp {
 }
 
 impl OperonApp {
-    fn sync_visible_sessions_and_streams(&mut self, focused: bool) {
-        let on_screen: HashSet<Uuid> = self.terminals_on_screen().into_iter().collect();
-        if on_screen != self.last_visible_sessions {
-            if let Ok(mut visible) = self.visible_sessions.write() {
-                *visible = on_screen.clone();
+    pub(crate) fn sync_visible_sessions_and_streams(&mut self, focused: bool) {
+        let visible_vec = self.terminals_on_screen();
+        let unchanged = self
+            .last_visible_sessions
+            .iter()
+            .all(|id| visible_vec.contains(id))
+            && visible_vec
+                .iter()
+                .all(|id| self.last_visible_sessions.contains(id));
+        if !unchanged {
+            let on_screen: HashSet<Uuid> = visible_vec.into_iter().collect();
+            if on_screen != self.last_visible_sessions {
+                if let Ok(mut visible) = self.visible_sessions.write() {
+                    *visible = on_screen.clone();
+                }
+                self.last_visible_sessions = on_screen;
             }
-            self.last_visible_sessions = on_screen;
         }
         self.sync_pty_terminals();
         self.sync_terminal_streams(focused);
@@ -8782,6 +8928,7 @@ impl OperonApp {
             agent_command: String::new(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: Some(SessionOrigin::PlainTerminal),
             depends_on: Vec::new(),
             auto_named: false,

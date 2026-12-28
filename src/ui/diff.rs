@@ -51,15 +51,10 @@ impl DiffRenderCache {
     }
 }
 
-fn diff_files_fingerprint(
-    files: &[DiffFile],
-    collapsed: &HashSet<String>,
-    project: Uuid,
-    annotations: &DiffAnnotations,
-    side_by_side: bool,
-    editable: bool,
-    cell_y_bits: u32,
-) -> (u64, u64) {
+/// Content hash over `files`, separable so callers that cache immutable
+/// parsed diffs (`OperonApp::diff_file_cache`) can compute it once per diff
+/// refresh instead of hashing every line on every frame.
+pub(crate) fn compute_diff_files_hash(files: &[DiffFile]) -> u64 {
     let mut fh = FastHasher::new();
     files.len().hash(&mut fh);
     for file in files {
@@ -81,7 +76,53 @@ fn diff_files_fingerprint(
             }
         }
     }
-    let files_fp = fh.finish();
+    fh.finish()
+}
+
+thread_local! {
+    static SCOPED_DIFF_FILES_FP: std::cell::Cell<Option<(usize, usize, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Bind a precomputed `compute_diff_files_hash(files)` to the exact slice
+/// `(ptr, len)` for the duration of `f`, restoring the previous value on drop.
+/// Keeps `diff_pane_with_actions` / `diff_pane_with_view` call sites intact.
+pub(crate) fn with_diff_files_fp<R>(
+    files: &[DiffFile],
+    fp: Option<u64>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Reset(Option<(usize, usize, u64)>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SCOPED_DIFF_FILES_FP.with(|cell| cell.set(self.0));
+        }
+    }
+    let next = fp.map(|hash| (files.as_ptr() as usize, files.len(), hash));
+    let prev = SCOPED_DIFF_FILES_FP.with(|cell| cell.replace(next));
+    let _reset = Reset(prev);
+    f()
+}
+
+fn scoped_diff_files_fp(files: &[DiffFile]) -> Option<u64> {
+    SCOPED_DIFF_FILES_FP.with(|cell| {
+        cell.get().and_then(|(ptr, len, hash)| {
+            (ptr == files.as_ptr() as usize && len == files.len()).then_some(hash)
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn diff_files_fingerprint(
+    files: &[DiffFile],
+    collapsed: &HashSet<String>,
+    project: Uuid,
+    annotations: &DiffAnnotations,
+    side_by_side: bool,
+    editable: bool,
+    cell_y_bits: u32,
+) -> (u64, u64) {
+    let files_fp = scoped_diff_files_fp(files).unwrap_or_else(|| compute_diff_files_hash(files));
 
     let mut rh = FastHasher::new();
     files_fp.hash(&mut rh);
