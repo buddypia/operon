@@ -965,15 +965,17 @@ impl TerminalEngine {
         self.scroll_to_offset(offset);
     }
 
-    /// Extracts plain text for a single grid `Line` (trailing spaces trimmed).
-    pub(crate) fn row_plain_text(&self, grid_line: Line) -> String {
+    /// Extracts plain text for a single grid `Line` (trailing spaces trimmed)
+    /// into a reusable `out` buffer so callers scanning scrollback do not
+    /// allocate one `String` per row.
+    fn row_plain_text_into(&self, grid_line: Line, out: &mut String) {
+        out.clear();
         let grid = self.term.grid();
         if grid_line < grid.topmost_line() || grid_line > grid.bottommost_line() {
-            return String::new();
+            return;
         }
         let row = &grid[grid_line];
         let cols = grid.columns();
-        let mut out = String::new();
         for col_idx in 0..cols {
             let cell = &row[Column(col_idx)];
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
@@ -988,10 +990,39 @@ impl TerminalEngine {
                 }
             }
         }
-        while out.ends_with(' ') {
-            out.pop();
-        }
+        let trimmed_len = out.trim_end_matches(' ').len();
+        out.truncate(trimmed_len);
+    }
+
+    /// Extracts plain text for a single grid `Line` (trailing spaces trimmed).
+    pub(crate) fn row_plain_text(&self, grid_line: Line) -> String {
+        let mut out = String::new();
+        self.row_plain_text_into(grid_line, &mut out);
         out
+    }
+
+    /// Searches all scrollback and screen rows using a single scratch buffer
+    /// (zero per-row `String` allocations), producing the exact same matches as
+    /// `terminal_search_matches_plain(&self.plain_lines(), query)`.
+    pub(crate) fn search_matches(&self, query: &str) -> Vec<TerminalMatch> {
+        let Some(needle) = PreparedTerminalNeedle::new(query) else {
+            return Vec::new();
+        };
+        let grid = self.term.grid();
+        let start = grid.topmost_line().0;
+        let end = grid.bottommost_line().0;
+        let mut scratch = String::with_capacity(grid.columns());
+        let mut matches = Vec::new();
+        for (line_idx, raw_line) in (start..=end).enumerate() {
+            self.row_plain_text_into(Line(raw_line), &mut scratch);
+            if scratch.is_empty() {
+                continue;
+            }
+            if needle.search_line(line_idx, &scratch, &mut matches) {
+                break;
+            }
+        }
+        matches
     }
 
     /// What the program shows now, however far the reader has scrolled.
@@ -1158,6 +1189,7 @@ pub(crate) fn parse_history_rows(history_ansi: &str, cols: u16) -> Vec<Row<Cell>
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn terminal_search_matches_plain(lines: &[String], query: &str) -> Vec<TerminalMatch> {
     search_terminal_lines(lines.iter().map(String::as_str), query)
 }

@@ -4,12 +4,16 @@ use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 const DOUBLE_CLICK_DISTANCE_SQ: f32 = 16.0;
 /// Twice what a split shows, so a tab switch and back keeps its rows.
 pub(crate) const GRID_CACHE_MAX_PANES: usize = PANE_MAX * 2;
+/// Bounded cache for single-codepoint non-ASCII glyphs (CJK, Hangul, box
+/// drawing, Nerd Font icons) shaped at a given style within one font atlas.
+const GLYPH_GALLEY_CACHE_LIMIT: usize = 4096;
 const SCROLLBAR_STRIP_WIDTH: f32 = 10.0;
 /// Rows a second a drag scrolls by for each row the pointer is past the edge,
 /// and the most rows past it that count.
@@ -105,6 +109,8 @@ pub(crate) fn resolve_alacritty_color(
 /// One viewport row, laid out. Positions are in columns, so a row that only
 /// moved (scrolling) is reused as it is.
 struct PreparedRow {
+    /// Fast hash of `cells` for O(1) rejection and lookup during row reuse.
+    hash: u64,
     /// What it was built from; an equal grid row needs no work.
     cells: Vec<Cell>,
     /// `(first column, columns, colour)`.
@@ -117,6 +123,48 @@ struct PreparedRow {
     text: OnceLock<String>,
 }
 
+fn hash_ansi_color(color: Color, h: &mut FastHasher) {
+    match color {
+        Color::Named(named) => {
+            0u8.hash(h);
+            std::mem::discriminant(&named).hash(h);
+        }
+        Color::Indexed(index) => {
+            1u8.hash(h);
+            index.hash(h);
+        }
+        Color::Spec(rgb) => {
+            2u8.hash(h);
+            rgb.r.hash(h);
+            rgb.g.hash(h);
+            rgb.b.hash(h);
+        }
+    }
+}
+
+fn hash_row_cells(cells: &[Cell]) -> u64 {
+    let mut h = FastHasher::new();
+    cells.len().hash(&mut h);
+    for cell in cells {
+        (cell.c as u32).hash(&mut h);
+        cell.flags.bits().hash(&mut h);
+        hash_ansi_color(cell.fg, &mut h);
+        hash_ansi_color(cell.bg, &mut h);
+        if let Some(zw) = cell.zerowidth() {
+            zw.len().hash(&mut h);
+            for &ch in zw {
+                (ch as u32).hash(&mut h);
+            }
+        }
+        if let Some(link) = cell.hyperlink() {
+            1u8.hash(&mut h);
+            link.id().hash(&mut h);
+            link.uri().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 #[derive(Default)]
 struct GridPane {
     generation: u64,
@@ -127,9 +175,14 @@ struct GridPane {
 
 /// The prepared rows of the panes on screen. A pane whose engine has not
 /// changed is painted from here without reading a cell.
+/// Fast non-cryptographic map for internal glyph and row-hash lookups.
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+
 #[derive(Default)]
 pub(crate) struct TerminalGridRenderCache {
     panes: HashMap<u64, GridPane>,
+    /// Memoized single-codepoint non-ASCII galleys keyed by `(codepoint, style)`.
+    glyph_galleys: FastMap<(u32, CellRunStyle), Arc<egui::Galley>>,
     /// egui hands back this same galley until it drops its own galleys, which
     /// it does exactly when ours would point into a dead font atlas (new fonts,
     /// text options, a full atlas) or were laid out for another pixel density.
@@ -157,60 +210,99 @@ impl TerminalGridRenderCache {
         theme: AppTheme,
         palette: &Palette,
     ) -> &[Arc<PreparedRow>] {
-        let probe = layout_terminal_text(ctx, "M", CellRunStyle::default());
-        let same_fonts =
-            matches!((&self.font_probe, &probe), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
-        if !same_fonts {
-            self.panes.clear();
-            self.font_probe = probe;
-        }
-
         let id = engine.id();
-        if !self.panes.contains_key(&id) && self.panes.len() >= GRID_CACHE_MAX_PANES {
-            let oldest = self.panes.iter().min_by_key(|(_, pane)| pane.last_painted);
-            if let Some(oldest) = oldest.map(|(&id, _)| id) {
-                self.panes.remove(&oldest);
-            }
-        }
-        self.paints += 1;
-        let pane = self.panes.entry(id).or_default();
-        pane.last_painted = self.paints;
-
         let theme_code = app_theme_code(theme);
-        if pane.theme_code != theme_code {
-            pane.rows.clear();
-            pane.theme_code = theme_code;
-        }
         let generation = engine.content_generation();
-        if pane.generation == generation && !pane.rows.is_empty() {
-            return &pane.rows;
-        }
-        pane.generation = generation;
 
-        let old = std::mem::take(&mut pane.rows);
-        // How far the last reused row had moved: after a scroll the next one
-        // moved as far, so it is found without a search.
-        let mut shift = 0isize;
-        for row in 0..engine.screen_lines() {
-            let cells = &engine.visible_row(row)[..];
-            let same = |at: usize| old.get(at).is_some_and(|prepared| prepared.cells == cells);
-            let found = [Some(row), row.checked_add_signed(shift)]
-                .into_iter()
-                .flatten()
-                .find(|&at| same(at))
-                .or_else(|| (0..old.len()).find(|&at| same(at)));
-            pane.rows.push(match found {
-                Some(at) => {
-                    shift = at as isize - row as isize;
-                    Arc::clone(&old[at])
+        ctx.fonts_mut(|fonts| {
+            let mut layout = |job: LayoutJob| fonts.layout_job(job);
+            let probe = Some(layout_ascii_with(&mut layout, "M", CellRunStyle::default()));
+            let same_fonts =
+                matches!((&self.font_probe, &probe), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+            if !same_fonts {
+                self.panes.clear();
+                self.glyph_galleys.clear();
+                self.font_probe = probe;
+            }
+
+            if !self.panes.contains_key(&id) && self.panes.len() >= GRID_CACHE_MAX_PANES {
+                let oldest = self.panes.iter().min_by_key(|(_, pane)| pane.last_painted);
+                if let Some(oldest) = oldest.map(|(&id, _)| id) {
+                    self.panes.remove(&oldest);
                 }
-                None => {
-                    self.rows_built += 1;
-                    Arc::new(prepare_row(ctx, cells, palette))
-                }
-            });
-        }
-        &pane.rows
+            }
+            self.paints += 1;
+            let pane = self.panes.entry(id).or_default();
+            pane.last_painted = self.paints;
+
+            if pane.theme_code != theme_code {
+                pane.rows.clear();
+                pane.theme_code = theme_code;
+            }
+            if pane.generation == generation && !pane.rows.is_empty() {
+                return;
+            }
+            pane.generation = generation;
+
+            let old = std::mem::take(&mut pane.rows);
+            let screen_lines = engine.screen_lines();
+            pane.rows.reserve(screen_lines);
+            let mut old_by_hash: Option<FastMap<u64, Vec<usize>>> = None;
+            let mut run_scratch = String::with_capacity(engine.columns());
+            // How far the last reused row had moved: after a scroll the next one
+            // moved as far, so it is found without a search.
+            let mut shift = 0isize;
+            for row in 0..screen_lines {
+                let cells = &engine.visible_row(row)[..];
+                let row_hash = hash_row_cells(cells);
+                let same = |at: usize| {
+                    old.get(at).is_some_and(|prepared| {
+                        prepared.hash == row_hash && prepared.cells == cells
+                    })
+                };
+                let found = [Some(row), row.checked_add_signed(shift)]
+                    .into_iter()
+                    .flatten()
+                    .find(|&at| same(at))
+                    .or_else(|| {
+                        if old.is_empty() {
+                            return None;
+                        }
+                        let index = old_by_hash.get_or_insert_with(|| {
+                            let mut map: FastMap<u64, Vec<usize>> =
+                                FastMap::with_capacity_and_hasher(
+                                    old.len(),
+                                    std::hash::BuildHasherDefault::default(),
+                                );
+                            for (at, prepared) in old.iter().enumerate() {
+                                map.entry(prepared.hash).or_default().push(at);
+                            }
+                            map
+                        });
+                        index
+                            .get(&row_hash)
+                            .and_then(|slots| slots.iter().copied().find(|&at| same(at)))
+                    });
+                pane.rows.push(match found {
+                    Some(at) => {
+                        shift = at as isize - row as isize;
+                        Arc::clone(&old[at])
+                    }
+                    None => {
+                        self.rows_built += 1;
+                        Arc::new(prepare_row_with(
+                            &mut layout,
+                            &mut self.glyph_galleys,
+                            &mut run_scratch,
+                            cells,
+                            row_hash,
+                            palette,
+                        ))
+                    }
+                });
+            }
+        });
+        &self.panes[&id].rows
     }
 }
 
@@ -305,7 +397,7 @@ pub(crate) struct TerminalGridPaintResult {
     pub(crate) history_size: usize,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct CellRunStyle {
     fg: Color32,
     italic: bool,
@@ -370,11 +462,7 @@ fn cell_glyph(cell: &Cell) -> String {
     text
 }
 
-fn layout_terminal_text(
-    ctx: &egui::Context,
-    text: &str,
-    style: CellRunStyle,
-) -> Option<Arc<egui::Galley>> {
+fn cell_run_text_format(style: CellRunStyle) -> TextFormat {
     let stroke = |on: bool| {
         if on {
             egui::Stroke::new(1.0_f32, style.fg)
@@ -382,36 +470,91 @@ fn layout_terminal_text(
             egui::Stroke::NONE
         }
     };
-    let format = TextFormat {
+    TextFormat {
         font_id: FontId::monospace(MONOSPACE_SIZE),
         color: style.fg,
         italics: style.italic,
         underline: stroke(style.underline),
         strikethrough: stroke(style.strikeout),
         ..Default::default()
-    };
+    }
+}
+
+/// Fast layout for verified printable ASCII or single drawable codepoint text
+/// while the caller already holds the fonts lock.
+fn layout_ascii_with(
+    layout: &mut impl FnMut(LayoutJob) -> Arc<egui::Galley>,
+    text: &str,
+    style: CellRunStyle,
+) -> Arc<egui::Galley> {
     let mut job = LayoutJob::default();
-    append_terminal_job_text(&mut job, text, format);
-    (!job.sections.is_empty()).then(|| ctx.fonts_mut(|fonts| fonts.layout_job(job)))
+    job.append(text, 0.0, cell_run_text_format(style));
+    layout(job)
+}
+
+fn layout_terminal_text_with(
+    layout: &mut impl FnMut(LayoutJob) -> Arc<egui::Galley>,
+    text: &str,
+    style: CellRunStyle,
+) -> Option<Arc<egui::Galley>> {
+    let mut job = LayoutJob::default();
+    append_terminal_job_text(&mut job, text, cell_run_text_format(style));
+    (!job.sections.is_empty()).then(|| layout(job))
+}
+
+fn cached_single_glyph(
+    layout: &mut impl FnMut(LayoutJob) -> Arc<egui::Galley>,
+    glyph_galleys: &mut FastMap<(u32, CellRunStyle), Arc<egui::Galley>>,
+    ch: char,
+    style: CellRunStyle,
+) -> Option<Arc<egui::Galley>> {
+    if !is_drawable_terminal_char(ch) {
+        return None;
+    }
+    let key = (ch as u32, style);
+    if let Some(galley) = glyph_galleys.get(&key) {
+        return Some(Arc::clone(galley));
+    }
+    let mut buf = [0u8; 4];
+    let text = ch.encode_utf8(&mut buf);
+    let galley = layout_ascii_with(layout, text, style);
+    if glyph_galleys.len() >= GLYPH_GALLEY_CACHE_LIMIT {
+        glyph_galleys.clear();
+    }
+    glyph_galleys.insert(key, Arc::clone(&galley));
+    Some(galley)
 }
 
 /// Lays out one row. Printable ASCII of one style stays one galley; every other
 /// glyph is placed on its own column, so a fallback font whose advance is not
 /// one or two cells cannot shift the rest of the row.
-fn prepare_row(ctx: &egui::Context, cells: &[Cell], palette: &Palette) -> PreparedRow {
+fn prepare_row_with(
+    layout: &mut impl FnMut(LayoutJob) -> Arc<egui::Galley>,
+    glyph_galleys: &mut FastMap<(u32, CellRunStyle), Arc<egui::Galley>>,
+    run: &mut String,
+    cells: &[Cell],
+    hash: u64,
+    palette: &Palette,
+) -> PreparedRow {
     let mut backgrounds: Vec<(usize, usize, Color32)> = Vec::new();
     let mut texts = Vec::new();
-    let mut run = String::new();
+    run.clear();
     let mut run_col = 0;
     let mut run_style = CellRunStyle::default();
-    let flush = |texts: &mut Vec<_>, run: &mut String, col: usize, style: CellRunStyle| {
+    let flush = |layout: &mut dyn FnMut(LayoutJob) -> Arc<egui::Galley>,
+                 texts: &mut Vec<_>,
+                 run: &mut String,
+                 col: usize,
+                 style: CellRunStyle| {
         let drawn = if style.underline || style.strikeout {
             run.as_str()
         } else {
             run.trim_end_matches(' ')
         };
         if !drawn.is_empty() {
-            texts.extend(layout_terminal_text(ctx, drawn, style).map(|galley| (col, galley)));
+            let mut job = LayoutJob::default();
+            job.append(drawn, 0.0, cell_run_text_format(style));
+            texts.push((col, layout(job)));
         }
         run.clear();
     };
@@ -433,11 +576,26 @@ fn prepare_row(ctx: &egui::Context, cells: &[Cell], palette: &Palette) -> Prepar
             continue;
         }
         let ch = if cell.c == '\t' { ' ' } else { cell.c };
-        let ascii = (' '..='~').contains(&ch) && cell.zerowidth().is_none_or(<[char]>::is_empty);
+        let no_zw = cell.zerowidth().is_none_or(<[char]>::is_empty);
+        let ascii = (' '..='~').contains(&ch) && no_zw;
         if !ascii {
-            flush(&mut texts, &mut run, run_col, run_style);
-            let glyph = cell_glyph(cell);
-            texts.extend(layout_terminal_text(ctx, &glyph, style).map(|galley| (col, galley)));
+            flush(layout, &mut texts, run, run_col, run_style);
+            if no_zw {
+                if let Some(galley) = cached_single_glyph(layout, glyph_galleys, ch, style) {
+                    texts.push((col, galley));
+                }
+            } else {
+                let glyph = cell_glyph(cell);
+                let mut chars = glyph.chars();
+                let single = chars.next().filter(|_| chars.next().is_none());
+                if let Some(only) = single {
+                    if let Some(galley) = cached_single_glyph(layout, glyph_galleys, only, style) {
+                        texts.push((col, galley));
+                    }
+                } else if let Some(galley) = layout_terminal_text_with(layout, &glyph, style) {
+                    texts.push((col, galley));
+                }
+            }
             continue;
         }
         let decorated = style.underline || style.strikeout;
@@ -447,7 +605,7 @@ fn prepare_row(ctx: &egui::Context, cells: &[Cell], palette: &Palette) -> Prepar
             && run_col + run.len() == col
             && (style == run_style || (blank && !run_style.underline && !run_style.strikeout));
         if !joins {
-            flush(&mut texts, &mut run, run_col, run_style);
+            flush(layout, &mut texts, run, run_col, run_style);
             if blank {
                 continue;
             }
@@ -456,9 +614,10 @@ fn prepare_row(ctx: &egui::Context, cells: &[Cell], palette: &Palette) -> Prepar
         }
         run.push(ch);
     }
-    flush(&mut texts, &mut run, run_col, run_style);
+    flush(layout, &mut texts, run, run_col, run_style);
 
     PreparedRow {
+        hash,
         cells: cells.to_vec(),
         backgrounds,
         texts,

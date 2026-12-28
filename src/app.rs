@@ -708,7 +708,7 @@ pub(crate) struct OperonApp {
     pub(crate) git_history_cache: HashMap<Uuid, UiResult<String>>,
     pub(crate) worktree_cache: HashMap<Uuid, UiResult<Vec<Worktree>>>,
     pub(crate) pull_request_cache: HashMap<Uuid, UiResult<Vec<PullRequest>>>,
-    pub(crate) file_cache: HashMap<Uuid, FileScanSnapshot>,
+    pub(crate) file_cache: VersionedMap<Uuid, FileScanSnapshot>,
     /// Every file the editor has open, in the order their tabs sit in.
     pub(crate) open_documents: Vec<OpenDocument>,
     /// Which tab is in front. A pair rather than an index into the vector
@@ -733,10 +733,16 @@ pub(crate) struct OperonApp {
     /// thousand paths back into a tree is cheap once and wasteful sixty times
     /// a second.
     pub(crate) file_tree_cache: Option<(Uuid, String, Vec<FileTreeNode>)>,
+    /// Precomputed `(ptr, len, hash)` of `file_tree_cache` so steady frames skip
+    /// re-hashing every node of a 10k-file tree while guarding against direct mutations.
+    pub(crate) file_tree_cache_fp: Option<(usize, usize, u64)>,
     /// Parsed diffs, keyed the same way `git_diff_cache` is. Parsing 180 KiB of
     /// diff on every frame would be the whole frame; this is the same bargain
     /// `terminal_layouts` makes with its captured output.
     pub(crate) diff_file_cache: HashMap<(Uuid, Option<String>), Vec<DiffFile>>,
+    /// Precomputed `(ptr, len, hash)` of `diff_file_cache` entries (computed once
+    /// on parse, cleared alongside `diff_file_cache`, validated by slice identity).
+    pub(crate) diff_file_fingerprints: HashMap<(Uuid, Option<String>), (usize, usize, u64)>,
     /// One bounded layout cache for the one document visible in the editor.
     pub(crate) editor_text_layout_cache: EditorTextLayoutCache,
     /// The same bargain for the rendered view of that document: the parse and
@@ -1133,6 +1139,11 @@ pub(crate) struct CachedPaletteView {
     pub(crate) overflow: usize,
     pub(crate) builds: usize,
     pub(crate) hits: usize,
+    /// Cloned `Arc<ViewerRows>` for read-only documents whose pointer identity
+    /// stood in for hashing megabytes of `disk` text. Keeping a clone alive
+    /// prevents the allocator from reusing the address while this cache holds
+    /// its fingerprint.
+    pub(crate) pinned_viewers: Vec<Arc<ViewerRows>>,
 }
 
 impl CachedPaletteView {
@@ -1140,6 +1151,7 @@ impl CachedPaletteView {
         self.fingerprint = None;
         self.entries = Arc::new(Vec::new());
         self.overflow = 0;
+        self.pinned_viewers.clear();
     }
 }
 
@@ -1466,7 +1478,7 @@ impl OperonApp {
             git_history_cache: HashMap::new(),
             worktree_cache: HashMap::new(),
             pull_request_cache: HashMap::new(),
-            file_cache: HashMap::new(),
+            file_cache: VersionedMap::new(),
             open_documents: Vec::new(),
             active_document: None,
             editor_view: EditorView::Edit,
@@ -1477,7 +1489,9 @@ impl OperonApp {
             expanded_directories: HashSet::new(),
             collapsed_diff_files: HashSet::new(),
             file_tree_cache: None,
+            file_tree_cache_fp: None,
             diff_file_cache: HashMap::new(),
+            diff_file_fingerprints: HashMap::new(),
             editor_text_layout_cache: EditorTextLayoutCache::default(),
             markdown_preview_cache: MarkdownPreviewCache::default(),
             last_editor_file_watch: None,
@@ -2114,6 +2128,7 @@ impl OperonApp {
                     // from it, when the text is the same (change 277).
                     if self.git_diff_cache.get(&key) != Some(&result) {
                         self.diff_file_cache.remove(&key);
+                        self.diff_file_fingerprints.remove(&key);
                         self.git_diff_cache.insert(key, result);
                     }
                 }
@@ -2170,6 +2185,7 @@ impl OperonApp {
                     self.file_cache.insert(project_id, scan);
                     self.forget_terminal_path_misses();
                     self.file_tree_cache = None;
+                    self.file_tree_cache_fp = None;
                     self.session_file_tree_cache = None;
                     self.session_filter_results = None;
                 }
@@ -3461,6 +3477,7 @@ impl OperonApp {
         let key = (project_id, Some(file.clone()));
         self.git_diff_cache.remove(&key);
         self.diff_file_cache.remove(&key);
+        self.diff_file_fingerprints.remove(&key);
         Some(file)
     }
 
@@ -3897,6 +3914,8 @@ impl OperonApp {
         }
         self.git_diff_cache.retain(|(id, _), _| *id != project_id);
         self.diff_file_cache.retain(|(id, _), _| *id != project_id);
+        self.diff_file_fingerprints
+            .retain(|(id, _), _| *id != project_id);
     }
 
     fn advance_git_diff_generation(&mut self, key: (Uuid, Option<String>)) {
@@ -3976,7 +3995,22 @@ impl OperonApp {
             Some(Ok(diff)) => parse_unified_diff(diff),
             _ => Vec::new(),
         };
+        let fp = compute_diff_files_hash(&parsed);
+        let identity = (parsed.as_ptr() as usize, parsed.len(), fp);
+        self.diff_file_fingerprints.insert(key.clone(), identity);
         self.diff_file_cache.insert(key, parsed);
+    }
+
+    pub(crate) fn diff_files_fp(
+        &self,
+        key: &(Uuid, Option<String>),
+        files: &[DiffFile],
+    ) -> Option<u64> {
+        self.diff_file_fingerprints
+            .get(key)
+            .and_then(|&(ptr, len, fp)| {
+                (ptr == files.as_ptr() as usize && len == files.len()).then_some(fp)
+            })
     }
 
     /// Returns a borrowed reference to the cached git status badges for `project_id`,
@@ -7429,13 +7463,23 @@ impl eframe::App for OperonApp {
 }
 
 impl OperonApp {
-    fn sync_visible_sessions_and_streams(&mut self, focused: bool) {
-        let on_screen: HashSet<Uuid> = self.terminals_on_screen().into_iter().collect();
-        if on_screen != self.last_visible_sessions {
-            if let Ok(mut visible) = self.visible_sessions.write() {
-                *visible = on_screen.clone();
+    pub(crate) fn sync_visible_sessions_and_streams(&mut self, focused: bool) {
+        let visible_vec = self.terminals_on_screen();
+        let unchanged = self
+            .last_visible_sessions
+            .iter()
+            .all(|id| visible_vec.contains(id))
+            && visible_vec
+                .iter()
+                .all(|id| self.last_visible_sessions.contains(id));
+        if !unchanged {
+            let on_screen: HashSet<Uuid> = visible_vec.into_iter().collect();
+            if on_screen != self.last_visible_sessions {
+                if let Ok(mut visible) = self.visible_sessions.write() {
+                    *visible = on_screen.clone();
+                }
+                self.last_visible_sessions = on_screen;
             }
-            self.last_visible_sessions = on_screen;
         }
         self.sync_pty_terminals();
         self.sync_terminal_streams(focused);

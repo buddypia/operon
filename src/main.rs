@@ -285,7 +285,7 @@ fn cached_system_font(
         .as_deref()
 }
 
-fn configure_macos_fonts(ctx: &egui::Context, terminal_font: TerminalFont) {
+fn build_macos_font_definitions(terminal_font: TerminalFont) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
 
     // These copies are bundled so a Finder-launched app has the same readable
@@ -357,6 +357,25 @@ fn configure_macos_fonts(ctx: &egui::Context, terminal_font: TerminalFont) {
         // Apple Symbols is intentionally retained only as a final icon fallback.
         *fonts_in_family = proportional_ui_font_chain();
     }
+    fonts
+}
+
+fn configure_macos_fonts(ctx: &egui::Context, terminal_font: TerminalFont) {
+    static FONT_DEFS_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Vec<(TerminalFont, egui::FontDefinitions)>>,
+    > = std::sync::OnceLock::new();
+    let cache = FONT_DEFS_CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let fonts = if let Ok(mut guard) = cache.lock() {
+        if let Some((_, defs)) = guard.iter().find(|(f, _)| *f == terminal_font) {
+            defs.clone()
+        } else {
+            let defs = build_macos_font_definitions(terminal_font);
+            guard.push((terminal_font, defs.clone()));
+            defs
+        }
+    } else {
+        build_macos_font_definitions(terminal_font)
+    };
     ctx.set_fonts(fonts);
 }
 

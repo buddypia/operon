@@ -30,13 +30,15 @@ pub(crate) fn build_file_tree(paths: &[PathBuf]) -> Vec<FileTreeNode> {
                 name,
                 path: path.clone(),
                 children: Vec::new(),
+                subtree_hash: 0,
             });
             level.len() - 1
         };
         insert(&mut level[index].children, &path, components);
     }
 
-    fn sort(level: &mut Vec<FileTreeNode>) {
+    fn sort_and_hash(level: &mut Vec<FileTreeNode>) {
+        use std::hash::{Hash, Hasher};
         level.sort_by(|left, right| {
             right
                 .is_directory()
@@ -44,7 +46,15 @@ pub(crate) fn build_file_tree(paths: &[PathBuf]) -> Vec<FileTreeNode> {
                 .then_with(|| left.name.cmp(&right.name))
         });
         for node in level {
-            sort(&mut node.children);
+            sort_and_hash(&mut node.children);
+            let mut h = FastHasher::new();
+            node.name.hash(&mut h);
+            h.write(node.path.as_os_str().as_encoded_bytes());
+            node.children.len().hash(&mut h);
+            for child in &node.children {
+                child.subtree_hash.hash(&mut h);
+            }
+            node.subtree_hash = h.finish();
         }
     }
 
@@ -52,7 +62,7 @@ pub(crate) fn build_file_tree(paths: &[PathBuf]) -> Vec<FileTreeNode> {
     for path in paths {
         insert(&mut roots, Path::new(""), path.components());
     }
-    sort(&mut roots);
+    sort_and_hash(&mut roots);
     roots
 }
 

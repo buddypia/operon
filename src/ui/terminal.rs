@@ -22,23 +22,24 @@ pub(crate) fn terminal_ansi_color(index: u8, bright: bool, palette: &Palette) ->
     table[usize::from(index.min(7))]
 }
 
+const ANSI_256_CUBE: [[u8; 3]; 216] = {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let mut table = [[0u8; 3]; 216];
+    let mut i = 0usize;
+    while i < 216 {
+        table[i] = [LEVELS[i / 36], LEVELS[(i / 6) % 6], LEVELS[i % 6]];
+        i += 1;
+    }
+    table
+};
+
 pub(crate) fn terminal_ansi_256_color(index: u8, palette: &Palette) -> Color32 {
     match index {
         0..=7 => terminal_ansi_color(index, false, palette),
         8..=15 => terminal_ansi_color(index - 8, true, palette),
         16..=231 => {
-            let value = index - 16;
-            let red = value / 36;
-            let green = (value / 6) % 6;
-            let blue = value % 6;
-            let level = |component: u8| {
-                if component == 0 {
-                    0
-                } else {
-                    55 + component * 40
-                }
-            };
-            Color32::from_rgb(level(red), level(green), level(blue))
+            let [r, g, b] = ANSI_256_CUBE[usize::from(index - 16)];
+            Color32::from_rgb(r, g, b)
         }
         _ => {
             // The 24-step grey ramp is the one part of the 256-colour space
@@ -215,8 +216,123 @@ pub(crate) fn apply_terminal_sgr(
     style: &mut TerminalTextStyle,
     palette: &Palette,
 ) {
-    if parameters.is_empty() {
+    let bytes = parameters.as_bytes();
+    if bytes.is_empty() || bytes == b"0" {
         *style = TerminalTextStyle::default();
+        return;
+    }
+    if !bytes.contains(&b':') {
+        #[derive(Clone, Copy)]
+        enum ExtState {
+            None,
+            NeedMode(u8),
+            Need256(u8),
+            NeedRgbR(u8),
+            NeedRgbG(u8, u8),
+            NeedRgbB(u8, u8, u8),
+        }
+        let mut ext = ExtState::None;
+        let mut i = 0usize;
+        loop {
+            let start = i;
+            let mut val: u32 = 0;
+            let mut valid = true;
+            if i < bytes.len() && bytes[i] == b'+' {
+                // Match `str::parse::<u16>()`: a leading '+' requires at least one digit.
+                i += 1;
+                if i >= bytes.len() || bytes[i] == b';' {
+                    valid = false;
+                }
+            }
+            while i < bytes.len() && bytes[i] != b';' {
+                let b = bytes[i];
+                if b.is_ascii_digit() {
+                    if valid {
+                        val = val * 10 + u32::from(b - b'0');
+                        if val > u32::from(u16::MAX) {
+                            valid = false;
+                        }
+                    }
+                } else {
+                    valid = false;
+                }
+                i += 1;
+            }
+            if valid {
+                let num = if i == start { 0u16 } else { val as u16 };
+                let mut reprocess = false;
+                match ext {
+                    ExtState::None => reprocess = true,
+                    ExtState::NeedMode(kind) => match num {
+                        5 => ext = ExtState::Need256(kind),
+                        2 => ext = ExtState::NeedRgbR(kind),
+                        _ => {
+                            ext = ExtState::None;
+                            reprocess = true;
+                        }
+                    },
+                    ExtState::Need256(kind) => {
+                        let color = terminal_ansi_256_color(num.min(255) as u8, palette);
+                        if kind == 38 {
+                            style.foreground = Some(color);
+                        } else if kind == 48 {
+                            style.background = Some(color);
+                        }
+                        ext = ExtState::None;
+                    }
+                    ExtState::NeedRgbR(kind) => {
+                        ext = ExtState::NeedRgbG(kind, num.min(255) as u8);
+                    }
+                    ExtState::NeedRgbG(kind, r) => {
+                        ext = ExtState::NeedRgbB(kind, r, num.min(255) as u8);
+                    }
+                    ExtState::NeedRgbB(kind, r, g) => {
+                        let color = Color32::from_rgb(r, g, num.min(255) as u8);
+                        if kind == 38 {
+                            style.foreground = Some(color);
+                        } else if kind == 48 {
+                            style.background = Some(color);
+                        }
+                        ext = ExtState::None;
+                    }
+                }
+                if reprocess {
+                    match num {
+                        0 => *style = TerminalTextStyle::default(),
+                        1 => style.bright = true,
+                        7 => style.inverse = true,
+                        22 => style.bright = false,
+                        27 => style.inverse = false,
+                        30..=37 => {
+                            style.foreground =
+                                Some(terminal_ansi_color((num - 30) as u8, false, palette))
+                        }
+                        38 => ext = ExtState::NeedMode(38),
+                        39 => style.foreground = None,
+                        40..=47 => {
+                            style.background =
+                                Some(terminal_ansi_color((num - 40) as u8, false, palette))
+                        }
+                        48 => ext = ExtState::NeedMode(48),
+                        49 => style.background = None,
+                        58 => ext = ExtState::NeedMode(58),
+                        90..=97 => {
+                            style.foreground =
+                                Some(terminal_ansi_color((num - 90) as u8, true, palette))
+                        }
+                        100..=107 => {
+                            style.background =
+                                Some(terminal_ansi_color((num - 100) as u8, true, palette))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            i += 1; // skip ';'
+        }
         return;
     }
     let mut stack = [0u16; 16];
@@ -273,7 +389,7 @@ pub(crate) fn apply_terminal_sgr(
 /// zero-width format/control codepoints, and uncomposed Hangul jungseong/jongseong
 /// have `terminal_character_columns(c) == 0` yet would render with non-zero
 /// advance in `egui`'s non-GSUB shaper.
-fn is_drawable_terminal_char(character: char) -> bool {
+pub(crate) fn is_drawable_terminal_char(character: char) -> bool {
     terminal_character_columns(character) > 0
         || matches!(character as u32, 0x0300..=0x036F | 0x3099..=0x309A)
 }
@@ -283,6 +399,10 @@ fn is_drawable_terminal_char(character: char) -> bool {
 /// zero-width, so drawn as they are only the leading consonant shows.
 pub(crate) fn compose_hangul(text: &str) -> Cow<'_, str> {
     const BASE: u32 = 0xAC00;
+    // Every code point in U+1161..=U+11C2 encodes in UTF-8 with lead byte 0xE1.
+    if text.is_ascii() || !text.as_bytes().contains(&0xE1) {
+        return Cow::Borrowed(text);
+    }
     let jamo =
         |c: char, first: u32, count: u32| (c as u32).checked_sub(first).filter(|i| *i < count);
     if !text.chars().any(|c| ('\u{1161}'..='\u{11C2}').contains(&c)) {
@@ -381,25 +501,66 @@ fn append_terminal_verbatim(job: &mut LayoutJob, text: &str, format: TextFormat)
     }
 }
 
-pub(crate) fn append_terminal_text(
+#[inline]
+fn resolve_terminal_colors(style: TerminalTextStyle, palette: &Palette) -> (Color32, Color32) {
+    let foreground = style.foreground.unwrap_or(if style.bright {
+        palette.ansi_bright[7]
+    } else {
+        palette.terminal_fg
+    });
+    if style.inverse {
+        (style.background.unwrap_or(palette.terminal_bg), foreground)
+    } else {
+        (foreground, style.background.unwrap_or(Color32::TRANSPARENT))
+    }
+}
+
+#[inline]
+fn append_terminal_text_fast(
     job: &mut LayoutJob,
     text: &str,
+    all_printable_ascii: bool,
     style: TerminalTextStyle,
     palette: &Palette,
 ) {
     if text.is_empty() {
         return;
     }
-    let foreground = style.foreground.unwrap_or(if style.bright {
-        palette.ansi_bright[7]
-    } else {
-        palette.terminal_fg
-    });
-    let (color, background) = if style.inverse {
-        (style.background.unwrap_or(palette.terminal_bg), foreground)
-    } else {
-        (foreground, style.background.unwrap_or(Color32::TRANSPARENT))
-    };
+    let (color, background) = resolve_terminal_colors(style, palette);
+    if all_printable_ascii {
+        let base_offset = job.text.len();
+        let covered = job
+            .sections
+            .last()
+            .is_none_or(|section| section.byte_range.end.0 == base_offset);
+        if covered {
+            job.text.push_str(text);
+            let end = egui::text::ByteIndex(job.text.len());
+            if let Some(last) = job.sections.last_mut() {
+                if last.format.color == color
+                    && last.format.background == background
+                    && last.format.font_id == FontId::monospace(MONOSPACE_SIZE)
+                    && !last.format.italics
+                    && last.format.underline == egui::Stroke::NONE
+                    && last.format.strikethrough == egui::Stroke::NONE
+                {
+                    last.byte_range.end = end;
+                    return;
+                }
+            }
+            job.sections.push(egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: egui::text::ByteIndex(base_offset)..end,
+                format: TextFormat {
+                    font_id: FontId::monospace(MONOSPACE_SIZE),
+                    color,
+                    background,
+                    ..Default::default()
+                },
+            });
+            return;
+        }
+    }
     append_terminal_verbatim(
         job,
         text,
@@ -422,45 +583,80 @@ pub(crate) fn append_terminal_line(
     palette: &Palette,
 ) -> TerminalTextStyle {
     let bytes = line.as_bytes();
+    let len = bytes.len();
     let mut text_start = 0;
     let mut index = 0;
+    let mut run_printable_ascii = true;
 
-    while index < bytes.len() {
-        let Some(esc_offset) = bytes[index..].iter().position(|&byte| byte == 0x1b) else {
-            break;
-        };
-        let esc_index = index + esc_offset;
-        if bytes.get(esc_index + 1) == Some(&b'[') {
+    while index < len {
+        let b = bytes[index];
+        if b != 0x1b {
+            if !(0x20..0x7f).contains(&b) {
+                run_printable_ascii = false;
+            }
+            index += 1;
+            continue;
+        }
+        let esc_index = index;
+        if esc_index + 1 < len && bytes[esc_index + 1] == b'[' {
             let sequence_start = esc_index + 2;
-            let Some(offset) = bytes[sequence_start..]
-                .iter()
-                .position(|byte| (0x40..=0x7e).contains(byte))
-            else {
+            let mut sequence_end = sequence_start;
+            while sequence_end < len && !(0x40..=0x7e).contains(&bytes[sequence_end]) {
+                sequence_end += 1;
+            }
+            if sequence_end >= len {
+                run_printable_ascii = false;
                 break;
-            };
-            let sequence_end = sequence_start + offset;
-            append_terminal_text(job, &line[text_start..esc_index], style, palette);
+            }
+            if esc_index > text_start {
+                append_terminal_text_fast(
+                    job,
+                    &line[text_start..esc_index],
+                    run_printable_ascii,
+                    style,
+                    palette,
+                );
+            }
             if bytes[sequence_end] == b'm' {
                 apply_terminal_sgr(&line[sequence_start..sequence_end], &mut style, palette);
             }
             index = sequence_end + 1;
             text_start = index;
-        } else if bytes.get(esc_index + 1) == Some(&b']') {
+            run_printable_ascii = true;
+        } else if esc_index + 1 < len && bytes[esc_index + 1] == b']' {
             // OSC: a hyperlink (`ESC ]8;;URL ESC \`), a window title, and the
             // like. None of it is text. Dropping only the `ESC` left
             // `]8;id=…;https://…\` on screen beside the link's own label.
-            append_terminal_text(job, &line[text_start..esc_index], style, palette);
+            if esc_index > text_start {
+                append_terminal_text_fast(
+                    job,
+                    &line[text_start..esc_index],
+                    run_printable_ascii,
+                    style,
+                    palette,
+                );
+            }
             let Some(end) = crate::util::operating_system_command_end(bytes, esc_index + 2) else {
                 // Cut off by the end of the line: the rest is not text either.
                 return style;
             };
             index = end;
             text_start = index;
+            run_printable_ascii = true;
         } else {
+            run_printable_ascii = false;
             index = esc_index + 1;
         }
     }
-    append_terminal_text(job, &line[text_start..], style, palette);
+    if text_start < len {
+        append_terminal_text_fast(
+            job,
+            &line[text_start..],
+            run_printable_ascii,
+            style,
+            palette,
+        );
+    }
     style
 }
 
@@ -534,21 +730,109 @@ pub(crate) fn terminal_hyperlinks(line: &str) -> Vec<TerminalTarget> {
     links
 }
 
+fn layout_terminal_chunk(
+    chunk: &str,
+    mut style: TerminalTextStyle,
+    palette: &Palette,
+) -> (Vec<LayoutJob>, TerminalTextStyle) {
+    let mut jobs = Vec::with_capacity(chunk.len() / 64 + 1);
+    for raw_line in chunk.split('\n') {
+        let line = clean_terminal_line(raw_line);
+        let mut job = LayoutJob::default();
+        if line.len() > 32 {
+            job.text.reserve(line.len() / 2);
+            job.sections.reserve(8);
+        }
+        style = append_terminal_line(&mut job, &line, style, palette);
+        jobs.push(job);
+    }
+    (jobs, style)
+}
+
 /// One layout job per captured line. The terminal pane draws thousands of
 /// lines, and egui lays out a whole job even where it is scrolled out of sight,
 /// so the buffer is split at the line the viewport can skip rather than handed
 /// over as one long block of text.
 pub(crate) fn terminal_line_layouts(output: &str, palette: &Palette) -> Vec<LayoutJob> {
-    let mut style = TerminalTextStyle::default();
-    output
-        .split('\n')
-        .map(|raw_line| {
-            let line = clean_terminal_line(raw_line);
-            let mut job = LayoutJob::default();
-            style = append_terminal_line(&mut job, &line, style, palette);
-            job
-        })
-        .collect()
+    let threads = if output.len() >= 64 * 1024 {
+        std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1)
+            .min(8)
+    } else {
+        1
+    };
+    if threads <= 1 {
+        return layout_terminal_chunk(output, TerminalTextStyle::default(), palette).0;
+    }
+
+    let bytes = output.as_bytes();
+    let mut splits = Vec::with_capacity(threads + 1);
+    splits.push(0usize);
+    for t in 1..threads {
+        let target = output.len() * t / threads;
+        let Some(&prev) = splits.last() else { break };
+        if target <= prev {
+            continue;
+        }
+        if let Some(rel) = bytes[target..].iter().position(|&b| b == b'\n') {
+            let cut = target + rel + 1;
+            if cut < output.len() && cut > prev {
+                splits.push(cut);
+            }
+        }
+    }
+    splits.push(output.len());
+    if splits.len() <= 2 {
+        return layout_terminal_chunk(output, TerminalTextStyle::default(), palette).0;
+    }
+
+    let chunk_count = splits.len() - 1;
+    let mut slices = Vec::with_capacity(chunk_count);
+    for idx in 0..chunk_count {
+        let start = splits[idx];
+        let end = splits[idx + 1];
+        // Every non-final chunk ends right after `\n`; strip that single
+        // delimiter so concatenating `split('\n')` across chunks matches
+        // `output.split('\n')` identically.
+        let slice = if idx + 1 < chunk_count {
+            &output[start..end - 1]
+        } else {
+            &output[start..end]
+        };
+        slices.push(slice);
+    }
+
+    let mut results: Vec<(Vec<LayoutJob>, TerminalTextStyle)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = slices
+            .iter()
+            .copied()
+            .map(|slice| {
+                scope.spawn(move || {
+                    layout_terminal_chunk(slice, TerminalTextStyle::default(), palette)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+
+    let mut total_lines = 0usize;
+    let mut carry = TerminalTextStyle::default();
+    for idx in 0..chunk_count {
+        if idx > 0 && carry != TerminalTextStyle::default() {
+            results[idx] = layout_terminal_chunk(slices[idx], carry, palette);
+        }
+        total_lines += results[idx].0.len();
+        carry = results[idx].1;
+    }
+    let mut out = Vec::with_capacity(total_lines);
+    for (jobs, _) in results {
+        out.extend(jobs);
+    }
+    out
 }
 
 static NEXT_TERMINAL_LINE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -651,25 +935,26 @@ pub(crate) fn terminal_line_layouts_incremental(
         .filter(|prev| prev.theme == theme)
         .map(|prev| prev.lines.as_slice());
 
-    let mut cleaned = Vec::with_capacity(prev_lines.map_or(64, |p| p.len()));
-    for raw_line in output.split('\n') {
-        let clean = clean_terminal_line(raw_line);
-        let hash = hash_clean_line(&clean);
-        cleaned.push((clean, hash));
-    }
-
     let mut shift: usize = 0;
     if let Some(prev) = prev_lines {
-        if let Some((anchor_idx, (anchor_str, anchor_hash))) = cleaned
-            .iter()
-            .take(32)
-            .enumerate()
-            .find(|(_, (line, _))| !line.is_empty())
-            .or_else(|| cleaned.first().map(|entry| (0, entry)))
-        {
-            if !prev.get(anchor_idx).is_some_and(|entry| {
-                entry.raw_hash == *anchor_hash && entry.raw.as_ref() == anchor_str.as_ref()
-            }) {
+        let mut first_line: Option<(usize, Cow<'_, str>)> = None;
+        let mut anchor: Option<(usize, Cow<'_, str>)> = None;
+        for (idx, raw_line) in output.split('\n').take(32).enumerate() {
+            let clean = clean_terminal_line(raw_line);
+            if idx == 0 {
+                first_line = Some((0, clean.clone()));
+            }
+            if !clean.is_empty() {
+                anchor = Some((idx, clean));
+                break;
+            }
+        }
+        if let Some((anchor_idx, anchor_str)) = anchor.or(first_line) {
+            if !prev
+                .get(anchor_idx)
+                .is_some_and(|entry| entry.raw.as_ref() == anchor_str.as_ref())
+            {
+                let anchor_hash = hash_clean_line(&anchor_str);
                 let search_end = prev.len().min(anchor_idx.saturating_add(1024));
                 for (cand, entry) in prev
                     .iter()
@@ -677,7 +962,7 @@ pub(crate) fn terminal_line_layouts_incremental(
                     .take(search_end)
                     .skip(anchor_idx + 1)
                 {
-                    if entry.raw_hash == *anchor_hash && entry.raw.as_ref() == anchor_str.as_ref() {
+                    if entry.raw_hash == anchor_hash && entry.raw.as_ref() == anchor_str.as_ref() {
                         shift = cand - anchor_idx;
                         break;
                     }
@@ -686,48 +971,54 @@ pub(crate) fn terminal_line_layouts_incremental(
         }
     }
 
-    let mut next_lines = Vec::with_capacity(cleaned.len());
-    let mut jobs = Vec::with_capacity(cleaned.len());
-    let mut line_ids = Vec::with_capacity(cleaned.len());
+    let est_lines = prev_lines.map_or(64, |p| p.len());
+    let mut next_lines = Vec::with_capacity(est_lines);
+    let mut jobs = Vec::with_capacity(est_lines);
+    let mut line_ids = Vec::with_capacity(est_lines);
     let mut dirty_lines = Vec::new();
     #[cfg(test)]
     let mut parsed_lines = 0;
     let mut style = TerminalTextStyle::default();
     let mut running_offset = shift as isize;
 
-    for (idx, (clean_line, raw_hash)) in cleaned.into_iter().enumerate() {
-        let same_shifted_slot = prev_lines
-            .and_then(|prev| prev.get(idx.saturating_add(shift)))
-            .is_some_and(|entry| {
-                entry.raw_hash == raw_hash && entry.raw.as_ref() == clean_line.as_ref()
-            });
+    for (idx, raw_line) in output.split('\n').enumerate() {
+        let clean_line = clean_terminal_line(raw_line);
+        let clean_ref = clean_line.as_ref();
+        let mut lazy_hash: Option<u64> = None;
+        let mut get_hash = || *lazy_hash.get_or_insert_with(|| hash_clean_line(clean_ref));
 
         let matched = prev_lines.and_then(|prev| {
-            let matches_entry = |entry: &CachedTerminalLine| {
-                entry.style_in == style
-                    && entry.raw_hash == raw_hash
-                    && entry.raw.as_ref() == clean_line.as_ref()
-            };
             let shifted_idx = idx.checked_add_signed(running_offset);
             if let Some(cand) = shifted_idx {
-                if let Some(entry) = prev.get(cand).filter(|e| matches_entry(e)) {
+                if let Some(entry) = prev
+                    .get(cand)
+                    .filter(|e| e.style_in == style && e.raw.as_ref() == clean_ref)
+                {
                     return Some((cand, entry));
                 }
             }
             if running_offset != 0 {
-                if let Some(entry) = prev.get(idx).filter(|e| matches_entry(e)) {
+                if let Some(entry) = prev
+                    .get(idx)
+                    .filter(|e| e.style_in == style && e.raw.as_ref() == clean_ref)
+                {
                     return Some((idx, entry));
                 }
             }
+            let h = get_hash();
             let base = shifted_idx.unwrap_or(idx);
             for delta in 1..=8_usize {
                 if let Some(cand) = base.checked_add(delta) {
-                    if let Some(entry) = prev.get(cand).filter(|e| matches_entry(e)) {
+                    if let Some(entry) = prev.get(cand).filter(|e| {
+                        e.style_in == style && e.raw_hash == h && e.raw.as_ref() == clean_ref
+                    }) {
                         return Some((cand, entry));
                     }
                 }
                 if let Some(cand) = base.checked_sub(delta) {
-                    if let Some(entry) = prev.get(cand).filter(|e| matches_entry(e)) {
+                    if let Some(entry) = prev.get(cand).filter(|e| {
+                        e.style_in == style && e.raw_hash == h && e.raw.as_ref() == clean_ref
+                    }) {
                         return Some((cand, entry));
                     }
                 }
@@ -736,6 +1027,10 @@ pub(crate) fn terminal_line_layouts_incremental(
         });
 
         if let Some((matched_idx, entry)) = matched {
+            let same_shifted_slot = matched_idx == idx.saturating_add(shift)
+                || prev_lines
+                    .and_then(|prev| prev.get(idx.saturating_add(shift)))
+                    .is_some_and(|e| e.raw.as_ref() == clean_ref);
             running_offset = matched_idx as isize - idx as isize;
             if !same_shifted_slot {
                 dirty_lines.push(idx);
@@ -745,9 +1040,10 @@ pub(crate) fn terminal_line_layouts_incremental(
             jobs.push(entry.job.clone());
             next_lines.push(Arc::clone(entry));
         } else {
+            let raw_hash = get_hash();
             let style_in = style;
             let mut job = LayoutJob::default();
-            let style_out = append_terminal_line(&mut job, &clean_line, style_in, palette);
+            let style_out = append_terminal_line(&mut job, clean_ref, style_in, palette);
             style = style_out;
             let line_id = next_terminal_line_id();
             #[cfg(test)]
@@ -1782,64 +2078,185 @@ pub(crate) fn terminal_search_matches(lines: &[LayoutJob], query: &str) -> Vec<T
     search_terminal_lines(lines.iter().map(|line| line.text.as_str()), query)
 }
 
-pub(crate) fn search_terminal_lines<'a>(
-    lines: impl Iterator<Item = &'a str>,
-    query: &str,
-) -> Vec<TerminalMatch> {
-    let query = &*compose_hangul(query);
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let needle_bytes = query.as_bytes();
-    let needle_len = needle_bytes.len();
-    let needle_columns = terminal_display_columns(query);
-    let b0 = needle_bytes[0];
-    let b0_lower = b0.to_ascii_lowercase();
-    let is_ascii_alpha = b0.is_ascii_alphabetic();
-    let mut matches = Vec::new();
+pub(crate) struct PreparedTerminalNeedle {
+    needle: String,
+    needle_columns: usize,
+    needle_is_ascii: bool,
+    b0: u8,
+    b0_lower: u8,
+    is_ascii_alpha: bool,
+    last_b: u8,
+    last_b_lower: u8,
+    last_is_ascii_alpha: bool,
+    bmh_skip: [usize; 256],
+}
 
-    for (index, line) in lines.enumerate() {
-        let line = compose_hangul(line);
-        let line_bytes = line.as_bytes();
+impl PreparedTerminalNeedle {
+    pub(crate) fn new(query: &str) -> Option<Self> {
+        let needle = compose_hangul(query).into_owned();
+        if needle.is_empty() {
+            return None;
+        }
+        let bytes = needle.as_bytes();
+        let needle_len = bytes.len();
+        let b0 = bytes[0];
+        let last_b = bytes[needle_len - 1];
+        let needle_columns = terminal_display_columns(&needle);
+        let mut bmh_skip = [needle_len; 256];
+        for (i, &b) in bytes[..needle_len - 1].iter().enumerate() {
+            let shift = needle_len - 1 - i;
+            if b.is_ascii_alphabetic() {
+                bmh_skip[usize::from(b.to_ascii_lowercase())] = shift;
+                bmh_skip[usize::from(b.to_ascii_uppercase())] = shift;
+            } else {
+                bmh_skip[usize::from(b)] = shift;
+            }
+        }
+        Some(Self {
+            needle_is_ascii: needle.is_ascii(),
+            needle,
+            needle_columns,
+            b0,
+            b0_lower: b0.to_ascii_lowercase(),
+            is_ascii_alpha: b0.is_ascii_alphabetic(),
+            last_b,
+            last_b_lower: last_b.to_ascii_lowercase(),
+            last_is_ascii_alpha: last_b.is_ascii_alphabetic(),
+            bmh_skip,
+        })
+    }
+
+    /// Appends matches on `line` (at `line_index`) into `matches`.
+    /// Returns `true` if `TERMINAL_SEARCH_MAX_MATCHES` was reached.
+    pub(crate) fn search_line(
+        &self,
+        line_index: usize,
+        line: &str,
+        matches: &mut Vec<TerminalMatch>,
+    ) -> bool {
+        let needle_bytes = self.needle.as_bytes();
+        let needle_len = needle_bytes.len();
+        if line.len() < needle_len {
+            return false;
+        }
+        // `compose_hangul` only touches 3-byte UTF-8 sequences beginning with
+        // `0xE1` (Hangul Jamo U+1100..=U+11C2) and never introduces, removes,
+        // or splits ASCII bytes. For ASCII needles we can scan raw bytes directly
+        // and only compose Hangul when an actual match is found on a line with `0xE1`.
+        let composed: Cow<'_, str> = if self.needle_is_ascii {
+            Cow::Borrowed(line)
+        } else {
+            compose_hangul(line)
+        };
+        let line_bytes = composed.as_bytes();
         if line_bytes.len() < needle_len {
-            continue;
+            return false;
         }
         let max_start = line_bytes.len() - needle_len;
+        let last_offset = needle_len - 1;
         let mut pos = 0usize;
         let mut col_cursor = 0usize;
         let mut col_at_cursor = 0usize;
 
+        if needle_len >= 3 {
+            while pos <= max_start {
+                let lb = line_bytes[pos + last_offset];
+                let last_ok = if self.last_is_ascii_alpha {
+                    (lb | 0x20) == self.last_b_lower
+                } else {
+                    lb == self.last_b
+                };
+                if last_ok && line_bytes[pos..pos + needle_len].eq_ignore_ascii_case(needle_bytes) {
+                    if pos > col_cursor {
+                        let gap = &line_bytes[col_cursor..pos];
+                        col_at_cursor += if gap.iter().all(|&b| (0x20..0x7f).contains(&b)) {
+                            pos - col_cursor
+                        } else {
+                            terminal_display_columns(&compose_hangul(&composed[col_cursor..pos]))
+                        };
+                    }
+                    matches.push(TerminalMatch {
+                        line: line_index,
+                        column: col_at_cursor,
+                        columns: self.needle_columns,
+                    });
+                    if matches.len() >= TERMINAL_SEARCH_MAX_MATCHES {
+                        return true;
+                    }
+                    col_at_cursor += self.needle_columns;
+                    pos += needle_len;
+                    col_cursor = pos;
+                } else {
+                    pos += self.bmh_skip[usize::from(lb)];
+                }
+            }
+            return false;
+        }
+
         while pos <= max_start {
-            let found_rel = if is_ascii_alpha {
+            let found_rel = if self.is_ascii_alpha {
                 line_bytes[pos..=max_start]
                     .iter()
-                    .position(|&b| (b | 0x20) == b0_lower)
+                    .position(|&b| (b | 0x20) == self.b0_lower)
             } else {
-                line_bytes[pos..=max_start].iter().position(|&b| b == b0)
+                line_bytes[pos..=max_start]
+                    .iter()
+                    .position(|&b| b == self.b0)
             };
             let Some(rel) = found_rel else {
                 break;
             };
             let cand = pos + rel;
-            if line_bytes[cand..cand + needle_len].eq_ignore_ascii_case(needle_bytes) {
+            let last_ok = if last_offset == 0 {
+                true
+            } else {
+                let lb = line_bytes[cand + last_offset];
+                if self.last_is_ascii_alpha {
+                    (lb | 0x20) == self.last_b_lower
+                } else {
+                    lb == self.last_b
+                }
+            };
+            if last_ok && line_bytes[cand..cand + needle_len].eq_ignore_ascii_case(needle_bytes) {
                 if cand > col_cursor {
-                    col_at_cursor += terminal_display_columns(&line[col_cursor..cand]);
+                    let gap = &line_bytes[col_cursor..cand];
+                    col_at_cursor += if gap.iter().all(|&b| (0x20..0x7f).contains(&b)) {
+                        cand - col_cursor
+                    } else {
+                        terminal_display_columns(&compose_hangul(&composed[col_cursor..cand]))
+                    };
                 }
                 matches.push(TerminalMatch {
-                    line: index,
+                    line: line_index,
                     column: col_at_cursor,
-                    columns: needle_columns,
+                    columns: self.needle_columns,
                 });
                 if matches.len() >= TERMINAL_SEARCH_MAX_MATCHES {
-                    return matches;
+                    return true;
                 }
                 // Occurrences do not overlap: the next one starts after this one.
-                col_at_cursor += needle_columns;
+                col_at_cursor += self.needle_columns;
                 pos = cand + needle_len;
                 col_cursor = pos;
             } else {
                 pos = cand + 1;
             }
+        }
+        false
+    }
+}
+
+pub(crate) fn search_terminal_lines<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    query: &str,
+) -> Vec<TerminalMatch> {
+    let Some(needle) = PreparedTerminalNeedle::new(query) else {
+        return Vec::new();
+    };
+    let mut matches = Vec::new();
+    for (index, line) in lines.enumerate() {
+        if needle.search_line(index, line, &mut matches) {
+            return matches;
         }
     }
     matches
@@ -2047,43 +2464,89 @@ pub(crate) struct TerminalTarget {
 /// and opens nothing when clicked, which is worse than missing one — so a token
 /// with no extension is not a path here, even though plenty of real paths have
 /// none.
+const PATH_BYTE_TABLE: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        let ch = b as u8;
+        table[b] = ch.is_ascii_alphanumeric()
+            || matches!(ch, b'.' | b'/' | b'_' | b'-' | b':' | b'~' | b'+');
+        b += 1;
+    }
+    table
+};
+
 pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
     let bytes = text.as_bytes();
+    let len = bytes.len();
     let mut targets = Vec::new();
     let mut byte_index = 0usize;
     let mut col_cursor = 0usize;
     let mut col_at_cursor = 0usize;
+    let mut ascii_prefix = true;
 
-    while byte_index < bytes.len() {
+    let advance_col = |target_byte: usize,
+                       col_cursor: &mut usize,
+                       col_at_cursor: &mut usize,
+                       ascii_prefix: bool| {
+        if target_byte > *col_cursor {
+            *col_at_cursor += if ascii_prefix {
+                target_byte - *col_cursor
+            } else {
+                terminal_display_columns(&text[*col_cursor..target_byte])
+            };
+            *col_cursor = target_byte;
+        }
+    };
+
+    while byte_index < len {
         let byte = bytes[byte_index];
-        if byte >= 0x80 {
-            while byte_index < bytes.len() && bytes[byte_index] >= 0x80 {
+        if !(0x20..0x7f).contains(&byte) {
+            ascii_prefix = false;
+            byte_index += 1;
+            while byte_index < len && bytes[byte_index] >= 0x80 {
                 byte_index += 1;
             }
             continue;
         }
-        if matches!(byte, b'h' | b'f') {
+        if !PATH_BYTE_TABLE[usize::from(byte)] {
+            byte_index += 1;
+            continue;
+        }
+        // `byte` starts a path-byte run (since every previous non-path byte was skipped
+        // and each matched run advances `byte_index` past its end).
+        let prev_is_path = byte_index > 0 && PATH_BYTE_TABLE[usize::from(bytes[byte_index - 1])];
+        if !prev_is_path && matches!(byte, b'h' | b'f') {
             if let Some(end) = url_end(text, byte_index) {
                 let raw = &text[byte_index..end];
                 let trimmed = trim_trailing_punctuation(raw);
                 if !trimmed.is_empty() {
-                    if byte_index > col_cursor {
-                        col_at_cursor += terminal_display_columns(&text[col_cursor..byte_index]);
-                        col_cursor = byte_index;
-                    }
+                    advance_col(
+                        byte_index,
+                        &mut col_cursor,
+                        &mut col_at_cursor,
+                        ascii_prefix,
+                    );
+                    let cols = if ascii_prefix && trimmed.bytes().all(|b| (0x20..0x7f).contains(&b))
+                    {
+                        trimmed.len()
+                    } else {
+                        ascii_prefix = false;
+                        terminal_display_columns(trimmed)
+                    };
                     if let Some(file_path) = trimmed.strip_prefix("file://") {
-                        let token = file_path.trim_end_matches([':', '.', ',', ';']);
+                        let token = trim_path_end_bytes(file_path);
                         let (path, line) =
                             split_path_and_line(token).unwrap_or((token.to_owned(), None));
                         targets.push(TerminalTarget {
                             column: col_at_cursor,
-                            columns: terminal_display_columns(trimmed),
+                            columns: cols,
                             kind: TerminalTargetKind::Path { path, line },
                         });
                     } else {
                         targets.push(TerminalTarget {
                             column: col_at_cursor,
-                            columns: terminal_display_columns(trimmed),
+                            columns: cols,
                             kind: TerminalTargetKind::Url(trimmed.to_owned()),
                         });
                     }
@@ -2092,48 +2555,75 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
                 continue;
             }
         }
-        if byte.is_ascii_alphabetic() {
-            if let Some((end, path, line)) = tool_call_target(text, byte_index) {
-                if byte_index > col_cursor {
-                    col_at_cursor += terminal_display_columns(&text[col_cursor..byte_index]);
-                    col_cursor = byte_index;
-                }
+        let mut end = byte_index;
+        let mut saw_dot = false;
+        let mut all_ident = byte.is_ascii_alphabetic();
+        while end < len {
+            let b = bytes[end];
+            if !PATH_BYTE_TABLE[usize::from(b)] {
+                break;
+            }
+            if b == b'.' {
+                saw_dot = true;
+                all_ident = false;
+            } else if all_ident && !(b.is_ascii_alphanumeric() || b == b'_') {
+                all_ident = false;
+            }
+            end += 1;
+        }
+        if all_ident && end < len && bytes[end] == b'(' {
+            if let Some((call_end, path, line)) = tool_call_target(text, byte_index) {
+                advance_col(
+                    byte_index,
+                    &mut col_cursor,
+                    &mut col_at_cursor,
+                    ascii_prefix,
+                );
+                let slice = &text[byte_index..call_end];
+                let cols = if ascii_prefix && slice.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+                    slice.len()
+                } else {
+                    ascii_prefix = false;
+                    terminal_display_columns(slice)
+                };
                 targets.push(TerminalTarget {
                     column: col_at_cursor,
-                    columns: terminal_display_columns(&text[byte_index..end]),
+                    columns: cols,
                     kind: TerminalTargetKind::Path { path, line },
                 });
-                byte_index = end;
+                byte_index = call_end;
                 continue;
             }
         }
-        if !is_path_byte(byte) || (byte_index > 0 && is_path_byte(bytes[byte_index - 1])) {
-            byte_index += 1;
-            continue;
-        }
-        let mut end = byte_index;
-        while end < bytes.len() && is_path_byte(bytes[end]) {
-            end += 1;
-        }
-        let raw = &text[byte_index..end];
-        // A panic prints the location followed by a colon, and that last
-        // colon belongs to the
-        // sentence rather than to the path.
-        let token = raw.trim_end_matches([':', '.', ',', ';']);
-        if let Some((path, line)) = split_path_and_line(token) {
-            if byte_index > col_cursor {
-                col_at_cursor += terminal_display_columns(&text[col_cursor..byte_index]);
-                col_cursor = byte_index;
+        if saw_dot && !prev_is_path {
+            let token = trim_path_end_bytes(&text[byte_index..end]);
+            if let Some((path, line)) = split_path_and_line(token) {
+                advance_col(
+                    byte_index,
+                    &mut col_cursor,
+                    &mut col_at_cursor,
+                    ascii_prefix,
+                );
+                targets.push(TerminalTarget {
+                    column: col_at_cursor,
+                    columns: token.len(),
+                    kind: TerminalTargetKind::Path { path, line },
+                });
             }
-            targets.push(TerminalTarget {
-                column: col_at_cursor,
-                columns: terminal_display_columns(token),
-                kind: TerminalTargetKind::Path { path, line },
-            });
         }
         byte_index = end;
     }
     targets
+}
+
+#[inline]
+fn trim_path_end_bytes(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && matches!(bytes[end - 1], b':' | b'.' | b',' | b';') {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// Detect a tool invocation like `Read(path)` or `Edit("path:line")` common in agent CLIs.
@@ -2185,42 +2675,59 @@ fn tool_call_target(text: &str, index: usize) -> Option<(usize, String, Option<u
     Some((paren_end + 1, path, line))
 }
 
-fn is_path_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'/' | b'_' | b'-' | b':' | b'~' | b'+')
-}
-
 fn url_end(text: &str, index: usize) -> Option<usize> {
     let bytes = text.as_bytes();
-    let rest = &text[index..];
-    for scheme in ["https://", "http://", "file://"] {
-        if !rest.starts_with(scheme) {
-            continue;
+    let rest = &bytes[index..];
+    let scheme_len = if bytes[index] == b'h' {
+        if rest.starts_with(b"https://") {
+            8
+        } else if rest.starts_with(b"http://") {
+            7
+        } else {
+            return None;
         }
-        // A bracket or a quote in front is punctuation. A path character in
-        // front means the scheme is inside some other token, and that is not a
-        // link at all.
-        if index > 0 && is_path_byte(bytes[index - 1]) {
-            continue;
-        }
-        let after_scheme = &text[index + scheme.len()..];
-        let rel_end = after_scheme
-            .char_indices()
-            .find(|&(_, ch)| ch.is_whitespace())
-            .map_or(after_scheme.len(), |(idx, _)| idx);
-        return Some(index + scheme.len() + rel_end);
+    } else if rest.starts_with(b"file://") {
+        7
+    } else {
+        return None;
+    };
+    if index > 0 && PATH_BYTE_TABLE[usize::from(bytes[index - 1])] {
+        return None;
     }
-    None
+    let mut pos = index + scheme_len;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b < 0x80 {
+            if b.is_ascii_whitespace() {
+                return Some(pos);
+            }
+            pos += 1;
+        } else {
+            let after = &text[pos..];
+            let rel_end = after
+                .char_indices()
+                .find(|&(_, ch)| ch.is_whitespace())
+                .map_or(after.len(), |(idx, _)| idx);
+            return Some(pos + rel_end);
+        }
+    }
+    Some(bytes.len())
 }
 
 /// A URL at the end of a sentence carries the sentence's punctuation, and a
 /// closing bracket belongs to whatever opened it.
 fn trim_trailing_punctuation(url: &str) -> &str {
-    url.trim_end_matches(|character| {
-        matches!(
-            character,
-            '.' | ',' | ';' | ':' | ')' | ']' | '>' | '"' | '\''
+    let bytes = url.as_bytes();
+    let mut end = bytes.len();
+    while end > 0
+        && matches!(
+            bytes[end - 1],
+            b'.' | b',' | b';' | b':' | b')' | b']' | b'>' | b'"' | b'\''
         )
-    })
+    {
+        end -= 1;
+    }
+    &url[..end]
 }
 
 /// Split a `<file>:<line>:<column>` token into the path and the line.

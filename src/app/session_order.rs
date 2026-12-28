@@ -1198,28 +1198,34 @@ impl OperonApp {
     }
 
     /// Keeps the 要対応 queue in step with the sessions, once per frame before
-    /// anything draws.
+    /// anything draws, without allocating on steady frames.
     pub(crate) fn track_attention(&mut self, now: Instant) {
-        let by_id: HashMap<Uuid, &Session> =
-            self.store.sessions.iter().map(|s| (s.id, s)).collect();
         let mut since = std::mem::take(&mut self.attention_since);
-        let before = since.len();
-        since.retain(|id, _| {
-            by_id.get(id).is_some_and(|session| {
-                self.session_in_status_group(session, SessionStatusGroup::NeedsYou)
-            })
-        });
-        let mut changed = since.len() != before;
+        let mut changed = false;
+        let mut seen = 0usize;
         for session in &self.store.sessions {
-            if !since.contains_key(&session.id)
-                && self.session_in_status_group(session, SessionStatusGroup::NeedsYou)
-            {
-                since.insert(session.id, now);
+            if self.session_in_status_group(session, SessionStatusGroup::NeedsYou) {
+                seen += 1;
+                since.entry(session.id).or_insert_with(|| {
+                    changed = true;
+                    now
+                });
+            } else if since.remove(&session.id).is_some() {
+                changed = true;
+            }
+        }
+        // Only a session removed from `store.sessions` can be left over.
+        if since.len() != seen {
+            let before = since.len();
+            since.retain(|id, _| self.store.sessions.iter().any(|s| s.id == *id));
+            if since.len() != before {
                 changed = true;
             }
         }
         self.attention_since = since;
         if changed {
+            let by_id: HashMap<Uuid, &Session> =
+                self.store.sessions.iter().map(|s| (s.id, s)).collect();
             let mut order: Vec<(Instant, Reverse<u64>, Uuid)> = self
                 .attention_since
                 .iter()

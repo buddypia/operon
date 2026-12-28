@@ -163,6 +163,92 @@ impl UnorderedHash {
     }
 }
 
+/// A `HashMap` paired with a monotonic mutation counter so frame-level caches
+/// can fingerprint large snapshots (such as 12k-file project scans) in O(1)
+/// without missing `insert`, `remove`, `clear`, or in-place `get_mut` edits.
+#[derive(Debug, Clone)]
+pub(crate) struct VersionedMap<K, V> {
+    inner: HashMap<K, V>,
+    generation: u64,
+}
+
+impl<K, V> Default for VersionedMap<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K, V> VersionedMap<K, V> {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: HashMap::new(),
+            generation: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[inline]
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    #[inline]
+    pub(crate) fn get<Q>(&self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q> + Eq + Hash,
+        Q: ?Sized + Eq + Hash,
+    {
+        self.inner.get(key)
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: std::borrow::Borrow<Q> + Eq + Hash,
+        Q: ?Sized + Eq + Hash,
+    {
+        let value = self.inner.get_mut(key)?;
+        self.generation = self.generation.wrapping_add(1);
+        Some(value)
+    }
+
+    #[inline]
+    pub(crate) fn contains_key<Q>(&self, key: &Q) -> bool
+    where
+        K: std::borrow::Borrow<Q> + Eq + Hash,
+        Q: ?Sized + Eq + Hash,
+    {
+        self.inner.contains_key(key)
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: Eq + Hash,
+    {
+        self.bump();
+        self.inner.insert(key, value)
+    }
+
+    #[inline]
+    pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q> + Eq + Hash,
+        Q: ?Sized + Eq + Hash,
+    {
+        let removed = self.inner.remove(key);
+        if removed.is_some() {
+            self.bump();
+        }
+        removed
+    }
+}
+
 pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

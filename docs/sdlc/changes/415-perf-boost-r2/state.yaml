@@ -1,0 +1,18 @@
+# Change 415. UIキャッシュ・構文ハイライト・ナレッジ・ターミナルのホットパス高速化
+
+state:
+  route: "refactor"
+  stage: "test"
+  status: "done"
+  attempts: "0 2"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "palette files-editor git-changes diff-notes terminal-pane knowledge session-column session-lifecycle project-list local-data app-shell"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

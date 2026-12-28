@@ -31,6 +31,17 @@ pub(crate) struct FileTreeRowCache {
     hits: usize,
 }
 
+/// Precompute a content fingerprint over a `FileTreeNode` forest in O(roots)
+/// using the bottom-up `subtree_hash` computed once in `build_file_tree`.
+pub(crate) fn file_tree_fingerprint(nodes: &[FileTreeNode]) -> u64 {
+    let mut h = FastHasher::new();
+    nodes.len().hash(&mut h);
+    for node in nodes {
+        node.subtree_hash.hash(&mut h);
+    }
+    h.finish()
+}
+
 impl FileTreeRowCache {
     #[cfg(test)]
     pub(crate) fn builds(&self) -> usize {
@@ -78,18 +89,10 @@ impl FileTreeRowCache {
         }
     }
 
-    fn hash_tree_nodes(nodes: &[FileTreeNode], h: &mut impl Hasher) {
-        nodes.len().hash(h);
-        for node in nodes {
-            node.name.hash(h);
-            node.path.hash(h);
-            Self::hash_tree_nodes(&node.children, h);
-        }
-    }
-
     fn ensure(
         &mut self,
         nodes: &[FileTreeNode],
+        tree_fp: Option<u64>,
         project: Uuid,
         expanded: &HashSet<(Uuid, PathBuf)>,
         badges: &HashMap<String, String>,
@@ -98,11 +101,14 @@ impl FileTreeRowCache {
         let mut h = FastHasher::new();
         project.hash(&mut h);
         force_open.hash(&mut h);
-        Self::hash_tree_nodes(nodes, &mut h);
+        let nodes_fp = tree_fp.unwrap_or_else(|| file_tree_fingerprint(nodes));
+        nodes_fp.hash(&mut h);
         let mut expanded_hash = UnorderedHash::default();
         for (pid, path) in expanded {
             if *pid == project {
-                expanded_hash.insert(path);
+                let mut eh = FastHasher::new();
+                eh.write(path.as_os_str().as_encoded_bytes());
+                expanded_hash.insert_hash(eh.finish());
             }
         }
         expanded_hash.finish(&mut h);
@@ -163,10 +169,30 @@ pub(crate) fn file_tree_rows(
     );
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn file_tree_rows_cached(
     ui: &mut egui::Ui,
     nodes: &[FileTreeNode],
+    project: Uuid,
+    expanded: &HashSet<(Uuid, PathBuf)>,
+    badges: &HashMap<String, String>,
+    active: Option<&DocumentId>,
+    force_open: bool,
+    palette: &Palette,
+    actions: &mut Vec<FileTreeAction>,
+    cache: Option<&mut FileTreeRowCache>,
+) {
+    file_tree_rows_cached_with_fp(
+        ui, nodes, None, project, expanded, badges, active, force_open, palette, actions, cache,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn file_tree_rows_cached_with_fp(
+    ui: &mut egui::Ui,
+    nodes: &[FileTreeNode],
+    tree_fp: Option<u64>,
     project: Uuid,
     expanded: &HashSet<(Uuid, PathBuf)>,
     badges: &HashMap<String, String>,
@@ -182,13 +208,39 @@ pub(crate) fn file_tree_rows_cached(
         );
         return;
     };
-    cache.ensure(nodes, project, expanded, badges, force_open);
+    cache.ensure(nodes, tree_fp, project, expanded, badges, force_open);
+    let total = cache.rows.len();
+    if total == 0 {
+        return;
+    }
     let row_height = CONTROL_HEIGHT_SMALL;
-    for entry in &cache.rows {
-        let row_rect = egui::Rect::from_min_size(
-            ui.cursor().min,
-            egui::vec2(ui.available_width(), row_height),
-        );
+    let spacing_y = ui.spacing().item_spacing.y;
+    let stride = (row_height + spacing_y).max(1.0);
+    let avail_w = ui.available_width();
+    let base_y = ui.cursor().min.y;
+    let clip = ui.clip_rect();
+
+    // Virtualize offscreen rows in O(1): every row strictly above `clip.min.y`
+    // is hidden and advances by `row_height + spacing_y`, so skip them with one
+    // top spacer. Then walk rows until the cursor passes `clip.max.y` (so the
+    // actual painted height of `paint_file_tree_entry` is always respected),
+    // and reserve one bottom spacer for the remaining hidden rows.
+    let first = if clip.min.y <= base_y {
+        0
+    } else {
+        (((clip.min.y - base_y) / stride).floor().max(0.0) as usize)
+            .saturating_sub(1)
+            .min(total)
+    };
+
+    if first > 0 {
+        let skip_h = (first as f32 * stride - spacing_y).max(0.0);
+        ui.allocate_space(egui::vec2(avail_w, skip_h));
+    }
+    let mut idx = first;
+    while idx < total && ui.cursor().min.y <= clip.max.y {
+        let entry = &cache.rows[idx];
+        let row_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(avail_w, row_height));
         if ui.is_rect_visible(row_rect) {
             paint_file_tree_entry(
                 ui,
@@ -205,11 +257,14 @@ pub(crate) fn file_tree_rows_cached(
                 actions,
             );
         } else {
-            ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), row_height),
-                egui::Sense::hover(),
-            );
+            ui.allocate_space(egui::vec2(avail_w, row_height));
         }
+        idx += 1;
+    }
+    let remaining = total - idx;
+    if remaining > 0 {
+        let skip_h = (remaining as f32 * stride - spacing_y).max(0.0);
+        ui.allocate_space(egui::vec2(avail_w, skip_h));
     }
 }
 

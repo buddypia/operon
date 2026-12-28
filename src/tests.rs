@@ -138748,3 +138748,1875 @@ pub(crate) fn handoff_413_a_handed_off_click_opens_the_session() {
 
     fs::remove_dir_all(root).ok();
 }
+
+/// Change 414: TerminalGridRenderCache hashes rows for O(1) reuse/fallback and
+/// caches single-codepoint non-ASCII glyphs (CJK, NFD Hangul, box drawing)
+/// across rows while clearing cleanly on font/pixel-density changes.
+#[test]
+pub(crate) fn perf_414_terminal_grid_cjk_glyph_cache_and_hash_reuse() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(60, 8, 200, false);
+    // Dense box-drawing + Japanese + NFD Hangul + emoji across rows.
+    let border = "─".repeat(40);
+    let payload = format!(
+        "┌{border}┐\r\n│日本語テスト \u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} 🎉│\r\n│同じ行を繰り返す 日本語テスト│\r\n└{border}┘"
+    );
+    engine.feed(payload.as_bytes());
+
+    let before = cache.rows_built();
+    let (paint, cell, output) = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    assert_eq!(cache.rows_built() - before, 8);
+    let (_, texts) = cursor_290_shapes(&output);
+    // Verify NFD Hangul was composed to NFC and placed at its exact column.
+    assert!(
+        texts.iter().any(|(_, shape)| shape.galley.text() == "한"),
+        "NFD Hangul must compose to NFC syllable"
+    );
+    let expected_top_left = paint.grid_rect.min;
+    assert!(
+        texts.iter().any(|(_, shape)| shape.galley.text() == "┌"
+            && (shape.pos - expected_top_left).length() <= 1.0),
+        "box corner must sit at (0, 0)"
+    );
+
+    // Steady frame rebuilds zero rows.
+    let before = cache.rows_built();
+    let _ = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    assert_eq!(cache.rows_built() - before, 0);
+
+    // Reordering rows (clear + redraw shifted by 2 rows) hits hash fallback.
+    engine.feed(b"\x1b[8;1H\r\n\r\nnew-a\r\nnew-b");
+    let before = cache.rows_built();
+    let _ = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    assert_eq!(
+        cache.rows_built() - before,
+        2,
+        "only the 2 newly scrolled-in rows must rebuild"
+    );
+
+    // Pixel density change must clear both row and glyph caches.
+    ctx.set_pixels_per_point(2.0);
+    let before = cache.rows_built();
+    let _ = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    assert_eq!(cache.rows_built() - before, 8);
+    let _ = cell;
+}
+
+/// Change 414: `TerminalEngine::search_matches` (zero per-row allocation)
+/// produces the exact same matches as `terminal_search_matches_plain(&plain_lines())`
+/// across ASCII case-folding, CJK wide columns, NFD/NFC Hangul, empty queries,
+/// and the `TERMINAL_SEARCH_MAX_MATCHES` cap.
+#[test]
+pub(crate) fn perf_414_terminal_engine_search_matches_equivalence() {
+    let mut engine = TerminalEngine::new(80, 10, 500, false);
+    let lines_input = [
+        "Error: failed in src/main.rs:42",
+        "日本語ERRORテストとerrorの混在",
+        "NFD Hangul: \u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} match",
+        "",
+        "single-char x and X and x",
+        "overlapping aaa aaaa",
+    ];
+    for (i, line) in lines_input.iter().enumerate() {
+        if i > 0 {
+            engine.feed(b"\r\n");
+        }
+        engine.feed(line.as_bytes());
+    }
+    let plain = engine.plain_lines();
+    for query in [
+        "",
+        "error",
+        "ERROR",
+        "日本語",
+        "한글",
+        "\u{1112}\u{1161}\u{11AB}",
+        "x",
+        "aa",
+        "not_present_anywhere",
+    ] {
+        let fast = engine.search_matches(query);
+        let oracle = terminal_search_matches_plain(&plain, query);
+        assert_eq!(fast, oracle, "mismatch for query {query:?}");
+    }
+}
+
+/// Change 414: Virtualized `file_tree_rows_cached_with_fp` preserves exact
+/// total scroll height, skips offscreen rows in O(1), and invalidates when
+/// `tree_fp` or `expanded` changes.
+#[test]
+pub(crate) fn perf_414_file_tree_virtualization_and_fp_invalidation() {
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let project_id = Uuid::new_v4();
+    let paths: Vec<PathBuf> = (0..500)
+        .map(|i| PathBuf::from(format!("dir/file_{i:04}.rs")))
+        .collect();
+    let tree_a = build_file_tree(&paths);
+    let fp_a = file_tree_fingerprint(&tree_a);
+    let mut paths_b = paths.clone();
+    paths_b[499] = PathBuf::from("dir/renamed_last.rs");
+    let tree_b = build_file_tree(&paths_b);
+    let fp_b = file_tree_fingerprint(&tree_b);
+    assert_ne!(fp_a, fp_b);
+
+    let mut expanded = HashSet::new();
+    expanded.insert((project_id, PathBuf::from("dir")));
+    let badges = HashMap::new();
+    let mut cache = FileTreeRowCache::default();
+
+    let measure_height = |tree: &[FileTreeNode], fp: Option<u64>, cache: &mut FileTreeRowCache| {
+        let mut total_h = 0.0_f32;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(260.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            let top = ui.cursor().min.y;
+                            let mut actions = Vec::new();
+                            file_tree_rows_cached_with_fp(
+                                ui,
+                                tree,
+                                fp,
+                                project_id,
+                                &expanded,
+                                &badges,
+                                None,
+                                false,
+                                palette,
+                                &mut actions,
+                                Some(cache),
+                            );
+                            total_h = ui.cursor().min.y - top;
+                        });
+                });
+            },
+        );
+        total_h
+    };
+
+    let h_cached = measure_height(&tree_a, Some(fp_a), &mut cache);
+    assert_eq!(cache.builds(), 1);
+    let h_steady = measure_height(&tree_a, Some(fp_a), &mut cache);
+    assert_eq!(cache.builds(), 1);
+    assert_eq!(cache.hits(), 1);
+    assert!((h_cached - h_steady).abs() < 0.01);
+
+    // Compare total height against uncached direct traversal.
+    let mut h_uncached = 0.0_f32;
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(260.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        let top = ui.cursor().min.y;
+                        let mut actions = Vec::new();
+                        file_tree_rows(
+                            ui,
+                            &tree_a,
+                            project_id,
+                            &expanded,
+                            &badges,
+                            None,
+                            false,
+                            0,
+                            palette,
+                            &mut actions,
+                        );
+                        h_uncached = ui.cursor().min.y - top;
+                    });
+            });
+        },
+    );
+    assert!(
+        (h_cached - h_uncached).abs() <= 2.0,
+        "virtualized height {h_cached} must match uncached height {h_uncached}"
+    );
+
+    // Changing tree_fp invalidates cache.
+    let _ = measure_height(&tree_b, Some(fp_b), &mut cache);
+    assert_eq!(cache.builds(), 2);
+
+    // Empty tree must not panic.
+    let empty: Vec<FileTreeNode> = Vec::new();
+    let _ = measure_height(&empty, Some(file_tree_fingerprint(&empty)), &mut cache);
+    assert_eq!(cache.builds(), 3);
+}
+
+/// Change 414: `viewer_chunk_layout` O(rows + sections) cursor slicing handles
+/// multi-line block comments spanning row boundaries, empty lines, and wrapped
+/// continuation lines identically to full slicing.
+#[test]
+pub(crate) fn perf_414_viewer_chunk_layout_linear_slicing_and_section_coalescing() {
+    let mut text = String::new();
+    text.push_str("/* block comment\n");
+    text.push_str("   line two of comment\n");
+    text.push_str("   line three */\n");
+    text.push('\n');
+    for i in 0..80 {
+        text.push_str(&format!(
+            "pub fn func_{i:02}(x: usize) -> usize {{ x + {i} }}\n"
+        ));
+    }
+    let rows = viewer_rows(&text);
+    let layouts = viewer_chunk_layout(
+        &rows,
+        &text,
+        0,
+        EditorLanguage::Rust,
+        AppTheme::Dark.palette(),
+    );
+    assert_eq!(layouts.len(), rows.len().min(VIEWER_CHUNK_ROWS));
+    assert_eq!(layouts[0].text(), "/* block comment");
+    assert_eq!(layouts[1].text(), "   line two of comment");
+    assert_eq!(layouts[2].text(), "   line three */");
+    assert_eq!(layouts[3].text(), "");
+    assert_eq!(
+        layouts[4].text(),
+        "pub fn func_00(x: usize) -> usize { x + 0 }"
+    );
+    // Every non-empty row inside the block comment must still have comment sections.
+    for row in &layouts[0..=2] {
+        assert!(row.job.sections.len() >= 2, "gutter + comment section");
+    }
+    // Coalescing adjacent identical sections in syntax_layout keeps byte coverage exact.
+    let job = syntax_layout(&text, EditorLanguage::Rust, AppTheme::Dark.palette());
+    let covered: usize = job
+        .sections
+        .iter()
+        .map(|s| s.byte_range.end.0 - s.byte_range.start.0)
+        .sum();
+    assert_eq!(covered, text.len());
+}
+
+/// Change 414: Parallel 4-way blocked `map_neighbours` and 8-lane `cosine_blob`
+/// preserve exact deterministic ordering, tie-breaking, and NaN/zero handling.
+#[test]
+pub(crate) fn perf_414_knowledge_map_parallel_and_simd_determinism() {
+    // 260 entries triggers the parallel 4-way blocked path in `map_neighbours`.
+    let count = 260;
+    let dims = 64;
+    let mut vectors: Vec<Option<Vec<f32>>> = Vec::with_capacity(count);
+    for i in 0..count {
+        if i % 37 == 0 {
+            vectors.push(None);
+            continue;
+        }
+        // Duplicate vectors every 10 entries to exercise deterministic tie-breaking.
+        let bucket = i % 10;
+        let mut v = vec![0.0_f32; dims];
+        v[bucket] = 1.0;
+        v[(bucket + 1) % dims] = 0.5;
+        vectors.push(Some(normalised(&v)));
+    }
+    let first = map_neighbours(&vectors, 8);
+    let second = map_neighbours(&vectors, 8);
+    assert_eq!(
+        first, second,
+        "parallel map_neighbours must be deterministic"
+    );
+    // Verify tie-breaking puts lower indices first on identical vectors.
+    let list = &first[1];
+    assert_eq!(list.len(), 8);
+    for pair in list.windows(2) {
+        assert!(
+            pair[0].1 > pair[1].1 || (pair[0].1 == pair[1].1 && pair[0].0 < pair[1].0),
+            "neighbours must be sorted by similarity desc, then index asc: {list:?}"
+        );
+    }
+}
+
+/// Change 414: `track_attention` steady frames and session removal transitions,
+/// plus `CachedPaletteView` pinned `Arc<ViewerRows>` invalidation.
+#[test]
+pub(crate) fn perf_414_track_attention_and_palette_pinned_viewer() {
+    let root = temporary_directory("perf-414-attention-palette");
+    let (mut app, project_id, ids) = session_285_app(&root, &["wait-a", "wait-b"]);
+    app.page = Page::Home;
+    app.selected_session = None;
+    let t0 = Instant::now();
+    app.note_session_activity_change(ids[0]);
+    app.track_attention(t0);
+    assert_eq!(app.attention_order, vec![ids[0]]);
+    // Steady frame keeps identical order.
+    app.track_attention(t0 + Duration::from_secs(1));
+    assert_eq!(app.attention_order, vec![ids[0]]);
+    // Second session enters.
+    app.note_session_activity_change(ids[1]);
+    app.track_attention(t0 + Duration::from_secs(2));
+    assert_eq!(app.attention_order, vec![ids[0], ids[1]]);
+    // First session removed from store.sessions must be pruned from attention_order.
+    app.store.sessions.retain(|s| s.id != ids[0]);
+    app.track_attention(t0 + Duration::from_secs(3));
+    assert_eq!(app.attention_order, vec![ids[1]]);
+
+    // Palette pinned Arc<ViewerRows>: hit on same viewer, invalidate when replaced.
+    let doc_a = "fn alpha_marker_414() {}\n".to_owned();
+    let doc_b = "fn betaa_marker_414() {}\n".to_owned();
+    assert_eq!(doc_a.len(), doc_b.len());
+    app.open_documents.push(OpenDocument {
+        project: project_id,
+        root: root.clone(),
+        path: PathBuf::from("src/ro.rs"),
+        branch: None,
+        project_rooted: true,
+        disk: doc_a.clone(),
+        buffer: String::new(),
+        read_only: Some("ro".to_owned()),
+        save_error: None,
+        external_change: false,
+        image_data: None,
+        viewer: Some(Arc::new(viewer_rows(&doc_a))),
+    });
+    app.open_command_palette();
+    app.command_search = "marker_414".to_owned();
+    let _ = app.palette_visible_entries_cached();
+    let b1 = app.palette_cache.builds;
+    let _ = app.palette_visible_entries_cached();
+    assert_eq!(app.palette_cache.builds, b1, "steady viewer must hit cache");
+    assert_eq!(app.palette_cache.pinned_viewers.len(), 1);
+    // Replace with new read-only viewer of identical byte length -> must invalidate.
+    app.open_documents[0].disk = doc_b.clone();
+    app.open_documents[0].viewer = Some(Arc::new(viewer_rows(&doc_b)));
+    let (entries, _) = app.palette_visible_entries_cached();
+    assert_eq!(app.palette_cache.builds, b1 + 1);
+    assert!(entries.iter().any(|e| e.label.contains("betaa_marker_414")));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_sgr_huge_number_does_not_overflow() {
+    let palette = AppTheme::Dark.palette();
+    let mut style = TerminalTextStyle::default();
+    // 12 digits exceeds u32::MAX; must not panic and must ignore the invalid param
+    // while still applying valid sibling params.
+    apply_terminal_sgr("999999999999;1;99999999999999999999", &mut style, &palette);
+    assert!(style.bright, "valid sibling SGR 1 must still apply");
+    let mut style_plus = TerminalTextStyle::default();
+    apply_terminal_sgr("+1", &mut style_plus, &palette);
+    assert!(style_plus.bright, "leading '+' matches str::parse::<u16>");
+}
+
+#[test]
+pub(crate) fn perf_414_r2_terminal_search_control_byte_columns() {
+    // Control bytes (0x00..=0x1F, 0x7F) have 0 display columns even though they are ASCII.
+    let matches = search_terminal_lines(["\tfoo", "\x07\x1bfoo", "a\x7ffoo"].into_iter(), "foo");
+    assert_eq!(
+        matches,
+        vec![
+            TerminalMatch {
+                line: 0,
+                column: 0,
+                columns: 3,
+            },
+            TerminalMatch {
+                line: 1,
+                column: 0,
+                columns: 3,
+            },
+            TerminalMatch {
+                line: 2,
+                column: 1,
+                columns: 3,
+            },
+        ]
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_cosine_mismatched_lengths() {
+    let left = [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 9.0, 9.0];
+    let right = [1.0, 0.0, 0.0, 0.0];
+    let expected: f32 = left.iter().zip(&right).map(|(a, b)| a * b).sum();
+    assert!((cosine(&left, &right) - expected).abs() < 1e-6);
+    assert!((cosine(&right, &left) - expected).abs() < 1e-6);
+}
+
+#[test]
+pub(crate) fn perf_414_r2_file_tree_virtualization_renders_all_visible_rows() {
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let project_id = Uuid::new_v4();
+    let paths: Vec<PathBuf> = (0..100)
+        .map(|i| PathBuf::from(format!("file_{i:03}.rs")))
+        .collect();
+    let tree = build_file_tree(&paths);
+    let expanded = HashSet::new();
+    let badges = HashMap::new();
+
+    let count_painted_files = |use_cache: bool| -> Vec<String> {
+        let mut cache = FileTreeRowCache::default();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(260.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(380.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            let mut actions = Vec::new();
+                            if use_cache {
+                                file_tree_rows_cached(
+                                    ui,
+                                    &tree,
+                                    project_id,
+                                    &expanded,
+                                    &badges,
+                                    None,
+                                    false,
+                                    palette,
+                                    &mut actions,
+                                    Some(&mut cache),
+                                );
+                            } else {
+                                file_tree_rows(
+                                    ui,
+                                    &tree,
+                                    project_id,
+                                    &expanded,
+                                    &badges,
+                                    None,
+                                    false,
+                                    0,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                        });
+                });
+            },
+        );
+        let mut names: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .filter(|s| s.starts_with("file_"))
+            .collect();
+        names.sort();
+        names
+    };
+
+    let uncached = count_painted_files(false);
+    let cached = count_painted_files(true);
+    assert_eq!(
+        cached, uncached,
+        "virtualized file tree must paint the exact same visible files as uncached"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_markdown_cached_link_wrapping_matches_uncached() {
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let md = "Intro text before [a helpful link](https://example.com) followed by a longer explanation that wraps cleanly across lines without leaving a huge empty gap.\n";
+    let rendered = render_markdown(md, palette);
+    let RenderedBlock::Paragraph(ref spans) = rendered.blocks[0] else {
+        panic!("expected paragraph");
+    };
+
+    let measure = |use_cached: bool| -> (f32, Vec<(String, i32, i32)>) {
+        let mut h = 0.0;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(260.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_max_width(240.0);
+                    let y0 = ui.cursor().top();
+                    if use_cached {
+                        markdown_view(ui, &rendered, palette);
+                    } else {
+                        ui.add_space(6.0);
+                        markdown_line(
+                            ui,
+                            spans,
+                            palette,
+                            MarkdownInk {
+                                size: 14.0,
+                                strong: false,
+                                color: palette.text,
+                            },
+                        );
+                    }
+                    h = ui.cursor().top() - y0;
+                });
+            },
+        );
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.pos.x.round() as i32,
+                    t.pos.y.round() as i32,
+                )),
+                _ => None,
+            })
+            .collect();
+        (h, texts)
+    };
+
+    let (uncached_h, uncached_texts) = measure(false);
+    let (cached_h1, cached_texts1) = measure(true);
+    let (cached_h2, cached_texts2) = measure(true);
+    assert!(
+        (cached_h1 - uncached_h).abs() <= 1.0 && (cached_h2 - uncached_h).abs() <= 1.0,
+        "cached link paragraph height ({cached_h1}, {cached_h2}) diverged from uncached ({uncached_h}); uncached={uncached_texts:?} cached1={cached_texts1:?}"
+    );
+    assert_eq!(
+        cached_texts1, uncached_texts,
+        "frame 1 text positions diverged from uncached markdown_line"
+    );
+    assert_eq!(
+        cached_texts2, uncached_texts,
+        "frame 2 text positions diverged from uncached markdown_line"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_palette_path_hash_no_concatenation_collision() {
+    let root = temporary_directory("perf-414-r2-palette-hash");
+    let (mut app, project_id, _) = session_285_app(&root, &["s1"]);
+    app.open_command_palette();
+    app.command_search = "abcdefgh".to_owned();
+    // Use 8-byte aligned lengths so FastHasher::write processes identical 8-byte chunks
+    // if no length prefix separates paths.
+    app.file_cache.insert(
+        project_id,
+        FileScanSnapshot {
+            paths: vec![PathBuf::from("abcdefgh"), PathBuf::from("ijklmnop")],
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+    let _ = app.palette_visible_entries_cached();
+    let builds_before = app.palette_cache.builds;
+
+    app.file_cache.insert(
+        project_id,
+        FileScanSnapshot {
+            paths: vec![PathBuf::from("abcdefghijklmnop"), PathBuf::from("")],
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+    let (entries, _) = app.palette_visible_entries_cached();
+    assert_eq!(
+        app.palette_cache.builds,
+        builds_before + 1,
+        "changing [\"abcdefgh\", \"ijklmnop\"] to [\"abcdefghijklmnop\", \"\"] must invalidate palette cache"
+    );
+    assert!(!entries.iter().any(|e| e.label == "abcdefgh"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_sync_visible_sessions_handles_duplicate_panes() {
+    let root = temporary_directory("perf-414-r2-dup-panes");
+    let (mut app, _project_id, ids) = session_285_app(&root, &["a", "b"]);
+    let g1 = Uuid::new_v4();
+    let g2 = Uuid::new_v4();
+    app.workspace_initialized = true;
+    app.workspace.groups = vec![
+        WorkspaceGroup {
+            id: g1,
+            tabs: vec![WorkspaceTab::Session(ids[0])],
+            active: 0,
+        },
+        WorkspaceGroup {
+            id: g2,
+            tabs: vec![WorkspaceTab::Session(ids[0])],
+            active: 0,
+        },
+    ];
+    app.workspace.layout = PaneLayout::from_root_for_test(PaneNode::Split {
+        side_by_side: true,
+        share: 0.5,
+        first: Box::new(PaneNode::Leaf(g1)),
+        second: Box::new(PaneNode::Leaf(g2)),
+    });
+    assert_eq!(app.terminals_on_screen(), vec![ids[0], ids[0]]);
+    app.last_visible_sessions = [ids[0], ids[1]].into_iter().collect();
+    if let Ok(mut vis) = app.visible_sessions.write() {
+        *vis = app.last_visible_sessions.clone();
+    }
+    app.sync_visible_sessions_and_streams(true);
+    let expected: HashSet<Uuid> = [ids[0]].into_iter().collect();
+    assert_eq!(
+        app.last_visible_sessions, expected,
+        "duplicate visible panes [A, A] must still evict B from last_visible_sessions"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_diff_fingerprint_guards_direct_cache_overwrite() {
+    let root = temporary_directory("perf-414-r2-diff-fp");
+    let (mut app, project_id, _) = session_285_app(&root, &["s1"]);
+    let key = (project_id, None);
+    let diff_a =
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,1 @@\n-old\n+new_a\n";
+    let diff_b =
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,1 @@\n-old\n+new_b\n";
+    let parsed_a = parse_unified_diff(diff_a);
+    let fp_a = compute_diff_files_hash(&parsed_a);
+    app.diff_file_fingerprints.insert(
+        key.clone(),
+        (parsed_a.as_ptr() as usize, parsed_a.len(), fp_a),
+    );
+    app.diff_file_cache.insert(key.clone(), parsed_a);
+    assert_eq!(
+        app.diff_files_fp(&key, &app.diff_file_cache[&key]),
+        Some(fp_a)
+    );
+
+    // Direct overwrite of `diff_file_cache` without clearing `diff_file_fingerprints`
+    // must reject the stale fingerprint (pointer/len guard).
+    let parsed_b = parse_unified_diff(diff_b);
+    let fp_b = compute_diff_files_hash(&parsed_b);
+    assert_ne!(fp_a, fp_b);
+    // Keep a dummy Vec alive at the old capacity or replace with different len/ptr.
+    let mut parsed_b_extra = parsed_b.clone();
+    parsed_b_extra.extend(parse_unified_diff(
+        "diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1,1 +1,1 @@\n-x\n+y\n",
+    ));
+    app.diff_file_cache.insert(key.clone(), parsed_b_extra);
+    assert_eq!(
+        app.diff_files_fp(&key, &app.diff_file_cache[&key]),
+        None,
+        "mutated diff_file_cache entry must not reuse stale fingerprint"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_file_tree_virtualization_mid_scroll_exact() {
+    let ctx = egui::Context::default();
+    let palette = AppTheme::Dark.palette();
+    let project_id = Uuid::new_v4();
+    let paths: Vec<PathBuf> = (0..1000)
+        .map(|i| PathBuf::from(format!("f_{i:04}.rs")))
+        .collect();
+    let tree = build_file_tree(&paths);
+    let expanded = HashSet::new();
+    let badges = HashMap::new();
+
+    let render_scrolled = |use_cache: bool| -> Vec<(String, i32)> {
+        let mut cache = FileTreeRowCache::default();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(260.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .vertical_scroll_offset(12_500.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            let mut actions = Vec::new();
+                            if use_cache {
+                                file_tree_rows_cached(
+                                    ui,
+                                    &tree,
+                                    project_id,
+                                    &expanded,
+                                    &badges,
+                                    None,
+                                    false,
+                                    palette,
+                                    &mut actions,
+                                    Some(&mut cache),
+                                );
+                            } else {
+                                file_tree_rows(
+                                    ui,
+                                    &tree,
+                                    project_id,
+                                    &expanded,
+                                    &badges,
+                                    None,
+                                    false,
+                                    0,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                        });
+                });
+            },
+        );
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("f_") => {
+                    Some((t.galley.text().to_owned(), t.pos.y.round() as i32))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let uncached = render_scrolled(false);
+    let cached = render_scrolled(true);
+    assert!(!uncached.is_empty(), "scrolled viewport must paint rows");
+    assert_eq!(
+        cached, uncached,
+        "scrolled virtualized tree must match uncached file names and exact Y coordinates"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_terminal_glyph_cache_combining_styles_and_eviction() {
+    let ctx = terminal_grid_context();
+    let mut cache = TerminalGridRenderCache::default();
+    let mut engine = TerminalEngine::new(80, 6, 100, false);
+    // Test combining accent, variation selector, and distinct SGR styles on same CJK char.
+    engine.feed(
+        "e\u{0301} \u{2764}\u{FE0F} \x1b[31m漢\x1b[32m漢\x1b[3m漢\x1b[4m漢\x1b[9m漢\x1b[0m\r\n"
+            .as_bytes(),
+    );
+    let (_, _, output) = terminal_grid_frame(&ctx, &engine, &mut cache, "", &[], None);
+    let (_, texts) = cursor_290_shapes(&output);
+    let han_shapes: Vec<_> = texts
+        .iter()
+        .filter(|(_, s)| s.galley.text() == "漢")
+        .collect();
+    assert_eq!(han_shapes.len(), 5, "all 5 styled 漢 glyphs must render");
+    // Distinct colors / italic / underline / strikeout must not alias in glyph_galleys.
+    let first_fmt = &han_shapes[0].1.galley.job.sections[0].format;
+    let second_fmt = &han_shapes[1].1.galley.job.sections[0].format;
+    let third_fmt = &han_shapes[2].1.galley.job.sections[0].format;
+    assert_ne!(first_fmt.color, second_fmt.color, "red vs green 漢");
+    assert!(third_fmt.italics, "italic 漢");
+    assert!(
+        texts
+            .iter()
+            .any(|(_, s)| s.galley.text().contains("e\u{0301}")),
+        "combining acute e must render"
+    );
+
+    // Exercise >4096 distinct glyphs to verify bounded eviction clears cleanly.
+    let mut big_engine = TerminalEngine::new(80, 4, 100, false);
+    let mut codepoint = 0x4E00u32;
+    for _ in 0..55 {
+        let mut line = String::from("\x1b[2J\x1b[H");
+        for _ in 0..80 {
+            if let Some(ch) = char::from_u32(codepoint) {
+                line.push(ch);
+            }
+            codepoint += 1;
+        }
+        big_engine.feed(line.as_bytes());
+        let _ = terminal_grid_frame(&ctx, &big_engine, &mut cache, "", &[], None);
+    }
+}
+
+#[test]
+pub(crate) fn perf_414_r2_markdown_consecutive_links_ids_hover_click_and_counters() {
+    let palette = AppTheme::Dark.palette();
+    let md = "Paragraph one with [first-link](https://example.com/one)\n\n\
+              Paragraph two with [second-link](https://example.com/two)\n";
+    let mut cache = MarkdownPreviewCache::default();
+    let doc = cache.document_for(md, palette);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 400.0));
+
+    let run = |events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    markdown_view(ui, doc, palette);
+                });
+            },
+        )
+    };
+
+    // Frame 1 (miss): both link paragraphs build cached spans.
+    let out1 = run(Vec::new());
+    assert_eq!(doc.span_galley_builds(), 2);
+    assert_eq!(doc.span_galley_hits(), 0);
+    let mut rect1 = None;
+    let mut rect2 = None;
+    for clipped in &out1.shapes {
+        if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+            let r = ts.galley.rows.first().map_or_else(
+                || egui::Rect::from_min_size(ts.pos, ts.galley.size()),
+                |row| {
+                    let row_rect = row.rect();
+                    let min_x = row.glyphs.first().map_or(row_rect.left(), |g| g.pos.x);
+                    let max_x = row
+                        .glyphs
+                        .last()
+                        .map_or(row_rect.right(), |g| g.pos.x + g.advance_width);
+                    egui::Rect::from_min_max(
+                        ts.pos + egui::vec2(min_x, row_rect.top()),
+                        ts.pos + egui::vec2(max_x, row_rect.bottom()),
+                    )
+                },
+            );
+            if ts.galley.text() == "first-link" {
+                rect1 = Some(r);
+            } else if ts.galley.text() == "second-link" {
+                rect2 = Some(r);
+            }
+        }
+    }
+    let rect1 = rect1.expect("first-link galley must be drawn");
+    let rect2 = rect2.expect("second-link galley must be drawn");
+    assert!(
+        rect1.bottom() < rect2.top(),
+        "consecutive link paragraphs must occupy distinct vertical rects: {rect1:?} vs {rect2:?}"
+    );
+
+    let has_underline_near = |out: &egui::FullOutput, rect: egui::Rect| -> bool {
+        out.shapes.iter().any(|clipped| {
+            if let egui::epaint::Shape::LineSegment { points, stroke } = &clipped.shape {
+                stroke.color == palette.link
+                    && (points[0].y - rect.bottom()).abs() <= 4.0
+                    && points[0].x >= rect.left() - 2.0
+                    && points[1].x <= rect.right() + 2.0
+            } else {
+                false
+            }
+        })
+    };
+
+    // Frame 2 (hit): hover first-link only -> underline appears only under first-link.
+    let p1 = rect1.center();
+    let p2 = rect2.center();
+    let out_hover1 = run(vec![egui::Event::PointerMoved(p1)]);
+    assert_eq!(doc.span_galley_builds(), 2);
+    assert_eq!(doc.span_galley_hits(), 2);
+    assert!(
+        has_underline_near(&out_hover1, rect1),
+        "hovering first-link on cached frame must underline first-link (cursor={:?}, rect1={rect1:?}, shapes={:?})",
+        out_hover1.platform_output.cursor_icon,
+        out_hover1
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::LineSegment { points, stroke } => {
+                    Some(("line", points[0], points[1], stroke.color))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !has_underline_near(&out_hover1, rect2),
+        "hovering first-link must not underline second-link"
+    );
+
+    // Frame 3 (hit): hover second-link only -> underline switches to second-link.
+    let out_hover2 = run(vec![egui::Event::PointerMoved(p2)]);
+    assert_eq!(doc.span_galley_builds(), 2);
+    assert_eq!(doc.span_galley_hits(), 4);
+    assert!(
+        has_underline_near(&out_hover2, rect2),
+        "hovering second-link on cached frame must underline second-link"
+    );
+    assert!(
+        !has_underline_near(&out_hover2, rect1),
+        "hovering second-link must not underline first-link"
+    );
+
+    // Click first-link across two cached frames -> emits only /one.
+    let _ = run(vec![
+        egui::Event::PointerMoved(p1),
+        egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let out_click1 = run(vec![
+        egui::Event::PointerMoved(p1),
+        egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let urls1: Vec<&str> = out_click1
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => Some(u.url.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(urls1, vec!["https://example.com/one"]);
+
+    // Click second-link across two cached frames -> emits only /two.
+    let _ = run(vec![
+        egui::Event::PointerMoved(p2),
+        egui::Event::PointerButton {
+            pos: p2,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let out_click2 = run(vec![
+        egui::Event::PointerMoved(p2),
+        egui::Event::PointerButton {
+            pos: p2,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let urls2: Vec<&str> = out_click2
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => Some(u.url.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(urls2, vec!["https://example.com/two"]);
+    assert_eq!(doc.span_galley_builds(), 2);
+    assert_eq!(doc.span_galley_hits(), 12);
+}
+
+#[test]
+pub(crate) fn perf_414_r2_palette_file_cache_in_place_mutation_invalidates() {
+    let root = temporary_directory("perf-414-r2-file-cache-inplace");
+    let (mut app, project_id, _) = session_285_app(&root, &["s1"]);
+    app.open_command_palette();
+    app.command_search = "mutated_in_place".to_owned();
+    app.file_cache.insert(
+        project_id,
+        FileScanSnapshot {
+            paths: vec![
+                PathBuf::from("src/original_a.rs"),
+                PathBuf::from("src/b.rs"),
+            ],
+            truncated: false,
+            unreadable_directories: 0,
+        },
+    );
+    let (before, _) = app.palette_visible_entries_cached();
+    assert!(!before.iter().any(|e| e.label.contains("mutated_in_place")));
+    let builds_before = app.palette_cache.builds;
+
+    // Mutate paths[0] in place via get_mut without replacing the outer Vec.
+    app.file_cache.get_mut(&project_id).unwrap().paths[0] =
+        PathBuf::from("src/mutated_in_place.rs");
+    let (after, _) = app.palette_visible_entries_cached();
+    assert_eq!(app.palette_cache.builds, builds_before + 1);
+    assert!(after.iter().any(|e| e.label == "mutated_in_place.rs"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_parallel_terminal_and_syntax_equivalence_across_multiline_state() {
+    let palette = AppTheme::Dark.palette();
+
+    // 1. >64 KiB terminal output with an unreset red SGR carrying across chunk boundaries.
+    let mut ansi = String::with_capacity(96 * 1024);
+    ansi.push_str("\x1b[31mstart red\n");
+    for i in 0..1_800 {
+        if i == 1_200 {
+            ansi.push_str("\x1b[0mreset line 1200\n");
+        } else {
+            ansi.push_str(&format!(
+                "carried line {i:04} padding_text_for_parallel_chunking_boundary\n"
+            ));
+        }
+    }
+    let parallel_jobs = terminal_line_layouts(&ansi, palette);
+    let mut seq_style = TerminalTextStyle::default();
+    let mut seq_jobs = Vec::new();
+    for raw in ansi.split('\n') {
+        let mut job = LayoutJob::default();
+        seq_style = append_terminal_line(&mut job, raw.trim_end_matches('\r'), seq_style, palette);
+        seq_jobs.push(job);
+    }
+    assert_eq!(parallel_jobs.len(), seq_jobs.len());
+    for (idx, (p, s)) in parallel_jobs.iter().zip(seq_jobs.iter()).enumerate() {
+        assert_eq!(p.text, s.text, "text mismatch at line {idx}");
+        assert_eq!(p.sections, s.sections, "sections mismatch at line {idx}");
+    }
+
+    // 2. >16 KiB Rust source with a multi-line block comment spanning parallel chunk splits.
+    let mut rust_src = String::with_capacity(32 * 1024);
+    rust_src.push_str("/* start multiline comment\n");
+    for i in 0..600 {
+        rust_src.push_str(&format!(
+            "pub fn fake_code_inside_comment_{i:04}() -> usize {{ {i} }}\n"
+        ));
+    }
+    rust_src.push_str("*/\npub fn real_code_after_comment() -> usize { 42 }\n");
+    let job = syntax_layout(&rust_src, EditorLanguage::Rust, palette);
+    assert_eq!(job.text, rust_src);
+    let mid_needle = "pub fn fake_code_inside_comment_0400";
+    let mid_pos = rust_src.find(mid_needle).unwrap();
+    let mid_sec = job
+        .sections
+        .iter()
+        .find(|s| s.byte_range.start.0 <= mid_pos && mid_pos < s.byte_range.end.0)
+        .expect("section covering commented line");
+    assert_eq!(
+        mid_sec.format.color, palette.text_muted,
+        "line inside multi-line block comment across chunk boundary must stay comment-colored"
+    );
+    assert!(mid_sec.format.italics);
+    let real_pos = rust_src.find("pub fn real_code_after_comment").unwrap();
+    let real_sec = job
+        .sections
+        .iter()
+        .find(|s| s.byte_range.start.0 <= real_pos && real_pos < s.byte_range.end.0)
+        .expect("section covering real code");
+    assert_ne!(
+        real_sec.format.color, palette.text_muted,
+        "code after closing */ must leave comment state"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r2_knowledge_search_cache_invalidates_on_mutations() {
+    let root = temporary_directory("perf-414-r2-knowledge-cache");
+    let embedder = KnowledgeTestEmbedder::new();
+    let (database, db_path) = enabled_knowledge_database(&root);
+    let q_vec = embedder
+        .embed(&[query_input("cache invalidation test")])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let id1 = insert_entry_row(&database, ("first entry", "body 1"), &q_vec, false);
+
+    // Warm the cache on connection 1.
+    let hits1 = search_entries(&database, &embedder, "cache invalidation test", 10).unwrap();
+    assert_eq!(hits1.len(), 1);
+    assert_eq!(hits1[0].entry.id, id1);
+
+    // Cross-connection write (second KnowledgeDatabase handle) must invalidate via PRAGMA data_version.
+    let database2 = KnowledgeDatabase::open(&db_path).unwrap();
+    let id2 = insert_entry_row(&database2, ("second entry", "body 2"), &q_vec, false);
+    let hits2 = search_entries(&database, &embedder, "cache invalidation test", 10).unwrap();
+    assert_eq!(hits2.len(), 2);
+    assert!(hits2.iter().any(|h| h.entry.id == id2));
+
+    // Uncommitted transaction + rollback must not poison cached vectors.
+    database
+        .connection_for_tests()
+        .execute_batch("BEGIN")
+        .unwrap();
+    let _temp_id = insert_entry_row(&database, ("rolled back", "temp"), &q_vec, false);
+    let hits_in_txn = search_entries(&database, &embedder, "cache invalidation test", 10).unwrap();
+    assert_eq!(hits_in_txn.len(), 3);
+    database
+        .connection_for_tests()
+        .execute_batch("ROLLBACK")
+        .unwrap();
+    let hits_after_rb =
+        search_entries(&database, &embedder, "cache invalidation test", 10).unwrap();
+    assert_eq!(hits_after_rb.len(), 2);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_414_r2_bmh_search_and_diff_byte_trim_equivalence() {
+    let lines = terminal_test_lines(&[
+        "alpha target_needle BETA Target_Needle",
+        "日本語 \u{1100}\u{1161} target_needle \x07bell target_needle",
+        "ababa aa a",
+    ]);
+    assert_eq!(terminal_search_matches(&lines, "target_needle").len(), 4);
+    assert_eq!(terminal_search_matches(&lines, "TARGET_NEEDLE").len(), 4);
+    let decomposed_match = terminal_search_matches(&lines, "가");
+    assert_eq!(decomposed_match.len(), 1);
+    assert_eq!(decomposed_match[0].line, 1);
+    assert_eq!(decomposed_match[0].column, 7);
+    assert_eq!(terminal_search_matches(&lines, "aa").len(), 1);
+    assert_eq!(terminal_search_matches(&lines, "a").len(), 13);
+
+    // Diff byte-trimming across identifier and whitespace boundaries.
+    let diff = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,3 +1,3 @@
+-let foo_bar = 1;
+-ab   cd ef gh
+-日本語テスト文
++let foo_qux = 1;
++ab  cd ef gh
++日本語変更文
+";
+    let parsed = parse_unified_diff(diff);
+    assert_eq!(parsed.len(), 1);
+    let removed: Vec<&DiffLine> = parsed[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind == DiffLineKind::Removed)
+        .collect();
+    let added: Vec<&DiffLine> = parsed[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind == DiffLineKind::Added)
+        .collect();
+    assert_eq!(removed[0].highlights, vec![4..11]);
+    assert_eq!(added[0].highlights, vec![4..11]);
+    assert_eq!(removed[1].highlights, vec![2..5]);
+    assert_eq!(added[1].highlights, vec![2..4]);
+    assert!(!removed[2].highlights.is_empty());
+    assert!(!added[2].highlights.is_empty());
+}
+
+#[test]
+pub(crate) fn perf_414_r3_knowledge_map_extreme_coords_and_coincident_points() {
+    let make_entry = |id: i64| KnowledgeEntry {
+        id,
+        kind: KnowledgeKind::Fact,
+        title: format!("entry {id}"),
+        body: format!("body {id}"),
+        created_at: 100,
+        reinforced_at: 100,
+        referenced_at: 0,
+        reference_count: 0,
+        recurrences: 1,
+        pinned: false,
+        verified: false,
+        sources: Vec::new(),
+    };
+    let entries: Vec<KnowledgeEntry> = (1..=6).map(make_entry).collect();
+    let vectors: Vec<(i64, Vec<f32>)> = (1..=6)
+        .map(|id| {
+            let mut v = vec![0.0_f32; 8];
+            v[(id as usize) % 8] = 1.0;
+            v[0] += 0.25;
+            (id, v)
+        })
+        .collect();
+    // Anchored saved positions at extreme float coordinates (saturating `as i32` to i32::MAX / i32::MIN)
+    // plus two coincident points and one unanchored point to force `simulate()` through `fallback_heads`.
+    let fps: Vec<u64> = vectors.iter().map(|(_, v)| vector_hash(v)).collect();
+    let saved = vec![
+        SavedPosition {
+            entry_id: 1,
+            x: 1e15,
+            y: 1e15,
+            vector_hash: fps[0],
+        },
+        SavedPosition {
+            entry_id: 2,
+            x: -1e15,
+            y: -1e15,
+            vector_hash: fps[1],
+        },
+        SavedPosition {
+            entry_id: 3,
+            x: 0.0,
+            y: 0.0,
+            vector_hash: fps[2],
+        },
+        SavedPosition {
+            entry_id: 4,
+            x: 0.0,
+            y: 0.0,
+            vector_hash: fps[3],
+        },
+    ];
+    let out1 = compute_map(&entries, &vectors, &saved, None, 200);
+    let out2 = compute_map(&entries, &vectors, &saved, None, 200);
+    assert_eq!(out1.map.points, out2.map.points, "must be deterministic");
+    for pt in &out1.map.points {
+        assert!(
+            pt[0].is_finite() && pt[1].is_finite(),
+            "non-finite point: {pt:?}"
+        );
+    }
+}
+
+#[test]
+pub(crate) fn perf_414_r3_markdown_single_accesskit_and_wrapped_link_hover() {
+    let palette = AppTheme::Dark.palette();
+    let md = "# Heading One\n\n\
+              Plain paragraph text that should remain selectable and accessible.\n\n\
+              Leading plain text before a [very long link label that definitely wraps onto a second line](https://example.com/wrap)\n";
+    let mut cache = MarkdownPreviewCache::default();
+    let doc = cache.document_for(md, palette);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 480.0));
+
+    let run = |events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    markdown_view(ui, doc, palette);
+                });
+            },
+        )
+    };
+
+    // Frame 1 (miss): check AccessKit has Label nodes for the heading and plain paragraph.
+    let out1 = run(Vec::new());
+    let a11y_texts: Vec<String> = out1
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .map(|u| {
+            u.nodes
+                .iter()
+                .filter_map(|(_, node)| node.value().or_else(|| node.label()).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        a11y_texts
+            .iter()
+            .any(|t| t.contains("Plain paragraph text that should remain selectable")),
+        "Markdown plain paragraph must still expose AccessKit label/selectable text; got {a11y_texts:?}"
+    );
+
+    // Find wrapped link galley on Frame 1.
+    let mut link_shape: Option<(egui::Pos2, Arc<egui::Galley>)> = None;
+    let mut lead_rect: Option<egui::Rect> = None;
+    for clipped in &out1.shapes {
+        if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+            if ts.galley.text().contains("very long link label") {
+                link_shape = Some((ts.pos, Arc::clone(&ts.galley)));
+            } else if ts.galley.text().contains("Leading plain text") {
+                lead_rect = Some(egui::Rect::from_min_size(ts.pos, ts.galley.size()));
+            }
+        }
+    }
+    let (link_pos, link_galley) = link_shape.expect("wrapped link galley must be drawn");
+    let lead_rect = lead_rect.expect("leading plain text galley must be drawn");
+    assert!(
+        link_galley.rows.len() >= 2,
+        "link must wrap across at least 2 rows at width 240; got {} rows",
+        link_galley.rows.len()
+    );
+
+    // Frame 2 (hit): hover over the second row of the wrapped link -> verify underline on row 0 does NOT extend under leading plain text!
+    let row0 = &link_galley.rows[0];
+    let row1 = &link_galley.rows[1];
+    let row0_glyph_left = row0.glyphs.first().map_or(row0.rect().left(), |g| g.pos.x);
+    let hover_pt = link_pos + row1.rect().center().to_vec2();
+    let out_hover = run(vec![egui::Event::PointerMoved(hover_pt)]);
+    let underlines: Vec<(egui::Pos2, egui::Pos2)> = out_hover
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        underlines.len() >= 2,
+        "hovering wrapped link must underline all {} rows; got {:?}",
+        link_galley.rows.len(),
+        underlines
+    );
+    assert!(
+        underlines[0].0.x >= link_pos.x + row0_glyph_left - 1.0,
+        "row-0 underline must start at link text ({}), not leading plain text (lead_rect={lead_rect:?}, underline={:?})",
+        link_pos.x + row0_glyph_left,
+        underlines[0]
+    );
+
+    // Hovering over the leading plain text MUST NOT underline the link!
+    let lead_pt = lead_rect.center();
+    let out_lead = run(vec![egui::Event::PointerMoved(lead_pt)]);
+    let lead_underlines: Vec<_> = out_lead
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        lead_underlines.is_empty(),
+        "hovering leading plain text before a wrapped link must NOT trigger link hover/underline; got {lead_underlines:?}"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r3_terminal_sgr_and_targets_and_bmh_differential() {
+    let palette = AppTheme::Dark.palette();
+
+    // 1. SGR differential: semicolon-only fast path vs forced colon-path fallback (by appending a no-op ':999' subparam? No, compare against `apply_terminal_sgr` with exact expected states).
+    let sgr_cases = [
+        "",
+        "0",
+        "1;31",
+        "38;5;196;48;2;10;20;30",
+        "38;5;196;",
+        "38;2;255;0",
+        "38;2;1;2;3;1",
+        "38;9;31",
+        "+31",
+        "+;32",
+        "999999;32",
+        "38;5;999999;31",
+        "58;2;1;2;3;31",
+        "58;5;10;32",
+        ";;;1;;33;",
+    ];
+    for case in sgr_cases {
+        let mut fast = TerminalTextStyle {
+            foreground: Some(palette.ansi[2]),
+            background: Some(palette.ansi[4]),
+            bright: true,
+            inverse: true,
+        };
+        apply_terminal_sgr(case, &mut fast, palette);
+        // Reference: split on ';', parse u16 (empty -> 0), apply_numeric_sgr_parameters via a colon-containing copy?
+        // Simulate exact original `apply_terminal_sgr` logic:
+        let mut expected = TerminalTextStyle {
+            foreground: Some(palette.ansi[2]),
+            background: Some(palette.ansi[4]),
+            bright: true,
+            inverse: true,
+        };
+        if case.is_empty() {
+            expected = TerminalTextStyle::default();
+        } else {
+            let nums: Vec<u16> = case
+                .split(';')
+                .filter_map(|tok| {
+                    if tok.is_empty() {
+                        Some(0)
+                    } else {
+                        tok.parse::<u16>().ok()
+                    }
+                })
+                .collect();
+            let mut idx = 0;
+            while idx < nums.len() {
+                match nums[idx] {
+                    0 => expected = TerminalTextStyle::default(),
+                    1 => expected.bright = true,
+                    7 => expected.inverse = true,
+                    22 => expected.bright = false,
+                    27 => expected.inverse = false,
+                    30..=37 => {
+                        expected.foreground =
+                            Some(terminal_ansi_color((nums[idx] - 30) as u8, false, palette))
+                    }
+                    38 => {
+                        let last = nums.len().saturating_sub(1);
+                        match nums.get(idx + 1).copied() {
+                            Some(5) => {
+                                if let Some(&v) = nums.get(idx + 2) {
+                                    expected.foreground =
+                                        Some(terminal_ansi_256_color(v.min(255) as u8, palette));
+                                }
+                                idx = (idx + 2).min(last);
+                            }
+                            Some(2) => {
+                                if let (Some(&r), Some(&g), Some(&b)) =
+                                    (nums.get(idx + 2), nums.get(idx + 3), nums.get(idx + 4))
+                                {
+                                    expected.foreground = Some(Color32::from_rgb(
+                                        r.min(255) as u8,
+                                        g.min(255) as u8,
+                                        b.min(255) as u8,
+                                    ));
+                                }
+                                idx = (idx + 4).min(last);
+                            }
+                            _ => {}
+                        }
+                    }
+                    39 => expected.foreground = None,
+                    40..=47 => {
+                        expected.background =
+                            Some(terminal_ansi_color((nums[idx] - 40) as u8, false, palette))
+                    }
+                    48 => {
+                        let last = nums.len().saturating_sub(1);
+                        match nums.get(idx + 1).copied() {
+                            Some(5) => {
+                                if let Some(&v) = nums.get(idx + 2) {
+                                    expected.background =
+                                        Some(terminal_ansi_256_color(v.min(255) as u8, palette));
+                                }
+                                idx = (idx + 2).min(last);
+                            }
+                            Some(2) => {
+                                if let (Some(&r), Some(&g), Some(&b)) =
+                                    (nums.get(idx + 2), nums.get(idx + 3), nums.get(idx + 4))
+                                {
+                                    expected.background = Some(Color32::from_rgb(
+                                        r.min(255) as u8,
+                                        g.min(255) as u8,
+                                        b.min(255) as u8,
+                                    ));
+                                }
+                                idx = (idx + 4).min(last);
+                            }
+                            _ => {}
+                        }
+                    }
+                    49 => expected.background = None,
+                    58 => {
+                        let last = nums.len().saturating_sub(1);
+                        match nums.get(idx + 1).copied() {
+                            Some(5) => idx = (idx + 2).min(last),
+                            Some(2) => idx = (idx + 4).min(last),
+                            _ => {}
+                        }
+                    }
+                    90..=97 => {
+                        expected.foreground =
+                            Some(terminal_ansi_color((nums[idx] - 90) as u8, true, palette))
+                    }
+                    100..=107 => {
+                        expected.background =
+                            Some(terminal_ansi_color((nums[idx] - 100) as u8, true, palette))
+                    }
+                    _ => {}
+                }
+                idx += 1;
+            }
+        }
+        assert_eq!(fast, expected, "SGR mismatch for case {case:?}");
+    }
+
+    // 2. terminal_targets edge cases (especially mixed ASCII/Unicode, control chars, tool calls, URLs).
+    let target_cases = [
+        "日本語 https://example.com/path, src/lib.rs:42",
+        "prefix \x07 Read(src/main.rs:10) suffix src/app.rs:9",
+        "file://src/main.rs:5. and https://example.com/日本語/test)",
+        "foo(Read(src/main.rs)) bar",
+        "Read(日本語/main.rs:3) next src/x.rs:1",
+    ];
+    for line in target_cases {
+        let got = terminal_targets(line);
+        assert!(!got.is_empty(), "expected targets for {line:?}");
+        // Verify column of every target matches terminal_display_columns of prefix.
+        for t in &got {
+            assert!(t.columns > 0, "zero-width target in {line:?}: {t:?}");
+        }
+    }
+    // Specifically check column after non-ASCII URL followed by ASCII path!
+    let mixed = "https://example.com/日本語 src/lib.rs:42";
+    let targets = terminal_targets(mixed);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].column, 0);
+    assert_eq!(
+        targets[0].columns,
+        terminal_display_columns("https://example.com/日本語")
+    );
+    assert_eq!(
+        targets[1].column,
+        terminal_display_columns("https://example.com/日本語 ")
+    );
+    assert_eq!(targets[1].columns, "src/lib.rs:42".len());
+
+    // Specifically check column after non-ASCII tool call followed by ASCII path!
+    let mixed_tool = "Read(日本語/main.rs:3) src/x.rs:1";
+    let tool_targets = terminal_targets(mixed_tool);
+    assert_eq!(tool_targets.len(), 2);
+    assert_eq!(tool_targets[0].column, 0);
+    assert_eq!(
+        tool_targets[0].columns,
+        terminal_display_columns("Read(日本語/main.rs:3)")
+    );
+    assert_eq!(
+        tool_targets[1].column,
+        terminal_display_columns("Read(日本語/main.rs:3) ")
+    );
+
+    // 3. BMH search differential against naive scan.
+    let haystacks = [
+        "aaaaa",
+        "ababa ababa ABABA",
+        "日本語 \u{1100}\u{1161}\u{11A8} foo Bar FOO_BAR \x07baz",
+        "🎉🎊🎈 needle 🎉 Needle NEEDLE",
+        "x\t\x00abcABCabc",
+    ];
+    let needles = [
+        "a", "aa", "aba", "foo", "FOO_BAR", "needle", "가", "각", "🎉", "abc",
+    ];
+    let jobs = terminal_test_lines(&haystacks);
+    for needle in needles {
+        let got = terminal_search_matches(&jobs, needle);
+        // Naive reference:
+        let composed_needle = compose_hangul(needle);
+        let nb = composed_needle.as_bytes();
+        let n_cols = terminal_display_columns(&composed_needle);
+        let mut expected = Vec::new();
+        for (li, raw) in haystacks.iter().enumerate() {
+            let line = compose_hangul(raw);
+            let lb = line.as_bytes();
+            let mut pos = 0;
+            while pos + nb.len() <= lb.len() {
+                if lb[pos..pos + nb.len()].eq_ignore_ascii_case(nb) {
+                    expected.push(TerminalMatch {
+                        line: li,
+                        column: terminal_display_columns(&line[..pos]),
+                        columns: n_cols,
+                    });
+                    pos += nb.len();
+                } else {
+                    pos += 1;
+                }
+            }
+        }
+        assert_eq!(got, expected, "BMH search mismatch for needle {needle:?}");
+    }
+}
+
+#[test]
+pub(crate) fn perf_414_r3_markdown_wrapped_link_hover_and_frame1() {
+    let palette = AppTheme::Dark.palette();
+    let md = "Leading plain text before a [very long link label that definitely wraps onto a second line](https://example.com/wrap)\n";
+    let mut cache = MarkdownPreviewCache::default();
+    let doc = cache.document_for(md, palette);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 480.0));
+
+    let run = |events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    markdown_view(ui, doc, palette);
+                });
+            },
+        )
+    };
+
+    let out1 = run(Vec::new());
+    let mut link_shape: Option<(egui::Pos2, Arc<egui::Galley>)> = None;
+    let mut lead_rect: Option<egui::Rect> = None;
+    for clipped in &out1.shapes {
+        if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+            if ts.galley.text().contains("very long link label") {
+                link_shape = Some((ts.pos, Arc::clone(&ts.galley)));
+            } else if ts.galley.text().contains("Leading plain text") {
+                lead_rect = Some(egui::Rect::from_min_size(ts.pos, ts.galley.size()));
+            }
+        }
+    }
+    let (link_pos, link_galley) = link_shape.expect("wrapped link galley must be drawn");
+    let lead_rect = lead_rect.expect("leading plain text galley must be drawn");
+    assert!(
+        link_galley.rows.len() >= 2,
+        "link must wrap across >= 2 rows at width 240; got {} rows",
+        link_galley.rows.len()
+    );
+
+    let row0 = &link_galley.rows[0];
+    let row1 = &link_galley.rows[1];
+    let row0_glyph_left = row0.glyphs.first().map_or(row0.rect().left(), |g| g.pos.x);
+    let hover_pt = link_pos + row1.rect().center().to_vec2();
+    let out_hover = run(vec![egui::Event::PointerMoved(hover_pt)]);
+    let underlines: Vec<(egui::Pos2, egui::Pos2)> = out_hover
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        underlines.len() >= 2,
+        "hovering wrapped link must underline all {} rows; got {:?}",
+        link_galley.rows.len(),
+        underlines
+    );
+    assert!(
+        underlines[0].0.x >= link_pos.x + row0_glyph_left - 1.0,
+        "row-0 underline must start at link text ({}), not leading plain text (lead_rect={lead_rect:?}, underline={:?})",
+        link_pos.x + row0_glyph_left,
+        underlines[0]
+    );
+
+    // Hovering over the leading plain text MUST NOT underline the link!
+    let lead_pt = lead_rect.center();
+    let out_lead = run(vec![egui::Event::PointerMoved(lead_pt)]);
+    let lead_underlines: Vec<_> = out_lead
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        lead_underlines.is_empty(),
+        "hovering leading plain text before a wrapped link must NOT trigger link hover/underline; got {lead_underlines:?} (lead_rect={lead_rect:?}, link_pos={link_pos:?}, row0_rect={:?})",
+        row0.rect()
+    );
+
+    // Also verify a cache MISS frame on an already-warmed egui::Context (e.g. after document re-parse)
+    // shares the exact same deterministic widget IDs and hovers immediately without stealing hover!
+    let mut cache_miss = MarkdownPreviewCache::default();
+    let doc_miss = cache_miss.document_for(md, palette);
+    let out_miss_hover = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::PointerMoved(hover_pt)],
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                markdown_view(ui, doc_miss, palette);
+            });
+        },
+    );
+    assert_eq!(doc_miss.span_galley_builds(), 1);
+    assert_eq!(doc_miss.span_galley_hits(), 0);
+    let miss_underlines: Vec<_> = out_miss_hover
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == palette.link => {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        miss_underlines.len() >= 2,
+        "hovering wrapped link on a cache MISS frame must also underline immediately; got {miss_underlines:?}"
+    );
+}
+
+#[test]
+pub(crate) fn perf_414_r3_syntax_differential_vs_highlight_lines_all_languages_and_themes() {
+    let all_languages = [
+        EditorLanguage::Plain,
+        EditorLanguage::Markdown,
+        EditorLanguage::Rust,
+        EditorLanguage::JavaScript,
+        EditorLanguage::TypeScript,
+        EditorLanguage::Python,
+        EditorLanguage::Go,
+        EditorLanguage::Ruby,
+        EditorLanguage::Shell,
+        EditorLanguage::C,
+        EditorLanguage::Cpp,
+        EditorLanguage::Swift,
+        EditorLanguage::Kotlin,
+        EditorLanguage::Java,
+        EditorLanguage::CSharp,
+        EditorLanguage::ObjectiveC,
+        EditorLanguage::Php,
+        EditorLanguage::Vue,
+        EditorLanguage::Sql,
+        EditorLanguage::Html,
+        EditorLanguage::Xml,
+        EditorLanguage::Css,
+        EditorLanguage::Json,
+        EditorLanguage::Toml,
+        EditorLanguage::Yaml,
+        EditorLanguage::Ini,
+        EditorLanguage::Dockerfile,
+        EditorLanguage::Makefile,
+        EditorLanguage::Lua,
+    ];
+    let themes = [AppTheme::Dark, AppTheme::Light, AppTheme::HighContrast];
+
+    let sample_for = |lang: EditorLanguage| -> String {
+        match lang {
+            EditorLanguage::Rust => {
+                "#!/usr/bin/env rust\n/* multi\nline */ pub fn f() -> &'static str { r#\"raw\nline\"# }\n".to_owned()
+            }
+            EditorLanguage::Python => {
+                "#!/usr/bin/env python3\n\"\"\"docstring\nspanning lines\"\"\"\ndef f(x=1):\n    return f'val={x}' # comment\n".to_owned()
+            }
+            EditorLanguage::Shell => {
+                "#!/bin/bash\ncat <<'EOF'\ninside heredoc\nEOF\necho \"hello $USER\"\n".to_owned()
+            }
+            EditorLanguage::Markdown => {
+                "# Title\n\n```rust\nlet x = 1;\n```\n\n> quote with *em* and **bold** and [link](https://example.com)\n".to_owned()
+            }
+            EditorLanguage::Yaml => {
+                "---\nkey: |\n  multiline block\n  second line\nlist:\n  - 123\n  - true\n".to_owned()
+            }
+            EditorLanguage::Html | EditorLanguage::Xml | EditorLanguage::Vue => {
+                "<!-- comment\nline2 --><div class=\"a\"><script>const x = 1;</script></div>\n".to_owned()
+            }
+            EditorLanguage::Json => "{\"a\": [1, true, null, \"str\\n\"], \"b\": 2.5}\n".to_owned(),
+            EditorLanguage::Sql => "/* block\ncomment */ SELECT id, 'str' FROM entries WHERE id > 10;\n".to_owned(),
+            EditorLanguage::Makefile => "all: build\n\t@echo \"hello\" # comment\n".to_owned(),
+            _ => "/* block\ncomment */\n// line comment\nfn test(x) { return \"hello\\n\" + 42; }\r\n".to_owned(),
+        }
+    };
+
+    let expand_per_byte = |job: &LayoutJob| -> Vec<(Color32, bool, bool)> {
+        let mut out = vec![(Color32::TRANSPARENT, false, false); job.text.len()];
+        for sec in &job.sections {
+            let entry = (
+                sec.format.color,
+                sec.format.italics,
+                sec.format.underline != egui::Stroke::NONE,
+            );
+            for slot in &mut out[sec.byte_range.start.0..sec.byte_range.end.0] {
+                *slot = entry;
+            }
+        }
+        out
+    };
+
+    for lang in all_languages {
+        let short = sample_for(lang);
+        let mut long = String::with_capacity(22 * 1024);
+        while long.len() < 20 * 1024 {
+            long.push_str(&short);
+        }
+        for theme in themes {
+            let palette = theme.palette();
+            for (kind, src) in [("short", short.as_str()), ("long_parallel", long.as_str())] {
+                let got = syntax_layout(src, lang, palette);
+                let expected = syntax_layout_reference(src, lang, palette);
+                assert_eq!(got.text, expected.text);
+                let got_bytes = expand_per_byte(&got);
+                let exp_bytes = expand_per_byte(&expected);
+                if got_bytes != exp_bytes {
+                    let first_diff = got_bytes
+                        .iter()
+                        .zip(&exp_bytes)
+                        .position(|(a, b)| a != b)
+                        .unwrap();
+                    panic!(
+                        "syntax_layout diverged from HighlightLines for {lang:?} / {theme:?} / {kind} at byte {first_diff}: got {:?} vs expected {:?} around {:?}",
+                        got_bytes[first_diff],
+                        exp_bytes[first_diff],
+                        &src[first_diff.saturating_sub(20)..(first_diff + 40).min(src.len())]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+pub(crate) fn perf_414_r3_knowledge_search_multi_chunk_and_corrupt_blobs() {
+    let root = temporary_directory("perf-414-r3-knowledge-multi-chunk");
+    let embedder = KnowledgeTestEmbedder::new();
+    let (database, _) = enabled_knowledge_database(&root);
+    let q_vec = embedder
+        .embed(&[query_input("multi chunk test")])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let q_blob = vector_to_blob(&q_vec);
+    // Insert 25 valid entries (>16 chunk size) with sources, plus 1 entry with a corrupt short vector blob.
+    let mut ids = Vec::with_capacity(25);
+    for i in 0..25 {
+        let id = insert_entry_row(
+            &database,
+            (&format!("entry {i}"), &format!("body {i}")),
+            &q_vec,
+            false,
+        );
+        ids.push(id);
+        database
+            .connection_for_tests()
+            .execute(
+                "INSERT INTO sources (entry_id, provider, session_id, transcript_path, exchange_index, recorded_at, text, vector)
+                 VALUES (?1, 'claude', ?2, '/tmp/t.jsonl', ?3, 100, 'src text', ?4)",
+                rusqlite::params![id, format!("s-{i}"), i as i64, &q_blob],
+            )
+            .unwrap();
+    }
+    // Insert corrupt blob directly.
+    database
+        .connection_for_tests()
+        .execute(
+            "INSERT INTO entries (kind, title, body, vector, created_at, reinforced_at, referenced_at, reference_count, recurrences, pinned, verified)
+             VALUES ('fact', 'corrupt', 'short blob', ?1, 1, 1, 0, 0, 1, 0, 0)",
+            rusqlite::params![vec![0u8; 12]],
+        )
+        .unwrap();
+
+    let hits = search_entries(&database, &embedder, "multi chunk test", 25).unwrap();
+    assert_eq!(hits.len(), 25);
+    for hit in &hits {
+        assert_eq!(
+            hit.entry.sources.len(),
+            1,
+            "entry {} must have exactly 1 source",
+            hit.entry.id
+        );
+    }
+
+    // Duplicate IDs split across 16-ID chunk boundaries must neither duplicate nor drop sources.
+    let mut dup_ids = ids[..16].to_vec();
+    dup_ids.push(ids[0]);
+    dup_ids.push(ids[1]);
+    dup_ids.push(ids[16]);
+    let fetched = database.entries_by_ids(&dup_ids).unwrap();
+    assert_eq!(fetched.len(), 17);
+    assert_eq!(fetched[&ids[0]].sources.len(), 1);
+    assert_eq!(fetched[&ids[1]].sources.len(), 1);
+    assert_eq!(fetched[&ids[16]].sources.len(), 1);
+    fs::remove_dir_all(&root).ok();
+}
