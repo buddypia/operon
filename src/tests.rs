@@ -59210,6 +59210,82 @@ pub(crate) fn the_ci_wait_gives_up_when_no_run_appears() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+pub(crate) fn the_ci_wait_uses_gh_event_listen_for_open_pr_and_falls_back_on_error() {
+    let root = temporary_directory("ci-wait-events");
+    let repository = root.join("repo");
+    fs::create_dir_all(&repository).unwrap();
+    ci_gate_git(&repository, &["init", "-q", "--initial-branch=main"]);
+    let head = ci_gate_commit(&repository, "a.txt", "a\n");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = "#!/bin/sh\n\
+        printf '%s\\n' \"$*\" >> \"$FAKE_GH_LOG\"\n\
+        case \"$1 $2 $3\" in\n\
+        'run list '*) echo 4242; exit 0 ;;\n\
+        'pr list '*) echo 'https://github.com/buddypia/operon/pull/42'; exit 0 ;;\n\
+        'event subscription create') echo 'sub-123'; exit 0 ;;\n\
+        'event subscription delete') exit 0 ;;\n\
+        'event listen '*) exit \"$(cat \"$(dirname \"$FAKE_GH_LOG\")/listen-rc\")\" ;;\n\
+        'run view '*) \n\
+          views=$(grep -c '^run view' \"$FAKE_GH_LOG\")\n\
+          if [ \"$views\" -eq 1 ]; then printf 'in_progress\\t\\n'; else printf 'completed\\tsuccess\\n'; fi\n\
+          exit 0 ;;\n\
+        'run watch '*) exit \"$FAKE_GH_WATCH_STATUS\" ;;\n\
+        esac\n\
+        exit 1\n";
+    fs::write(bin.join("gh"), gh).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // Event path: listen returns 8 (step timeout), next view reports completed/success.
+    fs::write(root.join("listen-rc"), "8").unwrap();
+    let (code, said, calls) = ci_wait_run(&root, &repository, &path, 0, 0, 10);
+    assert_eq!(code, Some(0), "event path failed: {said}\n{calls}");
+    assert!(
+        calls.contains(&format!("pr list --search {head}")),
+        "did not resolve PR for {head}: {calls}"
+    );
+    assert!(
+        calls.contains("event listen --subscription sub-123 --count 1"),
+        "did not listen on subscription: {calls}"
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|l| l == &"event subscription delete sub-123")
+            .count(),
+        1,
+        "did not delete subscription once: {calls}"
+    );
+    assert!(
+        !calls.contains("run watch"),
+        "unexpected run watch on event path: {calls}"
+    );
+
+    // Fallback path: listen fails (exit 1) -> deletes subscription and falls back to run watch.
+    fs::write(root.join("listen-rc"), "1").unwrap();
+    let (code_fb, said_fb, calls_fb) = ci_wait_run(&root, &repository, &path, 0, 0, 10);
+    assert_eq!(code_fb, Some(0), "fallback failed: {said_fb}\n{calls_fb}");
+    assert_eq!(
+        calls_fb
+            .lines()
+            .filter(|l| l == &"event subscription delete sub-123")
+            .count(),
+        1,
+        "did not delete subscription before fallback: {calls_fb}"
+    );
+    assert!(
+        calls_fb.contains("run watch 4242 --exit-status"),
+        "did not fall back to run watch: {calls_fb}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// `scripts/ci-verified.sh` is the one place "CI passed on this tree" is
 /// decided, for the merge gate and the release check alike. Its three answers
 /// have to stay apart: a pass, a not-yet (which blocks), and a could-not-ask
