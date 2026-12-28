@@ -408,7 +408,17 @@ impl SessionMeter {
 }
 
 pub(crate) fn format_compact_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
+    if tokens >= 100_000_000_000 {
+        format!("{:.0}B", tokens as f64 / 1_000_000_000.0)
+    } else if tokens >= 10_000_000_000 {
+        format!("{:.1}B", tokens as f64 / 1_000_000_000.0)
+    } else if tokens >= 1_000_000_000 {
+        format!("{:.2}B", tokens as f64 / 1_000_000_000.0)
+    } else if tokens >= 100_000_000 {
+        format!("{:.0}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 10_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000_000 {
         format!("{:.2}M", tokens as f64 / 1_000_000.0)
     } else if tokens >= 10_000 {
         format!("{:.0}K", tokens as f64 / 1_000.0)
@@ -420,10 +430,24 @@ pub(crate) fn format_compact_tokens(tokens: u64) -> String {
 }
 
 pub(crate) fn format_usd(usd: f64) -> String {
-    if usd < 0.01 && usd > 0.0 {
-        format!("${usd:.3}")
+    let sign = if usd < 0.0 { "-" } else { "" };
+    let abs = usd.abs();
+    if abs < 0.01 && abs > 0.0 {
+        return format!("{sign}${abs:.3}");
+    }
+    let fixed = format!("{abs:.2}");
+    let (int_part, frac_part) = fixed.split_once('.').unwrap_or((&fixed, "00"));
+    if int_part.len() > 3 {
+        let mut with_commas = String::with_capacity(int_part.len() + int_part.len() / 3);
+        for (idx, ch) in int_part.chars().enumerate() {
+            if idx > 0 && (int_part.len() - idx) % 3 == 0 {
+                with_commas.push(',');
+            }
+            with_commas.push(ch);
+        }
+        format!("{sign}${with_commas}.{frac_part}")
     } else {
-        format!("${usd:.2}")
+        format!("{sign}${fixed}")
     }
 }
 

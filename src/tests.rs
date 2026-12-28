@@ -134030,6 +134030,7 @@ fn usage_merge_rate_limits_keeps_unexpired_weekly_and_parses_extra_claude_bucket
 #[test]
 fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly() {
     crate::i18n::with_test_language(Language::Ja, || {
+        warm_local_timezone();
         let root = temporary_directory("usage-topbar-full");
         let mut app = test_app(root.join("store-v2.json"));
         let current = now();
@@ -134129,10 +134130,16 @@ fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly
         };
 
         let (wide, wide_strip) = run_at(1440.0);
-        let w5 = drawn_text_rects(&wide, |t| t == ICON_WINDOW_5H);
-        let w7 = drawn_text_rects(&wide, |t| t == ICON_WINDOW_7D);
+        let header_pills = drawn_text_rects(&wide, |t| t.starts_with(ICON_QUOTA));
+        let w5 = drawn_text_rects(&wide, |t| t.starts_with(ICON_WINDOW_5H));
+        let w7 = drawn_text_rects(&wide, |t| t.starts_with(ICON_WINDOW_7D));
         let tokens = drawn_text_rects(&wide, |t| t.starts_with(ICON_TOKENS));
+        let tok_texts = painted_text_rects(&wide.shapes);
         let resets = drawn_text_rects(&wide, |t| t.starts_with(ICON_REFRESH));
+        assert!(
+            !header_pills.is_empty(),
+            "Full topbar shows leading plan usage header pill with ICON_QUOTA"
+        );
         assert!(
             !w5.is_empty(),
             "Full topbar shows 5h window icon for dual-window account"
@@ -134143,9 +134150,15 @@ fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly
             w7.len()
         );
         assert!(
-            tokens.len() >= 2,
-            "Full topbar shows token icon for single-window Claude and Codex Business, got {}",
+            tokens.len() == 1,
+            "Full topbar shows token icon only for non-percentage Codex Business, got {}",
             tokens.len()
+        );
+        assert!(
+            tok_texts
+                .iter()
+                .any(|(t, _)| t.starts_with(ICON_TOKENS) && t.contains("7d") && t.contains("tok")),
+            "Codex Business fallback chip labels period and tok unit"
         );
         assert!(
             resets.len() >= 3,
@@ -134163,14 +134176,18 @@ fn usage_topbar_shows_both_5h_and_weekly_reset_with_icons_and_falls_back_cleanly
             );
         }
 
-        // Medium 1280px width still displays both 5h and 7d windows cleanly clear of tabs.
+        // Medium 1280px width still displays both 5h and 7d windows and header cleanly clear of tabs.
         let (med, med_strip) = run_at(1280.0);
         assert!(
-            !drawn_text_rects(&med, |t| t == ICON_WINDOW_5H).is_empty(),
+            !drawn_text_rects(&med, |t| t.starts_with(ICON_QUOTA)).is_empty(),
+            "1280px topbar keeps leading plan header icon"
+        );
+        assert!(
+            !drawn_text_rects(&med, |t| t.starts_with(ICON_WINDOW_5H)).is_empty(),
             "1280px topbar keeps 5h window icon"
         );
         assert!(
-            drawn_text_rects(&med, |t| t == ICON_WINDOW_7D).len() >= 2,
+            drawn_text_rects(&med, |t| t.starts_with(ICON_WINDOW_7D)).len() >= 2,
             "1280px topbar keeps weekly window icons for Antigravity and Claude"
         );
         let tab_med = drawn_text_rect(&med, |t| t == sessions_tab).expect("sessions tab");
@@ -134259,6 +134276,14 @@ fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
                     cost_usd: 0.35,
                     ..TokenWindowTotals::default()
                 },
+                last_24h: TokenWindowTotals {
+                    calls: 6,
+                    input_tokens: 45_000,
+                    cached_tokens: 36_000,
+                    output_tokens: 5_000,
+                    cost_usd: 0.95,
+                    ..TokenWindowTotals::default()
+                },
                 last_7d: TokenWindowTotals {
                     calls: 10,
                     input_tokens: 90_000,
@@ -134285,6 +134310,10 @@ fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
             },
         );
         app.usage_popover_open = true;
+        app.usage_popover_focus = Some(UsageOwner {
+            agent: "gemini".to_owned(),
+            account: None,
+        });
 
         let ctx = egui::Context::default();
         configure_macos_fonts(&ctx, TerminalFont::default());
@@ -134310,6 +134339,7 @@ fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
             ("ICON_LOCAL_SAFE", ICON_LOCAL_SAFE),
             ("ICON_PLAN", ICON_PLAN),
             ("ICON_WINDOW_5H", ICON_WINDOW_5H),
+            ("ICON_WINDOW_24H", ICON_WINDOW_24H),
             ("ICON_WINDOW_7D", ICON_WINDOW_7D),
             ("ICON_REFRESH", ICON_REFRESH),
             ("ICON_TOKENS", ICON_TOKENS),
@@ -134326,6 +134356,291 @@ fn usage_popover_and_session_meter_render_semantic_and_vendor_icons() {
         assert!(drawn_text_rect(&output, |t| t.contains("7 日枠")).is_some());
         fs::remove_dir_all(&root).ok();
     });
+}
+
+#[test]
+fn format_compact_tokens_scales_billions_and_format_usd_adds_commas() {
+    assert_eq!(format_compact_tokens(120_800_000_000), "121B");
+    assert_eq!(format_compact_tokens(12_080_390_000), "12.1B");
+    assert_eq!(format_compact_tokens(11_979_140_000), "12.0B");
+    assert_eq!(format_compact_tokens(1_616_690_000), "1.62B");
+    assert_eq!(format_compact_tokens(928_540_000), "929M");
+    assert_eq!(format_compact_tokens(75_540_000), "75.5M");
+    assert_eq!(format_compact_tokens(1_250_000), "1.25M");
+    assert_eq!(format_compact_tokens(756_000), "756K");
+    assert_eq!(format_compact_tokens(1_250), "1.2K");
+    assert_eq!(format_compact_tokens(420), "420");
+
+    assert_eq!(format_usd(7288.91), "$7,288.91");
+    assert_eq!(format_usd(1_234_567.89), "$1,234,567.89");
+    assert_eq!(format_usd(999.999), "$1,000.00");
+    assert_eq!(format_usd(51.59), "$51.59");
+    assert_eq!(format_usd(0.004), "$0.004");
+    assert_eq!(format_usd(-1234.5), "-$1,234.50");
+}
+
+#[test]
+fn usage_popover_has_no_overlapping_text_and_supports_account_tabs() {
+    let assert_no_overlap = |label: &str, shapes: &[egui::epaint::ClippedShape], pop_top: f32| {
+        let texts: Vec<(String, egui::Rect)> = painted_text_rects(shapes)
+            .into_iter()
+            .filter(|(_, rect)| rect.top() >= pop_top)
+            .collect();
+        for i in 0..texts.len() {
+            for j in (i + 1)..texts.len() {
+                let (ref ta, ra) = texts[i];
+                let (ref tb, rb) = texts[j];
+                assert!(
+                    !ra.shrink(0.5).intersects(rb.shrink(0.5)),
+                    "{label}: overlapping texts {ta:?} ({ra:?}) and {tb:?} ({rb:?})"
+                );
+            }
+        }
+    };
+
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let root = temporary_directory("usage-popover-overlap");
+            let mut app = test_app(root.join("store-v2.json"));
+            let current = now();
+            let claude_owner = UsageOwner {
+                agent: "claude".to_owned(),
+                account: None,
+            };
+            let codex_owner = UsageOwner {
+                agent: "codex".to_owned(),
+                account: None,
+            };
+            app.account_limits.insert(
+                claude_owner.clone(),
+                (
+                    RateLimits {
+                        five_hour: None,
+                        seven_day: Some(UsageWindow {
+                            used_percent: 88.0,
+                            resets_at: Some(current + 31 * 3600),
+                        }),
+                        buckets: Vec::new(),
+                        plan_tier: Some("Ultra".to_owned()),
+                    },
+                    current,
+                ),
+            );
+            app.plan_facts.insert(
+                claude_owner.clone(),
+                PlanFacts {
+                    plan: Some("Ultra".to_owned()),
+                    extra_usage: Some(false),
+                    ..PlanFacts::default()
+                },
+            );
+            app.meter.by_provider.insert(
+                CliProvider::Claude,
+                ProviderTokenBreakdown {
+                    last_5h: TokenWindowTotals {
+                        calls: 42,
+                        input_tokens: 75_540_000,
+                        cached_tokens: 71_000_000,
+                        output_tokens: 756_000,
+                        cost_usd: 51.59,
+                        ..TokenWindowTotals::default()
+                    },
+                    last_24h: TokenWindowTotals {
+                        calls: 310,
+                        input_tokens: 1_195_470_000,
+                        cached_tokens: 1_147_000_000,
+                        output_tokens: 10_050_000,
+                        cost_usd: 713.35,
+                        ..TokenWindowTotals::default()
+                    },
+                    last_7d: TokenWindowTotals {
+                        calls: 2_100,
+                        input_tokens: 11_979_140_000,
+                        cached_tokens: 11_600_000_000,
+                        output_tokens: 101_250_000,
+                        cost_usd: 7_288.91,
+                        ..TokenWindowTotals::default()
+                    },
+                    latest_activity_at: Some(current),
+                },
+            );
+            for idx in 0..18 {
+                let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+                session.agent = "claude".to_owned();
+                app.meter.by_session.insert(
+                    session.id,
+                    SessionMeter {
+                        calls: 1,
+                        input_tokens: 89_816_000,
+                        output_tokens: 100,
+                        cost_usd: Some(if idx < 16 { 2.0 } else { 0.0 }),
+                        ..SessionMeter::default()
+                    },
+                );
+                app.store.sessions.push(session);
+            }
+            app.plan_facts.insert(
+                codex_owner.clone(),
+                PlanFacts {
+                    plan: Some("Business".to_owned()),
+                    credits: Some(CodexCredits::Available),
+                    ..PlanFacts::default()
+                },
+            );
+            app.meter.by_provider.insert(
+                CliProvider::Codex,
+                ProviderTokenBreakdown {
+                    last_7d: TokenWindowTotals {
+                        calls: 80,
+                        input_tokens: 928_540_000,
+                        output_tokens: 5_000_000,
+                        ..TokenWindowTotals::default()
+                    },
+                    ..ProviderTokenBreakdown::default()
+                },
+            );
+            app.account_limits.insert(
+                UsageOwner {
+                    agent: "gemini".to_owned(),
+                    account: None,
+                },
+                (
+                    RateLimits {
+                        five_hour: Some(UsageWindow {
+                            used_percent: 6.0,
+                            resets_at: Some(current + 3 * 3600),
+                        }),
+                        seven_day: Some(UsageWindow {
+                            used_percent: 27.0,
+                            resets_at: Some(current + 4 * 86_400),
+                        }),
+                        buckets: Vec::new(),
+                        plan_tier: Some("Google AI Ultra".to_owned()),
+                    },
+                    current,
+                ),
+            );
+            let mut grok_session = test_session(Uuid::new_v4(), SessionStatus::Active);
+            grok_session.agent = "grok".to_owned();
+            app.store.sessions.push(grok_session);
+            app.last_plan_refreshed_at = Some(current);
+            app.usage_popover_open = true;
+
+            let ctx = egui::Context::default();
+            configure_macos_fonts(&ctx, TerminalFont::default());
+            apply_interface_metrics(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 820.0),
+                )),
+                ..Default::default()
+            };
+            let draw = |app: &mut OperonApp, raw: egui::RawInput| {
+                ctx.run_ui(raw, |ui| {
+                    app.ui_topbar(ui);
+                    app.ui_account_usage_popover(ui.ctx(), app.store.theme.palette());
+                })
+            };
+            let _ = draw(&mut app, input.clone());
+            let _ = draw(&mut app, input.clone());
+            let all_out = draw(&mut app, input.clone());
+            let pop_top = TOOLBAR_HEIGHT + 1.0;
+            assert_no_overlap(&format!("{language:?}-all"), &all_out.shapes, pop_top);
+            assert!(
+                drawn_text_rect(&all_out, |t| t.contains("12.0B")).is_some(),
+                "{language:?}: expected billion-scaled 12.0B"
+            );
+            assert!(
+                drawn_text_rect(&all_out, |t| t.contains("$7,288.91")).is_some(),
+                "{language:?}: expected comma-formatted $7,288.91"
+            );
+            assert!(
+                drawn_text_rect(&all_out, |t| t.contains("11979.14M")).is_none(),
+                "{language:?}: raw millions 11979.14M must not appear"
+            );
+
+            // Switch to focused Claude tab by clicking the topmost tab pill (not card header).
+            let claude_tab = painted_text_rects(&all_out.shapes)
+                .into_iter()
+                .filter(|(t, r)| t == "Claude Code" && r.top() >= pop_top)
+                .min_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+                .expect("Claude Code tab pill")
+                .1
+                .center();
+            let mut click_down = input.clone();
+            click_down.events = vec![
+                egui::Event::PointerMoved(claude_tab),
+                egui::Event::PointerButton {
+                    pos: claude_tab,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = draw(&mut app, click_down);
+            let mut click_up = input.clone();
+            click_up.events = vec![egui::Event::PointerButton {
+                pos: claude_tab,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            let _ = draw(&mut app, click_up);
+            let _ = draw(&mut app, input.clone());
+            let focused_out = draw(&mut app, input.clone());
+            assert_eq!(app.usage_popover_focus, Some(claude_owner));
+            assert_no_overlap(
+                &format!("{language:?}-focused"),
+                &focused_out.shapes,
+                pop_top,
+            );
+            assert!(
+                !painted_text_rects(&focused_out.shapes)
+                    .into_iter()
+                    .any(|(t, r)| r.top() >= pop_top && t.contains("Business")),
+                "{language:?}: focused Claude view should hide Codex Business card"
+            );
+
+            // Switch back to All mode via the leading All tab pill.
+            let all_label = tf!("すべて ({p0})", p0 = 4);
+            let all_tab = painted_text_rects(&focused_out.shapes)
+                .into_iter()
+                .filter(|(t, r)| r.top() >= pop_top && t.contains(&all_label))
+                .min_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+                .expect("All tab pill")
+                .1
+                .center();
+            let mut all_down = input.clone();
+            all_down.events = vec![
+                egui::Event::PointerMoved(all_tab),
+                egui::Event::PointerButton {
+                    pos: all_tab,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = draw(&mut app, all_down);
+            let mut all_up = input.clone();
+            all_up.events = vec![egui::Event::PointerButton {
+                pos: all_tab,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            let _ = draw(&mut app, all_up);
+            let restored = draw(&mut app, input);
+            assert_eq!(app.usage_popover_focus, None);
+            assert!(
+                painted_text_rects(&restored.shapes)
+                    .into_iter()
+                    .any(|(t, r)| r.top() >= pop_top && t.contains("Business")),
+                "{language:?}: All tab restores Codex Business card"
+            );
+            fs::remove_dir_all(&root).ok();
+        });
+    }
 }
 
 /// `scripts/ios-clear-stuck.py` with an iPhone that answers from files. Each
