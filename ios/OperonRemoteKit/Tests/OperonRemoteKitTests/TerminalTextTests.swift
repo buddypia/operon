@@ -35,8 +35,27 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(TerminalKeys.modified("[", ctrl: true, alt: false), "\u{1B}")
         XCTAssertEqual(TerminalKeys.modified("b", ctrl: false, alt: true), "\u{1B}b")
         XCTAssertEqual(TerminalKeys.modified(TerminalKeys.right, ctrl: true, alt: false), "\u{1B}[1;5C")
+        XCTAssertEqual(TerminalKeys.modified(TerminalKeys.space, ctrl: true, alt: false), "\u{0}")
         XCTAssertEqual(TerminalKeys.modified("あ", ctrl: true, alt: false), "あ")
         XCTAssertEqual(TerminalKeys.modified("x", ctrl: false, alt: false), "x")
+        XCTAssertEqual(TerminalKeys.space, " ")
+        XCTAssertEqual(TerminalKeys.shiftEnter, "\u{1B}[13;2u")
+        XCTAssertEqual(TerminalKeys.ctrlO, "\u{0F}")
+        XCTAssertEqual(TerminalKeys.ctrlT, "\u{14}")
+        XCTAssertEqual(TerminalKeys.ctrlL, "\u{0C}")
+        XCTAssertEqual(TerminalKeys.ctrlU, "\u{15}")
+        XCTAssertEqual(TerminalKeys.ctrlB, "\u{02}")
+        XCTAssertEqual(TerminalKeys.ctrlG, "\u{07}")
+        XCTAssertEqual(TerminalKeys.ctrlX, "\u{18}")
+        XCTAssertEqual(TerminalKeys.ctrlZ, "\u{1A}")
+    }
+
+    func testSpaceApprovalActionRoundTrips() throws {
+        let cmd = RemoteCommand.sendApproval(requestId: "r-space", sessionId: "s1", action: .space)
+        let encoded = try JSONEncoder().encode(cmd)
+        let json = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        XCTAssertEqual(json?["action"] as? String, "space")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: encoded), cmd)
     }
 
     func testPasteAndCopyCarryPlainText() {
@@ -69,7 +88,7 @@ final class TerminalTextTests: XCTestCase {
          "launch_models":{"claude":[{"id":"opus","label":"Opus"}]}}
         """
         let event = try JSONDecoder().decode(RemoteEvent.self, from: Data(snapshot.utf8))
-        guard case .snapshot(_, _, let projects, _, let groups, let choices, let launchModels) = event else {
+        guard case .snapshot(_, _, let projects, _, let groups, let choices, let launchModels, _) = event else {
             return XCTFail("not a snapshot")
         }
         XCTAssertTrue(projects[0].unsorted)
@@ -78,7 +97,7 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(launchModels, ["claude": [RemoteModelOption(id: "opus", label: "Opus")]])
 
         let old = #"{"type":"snapshot","permission_mode":"read_only","projects":[{"id":"p","name":"n"}],"sessions":[]}"#
-        guard case .snapshot(_, _, let oldProjects, _, let oldGroups, _, let oldModels) = try JSONDecoder().decode(RemoteEvent.self, from: Data(old.utf8)) else {
+        guard case .snapshot(_, _, let oldProjects, _, let oldGroups, _, let oldModels, _) = try JSONDecoder().decode(RemoteEvent.self, from: Data(old.utf8)) else {
             return XCTFail("not a snapshot")
         }
         XCTAssertFalse(oldProjects[0].unsorted)

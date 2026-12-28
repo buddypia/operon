@@ -125826,6 +125826,68 @@ pub(crate) fn remote_session_archive_syncs_mac_workspace_tabs_and_snapshot() {
 }
 
 #[test]
+pub(crate) fn remote_418_stopped_session_leaves_snapshot_while_siblings_stay() {
+    use crate::remote::protocol::*;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-418-stopped-session");
+        let (mut app, first, second) = app_with_two_sessions(&root);
+
+        let snapshot_ids = |app: &mut OperonApp| -> Vec<(Uuid, String)> {
+            let layout = app.remote_layout();
+            let snapshot = app.agent_snapshot(0);
+            let event = crate::remote::bridge::snapshot_event(
+                None,
+                RemotePermissionMode::FullControl,
+                &snapshot,
+                &layout,
+            );
+            let RemoteEvent::Snapshot { sessions, .. } = event else {
+                panic!("not a snapshot");
+            };
+            sessions.into_iter().map(|s| (s.id, s.state)).collect()
+        };
+
+        let before = snapshot_ids(&mut app);
+        assert!(before.iter().any(|(id, _)| *id == first));
+        assert!(before.iter().any(|(id, _)| *id == second));
+
+        assert_eq!(
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::StopSession {
+                session_id: first,
+            }),
+            Ok(None)
+        );
+        let stopping = snapshot_ids(&mut app);
+        assert_eq!(
+            stopping
+                .iter()
+                .find(|(id, _)| *id == first)
+                .map(|(_, state)| state.as_str()),
+            Some("stopping")
+        );
+
+        app.background_sender
+            .send(BackgroundResult::SessionStopped {
+                session_id: first,
+                result: Ok(()),
+            })
+            .unwrap();
+        app.process_background_results();
+
+        let after = snapshot_ids(&mut app);
+        assert!(
+            !after.iter().any(|(id, _)| *id == first),
+            "stopped session must leave the remote snapshot so the phone exits it"
+        );
+        assert!(
+            after.iter().any(|(id, _)| *id == second),
+            "sibling sessions stay in the remote snapshot"
+        );
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
 pub(crate) fn terminal_overlay_preserves_scroll_to_when_find_bar_is_closed() {
     let palette = AppTheme::Dark.palette();
     let search = TerminalSearch {
@@ -138282,6 +138344,7 @@ fn remote_407_icons_cannot_crowd_out_sessions() {
         appearance: None,
     });
     layout.appearances.clear();
+    layout.account_usage.clear();
     snapshot.sessions[0].name.clear();
     let base = snapshot_event(None, mode, &snapshot, &layout);
     let room = REMOTE_MAX_SNAPSHOT_BYTES - serde_json::to_vec(&base).unwrap().len();
@@ -138289,19 +138352,24 @@ fn remote_407_icons_cannot_crowd_out_sessions() {
     layout.groups[0].position = Some(1);
     layout.pinned.insert(snapshot.sessions[0].id);
     layout.unread.insert(snapshot.sessions[1].id);
+    layout.account_usage = app.remote_account_usage();
     let full = snapshot_event(None, mode, &snapshot, &layout);
     assert_eq!(
         serde_json::to_vec(&full).unwrap().len(),
         REMOTE_MAX_SNAPSHOT_BYTES - 1
     );
     let RemoteEvent::Snapshot {
-        sessions, groups, ..
+        sessions,
+        groups,
+        account_usage,
+        ..
     } = full
     else {
         panic!("expected snapshot")
     };
     assert_eq!(sessions.len(), 2);
     assert!(groups[0].position.is_none());
+    assert!(account_usage.is_empty());
     assert!(sessions
         .iter()
         .all(|session| !session.unread && !session.pinned));
@@ -142406,5 +142474,508 @@ pub(crate) fn remote_scroll_command_permissions_and_alternate_screen_wheel() {
         .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
     assert!(alt_host.sent.is_empty());
 
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn remote_422_space_approval_and_shift_enter_reach_tmux_as_keys() {
+    use crate::remote::agent_view::approval_inputs;
+    use crate::remote::bridge::{
+        execute_remote_command, raw_input_to_terminal_inputs, RemoteTargetHost,
+    };
+    use crate::remote::protocol::{ApprovalAction, RemoteCommand, RemoteEvent, RemoteLayout};
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentSnapshot};
+
+    let decoded: RemoteCommand = serde_json::from_value(serde_json::json!({
+        "type": "send_approval",
+        "request_id": "r-space",
+        "session_id": Uuid::nil(),
+        "action": "space",
+    }))
+    .expect("host must deserialize space approval action");
+    let RemoteCommand::SendApproval { action, .. } = decoded else {
+        panic!("expected SendApproval");
+    };
+    assert_eq!(action, ApprovalAction::Space);
+    assert_eq!(action.label(), "space");
+    assert_eq!(
+        serde_json::to_value(action).unwrap(),
+        serde_json::json!("space")
+    );
+    assert_eq!(
+        approval_inputs("❯ Option A\n", "waiting", ApprovalAction::Space).unwrap(),
+        vec![TerminalInput::Key("Space".to_owned())]
+    );
+
+    struct CaptureHost {
+        sent: Vec<TerminalInput>,
+    }
+    impl RemoteTargetHost for CaptureHost {
+        fn send_input(&mut self, _tmux: &str, input: &[TerminalInput]) -> Result<()> {
+            self.sent.extend_from_slice(input);
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: "❯ Option A\n".to_owned(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let id = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: Vec::new(),
+        sessions: vec![AgentEntry {
+            id,
+            project_id: Uuid::new_v4(),
+            name: "agy-1".to_owned(),
+            agent: "gemini".to_owned(),
+            branch: None,
+            folder: PathBuf::from("/tmp/operon"),
+            tmux_name: "op-agy".to_owned(),
+            state: "waiting".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let command = RemoteCommand::SendApproval {
+        request_id: "r1".to_owned(),
+        session_id: id,
+        action: ApprovalAction::Space,
+    };
+    let mut host = CaptureHost { sent: Vec::new() };
+    let (events, audit) = execute_remote_command(
+        &command,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "client-1",
+        "iPhone",
+        &mut HashSet::new(),
+        &mut HashMap::new(),
+        &mut host,
+    );
+    assert!(matches!(
+        events.first(),
+        Some(RemoteEvent::CommandResult { ok: true, .. })
+    ));
+    assert_eq!(audit.map(|entry| entry.allowed), Some(true));
+    assert_eq!(host.sent, vec![TerminalInput::Key("Space".to_owned())]);
+
+    assert_eq!(
+        raw_input_to_terminal_inputs(" "),
+        vec![TerminalInput::Text(" ".to_owned())]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\0"),
+        vec![TerminalInput::Key("C-Space".to_owned())]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1b[13;2u"),
+        vec![TerminalInput::Key("C-j".to_owned())]
+    );
+}
+
+#[test]
+pub(crate) fn remote_422_ios_cli_commands_and_space_key_are_wired() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog = fs::read_to_string(
+        root.join("ios/OperonRemoteKit/Sources/OperonRemoteKit/SlashCommands.swift"),
+    )
+    .unwrap();
+    let agy_section = catalog
+        .split_once("case \"gemini\", \"agy\":")
+        .and_then(|(_, rest)| rest.split_once("case \"claude\":"))
+        .expect("gemini/agy section in SlashCommands.swift")
+        .0;
+    for expected in [
+        "\"/swarm\"",
+        "\"/goal\"",
+        "\"/teamwork\"",
+        "\"/plan\"",
+        "\"/grill-me\"",
+        "\"/boost\"",
+    ] {
+        assert!(
+            agy_section.contains(expected),
+            "missing {expected} in agy catalog"
+        );
+    }
+    assert!(
+        !agy_section.contains("\"/compress\"") && !agy_section.contains("\"/restore\""),
+        "stale Gemini CLI commands remained in agy catalog"
+    );
+    assert!(catalog.contains("case \"grok\":"));
+
+    let session_view =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SessionView.swift")).unwrap();
+    for expected in [
+        "key(\"Space\", TerminalKeys.space, tint: OperonPalette.accent)",
+        "approval(\"Space\", .space, OperonPalette.accent)",
+        "SlashCommandSheet(",
+        "TerminalKeys.shiftEnter",
+        "TerminalKeys.ctrlO",
+        "TerminalKeys.ctrlT",
+        "TerminalKeys.ctrlL",
+        "TerminalKeys.ctrlU",
+        "key(\"@\", \"@\")",
+    ] {
+        assert!(
+            session_view.contains(expected),
+            "missing {expected} in SessionView.swift"
+        );
+    }
+
+    let key_input =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/TerminalKeyInput.swift")).unwrap();
+    assert!(key_input.contains("TerminalKeys.shiftEnter"));
+
+    let sheet =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SlashCommandSheet.swift")).unwrap();
+    assert!(sheet.contains("RecentSlashCommandsStore"));
+}
+
+#[test]
+fn remote_421_account_usage_reaches_phone_with_plan_and_tokens() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    let root = temporary_directory("remote-421-usage");
+    let mut app = test_app(root.join("store-v2.json"));
+    let secret_claude_dir = root.join("secret-claude-profile");
+    fs::create_dir_all(&secret_claude_dir).unwrap();
+    let secret_statusline_path = "/Users/me/.claude/custom-statusline.sh";
+    let secret_api_env = "ANTHROPIC_API_KEY_TOP_SECRET";
+
+    let claude_account = AgentAccount {
+        id: Uuid::new_v4(),
+        agent: "claude".to_owned(),
+        name: "仕事".to_owned(),
+        path: secret_claude_dir.clone(),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::Blue,
+    };
+    let codex_account = AgentAccount {
+        id: Uuid::new_v4(),
+        agent: "codex".to_owned(),
+        name: "Codex".to_owned(),
+        path: root.join("secret-codex-home"),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Personal,
+        color: AccountColor::Green,
+    };
+    let api_account = AgentAccount {
+        id: Uuid::new_v4(),
+        agent: "claude".to_owned(),
+        name: "API".to_owned(),
+        path: PathBuf::new(),
+        auth_mode: AccountAuthMode::Api,
+        api_key_env: secret_api_env.to_owned(),
+        source_env: "SECRET_SOURCE_ENV".to_owned(),
+        use_keychain: false,
+        badge: AccountBadge::User,
+        color: AccountColor::Amber,
+    };
+    app.accounts.accounts = vec![
+        claude_account.clone(),
+        codex_account.clone(),
+        api_account.clone(),
+    ];
+
+    app.hooks_enabled = true;
+    app.hook_installs.push(HookInstall {
+        provider: CliProvider::Claude,
+        state: HookInstallState::Installed,
+        statusline_state: StatusLineInstallState::UserOwned(secret_statusline_path.to_owned()),
+        missing_accounts: Vec::new(),
+    });
+
+    let current = now();
+    let claude_owner = UsageOwner {
+        agent: "claude".to_owned(),
+        account: Some(claude_account.id),
+    };
+    let codex_owner = UsageOwner {
+        agent: "codex".to_owned(),
+        account: Some(codex_account.id),
+    };
+    let api_owner = UsageOwner {
+        agent: "claude".to_owned(),
+        account: Some(api_account.id),
+    };
+
+    app.account_limits.insert(
+        claude_owner.clone(),
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 42.5,
+                    resets_at: Some(current + 3_600),
+                }),
+                seven_day: Some(UsageWindow {
+                    used_percent: 18.0,
+                    resets_at: Some(current + 86_400),
+                }),
+                buckets: vec![QuotaBucket {
+                    key: "seven_day_sonnet".to_owned(),
+                    label: "Sonnet".to_owned(),
+                    pool: Some("Claude".to_owned()),
+                    window: UsageWindow {
+                        used_percent: 25.0,
+                        resets_at: Some(current + 72_000),
+                    },
+                }],
+                plan_tier: None,
+            },
+            current - 60,
+        ),
+    );
+    app.plan_facts.insert(
+        claude_owner.clone(),
+        PlanFacts {
+            plan: Some("Max 20x".to_owned()),
+            extra_usage: Some(true),
+            credits: None,
+            limits: None,
+            limit_reached: false,
+            read_at: Some(current - 60),
+        },
+    );
+    app.plan_facts.insert(
+        codex_owner.clone(),
+        PlanFacts {
+            plan: Some("Plus".to_owned()),
+            extra_usage: None,
+            credits: Some(CodexCredits::Balance(12.345)),
+            limits: Some(RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 55.0,
+                    resets_at: Some(current + 1_800),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            }),
+            limit_reached: true,
+            read_at: Some(current - 30),
+        },
+    );
+
+    let mut api_session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    api_session.agent = "claude".to_owned();
+    let api_session_id = api_session.id;
+    app.store.sessions.push(api_session);
+    app.accounts
+        .remember_session(api_session_id, Some(api_account.id));
+    app.meter.by_session.insert(
+        api_session_id,
+        SessionMeter {
+            model: Some("claude-sonnet-4".to_owned()),
+            calls: 4,
+            input_tokens: 100_000,
+            cached_tokens: 80_000,
+            cache_write_tokens: 0,
+            output_tokens: 20_000,
+            last_context_tokens: 120_000,
+            context_window: Some(200_000),
+            cost_usd: Some(0.42),
+            last_turn_at: Some(current - 10),
+        },
+    );
+    app.meter.by_provider.insert(
+        CliProvider::Claude,
+        ProviderTokenBreakdown {
+            last_5h: TokenWindowTotals {
+                calls: 5,
+                input_tokens: 100_000,
+                cached_tokens: 75_000,
+                cache_write_tokens: 0,
+                output_tokens: 20_000,
+                cost_usd: 1.25,
+            },
+            last_24h: TokenWindowTotals {
+                calls: 12,
+                input_tokens: 300_000,
+                cached_tokens: 210_000,
+                cache_write_tokens: 0,
+                output_tokens: 50_000,
+                cost_usd: 3.5,
+            },
+            last_7d: TokenWindowTotals {
+                calls: 40,
+                input_tokens: 1_000_000,
+                cached_tokens: 700_000,
+                cache_write_tokens: 0,
+                output_tokens: 200_000,
+                cost_usd: 12.34,
+            },
+            latest_activity_at: Some(current - 10),
+        },
+    );
+
+    let layout = app.remote_layout();
+    let snapshot = app.agent_snapshot(0);
+    let event = snapshot_event(None, RemotePermissionMode::ReadOnly, &snapshot, &layout);
+    let json = serde_json::to_string(&event).unwrap();
+    assert!(!json.contains(&secret_claude_dir.to_string_lossy().into_owned()));
+    assert!(!json.contains("secret-codex-home"));
+    assert!(!json.contains(secret_statusline_path));
+    assert!(!json.contains(secret_api_env));
+    assert!(!json.contains("SECRET_SOURCE_ENV"));
+
+    let (delivered, error) = remote_390_deliver(&event);
+    assert_eq!(error, None);
+    let Some(RemoteEvent::Snapshot { account_usage, .. }) = delivered else {
+        panic!("phone did not receive snapshot");
+    };
+    let claude = account_usage
+        .iter()
+        .find(|e| e.id == format!("claude:{}", claude_account.id))
+        .expect("missing claude account usage");
+    assert_eq!(claude.badge.as_deref(), Some("work"));
+    assert_eq!(claude.plan.as_deref(), Some("Max 20x"));
+    assert_eq!(claude.source.as_deref(), Some("statusline"));
+    assert_eq!(claude.recorded_at, Some(current - 60));
+    assert_eq!(claude.five_hour.as_ref().unwrap().used_tenths, 425);
+    assert_eq!(claude.seven_day.as_ref().unwrap().used_tenths, 180);
+    assert_eq!(claude.buckets.len(), 1);
+    assert_eq!(claude.buckets[0].key, "seven_day_sonnet");
+    assert_eq!(claude.extra_usage, Some(true));
+    assert_eq!(
+        claude.telemetry_hint.as_deref(),
+        Some("statusline_user_owned")
+    );
+    let tokens = claude.provider_tokens.as_ref().unwrap();
+    assert_eq!(tokens.last_5h.input_tokens, 100_000);
+    assert_eq!(tokens.last_24h.output_tokens, 50_000);
+    assert_eq!(tokens.last_7d.cost_milli_usd, 12_340);
+
+    let codex = account_usage
+        .iter()
+        .find(|e| e.id == format!("codex:{}", codex_account.id))
+        .expect("missing codex account usage");
+    assert_eq!(codex.badge.as_deref(), Some("personal"));
+    assert_eq!(codex.plan.as_deref(), Some("Plus"));
+    assert_eq!(codex.source.as_deref(), Some("codex_log"));
+    assert!(codex.limit_reached);
+    assert_eq!(
+        codex.credits,
+        Some(RemoteCodexCredits::Balance { milli_usd: 12_345 })
+    );
+
+    let api = account_usage
+        .iter()
+        .find(|e| e.id == format!("claude:{}", api_account.id))
+        .expect("missing api account usage");
+    assert!(api.is_api);
+    assert_eq!(api.badge.as_deref(), Some("api"));
+    assert_eq!(api.active_sessions, 1);
+    assert_eq!(api.active_tokens, 120_000);
+    assert_eq!(api.active_cost_milli_usd, 420);
+    assert_eq!(api.api_cost_milli_usd, Some(420));
+
+    // Confirm owner keys stay isolated from unrelated accounts.
+    assert!(!app.account_limits.contains_key(&api_owner));
+    assert!(app.remote_layout() == layout);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_421_account_usage_cannot_crowd_out_sessions() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::*;
+    let root = temporary_directory("remote-421-budget");
+    let (mut app, _, _) = app_with_two_sessions(&root);
+    let mut layout = app.remote_layout();
+    let mut snapshot = app.agent_snapshot(0);
+    let mode = RemotePermissionMode::ReadOnly;
+    let base = snapshot_event(None, mode, &snapshot, &layout);
+    let room = REMOTE_MAX_SNAPSHOT_BYTES - serde_json::to_vec(&base).unwrap().len();
+    snapshot.sessions[0].name.push_str(&"x".repeat(room - 250));
+    layout.account_usage = (0..6)
+        .map(|idx| RemoteAccountUsageEntry {
+            id: format!("claude:acct-{idx}"),
+            agent: "claude".to_owned(),
+            name: format!("Account {idx} {}", "y".repeat(120)),
+            badge: Some("work".to_owned()),
+            accent_rgb: Some([76, 141, 246]),
+            is_api: false,
+            plan: Some("Max 20x".to_owned()),
+            source: Some("statusline".to_owned()),
+            recorded_at: Some(1_700_000_000),
+            five_hour: Some(RemoteUsageWindow {
+                used_tenths: 500,
+                resets_at: Some(1_700_003_600),
+            }),
+            seven_day: None,
+            buckets: Vec::new(),
+            limit_reached: false,
+            extra_usage: None,
+            credits: None,
+            api_cost_milli_usd: None,
+            active_sessions: 1,
+            active_tokens: 1000,
+            active_cost_milli_usd: 10,
+            provider_tokens: None,
+            reports_usage: true,
+            has_alternative: true,
+            telemetry_hint: None,
+        })
+        .collect();
+    let event = snapshot_event(None, mode, &snapshot, &layout);
+    assert!(serde_json::to_vec(&event).unwrap().len() <= REMOTE_MAX_SNAPSHOT_BYTES);
+    let RemoteEvent::Snapshot {
+        sessions,
+        account_usage,
+        ..
+    } = event
+    else {
+        panic!("expected snapshot");
+    };
+    assert_eq!(sessions.len(), 2);
+    assert!(account_usage.len() < layout.account_usage.len());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_421_refresh_usage_allowed_in_read_only() {
+    use crate::remote::protocol::*;
+    let cmd = RemoteCommand::RefreshUsage {
+        request_id: "r-usage".to_owned(),
+    };
+    for mode in [
+        RemotePermissionMode::ReadOnly,
+        RemotePermissionMode::ChatAndApprove,
+        RemotePermissionMode::FullControl,
+    ] {
+        assert!(check_command_permission(mode, &cmd).is_ok());
+    }
+    let action = RemoteWorkspaceAction::from_command(&cmd);
+    assert_eq!(action, Some(RemoteWorkspaceAction::RefreshUsage));
+    let wire: RemoteCommand =
+        serde_json::from_str(r#"{"type":"refresh_usage","request_id":"u1"}"#).unwrap();
+    assert!(matches!(wire, RemoteCommand::RefreshUsage { ref request_id } if request_id == "u1"));
+
+    let root = temporary_directory("remote-421-refresh");
+    let mut app = test_app(root.join("store-v2.json"));
+    app.last_plan_poll = Some(Instant::now());
+    let result = app.apply_remote_workspace_action(&RemoteWorkspaceAction::RefreshUsage);
+    assert_eq!(result, Ok(None));
+    assert!(app.last_plan_poll.is_none());
     fs::remove_dir_all(&root).ok();
 }

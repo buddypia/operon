@@ -45,9 +45,12 @@ struct SessionView: View {
     @State private var showingSwitcher = false
     @State private var confirmStop = false
     @State private var confirmRestart = false
+    @State private var hasSeenSession = false
+    @State private var stopping = false
     @State private var keyTaps = 0
     @State private var copiedToast: String?
     @State private var confirmSlash: SlashCommand?
+    @State private var showingSlashCommands = false
     @State private var terminalSelecting = false
     @State private var clearTerminalSelection = 0
     @State private var agentSelectingIds: Set<String> = []
@@ -142,10 +145,22 @@ struct SessionView: View {
                 switchTo(otherId)
             }
         }
+        .sheet(isPresented: $showingSlashCommands) {
+            SlashCommandSheet(agent: session?.agent ?? "") { command, insertOnly in
+                handleSlashSelection(command, insertOnly: insertOnly)
+            }
+        }
         .alert("セッションを停止しますか？", isPresented: $confirmStop) {
             Button("停止", role: .destructive) {
-                manager.stopSession(sessionId)
+                stopping = true
+                manager.stopSession(sessionId) { result in
+                    stopping = false
+                    if case .success = result {
+                        leaveEndedSession()
+                    }
+                }
             }
+            .disabled(stopping)
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("Mac 上の tmux プロセスを終了します。作業ディレクトリのファイルは保持されます。")
@@ -174,14 +189,34 @@ struct SessionView: View {
         }
         .onAppear {
             composer = router.drafts[sessionId] ?? ""
+            if manager.session(sessionId) != nil {
+                hasSeenSession = true
+            }
             subscribeIfKnown()
         }
-        .onChange(of: manager.sessions) { _, _ in
-            if manager.subscribedSessionId != sessionId { subscribeIfKnown() }
+        .onChange(of: manager.sessions) { _, newSessions in
+            if newSessions.contains(where: { $0.id.caseInsensitiveCompare(sessionId) == .orderedSame }) {
+                hasSeenSession = true
+                if manager.subscribedSessionId != sessionId { subscribeIfKnown() }
+            } else if SessionNavigation.sessionEnded(
+                sessionId: sessionId,
+                wasObservedInSnapshot: hasSeenSession,
+                isOnline: manager.phase.isOnline,
+                sessions: newSessions
+            ) {
+                leaveEndedSession()
+            }
         }
         .onChange(of: manager.phase.isOnline) { _, online in
             if !online {
                 keyboardActive = false
+            } else if SessionNavigation.sessionEnded(
+                sessionId: sessionId,
+                wasObservedInSnapshot: hasSeenSession,
+                isOnline: true,
+                sessions: manager.sessions
+            ) {
+                leaveEndedSession()
             } else if manager.subscribedSessionId != sessionId {
                 // The session could have been opened offline. The next
                 // snapshot may be identical to the one already on screen.
@@ -206,6 +241,18 @@ struct SessionView: View {
     private func subscribeIfKnown() {
         guard manager.session(sessionId) != nil, manager.phase.isOnline else { return }
         manager.subscribeTerminal(sessionId: sessionId)
+    }
+
+    private func leaveEndedSession() {
+        showingDetail = false
+        showingSwitcher = false
+        confirmSlash = nil
+        confirmStop = false
+        confirmRestart = false
+        composerFocused = false
+        keyboardActive = false
+        manager.unsubscribeTerminal(sessionId: sessionId)
+        router.leaveSession(sessionId)
     }
 
     /// Copies text to iOS clipboard with a 60-second expiration and local-only
@@ -434,17 +481,20 @@ struct SessionView: View {
     private var emptyAgentPlaceholder: some View {
         VStack(alignment: .leading, spacing: 10) {
             if session?.agent == "terminal" {
-                Label("通常のターミナルセッションです", systemImage: "terminal")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(OperonPalette.text)
+                HStack(spacing: 8) {
+                    AgentMark(agent: "terminal", size: 20)
+                    Text("通常のターミナルセッションです")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(OperonPalette.text)
                 Text("シェル操作は「ターミナル」タブで直接入力できます。")
                     .font(.footnote)
                     .foregroundStyle(OperonPalette.textMuted)
             } else {
-                Label(
-                    lines.isEmpty ? "出力を読み込んでいます…" : "構造化できる会話・承認プロンプトはまだありません",
-                    systemImage: "sparkles"
-                )
+                HStack(spacing: 8) {
+                    AgentMark(agent: session?.agent ?? "terminal", size: 20)
+                    Text(lines.isEmpty ? "出力を読み込んでいます…" : "構造化できる会話・承認プロンプトはまだありません")
+                }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(OperonPalette.text)
                 Text("エージェントへ指示を送信するか、「ターミナル」タブで生出力を確認できます。")
@@ -470,12 +520,18 @@ struct SessionView: View {
         let isUser = message.role == "user"
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Label(
-                    isUser ? "あなた" : agentLabel(session?.agent ?? "agent"),
-                    systemImage: isUser ? "person.fill" : "sparkles"
-                )
-                .font(.caption.weight(.bold))
-                .foregroundStyle(isUser ? OperonPalette.accent : OperonPalette.info)
+                if isUser {
+                    Label("あなた", systemImage: "person.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(OperonPalette.accent)
+                } else {
+                    HStack(spacing: 5) {
+                        AgentMark(agent: session?.agent ?? "", size: 16)
+                        Text(agentLabel(session?.agent ?? "agent"))
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(OperonPalette.info)
+                }
                 Spacer()
                 Button {
                     copyExpiring(message.text)
@@ -643,6 +699,19 @@ struct SessionView: View {
     /// and terminal key capture each have their own keyboard mode.
     private var promptComposer: some View {
         HStack(spacing: 8) {
+            if !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
+                Button {
+                    showingSlashCommands = true
+                } label: {
+                    Text("/")
+                        .font(.body.monospaced().weight(.bold))
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.bordered)
+                .tint(OperonPalette.accent)
+                .accessibilityLabel("スラッシュコマンド一覧")
+                .disabled(!manager.phase.isOnline)
+            }
             TextField("エージェントへ指示を送信…", text: $composer, axis: .vertical)
                 .focused($composerFocused)
                 .lineLimit(1...(heightClass == .compact ? 2 : 4))
@@ -683,9 +752,11 @@ struct SessionView: View {
                     slashCommandBar
                     keyRow {
                         HStack(spacing: 6) {
+                            approval("Space", .space, OperonPalette.accent)
                             approval("Esc", .escape, OperonPalette.textMuted)
                             approval("中断 (^C)", .ctrlC, OperonPalette.danger)
                             approval("モード切替 (⇧Tab)", .backTab, OperonPalette.accent)
+                            approval("Tab", .tab, OperonPalette.textMuted)
                         }
                         HStack(spacing: 6) {
                             Button {
@@ -905,9 +976,11 @@ struct SessionView: View {
                         HStack(spacing: 6) {
                             approval("承認", .approve, OperonPalette.success)
                             approval("拒否", .deny, OperonPalette.danger)
+                            approval("Space", .space, OperonPalette.accent)
                         }
                         HStack(spacing: 6) {
                             approval("Esc", .escape, OperonPalette.textMuted)
+                            approval("Tab", .tab, OperonPalette.textMuted)
                             approval("⇧Tab", .backTab, OperonPalette.textMuted)
                             approval("Ctrl+C", .ctrlC, OperonPalette.danger)
                         }
@@ -930,42 +1003,69 @@ struct SessionView: View {
         }
     }
 
-    /// One-tap slash commands for the session's agent CLI (/resume, /clear…).
+    /// One-tap slash commands for the session's agent CLI (/swarm, /resume…),
+    /// with a pinned leading button to open the searchable full catalog.
     @ViewBuilder
     private var slashCommandBar: some View {
-        let commands = SlashCommandCatalog.commands(for: session?.agent ?? "")
-        if !commands.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Image(systemName: "command")
-                        .font(.caption2)
-                        .foregroundStyle(OperonPalette.textMuted)
-                        .accessibilityHidden(true)
-                    ForEach(commands) { command in
-                        Button {
-                            keyTaps += 1
-                            if command.confirms {
-                                confirmSlash = command
-                            } else {
-                                sendSlash(command)
+        let agent = session?.agent ?? ""
+        let allCommands = SlashCommandCatalog.commands(for: agent)
+        if !allCommands.isEmpty {
+            let quickCommands = SlashCommandCatalog.quickCommands(for: agent)
+            HStack(spacing: 6) {
+                Button {
+                    showingSlashCommands = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption2.weight(.semibold))
+                        Text("/")
+                            .font(.caption.monospaced().weight(.bold))
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 34)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(OperonPalette.bgElevated)
+                .foregroundStyle(OperonPalette.text)
+                .accessibilityLabel("コマンドを検索")
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(quickCommands) { command in
+                            Button {
+                                keyTaps += 1
+                                handleSlashSelection(command, insertOnly: false)
+                            } label: {
+                                VStack(spacing: 0) {
+                                    Text(command.takesArgument ? "\(command.command)…" : command.command)
+                                        .font(.caption.monospaced().weight(.semibold))
+                                    Text(command.label)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(OperonPalette.textMuted)
+                                }
                             }
-                        } label: {
-                            VStack(spacing: 0) {
-                                Text(command.command)
-                                    .font(.caption.monospaced().weight(.semibold))
-                                Text(command.label)
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(OperonPalette.textMuted)
-                            }
+                            .buttonStyle(.bordered)
+                            .tint(command.confirms ? OperonPalette.warning : (command.cliSpecific ? OperonPalette.accent : OperonPalette.info))
+                            .accessibilityLabel("\(command.label)（\(command.command)）")
                         }
-                        .buttonStyle(.bordered)
-                        .tint(command.confirms ? OperonPalette.warning : OperonPalette.info)
-                        .accessibilityLabel("\(command.label)（\(command.command)）")
                     }
                 }
             }
             .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
             .disabled(!manager.phase.isOnline)
+        }
+    }
+
+    private func handleSlashSelection(_ command: SlashCommand, insertOnly: Bool) {
+        RecentSlashCommandsStore.record(command.id, for: session?.agent ?? "")
+        if insertOnly || command.takesArgument {
+            composer = SlashCommandCatalog.composeText(for: command, existing: composer)
+            keyboardActive = false
+            composerFocused = true
+        } else if command.confirms {
+            confirmSlash = command
+        } else {
+            sendSlash(command)
         }
     }
 
@@ -980,9 +1080,15 @@ struct SessionView: View {
     private var keyBar: some View {
         keyRow {
             HStack(spacing: 6) {
+                key("Space", TerminalKeys.space, tint: OperonPalette.accent)
+                    .accessibilityLabel("スペース")
                 key("Esc", TerminalKeys.escape)
                 key("Tab", TerminalKeys.tab)
                 key("⇧Tab", TerminalKeys.backTab)
+                key("⇧⏎", TerminalKeys.shiftEnter)
+                    .accessibilityLabel("改行（Shift+Enter）")
+                key("Del", TerminalKeys.delete, repeats: true)
+                    .accessibilityLabel("削除（Delete）")
                 key("Home", TerminalKeys.home)
                 key("End", TerminalKeys.end)
                 key("PgUp", TerminalKeys.pageUp, repeats: true)
@@ -990,7 +1096,7 @@ struct SessionView: View {
             }
             HStack(spacing: 6) {
                 toggleKey("Ctrl", isOn: $ctrl)
-                key("^C", "\u{03}", tint: OperonPalette.danger)
+                key("^C", TerminalKeys.ctrlC, tint: OperonPalette.danger)
                 key("⌫", TerminalKeys.backspace, repeats: true)
                 PasteButton(payloadType: String.self) { strings in
                     let text = strings.joined(separator: "\n")
@@ -1002,11 +1108,36 @@ struct SessionView: View {
                 .tint(OperonPalette.bgElevated)
                 .accessibilityLabel("クリップボードから貼り付け")
                 toggleKey("Alt", isOn: $alt)
-                key("^D", "\u{04}")
-                key("^R", "\u{12}")
+                key("^O", TerminalKeys.ctrlO)
+                    .accessibilityLabel("Ctrl+O（詳細表示切替）")
+                key("^T", TerminalKeys.ctrlT)
+                    .accessibilityLabel("Ctrl+T（タスク・履歴）")
+                key("^L", TerminalKeys.ctrlL)
+                    .accessibilityLabel("Ctrl+L（画面再描画）")
+                key("^U", TerminalKeys.ctrlU)
+                    .accessibilityLabel("Ctrl+U（入力行クリア）")
+                key("^B", TerminalKeys.ctrlB)
+                    .accessibilityLabel("Ctrl+B（バックグラウンド）")
+                key("^G", TerminalKeys.ctrlG)
+                    .accessibilityLabel("Ctrl+G（外部エディタ）")
+                key("^R", TerminalKeys.ctrlR)
+                    .accessibilityLabel("Ctrl+R（履歴検索・レビュー）")
+                key("^D", TerminalKeys.ctrlD)
+                    .accessibilityLabel("Ctrl+D（終了・EOF）")
+                key("^X", TerminalKeys.ctrlX)
+                    .accessibilityLabel("Ctrl+X（リーダーキー）")
+                key("^Z", TerminalKeys.ctrlZ)
+                    .accessibilityLabel("Ctrl+Z（一時停止）")
+                key("@", "@")
+                    .accessibilityLabel("@（ファイル指定）")
                 key("/", "/")
+                key("?", "?")
+                    .accessibilityLabel("?（ヘルプ）")
                 key("|", "|")
                 key("~", "~")
+                key("-", "-")
+                key("y", "y")
+                key("n", "n")
             }
         }
     }
@@ -1148,6 +1279,15 @@ struct SessionView: View {
                 } label: {
                     Label("開いているセッションを切り替え", systemImage: "rectangle.stack")
                 }
+                if manager.permissionMode.allowsChatAndApprove,
+                   !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
+                    Button {
+                        showingSlashCommands = true
+                    } label: {
+                        Label("スラッシュコマンド", systemImage: "command")
+                    }
+                    .disabled(!manager.phase.isOnline)
+                }
                 Button {
                     showingDetail = true
                 } label: {
@@ -1212,6 +1352,7 @@ struct SessionView: View {
                     } label: {
                         Label("セッションを停止", systemImage: "stop.circle")
                     }
+                    .disabled(stopping || session?.state == "stopping")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
