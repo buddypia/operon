@@ -58,10 +58,73 @@ while :; do
   sleep "$poll"
 done
 
+event_sub_id=""
+cleanup_event_sub() {
+  if [ -n "${event_sub_id:-}" ]; then
+    bash "$here/run-bounded.sh" 15 gh event subscription delete "$event_sub_id" >/dev/null 2>&1 || true
+    event_sub_id=""
+  fi
+}
+trap cleanup_event_sub EXIT
+
+# Wait for a run using gh event listen when an open PR matches this exact commit.
+# Returns 0 (success), 1 (non-success completion), 124 (watch timeout), or
+# 2 (event wait unavailable — caller falls back to gh run watch).
+wait_run_with_events() {
+  local run_id=$1
+  local pr_url
+  pr_url=$(bash "$here/run-bounded.sh" 15 \
+    gh pr list --search "$sha" --state open --json url,headRefOid \
+    --jq ".[] | select(.headRefOid == \"$sha\") | .url" 2>/dev/null | head -n 1 || true)
+  case "$pr_url" in
+    https://github.com/*/*/pull/*) ;;
+    *) return 2 ;;
+  esac
+  event_sub_id=$(bash "$here/run-bounded.sh" 30 \
+    gh event subscription create --resource "$pr_url" \
+    --event com.github.pull_request.check_suite.status.changed.v1 \
+    --json id --jq .id 2>/dev/null | head -n 1 || true)
+  [ -n "$event_sub_id" ] || return 2
+  local run_deadline=$((SECONDS + watch))
+  while :; do
+    local status_line run_status run_conclusion
+    if ! status_line=$(bash "$here/run-bounded.sh" 20 \
+      gh run view "$run_id" --json status,conclusion \
+      --jq '[.status, (.conclusion // "")] | @tsv' 2>/dev/null); then
+      cleanup_event_sub
+      return 2
+    fi
+    IFS=$'\t' read -r run_status run_conclusion <<< "$status_line"
+    if [ "$run_status" = "completed" ]; then
+      cleanup_event_sub
+      [ "$run_conclusion" = "success" ] && return 0 || return 1
+    fi
+    local remaining=$((run_deadline - SECONDS))
+    if [ "$remaining" -le 0 ]; then
+      cleanup_event_sub
+      return 124
+    fi
+    local step=$remaining
+    [ "$step" -gt 60 ] && step=60
+    [ "$step" -lt 1 ] && step=1
+    bash "$here/run-bounded.sh" "$((step + 30))" \
+      gh event listen --subscription "$event_sub_id" --count 1 --timeout "${step}s" >/dev/null 2>&1
+    case "$?" in
+      0|8) ;;
+      *) cleanup_event_sub; return 2 ;;
+    esac
+  done
+}
+
 echo "watching $workflow run $run on ${sha:0:12}"
 while :; do
-  bash "$here/run-bounded.sh" "$watch" gh run watch "$run" --exit-status >/dev/null 2>&1
-  case "$?" in
+  wait_run_with_events "$run"
+  watch_rc=$?
+  if [ "$watch_rc" -eq 2 ]; then
+    bash "$here/run-bounded.sh" "$watch" gh run watch "$run" --exit-status >/dev/null 2>&1
+    watch_rc=$?
+  fi
+  case "$watch_rc" in
     0) echo "CI passed on ${sha:0:12} (run $run)"; exit 0 ;;
     124) echo "CI run $run did not finish in ${watch}s"; exit 1 ;;
   esac
