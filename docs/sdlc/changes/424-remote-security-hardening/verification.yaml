@@ -1,0 +1,5 @@
+digest: "95ad11e3048059d1"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked remote_424_
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/424-remote-security-hardening/mutations.py

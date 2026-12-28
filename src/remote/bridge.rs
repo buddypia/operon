@@ -16,6 +16,9 @@ const MAX_TERMINAL_OUTPUT_BYTES: usize = 24 * 1024;
 const MAX_TERMINAL_OUTPUT_JSON_BYTES: usize = 34 * 1024;
 const MAX_DETAIL_TAIL_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_DIFF_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_DECRYPTED_JSON_BYTES: usize = 32 * 1024;
+const PENDING_HANDSHAKE_TTL: Duration = Duration::from_secs(30);
+const MAX_PENDING_PEERS: usize = 16;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RemoteBridgeStatus {
@@ -182,7 +185,10 @@ impl Drop for RemoteBridgeHandle {
 }
 
 enum PeerState {
-    Pending(PendingHostHandshake),
+    Pending {
+        handshake: PendingHostHandshake,
+        created_at: Instant,
+    },
     Established(EstablishedPeer),
 }
 
@@ -699,6 +705,68 @@ fn handle_peer_frame(
 ) {
     let msg_type = frame.get("type").and_then(serde_json::Value::as_str);
     if msg_type == Some("hello") {
+        if matches!(rt.peers.get(peer_id), Some(PeerState::Established(_))) {
+            let client_id = match rt.peers.remove(peer_id) {
+                Some(PeerState::Established(est)) => est.client_id.to_string(),
+                _ => String::new(),
+            };
+            rt.record_audit(
+                event_tx,
+                AuditEntry {
+                    timestamp: crate::now(),
+                    client_id,
+                    device_name: "Unknown".to_owned(),
+                    action: "handshake_hello".to_owned(),
+                    target_session: None,
+                    allowed: false,
+                    detail: "Unexpected hello on established peer".to_owned(),
+                },
+            );
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: peer_id.to_owned(),
+                },
+            );
+            return;
+        }
+        let expired_pending: Vec<String> = rt
+            .peers
+            .iter()
+            .filter_map(|(pid, state)| match state {
+                PeerState::Pending { created_at, .. }
+                    if created_at.elapsed() > PENDING_HANDSHAKE_TTL =>
+                {
+                    Some(pid.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for expired_id in expired_pending {
+            rt.peers.remove(&expired_id);
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: expired_id,
+                },
+            );
+        }
+        let pending_count = rt
+            .peers
+            .values()
+            .filter(|state| matches!(state, PeerState::Pending { .. }))
+            .count();
+        if pending_count >= MAX_PENDING_PEERS
+            && !matches!(rt.peers.get(peer_id), Some(PeerState::Pending { .. }))
+        {
+            let _ = send_relay_frame(
+                ws,
+                &RelayFrame::DisconnectPeer {
+                    peer_id: peer_id.to_owned(),
+                },
+            );
+            return;
+        }
         let Ok(hello) = serde_json::from_value::<ClientHelloMsg>(frame) else {
             let _ = send_relay_frame(
                 ws,
@@ -726,8 +794,13 @@ fn handle_peer_frame(
                         },
                     );
                 }
-                rt.peers
-                    .insert(peer_id.to_owned(), PeerState::Pending(pending));
+                rt.peers.insert(
+                    peer_id.to_owned(),
+                    PeerState::Pending {
+                        handshake: pending,
+                        created_at: Instant::now(),
+                    },
+                );
             }
             Err(err) => {
                 rt.record_audit(
@@ -761,7 +834,31 @@ fn handle_peer_frame(
     };
 
     match rt.peers.remove(peer_id) {
-        Some(PeerState::Pending(pending)) => {
+        Some(PeerState::Pending {
+            handshake: pending,
+            created_at,
+        }) => {
+            if created_at.elapsed() > PENDING_HANDSHAKE_TTL {
+                rt.record_audit(
+                    event_tx,
+                    AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: pending.client_id.to_string(),
+                        device_name: "Unknown".to_owned(),
+                        action: "handshake_finish".to_owned(),
+                        target_session: None,
+                        allowed: false,
+                        detail: "Handshake timed out".to_owned(),
+                    },
+                );
+                let _ = send_relay_frame(
+                    ws,
+                    &RelayFrame::DisconnectPeer {
+                        peer_id: peer_id.to_owned(),
+                    },
+                );
+                return;
+            }
             let mode = pending.mode;
             let client_id = pending.client_id;
             let client_pub_b64 = pending.client_pub_b64.clone();
@@ -881,19 +978,6 @@ fn handle_peer_frame(
             }
         }
         Some(PeerState::Established(mut peer)) => {
-            if !peer.rate_limiter.allow(Instant::now()) {
-                let err_ev = RemoteEvent::CommandResult {
-                    request_id: String::new(),
-                    ok: false,
-                    code: Some("RATE_LIMITED".to_owned()),
-                    message: Some("Too many remote commands".to_owned()),
-                    created_id: None,
-                };
-                send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &err_ev);
-                rt.peers
-                    .insert(peer_id.to_owned(), PeerState::Established(peer));
-                return;
-            }
             let Ok(plaintext) = peer.session.decrypt_bytes(&env) else {
                 rt.record_audit(
                     event_tx,
@@ -916,6 +1000,40 @@ fn handle_peer_frame(
                 );
                 return;
             };
+            if plaintext.len() > MAX_DECRYPTED_JSON_BYTES {
+                rt.record_audit(
+                    event_tx,
+                    AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: peer.client_id.to_string(),
+                        device_name: peer.device_name.clone(),
+                        action: "frame_too_large".to_owned(),
+                        target_session: None,
+                        allowed: false,
+                        detail: "Decrypted frame exceeds 32 KiB limit".to_owned(),
+                    },
+                );
+                let _ = send_relay_frame(
+                    ws,
+                    &RelayFrame::DisconnectPeer {
+                        peer_id: peer_id.to_owned(),
+                    },
+                );
+                return;
+            }
+            if !peer.rate_limiter.allow(Instant::now()) {
+                let err_ev = RemoteEvent::CommandResult {
+                    request_id: String::new(),
+                    ok: false,
+                    code: Some("RATE_LIMITED".to_owned()),
+                    message: Some("Too many remote commands".to_owned()),
+                    created_id: None,
+                };
+                send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &err_ev);
+                rt.peers
+                    .insert(peer_id.to_owned(), PeerState::Established(peer));
+                return;
+            }
             if let Ok(cmd) = serde_json::from_slice::<RemoteCommand>(&plaintext) {
                 // A workspace action is the window's to carry out; it answers
                 // through `BridgeControl::WorkspaceReply`.
@@ -2035,7 +2153,9 @@ fn disconnect_client_by_id(
         .iter()
         .filter_map(|(pid, state)| match state {
             PeerState::Established(est) if est.client_id == client_id => Some(pid.clone()),
-            PeerState::Pending(pending) if pending.client_id == client_id => Some(pid.clone()),
+            PeerState::Pending {
+                handshake: pending, ..
+            } if pending.client_id == client_id => Some(pid.clone()),
             _ => None,
         })
         .collect();

@@ -277,9 +277,15 @@ fn redact_inline_tokens(line: &str) -> String {
             }
         }
 
-        // Token boundary: only match prefixed keys at start of line or after non-alnum.
+        // Token boundary: only match prefixed keys, JWTs, or URLs at start of line or after non-alnum.
         let at_boundary = i == 0 || !is_word_byte(bytes[i - 1]);
         if at_boundary {
+            if let Some((pass_start, pass_end)) = match_url_credential_span(line, i) {
+                out.push_str(&line[i..pass_start]);
+                out.push_str(REDACTED);
+                i = pass_end;
+                continue;
+            }
             if let Some(end) = match_known_secret_prefix(line, i) {
                 out.push_str(REDACTED);
                 i = end;
@@ -348,6 +354,53 @@ fn match_bearer_prefix(line: &str, i: usize) -> Option<usize> {
     Some(j)
 }
 
+fn match_url_credential_span(line: &str, i: usize) -> Option<(usize, usize)> {
+    const SCHEMES: &[&str] = &[
+        "http://",
+        "https://",
+        "postgres://",
+        "postgresql://",
+        "mysql://",
+        "redis://",
+        "rediss://",
+        "mongodb://",
+        "mongodb+srv://",
+        "amqp://",
+        "amqps://",
+        "ftp://",
+        "sftp://",
+    ];
+    let rest = &line[i..];
+    let scheme_len = SCHEMES.iter().find_map(|scheme| {
+        rest.get(..scheme.len())
+            .filter(|head| head.eq_ignore_ascii_case(scheme))
+            .map(|_| scheme.len())
+    })?;
+    let after_scheme = i + scheme_len;
+    let bytes = line.as_bytes();
+    let mut authority_end = after_scheme;
+    while authority_end < bytes.len() {
+        let b = bytes[authority_end];
+        if b.is_ascii_whitespace()
+            || matches!(b, b'/' | b'?' | b'#' | b'"' | b'\'' | 0x1b | b'<' | b'>')
+        {
+            break;
+        }
+        authority_end += 1;
+    }
+    let authority = &line[after_scheme..authority_end];
+    let at_rel = authority.rfind('@')?;
+    let userinfo = &authority[..at_rel];
+    let colon_rel = userinfo.find(':')?;
+    let pass_start = after_scheme + colon_rel + 1;
+    let pass_end = after_scheme + at_rel;
+    let password = &line[pass_start..pass_end];
+    if password.is_empty() || password == REDACTED || password.starts_with('$') {
+        return None;
+    }
+    Some((pass_start, pass_end))
+}
+
 fn match_known_secret_prefix(line: &str, i: usize) -> Option<usize> {
     let rest = &line[i..];
     let bytes = line.as_bytes();
@@ -355,6 +408,7 @@ fn match_known_secret_prefix(line: &str, i: usize) -> Option<usize> {
         ("sk-ant-", 16),
         ("sk-proj-", 16),
         ("sk-live-", 16),
+        ("sk-or-", 16),
         ("sk_live_", 16),
         ("rk_live_", 16),
         ("github_pat_", 16),
@@ -369,6 +423,12 @@ fn match_known_secret_prefix(line: &str, i: usize) -> Option<usize> {
         ("xoxa-", 16),
         ("xoxr-", 16),
         ("xoxs-", 16),
+        ("xoxe-", 16),
+        ("gsk_", 16),
+        ("pplx-", 16),
+        ("xai-", 16),
+        ("dop_v1_", 16),
+        ("sbp_", 16),
         ("AIza", 30),
         ("npm_", 20),
         ("hf_", 20),
@@ -383,8 +443,8 @@ fn match_known_secret_prefix(line: &str, i: usize) -> Option<usize> {
             }
         }
     }
-    // AWS Access Key ID: `AKIA` + 16 uppercase ASCII alphanumerics.
-    if rest.starts_with("AKIA") && rest.len() >= 20 {
+    // AWS Access Key ID: `AKIA` or `ASIA` (STS) + 16 uppercase ASCII alphanumerics.
+    if (rest.starts_with("AKIA") || rest.starts_with("ASIA")) && rest.len() >= 20 {
         let end = i + 20;
         if bytes[i + 4..end]
             .iter()

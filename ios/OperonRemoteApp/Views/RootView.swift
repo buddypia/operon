@@ -7,7 +7,6 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
-    @AppStorage("operon.biometric_lock") private var biometricLockEnabled: Bool = false
     @State private var isUnlocked: Bool = false
     @State private var biometricError: String?
     @StateObject private var router = AppRouter()
@@ -15,11 +14,29 @@ struct RootView: View {
     @State private var filter = WorkspaceFilter()
     @State private var search = ""
 
+    private var isLocked: Bool {
+        manager.biometricLockEnabled && !isUnlocked
+    }
+
+    private var authChallengeBinding: Binding<AuthChallenge?> {
+        Binding(
+            get: { isLocked ? nil : manager.authChallenge },
+            set: { manager.authChallenge = $0 }
+        )
+    }
+
+    private var scannerBinding: Binding<Bool> {
+        Binding(
+            get: { isLocked ? false : manager.showingScanner },
+            set: { manager.showingScanner = $0 }
+        )
+    }
+
     var body: some View {
         ZStack {
             OperonPalette.bgWindow.ignoresSafeArea()
 
-            if biometricLockEnabled && !isUnlocked {
+            if isLocked {
                 biometricGateView
             } else if manager.pairedHost == nil {
                 NavigationStack {
@@ -35,7 +52,7 @@ struct RootView: View {
                 privacyShieldView
             }
         }
-        .sheet(item: $manager.authChallenge) { challenge in
+        .sheet(item: authChallengeBinding) { challenge in
             OwnerLoginView(challenge: challenge)
                 .environmentObject(manager)
         }
@@ -44,14 +61,14 @@ struct RootView: View {
             filter = WorkspaceFilter()
             search = ""
         }
-        .sheet(isPresented: $manager.showingScanner) {
+        .sheet(isPresented: scannerBinding) {
             QRScannerSheet { scannedUri in
                 manager.showingScanner = false
                 manager.pairFromUri(scannedUri, deviceName: nil)
             }
         }
         .onAppear {
-            if !biometricLockEnabled {
+            if !manager.biometricLockEnabled {
                 isUnlocked = true
                 manager.startupIfNeeded()
             } else {
@@ -59,10 +76,11 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background && biometricLockEnabled {
+            if newPhase == .background && manager.biometricLockEnabled {
                 isUnlocked = false
+                manager.pauseForLock()
             } else if newPhase == .active {
-                if !biometricLockEnabled || isUnlocked {
+                if !manager.biometricLockEnabled || isUnlocked {
                     manager.startupIfNeeded()
                 } else {
                     authenticateBiometrics()

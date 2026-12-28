@@ -36,6 +36,8 @@ final class KeychainStore {
     private let identityAccount = "device_identity_v1"
     private let pairedHostAccount = "paired_host_v1"
     private let ownerSessionPrefix = "owner_session_v1:"
+    private let biometricLockAccount = "biometric_lock_v1"
+    private let legacyBiometricDefaultsKey = "operon.biometric_lock"
 
     private init() {}
 
@@ -99,6 +101,25 @@ final class KeychainStore {
         deleteItem(account: ownerSessionPrefix + relayOrigin)
     }
 
+    func loadBiometricLockEnabled() -> Bool {
+        if let data = readData(account: biometricLockAccount), let first = data.first {
+            return first != 0
+        }
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: legacyBiometricDefaultsKey) != nil {
+            let legacy = defaults.bool(forKey: legacyBiometricDefaultsKey)
+            if (try? saveBiometricLockEnabled(legacy)) != nil {
+                defaults.removeObject(forKey: legacyBiometricDefaultsKey)
+            }
+            return legacy
+        }
+        return false
+    }
+
+    func saveBiometricLockEnabled(_ enabled: Bool) throws {
+        try writeData(Data([enabled ? 1 : 0]), account: biometricLockAccount)
+    }
+
     private func readData(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -116,15 +137,22 @@ final class KeychainStore {
     }
 
     private func writeData(_ data: Data, account: String) throws {
-        deleteItem(account: account)
-        let query: [String: Any] = [
+        let matchQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: data,
         ]
-        let status = SecItemAdd(query as CFDictionary, nil)
+        let updateAttributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        var status = SecItemUpdate(matchQuery as CFDictionary, updateAttributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = matchQuery
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }

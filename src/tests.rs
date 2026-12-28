@@ -143055,3 +143055,446 @@ fn remote_421_refresh_usage_allowed_in_read_only() {
     assert!(app.last_plan_poll.is_none());
     fs::remove_dir_all(&root).ok();
 }
+
+struct PairedLoopback424 {
+    root: PathBuf,
+    handle: crate::remote::bridge::RemoteBridgeHandle,
+    client_to_relay_tx: std::sync::mpsc::Sender<serde_json::Value>,
+    relay_to_client_rx: std::sync::mpsc::Receiver<serde_json::Value>,
+    client_session: crate::remote::crypto::E2eeSession,
+    hello_value: serde_json::Value,
+    server: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for PairedLoopback424 {
+    fn drop(&mut self) {
+        self.handle.shutdown();
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+        fs::remove_dir_all(&self.root).ok();
+    }
+}
+
+fn start_paired_remote_424_loopback(label: &str) -> PairedLoopback424 {
+    use crate::remote::bridge::{BridgeControl, BridgeEvent, RemoteBridgeHandle};
+    use crate::remote::crypto::{
+        decode_b64url, parse_pairing_uri, ClientHandshake, EncryptedEnvelope, HandshakeMode,
+        ServerHelloMsg,
+    };
+    use crate::remote::protocol::{RelayFrame, RemoteEvent};
+    use crate::{HostIdentity, RemotePermissionMode, RemoteSettings};
+    use p256::ecdsa::SigningKey;
+    use p256::elliptic_curve::Generate;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use tungstenite::Message;
+
+    let root = temporary_directory(label);
+    let data_file = root.join("store-v2.json");
+    let app = test_app(data_file.clone());
+    let identity = HostIdentity::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let relay_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let (client_to_relay_tx, client_to_relay_rx) = mpsc::channel::<serde_json::Value>();
+    let (relay_to_client_tx, relay_to_client_rx) = mpsc::channel::<serde_json::Value>();
+    let (connected_tx, connected_rx) = mpsc::channel::<()>();
+
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept bridge");
+        let mut ws = tungstenite::accept(stream).expect("ws handshake");
+        let _ = connected_tx.send(());
+        let _ = ws.get_mut().set_nonblocking(true);
+
+        let peer_id = "peer-424".to_owned();
+        let mut sent_connected = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if sent_connected {
+                while let Ok(frame) = client_to_relay_rx.try_recv() {
+                    let wrapped = RelayFrame::PeerFrame {
+                        peer_id: peer_id.clone(),
+                        frame,
+                    };
+                    if ws
+                        .send(Message::Text(
+                            serde_json::to_string(&wrapped).unwrap().into(),
+                        ))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            let mut closed = false;
+            loop {
+                match ws.read() {
+                    Ok(Message::Text(txt)) => {
+                        if let Ok(frame) = serde_json::from_str::<RelayFrame>(&txt) {
+                            match frame {
+                                RelayFrame::RelayPolicy {
+                                    pairing_gate_hash, ..
+                                } => {
+                                    if pairing_gate_hash.is_some() && !sent_connected {
+                                        sent_connected = true;
+                                        let _ = ws.send(Message::Text(
+                                            serde_json::to_string(&RelayFrame::PeerConnected {
+                                                peer_id: peer_id.clone(),
+                                            })
+                                            .unwrap()
+                                            .into(),
+                                        ));
+                                    }
+                                }
+                                RelayFrame::PeerFrame { frame, .. } => {
+                                    let _ = relay_to_client_tx.send(frame);
+                                }
+                                RelayFrame::DisconnectPeer { .. } => {
+                                    let _ = relay_to_client_tx
+                                        .send(serde_json::json!({ "type": "relay_disconnected" }));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Ok(Message::Close(_)) => {
+                        closed = true;
+                        break;
+                    }
+                    Err(tungstenite::Error::Io(e))
+                        if e.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        break;
+                    }
+                    Err(_) => {
+                        closed = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if closed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let settings = RemoteSettings {
+        enabled: true,
+        relay_url,
+        permission_mode: RemotePermissionMode::ChatAndApprove,
+        ..RemoteSettings::default()
+    };
+    let handle = RemoteBridgeHandle::start(
+        data_file,
+        identity,
+        settings,
+        app.agent_snapshot(crate::now()),
+    );
+    connected_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("bridge connected");
+    handle.send(BridgeControl::StartPairing);
+
+    let mut pairing_uri = None;
+    let wait_until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < wait_until && pairing_uri.is_none() {
+        for ev in handle.drain_events() {
+            if let BridgeEvent::Status(status) = ev {
+                if status.pairing_active {
+                    pairing_uri = status.pairing_uri;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let payload = parse_pairing_uri(&pairing_uri.expect("pairing URI")).unwrap();
+    let mut pair_code = [0u8; 32];
+    pair_code.copy_from_slice(&decode_b64url(&payload.pc).unwrap());
+
+    let client_sk = SigningKey::generate();
+    let (hello, client_hs) = ClientHandshake::start(
+        payload.ch,
+        decode_b64url(&payload.hp).unwrap(),
+        Uuid::new_v4(),
+        client_sk,
+        HandshakeMode::Pair,
+        Some(pair_code),
+        "Security Test Phone".to_owned(),
+    );
+    let hello_value = serde_json::to_value(&hello).unwrap();
+    client_to_relay_tx.send(hello_value.clone()).unwrap();
+
+    let server_hello_val = relay_to_client_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("server_hello");
+    let server_hello: ServerHelloMsg = serde_json::from_value(server_hello_val).unwrap();
+    let (finish_env, mut client_session) = client_hs.finish(&server_hello).unwrap();
+    client_to_relay_tx
+        .send(serde_json::to_value(finish_env).unwrap())
+        .unwrap();
+
+    let mut saw_welcome = false;
+    let mut saw_paired = false;
+    let hs_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < hs_deadline && !(saw_welcome && saw_paired) {
+        while let Ok(val) = relay_to_client_rx.try_recv() {
+            if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                if let Ok(RemoteEvent::Welcome { .. }) = client_session.decrypt_json(&env) {
+                    saw_welcome = true;
+                }
+            }
+        }
+        for ev in handle.drain_events() {
+            if matches!(ev, BridgeEvent::DevicePaired(_)) {
+                saw_paired = true;
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(saw_welcome && saw_paired);
+
+    PairedLoopback424 {
+        root,
+        handle,
+        client_to_relay_tx,
+        relay_to_client_rx,
+        client_session,
+        hello_value,
+        server: Some(server),
+    }
+}
+
+fn wait_for_relay_disconnect_424(
+    rx: &std::sync::mpsc::Receiver<serde_json::Value>,
+    session: &mut crate::remote::crypto::E2eeSession,
+) -> (bool, bool) {
+    use crate::remote::crypto::EncryptedEnvelope;
+    use crate::remote::protocol::RemoteEvent;
+
+    let mut saw_disconnect = false;
+    let mut saw_rate_limited = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !saw_disconnect {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(val) => {
+                if val.get("type").and_then(serde_json::Value::as_str) == Some("relay_disconnected")
+                {
+                    saw_disconnect = true;
+                } else if let Ok(env) = serde_json::from_value::<EncryptedEnvelope>(val) {
+                    if let Ok(RemoteEvent::CommandResult {
+                        code: Some(ref code),
+                        ..
+                    }) = session.decrypt_json(&env)
+                    {
+                        if code == "RATE_LIMITED" {
+                            saw_rate_limited = true;
+                        }
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    (saw_disconnect, saw_rate_limited)
+}
+
+#[test]
+fn remote_424_hello_cannot_overwrite_established_peer() {
+    use crate::remote::bridge::{BridgeControl, BridgeEvent};
+
+    let lb = start_paired_remote_424_loopback("remote-424-hello");
+    // Open a fresh pairing offer so a replayed pair hello would be accepted if
+    // the established-peer guard were absent.
+    lb.handle.send(BridgeControl::StartPairing);
+    let ready_deadline = Instant::now() + Duration::from_secs(5);
+    let mut offer_active = false;
+    while Instant::now() < ready_deadline && !offer_active {
+        for ev in lb.handle.drain_events() {
+            if let BridgeEvent::Status(status) = ev {
+                if status.pairing_active {
+                    offer_active = true;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(offer_active);
+
+    lb.client_to_relay_tx.send(lb.hello_value.clone()).unwrap();
+    let mut saw_disconnect = false;
+    let mut saw_server_hello = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !saw_disconnect && !saw_server_hello {
+        if let Ok(val) = lb
+            .relay_to_client_rx
+            .recv_timeout(Duration::from_millis(100))
+        {
+            match val.get("type").and_then(serde_json::Value::as_str) {
+                Some("relay_disconnected") => saw_disconnect = true,
+                Some("server_hello") => saw_server_hello = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        !saw_server_hello,
+        "a valid hello on an established peer must never trigger server_hello"
+    );
+    assert!(
+        saw_disconnect,
+        "a second hello on an established peer must disconnect it instead of overwriting"
+    );
+}
+
+#[test]
+fn remote_424_invalid_ciphertext_disconnects_even_when_rate_limited_and_rejects_oversized_plaintext(
+) {
+    use crate::remote::bridge::MAX_DECRYPTED_JSON_BYTES;
+    use crate::remote::crypto::EncryptedEnvelope;
+    use crate::remote::protocol::RemoteCommand;
+
+    // 1. Exhaust rate limit burst (60), then send invalid ciphertext: must disconnect, not RATE_LIMITED.
+    {
+        let mut lb = start_paired_remote_424_loopback("remote-424-auth-order");
+        for ts in 0..65_u64 {
+            let env = lb
+                .client_session
+                .encrypt_json(&RemoteCommand::Ping { ts })
+                .unwrap();
+            lb.client_to_relay_tx
+                .send(serde_json::to_value(env).unwrap())
+                .unwrap();
+        }
+        // Drain queued pong / rate-limit responses before injecting tampered ciphertext.
+        thread::sleep(Duration::from_millis(120));
+        while lb.relay_to_client_rx.try_recv().is_ok() {}
+
+        let forged = EncryptedEnvelope {
+            msg_type: "enc".to_owned(),
+            seq: 999,
+            ct: "AAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        };
+        lb.client_to_relay_tx
+            .send(serde_json::to_value(forged).unwrap())
+            .unwrap();
+        let (saw_disconnect, saw_rate_limited) =
+            wait_for_relay_disconnect_424(&lb.relay_to_client_rx, &mut lb.client_session);
+        assert!(saw_disconnect, "invalid ciphertext must disconnect peer");
+        assert!(
+            !saw_rate_limited,
+            "invalid ciphertext must not receive an encrypted RATE_LIMITED reply"
+        );
+    }
+
+    // 2. Validly encrypted plaintext exceeding MAX_DECRYPTED_JSON_BYTES must disconnect.
+    {
+        let mut lb = start_paired_remote_424_loopback("remote-424-oversize");
+        let oversized = RemoteCommand::GetSnapshot {
+            request_id: "x".repeat(MAX_DECRYPTED_JSON_BYTES + 128),
+        };
+        let env = lb.client_session.encrypt_json(&oversized).unwrap();
+        lb.client_to_relay_tx
+            .send(serde_json::to_value(env).unwrap())
+            .unwrap();
+        let (saw_disconnect, _) =
+            wait_for_relay_disconnect_424(&lb.relay_to_client_rx, &mut lb.client_session);
+        assert!(
+            saw_disconnect,
+            "plaintext over MAX_DECRYPTED_JSON_BYTES must disconnect peer"
+        );
+    }
+}
+
+#[test]
+fn remote_424_add_project_blocks_sensitive_system_and_credential_paths() {
+    use crate::remote::protocol::RemoteWorkspaceAction;
+    use crate::remote::{is_blocked_remote_project_path, is_blocked_remote_project_path_with_home};
+
+    for system_path in ["/", "/etc", "/etc/ssh", "/System", "/Library", "/var/db"] {
+        assert!(
+            is_blocked_remote_project_path(Path::new(system_path)),
+            "expected blocked system path: {system_path}"
+        );
+    }
+
+    let root = temporary_directory("remote-424-paths");
+    let fake_home = root.join("home");
+    let ssh_dir = fake_home.join(".ssh");
+    let aws_dir = fake_home.join(".aws");
+    let gnupg_dir = fake_home.join(".gnupg");
+    let keychains_dir = fake_home.join("Library/Keychains");
+    let project_dir = fake_home.join("dev/my-app");
+    for dir in [&ssh_dir, &aws_dir, &gnupg_dir, &keychains_dir, &project_dir] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    for secret_dir in [&ssh_dir, &aws_dir, &gnupg_dir, &keychains_dir] {
+        assert!(
+            is_blocked_remote_project_path_with_home(secret_dir, Some(&fake_home)),
+            "expected blocked credential dir: {}",
+            secret_dir.display()
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let symlink_to_ssh = fake_home.join("dev/harmless-link");
+        std::os::unix::fs::symlink(&ssh_dir, &symlink_to_ssh).unwrap();
+        assert!(
+            is_blocked_remote_project_path_with_home(&symlink_to_ssh, Some(&fake_home)),
+            "symlink to credential directory must be blocked"
+        );
+    }
+
+    assert!(!is_blocked_remote_project_path_with_home(
+        &project_dir,
+        Some(&fake_home)
+    ));
+    assert!(!is_blocked_remote_project_path(&root));
+
+    let mut app = test_app(root.join("store-v2.json"));
+    let denied = app.apply_remote_workspace_action(&RemoteWorkspaceAction::AddProject {
+        path: "/etc".to_owned(),
+        group_id: None,
+    });
+    assert!(denied.is_err());
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_424_secret_redaction_masks_aws_sts_modern_api_keys_and_url_passwords() {
+    use crate::remote::agent_view::redact_remote_secrets;
+
+    let sample = [
+        "aws=ASIAIOSFODNN7EXAMPLE",
+        "or=sk-or-v1-1234567890abcdef1234",
+        "groq=gsk_1234567890abcdef1234",
+        "pplx=pplx-1234567890abcdef1234",
+        "xai=xai-1234567890abcdef1234",
+        "slack=xoxe-1234567890abcdef1234",
+        "db=postgres://appuser:supersecretpass@db.example:5432/prod",
+        "redis://:redispass@cache.example:6379/0",
+        "url=https://example.com/docs/getting-started",
+        "env=postgres://appuser:$DB_PASS@db.example:5432/prod",
+    ]
+    .join("\n");
+
+    let redacted = redact_remote_secrets(&sample);
+    assert!(!redacted.contains("ASIAIOSFODNN7EXAMPLE"));
+    assert!(!redacted.contains("sk-or-v1-1234567890abcdef1234"));
+    assert!(!redacted.contains("gsk_1234567890abcdef1234"));
+    assert!(!redacted.contains("pplx-1234567890abcdef1234"));
+    assert!(!redacted.contains("xai-1234567890abcdef1234"));
+    assert!(!redacted.contains("xoxe-1234567890abcdef1234"));
+    assert!(!redacted.contains("supersecretpass"));
+    assert!(!redacted.contains("redispass"));
+    assert!(redacted.contains("postgres://appuser:[REDACTED]@db.example:5432/prod"));
+    assert!(redacted.contains("redis://:[REDACTED]@cache.example:6379/0"));
+    assert!(redacted.contains("https://example.com/docs/getting-started"));
+    assert!(redacted.contains("postgres://appuser:$DB_PASS@db.example:5432/prod"));
+}

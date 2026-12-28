@@ -309,7 +309,7 @@ test("3-9. Owner auth gate enforces login, CSRF origin check, brute-force lockou
   );
   assert.equal(nativeHealth.status, 200);
 
-  // 8. Logout clears cookie with Max-Age=0
+  // 8. Logout clears cookie with Max-Age=0 and revokes the session jti server-side
   const logoutRes = await harness.fetch(
     new Request("https://relay.test/api/auth/logout", {
       method: "POST",
@@ -318,6 +318,40 @@ test("3-9. Owner auth gate enforces login, CSRF origin check, brute-force lockou
   );
   assert.equal(logoutRes.status, 200);
   assert.match(logoutRes.headers.get("Set-Cookie"), /Max-Age=0/);
+
+  const postLogoutCookieHealth = await harness.fetch(
+    new Request("https://relay.test/api/health", { headers: { Cookie: cookieHeader } }),
+  );
+  assert.equal(postLogoutCookieHealth.status, 401);
+
+  const postLogoutCookieRoot = await harness.fetch(
+    new Request("https://relay.test/", { headers: { Cookie: cookieHeader } }),
+  );
+  assert.equal(postLogoutCookieRoot.status, 200);
+  assert.match(await postLogoutCookieRoot.text(), /Sign in to your relay/);
+
+  const nativeLogout = await harness.fetch(
+    new Request("https://relay.test/api/auth/logout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${nativeBody.sessionToken}` },
+    }),
+  );
+  assert.equal(nativeLogout.status, 200);
+  const postLogoutNativeHealth = await harness.fetch(
+    new Request("https://relay.test/api/health", {
+      headers: { Authorization: `Bearer ${nativeBody.sessionToken}` },
+    }),
+  );
+  assert.equal(postLogoutNativeHealth.status, 401);
+  const postLogoutNativeWs = await harness.fetch(
+    new Request(`https://relay.test/ws/client/${ch}`, {
+      headers: {
+        Upgrade: "websocket",
+        Authorization: `Bearer ${nativeBody.sessionToken}`,
+      },
+    }),
+  );
+  assert.equal(postLogoutNativeWs.status, 401);
 
   // 9. /ws/host/:channelId fails closed when RELAY_DEPLOY_TOKEN missing or invalid, allows valid token without browser cookie
   const badDeployWs = await harness.fetch(
@@ -355,4 +389,141 @@ test("3-9. Owner auth gate enforces login, CSRF origin check, brute-force lockou
     }),
   );
   assert.equal(validHostWs.status, 200);
+});
+
+test("10. Security hardening: login limits, PBKDF2 ceiling, Sec-Fetch-Site CSWSH/CSRF, CSP connect-src, and /login redirect headers", async () => {
+  const password = "correct-horse-battery-staple-99";
+  const passwordHash = await hashPasswordPbkdf2(password, 100_000);
+  const sessionSecret = "secret-key-material-at-least-32-bytes-long";
+  const ch = "ef".repeat(32);
+
+  // PBKDF2 iterations > 100_000 fail closed as misconfigured (503) to match Workers hard limit
+  const overIterHash = `pbkdf2_sha256$200000$${"A".repeat(22)}$${"B".repeat(43)}`;
+  const misconfigured = createWorkerTestHarness({
+    SITE_AUTH_PASSWORD_HASH: overIterHash,
+    SITE_AUTH_SESSION_SECRET: sessionSecret,
+  });
+  const overIterRes = await misconfigured.fetch(new Request("https://relay.test/api/health"));
+  assert.equal(overIterRes.status, 503);
+
+  const harness = createWorkerTestHarness({
+    SITE_AUTH_PASSWORD_HASH: passwordHash,
+    SITE_AUTH_SESSION_SECRET: sessionSecret,
+  });
+
+  // Oversized login body returns 413 before JSON parsing or PBKDF2
+  const hugeBodyRes = await harness.fetch(
+    new Request("https://relay.test/api/auth/login", {
+      method: "POST",
+      headers: {
+        Origin: "https://relay.test",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ password: "x".repeat(5_000) }),
+    }),
+  );
+  assert.equal(hugeBodyRes.status, 413);
+
+  // Password > 1024 chars inside body limit returns 400 before PBKDF2
+  const longPwRes = await harness.fetch(
+    new Request("https://relay.test/api/auth/login", {
+      method: "POST",
+      headers: {
+        Origin: "https://relay.test",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ password: "p".repeat(1_025) }),
+    }),
+  );
+  assert.equal(longPwRes.status, 400);
+
+  // Sec-Fetch-Site: cross-site is rejected even without Origin header
+  const crossSiteLogin = await harness.fetch(
+    new Request("https://relay.test/api/auth/login", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "cross-site",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ password }),
+    }),
+  );
+  assert.equal(crossSiteLogin.status, 403);
+
+  const crossSiteLogout = await harness.fetch(
+    new Request("https://relay.test/api/auth/logout", {
+      method: "POST",
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    }),
+  );
+  assert.equal(crossSiteLogout.status, 403);
+
+  const okLogin = await harness.fetch(
+    new Request("https://relay.test/api/auth/login", {
+      method: "POST",
+      headers: {
+        Origin: "https://relay.test",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ password }),
+    }),
+  );
+  assert.equal(okLogin.status, 200);
+  const cookieHeader = extractCookiePair(okLogin.headers.get("Set-Cookie"));
+
+  // CSP binds connect-src to the request host over wss: (no ws: or wildcard wss:)
+  const csp = okLogin.headers.get("Content-Security-Policy") ?? "";
+  assert.ok(csp.includes("connect-src 'self' wss://relay.test;"), `unexpected CSP: ${csp}`);
+  assert.ok(!csp.includes(" ws:"), `unexpected ws: in CSP: ${csp}`);
+
+  // Cross-site push subscribe and client WS (CSWSH) are rejected with 403
+  const crossSitePush = await harness.fetch(
+    new Request("https://relay.test/api/push/subscribe", {
+      method: "POST",
+      headers: {
+        Cookie: cookieHeader,
+        "Sec-Fetch-Site": "cross-site",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        channelId: ch,
+        clientAllowHash: "11".repeat(32),
+        subscription: { endpoint: "https://fcm.googleapis.com/fcm/send/test" },
+      }),
+    }),
+  );
+  assert.equal(crossSitePush.status, 403);
+
+  const crossSiteWs = await harness.fetch(
+    new Request(`https://relay.test/ws/client/${ch}`, {
+      headers: {
+        Cookie: cookieHeader,
+        Upgrade: "websocket",
+        "Sec-Fetch-Site": "cross-site",
+      },
+    }),
+  );
+  assert.equal(crossSiteWs.status, 403);
+
+  const evilOriginWs = await harness.fetch(
+    new Request(`https://relay.test/ws/client/${ch}`, {
+      headers: {
+        Cookie: cookieHeader,
+        Upgrade: "websocket",
+        Origin: "https://evil.example",
+      },
+    }),
+  );
+  assert.equal(evilOriginWs.status, 403);
+
+  // Authenticated GET /login redirect carries security headers and no-store
+  const loginRedirect = await harness.fetch(
+    new Request("https://relay.test/login", {
+      headers: { Cookie: cookieHeader },
+    }),
+  );
+  assert.equal(loginRedirect.status, 302);
+  assert.equal(loginRedirect.headers.get("Cache-Control"), "no-store");
+  assert.equal(loginRedirect.headers.get("X-Frame-Options"), "DENY");
+  assert.ok(loginRedirect.headers.get("Content-Security-Policy")?.includes("wss://relay.test"));
 });
