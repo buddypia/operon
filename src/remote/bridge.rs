@@ -2026,6 +2026,11 @@ fn escape_sequence_input(rest: &[char]) -> (usize, TerminalInput) {
             let mut parts = params.split(';');
             let first = parts.next().unwrap_or("");
             let modifier = parts.next().and_then(|m| m.parse::<u8>().ok());
+            // CSI-u Shift+Enter: send C-j directly (change 264) without passing
+            // through `with_modifier`, which would turn it into `S-C-j`.
+            if last == 'u' && first == "13" && modifier == Some(2) {
+                return (end + 1, TerminalInput::Key("C-j".to_owned()));
+            }
             let base = match (last, first) {
                 ('A', _) => Some("Up"),
                 ('B', _) => Some("Down"),

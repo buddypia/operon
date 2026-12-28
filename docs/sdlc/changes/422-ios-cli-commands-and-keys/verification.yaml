@@ -1,0 +1,8 @@
+# Change 422 evidence: Space approval action and Shift+Enter key mapping on
+# the host, plus iOS per-CLI slash command catalog/sheet and Space/CLI keys.
+digest: "6e6e520561948859"
+
+obligations:
+  - R21 empirical-test :: cargo test --locked remote_422_space_approval_and_shift_enter_reach_tmux_as_keys
+  - I1 empirical-test :: cargo test --locked remote_422_ios_cli_commands_and_space_key_are_wired
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/422-ios-cli-commands-and-keys/mutations.py

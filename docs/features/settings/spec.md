@@ -23,6 +23,8 @@
 
 20. Change 407. The encrypted snapshot can include validated catalog marks, dark-theme RGB accents and 36 × 36 PNG previews of custom icons. A custom file's name, path and source bytes stay on the Mac. The host reserves space for sessions before adding display hints. Older clients can ignore the new fields. Covered by `remote_407_icons_never_send_local_names_or_unvalidated_bytes` and `remote_407_icons_cannot_crowd_out_sessions`.
 
+21. Change 422. Remote `send_approval.action` adds `space` (`ApprovalAction::Space` → tmux `Space`), and `send_raw_input.data` maps CSI-u Shift+Enter (`ESC[13;2u`) directly to tmux `C-j` (matching change 264 newline-without-submit). On iOS, `SlashCommandCatalog` provides per-CLI frequent and CLI-specific commands for Antigravity CLI (`"gemini"`/`"agy"`), Claude Code, Codex, OpenCode, and Grok Build with a searchable, categorized `SlashCommandSheet` (recent history, category chips, argument-command composer insertion), and the session screen adds a `Space` key across `FullControl`, `ChatAndApprove`, and Agent views alongside `⇧⏎`, `Del`, `^O`, `^T`, `^L`, `^U`, `^B`, `^G`, `^X`, `^Z`, `@`, `?`, `-`, `y`, and `n`. Covered by `remote_422_space_approval_and_shift_enter_reach_tmux_as_keys` and `remote_422_ios_cli_commands_and_space_key_are_wired`.
+
 ## States
 - A setting that cannot be saved is reverted on screen (theme, font, language, notifications, folder-trust) and a notice 「データを保存できませんでした。直前の変更は適用されていません: …」 is shown.
 - A write that committed but could not be confirmed on disk keeps the change in memory and raises a durability warning; the store write is retried automatically.

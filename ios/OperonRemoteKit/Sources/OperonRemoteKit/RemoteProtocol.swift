@@ -35,6 +35,7 @@ public enum ApprovalAction: String, Codable, Sendable {
     case down
     case tab
     case backTab = "back_tab"
+    case space
     case digit1 = "digit_1"
     case digit2 = "digit_2"
     case digit3 = "digit_3"

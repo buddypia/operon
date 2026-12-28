@@ -40,6 +40,7 @@ final class KeyCaptureView: UIView, UIKeyInput {
             command(UIKeyCommand.inputEscape, [], #selector(escape)),
             command("\t", [], #selector(tab)),
             command("\t", .shift, #selector(backTab)),
+            command("\r", .shift, #selector(shiftEnter)),
         ]
         for letter in "abcdefghijklmnopqrstuvwxyz" {
             commands.append(command(String(letter), .control, #selector(control(_:))))
@@ -60,6 +61,7 @@ final class KeyCaptureView: UIView, UIKeyInput {
     @objc private func escape() { onInput?(TerminalKeys.escape) }
     @objc private func tab() { onInput?(TerminalKeys.tab) }
     @objc private func backTab() { onInput?(TerminalKeys.backTab) }
+    @objc private func shiftEnter() { onInput?(TerminalKeys.shiftEnter) }
     @objc private func control(_ sender: UIKeyCommand) {
         guard let input = sender.input else { return }
         onInput?(TerminalKeys.modified(input, ctrl: true, alt: false))
