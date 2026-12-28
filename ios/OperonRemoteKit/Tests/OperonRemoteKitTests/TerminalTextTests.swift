@@ -312,4 +312,67 @@ final class TerminalTextTests: XCTestCase {
             .remoteScroll(-5)
         )
     }
+
+    func testPasteChunksNormalizeLineBreaksAndRespectUtf8Ceiling() {
+        XCTAssertEqual(TerminalKeys.pasteChunks(""), [])
+        XCTAssertEqual(TerminalKeys.pasteChunks("a\r\nb\rc\nd"), ["a\nb\nc\nd"])
+        let japanese = String(repeating: "あいう", count: 10) // 90 UTF-8 bytes
+        let chunks = TerminalKeys.pasteChunks(japanese, maxBytes: 20)
+        XCTAssertTrue(chunks.count > 1)
+        XCTAssertEqual(chunks.joined(), japanese)
+        XCTAssertTrue(chunks.allSatisfy { $0.utf8.count <= 20 })
+        let korean = String(repeating: "한글", count: 5) // 30 UTF-8 bytes
+        let koChunks = TerminalKeys.pasteChunks(korean, maxBytes: 12)
+        XCTAssertEqual(koChunks.joined(), korean)
+        XCTAssertTrue(koChunks.allSatisfy { $0.utf8.count <= 12 })
+    }
+
+    func testSendRawInputPasteFlagIsOptionalAndBackwardCompatible() throws {
+        let pasteCmd = RemoteCommand.sendRawInput(requestId: "p1", sessionId: "S1", data: "a\nb", paste: true)
+        let pasteData = try JSONEncoder().encode(pasteCmd)
+        let pasteJson = try JSONSerialization.jsonObject(with: pasteData) as? [String: Any]
+        XCTAssertEqual(pasteJson?["paste"] as? Bool, true)
+        XCTAssertEqual(
+            try JSONDecoder().decode(RemoteCommand.self, from: pasteData),
+            .sendRawInput(requestId: "p1", sessionId: "s1", data: "a\nb", paste: true)
+        )
+
+        let rawCmd = RemoteCommand.sendRawInput(requestId: "p2", sessionId: "s1", data: "ls\r")
+        let rawData = try JSONEncoder().encode(rawCmd)
+        let rawJson = try JSONSerialization.jsonObject(with: rawData) as? [String: Any]
+        XCTAssertNil(rawJson?["paste"])
+
+        let legacyJson = #"{"type":"send_raw_input","request_id":"p3","session_id":"s1","data":"ok"}"#
+        XCTAssertEqual(
+            try JSONDecoder().decode(RemoteCommand.self, from: Data(legacyJson.utf8)),
+            .sendRawInput(requestId: "p3", sessionId: "s1", data: "ok", paste: false)
+        )
+    }
+
+    func testSelectionUpdateGateFreezesUpdatesUntilSelectionEnds() {
+        var gate = SelectionUpdateGate(initial: "v1")
+        XCTAssertNil(gate.receive("v1"))
+        XCTAssertEqual(gate.receive("v2"), "v2")
+        XCTAssertEqual(gate.displayed, "v2")
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.receive("v3"))
+        XCTAssertNil(gate.receive("v4"))
+        XCTAssertEqual(gate.displayed, "v2")
+
+        XCTAssertEqual(gate.setSelecting(false), "v4")
+        XCTAssertEqual(gate.displayed, "v4")
+        XCTAssertNil(gate.setSelecting(false))
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.receive("v4"))
+        XCTAssertNil(gate.setSelecting(false))
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.receive("v5"))
+        gate.reset(to: "other")
+        XCTAssertEqual(gate.displayed, "other")
+        XCTAssertFalse(gate.isSelecting)
+        XCTAssertNil(gate.setSelecting(false))
+    }
 }

@@ -261,6 +261,46 @@ public enum TerminalKeys {
             .replacingOccurrences(of: "\n", with: enter)
     }
 
+    /// Normalizes line breaks to `\n` and splits pasted text into UTF-8
+    /// chunks that fit within the remote command byte ceiling.
+    public static func pasteChunks(_ text: String, maxBytes: Int = 4000) -> [String] {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        guard !normalized.isEmpty else { return [] }
+        let limit = max(4, maxBytes)
+        var chunks: [String] = []
+        var chunk = ""
+        var chunkBytes = 0
+
+        func appendUnit(_ unit: String, byteCount: Int) {
+            if !chunk.isEmpty && chunkBytes + byteCount > limit {
+                chunks.append(chunk)
+                chunk = ""
+                chunkBytes = 0
+            }
+            chunk.append(contentsOf: unit)
+            chunkBytes += byteCount
+        }
+
+        for character in normalized {
+            let piece = String(character)
+            let bytes = piece.utf8.count
+            if bytes <= limit {
+                appendUnit(piece, byteCount: bytes)
+            } else {
+                for scalar in character.unicodeScalars {
+                    let s = String(scalar)
+                    appendUnit(s, byteCount: s.utf8.count)
+                }
+            }
+        }
+        if !chunk.isEmpty {
+            chunks.append(chunk)
+        }
+        return chunks
+    }
+
     static func cursorFinal(_ text: String) -> Character? {
         switch text {
         case up: return "A"
@@ -360,3 +400,46 @@ public struct TerminalScrollTracker: Equatable, Sendable {
         return .none
     }
 }
+
+/// Holds live updates while a user has an active text selection, then releases
+/// the latest snapshot once selection ends.
+public struct SelectionUpdateGate<Content: Equatable>: Equatable {
+    public private(set) var displayed: Content
+    public private(set) var isSelecting: Bool = false
+    private var pending: Content?
+
+    public init(initial: Content) {
+        self.displayed = initial
+    }
+
+    public mutating func receive(_ content: Content) -> Content? {
+        if isSelecting {
+            pending = content
+            return nil
+        }
+        guard content != displayed else {
+            pending = nil
+            return nil
+        }
+        displayed = content
+        pending = nil
+        return content
+    }
+
+    public mutating func setSelecting(_ selecting: Bool) -> Content? {
+        isSelecting = selecting
+        guard !selecting, let next = pending else { return nil }
+        pending = nil
+        guard next != displayed else { return nil }
+        displayed = next
+        return next
+    }
+
+    public mutating func reset(to content: Content) {
+        displayed = content
+        pending = nil
+        isSelecting = false
+    }
+}
+
+extension SelectionUpdateGate: Sendable where Content: Sendable {}

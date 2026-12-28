@@ -48,7 +48,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case unsubscribeTerminal(requestId: String, sessionId: String)
     case sendPrompt(requestId: String, sessionId: String, text: String)
     case sendApproval(requestId: String, sessionId: String, action: ApprovalAction)
-    case sendRawInput(requestId: String, sessionId: String, data: String)
+    case sendRawInput(requestId: String, sessionId: String, data: String, paste: Bool = false)
     case resizeTerminal(requestId: String, sessionId: String, cols: UInt16, rows: UInt16)
     case scrollTerminal(requestId: String, sessionId: String, lines: Int16)
     /// Change 358: start `agent` (a launch choice) in the project's own folder,
@@ -76,6 +76,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case text
         case action
         case data
+        case paste
         case cols
         case rows
         case lines
@@ -118,11 +119,14 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             try c.encode(requestId, forKey: .request_id)
             try c.encode(sessionId.lowercased(), forKey: .session_id)
             try c.encode(action, forKey: .action)
-        case .sendRawInput(let requestId, let sessionId, let data):
+        case .sendRawInput(let requestId, let sessionId, let data, let paste):
             try c.encode("send_raw_input", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
             try c.encode(sessionId.lowercased(), forKey: .session_id)
             try c.encode(data, forKey: .data)
+            if paste {
+                try c.encode(true, forKey: .paste)
+            }
         case .resizeTerminal(let requestId, let sessionId, let cols, let rows):
             try c.encode("resize_terminal", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -209,7 +213,8 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             self = .sendRawInput(
                 requestId: try c.decode(String.self, forKey: .request_id),
                 sessionId: try c.decode(String.self, forKey: .session_id),
-                data: try c.decode(String.self, forKey: .data)
+                data: try c.decode(String.self, forKey: .data),
+                paste: try c.decodeIfPresent(Bool.self, forKey: .paste) ?? false
             )
         case "resize_terminal":
             self = .resizeTerminal(

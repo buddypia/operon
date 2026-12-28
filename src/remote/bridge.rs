@@ -1302,6 +1302,7 @@ pub(crate) fn execute_remote_command_with_redaction(
             request_id,
             session_id,
             data,
+            paste,
         } => {
             if data.is_empty() || data.len() > REMOTE_MAX_RAW_BYTES {
                 return (
@@ -1332,6 +1333,40 @@ pub(crate) fn execute_remote_command_with_redaction(
                     device_name,
                 );
             };
+            if *paste {
+                let cleaned = crate::terminal::engine::strip_paste_end(data);
+                if cleaned.is_empty() {
+                    return (
+                        vec![RemoteEvent::CommandResult {
+                            request_id: request_id.clone(),
+                            ok: true,
+                            code: None,
+                            message: None,
+                            created_id: None,
+                        }],
+                        Some(AuditEntry {
+                            timestamp: crate::now(),
+                            client_id: client_id.to_owned(),
+                            device_name: device_name.to_owned(),
+                            action: "send_raw_input".to_owned(),
+                            target_session: Some(session_id.to_string()),
+                            allowed: true,
+                            detail: "Ignored empty paste after stripping paste-end".to_owned(),
+                        }),
+                    );
+                }
+                let result =
+                    target_host.send_input(&entry.tmux_name, &[TerminalInput::Paste(cleaned)]);
+                return command_outcome_with_audit(
+                    request_id,
+                    *session_id,
+                    "send_raw_input",
+                    client_id,
+                    device_name,
+                    format!("Sent pasted input ({} bytes)", data.len()),
+                    result,
+                );
+            }
             let inputs = raw_input_to_terminal_inputs(data);
             let result = target_host.send_input(&entry.tmux_name, &inputs);
             command_outcome_with_audit(
