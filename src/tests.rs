@@ -142226,6 +142226,173 @@ pub(crate) fn crash_416_process_args_parsers_and_same_provider_relaunch() {
 }
 
 #[test]
+pub(crate) fn remote_422_space_approval_and_shift_enter_reach_tmux_as_keys() {
+    use crate::remote::agent_view::approval_inputs;
+    use crate::remote::bridge::{
+        execute_remote_command, raw_input_to_terminal_inputs, RemoteTargetHost,
+    };
+    use crate::remote::protocol::{ApprovalAction, RemoteCommand, RemoteEvent, RemoteLayout};
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentSnapshot};
+
+    let decoded: RemoteCommand = serde_json::from_value(serde_json::json!({
+        "type": "send_approval",
+        "request_id": "r-space",
+        "session_id": Uuid::nil(),
+        "action": "space",
+    }))
+    .expect("host must deserialize space approval action");
+    let RemoteCommand::SendApproval { action, .. } = decoded else {
+        panic!("expected SendApproval");
+    };
+    assert_eq!(action, ApprovalAction::Space);
+    assert_eq!(action.label(), "space");
+    assert_eq!(
+        serde_json::to_value(action).unwrap(),
+        serde_json::json!("space")
+    );
+    assert_eq!(
+        approval_inputs("❯ Option A\n", "waiting", ApprovalAction::Space).unwrap(),
+        vec![TerminalInput::Key("Space".to_owned())]
+    );
+
+    struct CaptureHost {
+        sent: Vec<TerminalInput>,
+    }
+    impl RemoteTargetHost for CaptureHost {
+        fn send_input(&mut self, _tmux: &str, input: &[TerminalInput]) -> Result<()> {
+            self.sent.extend_from_slice(input);
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: "❯ Option A\n".to_owned(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let id = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: Vec::new(),
+        sessions: vec![AgentEntry {
+            id,
+            project_id: Uuid::new_v4(),
+            name: "agy-1".to_owned(),
+            agent: "gemini".to_owned(),
+            branch: None,
+            folder: PathBuf::from("/tmp/operon"),
+            tmux_name: "op-agy".to_owned(),
+            state: "waiting".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let command = RemoteCommand::SendApproval {
+        request_id: "r1".to_owned(),
+        session_id: id,
+        action: ApprovalAction::Space,
+    };
+    let mut host = CaptureHost { sent: Vec::new() };
+    let (events, audit) = execute_remote_command(
+        &command,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "client-1",
+        "iPhone",
+        &mut HashSet::new(),
+        &mut HashMap::new(),
+        &mut host,
+    );
+    assert!(matches!(
+        events.first(),
+        Some(RemoteEvent::CommandResult { ok: true, .. })
+    ));
+    assert_eq!(audit.map(|entry| entry.allowed), Some(true));
+    assert_eq!(host.sent, vec![TerminalInput::Key("Space".to_owned())]);
+
+    assert_eq!(
+        raw_input_to_terminal_inputs(" "),
+        vec![TerminalInput::Text(" ".to_owned())]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\0"),
+        vec![TerminalInput::Key("C-Space".to_owned())]
+    );
+    assert_eq!(
+        raw_input_to_terminal_inputs("\x1b[13;2u"),
+        vec![TerminalInput::Key("C-j".to_owned())]
+    );
+}
+
+#[test]
+pub(crate) fn remote_422_ios_cli_commands_and_space_key_are_wired() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog = fs::read_to_string(
+        root.join("ios/OperonRemoteKit/Sources/OperonRemoteKit/SlashCommands.swift"),
+    )
+    .unwrap();
+    let agy_section = catalog
+        .split_once("case \"gemini\", \"agy\":")
+        .and_then(|(_, rest)| rest.split_once("case \"claude\":"))
+        .expect("gemini/agy section in SlashCommands.swift")
+        .0;
+    for expected in [
+        "\"/swarm\"",
+        "\"/goal\"",
+        "\"/teamwork\"",
+        "\"/plan\"",
+        "\"/grill-me\"",
+        "\"/boost\"",
+    ] {
+        assert!(
+            agy_section.contains(expected),
+            "missing {expected} in agy catalog"
+        );
+    }
+    assert!(
+        !agy_section.contains("\"/compress\"") && !agy_section.contains("\"/restore\""),
+        "stale Gemini CLI commands remained in agy catalog"
+    );
+    assert!(catalog.contains("case \"grok\":"));
+
+    let session_view =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SessionView.swift")).unwrap();
+    for expected in [
+        "key(\"Space\", TerminalKeys.space, tint: OperonPalette.accent)",
+        "approval(\"Space\", .space, OperonPalette.accent)",
+        "SlashCommandSheet(",
+        "TerminalKeys.shiftEnter",
+        "TerminalKeys.ctrlO",
+        "TerminalKeys.ctrlT",
+        "TerminalKeys.ctrlL",
+        "TerminalKeys.ctrlU",
+        "key(\"@\", \"@\")",
+    ] {
+        assert!(
+            session_view.contains(expected),
+            "missing {expected} in SessionView.swift"
+        );
+    }
+
+    let key_input =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/TerminalKeyInput.swift")).unwrap();
+    assert!(key_input.contains("TerminalKeys.shiftEnter"));
+
+    let sheet =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SlashCommandSheet.swift")).unwrap();
+    assert!(sheet.contains("RecentSlashCommandsStore"));
+}
+
+#[test]
 fn remote_421_account_usage_reaches_phone_with_plan_and_tokens() {
     use crate::remote::bridge::snapshot_event;
     use crate::remote::protocol::*;

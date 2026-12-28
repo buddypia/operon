@@ -56,6 +56,7 @@ pub(crate) enum ApprovalAction {
     Down,
     Tab,
     BackTab,
+    Space,
     // `snake_case` puts no underscore before a digit: without these names the
     // host read only `digit1`, and dropped every choice a client sent
     // (change 396).
@@ -81,6 +82,7 @@ impl ApprovalAction {
             Self::Down => "down",
             Self::Tab => "tab",
             Self::BackTab => "back_tab",
+            Self::Space => "space",
             Self::Digit1 => "digit_1",
             Self::Digit2 => "digit_2",
             Self::Digit3 => "digit_3",
@@ -105,6 +107,7 @@ impl ApprovalAction {
             Self::Down => vec![TerminalInput::Key("Down".to_owned())],
             Self::Tab => vec![TerminalInput::Key("Tab".to_owned())],
             Self::BackTab => vec![TerminalInput::Key("BTab".to_owned())],
+            Self::Space => vec![TerminalInput::Key("Space".to_owned())],
             Self::Digit1 => vec![TerminalInput::Text("1".to_owned())],
             Self::Digit2 => vec![TerminalInput::Text("2".to_owned())],
             Self::Digit3 => vec![TerminalInput::Text("3".to_owned())],

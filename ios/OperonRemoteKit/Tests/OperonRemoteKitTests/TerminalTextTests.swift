@@ -35,8 +35,27 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(TerminalKeys.modified("[", ctrl: true, alt: false), "\u{1B}")
         XCTAssertEqual(TerminalKeys.modified("b", ctrl: false, alt: true), "\u{1B}b")
         XCTAssertEqual(TerminalKeys.modified(TerminalKeys.right, ctrl: true, alt: false), "\u{1B}[1;5C")
+        XCTAssertEqual(TerminalKeys.modified(TerminalKeys.space, ctrl: true, alt: false), "\u{0}")
         XCTAssertEqual(TerminalKeys.modified("あ", ctrl: true, alt: false), "あ")
         XCTAssertEqual(TerminalKeys.modified("x", ctrl: false, alt: false), "x")
+        XCTAssertEqual(TerminalKeys.space, " ")
+        XCTAssertEqual(TerminalKeys.shiftEnter, "\u{1B}[13;2u")
+        XCTAssertEqual(TerminalKeys.ctrlO, "\u{0F}")
+        XCTAssertEqual(TerminalKeys.ctrlT, "\u{14}")
+        XCTAssertEqual(TerminalKeys.ctrlL, "\u{0C}")
+        XCTAssertEqual(TerminalKeys.ctrlU, "\u{15}")
+        XCTAssertEqual(TerminalKeys.ctrlB, "\u{02}")
+        XCTAssertEqual(TerminalKeys.ctrlG, "\u{07}")
+        XCTAssertEqual(TerminalKeys.ctrlX, "\u{18}")
+        XCTAssertEqual(TerminalKeys.ctrlZ, "\u{1A}")
+    }
+
+    func testSpaceApprovalActionRoundTrips() throws {
+        let cmd = RemoteCommand.sendApproval(requestId: "r-space", sessionId: "s1", action: .space)
+        let encoded = try JSONEncoder().encode(cmd)
+        let json = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        XCTAssertEqual(json?["action"] as? String, "space")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteCommand.self, from: encoded), cmd)
     }
 
     func testPasteAndCopyCarryPlainText() {

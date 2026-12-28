@@ -214,6 +214,20 @@ public enum TerminalKeys {
     public static let pageUp = "\u{1B}[5~"
     public static let pageDown = "\u{1B}[6~"
     public static let delete = "\u{1B}[3~"
+    public static let space = " "
+    public static let shiftEnter = "\u{1B}[13;2u"
+    public static let ctrlB = "\u{02}"
+    public static let ctrlC = "\u{03}"
+    public static let ctrlD = "\u{04}"
+    public static let ctrlG = "\u{07}"
+    public static let ctrlL = "\u{0C}"
+    public static let ctrlO = "\u{0F}"
+    public static let ctrlR = "\u{12}"
+    public static let ctrlT = "\u{14}"
+    public static let ctrlU = "\u{15}"
+    public static let ctrlW = "\u{17}"
+    public static let ctrlX = "\u{18}"
+    public static let ctrlZ = "\u{1A}"
 
     /// `text` typed with Ctrl and/or Alt held. Ctrl turns a letter or one of
     /// `@[\]^_?` and space into its control character; Alt prefixes ESC.
