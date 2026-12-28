@@ -154,6 +154,8 @@ pub(crate) enum RemoteCommand {
         request_id: String,
         session_id: Uuid,
         data: String,
+        #[serde(default)]
+        paste: bool,
     },
     ResizeTerminal {
         request_id: String,
