@@ -143,7 +143,7 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func session(_ id: String) -> RemoteSessionEntry? {
-        sessions.first(where: { $0.id == id })
+        sessions.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame })
     }
 
     /// The project's sessions this phone lists: every one not archived here.
@@ -750,6 +750,12 @@ final class RemoteConnectionManager: ObservableObject {
                 return hostArchived != wanted
             }
             recomputeArchivedSessionIds()
+            if let termId = terminalSessionId,
+               !sessions.contains(where: { $0.id.caseInsensitiveCompare(termId) == .orderedSame }) {
+                terminalSessionId = nil
+                terminalLines = []
+                terminalDigest = nil
+            }
 
         case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
             guard sessionId == selectedSessionId else { return }

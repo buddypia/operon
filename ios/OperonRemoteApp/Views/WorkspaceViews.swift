@@ -1,14 +1,7 @@
 import OperonRemoteKit
 import SwiftUI
 
-/// Where the phone can be, as Operon's own column arranges it (change 358):
-/// group → project → session.
-enum Route: Hashable {
-    case group(String)
-    case project(String)
-    case session(String)
-    case settings
-}
+typealias Route = RemoteRoute
 
 @MainActor
 final class AppRouter: ObservableObject {
@@ -28,6 +21,11 @@ final class AppRouter: ObservableObject {
 
     func open(_ route: Route) {
         path.append(route)
+    }
+
+    func leaveSession(_ sessionId: String) {
+        drafts.removeValue(forKey: sessionId)
+        path = SessionNavigation.pathAfterLeavingSession(sessionId, from: path)
     }
 
     func reset() {

@@ -125825,6 +125825,68 @@ pub(crate) fn remote_session_archive_syncs_mac_workspace_tabs_and_snapshot() {
 }
 
 #[test]
+pub(crate) fn remote_418_stopped_session_leaves_snapshot_while_siblings_stay() {
+    use crate::remote::protocol::*;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-418-stopped-session");
+        let (mut app, first, second) = app_with_two_sessions(&root);
+
+        let snapshot_ids = |app: &mut OperonApp| -> Vec<(Uuid, String)> {
+            let layout = app.remote_layout();
+            let snapshot = app.agent_snapshot(0);
+            let event = crate::remote::bridge::snapshot_event(
+                None,
+                RemotePermissionMode::FullControl,
+                &snapshot,
+                &layout,
+            );
+            let RemoteEvent::Snapshot { sessions, .. } = event else {
+                panic!("not a snapshot");
+            };
+            sessions.into_iter().map(|s| (s.id, s.state)).collect()
+        };
+
+        let before = snapshot_ids(&mut app);
+        assert!(before.iter().any(|(id, _)| *id == first));
+        assert!(before.iter().any(|(id, _)| *id == second));
+
+        assert_eq!(
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::StopSession {
+                session_id: first,
+            }),
+            Ok(None)
+        );
+        let stopping = snapshot_ids(&mut app);
+        assert_eq!(
+            stopping
+                .iter()
+                .find(|(id, _)| *id == first)
+                .map(|(_, state)| state.as_str()),
+            Some("stopping")
+        );
+
+        app.background_sender
+            .send(BackgroundResult::SessionStopped {
+                session_id: first,
+                result: Ok(()),
+            })
+            .unwrap();
+        app.process_background_results();
+
+        let after = snapshot_ids(&mut app);
+        assert!(
+            !after.iter().any(|(id, _)| *id == first),
+            "stopped session must leave the remote snapshot so the phone exits it"
+        );
+        assert!(
+            after.iter().any(|(id, _)| *id == second),
+            "sibling sessions stay in the remote snapshot"
+        );
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
 pub(crate) fn terminal_overlay_preserves_scroll_to_when_find_bar_is_closed() {
     let palette = AppTheme::Dark.palette();
     let search = TerminalSearch {
