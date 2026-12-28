@@ -143889,3 +143889,42 @@ fn remote_424_secret_redaction_masks_aws_sts_modern_api_keys_and_url_passwords()
     assert!(redacted.contains("https://example.com/docs/getting-started"));
     assert!(redacted.contains("postgres://appuser:$DB_PASS@db.example:5432/prod"));
 }
+
+#[test]
+fn remote_425_ios_terminal_preserves_horizontal_scroll_offset() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let kit = fs::read_to_string(
+        root.join("ios/OperonRemoteKit/Sources/OperonRemoteKit/TerminalText.swift"),
+    )
+    .unwrap();
+    for expected in [
+        "struct TerminalScrollOffset",
+        "func isHorizontalDrag(",
+        "func setScrolling(",
+    ] {
+        assert!(
+            kit.contains(expected),
+            "missing `{expected}` in TerminalText.swift"
+        );
+    }
+
+    let views =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SelectableTextViews.swift"))
+            .unwrap();
+    for expected in [
+        "isDirectionalLockEnabled = true",
+        "unwrappedContentSize",
+        "suppressesAutomaticScrollToVisible",
+        "textView.textStorage.setAttributedString(built)",
+        "TerminalScrollOffset.resolved",
+        "TerminalScrollOffset.isHorizontalDrag",
+        "func scrollViewWillBeginDragging(",
+        "func scrollViewDidEndDecelerating(",
+        "gate.setScrolling(",
+    ] {
+        assert!(
+            views.contains(expected),
+            "missing `{expected}` in SelectableTextViews.swift"
+        );
+    }
+}

@@ -415,11 +415,80 @@ public struct TerminalScrollTracker: Equatable, Sendable {
     }
 }
 
-/// Holds live updates while a user has an active text selection, then releases
-/// the latest snapshot once selection ends.
+/// Pure offset calculation for a 2D scrolling terminal view so live frames
+/// preserve the user's horizontal pan position instead of snapping back left.
+public struct TerminalScrollOffset: Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    /// Resolves the target scroll offset after terminal content updates.
+    ///
+    /// - Horizontal (`x`): resets to `minX` only when line wrapping is enabled
+    ///   or `resetHorizontal` is requested (for example on session switch);
+    ///   otherwise preserves `saved.x` clamped to `[minX, maxX]`.
+    /// - Vertical (`y`): snaps to `maxY` when `followBottom` is true;
+    ///   otherwise preserves `saved.y` clamped to `[minY, maxY]`.
+    public static func resolved(
+        saved: TerminalScrollOffset,
+        contentWidth: Double,
+        contentHeight: Double,
+        viewportWidth: Double,
+        viewportHeight: Double,
+        insetLeft: Double = 0,
+        insetRight: Double = 0,
+        insetTop: Double = 0,
+        insetBottom: Double = 0,
+        wrapLines: Bool,
+        followBottom: Bool,
+        resetHorizontal: Bool = false
+    ) -> TerminalScrollOffset {
+        let minX = -insetLeft
+        let maxX = max(minX, contentWidth - viewportWidth + insetRight)
+        let minY = -insetTop
+        let maxY = max(minY, contentHeight - viewportHeight + insetBottom)
+
+        let targetX: Double
+        if wrapLines || resetHorizontal {
+            targetX = minX
+        } else {
+            targetX = min(max(saved.x, minX), maxX)
+        }
+
+        let targetY: Double
+        if followBottom {
+            targetY = maxY
+        } else {
+            targetY = min(max(saved.y, minY), maxY)
+        }
+
+        return TerminalScrollOffset(x: targetX, y: targetY)
+    }
+
+    /// Returns `true` when a scroll drag moved predominantly horizontally, so
+    /// vertical follow-pause and alternate-screen overscroll trackers ignore it.
+    public static func isHorizontalDrag(
+        from start: TerminalScrollOffset,
+        to current: TerminalScrollOffset,
+        threshold: Double = 6
+    ) -> Bool {
+        let dx = abs(current.x - start.x)
+        let dy = abs(current.y - start.y)
+        return dx > dy && dx > threshold
+    }
+}
+
+/// Holds live updates while a user has an active text selection or scroll
+/// gesture, then releases the latest snapshot once both end.
 public struct SelectionUpdateGate<Content: Equatable>: Equatable {
     public private(set) var displayed: Content
     public private(set) var isSelecting: Bool = false
+    public private(set) var isScrolling: Bool = false
+    public var isPaused: Bool { isSelecting || isScrolling }
     private var pending: Content?
 
     public init(initial: Content) {
@@ -427,7 +496,7 @@ public struct SelectionUpdateGate<Content: Equatable>: Equatable {
     }
 
     public mutating func receive(_ content: Content) -> Content? {
-        if isSelecting {
+        if isPaused {
             pending = content
             return nil
         }
@@ -442,17 +511,27 @@ public struct SelectionUpdateGate<Content: Equatable>: Equatable {
 
     public mutating func setSelecting(_ selecting: Bool) -> Content? {
         isSelecting = selecting
-        guard !selecting, let next = pending else { return nil }
-        pending = nil
-        guard next != displayed else { return nil }
-        displayed = next
-        return next
+        return flushIfReady()
+    }
+
+    public mutating func setScrolling(_ scrolling: Bool) -> Content? {
+        isScrolling = scrolling
+        return flushIfReady()
     }
 
     public mutating func reset(to content: Content) {
         displayed = content
         pending = nil
         isSelecting = false
+        isScrolling = false
+    }
+
+    private mutating func flushIfReady() -> Content? {
+        guard !isPaused, let next = pending else { return nil }
+        pending = nil
+        guard next != displayed else { return nil }
+        displayed = next
+        return next
     }
 }
 
