@@ -99,6 +99,7 @@ pub(crate) struct SessionReadings {
     pub(crate) previews: Vec<(Uuid, ConversationPreview)>,
     pub(crate) clis: Vec<(Uuid, AdoptedCliObservation)>,
     pub(crate) pane_cwds: Vec<(Uuid, PathBuf)>,
+    pub(crate) last_outputs: Vec<(Uuid, u64)>,
     pub(crate) hang_samples: Vec<(Uuid, HangSample)>,
     /// How many screens were actually read for this answer.
     pub(crate) screens_read: usize,
@@ -255,6 +256,9 @@ impl SessionObserver {
                         },
                     ));
                 }
+            }
+            if let Some(last_output) = reading.mark.last_output {
+                found.last_outputs.push((session.id, last_output));
             }
             kept.insert(session.id, reading);
         }

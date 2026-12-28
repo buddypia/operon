@@ -55,7 +55,7 @@
   - `src/tmux/hooks.rs::apply_hook_reading`, `HookStatus`, `hook_status_is_fresh`: state machine, ordering guards, 30 minute freshness.
   - `src/tmux.rs::tmux_panes`, `tmux_panes_result`, `TmuxPanes::observation`, `TmuxPanes::device`, `foreground_cli_on`: the poll's one listing, read per session as `tmux_observation` reads one.
   - `src/tmux/connection.rs::run_tmux`, `TmuxConnection`, `Channel`, `READING_COMMANDS`: the open connection, what is asked over it, and when a child answers instead (change 381).
-  - `src/tmux/observer.rs::poll_sessions`, `SessionObserver`, `SessionReading::stands`, `take_last_screen`: which sessions a poll reads again, and the last screen kept for a session that ended (change 381).
+  - `src/tmux/observer.rs::poll_sessions`, `SessionObserver`, `SessionReadings::last_outputs`, `SessionReading::stands`, `take_last_screen`: which sessions a poll reads again, the `window_activity` timestamp reported for each alive pane (change 423), and the last screen kept for a session that ended (change 381).
   - `src/app/meter_view.rs::MeterJobs`, `WORKSPACE_SYNC_TTL`, `src/meter.rs::MeterIndex`: transcripts are read on from where the last meter run stopped, and a session's branch is looked at again when its hint changes, a turn ends, or a hint arrives 30 s or more after the last look (change 381).
   - `src/tmux.rs::detect_agent_activity`, `is_agent_working`, `has_running_turn_timer`, `is_agent_input_prompt`, `agent_status_tail`: screen reading.
   - `src/tmux.rs::observe_agent_activity`, `activity_notice`, `activity_notification_body`: confirmation and notices.
@@ -98,6 +98,7 @@
   - `dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone`: a test's frame leaves its home's registrations as they were, run in a child whose home is a fixture.
   - `unhobble_345_agents_list_json_surfaces_working_seconds_and_context_percent`: wall-clock working start timestamp kept in lockstep during working-time tracking.
   - `backlog_346_hung_cli_detection_and_safe_auto_restore`: foreground process-group OS state (`T`/`Z`), cumulative CPU centiseconds, active child detection, screen hash, hooks, and transcript stamps distinguish hung CLIs from long turns.
+  - `auto_cleanup_423_observer_reports_window_activity_for_alive_panes`: `SessionObserver::observe` forwards window activity timestamps via `SessionReadings::last_outputs` for alive panes.
 
 ## Decisions inherited
 - Change 345: `track_working` keeps `working_since_epoch` in lockstep with `working_since` so `agents.json` exposes turn-start timestamps for elapsed-time queries without per-second disk writes.

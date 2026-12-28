@@ -910,6 +910,21 @@ pub(crate) const MARKDOWN_VIEWPORT_CULL_THRESHOLD: usize = 32;
 pub(crate) const PROJECT_APPEARANCE_FILE_NAME: &str = "project-appearance.json";
 /// Maximum bytes read from `project-appearance.json` before treating it as unreadable.
 pub(crate) const PROJECT_APPEARANCE_FILE_MAX_BYTES: u64 = 512 * 1024;
+/// Sidecar storing automatic session cleanup thresholds and per-session end times (change 423).
+pub(crate) const AUTO_CLEANUP_FILE_NAME: &str = "auto-cleanup.json";
+/// Maximum bytes read from `auto-cleanup.json` before treating it as unreadable.
+pub(crate) const AUTO_CLEANUP_FILE_MAX_BYTES: u64 = 256 * 1024;
+/// Default hours an unused session may stay live before automatic stop (change 423).
+pub(crate) const DEFAULT_AUTO_STOP_IDLE_HOURS: u64 = 24;
+/// Default days an ended session record is retained before automatic removal (change 423).
+pub(crate) const DEFAULT_AUTO_PRUNE_ENDED_DAYS: u64 = 7;
+/// How often the app checks whether any session is due for automatic cleanup (change 423).
+pub(crate) const AUTO_CLEANUP_CHECK_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(60);
+/// Selectable idle auto-stop thresholds in hours (`0` disables automatic stopping).
+pub(crate) const AUTO_STOP_IDLE_HOUR_OPTIONS: &[u64] = &[0, 1, 6, 12, 24, 72, 168];
+/// Selectable ended-record retention periods in days (`0` disables automatic deletion).
+pub(crate) const AUTO_PRUNE_ENDED_DAY_OPTIONS: &[u64] = &[0, 1, 3, 7, 14, 30];
 /// Directory beside the store holding normalized user-uploaded icon PNGs.
 pub(crate) const CUSTOM_ICONS_DIRECTORY: &str = "custom-icons";
 /// Upper bound on a user-uploaded icon image file (10 MiB).
