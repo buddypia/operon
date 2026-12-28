@@ -1438,23 +1438,27 @@ pub(crate) fn create_worktree_from_mainline(
     ))
 }
 
-pub(crate) fn is_git_worktree_for_project(project: &Path, candidate: &Path) -> bool {
-    list_worktrees(project).is_ok_and(|worktrees| {
-        worktrees
-            .into_iter()
-            .any(|worktree| worktree.path == candidate)
-    })
-}
-
 pub(crate) fn is_allowed_session_path(project: &Path, candidate: &Path) -> bool {
-    let normalized_project = project
-        .canonicalize()
-        .unwrap_or_else(|_| project.to_path_buf());
-    let normalized_candidate = candidate
-        .canonicalize()
-        .unwrap_or_else(|_| candidate.to_path_buf());
-    normalized_candidate == normalized_project
-        || is_git_worktree_for_project(&normalized_project, &normalized_candidate)
+    let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let normalized_project = normalize(project);
+    let normalized_candidate = normalize(candidate);
+    if normalized_candidate == normalized_project {
+        return true;
+    }
+    // Never prefix-match under the home folder (used by 「未分類」 and pathless
+    // projects): unrelated repositories live inside `$HOME`.
+    if home_directory().is_some_and(|home| normalize(&home) == normalized_project) {
+        return false;
+    }
+    if normalized_candidate.starts_with(&normalized_project) {
+        return true;
+    }
+    list_worktrees(&normalized_project).is_ok_and(|worktrees| {
+        worktrees.into_iter().any(|worktree| {
+            let wt_path = normalize(&worktree.path);
+            normalized_candidate == wt_path || normalized_candidate.starts_with(&wt_path)
+        })
+    })
 }
 
 /// The registered folder a session's working directory belongs to, or `None`
@@ -1463,24 +1467,62 @@ pub(crate) fn is_allowed_session_path(project: &Path, candidate: &Path) -> bool 
 /// every other. Each folder is compared before any `git worktree list` runs,
 /// so a session at a project's root never costs a child process per project.
 /// A `root_only` folder — the 「未分類」 project's home folder — owns only
-/// itself: the home folder may be a repository, and its worktrees are not
-/// a project's.
+/// itself: the home folder may be a repository, and its worktrees and
+/// subdirectories are not a project's. Non-root-only projects also own their
+/// linked worktrees and subdirectories beneath either, with the longest prefix
+/// winning ties so nested repositories and worktrees resolve accurately.
 pub(crate) fn session_path_owner<'a>(
     roots: &'a [(PathBuf, bool)],
     candidate: &Path,
 ) -> Option<&'a Path> {
     let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let candidate = normalize(candidate);
-    roots
+    let normalized_roots: Vec<PathBuf> = roots.iter().map(|(root, _)| normalize(root)).collect();
+    // Pass 1: exact root match across all projects (including root_only).
+    if let Some((root, _)) = roots
         .iter()
-        .find(|(root, _)| normalize(root) == candidate)
-        .or_else(|| {
-            roots
-                .iter()
-                .filter(|(_, root_only)| !root_only)
-                .find(|(root, _)| is_git_worktree_for_project(&normalize(root), &candidate))
-        })
-        .map(|(root, _)| root.as_path())
+        .zip(&normalized_roots)
+        .find(|(_, normalized)| **normalized == candidate)
+        .map(|(entry, _)| entry)
+    {
+        return Some(root.as_path());
+    }
+    let home = home_directory().map(|home| normalize(&home));
+    // Pass 2: exact linked worktree match across non-root_only projects,
+    // caching worktree paths for the subdirectory prefix pass below.
+    let mut worktrees_by_root: Vec<(usize, Vec<PathBuf>)> = Vec::new();
+    for (index, ((_, root_only), normalized_root)) in
+        roots.iter().zip(&normalized_roots).enumerate()
+    {
+        if *root_only {
+            continue;
+        }
+        let worktrees: Vec<PathBuf> = list_worktrees(normalized_root)
+            .map(|items| items.into_iter().map(|wt| normalize(&wt.path)).collect())
+            .unwrap_or_default();
+        if worktrees.contains(&candidate) {
+            return Some(roots[index].0.as_path());
+        }
+        worktrees_by_root.push((index, worktrees));
+    }
+    // Pass 3: longest subdirectory prefix under any non-root_only root or its
+    // linked worktrees (never under `$HOME`).
+    let mut best: Option<(usize, usize)> = None;
+    for (index, worktrees) in worktrees_by_root {
+        let root_path = &normalized_roots[index];
+        for dir in std::iter::once(root_path).chain(worktrees.iter()) {
+            if home.as_deref() == Some(dir.as_path()) {
+                continue;
+            }
+            if candidate.starts_with(dir) {
+                let depth = dir.components().count();
+                if best.is_none_or(|(best_depth, _)| depth > best_depth) {
+                    best = Some((depth, index));
+                }
+            }
+        }
+    }
+    best.map(|(_, index)| roots[index].0.as_path())
 }
 
 /// Returns true when `branch` is empty, `"HEAD"`, `"main"`, `"master"`, or the
@@ -1539,7 +1581,7 @@ pub(crate) fn format_branch_tab_name(branch: &str, shorten: bool) -> String {
 
 /// Minimal quote-aware POSIX shell tokenizer (single quotes, double quotes,
 /// backslash escapes) for inspecting command lines in hook payloads.
-fn shell_split_tokens(input: &str) -> Vec<String> {
+pub(crate) fn shell_split_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;

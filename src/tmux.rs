@@ -167,7 +167,7 @@ fn parse_tmux_observation_lines<'a>(lines: impl IntoIterator<Item = &'a str>) ->
 /// stays whole.
 pub(crate) const TMUX_PANES_FORMAT: &str = "#{window_active}\t#{pane_dead}\t#{pane_dead_status}\t\
      #{pane_tty}\t#{window_activity}\t#{pane_id}:#{pane_active}:#{pane_width}x#{pane_height}:\
-     #{history_size}:#{cursor_x},#{cursor_y}:#{alternate_on}\t#{session_name}";
+     #{history_size}:#{cursor_x},#{cursor_y}:#{alternate_on}\t#{pane_current_path}\t#{session_name}";
 
 /// Every session's panes, read with one `tmux list-panes -a` (change 344).
 /// The session poll used to run `list-panes -t <name>` for each session every
@@ -188,6 +188,8 @@ struct SessionPanes {
     observation: TmuxObservation,
     /// The first pane's terminal device.
     device: String,
+    /// The first pane's live working directory.
+    cwd: Option<PathBuf>,
     mark: PaneMark,
 }
 
@@ -200,6 +202,7 @@ impl Default for SessionPanes {
                 exit_status: None,
             },
             device: String::new(),
+            cwd: None,
             mark: PaneMark::default(),
         }
     }
@@ -244,12 +247,12 @@ pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> Tm
     }
     let mut sessions: HashMap<String, SessionPanes> = HashMap::new();
     for line in stdout.lines() {
-        let fields: Vec<&str> = line.trim_end_matches('\r').splitn(7, '\t').collect();
+        let fields: Vec<&str> = line.trim_end_matches('\r').splitn(8, '\t').collect();
         // tmux gives up on a line it has spent 100 ms on, as it does on a busy
         // machine, and prints what it has. Passed over, the session on it would
         // read as gone and a running agent be started again (change 381).
-        let whole = <[&str; 7]>::try_from(fields).ok();
-        let Some([active, dead, status, device, last_output, shape, name]) =
+        let whole = <[&str; 8]>::try_from(fields).ok();
+        let Some([active, dead, status, device, last_output, shape, cwd, name]) =
             whole.filter(|[.., name]| !name.is_empty())
         else {
             return TmuxPanes {
@@ -263,6 +266,7 @@ pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> Tm
         let entry = sessions.entry(name.to_owned()).or_default();
         if entry.dead.is_empty() {
             entry.device = device.to_owned();
+            entry.cwd = (!cwd.is_empty()).then(|| PathBuf::from(cwd));
             entry.mark.last_output = last_output.parse().ok();
         }
         entry.dead.push(format!("{dead}\t{status}"));
@@ -309,6 +313,11 @@ impl TmuxPanes {
     /// reads it.
     pub(crate) fn device(&self, name: &str) -> Option<&str> {
         pane_device(&self.sessions.get(name)?.device)
+    }
+
+    /// The live working directory of the session's first pane.
+    pub(crate) fn cwd(&self, name: &str) -> Option<&Path> {
+        self.sessions.get(name)?.cwd.as_deref()
     }
 
     /// What to compare a later listing with to tell whether the session's
@@ -531,13 +540,122 @@ fn parse_extended_ps_rows(
     })
 }
 
-/// Extracts foreground CLI from the 7-column `pane_device_processes` output
-/// directly without formatting an intermediate 5-column `String`.
-pub(crate) fn parse_foreground_cli_from_extended(listing: &str) -> Option<CliProvider> {
-    select_foreground_cli(
+/// What the session poll observed about a foreground CLI running inside a
+/// plain or adopted terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AdoptedCliObservation {
+    pub(crate) provider: CliProvider,
+    pub(crate) pid: Option<u32>,
+    pub(crate) started_at: Option<u64>,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) native_session_id: Option<String>,
+}
+
+/// Parses macOS `ps -o etime=` strings (`[[DD-]HH:]MM:SS`) into elapsed seconds.
+pub(crate) fn parse_ps_etime_secs(raw: &str) -> Option<u64> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (days, rest) = match text.split_once('-') {
+        Some((d, r)) => (d.parse::<u64>().ok()?, r),
+        None => (0, text),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let (hours, minutes, secs) = match parts.as_slice() {
+        [m, s] => (0u64, m.parse::<u64>().ok()?, s.parse::<u64>().ok()?),
+        [h, m, s] => (
+            h.parse::<u64>().ok()?,
+            m.parse::<u64>().ok()?,
+            s.parse::<u64>().ok()?,
+        ),
+        _ => return None,
+    };
+    days.checked_mul(86_400)?
+        .checked_add(hours.checked_mul(3_600)?)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(secs)
+}
+
+/// Extracts the working directory path from `lsof -a -p <pid> -d cwd -Fn`.
+pub(crate) fn parse_lsof_cwd(stdout: &str) -> Option<PathBuf> {
+    stdout.lines().find_map(|line| {
+        let path = line.strip_prefix('n')?;
+        (!path.is_empty() && path.starts_with('/')).then(|| PathBuf::from(path))
+    })
+}
+
+/// Inspects a foreground CLI PID once when `(provider, pid)` changes to read
+/// its real start time, explicit resume/session ID, and working directory.
+/// Raw command arguments are never logged or persisted.
+pub(crate) fn inspect_foreground_cli_process(
+    provider: CliProvider,
+    pid: u32,
+    pane_cwd: Option<&Path>,
+) -> AdoptedCliObservation {
+    let mut obs = AdoptedCliObservation {
+        provider,
+        pid: Some(pid),
+        started_at: None,
+        cwd: pane_cwd.map(Path::to_path_buf),
+        native_session_id: None,
+    };
+    let pid_str = pid.to_string();
+    let mut raw_args: Option<String> = None;
+    let mut ps = Command::new("/bin/ps");
+    ps.args(["-p", &pid_str, "-o", "etime=,args="]);
+    if let Ok(output) = run_command_with_timeout(&mut ps, Duration::from_secs(2)) {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Some(line) = stdout.lines().find(|line| !line.trim().is_empty()) {
+                let trimmed = line.trim();
+                if let Some((etime, args)) = trimmed.split_once(char::is_whitespace) {
+                    if let Some(elapsed) = parse_ps_etime_secs(etime) {
+                        obs.started_at = Some(now().saturating_sub(elapsed));
+                    }
+                    let args = args.trim();
+                    obs.native_session_id = native_session_id_from_process_args(provider, args);
+                    if provider == CliProvider::Codex {
+                        raw_args = Some(args.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let mut lsof_cwd: Option<PathBuf> = None;
+    let mut lsof = Command::new("/usr/sbin/lsof");
+    lsof.args(["-a", "-p", &pid_str, "-d", "cwd", "-Fn"]);
+    if let Ok(output) = run_command_with_timeout(&mut lsof, Duration::from_secs(2)) {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            lsof_cwd = parse_lsof_cwd(&stdout);
+            if let Some(cwd) = lsof_cwd.clone() {
+                obs.cwd = Some(cwd);
+            }
+        }
+    }
+    if let Some(args) = raw_args.as_deref() {
+        if let Some(cd) = codex_cd_from_process_args(args, lsof_cwd.as_deref().or(pane_cwd)) {
+            obs.cwd = Some(cd);
+        }
+    }
+    obs
+}
+
+/// Extracts foreground CLI and PID from the 7-column `pane_device_processes`
+/// output directly without formatting an intermediate 5-column `String`.
+pub(crate) fn parse_foreground_cli_pid_from_extended(listing: &str) -> Option<(CliProvider, u32)> {
+    select_foreground_cli_with_pid(
         parse_extended_ps_rows(listing)
             .map(|(pid, ppid, pgid, tpgid, _stat, _cpu, comm)| (pid, ppid, pgid, tpgid, comm)),
     )
+}
+
+/// Extracts foreground CLI from the 7-column `pane_device_processes` output
+/// directly without formatting an intermediate 5-column `String`.
+#[cfg(test)]
+pub(crate) fn parse_foreground_cli_from_extended(listing: &str) -> Option<CliProvider> {
+    parse_foreground_cli_pid_from_extended(listing).map(|(provider, _)| provider)
 }
 
 /// Summarises the OS state, cumulative CPU time, and active child presence of
@@ -715,9 +833,16 @@ pub(crate) fn parse_foreground_cli(listing: &str) -> Option<CliProvider> {
     }))
 }
 
+#[cfg(test)]
 fn select_foreground_cli<'a>(
     rows: impl Iterator<Item = (u32, u32, u32, u32, &'a str)>,
 ) -> Option<CliProvider> {
+    select_foreground_cli_with_pid(rows).map(|(provider, _)| provider)
+}
+
+fn select_foreground_cli_with_pid<'a>(
+    rows: impl Iterator<Item = (u32, u32, u32, u32, &'a str)>,
+) -> Option<(CliProvider, u32)> {
     let foreground = rows
         .filter_map(|(pid, ppid, pgid, tpgid, comm)| {
             if pgid != tpgid {
@@ -754,9 +879,11 @@ fn select_foreground_cli<'a>(
     let mut outermost = foreground
         .iter()
         .filter(|(pid, _, provider)| provider.is_some() && !named_parent(*pid))
-        .filter_map(|(_, _, provider)| *provider);
-    let first = outermost.next()?;
-    outermost.all(|other| other == first).then_some(first)
+        .filter_map(|(pid, _, provider)| provider.map(|p| (p, *pid)));
+    let (first_provider, first_pid) = outermost.next()?;
+    outermost
+        .all(|(other, _)| other == first_provider)
+        .then_some((first_provider, first_pid))
 }
 
 /// What one tmux observation is allowed to say about a session's state.
@@ -926,6 +1053,26 @@ pub(crate) fn suite_may_run(
     })
 }
 
+/// Picks the working directory to start `session` in. When reopening a native
+/// conversation, prefer `native_session_cwd` (if it still exists) so a session
+/// that switched worktrees during its run still resumes where the CLI stores
+/// the conversation.
+pub(crate) fn session_launch_directory(session: &Session, project_path: &Path) -> PathBuf {
+    if is_native_resume_command(&session.agent_command) {
+        if let Some(native_cwd) = session
+            .native_session_cwd
+            .as_deref()
+            .filter(|path| path.is_dir())
+        {
+            return native_cwd.to_path_buf();
+        }
+    }
+    session
+        .worktree_path
+        .clone()
+        .unwrap_or_else(|| project_path.to_path_buf())
+}
+
 pub(crate) fn launch_stored_session(
     session: &Session,
     project_path: &Path,
@@ -940,10 +1087,7 @@ pub(crate) fn launch_stored_session(
     account: &[(&'static str, String)],
     unset_environment: &[&'static str],
 ) -> UiResult<Option<String>> {
-    let worktree_path = session
-        .worktree_path
-        .clone()
-        .unwrap_or_else(|| project_path.to_path_buf());
+    let worktree_path = session_launch_directory(session, project_path);
     if !worktree_path.is_dir() {
         return Err(tr("セッションの作業ディレクトリが存在しません。").into());
     }
