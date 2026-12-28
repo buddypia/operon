@@ -72,6 +72,9 @@ pub(crate) struct SessionReading {
     pub(crate) at: u64,
     pub(crate) screen: Option<ScreenReading>,
     pub(crate) cli: Option<CliProvider>,
+    pub(crate) cli_pid: Option<u32>,
+    pub(crate) adopted_cli: Option<AdoptedCliObservation>,
+    pub(crate) pane_cwd: Option<PathBuf>,
     pub(crate) process: Option<PaneProcessHealth>,
 }
 
@@ -94,7 +97,8 @@ pub(crate) struct SessionReadings {
     pub(crate) states: Vec<(Uuid, TmuxObservation)>,
     pub(crate) activities: Vec<(Uuid, AgentActivity)>,
     pub(crate) previews: Vec<(Uuid, ConversationPreview)>,
-    pub(crate) clis: Vec<(Uuid, CliProvider)>,
+    pub(crate) clis: Vec<(Uuid, AdoptedCliObservation)>,
+    pub(crate) pane_cwds: Vec<(Uuid, PathBuf)>,
     pub(crate) hang_samples: Vec<(Uuid, HangSample)>,
     /// How many screens were actually read for this answer.
     pub(crate) screens_read: usize,
@@ -180,16 +184,48 @@ impl SessionObserver {
                 at: started,
                 screen: screens.remove(&session.id),
                 cli: None,
+                cli_pid: None,
+                adopted_cli: None,
+                pane_cwd: None,
                 process: None,
             });
+            let pane_cwd = panes.cwd(&session.tmux_name);
+            let prev_pane_cwd = last.as_ref().and_then(|r| r.pane_cwd.as_deref());
+            let pane_cwd_changed = prev_pane_cwd != pane_cwd;
+            reading.pane_cwd = pane_cwd.map(Path::to_path_buf);
+            if matches!(session.agent.as_str(), "terminal" | "existing terminal")
+                && pane_cwd_changed
+            {
+                if let Some(cwd) = pane_cwd {
+                    found.pane_cwds.push((session.id, cwd.to_path_buf()));
+                }
+            }
             if let Some(listing) = panes
                 .device(&session.tmux_name)
                 .and_then(|device| processes.get(device))
             {
-                reading.cli = session
+                let detected = session
                     .from_terminal
-                    .then(|| parse_foreground_cli_from_extended(listing))
+                    .then(|| parse_foreground_cli_pid_from_extended(listing))
                     .flatten();
+                match detected {
+                    Some((provider, pid)) => {
+                        if reading.cli != Some(provider)
+                            || reading.cli_pid != Some(pid)
+                            || reading.adopted_cli.is_none()
+                        {
+                            let obs = inspect_foreground_cli_process(provider, pid, pane_cwd);
+                            reading.cli = Some(provider);
+                            reading.cli_pid = Some(pid);
+                            reading.adopted_cli = Some(obs);
+                        }
+                    }
+                    None => {
+                        reading.cli = None;
+                        reading.cli_pid = None;
+                        reading.adopted_cli = None;
+                    }
+                }
                 reading.process = parse_pane_process_health(listing);
             }
             if reading.screen.is_none() && session.agent != "terminal" {
@@ -200,8 +236,8 @@ impl SessionObserver {
                     .filter(|last| last.agent == session.agent)
                     .and_then(|last| last.screen);
             }
-            if let Some(cli) = reading.cli {
-                found.clis.push((session.id, cli));
+            if let Some(obs) = reading.adopted_cli.clone() {
+                found.clis.push((session.id, obs));
             }
             if let Some(screen) = &reading.screen {
                 found.activities.push((session.id, screen.activity));

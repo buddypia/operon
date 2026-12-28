@@ -165,6 +165,118 @@ pub(crate) fn native_session_id_from_agent_command(
     is_safe_cli_session_id(candidate).then(|| candidate.to_owned())
 }
 
+/// Extracts an explicit native conversation ID from a foreground CLI process's
+/// command line (`ps -o args=`). Raw `args` are never logged or persisted.
+pub(crate) fn native_session_id_from_process_args(
+    provider: CliProvider,
+    args: &str,
+) -> Option<String> {
+    let tokens = shell_split_tokens(args);
+    let tail = tokens.get(1..)?;
+    let safe_id = |value: &str| {
+        (!value.starts_with('-') && is_safe_cli_session_id(value)).then(|| value.to_owned())
+    };
+    let flag_value = |flags: &[&str]| -> Option<String> {
+        let mut i = 0;
+        while i < tail.len() {
+            let tok = tail[i].as_str();
+            if flags.contains(&tok) {
+                if let Some(next) = tail.get(i + 1) {
+                    if let Some(id) = safe_id(next) {
+                        return Some(id);
+                    }
+                    if !next.starts_with('-') {
+                        i += 2;
+                        continue;
+                    }
+                }
+            } else if let Some((name, value)) = tok.split_once('=') {
+                if flags.contains(&name) {
+                    if let Some(id) = safe_id(value) {
+                        return Some(id);
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    };
+    match provider {
+        CliProvider::Claude | CliProvider::Grok => flag_value(&["--resume", "-r", "--session-id"]),
+        CliProvider::Gemini => flag_value(&["--conversation"]),
+        CliProvider::OpenCode => flag_value(&["--session", "-s"]),
+        CliProvider::Codex => {
+            let resume_pos = tail.iter().position(|tok| tok == "resume")?;
+            let after_resume = &tail[resume_pos + 1..];
+            let mut i = 0;
+            while i < after_resume.len() {
+                let tok = after_resume[i].as_str();
+                if matches!(
+                    tok,
+                    "-C" | "--cd"
+                        | "-m"
+                        | "--model"
+                        | "-c"
+                        | "--config"
+                        | "-s"
+                        | "--sandbox"
+                        | "-a"
+                        | "--ask-for-approval"
+                        | "-p"
+                        | "--profile"
+                        | "-i"
+                        | "--image"
+                        | "--add-dir"
+                ) {
+                    i += 2;
+                    continue;
+                }
+                if tok.starts_with('-') {
+                    i += 1;
+                    continue;
+                }
+                return safe_id(tok);
+            }
+            None
+        }
+    }
+}
+
+/// Extracts Codex's `-C`/`--cd` working directory override from `ps -o args=`.
+pub(crate) fn codex_cd_from_process_args(args: &str, base_cwd: Option<&Path>) -> Option<PathBuf> {
+    let tokens = shell_split_tokens(args);
+    let tail = tokens.get(1..)?;
+    let mut found: Option<String> = None;
+    let mut i = 0;
+    while i < tail.len() {
+        let tok = tail[i].as_str();
+        if matches!(tok, "-C" | "--cd") {
+            if let Some(val) = tail
+                .get(i + 1)
+                .filter(|v| !v.is_empty() && !v.starts_with('-'))
+            {
+                found = Some(val.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = tok
+            .strip_prefix("--cd=")
+            .or_else(|| tok.strip_prefix("-C="))
+            .filter(|v| !v.is_empty())
+        {
+            found = Some(val.to_owned());
+        }
+        i += 1;
+    }
+    let raw = PathBuf::from(found?);
+    let resolved = if raw.is_absolute() {
+        raw
+    } else {
+        base_cwd?.join(raw)
+    };
+    Some(resolved.canonicalize().unwrap_or(resolved))
+}
+
 pub(crate) fn is_native_resume_command(command: &str) -> bool {
     // Only reachable through session records written by the removed Gemini
     // `--session-file` importer. Such a record must still run without an extra

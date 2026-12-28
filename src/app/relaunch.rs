@@ -13,8 +13,10 @@ pub(crate) struct CliRecoveryRoots {
     pub(crate) codex_sessions: Option<PathBuf>,
     pub(crate) codex_title_index: Option<PathBuf>,
     pub(crate) antigravity_history: Option<PathBuf>,
+    pub(crate) opencode_db: Option<PathBuf>,
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recover_cli_conversation_in(
     claude_registry: Option<&Path>,
@@ -26,49 +28,123 @@ pub(crate) fn recover_cli_conversation_in(
     provider: CliProvider,
     workspace: &Path,
 ) -> UiResult<Option<CliSession>> {
-    if !workspace.is_dir() {
+    recover_cli_conversation_in_workspaces(
+        claude_registry,
+        claude_projects,
+        codex_sessions,
+        codex_title_index,
+        antigravity_history,
+        None,
+        source,
+        provider,
+        &[workspace.to_path_buf()],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recover_cli_conversation_in_workspaces(
+    claude_registry: Option<&Path>,
+    claude_projects: Option<&Path>,
+    codex_sessions: Option<&Path>,
+    codex_title_index: Option<&Path>,
+    antigravity_history: Option<&Path>,
+    opencode_db: Option<&Path>,
+    source: &Session,
+    provider: CliProvider,
+    workspaces: &[PathBuf],
+) -> UiResult<Option<CliSession>> {
+    let expanded = expanded_recovery_workspaces(workspaces);
+    if expanded.is_empty() {
         return Ok(None);
     }
     let started_at = source.launched_at.unwrap_or(source.created_at);
+    let adopted_from_terminal = terminal_provenance(source).is_some();
+    let skew_seconds = if adopted_from_terminal {
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS
+    } else {
+        MANAGED_SESSION_CLOCK_SKEW_SECONDS
+    };
     match provider {
         CliProvider::Claude => {
             let (Some(registry_root), Some(projects_root)) = (claude_registry, claude_projects)
             else {
                 return Ok(None);
             };
-            match registered_claude_conversation_in(registry_root, workspace, started_at, None)? {
-                RegisteredConversation::Named(registered) => {
-                    if claude_transcript_path_in(projects_root, workspace, &registered).is_none() {
+            let tmux_name = (!source.tmux_name.is_empty()).then_some(source.tmux_name.as_str());
+            match registered_claude_conversation_in_workspaces(
+                registry_root,
+                &expanded,
+                started_at,
+                None,
+                tmux_name,
+                skew_seconds,
+            )? {
+                RegisteredConversationMatch::Named {
+                    session_id: registered,
+                    workspace: reg_workspace,
+                    ..
+                } => {
+                    let mut search_workspaces = Vec::with_capacity(expanded.len() + 1);
+                    search_workspaces.push(reg_workspace);
+                    search_workspaces.extend(expanded.iter().cloned());
+                    if claude_transcript_path_in_workspaces(
+                        projects_root,
+                        &search_workspaces,
+                        &registered,
+                    )
+                    .is_none()
+                    {
                         return Ok(None);
                     }
                     let mut unnamed = source.clone();
                     unnamed.native_session_id = None;
-                    return corrected_managed_claude_conversation_in(
+                    return corrected_managed_claude_conversation_in_workspaces(
                         registry_root,
                         projects_root,
                         &unnamed,
-                        workspace,
+                        &search_workspaces,
                         None,
                     );
                 }
-                RegisteredConversation::Unknown => {}
+                RegisteredConversationMatch::Unknown => {}
             }
-            recover_managed_claude_session_in(projects_root, workspace, started_at, &source.goal)
+            recover_managed_claude_session_in_workspaces(
+                projects_root,
+                &expanded,
+                started_at,
+                &source.goal,
+                skew_seconds,
+            )
         }
         CliProvider::Codex => match (codex_sessions, codex_title_index) {
             (Some(sessions_root), Some(title_index)) => {
-                recover_managed_codex_session_in(sessions_root, title_index, workspace, started_at)
+                recover_managed_codex_session_in_workspaces(
+                    sessions_root,
+                    title_index,
+                    &expanded,
+                    started_at,
+                    skew_seconds,
+                )
             }
             _ => Ok(None),
         },
         CliProvider::Gemini => match antigravity_history {
-            Some(history_path) => {
-                recover_managed_antigravity_session_in(history_path, workspace, started_at)
+            Some(history_path) => recover_managed_antigravity_session_in_workspaces(
+                history_path,
+                &expanded,
+                started_at,
+                skew_seconds,
+            ),
+            None => Ok(None),
+        },
+        CliProvider::OpenCode => match opencode_db {
+            Some(database) => {
+                recover_managed_opencode_session_in(database, &expanded, started_at, skew_seconds)
             }
             None => Ok(None),
         },
-        // Launched with an ID Operon chose; nothing to recover without one.
-        CliProvider::OpenCode | CliProvider::Grok => Ok(None),
+        // Launched with an ID Operon chose or host-managed; nothing to scan without one.
+        CliProvider::Grok => Ok(None),
     }
 }
 
@@ -89,6 +165,10 @@ pub(crate) enum NativeResume {
         path: Option<PathBuf>,
         /// Bytes cut from a transcript whose last line a crash left torn.
         repaired_bytes: Option<usize>,
+        /// Verified working directory where the provider created or tracks the
+        /// conversation, preferred on relaunch so worktree switches do not
+        /// break resume.
+        cwd: Option<PathBuf>,
     },
     NoTranscript,
 }
@@ -591,6 +671,7 @@ impl OperonApp {
             stored.goal.clear();
             stored.native_session_id = None;
             stored.native_session_path = None;
+            stored.native_session_cwd = None;
             stored.origin = Some(origin);
         }
         let attempt = self.launch_session_record_attempt(session_id, LaunchFocus::Keep);
@@ -909,10 +990,41 @@ impl OperonApp {
         })
     }
 
+    /// Deduplicated candidate directories to search when recovering or
+    /// resuming a session's provider conversation: `native_session_cwd` first,
+    /// then `worktree_path`, then the owning project's launch directory.
+    pub(crate) fn session_recovery_workspaces(&self, session: &Session) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut push_unique = |path: PathBuf| {
+            if !path.as_os_str().is_empty() && !out.contains(&path) {
+                out.push(path);
+            }
+        };
+        if let Some(cwd) = &session.native_session_cwd {
+            push_unique(cwd.clone());
+        }
+        if let Some(worktree) = &session.worktree_path {
+            push_unique(worktree.clone());
+        }
+        if let Some(project_dir) = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == session.project_id)
+            .and_then(Project::launch_directory)
+        {
+            push_unique(project_dir);
+        }
+        out
+    }
+
     pub(crate) fn can_attempt_session_relaunch(&self, session: &Session) -> bool {
         relaunch_kind(session).is_some()
             || (cli_provider_for_agent(&session.agent).is_some()
-                && self.session_workspace_path(session).is_dir())
+                && self
+                    .session_recovery_workspaces(session)
+                    .iter()
+                    .any(|path| path.is_dir()))
     }
 
     /// Whether an open tab that could not be restored may be reopened as a
@@ -963,23 +1075,24 @@ impl OperonApp {
                 || self.can_fallback_open_tab_to_shell(session))
     }
 
-    fn recover_cli_conversation_for_session(
+    fn recover_cli_conversation_for_session_workspaces(
         &self,
         source: &Session,
         provider: CliProvider,
-        workspace: &Path,
+        workspaces: &[PathBuf],
     ) -> UiResult<Option<CliSession>> {
         #[cfg(test)]
         if let Some(roots) = &self.cli_recovery_roots {
-            return recover_cli_conversation_in(
+            return recover_cli_conversation_in_workspaces(
                 roots.claude_registry.as_deref(),
                 roots.claude_projects.as_deref(),
                 roots.codex_sessions.as_deref(),
                 roots.codex_title_index.as_deref(),
                 roots.antigravity_history.as_deref(),
+                roots.opencode_db.as_deref(),
                 source,
                 provider,
-                workspace,
+                workspaces,
             );
         }
         let claude_registry = claude_session_registry_root();
@@ -990,15 +1103,17 @@ impl OperonApp {
             .as_ref()
             .map(|h| h.join(".codex").join("session_index.jsonl"));
         let antigravity_history = antigravity_history_index_path().ok();
-        recover_cli_conversation_in(
+        let opencode_db = home.as_ref().map(|h| opencode_database_path(h));
+        recover_cli_conversation_in_workspaces(
             claude_registry.as_deref(),
             claude_projects.as_deref(),
             codex_sessions.as_deref(),
             codex_index.as_deref(),
             antigravity_history.as_deref(),
+            opencode_db.as_deref(),
             source,
             provider,
-            workspace,
+            workspaces,
         )
     }
 
@@ -1008,10 +1123,41 @@ impl OperonApp {
         provider: CliProvider,
         workspace: &Path,
     ) -> Result<Option<NativeResume>, String> {
+        let mut workspaces = Vec::new();
+        let mut push_ws = |path: PathBuf| {
+            if !path.as_os_str().is_empty() && !workspaces.contains(&path) {
+                workspaces.push(path);
+            }
+        };
+        if let Some(native_cwd) = &source.native_session_cwd {
+            push_ws(native_cwd.clone());
+        }
+        if !workspace.as_os_str().is_empty() {
+            push_ws(workspace.to_path_buf());
+        }
+        for candidate in self.session_recovery_workspaces(source) {
+            push_ws(candidate);
+        }
+        let expanded = expanded_recovery_workspaces(&workspaces);
+        let launch_roots = session_launch_roots(&self.store.projects, source.project_id);
+        let pick_owned_cwd = |candidates: &[Option<PathBuf>]| -> Option<PathBuf> {
+            candidates.iter().flatten().find_map(|candidate| {
+                (candidate.is_dir() && session_path_owner(&launch_roots, candidate).is_some())
+                    .then(|| candidate.clone())
+            })
+        };
+        let project_launch_dir = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == source.project_id)
+            .and_then(Project::launch_directory);
+
         let explicit_or_command_id = source
             .native_session_id
             .clone()
             .or_else(|| native_session_id_from_agent_command(provider, &source.agent_command));
+        let mut recovered_cwd: Option<PathBuf> = None;
         let (native_session_id, native_session_path) = if let Some(native_id) =
             explicit_or_command_id
         {
@@ -1028,7 +1174,25 @@ impl OperonApp {
             let recorded_transcript = source
                 .native_session_path
                 .clone()
-                .or_else(|| native_session_path_for_project(provider, workspace, &native_id));
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    #[cfg(test)]
+                    if provider == CliProvider::Claude {
+                        if let Some(projects_root) = self
+                            .cli_recovery_roots
+                            .as_ref()
+                            .and_then(|roots| roots.claude_projects.as_deref())
+                        {
+                            return claude_transcript_path_in_workspaces(
+                                projects_root,
+                                &expanded,
+                                &native_id,
+                            )
+                            .map(|(path, _)| path);
+                        }
+                    }
+                    native_session_path_for_workspaces(provider, &expanded, &native_id)
+                });
             let corrected = {
                 #[cfg(test)]
                 if let Some(roots) = &self.cli_recovery_roots {
@@ -1036,32 +1200,49 @@ impl OperonApp {
                         roots.claude_registry.as_deref(),
                         roots.claude_projects.as_deref(),
                     ) {
-                        corrected_managed_claude_conversation_in(
+                        corrected_managed_claude_conversation_in_workspaces(
                             registry_root,
                             projects_root,
                             source,
-                            workspace,
+                            &expanded,
                             recorded_transcript.as_deref(),
                         )
                     } else {
                         Ok(None)
                     }
-                } else {
-                    corrected_managed_claude_conversation(
+                } else if let (Some(registry_root), Some(projects_root)) =
+                    (claude_session_registry_root(), claude_projects_root())
+                {
+                    corrected_managed_claude_conversation_in_workspaces(
+                        &registry_root,
+                        &projects_root,
                         source,
-                        workspace,
+                        &expanded,
                         recorded_transcript.as_deref(),
                     )
+                } else {
+                    Ok(None)
                 }
                 #[cfg(not(test))]
-                corrected_managed_claude_conversation(
-                    source,
-                    workspace,
-                    recorded_transcript.as_deref(),
-                )
+                if let (Some(registry_root), Some(projects_root)) =
+                    (claude_session_registry_root(), claude_projects_root())
+                {
+                    corrected_managed_claude_conversation_in_workspaces(
+                        &registry_root,
+                        &projects_root,
+                        source,
+                        &expanded,
+                        recorded_transcript.as_deref(),
+                    )
+                } else {
+                    Ok(None)
+                }
             };
             match corrected {
-                Ok(Some(found)) => (found.native_id, Some(found.path)),
+                Ok(Some(found)) => {
+                    recovered_cwd = found.cwd;
+                    (found.native_id, Some(found.path))
+                }
                 Ok(None) => (native_id, recorded_transcript),
                 Err(error) => {
                     return Err(tf!(
@@ -1071,8 +1252,11 @@ impl OperonApp {
                 }
             }
         } else {
-            let Some(found) =
-                self.recover_cli_conversation_for_session(source, provider, workspace)?
+            let Some(found) = self.recover_cli_conversation_for_session_workspaces(
+                source,
+                provider,
+                &workspaces,
+            )?
             else {
                 return Ok(None);
             };
@@ -1086,6 +1270,7 @@ impl OperonApp {
                     tools = missing.join(tr(" と "))
                 ));
             }
+            recovered_cwd = found.cwd;
             (found.native_id, Some(found.path))
         };
 
@@ -1097,43 +1282,115 @@ impl OperonApp {
         // Build, and its own `--resume` is the only judge of one.
         match provider {
             CliProvider::OpenCode | CliProvider::Grok => {
-                let found =
-                    provider == CliProvider::Grok || opencode_session_exists(&native_session_id);
-                return Ok(Some(if found {
-                    NativeResume::Ready {
-                        native_id: native_session_id,
-                        path: None,
-                        repaired_bytes: None,
+                #[cfg(test)]
+                let opencode_db = self
+                    .cli_recovery_roots
+                    .as_ref()
+                    .and_then(|roots| roots.opencode_db.as_deref());
+                #[cfg(not(test))]
+                let opencode_db: Option<&Path> = None;
+                let found = if provider == CliProvider::Grok {
+                    true
+                } else if let Some(db) = opencode_db {
+                    opencode_session_exists_in(db, &native_session_id)
+                } else {
+                    opencode_session_exists(&native_session_id)
+                };
+                if !found {
+                    return Ok(Some(NativeResume::NoTranscript));
+                }
+                let provider_cwd = if provider == CliProvider::OpenCode {
+                    if let Some(db) = opencode_db {
+                        opencode_session_directory_in(db, &native_session_id)
+                    } else {
+                        opencode_session_directory(&native_session_id)
                     }
                 } else {
-                    NativeResume::NoTranscript
+                    None
+                };
+                let resume_cwd = pick_owned_cwd(&[
+                    recovered_cwd,
+                    provider_cwd,
+                    source.native_session_cwd.clone(),
+                    source.worktree_path.clone(),
+                    project_launch_dir,
+                ]);
+                return Ok(Some(NativeResume::Ready {
+                    native_id: native_session_id,
+                    path: None,
+                    repaired_bytes: None,
+                    cwd: resume_cwd,
                 }));
             }
             _ => {}
         }
-        Ok(Some(
-            match validate_session_transcript_for_resume(
+        let readiness = match native_session_path.as_deref().filter(|path| path.is_file()) {
+            Some(path) => check_transcript_resume_readiness(path),
+            None => validate_session_transcript_for_resume(
                 provider,
                 workspace,
                 &native_session_id,
                 native_session_path.as_deref(),
-            ) {
-                TranscriptResumeReadiness::Ready(path) => NativeResume::Ready {
+            ),
+        };
+        Ok(Some(match readiness {
+            TranscriptResumeReadiness::Ready(path) => {
+                let provider_cwd = match provider {
+                    CliProvider::Claude => claude_transcript_cwd(&path).or_else(|| {
+                        let parent_name = path.parent()?.file_name()?.to_str()?;
+                        expanded
+                            .iter()
+                            .find(|ws| encode_claude_project_path(ws) == parent_name)
+                            .cloned()
+                    }),
+                    CliProvider::Codex => codex_transcript_cwd(&path),
+                    _ => None,
+                };
+                let resume_cwd = pick_owned_cwd(&[
+                    recovered_cwd,
+                    provider_cwd,
+                    source.native_session_cwd.clone(),
+                    source.worktree_path.clone(),
+                    project_launch_dir,
+                ]);
+                NativeResume::Ready {
                     native_id: native_session_id,
                     path: Some(path),
                     repaired_bytes: None,
-                },
-                TranscriptResumeReadiness::Sanitized {
-                    path,
-                    removed_bytes,
-                } => NativeResume::Ready {
+                    cwd: resume_cwd,
+                }
+            }
+            TranscriptResumeReadiness::Sanitized {
+                path,
+                removed_bytes,
+            } => {
+                let provider_cwd = match provider {
+                    CliProvider::Claude => claude_transcript_cwd(&path).or_else(|| {
+                        let parent_name = path.parent()?.file_name()?.to_str()?;
+                        expanded
+                            .iter()
+                            .find(|ws| encode_claude_project_path(ws) == parent_name)
+                            .cloned()
+                    }),
+                    CliProvider::Codex => codex_transcript_cwd(&path),
+                    _ => None,
+                };
+                let resume_cwd = pick_owned_cwd(&[
+                    recovered_cwd,
+                    provider_cwd,
+                    source.native_session_cwd.clone(),
+                    source.worktree_path.clone(),
+                    project_launch_dir,
+                ]);
+                NativeResume::Ready {
                     native_id: native_session_id,
                     path: Some(path),
                     repaired_bytes: Some(removed_bytes),
-                },
-                TranscriptResumeReadiness::EmptyOrMissing => NativeResume::NoTranscript,
-            },
-        ))
+                    cwd: resume_cwd,
+                }
+            }
+            TranscriptResumeReadiness::EmptyOrMissing => NativeResume::NoTranscript,
+        }))
     }
 
     pub(crate) fn reconcile_observed_tmux_gone(&mut self, session_id: Uuid, now: Instant) {
@@ -1535,6 +1792,30 @@ impl OperonApp {
             return RelaunchAttempt::LaunchRefused;
         };
         if session.agent == "terminal" && session.agent_command.is_empty() {
+            if session.worktree_path.as_deref().is_none_or(|p| !p.is_dir()) {
+                let project_launch_dir = self
+                    .store
+                    .projects
+                    .iter()
+                    .find(|project| project.id == session.project_id)
+                    .and_then(Project::launch_directory)
+                    .filter(|p| p.is_dir());
+                if let Some(fallback) = project_launch_dir {
+                    let previous_store = self.store.clone();
+                    if let Some(stored) = self
+                        .store
+                        .sessions
+                        .iter_mut()
+                        .find(|stored| stored.id == session_id)
+                    {
+                        stored.worktree_path = Some(fallback);
+                    }
+                    if !self.persist() {
+                        self.store = previous_store;
+                        return RelaunchAttempt::PersistFailed;
+                    }
+                }
+            }
             return self.launch_session_record_attempt(session_id, LaunchFocus::Keep);
         }
         let Some(provider) = cli_provider_for_agent(&session.agent) else {
@@ -1543,11 +1824,14 @@ impl OperonApp {
         let workspace = self.session_workspace_path(&session);
         let has_saved_id = session.native_session_id.is_some()
             || native_session_id_from_agent_command(provider, &session.agent_command).is_some();
-        let (native_id, path) =
+        let (native_id, path, cwd) =
             match self.resolve_or_recover_native_session(&session, provider, &workspace) {
                 Ok(Some(NativeResume::Ready {
-                    native_id, path, ..
-                })) => (native_id, path),
+                    native_id,
+                    path,
+                    cwd,
+                    ..
+                })) => (native_id, path, cwd),
                 Ok(Some(NativeResume::NoTranscript)) | Ok(None) => {
                     return RelaunchAttempt::ConversationUnavailable;
                 }
@@ -1560,6 +1844,13 @@ impl OperonApp {
                     };
                 }
             };
+        let project_launch_dir = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == session.project_id)
+            .and_then(Project::launch_directory)
+            .filter(|p| p.is_dir());
         let previous_store = self.store.clone();
         if let Some(stored) = self
             .store
@@ -1575,6 +1866,14 @@ impl OperonApp {
             );
             stored.native_session_id = Some(native_id);
             stored.native_session_path = path;
+            if cwd.is_some() {
+                stored.native_session_cwd = cwd.clone();
+            }
+            if stored.worktree_path.as_deref().is_none_or(|p| !p.is_dir()) {
+                if let Some(fallback) = cwd.filter(|p| p.is_dir()).or(project_launch_dir) {
+                    stored.worktree_path = Some(fallback);
+                }
+            }
         }
         if !self.persist() {
             self.store = previous_store;
@@ -1582,4 +1881,276 @@ impl OperonApp {
         }
         self.launch_session_record_attempt(session_id, LaunchFocus::Keep)
     }
+
+    /// Applies an observed foreground CLI reading (`provider`, optional real
+    /// `started_at`, `cwd`, and explicit resume/session ID) without any disk
+    /// or process I/O on the UI thread.
+    pub(crate) fn adopt_terminal_cli_observed(
+        &mut self,
+        session_id: Uuid,
+        obs: AdoptedCliObservation,
+    ) {
+        // Asked before the store is cloned: every poll repeats the reading.
+        let Some(index) = self.store.sessions.iter().position(|session| {
+            if session.id != session_id || terminal_provenance(session).is_none() {
+                return false;
+            }
+            let kind_changed = session.agent != obs.provider.agent();
+            if kind_changed {
+                return true;
+            }
+            let new_explicit_id = obs.native_session_id.is_some()
+                && session.native_session_id != obs.native_session_id;
+            let newer_run = obs.started_at.is_some_and(|started| {
+                session.launched_at.is_some_and(|prev| {
+                    started > prev.saturating_add(MANAGED_SESSION_CLOCK_SKEW_SECONDS)
+                })
+            });
+            let missing_cwd = session.native_session_cwd.is_none() && obs.cwd.is_some();
+            let missing_launched = session.launched_at.is_none() && obs.started_at.is_some();
+            new_explicit_id || newer_run || missing_cwd || missing_launched
+        }) else {
+            return;
+        };
+        let previous_store = self.store.clone();
+        let sync_cwd = {
+            let session = &mut self.store.sessions[index];
+            let kind_changed = session.agent != obs.provider.agent();
+            let new_explicit_id = obs.native_session_id.is_some()
+                && session.native_session_id != obs.native_session_id;
+            let newer_run = obs.started_at.is_some_and(|started| {
+                session.launched_at.is_some_and(|prev| {
+                    started > prev.saturating_add(MANAGED_SESSION_CLOCK_SKEW_SECONDS)
+                })
+            });
+            if kind_changed {
+                take_cli_kind(session, obs.provider);
+                session.launched_at = Some(obs.started_at.unwrap_or_else(now));
+                session.native_session_id = obs.native_session_id.clone();
+                session.native_session_path = None;
+                session.native_session_cwd = obs.cwd.clone();
+            } else if new_explicit_id || newer_run {
+                if let Some(started) = obs.started_at {
+                    session.launched_at = Some(started);
+                }
+                session.native_session_id = obs.native_session_id.clone();
+                session.native_session_path = None;
+                if obs.cwd.is_some() {
+                    session.native_session_cwd = obs.cwd.clone();
+                }
+            } else {
+                if session.launched_at.is_none() {
+                    session.launched_at = obs.started_at;
+                }
+                if session.native_session_cwd.is_none() && obs.cwd.is_some() {
+                    session.native_session_cwd = obs.cwd.clone();
+                }
+            }
+            obs.cwd
+                .filter(|cwd| session.worktree_path.as_deref() != Some(cwd.as_path()))
+        };
+        if !self.persist() {
+            self.store = previous_store;
+            return;
+        }
+        if let Some(cwd) = sync_cwd {
+            self.request_session_workspace_sync(
+                session_id,
+                HookWorkspaceHint {
+                    explicit_path: None,
+                    explicit_branch: None,
+                    cwd: Some(cwd),
+                    command: None,
+                    mentions_worktree: false,
+                },
+            );
+        }
+    }
+
+    /// Applies pre-filtered owned working directories for live plain terminals
+    /// whose `#{pane_current_path}` moved, persisting once per batch with no
+    /// disk or git I/O on the UI thread.
+    pub(crate) fn apply_plain_terminal_cwds(&mut self, pane_cwds: &[(Uuid, PathBuf)]) {
+        let mut updates: Vec<(usize, PathBuf)> = Vec::new();
+        for (session_id, cwd) in pane_cwds {
+            if cwd.as_os_str().is_empty() {
+                continue;
+            }
+            let Some(index) = self.store.sessions.iter().position(|session| {
+                session.id == *session_id
+                    && session.status == SessionStatus::Active
+                    && matches!(session.agent.as_str(), "terminal" | "existing terminal")
+                    && session.worktree_path.as_deref() != Some(cwd.as_path())
+            }) else {
+                continue;
+            };
+            updates.push((index, cwd.clone()));
+        }
+        if updates.is_empty() {
+            return;
+        }
+        let previous_store = self.store.clone();
+        for (index, cwd) in updates {
+            self.store.sessions[index].worktree_path = Some(cwd);
+        }
+        if !self.persist() {
+            self.store = previous_store;
+        }
+    }
+
+    /// Everything a resume checks before it reopens a conversation: an ID that
+    /// is safe to put on a command line, the tools on `PATH`, the identity
+    /// Claude actually holds for this terminal, and a transcript that exists
+    /// (repaired when its last line was cut off). The manual 「再開」 and the
+    /// relaunch at start-up both reopen through this. `Err` is the sentence
+    /// that says why not.
+    pub(crate) fn prepare_native_resume(
+        &self,
+        source: &Session,
+        provider: CliProvider,
+    ) -> Result<NativeResume, String> {
+        let workspace = self.session_workspace_path(source);
+        self.resolve_or_recover_native_session(source, provider, &workspace)?
+            .ok_or_else(|| {
+                tr("このターミナルにはネイティブ再開 ID がまだ保存されていません。初回起動の完了を待つか、ローカル CLI セッションを検出してください。")
+                    .into()
+            })
+    }
+
+    pub(crate) fn resume_managed_native_session(&mut self, source_id: Uuid) {
+        self.clear_auto_restore_cooldown(source_id);
+        let Some(source) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == source_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(provider) = cli_provider_for_agent(&source.agent) else {
+            return;
+        };
+        let (native_session_id, native_session_path, resume_cwd) = match self
+            .prepare_native_resume(&source, provider)
+        {
+            Err(notice) => {
+                self.notice = Some(notice);
+                return;
+            }
+            Ok(NativeResume::NoTranscript) => {
+                self.notice = Some(
+                        tr("会話ログが記録される前に終了したため、会話 ID からの再開はできません。新しいセッションとして開始します。")
+                            .into(),
+                    );
+                // Not `start_session`: for a stopped session with an ID
+                // that hands it straight back here, until the stack runs
+                // out (change 270).
+                self.launch_session_record(source_id, LaunchFocus::Bring);
+                return;
+            }
+            Ok(NativeResume::Ready {
+                native_id,
+                path,
+                repaired_bytes,
+                cwd,
+            }) => {
+                if let Some(removed_bytes) = repaired_bytes {
+                    self.notice = Some(tf!(
+                            "強制終了で破損したトランスクリプトの末尾（{removed_bytes} バイト）を安全に修復して再開します。",
+                            removed_bytes = removed_bytes
+                        ));
+                }
+                (native_id, path, cwd)
+            }
+        };
+        let project_launch_dir = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == source.project_id)
+            .and_then(Project::launch_directory)
+            .filter(|path| path.is_dir());
+        let id = Uuid::new_v4();
+        let tmux_name = managed_tmux_name(id);
+        let name = session_title(&source);
+        let worktree_path = source
+            .worktree_path
+            .filter(|path| path.is_dir())
+            .or_else(|| resume_cwd.clone().filter(|path| path.is_dir()))
+            .or(project_launch_dir);
+        let native_session_cwd = resume_cwd.or(source.native_session_cwd);
+        let previous_store = self.store.clone();
+        self.store.sessions.push(Session {
+            id,
+            project_id: source.project_id,
+            // Reopening a conversation keeps its title: naming the mechanism
+            // would only push the subject of the work out of view, and every
+            // resumed session would read the same way.
+            name,
+            goal: source.goal,
+            agent: provider.agent().into(),
+            tmux_name,
+            created_at: now(),
+            launched_at: None,
+            status: SessionStatus::Starting,
+            worktree_path,
+            branch: source.branch,
+            // Reopening the conversation reopens the agent that was having it:
+            // the model, the mode, and the switches this terminal was launched
+            // with travel with the resume, minus the ones that would contradict
+            // it.
+            agent_command: resume_command_with_launch_options(
+                provider,
+                &source.agent,
+                &source.agent_command,
+                &native_session_id,
+            ),
+            native_session_id: Some(native_session_id),
+            native_session_path,
+            native_session_cwd,
+            origin: Some(SessionOrigin::Resumed { from: provider }),
+            depends_on: Vec::new(),
+            auto_named: false,
+        });
+        if !self.persist() {
+            self.store = previous_store;
+            return;
+        }
+        // Change 027 made a resume carry the options its launch was started
+        // with. The login is one of those: reopening a work conversation under
+        // a personal account is a refusal at best, and a second conversation
+        // nobody meant to start at worst.
+        self.remember_session_account(id, self.accounts.account_of_session(source_id));
+        self.start_session(id);
+    }
+}
+
+/// Filters polled plain-terminal working directories off the UI thread,
+/// keeping only existing directories owned by a registered project (or its
+/// linked worktrees) that differ from the stored `worktree_path`.
+pub(crate) fn filter_owned_plain_terminal_cwds(
+    pane_cwds: &[(Uuid, PathBuf)],
+    plain_sessions: &[(Uuid, Uuid, Option<PathBuf>)],
+    projects: &[Project],
+) -> Vec<(Uuid, PathBuf)> {
+    let mut kept = Vec::new();
+    for (session_id, cwd) in pane_cwds {
+        if cwd.as_os_str().is_empty() {
+            continue;
+        }
+        let Some((_, project_id, current_worktree)) =
+            plain_sessions.iter().find(|(id, _, _)| id == session_id)
+        else {
+            continue;
+        };
+        if current_worktree.as_deref() == Some(cwd.as_path()) {
+            continue;
+        }
+        let roots = session_launch_roots(projects, *project_id);
+        if cwd.is_dir() && session_path_owner(&roots, cwd).is_some() {
+            kept.push((*session_id, cwd.clone()));
+        }
+    }
+    kept
 }

@@ -1,0 +1,18 @@
+# Change 416. macOS突然終了時のplain terminal・worktree移動後のCLI resume復元
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "session-lifecycle history-handoff worktrees local-data"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

@@ -14,6 +14,7 @@
 11. A managed Claude terminal's own conversation is read from Claude Code's session registry (`~/.claude/sessions/<pid>.json`), which outranks the stored id; Codex and Antigravity are recovered by time and workspace, and an ambiguous Codex match is refused. Pinned by `a_live_managed_claude_terminal_recovers_its_own_conversation_not_an_older_one`, `refuses_to_recover_an_ambiguous_managed_codex_conversation`.
 12. 「ローカル履歴」 search (`search_local_transcripts`, background, one at a time) scans recent Codex and Claude transcripts for the words of the query, up to 50 hits. 「ローカル履歴を {count} 件見つけました」 or a limit notice (「一部の履歴は省略されています」) reports the result. 「一致する履歴はありませんでした。」 appears only after a finished search for the text now in the field; while one runs the panel says 「履歴を検索しています…」. Pinned by `zero_match_transcript_search_obeys_shared_byte_and_line_budgets`.
 13. 「セッションを検索」 keeps a session when the trimmed, case-insensitive text is contained in its list title, name, request, agent name, stored agent word, project name, or branch; list and grid use the same function.
+14. Multi-workspace crash recovery (change 416) expands seed workspaces with canonical spellings and linked git worktrees without expanding `$HOME` (`expanded_recovery_workspaces`, `path_matches_recovery_workspaces`). Claude registry matching prioritizes exact `tmux` session names before workspace and clock-skew fallback (`registered_claude_conversation_in_workspaces`, `corrected_managed_claude_conversation_in_workspaces`), and `claude_transcript_path_in_workspaces` falls back to a bounded `projects_root` scan when a legacy record lost its original directory. `recover_managed_claude_session_in_workspaces` allows empty goals, `codex_rollout_paths_in` scans without the old 160-file cap, Antigravity logs match workspace subdirectories and keep the matched `cwd`, and OpenCode recovers read-only from `session_v2` and legacy `session` with millisecond/second normalization and tie refusal (`recover_managed_opencode_session_in`, `opencode_session_directory_in`). Pinned by `crash_416_claude_registry_tmux_priority_and_hook_cwd_semantics`, `crash_416_manual_cli_recovery_across_claude_codex_antigravity_and_opencode`.
 
 ## States
 - No project selected or no sessions found: the list is empty with no card.
@@ -45,7 +46,7 @@
   - `src/cli.rs::scan_native_cli_sessions`, `scan_codex_cli_sessions_in`, `scan_claude_cli_sessions_in`, `scan_gemini_cli_sessions_in`: discovery.
   - `src/cli.rs::search_local_transcripts`, `search_transcript_hit_limited`, `TranscriptSearchLimits`: full-text search with budgets.
   - `src/cli.rs::snapshot_native_transcript`, `shared_session_archive_directory`, `create_private_directory`: the archive on disk.
-  - `src/cli.rs::check_transcript_resume_readiness`, `recover_managed_claude_session_in`, `corrected_managed_claude_conversation_in`, `read_claude_session_registry_in`: resume safety and identity.
+  - `src/cli.rs::check_transcript_resume_readiness`, `recover_managed_claude_session_in`, `recover_managed_claude_session_in_workspaces`, `recover_managed_codex_session_in_workspaces`, `recover_managed_antigravity_session_in_workspaces`, `recover_managed_opencode_session_in`, `opencode_session_directory_in`, `claude_transcript_path_in_workspaces`, `registered_claude_conversation_in_workspaces`, `corrected_managed_claude_conversation_in`, `corrected_managed_claude_conversation_in_workspaces`, `read_claude_session_registry_in`: resume safety and identity.
   - `src/app.rs::handoff_cli_session`: the app entry for both menus.
   - `src/app/screens.rs::handoff_menu_label`: the menu label.
 - Tests:
@@ -76,6 +77,7 @@
   - `resume_refuses_empty_transcript_and_falls_back_to_clean_start`: empty transcript.
   - `a_live_managed_claude_terminal_recovers_its_own_conversation_not_an_older_one`: registry identity.
   - `refuses_to_recover_an_ambiguous_managed_codex_conversation`: ambiguity.
+  - `crash_416_claude_registry_tmux_priority_and_hook_cwd_semantics`, `crash_416_manual_cli_recovery_across_claude_codex_antigravity_and_opencode`: multi-workspace recovery, tmux registry priority, direct Codex rollout lookup, Antigravity subdirectory capture, and OpenCode SQLite recovery.
 
 ## Decisions inherited
 - Change 003: what to carry from another CLI's records is one table (`TRANSCRIPT_VOCABULARY`), because a restore had silently carried under half of a conversation.
@@ -91,3 +93,4 @@
 - Change 356: removes `CliProvider::Freehand`. `CliProvider::OpenCode` and `CliProvider::Grok` are handoff destinations only: `full_history_restore_transcript` refuses them as a source, because OpenCode keeps conversations in SQLite and Grok Build keeps none locally.
 - Change 333: adds `CliProvider::Freehand` discovery (`scan_freehand_cli_sessions_in`), journal vocabulary (`TRANSCRIPT_VOCABULARY` `freehand` rows), `<context>` wrapper stripping, and bidirectional cross-CLI handoff.
 - Change 346: adds `src/transcript.rs::transcript_file_stamp` so background session polls can check transcript growth for hung-CLI detection without filesystem I/O in draw-path modules.
+- Change 416: crash recovery searches across expanded linked worktrees and non-`$HOME` subdirectories, prioritizes Claude registry `tmux` matches, removes the 160-file cap on Codex ID lookup, and reads OpenCode SQLite defensively in read-only mode.

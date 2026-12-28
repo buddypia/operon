@@ -313,6 +313,8 @@ impl OperonApp {
             agent_command: agent_command.clone(),
             native_session_id,
             native_session_path: None,
+            native_session_cwd: cli_provider_for_agent(start.agent)
+                .map(|_| start.worktree_path.clone()),
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,

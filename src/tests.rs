@@ -275,6 +275,7 @@ pub(crate) fn full_history_restore_persists_a_resumable_session_before_launching
         branch: None,
         updated_at: now(),
         path: root.join("source.jsonl"),
+        cwd: None,
     };
     let managed_session_id = Uuid::new_v4();
     let native_session_id = "22222222-2222-2222-2222-222222222222".to_owned();
@@ -347,6 +348,7 @@ pub(crate) fn compact_handoff_bundle_bounds_turns_and_bytes_and_strips_tool_spam
         branch: Some("feature/handoff".into()),
         updated_at: now(),
         path: PathBuf::from("/tmp/rollout.jsonl"),
+        cwd: None,
     };
     let mut turns: Vec<(&'static str, String)> =
         vec![("user", "Initial goal: keep handoff compact".into())];
@@ -397,6 +399,7 @@ fn long_japanese_handoff_source() -> CliSession {
         branch: None,
         updated_at: now(),
         path: PathBuf::from("/tmp/rollout.jsonl"),
+        cwd: None,
     }
 }
 
@@ -989,6 +992,7 @@ pub(crate) fn compact_handoff_bundle_peels_nested_envelopes_and_preserves_displa
         branch: None,
         updated_at: now(),
         path: PathBuf::from("/tmp/claude.jsonl"),
+        cwd: None,
     };
     let first_turns = vec![
         ("user", "Real user request".to_owned()),
@@ -1014,6 +1018,7 @@ pub(crate) fn compact_handoff_bundle_peels_nested_envelopes_and_preserves_displa
         branch: None,
         updated_at: now(),
         path: PathBuf::from("/tmp/codex.jsonl"),
+        cwd: None,
     };
     let second_turns = vec![
         ("user", tracked),
@@ -1066,6 +1071,7 @@ pub(crate) fn import_full_cli_history_writes_handoff_bundle_and_manifest_without
         branch: Some("main".into()),
         updated_at: now(),
         path: source_path,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -1131,6 +1137,7 @@ pub(crate) fn finish_full_history_import_launches_fresh_session_with_handoff_bun
         branch: None,
         updated_at: now(),
         path: root.join("source.jsonl"),
+        cwd: None,
     };
     let managed_session_id = Uuid::new_v4();
     let native_session_id = "33333333-3333-3333-3333-333333333333".to_owned();
@@ -1203,6 +1210,7 @@ pub(crate) fn handoff_fixture(name: &str) -> (PathBuf, Project, CliSession, Path
         branch: None,
         updated_at: now(),
         path: source_path,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -1758,6 +1766,7 @@ pub(crate) fn finish_full_history_import_says_when_a_bundle_was_reused() {
         branch: None,
         updated_at: now(),
         path: root.join("source.jsonl"),
+        cwd: None,
     };
     let created_at = now() - 180;
     let imported = |reused_bundle_created_at| ImportedNativeSession {
@@ -1892,6 +1901,7 @@ pub(crate) fn codex_app_server_restores_a_short_transcript_into_a_resumable_term
         branch: None,
         updated_at: now(),
         path: source_path,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -1959,6 +1969,7 @@ pub(crate) fn a_saved_antigravity_conversation_restores_into_a_resumable_codex_t
         branch: None,
         updated_at: now(),
         path: transcript,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -2032,6 +2043,7 @@ pub(crate) fn a_saved_codex_conversation_restores_into_a_resumable_antigravity_t
         branch: None,
         updated_at: now(),
         path: rollout,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -2108,6 +2120,7 @@ pub(crate) fn a_saved_codex_conversation_restores_into_a_resumable_claude_termin
         branch: None,
         updated_at: now(),
         path: rollout,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -2189,6 +2202,7 @@ pub(crate) fn a_saved_antigravity_conversation_restores_into_a_resumable_claude_
         branch: None,
         updated_at: now(),
         path: transcript,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -2272,6 +2286,7 @@ pub(crate) fn antigravity_restore_writes_a_resumable_conversation_holding_the_so
         branch: None,
         updated_at: now(),
         path: source_path,
+        cwd: None,
     };
     let project = Project {
         id: Uuid::new_v4(),
@@ -4449,6 +4464,7 @@ pub(crate) fn a_restore_names_the_last_request_of_the_conversation_it_reads() {
         branch: None,
         updated_at: now(),
         path: transcript.clone(),
+        cwd: None,
     };
     assert_eq!(
         restore_source_last_user_message(&source, &transcript).as_deref(),
@@ -4632,6 +4648,7 @@ pub(crate) fn every_restore_source_resolves_to_the_file_that_holds_its_conversat
     let jsonl = root.join("conversation.jsonl");
     fs::write(&jsonl, "").unwrap();
     let session = |provider: CliProvider, path: PathBuf| CliSession {
+        cwd: None,
         provider,
         native_id: "11111111-1111-1111-1111-111111111111".into(),
         id: "11111111-1111-1111-1111-111111111111".into(),
@@ -5375,6 +5392,7 @@ pub(crate) fn a_panicked_job_leaves_nothing_waiting_on_screen() {
             agent_command: "claude".to_owned(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -7262,6 +7280,7 @@ pub(crate) fn matches_only_the_native_session_with_its_unique_launch_token() {
         branch: None,
         updated_at: 100,
         path: PathBuf::from("/tmp/codex.jsonl"),
+        cwd: None,
     };
     assert!(matches_native_session_for_launch(
         &matching,
@@ -7290,6 +7309,7 @@ pub(crate) fn refuses_ambiguous_native_session_matches() {
         branch: None,
         updated_at: 100,
         path: PathBuf::from("/tmp/codex-a.jsonl"),
+        cwd: None,
     };
     assert!(unique_native_session_match(vec![session.clone(), session]).is_err());
 }
@@ -13972,6 +13992,7 @@ pub(crate) fn keeps_native_references_local_without_copying_a_transcript() {
             branch: None,
             updated_at: 42,
             path: root.join("external-session.jsonl"),
+            cwd: None,
         }],
     );
 
@@ -14079,6 +14100,7 @@ pub(crate) fn names_a_restored_session_after_its_conversation() {
         branch: None,
         updated_at: 0,
         path: PathBuf::from("/tmp/operon-restore-name.jsonl"),
+        cwd: None,
     };
     assert_eq!(
         restored_session_name(&source),
@@ -14126,6 +14148,7 @@ pub(crate) fn a_restored_session_is_named_by_its_conversation_title_not_its_last
         branch: None,
         updated_at: 0,
         path: PathBuf::from("/tmp/operon-restore-nudge.jsonl"),
+        cwd: None,
     };
     assert_eq!(
         restored_session_name(&source),
@@ -14885,7 +14908,7 @@ fn pane_listing_381(rows: &str) -> String {
     rows.lines()
         .map(|row| {
             let mut fields: Vec<&str> = row.splitn(5, '\t').collect();
-            fields.insert(4, "1700000000\t%1:1:80x24:0:0,0:0");
+            fields.insert(4, "1700000000\t%1:1:80x24:0:0,0:0\t/tmp/pane");
             fields.join("\t") + "\n"
         })
         .collect()
@@ -15552,6 +15575,9 @@ pub(crate) fn runtime_381_when_a_reading_stands() {
         at: 102,
         screen: None,
         cli: None,
+        cli_pid: None,
+        adopted_cli: None,
+        pane_cwd: None,
         process: None,
     };
     assert!(reading.stands("claude", &mark(Some(100)), 103));
@@ -16166,7 +16192,7 @@ pub(crate) fn runtime_381_where_a_client_is_sent_on_to() {
 /// about the session on it, nor about one whose line may be missing its name.
 #[test]
 pub(crate) fn runtime_381_a_line_cut_short_says_nothing() {
-    let whole = "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\toperon-one\n";
+    let whole = "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\t/tmp/pane\toperon-one\n";
     let fields: Vec<_> = whole.trim_end().split('\t').collect();
     let state =
         |listing: &str, name: &str| tmux_panes_result(true, listing, "").observation(name).state;
@@ -16229,6 +16255,9 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
                 hash: 7,
             }),
             cli: None,
+            cli_pid: None,
+            adopted_cli: None,
+            pane_cwd: None,
             process: None,
         },
         TerminalCapture {
@@ -16237,7 +16266,7 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
         },
     );
     let line = format!(
-        "1\t0\t\t\t{}\t{}\t{tmux_name}\n",
+        "1\t0\t\t\t{}\t{}\t/tmp/pane\t{tmux_name}\n",
         now - 5,
         mark.shape.trim_end()
     );
@@ -20150,6 +20179,7 @@ pub(crate) fn test_session(id: Uuid, status: SessionStatus) -> Session {
         agent_command: "cat".into(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -41002,6 +41032,7 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -41232,6 +41263,7 @@ fn app_with_two_sessions(root: &Path) -> (OperonApp, Uuid, Uuid) {
             agent_command: "claude".to_owned(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -41679,6 +41711,7 @@ fn app_with_palette_content(root: &Path) -> (OperonApp, Uuid, Uuid) {
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -41855,6 +41888,7 @@ pub(crate) fn ranking_the_palette_over_a_full_store_stays_inside_a_frame() {
                 agent_command: "claude".to_owned(),
                 native_session_id: None,
                 native_session_path: None,
+                native_session_cwd: None,
                 origin: None,
                 depends_on: Vec::new(),
                 auto_named: false,
@@ -48935,6 +48969,7 @@ pub(crate) fn the_card_shows_the_command_the_restart_will_run() {
         agent_command: "claude --dangerously-skip-permissions --model opus".into(),
         native_session_id: Some("abc-123".into()),
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -58235,6 +58270,7 @@ pub(crate) fn the_history_card_offers_the_destination_model_and_effort() {
             branch: None,
             updated_at: now(),
             path: root.join("source.jsonl"),
+            cwd: None,
         }],
     );
     app.recent_agent_settings.handoff.insert(
@@ -64616,6 +64652,7 @@ fn claude_session(path: &Path, id: &str) -> CliSession {
         branch: None,
         updated_at: 0,
         path: path.to_path_buf(),
+        cwd: None,
     }
 }
 
@@ -69629,6 +69666,7 @@ fn run_script_session(project_id: Uuid, worktree: &Path, status: SessionStatus) 
         agent_command: "bash run.sh".into(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: Some(SessionOrigin::PlainTerminal),
         depends_on: Vec::new(),
         auto_named: false,
@@ -73537,6 +73575,7 @@ fn terminal_workspace_tab_switch_does_not_rebuild_unchanged_panes() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -73670,6 +73709,7 @@ fn terminal_workspace_split_only_builds_affected_panes() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -73785,6 +73825,7 @@ fn adversarial_focus_toggle_between_split_panes() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -74375,6 +74416,7 @@ fn adversarial_rapid_20_cycle_focus_toggle_zero_misses() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -74488,6 +74530,7 @@ fn adversarial_varying_content_and_cursor_positions_focus_invariance() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -74612,6 +74655,7 @@ fn adversarial_multi_split_configurations_focus_invariance() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -74751,6 +74795,7 @@ fn adversarial_secondary_factors_during_focus_toggle() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -75093,6 +75138,7 @@ fn adversarial_rapid_tab_cycling_zero_leak_zero_redundant_builds() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -75213,6 +75259,7 @@ fn adversarial_deeply_nested_asymmetric_split_isolation() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -75342,6 +75389,7 @@ fn adversarial_concurrent_sibling_mutation_during_tab_switch() {
             agent_command: "claude".into(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -84093,6 +84141,7 @@ pub(crate) fn ide_261_format_code_context_and_extract_terminal_error() {
         auto_named: false,
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: Some(SessionOrigin::PlainTerminal),
     });
     app.session_output.insert(
@@ -84137,6 +84186,7 @@ fn sends_342_app(label: &str) -> (OperonApp, Uuid, Uuid, PathBuf) {
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -84930,6 +84980,7 @@ fn relaunch_270_session(
     let id = Uuid::new_v4();
     let plain = matches!(agent, "terminal" | "existing terminal");
     Session {
+        native_session_cwd: None,
         id,
         project_id,
         name: "s".to_owned(),
@@ -85801,6 +85852,9 @@ pub(crate) fn sessions_running_at_the_quit_come_back_when_their_terminal_is_gone
 /// not — leave the selection, the page, and the notice where they were.
 pub(crate) fn the_relaunch_says_how_many_sessions_it_reopened() {
     let mut fixture = relaunch_270_fixture("relaunch-notice-270");
+    // Change 416 heals a deleted worktree_path back to an existing project root;
+    // mark the project folder itself missing so the relaunches fail as this test expects.
+    fixture.app.store.projects[0].path = fixture.root.join("gone");
     fixture.app.store.notifications_enabled = true;
     // The clean exit is announced as finished, which is right and is not what
     // this asks; only the crash about to be undone must stay quiet.
@@ -87491,6 +87545,21 @@ pub(crate) fn a_terminal_takes_the_kind_of_the_cli_seen_running_in_it() {
         app.store.sessions.push(session.clone());
     }
     let poll = |app: &mut OperonApp, clis: Vec<(Uuid, CliProvider)>| {
+        let clis = clis
+            .into_iter()
+            .map(|(id, provider)| {
+                (
+                    id,
+                    AdoptedCliObservation {
+                        provider,
+                        pid: Some(100),
+                        started_at: None,
+                        cwd: None,
+                        native_session_id: None,
+                    },
+                )
+            })
+            .collect();
         app.background_tasks.insert(BackgroundKey::SessionPoll);
         app.background_sender
             .send(BackgroundResult::SessionPoll {
@@ -92463,6 +92532,7 @@ pub(crate) fn pane_288_f1_stale_native_resolution_after_shell_conversion_is_igno
                 branch: None,
                 updated_at: 1,
                 path: root.join("stale.jsonl"),
+                cwd: None,
             }),
         })
         .unwrap();
@@ -98664,6 +98734,7 @@ pub(crate) fn pane_303_adopted_or_untracked_cli_recovers_conversation_on_crash_a
         codex_sessions: Some(codex_sessions),
         codex_title_index: Some(codex_index),
         antigravity_history: Some(agy_history),
+        opencode_db: None,
     });
     app.workspace.open(WorkspaceTab::Session(adopted_id));
     app.apply_session_poll(
@@ -118440,6 +118511,7 @@ pub(crate) fn backlog_346_hung_cli_detection_and_safe_auto_restore() {
         agent_command: "claude".into(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -130939,6 +131011,7 @@ pub(crate) fn branch_and_worktree_auto_rename_respects_manual_names_and_mainline
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named: false,
@@ -131180,6 +131253,7 @@ pub(crate) fn model_check_369_session_auto_named_and_hook_settings_round_trip() 
         agent_command: "claude".to_owned(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: None,
         depends_on: Vec::new(),
         auto_named,
@@ -131683,6 +131757,7 @@ pub(crate) fn statusline_readings_are_filed_per_account() {
             agent_command: "claude".to_owned(),
             native_session_id: None,
             native_session_path: None,
+            native_session_cwd: None,
             origin: None,
             depends_on: Vec::new(),
             auto_named: false,
@@ -138131,6 +138206,7 @@ pub(crate) fn pathless_project_home_isolation_and_move_semantics() {
         agent_command: String::new(),
         native_session_id: None,
         native_session_path: None,
+        native_session_cwd: None,
         origin: Some(SessionOrigin::PlainTerminal),
         depends_on: Vec::new(),
         auto_named: false,
@@ -140618,5 +140694,1000 @@ pub(crate) fn perf_414_r3_knowledge_search_multi_chunk_and_corrupt_blobs() {
     assert_eq!(fetched[&ids[0]].sources.len(), 1);
     assert_eq!(fetched[&ids[1]].sources.len(), 1);
     assert_eq!(fetched[&ids[16]].sources.len(), 1);
+    fs::remove_dir_all(&root).ok();
+}
+
+// ── Change 416: crash recovery across plain terminals and worktree moves ────
+
+fn crash_416_git_repo(root: &Path) -> (PathBuf, PathBuf) {
+    let repo = root.join("repo");
+    let wt = root.join("wt-feature");
+    fs::create_dir_all(&repo).unwrap();
+    let run_git = |dir: &Path, args: &[&str]| {
+        let out = git_command(dir)
+            .args(args)
+            .output()
+            .expect("git must run in test");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&repo, &["init", "-b", "main"]);
+    run_git(&repo, &["config", "user.email", "test@operon.invalid"]);
+    run_git(&repo, &["config", "user.name", "Operon Test"]);
+    fs::write(repo.join("README.md"), "init\n").unwrap();
+    run_git(&repo, &["add", "README.md"]);
+    run_git(&repo, &["commit", "-m", "init"]);
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/move",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    (
+        repo.canonicalize().unwrap_or(repo),
+        wt.canonicalize().unwrap_or(wt),
+    )
+}
+
+#[test]
+pub(crate) fn crash_416_worktree_sync_preserves_native_session_cwd_and_resumes_from_original_dir() {
+    let root = temporary_directory("crash-416-worktree-sync");
+    let (repo, wt) = crash_416_git_repo(&root);
+    let wt2 = root.join("wt-second");
+    let out = git_command(&repo)
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "feature/second",
+            wt2.to_str().unwrap(),
+            "main",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let wt2 = wt2.canonicalize().unwrap_or(wt2);
+
+    let claude_projects = root.join("claude-projects");
+    let repo_slug_dir = claude_projects.join(encode_claude_project_path(&repo));
+    fs::create_dir_all(&repo_slug_dir).unwrap();
+    let conv_id = Uuid::new_v4().to_string();
+    let transcript = repo_slug_dir.join(format!("{conv_id}.jsonl"));
+    fs::write(
+        &transcript,
+        format!(
+            "{{\"type\":\"user\",\"cwd\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":\"fix resume\"}}}}\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+
+    let project = relaunch_270_project(&repo);
+    let mut session = relaunch_270_session(project.id, "claude", SessionStatus::Active, None);
+    session.worktree_path = Some(repo.clone());
+    session.native_session_id = Some(conv_id.clone());
+    session.native_session_cwd = None;
+    session.agent_command = "claude".into();
+    let session_id = session.id;
+
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.push(session);
+    let tools = ToolStatus {
+        tmux: true,
+        claude: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(root.join("store.json"), store, tools, None);
+    app.hook_settings.auto_sync_worktree_path = true;
+    app.cli_recovery_roots = Some(CliRecoveryRoots {
+        claude_projects: Some(claude_projects),
+        ..CliRecoveryRoots::default()
+    });
+
+    // Move session to linked worktree via workspace sync.
+    app.background_tasks
+        .insert(BackgroundKey::SessionWorkspaceSync(session_id));
+    app.background_sender
+        .send(BackgroundResult::SessionWorkspaceSynced {
+            session_id,
+            worktree_path: Some(wt.clone()),
+            branch: Some("feature/move".into()),
+            is_mainline: false,
+            is_linked_worktree: true,
+        })
+        .unwrap();
+    app.process_background_results();
+
+    let after = relaunch_270_find(&app, session_id).clone();
+    assert_eq!(after.worktree_path.as_deref(), Some(wt.as_path()));
+    assert_eq!(
+        after.native_session_cwd.as_deref(),
+        Some(repo.as_path()),
+        "worktree sync must preserve the original repo cwd where the CLI stores its conversation"
+    );
+
+    // Second worktree move must not overwrite native_session_cwd.
+    app.background_tasks
+        .insert(BackgroundKey::SessionWorkspaceSync(session_id));
+    app.background_sender
+        .send(BackgroundResult::SessionWorkspaceSynced {
+            session_id,
+            worktree_path: Some(wt2.clone()),
+            branch: Some("feature/second".into()),
+            is_mainline: false,
+            is_linked_worktree: true,
+        })
+        .unwrap();
+    app.process_background_results();
+
+    let after_second = relaunch_270_find(&app, session_id).clone();
+    assert_eq!(after_second.worktree_path.as_deref(), Some(wt2.as_path()));
+    assert_eq!(
+        after_second.native_session_cwd.as_deref(),
+        Some(repo.as_path())
+    );
+
+    // Launch directory prefers native_session_cwd only for resume commands.
+    let mut resume_session = after_second.clone();
+    resume_session.agent_command = CliProvider::Claude.native_resume_command(&conv_id);
+    assert_eq!(session_launch_directory(&resume_session, &wt2), repo);
+    assert_eq!(session_launch_directory(&after_second, &repo), wt2);
+
+    // Resume resolution locates the transcript under the original repo slug and returns its cwd.
+    let resolved = app
+        .resolve_or_recover_native_session(&after_second, CliProvider::Claude, &wt2)
+        .unwrap()
+        .expect("Claude resume must succeed after worktree move");
+    match resolved {
+        NativeResume::Ready {
+            native_id,
+            path,
+            cwd,
+            ..
+        } => {
+            assert_eq!(native_id, conv_id);
+            assert_eq!(path.as_deref(), Some(transcript.as_path()));
+            assert_eq!(cwd.as_deref(), Some(repo.as_path()));
+        }
+        other => panic!("expected NativeResume::Ready, got {other:?}"),
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_legacy_worktree_session_recovers_transcript_and_deleted_worktree_fallback()
+{
+    let root = temporary_directory("crash-416-legacy-deleted-wt");
+    let (repo, wt) = crash_416_git_repo(&root);
+    let claude_projects = root.join("claude-projects");
+    let repo_slug_dir = claude_projects.join(encode_claude_project_path(&repo));
+    fs::create_dir_all(&repo_slug_dir).unwrap();
+
+    // Legacy transcript without a "cwd" field inside the JSONL (tests parent slug reverse match).
+    let conv_id = Uuid::new_v4().to_string();
+    let transcript = repo_slug_dir.join(format!("{conv_id}.jsonl"));
+    fs::write(
+        &transcript,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"legacy\"}}\n",
+    )
+    .unwrap();
+
+    // Unlisted directory slug transcript with explicit "cwd" (tests bounded projects_root scan).
+    let scan_id = Uuid::new_v4().to_string();
+    let unlisted_dir = claude_projects.join("-unrelated-slug-cache");
+    fs::create_dir_all(&unlisted_dir).unwrap();
+    let unlisted_transcript = unlisted_dir.join(format!("{scan_id}.jsonl"));
+    fs::write(
+        &unlisted_transcript,
+        format!(
+            "{{\"type\":\"user\",\"cwd\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":\"moved\"}}}}\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+
+    let (found_path, found_cwd) =
+        claude_transcript_path_in_workspaces(&claude_projects, &[wt.clone()], &scan_id)
+            .expect("bounded projects_root scan must locate transcript by session id");
+    assert_eq!(found_path, unlisted_transcript);
+    assert_eq!(found_cwd.as_deref(), Some(repo.as_path()));
+
+    let project = relaunch_270_project(&repo);
+    let mut legacy = relaunch_270_session(project.id, "claude", SessionStatus::Lost, None);
+    legacy.worktree_path = Some(wt.clone());
+    legacy.native_session_id = Some(conv_id.clone());
+    legacy.native_session_path = None;
+    legacy.native_session_cwd = None;
+    legacy.agent_command = "claude".into();
+    let legacy_id = legacy.id;
+
+    let mut plain = relaunch_270_session(
+        project.id,
+        "terminal",
+        SessionStatus::Lost,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    plain.worktree_path = Some(wt.clone());
+    let plain_id = plain.id;
+
+    let mut shell_reopen = relaunch_270_session(
+        project.id,
+        "claude",
+        SessionStatus::Exited,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    shell_reopen.worktree_path = Some(repo.clone());
+    shell_reopen.native_session_cwd = Some(repo.clone());
+    shell_reopen.native_session_id = Some(conv_id.clone());
+    let shell_id = shell_reopen.id;
+
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.extend([legacy.clone(), plain, shell_reopen]);
+    let tools = ToolStatus {
+        tmux: true,
+        claude: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(root.join("store.json"), store, tools, None);
+    app.relaunch_candidates.clear();
+    app.cli_recovery_roots = Some(CliRecoveryRoots {
+        claude_projects: Some(claude_projects),
+        ..CliRecoveryRoots::default()
+    });
+
+    // Legacy recovery while worktree still exists resolves back to original repo dir.
+    let resolved = app
+        .resolve_or_recover_native_session(&legacy, CliProvider::Claude, &wt)
+        .unwrap()
+        .expect("legacy worktree record must recover transcript from repo dir");
+    match resolved {
+        NativeResume::Ready { path, cwd, .. } => {
+            assert_eq!(path.as_deref(), Some(transcript.as_path()));
+            assert_eq!(cwd.as_deref(), Some(repo.as_path()));
+        }
+        other => panic!("expected NativeResume::Ready, got {other:?}"),
+    }
+
+    // Delete the linked worktree and prune it; relaunch must heal both CLI and plain terminal paths.
+    fs::remove_dir_all(&wt).unwrap();
+    let _ = git_command(&repo).args(["worktree", "prune"]).output();
+
+    if tool_available("tmux") {
+        let cli_attempt = app.relaunch_lost_session_attempt(legacy_id);
+        assert_eq!(cli_attempt, RelaunchAttempt::Launched);
+        let cli_after = relaunch_270_find(&app, legacy_id).clone();
+        assert_eq!(cli_after.worktree_path.as_deref(), Some(repo.as_path()));
+        assert_eq!(
+            cli_after.native_session_cwd.as_deref(),
+            Some(repo.as_path())
+        );
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(legacy_id),
+            Duration::from_secs(15),
+        );
+        let _ = close_tmux_session_confirming_gone(&cli_after.tmux_name);
+
+        let plain_attempt = app.relaunch_lost_session_attempt(plain_id);
+        assert_eq!(plain_attempt, RelaunchAttempt::Launched);
+        let plain_after = relaunch_270_find(&app, plain_id).clone();
+        assert_eq!(plain_after.worktree_path.as_deref(), Some(repo.as_path()));
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(plain_id),
+            Duration::from_secs(15),
+        );
+        let _ = close_tmux_session_confirming_gone(&plain_after.tmux_name);
+
+        let shell_attempt = app.reopen_exited_session_as_shell_attempt(shell_id);
+        assert_eq!(shell_attempt, RelaunchAttempt::Launched);
+        let shell_after = relaunch_270_find(&app, shell_id).clone();
+        assert_eq!(shell_after.agent, "terminal");
+        assert_eq!(shell_after.native_session_id, None);
+        assert_eq!(shell_after.native_session_cwd, None);
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(shell_id),
+            Duration::from_secs(15),
+        );
+        let _ = close_tmux_session_confirming_gone(&shell_after.tmux_name);
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_claude_registry_tmux_priority_and_hook_cwd_semantics() {
+    let root = temporary_directory("crash-416-claude-registry");
+    let repo = root.join("repo");
+    let drifted = root.join("drifted");
+    let registry_root = root.join("registry");
+    let projects_root = root.join("projects");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&drifted).unwrap();
+    fs::create_dir_all(&registry_root).unwrap();
+    let drifted_dir = projects_root.join(encode_claude_project_path(&drifted));
+    fs::create_dir_all(&drifted_dir).unwrap();
+
+    let id_tmux = Uuid::new_v4().to_string();
+    let id_other = Uuid::new_v4().to_string();
+    let launched_at = 1_780_000_000u64;
+    let far_time = launched_at.saturating_sub(500);
+    fs::write(
+        drifted_dir.join(format!("{id_tmux}.jsonl")),
+        format!(
+            "{{\"type\":\"user\",\"cwd\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n",
+            drifted.display()
+        ),
+    )
+    .unwrap();
+    // Exact tmux match must win even across drifted cwd and timestamps past skew.
+    fs::write(
+        registry_root.join("1001.json"),
+        format!(
+            "{{\"pid\":1001,\"sessionId\":\"{id_tmux}\",\"cwd\":\"{}\",\"startedAt\":{},\"tmux\":\"operon-abc:0.0\"}}",
+            drifted.display(),
+            far_time * 1000
+        ),
+    )
+    .unwrap();
+    fs::write(
+        registry_root.join("1002.json"),
+        format!(
+            "{{\"pid\":1002,\"sessionId\":\"{id_other}\",\"cwd\":\"{}\",\"startedAt\":{},\"tmux\":\"operon-xyz:0.0\"}}",
+            repo.display(),
+            launched_at * 1000
+        ),
+    )
+    .unwrap();
+
+    match registered_claude_conversation_in_workspaces(
+        &registry_root,
+        &[repo.clone()],
+        launched_at,
+        None,
+        Some("operon-abc"),
+        MANAGED_SESSION_CLOCK_SKEW_SECONDS,
+    )
+    .unwrap()
+    {
+        RegisteredConversationMatch::Named {
+            session_id,
+            workspace,
+            ..
+        } => {
+            assert_eq!(session_id, id_tmux);
+            assert_eq!(workspace, drifted);
+        }
+        other => panic!("expected Named tmux match, got {other:?}"),
+    }
+
+    let project = relaunch_270_project(&repo);
+    let mut session = relaunch_270_session(project.id, "claude", SessionStatus::Active, None);
+    session.tmux_name = "operon-abc".into();
+    session.launched_at = Some(launched_at);
+    session.native_session_id = Some(Uuid::new_v4().to_string());
+    session.worktree_path = Some(repo.clone());
+    let corrected = corrected_managed_claude_conversation_in_workspaces(
+        &registry_root,
+        &projects_root,
+        &session,
+        &[repo.clone()],
+        None,
+    )
+    .unwrap()
+    .expect("tmux-matched registry entry must correct stale session id");
+    assert_eq!(corrected.native_id, id_tmux);
+    assert_eq!(corrected.cwd.as_deref(), Some(drifted.as_path()));
+
+    // Ambiguous workspace entries with no tmux match and unknown recorded_id must return Err.
+    let amb_root = root.join("registry-amb");
+    fs::create_dir_all(&amb_root).unwrap();
+    let amb_a = Uuid::new_v4().to_string();
+    let amb_b = Uuid::new_v4().to_string();
+    for (pid, id) in [(2001, &amb_a), (2002, &amb_b)] {
+        fs::write(
+            amb_root.join(format!("{pid}.json")),
+            format!(
+                "{{\"pid\":{pid},\"sessionId\":\"{id}\",\"cwd\":\"{}\",\"startedAt\":{}}}",
+                repo.display(),
+                launched_at * 1000
+            ),
+        )
+        .unwrap();
+    }
+    let err = corrected_managed_claude_conversation_in_workspaces(
+        &amb_root,
+        &projects_root,
+        &session,
+        &[repo.clone()],
+        None,
+    );
+    assert!(err.is_err(), "ambiguous registry tie must not be swallowed");
+
+    // adopt_native_identity cwd semantics: initial capture, no overwrite on same ID, update on /clear, backfill when None.
+    let mut term = relaunch_270_session(
+        project.id,
+        "terminal",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    term.worktree_path = Some(repo.clone());
+    let term_id = term.id;
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.push(term);
+    let mut app =
+        OperonApp::from_state(root.join("store.json"), store, ToolStatus::default(), None);
+
+    let hook = |id: &str, cwd: Option<&Path>| HookReading {
+        source: CliProvider::Claude,
+        activity: AgentActivity::Working,
+        boundary: false,
+        new_conversation: false,
+        tool: None,
+        last_message: None,
+        session_id: Some(id.to_owned()),
+        transcript_path: None,
+        cwd: cwd.map(Path::to_path_buf),
+        tool_use_id: None,
+        tool_call: None,
+        tool_finished: false,
+    };
+    let id1 = Uuid::new_v4().to_string();
+    let id2 = Uuid::new_v4().to_string();
+    app.adopt_native_identity(term_id, &hook(&id1, Some(&repo)));
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_cwd
+            .as_deref(),
+        Some(repo.as_path())
+    );
+    // Same session id with a different cwd (e.g., CwdChanged) must preserve native_session_cwd.
+    app.adopt_native_identity(term_id, &hook(&id1, Some(&drifted)));
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_cwd
+            .as_deref(),
+        Some(repo.as_path()),
+        "same session id must not overwrite native_session_cwd"
+    );
+    // Rotated session id (/clear) updates native_session_cwd.
+    app.adopt_native_identity(term_id, &hook(&id2, Some(&drifted)));
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_cwd
+            .as_deref(),
+        Some(drifted.as_path())
+    );
+    // Legacy missing native_session_cwd backfills even when session id is unchanged.
+    relaunch_270_find_mut(&mut app, term_id).native_session_cwd = None;
+    app.adopt_native_identity(term_id, &hook(&id2, Some(&repo)));
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_cwd
+            .as_deref(),
+        Some(repo.as_path())
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_plain_terminal_cd_tracking_and_home_boundary() {
+    let root = temporary_directory("crash-416-terminal-cwd");
+    let (repo, wt) = crash_416_git_repo(&root);
+    let sub = repo.join("packages/core");
+    let nested = repo.join("nested-proj");
+    let nested_sub = nested.join("src");
+    let outside = root.join("outside");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&nested_sub).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let proj_main = relaunch_270_project(&repo);
+    let proj_nested = Project {
+        id: Uuid::new_v4(),
+        path: nested.clone(),
+        name: "nested".into(),
+        added_at: now(),
+    };
+    let proj_pathless = Project {
+        id: Uuid::new_v4(),
+        path: PathBuf::new(),
+        name: "unclassified".into(),
+        added_at: now(),
+    };
+
+    let mut term = relaunch_270_session(
+        proj_main.id,
+        "terminal",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    term.worktree_path = Some(repo.clone());
+    let term_id = term.id;
+
+    let mut pathless_term = relaunch_270_session(
+        proj_pathless.id,
+        "terminal",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    let pathless_id = pathless_term.id;
+
+    let projects = vec![
+        proj_main.clone(),
+        proj_nested.clone(),
+        proj_pathless.clone(),
+    ];
+    let plain_sessions = vec![
+        (term_id, proj_main.id, Some(repo.clone())),
+        (pathless_id, proj_pathless.id, None),
+    ];
+
+    // Owned subdir and linked worktree pass; unowned dir is filtered out.
+    let kept_sub =
+        filter_owned_plain_terminal_cwds(&[(term_id, sub.clone())], &plain_sessions, &projects);
+    assert_eq!(kept_sub, vec![(term_id, sub.clone())]);
+
+    let kept_wt =
+        filter_owned_plain_terminal_cwds(&[(term_id, wt.clone())], &plain_sessions, &projects);
+    assert_eq!(kept_wt, vec![(term_id, wt.clone())]);
+
+    let kept_outside =
+        filter_owned_plain_terminal_cwds(&[(term_id, outside.clone())], &plain_sessions, &projects);
+    assert!(kept_outside.is_empty());
+
+    // apply_plain_terminal_cwds persists the updated path with no disk I/O.
+    let mut store = Store::default();
+    store.projects = projects.clone();
+    store.sessions.extend([term, pathless_term.clone()]);
+    let mut app =
+        OperonApp::from_state(root.join("store.json"), store, ToolStatus::default(), None);
+    app.apply_plain_terminal_cwds(&kept_sub);
+    assert_eq!(
+        relaunch_270_find(&app, term_id).worktree_path.as_deref(),
+        Some(sub.as_path())
+    );
+
+    // $HOME boundary enforcement across every helper.
+    if let Some(home) = home_directory().map(|p| p.canonicalize().unwrap_or(p)) {
+        let fake_child = home.join("operon-nonexistent-child-416");
+        assert!(is_allowed_session_path(&home, &home));
+        assert!(!is_allowed_session_path(&home, &fake_child));
+        assert!(is_allowed_session_path(&repo, &sub));
+        assert!(is_allowed_session_path(&repo, &wt));
+
+        let roots = vec![
+            (home.clone(), true),
+            (repo.clone(), false),
+            (nested.clone(), false),
+        ];
+        assert_eq!(session_path_owner(&roots, &home), Some(home.as_path()));
+        assert_eq!(session_path_owner(&roots, &fake_child), None);
+        assert_eq!(
+            session_path_owner(&roots, &nested_sub),
+            Some(nested.as_path()),
+            "longest prefix owner must win for nested projects"
+        );
+        assert_eq!(
+            session_path_owner(&roots, &wt.join("dir")),
+            Some(repo.as_path())
+        );
+
+        let expanded_home = expanded_recovery_workspaces(&[home.clone()]);
+        assert!(expanded_home.contains(&home));
+        assert!(path_matches_recovery_workspaces(&home, &expanded_home));
+        assert!(!path_matches_recovery_workspaces(
+            &fake_child,
+            &expanded_home
+        ));
+        let expanded_repo = expanded_recovery_workspaces(&[repo.clone()]);
+        assert!(path_matches_recovery_workspaces(&sub, &expanded_repo));
+
+        // Read-only probe of one existing child directory inside $HOME for filter_owned_plain_terminal_cwds.
+        if let Some(existing_child) = fs::read_dir(&home)
+            .ok()
+            .and_then(|iter| iter.flatten().map(|e| e.path()).find(|p| p.is_dir()))
+        {
+            pathless_term.worktree_path = Some(home.clone());
+            let home_sessions = vec![(pathless_id, proj_pathless.id, Some(home))];
+            let rejected = filter_owned_plain_terminal_cwds(
+                &[(pathless_id, existing_child)],
+                &home_sessions,
+                &projects,
+            );
+            assert!(
+                rejected.is_empty(),
+                "pathless/$HOME project must never claim a subdirectory under $HOME"
+            );
+        }
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_manual_cli_recovery_across_claude_codex_antigravity_and_opencode() {
+    let root = temporary_directory("crash-416-multi-cli");
+    let (repo, wt) = crash_416_git_repo(&root);
+    let sub = repo.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let launched_at = 1_785_000_000u64;
+
+    // 1. Empty-goal Claude recovery across workspace + poll skew.
+    let claude_projects = root.join("claude-projects");
+    let repo_dir = claude_projects.join(encode_claude_project_path(&repo));
+    fs::create_dir_all(&repo_dir).unwrap();
+    let claude_id = Uuid::new_v4().to_string();
+    let claude_file = repo_dir.join(format!("{claude_id}.jsonl"));
+    let ts_iso = chrono_iso_for_test(launched_at + 20);
+    fs::write(
+        &claude_file,
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"{ts_iso}\",\"cwd\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":\"hello\"}}}}\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+    let claude_found = recover_managed_claude_session_in_workspaces(
+        &claude_projects,
+        &[wt.clone()],
+        launched_at,
+        "",
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    )
+    .unwrap()
+    .expect("empty-goal Claude session must recover via expanded workspace");
+    assert_eq!(claude_found.native_id, claude_id);
+    assert_eq!(claude_found.cwd.as_deref(), Some(repo.as_path()));
+
+    // 2. Codex -C parsing, >160 rollout direct UUID lookup, and subdirectory recovery.
+    assert_eq!(
+        codex_cd_from_process_args(&format!("codex -C {}", repo.display()), None),
+        Some(repo.clone())
+    );
+    assert_eq!(
+        codex_cd_from_process_args(&format!("codex --cd={}", wt.display()), None),
+        Some(wt.clone())
+    );
+    assert_eq!(
+        codex_cd_from_process_args("codex -C sub", Some(&repo)),
+        Some(sub.canonicalize().unwrap_or_else(|_| sub.clone()))
+    );
+    let codex_sessions = root.join("codex-sessions");
+    let codex_index = root.join("codex-index.jsonl");
+    fs::create_dir_all(&codex_sessions).unwrap();
+    fs::write(&codex_index, "").unwrap();
+    let target_codex_id = Uuid::new_v4().to_string();
+    let target_rollout = codex_sessions.join(format!(
+        "rollout-2026-11-01T00-00-00-{target_codex_id}.jsonl"
+    ));
+    fs::write(
+        &target_rollout,
+        format!(
+            "{{\"type\":\"session_meta\",\"timestamp\":\"{ts_iso}\",\"payload\":{{\"id\":\"{target_codex_id}\",\"cwd\":\"{}\"}}}}\n\
+             {{\"type\":\"event_msg\",\"timestamp\":\"{ts_iso}\",\"payload\":{{\"type\":\"user_message\",\"message\":\"sub task\"}}}}\n",
+            sub.display()
+        ),
+    )
+    .unwrap();
+    for i in 0..170 {
+        let dummy_id = format!("dummy-{i:04}");
+        fs::write(
+            codex_sessions.join(format!("rollout-2026-12-01T00-00-00-{dummy_id}.jsonl")),
+            "",
+        )
+        .unwrap();
+    }
+    let mut wanted = HashSet::new();
+    wanted.insert(target_codex_id.as_str());
+    let rollouts = codex_rollout_paths_in(&codex_sessions, &wanted);
+    assert_eq!(
+        rollouts.get(&target_codex_id).map(PathBuf::as_path),
+        Some(target_rollout.as_path()),
+        "codex_rollout_paths_in must find rollout beyond the old 160-file cap"
+    );
+    let codex_found = recover_managed_codex_session_in_workspaces(
+        &codex_sessions,
+        &codex_index,
+        &[repo.clone()],
+        launched_at,
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    )
+    .unwrap()
+    .expect("Codex session in repo subdirectory must recover");
+    assert_eq!(codex_found.native_id, target_codex_id);
+
+    // 3. Antigravity subdirectory log matching + cwd capture.
+    let agy_store = root.join("agy");
+    let agy_logs = agy_store.join(ANTIGRAVITY_LOG_DIRECTORY_NAME);
+    let agy_history = agy_store.join("history.jsonl");
+    fs::create_dir_all(&agy_logs).unwrap();
+    fs::write(&agy_history, "").unwrap();
+    let agy_id = "agy-sub-416";
+    let agy_log = agy_logs.join(format!(
+        "{ANTIGRAVITY_LOG_FILE_PREFIX}416{ANTIGRAVITY_LOG_FILE_SUFFIX}"
+    ));
+    fs::write(
+        &agy_log,
+        format!(
+            "starting server workspaceDirs=[{}]\nStreaming conversation {agy_id}\n",
+            sub.display()
+        ),
+    )
+    .unwrap();
+    let agy_transcript = antigravity_conversation_transcript_in(&agy_store, agy_id);
+    fs::create_dir_all(agy_transcript.parent().unwrap()).unwrap();
+    fs::write(
+        &agy_transcript,
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-08-19T08:36:07Z\",\"content\":\"sub agy\"}\n",
+    )
+    .unwrap();
+    let agy_found = recover_managed_antigravity_session_in_workspaces(
+        &agy_history,
+        &[repo.clone()],
+        0,
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    )
+    .unwrap()
+    .expect("Antigravity log in subdirectory must recover");
+    assert_eq!(agy_found.native_id, agy_id);
+    assert_eq!(agy_found.cwd.as_deref(), Some(sub.as_path()));
+
+    // 4. OpenCode SQLite: session_v2 (ms), legacy session (s), tie refusal, end-to-end resume.
+    let oc_db = root.join("opencode.db");
+    let conn = rusqlite::Connection::open(&oc_db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);
+         CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params!["ses-v2-1", sub.to_string_lossy().to_string(), "v2 task", (launched_at + 2) as i64 * 1000, (launched_at + 10) as i64 * 1000],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO session (id, directory, title, time_created, time_updated) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params!["ses-v1-1", repo.to_string_lossy().to_string(), "legacy task", (launched_at + 8) as i64, (launched_at + 9) as i64],
+    )
+    .unwrap();
+    assert_eq!(
+        opencode_session_directory_in(&oc_db, "ses-v2-1").as_deref(),
+        Some(sub.as_path())
+    );
+    assert_eq!(
+        opencode_session_directory_in(&oc_db, "ses-v1-1").as_deref(),
+        Some(repo.as_path())
+    );
+    let oc_found = recover_managed_opencode_session_in(
+        &oc_db,
+        &[repo.clone()],
+        launched_at,
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    )
+    .unwrap()
+    .expect("closest OpenCode session must recover across ms and s timestamps");
+    assert_eq!(oc_found.native_id, "ses-v2-1");
+    assert_eq!(oc_found.cwd.as_deref(), Some(sub.as_path()));
+
+    // Tie refusal when two sessions are equidistant from launched_at.
+    conn.execute(
+        "INSERT INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params!["ses-v2-tie", repo.to_string_lossy().to_string(), "tie task", (launched_at + 2) as i64 * 1000, (launched_at + 10) as i64 * 1000],
+    )
+    .unwrap();
+    let tie_err = recover_managed_opencode_session_in(
+        &oc_db,
+        &[repo.clone()],
+        launched_at,
+        TERMINAL_ADOPT_POLL_SKEW_SECONDS,
+    );
+    assert!(tie_err.is_err(), "ambiguous OpenCode tie must be refused");
+
+    // End-to-end resolve_or_recover_native_session for OpenCode with explicit saved ID.
+    let project = relaunch_270_project(&repo);
+    let mut oc_session = relaunch_270_session(project.id, "opencode", SessionStatus::Lost, None);
+    oc_session.native_session_id = Some("ses-v1-1".into());
+    oc_session.worktree_path = Some(wt);
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.push(oc_session.clone());
+    let tools = ToolStatus {
+        tmux: true,
+        opencode: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(root.join("store.json"), store, tools, None);
+    app.cli_recovery_roots = Some(CliRecoveryRoots {
+        opencode_db: Some(oc_db),
+        ..CliRecoveryRoots::default()
+    });
+    match app
+        .resolve_or_recover_native_session(&oc_session, CliProvider::OpenCode, &repo)
+        .unwrap()
+        .expect("OpenCode explicit session must resolve from injected DB")
+    {
+        NativeResume::Ready { native_id, cwd, .. } => {
+            assert_eq!(native_id, "ses-v1-1");
+            assert_eq!(cwd.as_deref(), Some(repo.as_path()));
+        }
+        other => panic!("expected NativeResume::Ready, got {other:?}"),
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn crash_416_process_args_parsers_and_same_provider_relaunch() {
+    // 1. native_session_id_from_process_args across all 5 CLIs + leading-dash guard.
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Claude, "claude --resume abc-123"),
+        Some("abc-123".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Claude, "claude -r def_456"),
+        Some("def_456".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Claude, "claude --session-id=ghi-789"),
+        Some("ghi-789".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(
+            CliProvider::Claude,
+            "claude --resume --dangerously-skip-permissions"
+        ),
+        None
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Claude, "claude --resume -r"),
+        None
+    );
+    assert_eq!(
+        native_session_id_from_process_args(
+            CliProvider::Codex,
+            "codex resume -C /tmp/repo -m o3 --sandbox read-only 01950abc-1234"
+        ),
+        Some("01950abc-1234".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Codex, "codex resume --last"),
+        None
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Gemini, "agy --conversation agy-123"),
+        Some("agy-123".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Gemini, "agy --conversation=agy-456"),
+        Some("agy-456".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::OpenCode, "opencode --session ses-1"),
+        Some("ses-1".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::OpenCode, "opencode -s ses-2"),
+        Some("ses-2".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Grok, "grok --resume grok-1"),
+        Some("grok-1".into())
+    );
+    assert_eq!(
+        native_session_id_from_process_args(CliProvider::Grok, "grok -r grok-2"),
+        Some("grok-2".into())
+    );
+
+    // 2. Pure parsers.
+    assert_eq!(parse_ps_etime_secs("05:12"), Some(312));
+    assert_eq!(parse_ps_etime_secs("02:05:12"), Some(7_512));
+    assert_eq!(parse_ps_etime_secs("3-01:02:03"), Some(262_923));
+    assert_eq!(parse_ps_etime_secs(""), None);
+    assert_eq!(parse_ps_etime_secs("bad"), None);
+
+    assert_eq!(
+        parse_lsof_cwd("p123\nfcwd\nn/Users/dev/repo\n"),
+        Some(PathBuf::from("/Users/dev/repo"))
+    );
+    assert_eq!(parse_lsof_cwd("p123\nfcwd\nnrelative/path\n"), None);
+    assert_eq!(parse_lsof_cwd("p123\nfcwd\nn\n"), None);
+
+    assert!(claude_registry_matches_tmux("operon-123", "operon-123"));
+    assert!(claude_registry_matches_tmux("operon-123:0.1", "operon-123"));
+    assert!(!claude_registry_matches_tmux(
+        "operon-1234:0.0",
+        "operon-123"
+    ));
+    assert!(!claude_registry_matches_tmux("operon-123:0.0", ""));
+
+    // 3. Same-provider relaunch detection in adopt_terminal_cli_observed.
+    let root = temporary_directory("crash-416-same-provider");
+    let repo = root.join("repo");
+    let wt = root.join("wt");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&wt).unwrap();
+    let t0 = 1_786_000_000u64;
+    let project = relaunch_270_project(&repo);
+    let mut term = relaunch_270_session(
+        project.id,
+        "claude",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    term.launched_at = Some(t0);
+    term.native_session_id = Some("old-id".into());
+    term.worktree_path = Some(repo.clone());
+    term.native_session_cwd = Some(repo.clone());
+    let term_id = term.id;
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.push(term);
+    let mut app =
+        OperonApp::from_state(root.join("store.json"), store, ToolStatus::default(), None);
+    app.hook_settings.auto_sync_worktree_path = true;
+
+    let newer = t0 + MANAGED_SESSION_CLOCK_SKEW_SECONDS + 10;
+    app.adopt_terminal_cli_observed(
+        term_id,
+        AdoptedCliObservation {
+            provider: CliProvider::Claude,
+            pid: Some(500),
+            started_at: Some(newer),
+            cwd: Some(wt.clone()),
+            native_session_id: None,
+        },
+    );
+    let after_newer = relaunch_270_find(&app, term_id).clone();
+    assert_eq!(after_newer.launched_at, Some(newer));
+    assert_eq!(after_newer.native_session_id, None);
+    assert_eq!(
+        after_newer.native_session_cwd.as_deref(),
+        Some(wt.as_path())
+    );
+    assert!(
+        app.background_tasks
+            .contains(&BackgroundKey::SessionWorkspaceSync(term_id)),
+        "cwd change on same-provider relaunch must trigger off-thread workspace sync"
+    );
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::SessionWorkspaceSync(term_id),
+        Duration::from_secs(10),
+    );
+
+    // Explicit new native_session_id updates even without a newer started_at.
+    app.adopt_terminal_cli_observed(
+        term_id,
+        AdoptedCliObservation {
+            provider: CliProvider::Claude,
+            pid: Some(501),
+            started_at: Some(newer),
+            cwd: Some(wt.clone()),
+            native_session_id: Some("new-explicit-id".into()),
+        },
+    );
+    assert_eq!(
+        relaunch_270_find(&app, term_id)
+            .native_session_id
+            .as_deref(),
+        Some("new-explicit-id")
+    );
+
     fs::remove_dir_all(&root).ok();
 }

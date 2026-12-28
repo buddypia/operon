@@ -17,6 +17,7 @@
 14. Every child process goes through `src/exec.rs`: `run_command_with_timeout` caps stdout at `COMMAND_OUTPUT_MAX_BYTES` (8 MiB) and stderr at `COMMAND_ERROR_MAX_BYTES` (256 KiB); overflowing stdout is an error 「コマンド出力が安全上限の {p0} KiB を超えました」, overflowing stderr is truncated with a marker. `run_command_cancellable` reports `CommandCancelled` when stopped.
 15. `reveal_path`, `open_path` and `open_url` in `src/sys.rs` run `open` through `run_system_command`; notifications use the native macOS API with an AppleScript fallback when the app is not bundled.
 16. `Session.auto_named` is persisted with `#[serde(default)]` so older session records default to `false` and preserve manual tab names. `agent-hooks/settings.json` (`HookSettings`) defaults to opt-in (`enabled: false, setup_completed: false`) when absent on a fresh install, while existing files without `setup_completed` deserialize as enabled and completed. Pinned by `model_check_369_session_auto_named_and_hook_settings_round_trip`, `fresh_install_hook_settings_default_to_opt_in_while_legacy_file_stays_enabled`.
+17. `Session.native_session_cwd` is persisted with `#[serde(default)]` (change 416) so older records load with `None` and recover the CLI's conversation directory lazily on resume without bumping `STORE_SCHEMA_VERSION`. Pinned by `crash_416_worktree_sync_preserves_native_session_cwd_and_resumes_from_original_dir`, `crash_416_legacy_worktree_session_recovers_transcript_and_deleted_worktree_fallback`.
 
 ## States
 - Store file absent: `Store::default()`.
@@ -84,3 +85,4 @@
 - Change 346: `Store::folder_picker_view` persists folder picker sort order and hidden-folder visibility with field-level lenient deserialization, pinned by `model_check_backlog_346_folder_picker_view_survives_saves_downgrades_and_relaunches`.
 - Change 356: `ToolStatus` detects `opencode` and `grok` in place of `freehand`.
 - Change 362: a development install is told apart by its executable name or `OPERON_CHANNEL=dev`, never by a setting in the data it would have to read first; nothing can ask for the stable install, so a development build cannot be pointed at stable data.
+- Change 416: `Session.native_session_cwd` uses `#[serde(default)]` so older store snapshots remain readable and recover legacy worktree-moved sessions cleanly.
