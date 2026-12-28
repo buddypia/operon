@@ -19,5 +19,8 @@
     "cf": "^1.0.0-beta.21",
     "typescript": "^5.8.2",
     "vite": "^8.4.5"
+  },
+  "overrides": {
+    "undici": ">=8.14.1"
   }
 }

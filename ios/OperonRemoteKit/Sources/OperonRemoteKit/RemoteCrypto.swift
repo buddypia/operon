@@ -95,6 +95,9 @@ public struct EncryptedEnvelope: Codable, Equatable, Sendable {
 }
 
 public enum RemoteCrypto {
+    public static let maxRelayOriginLength = 512
+    public static let maxPairingUriLength = 8_192
+
     public static func sha256Data(_ parts: [Data]) -> Data {
         var hasher = SHA256()
         for part in parts {
@@ -122,6 +125,13 @@ public enum RemoteCrypto {
     public static func validateRelayOrigin(_ raw: String) throws -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= maxRelayOriginLength,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else {
+            throw RemoteCryptoError.invalidRelayUrl("Invalid relay URL")
+        }
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               let host = url.host?.lowercased(),
@@ -136,6 +146,9 @@ public enum RemoteCrypto {
         guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
             throw RemoteCryptoError.invalidRelayUrl("Relay URL cannot contain credentials, query, or hash")
         }
+        guard url.path.isEmpty || url.path == "/" else {
+            throw RemoteCryptoError.invalidRelayUrl("Relay URL cannot contain a path")
+        }
         if let port = url.port {
             return "\(scheme)://\(host):\(port)"
         }
@@ -144,6 +157,9 @@ public enum RemoteCrypto {
 
     public static func parsePairingUri(_ uri: String) throws -> PairingPayload {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.utf8.count <= maxPairingUriLength else {
+            throw RemoteCryptoError.invalidPairingUri("Pairing link exceeds maximum length")
+        }
         guard let hashIdx = trimmed.firstIndex(of: "#") else {
             throw RemoteCryptoError.invalidPairingUri("Pairing link is missing #pair= fragment")
         }
@@ -247,9 +263,10 @@ public enum RemoteCrypto {
         if status == errSecSuccess {
             return Data(bytes)
         }
-        // Fallback only if SecRandomCopyBytes fails unexpectedly.
+        // Both SecRandomCopyBytes and SystemRandomNumberGenerator draw from the OS CSPRNG.
+        var rng = SystemRandomNumberGenerator()
         for idx in 0..<count {
-            bytes[idx] = UInt8.random(in: 0...255)
+            bytes[idx] = rng.next()
         }
         return Data(bytes)
     }

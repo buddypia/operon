@@ -2,10 +2,14 @@ import type { Env } from "./channel_do.ts";
 
 export const AUTH_GATE_DO_NAME = "__auth_gate__";
 export const MIN_PBKDF2_ITERATIONS = 100_000;
-export const MAX_PBKDF2_ITERATIONS = 1_000_000;
+// Cloudflare Workers WebCrypto enforces a 100,000-iteration PBKDF2 ceiling.
+export const MAX_PBKDF2_ITERATIONS = 100_000;
+export const MAX_LOGIN_PASSWORD_LEN = 1024;
+export const MAX_LOGIN_BODY_BYTES = 4_096;
 export const DEFAULT_SESSION_TTL_SEC = 86_400;
 export const MIN_SESSION_TTL_SEC = 300;
 export const MAX_SESSION_TTL_SEC = 604_800;
+const SESSION_JTI_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 export type OwnerAuthState =
   | { mode: "open" }
@@ -232,7 +236,7 @@ export async function verifySessionToken(
   token: string,
   secret: string,
   nowSec = Math.floor(Date.now() / 1000),
-): Promise<{ valid: boolean; expiresAt?: number }> {
+): Promise<{ valid: boolean; expiresAt?: number; jti?: string }> {
   const parts = token.split(".");
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     return { valid: false };
@@ -256,12 +260,13 @@ export async function verifySessionToken(
   if (!payloadBytes) {
     return { valid: false };
   }
-  let parsed: { v?: unknown; iat?: unknown; exp?: unknown };
+  let parsed: { v?: unknown; iat?: unknown; exp?: unknown; jti?: unknown };
   try {
     parsed = JSON.parse(new TextDecoder().decode(payloadBytes)) as {
       v?: unknown;
       iat?: unknown;
       exp?: unknown;
+      jti?: unknown;
     };
   } catch {
     return { valid: false };
@@ -271,14 +276,16 @@ export async function verifySessionToken(
     typeof parsed.iat !== "number" ||
     typeof parsed.exp !== "number" ||
     !Number.isFinite(parsed.iat) ||
-    !Number.isFinite(parsed.exp)
+    !Number.isFinite(parsed.exp) ||
+    typeof parsed.jti !== "string" ||
+    !SESSION_JTI_RE.test(parsed.jti)
   ) {
     return { valid: false };
   }
   if (parsed.exp <= nowSec || parsed.iat > nowSec + 60) {
     return { valid: false };
   }
-  return { valid: true, expiresAt: parsed.exp };
+  return { valid: true, expiresAt: parsed.exp, jti: parsed.jti };
 }
 
 export function sessionCookieName(url: URL): string {
@@ -343,6 +350,10 @@ export function extractSessionToken(request: Request, url: URL): string | null {
 }
 
 export function checkSameOriginForBrowser(request: Request, url: URL): boolean {
+  const fetchSite = request.headers.get("Sec-Fetch-Site")?.trim().toLowerCase();
+  if (fetchSite === "cross-site") {
+    return false;
+  }
   const origin = request.headers.get("Origin");
   if (!origin) {
     return true;

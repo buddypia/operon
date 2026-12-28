@@ -377,6 +377,12 @@ impl OperonApp {
                         tr("フォルダは絶対パスか ~/ で始まるパスで指定してください。").to_owned(),
                     );
                 }
+                if is_blocked_remote_project_path(&path) {
+                    return Err(tr(
+                        "セキュリティ上の理由により、このシステムまたは認証情報フォルダはリモートから登録できません。",
+                    )
+                    .to_owned());
+                }
                 let project_id = match self.register_project_folder(path) {
                     Ok(RegisteredProject::New(id) | RegisteredProject::Existing(id)) => id,
                     Err(_) => return refused(self, tr("既存のフォルダを選んでください。")),
@@ -981,4 +987,80 @@ pub(crate) fn paint_qr_code(ui: &mut egui::Ui, palette: &Palette, data: &str) {
             }
         }
     }
+}
+
+pub(crate) fn is_blocked_remote_project_path(path: &Path) -> bool {
+    let home = home_directory();
+    is_blocked_remote_project_path_with_home(path, home.as_deref())
+}
+
+pub(crate) fn is_blocked_remote_project_path_with_home(path: &Path, home: Option<&Path>) -> bool {
+    fn is_single_candidate_blocked(candidate: &Path, homes: &[PathBuf]) -> bool {
+        if candidate == Path::new("/") {
+            return true;
+        }
+        const BLOCKED_SYSTEM_PREFIXES: &[&str] = &[
+            "/etc",
+            "/private/etc",
+            "/System",
+            "/Library",
+            "/dev",
+            "/bin",
+            "/sbin",
+            "/usr",
+            "/cores",
+        ];
+        if BLOCKED_SYSTEM_PREFIXES
+            .iter()
+            .any(|prefix| candidate.starts_with(prefix))
+        {
+            return true;
+        }
+        // Block /var and /private/var except macOS DARWIN_USER_TEMP_DIR (/var/folders).
+        if (candidate.starts_with("/var") || candidate.starts_with("/private/var"))
+            && !(candidate.starts_with("/var/folders")
+                || candidate.starts_with("/private/var/folders"))
+        {
+            return true;
+        }
+        const BLOCKED_HOME_SUBDIRS: &[&str] = &[
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".kube",
+            ".docker",
+            ".config/gcloud",
+            ".config/gh",
+            "Library/Keychains",
+        ];
+        for home_dir in homes {
+            if BLOCKED_HOME_SUBDIRS
+                .iter()
+                .any(|sub| candidate.starts_with(home_dir.join(sub)))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut homes = Vec::new();
+    if let Some(home_dir) = home {
+        homes.push(home_dir.to_path_buf());
+        if let Ok(canon_home) = fs::canonicalize(home_dir) {
+            if canon_home != home_dir {
+                homes.push(canon_home);
+            }
+        }
+    }
+
+    if is_single_candidate_blocked(path, &homes) {
+        return true;
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        if is_single_candidate_blocked(&canon, &homes) {
+            return true;
+        }
+    }
+    false
 }

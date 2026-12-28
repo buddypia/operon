@@ -89,11 +89,17 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var archivedSessionIds: Set<String> = []
     private var pendingArchiveOverrides: [String: Bool] = [:]
     @Published private(set) var authRequired: Bool = false
+    @Published private(set) var biometricLockEnabled: Bool = false
     @Published var authChallenge: AuthChallenge?
     @Published var showingScanner: Bool = false
 
     private let keychain = KeychainStore.shared
     private let authClient = RelayAuthClient()
+    private let wsSession: URLSession = RelayAuthClient.makeHardenedSession(
+        timeoutIntervalForRequest: 20,
+        timeoutIntervalForResource: 0
+    )
+    private static let maxWebSocketFrameBytes = 65_536
     private var wsTask: URLSessionWebSocketTask?
     /// The connection's one way out: frames leave in the order they were
     /// numbered, or the host drops the peer as a replay.
@@ -123,6 +129,25 @@ final class RemoteConnectionManager: ObservableObject {
             self.phase = .error("Keychainの初期化に失敗しました")
         }
         self.pairedHost = keychain.loadPairedHost()
+        self.biometricLockEnabled = keychain.loadBiometricLockEnabled()
+    }
+
+    @discardableResult
+    func setBiometricLockEnabled(_ enabled: Bool) -> Bool {
+        do {
+            try keychain.saveBiometricLockEnabled(enabled)
+            biometricLockEnabled = enabled
+            return true
+        } catch {
+            lastCommandError = "ロック設定の保存に失敗しました"
+            return false
+        }
+    }
+
+    func pauseForLock() {
+        cancelReconnect()
+        closeCurrentSocket()
+        phase = .offline
     }
 
     func startupIfNeeded() {
@@ -681,7 +706,8 @@ final class RemoteConnectionManager: ObservableObject {
             return
         }
 
-        let task = URLSession.shared.webSocketTask(with: request)
+        let task = wsSession.webSocketTask(with: request)
+        task.maximumMessageSize = Self.maxWebSocketFrameBytes
         let outbox = OrderedFrameSender(
             transport: { text in try await task.send(.string(text)) },
             onFailure: { [weak self] error in

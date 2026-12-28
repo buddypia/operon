@@ -1,4 +1,4 @@
-import { isValidPushEndpoint, sendPushTickle, type WebPushSubscription } from "./webpush.ts";
+import { sanitizePushSubscription, sendPushTickle, type WebPushSubscription } from "./webpush.ts";
 
 export interface Env {
   CHANNELS: DurableObjectNamespace;
@@ -22,6 +22,8 @@ export interface SocketAttachment {
 
 export const MAX_RELAY_FRAME_BYTES = 65_536;
 export const MAX_CLIENTS_PER_CHANNEL = 8;
+export const MAX_ALLOWED_CLIENTS = 64;
+export const MAX_REVOKED_JTIS = 512;
 /** `WebSocket.OPEN`. A socket that is closing is still listed by its object. */
 const SOCKET_OPEN = 1;
 const PUSH_COOLDOWN_SEC = 15;
@@ -32,6 +34,9 @@ const STORAGE_PAIR_OPEN_UNTIL = "pairing_open_until";
 const STORAGE_PUSH_SUBS = "push_subscriptions";
 const STORAGE_LAST_PUSH_AT = "last_push_at";
 const STORAGE_AUTH_RATE_STATE = "auth_rate_state";
+const STORAGE_REVOKED_JTIS = "revoked_session_jtis";
+const SESSION_JTI_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const MAX_REVOKED_JTI_TTL_SEC = 604_800;
 const AUTH_RATE_WINDOW_SEC = 15 * 60;
 const AUTH_RATE_LOCKOUT_SEC = 15 * 60;
 const AUTH_IP_MAX_FAILS = 5;
@@ -48,7 +53,7 @@ interface AuthRateState {
   byIp: Record<string, RateBucket>;
 }
 
-async function sha256Hex(input: string): Promise<string> {
+export async function sha256Hex(input: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
   const bytes = new Uint8Array(digest);
   let out = "";
@@ -187,6 +192,9 @@ export class ChannelRelay {
     if (request.method === "POST" && url.pathname.startsWith("/auth/rate-")) {
       return this.handleAuthRate(request, url.pathname);
     }
+    if (request.method === "POST" && url.pathname.startsWith("/auth/session-")) {
+      return this.handleAuthSession(request, url.pathname);
+    }
     if (request.method === "POST" && url.pathname === "/push/subscribe") {
       return this.handlePushSubscribe(request);
     }
@@ -316,13 +324,22 @@ export class ChannelRelay {
       return jsonResponse({ error: "Unknown client key" }, 403);
     }
 
-    if (!body.subscription || !isValidPushEndpoint(body.subscription.endpoint)) {
+    const sanitized = sanitizePushSubscription(body.subscription);
+    if (!sanitized) {
       return jsonResponse({ error: "Invalid Web Push subscription" }, 400);
     }
 
     const subs =
       (await this.ctx.storage.get<Record<string, WebPushSubscription>>(STORAGE_PUSH_SUBS)) ?? {};
-    subs[allow] = body.subscription;
+    for (const key of Object.keys(subs)) {
+      if (!allowed.some((entry) => constantTimeEqualHex(entry.toLowerCase(), key.toLowerCase()))) {
+        delete subs[key];
+      }
+    }
+    if (!(allow in subs) && Object.keys(subs).length >= MAX_ALLOWED_CLIENTS) {
+      return jsonResponse({ error: "Push subscription limit reached" }, 429);
+    }
+    subs[allow] = sanitized;
     await this.ctx.storage.put(STORAGE_PUSH_SUBS, subs);
     return jsonResponse({ ok: true });
   }
@@ -389,7 +406,8 @@ export class ChannelRelay {
           : [];
         const allowed = allowedRaw
           .filter((item): item is string => isHex64(typeof item === "string" ? item : null))
-          .map((item) => item.toLowerCase());
+          .map((item) => item.toLowerCase())
+          .slice(0, MAX_ALLOWED_CLIENTS);
 
         await this.ctx.storage.put(STORAGE_PAIR_GATE_HASH, gateHash);
         await this.ctx.storage.put(STORAGE_PAIR_OPEN_UNTIL, openUntil);
@@ -410,14 +428,16 @@ export class ChannelRelay {
           await this.ctx.storage.put(STORAGE_PUSH_SUBS, subs);
         }
 
-        // Disconnect any non-pairing clients whose allowHash is no longer allowlisted.
+        // Disconnect clients whose allowHash is no longer allowlisted, and close
+        // lingering pairing sockets when both the allowlist and pairing gate are cleared.
         for (const clientWs of this.getSocketsByRole("client")) {
           const att = clientWs.deserializeAttachment() as SocketAttachment | null;
-          if (
+          const allowRevoked = Boolean(
             att?.allowHash &&
-            !att.pairedViaGate &&
-            !allowed.some((entry) => constantTimeEqualHex(entry, att.allowHash!.toLowerCase()))
-          ) {
+              !allowed.some((entry) => constantTimeEqualHex(entry, att.allowHash!.toLowerCase())),
+          );
+          const gateKillSwitch = Boolean(att?.pairedViaGate && allowed.length === 0 && !gateHash);
+          if (allowRevoked || gateKillSwitch) {
             try {
               clientWs.close(4001, "Client access revoked");
             } catch {
@@ -548,6 +568,55 @@ export class ChannelRelay {
       return { fails: 0, windowStart: nowSec, lockedUntil: 0 };
     }
     return existing;
+  }
+
+  private async handleAuthSession(request: Request, pathname: string): Promise<Response> {
+    let body: { jti?: unknown; expiresAt?: unknown };
+    try {
+      body = (await request.json()) as { jti?: unknown; expiresAt?: unknown };
+    } catch {
+      return jsonResponse({ error: "Invalid JSON body" }, 400);
+    }
+    const jti = typeof body.jti === "string" && SESSION_JTI_RE.test(body.jti) ? body.jti : null;
+    if (!jti) {
+      return jsonResponse({ error: "Invalid session id" }, 400);
+    }
+    const nowSec = this.nowSecFn();
+    const existing =
+      (await this.ctx.storage.get<Record<string, number>>(STORAGE_REVOKED_JTIS)) ?? {};
+
+    if (pathname === "/auth/session-check") {
+      const exp = existing[jti];
+      return jsonResponse({ revoked: Boolean(typeof exp === "number" && exp > nowSec) });
+    }
+
+    if (pathname === "/auth/session-revoke") {
+      const rawExp = body.expiresAt;
+      if (typeof rawExp !== "number" || !Number.isFinite(rawExp)) {
+        return jsonResponse({ error: "Invalid expiresAt" }, 400);
+      }
+      const pruned: Record<string, number> = {};
+      for (const [k, exp] of Object.entries(existing)) {
+        if (typeof exp === "number" && exp > nowSec) {
+          pruned[k] = exp;
+        }
+      }
+      const cappedExp = Math.min(Math.floor(rawExp), nowSec + MAX_REVOKED_JTI_TTL_SEC);
+      if (cappedExp > nowSec) {
+        pruned[jti] = cappedExp;
+      }
+      const entries = Object.entries(pruned);
+      if (entries.length > MAX_REVOKED_JTIS) {
+        entries.sort((a, b) => a[1] - b[1]);
+        for (const [dropKey] of entries.slice(0, entries.length - MAX_REVOKED_JTIS)) {
+          delete pruned[dropKey];
+        }
+      }
+      await this.ctx.storage.put(STORAGE_REVOKED_JTIS, pruned);
+      return jsonResponse({ ok: true });
+    }
+
+    return jsonResponse({ error: "Not found" }, 404);
   }
 
   private async handleAuthRate(request: Request, pathname: string): Promise<Response> {
