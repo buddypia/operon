@@ -23,6 +23,8 @@
 
 20. Change 407. The encrypted snapshot can include validated catalog marks, dark-theme RGB accents and 36 × 36 PNG previews of custom icons. A custom file's name, path and source bytes stay on the Mac. The host reserves space for sessions before adding display hints. Older clients can ignore the new fields. Covered by `remote_407_icons_never_send_local_names_or_unvalidated_bytes` and `remote_407_icons_cannot_crowd_out_sessions`.
 
+21. Change 421. The encrypted snapshot includes `account_usage` entries carrying each account's plan name, quota windows/buckets, credits/extra-usage flags, API costs, and 5h/24h/7d/active token totals using dark-theme accents, integer tenths/millidollars, and epoch timestamps. Local account paths, `StatusLineInstallState::UserOwned` paths, and API key environment variable names never leave the Mac (`telemetry_hint` sends only `"statusline_user_owned"` or `"hooks_disabled"`). The host allocates `account_usage` inside `REMOTE_MAX_SNAPSHOT_BYTES` strictly after sessions and `pinned`/`unread` flags. `refresh_usage` is permitted in `ReadOnly`, `ChatAndApprove`, and `FullControl` modes and clears `last_plan_poll` to refresh usage on the Mac. Pinned by `remote_421_account_usage_reaches_phone_with_plan_and_tokens`, `remote_421_account_usage_cannot_crowd_out_sessions`, and `remote_421_refresh_usage_allowed_in_read_only`.
+
 ## States
 - A setting that cannot be saved is reverted on screen (theme, font, language, notifications, folder-trust) and a notice 「データを保存できませんでした。直前の変更は適用されていません: …」 is shown.
 - A write that committed but could not be confirmed on disk keeps the change in memory and raises a durability warning; the store write is retried automatically.

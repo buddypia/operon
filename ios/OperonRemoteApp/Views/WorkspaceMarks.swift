@@ -9,7 +9,7 @@ struct AgentMark: View {
     var size: CGFloat = 26
 
     private var asset: String? {
-        switch agent {
+        switch AccountUsageFormat.canonicalAgentId(agent) {
         case "codex": return "agent-icons/codex"
         case "claude": return "agent-icons/claude-code"
         case "gemini": return "agent-icons/antigravity"
@@ -22,7 +22,7 @@ struct AgentMark: View {
 
     var body: some View {
         Group {
-            if let asset, let image = UIImage(named: asset) {
+            if let asset, let image = UIImage(named: asset) ?? UIImage(named: "\(asset).png") {
                 Image(uiImage: image).renderingMode(.original).resizable()
             } else {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
@@ -177,5 +177,67 @@ private struct TurningArrows: View {
                     rotating = true
                 }
             }
+    }
+}
+
+/// Official vendor marks matching the Mac popover's `draw_pool_icons`.
+struct PoolAgentMarks: View {
+    let pool: String
+    var size: CGFloat = 14
+
+    var body: some View {
+        switch pool {
+        case "Gemini":
+            AgentMark(agent: "gemini", size: size)
+        case "Claude/GPT":
+            HStack(spacing: 2) {
+                AgentMark(agent: "claude", size: size)
+                AgentMark(agent: "codex", size: size)
+            }
+        case "Sonnet", "Opus", "Haiku":
+            AgentMark(agent: "claude", size: size)
+        default:
+            EmptyView()
+        }
+    }
+}
+
+enum AccountBadgeSymbol {
+    static func systemName(for kind: String?) -> String {
+        switch kind {
+        case "desktop": return "desktopcomputer"
+        case "work": return "briefcase.fill"
+        case "personal": return "house.fill"
+        case "api": return "key.fill"
+        case "team": return "person.2.fill"
+        case "star": return "star.fill"
+        case "shield": return "shield.fill"
+        default: return "person.fill"
+        }
+    }
+}
+
+extension RemoteAccountUsageEntry {
+    var accentColor: Color {
+        if let rgb = accentRgb, rgb.count == 3 {
+            return Color(red: Double(rgb[0]) / 255, green: Double(rgb[1]) / 255, blue: Double(rgb[2]) / 255)
+        }
+        return isApi ? OperonPalette.warning : OperonPalette.textMuted
+    }
+}
+
+extension UsageSeverity {
+    var color: Color {
+        switch self {
+        case .danger: return OperonPalette.danger
+        case .warning: return OperonPalette.warning
+        case .stale, .normal: return OperonPalette.textMuted
+        }
+    }
+}
+
+extension OperonPalette {
+    static func usageColor(remaining: Double, stale: Bool) -> Color {
+        RemoteAccountUsageEntry.severity(remaining: remaining, stale: stale).color
     }
 }
