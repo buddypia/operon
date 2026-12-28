@@ -58735,7 +58735,7 @@ pub(crate) fn settings_has_five_sections() {
 pub(crate) fn every_setting_is_in_one_section() {
     let root = temporary_directory("settings-sections");
     let mut app = test_app(root.join("store-v2.json"));
-    let expected: [(&str, SettingsSection); 12] = [
+    let expected: [(&str, SettingsSection); 13] = [
         (tr("テーマ"), SettingsSection::Appearance),
         (
             tr("ターミナルとコードのフォント"),
@@ -58757,6 +58757,7 @@ pub(crate) fn every_setting_is_in_one_section() {
             SettingsSection::Notifications,
         ),
         (tr("データフォルダを表示"), SettingsSection::Data),
+        (tr("セッションの自動整理"), SettingsSection::Data),
         (tr("tmux をスキャン"), SettingsSection::Data),
         (tr("キー割り当てファイルを開く"), SettingsSection::Keys),
         (
@@ -143054,6 +143055,396 @@ fn remote_421_refresh_usage_allowed_in_read_only() {
     assert_eq!(result, Ok(None));
     assert!(app.last_plan_poll.is_none());
     fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_stops_idle_cli_archived_and_plain_terminal_sessions() {
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-targets");
+    let day = 24 * 60 * 60;
+    app.tools.tmux = true;
+    app.auto_cleanup.idle_stop_hours = 24;
+
+    // CLI agent idle via meter timestamp, plus an older plain terminal via window_activity.
+    let plain_id = Uuid::new_v4();
+    let mut plain = app.store.sessions[0].clone();
+    plain.id = plain_id;
+    plain.name = "plain-shell".into();
+    plain.agent = "terminal".into();
+    plain.tmux_name = "operon-plain-423".into();
+    plain.native_session_id = None;
+    plain.origin = Some(SessionOrigin::PlainTerminal);
+    app.store.sessions.push(plain);
+    app.session_last_output.insert(plain_id, at - 2 * day);
+
+    // An archived custom session without native_session_id is still eligible when idle.
+    let archived_id = Uuid::new_v4();
+    let mut archived = app.store.sessions[0].clone();
+    archived.id = archived_id;
+    archived.name = "archived-custom".into();
+    archived.agent = "custom".into();
+    archived.tmux_name = "operon-arch-423".into();
+    archived.native_session_id = None;
+    app.store.sessions.push(archived);
+    working_278_settle(&mut app, archived_id, AgentActivity::Idle);
+    app.workspace_seen_sessions.insert(archived_id);
+    app.session_last_output.insert(archived_id, at - day);
+
+    // A NotStarted CLI session without native_session_id is eligible via window_activity.
+    let not_started_id = Uuid::new_v4();
+    let mut not_started = app.store.sessions[0].clone();
+    not_started.id = not_started_id;
+    not_started.name = "not-started".into();
+    not_started.tmux_name = "operon-ns-423".into();
+    not_started.native_session_id = None;
+    app.store.sessions.push(not_started);
+    working_278_settle(&mut app, not_started_id, AgentActivity::Idle);
+    app.awaiting_first_request.insert(not_started_id);
+    app.session_last_output
+        .insert(not_started_id, at - day - 60);
+
+    // First = -3d, second = -2d, not_started = -1d60s, archived = -1d.
+    let (cli, plain_targets) = app.auto_idle_stop_candidates(at);
+    assert_eq!(cli, vec![first, second, not_started_id, archived_id]);
+    assert_eq!(
+        plain_targets,
+        vec![(plain_id, "operon-plain-423".to_owned())]
+    );
+
+    // Exact boundary: 1 second short of threshold must NOT qualify.
+    idle_392_answered(&mut app, first, Some(at - day + 1));
+    app.session_last_output.insert(plain_id, at - day + 1);
+    let (cli, plain_targets) = app.auto_idle_stop_candidates(at);
+    assert!(!cli.contains(&first));
+    assert!(plain_targets.is_empty());
+
+    // Exact threshold qualifies.
+    idle_392_answered(&mut app, first, Some(at - day));
+    app.session_last_output.insert(plain_id, at - day);
+    let (cli, plain_targets) = app.auto_idle_stop_candidates(at);
+    assert!(cli.contains(&first));
+    assert_eq!(plain_targets.len(), 1);
+
+    // Plain terminal not in Running status (e.g. Starting) is skipped.
+    if let Some(s) = app.store.sessions.iter_mut().find(|s| s.id == plain_id) {
+        s.status = SessionStatus::Starting;
+    }
+    assert!(app.auto_idle_stop_candidates(at).1.is_empty());
+    if let Some(s) = app.store.sessions.iter_mut().find(|s| s.id == plain_id) {
+        s.status = SessionStatus::Active;
+    }
+
+    // Disabling auto-stop (0) returns empty.
+    app.auto_cleanup.idle_stop_hours = 0;
+    assert_eq!(app.auto_idle_stop_candidates(at), (Vec::new(), Vec::new()));
+
+    // Verify a plain terminal whose window_activity became fresh during probe is skipped.
+    app.auto_cleanup.idle_stop_hours = 24;
+    app.session_last_output.insert(plain_id, at);
+    app.finish_auto_idle_terminal_probe(vec![plain_id], at);
+    assert!(!app.cancellation_pending(plain_id));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_protects_active_pinned_port_dependent_and_open_custom() {
+    type Change = fn(&mut OperonApp, Uuid);
+    let cases: [(&str, Change); 9] = [
+        ("working", |app, id| {
+            working_278_settle(app, id, AgentActivity::Working);
+        }),
+        ("awaiting-input", |app, id| {
+            working_278_settle(app, id, AgentActivity::AwaitingInput);
+        }),
+        ("unread", |app, id| {
+            app.unread_sessions.insert(id);
+        }),
+        ("pinned", |app, id| {
+            app.session_arrangement.pinned.push(id);
+        }),
+        ("setup", |app, id| {
+            app.setup_sessions.insert(id);
+        }),
+        ("queued-dependent", |app, id| {
+            let mut waiting = app.store.sessions[0].clone();
+            waiting.id = Uuid::new_v4();
+            waiting.status = SessionStatus::Queued;
+            waiting.depends_on = vec![id];
+            app.store.sessions.push(waiting);
+        }),
+        ("owning-port", |app, _| {
+            let folder = app.store.projects[0].path.join("served-423");
+            app.store.sessions[0].worktree_path = Some(folder.clone());
+            let project_id = app.store.sessions[0].project_id;
+            app.listening_ports.push(AttributedPort {
+                port: port_262(200, "vite", 5173),
+                directory: Some(folder.clone()),
+                root: Some(Arc::new(PortRoot {
+                    path: folder.clone(),
+                    spellings: vec![folder],
+                    project_id,
+                    label: String::new(),
+                })),
+                process: None,
+            });
+        }),
+        ("open-custom-without-native-id", |app, id| {
+            if let Some(session) = app.store.sessions.iter_mut().find(|s| s.id == id) {
+                session.agent = "custom".into();
+                session.native_session_id = None;
+            }
+            app.workspace.open(WorkspaceTab::Session(id));
+            app.workspace_seen_sessions.insert(id);
+        }),
+        ("stopping", |app, id| {
+            app.background_tasks.insert(BackgroundKey::SessionStop(id));
+        }),
+    ];
+    for (name, change) in cases {
+        let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-protect");
+        app.tools.tmux = true;
+        change(&mut app, first);
+        let (cli, plain) = app.auto_idle_stop_candidates(at);
+        assert_eq!(cli, vec![second], "{name}");
+        assert!(plain.is_empty(), "{name}");
+        fs::remove_dir_all(&root).ok();
+    }
+    // Before first port scan, nobody is eligible.
+    let (root, mut app, _, _, at) = idle_392_app("auto-cleanup-423-no-ports");
+    app.tools.tmux = true;
+    app.ports_scanned_at = None;
+    assert_eq!(app.auto_idle_stop_candidates(at), (Vec::new(), Vec::new()));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_finish_auto_stop_records_cancelled_closes_tab_and_ended_at() {
+    let (root, mut app, first, second, _) = idle_392_app("auto-cleanup-423-finish");
+    app.workspace.open(WorkspaceTab::Session(first));
+    app.workspace.open(WorkspaceTab::Session(second));
+    app.unread_sessions.insert(first);
+    app.store.pending_cancellations.push(first);
+    app.store.pending_cancellations.push(second);
+
+    app.finish_auto_idle_stop(vec![(first, Ok(())), (second, Err("still alive".into()))]);
+
+    let s_first = app.store.sessions.iter().find(|s| s.id == first).unwrap();
+    let s_second = app.store.sessions.iter().find(|s| s.id == second).unwrap();
+    assert_eq!(s_first.status, SessionStatus::Cancelled);
+    assert_eq!(s_second.status, SessionStatus::Active);
+    assert!(!app.cancellation_pending(first));
+    assert!(app.cancellation_pending(second));
+    assert!(!app.session_has_a_tab(first));
+    assert!(!app.unread_sessions.contains(&first));
+    assert!(app.auto_cleanup.ended_at.contains_key(&first));
+    assert!(!app.auto_cleanup.ended_at.contains_key(&second));
+    assert!(app.notice.is_some());
+
+    let (reloaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&app.data_file);
+    assert!(aside.is_none());
+    assert!(reloaded.ended_at.contains_key(&first));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_prunes_expired_ended_sessions_and_cleans_tabs_and_caches() {
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-prune");
+    let day = 24 * 60 * 60;
+    app.auto_cleanup.prune_ended_days = 7;
+
+    // `first` ended 8 days ago; `second` ended 6 days ago (kept).
+    if let Some(s) = app.store.sessions.iter_mut().find(|s| s.id == first) {
+        s.status = SessionStatus::Exited;
+    }
+    if let Some(s) = app.store.sessions.iter_mut().find(|s| s.id == second) {
+        s.status = SessionStatus::Failed;
+    }
+    app.auto_cleanup.ended_at.insert(first, at - 8 * day);
+    app.auto_cleanup.ended_at.insert(second, at - 6 * day);
+
+    // Populate tabs, closed_tabs, caches, arrangement, and account mapping for `first`.
+    app.workspace.open(WorkspaceTab::Session(first));
+    app.closed_tabs.push(WorkspaceTab::Session(first));
+    app.workspace_seen_sessions.insert(first);
+    app.session_last_output.insert(first, at - 8 * day);
+    app.session_arrangement.sessions.push(first);
+    app.accounts.sessions.push(SessionAccount {
+        session: first,
+        account: Uuid::new_v4(),
+    });
+    app.accounts.accounts.push(AgentAccount {
+        id: app.accounts.sessions[0].account,
+        agent: "claude".into(),
+        name: "work".into(),
+        path: root.join("acct"),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::None,
+    });
+
+    // When disabled (0), nothing is pruned.
+    app.auto_cleanup.prune_ended_days = 0;
+    assert_eq!(app.prune_expired_ended_sessions(at), 0);
+    assert!(app.store.sessions.iter().any(|s| s.id == first));
+
+    // Legacy ended session without recorded `ended_at` uses launched_at / meter fallback.
+    let legacy_id = Uuid::new_v4();
+    let mut legacy = app.store.sessions[0].clone();
+    legacy.id = legacy_id;
+    legacy.status = SessionStatus::Lost;
+    legacy.created_at = at - 10 * day;
+    legacy.launched_at = Some(at - 9 * day);
+    app.store.sessions.push(legacy);
+
+    // Active session must never be pruned even with old timestamps.
+    let active_id = Uuid::new_v4();
+    let mut active = app.store.sessions[0].clone();
+    active.id = active_id;
+    active.status = SessionStatus::Active;
+    active.created_at = at - 30 * day;
+    app.store.sessions.push(active);
+
+    app.auto_cleanup.prune_ended_days = 7;
+    assert_eq!(app.prune_expired_ended_sessions(at), 2);
+    assert!(!app.store.sessions.iter().any(|s| s.id == first));
+    assert!(!app.store.sessions.iter().any(|s| s.id == legacy_id));
+    assert!(app.store.sessions.iter().any(|s| s.id == second));
+    assert!(app.store.sessions.iter().any(|s| s.id == active_id));
+    assert!(!app.session_has_a_tab(first));
+    assert!(app.closed_tabs.is_empty());
+    assert!(!app.workspace_seen_sessions.contains(&first));
+    assert!(!app.session_last_output.contains_key(&first));
+    assert!(!app.meter.by_session.contains_key(&first));
+    assert!(!app.session_arrangement.sessions.contains(&first));
+    assert!(!app.accounts.sessions.iter().any(|r| r.session == first));
+    assert!(!app.auto_cleanup.ended_at.contains_key(&first));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_prune_protects_pinned_selected_dependent_and_relaunching() {
+    type Change = fn(&mut OperonApp, Uuid);
+    let cases: [(&str, Change); 6] = [
+        ("pinned", |app, id| {
+            app.session_arrangement.pinned.push(id);
+        }),
+        ("selected", |app, id| {
+            app.selected_session = Some(id);
+        }),
+        ("pending-cancel", |app, id| {
+            app.store.pending_cancellations.push(id);
+        }),
+        ("relaunch-candidate", |app, id| {
+            app.relaunch_candidates.insert(id);
+        }),
+        ("terminal-close-running", |app, id| {
+            app.background_tasks
+                .insert(BackgroundKey::TerminalClose(id));
+        }),
+        ("queued-dependent", |app, id| {
+            let mut waiting = app.store.sessions[0].clone();
+            waiting.id = Uuid::new_v4();
+            waiting.status = SessionStatus::Queued;
+            waiting.depends_on = vec![id];
+            app.store.sessions.push(waiting);
+        }),
+    ];
+    let day = 24 * 60 * 60;
+    for (name, change) in cases {
+        let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-prune-protect");
+        app.auto_cleanup.prune_ended_days = 7;
+        for session in &mut app.store.sessions {
+            session.status = SessionStatus::Cancelled;
+            app.auto_cleanup.ended_at.insert(session.id, at - 10 * day);
+        }
+        change(&mut app, first);
+        let expired: Vec<Uuid> = app
+            .expired_ended_session_ids(at)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(expired, vec![second], "{name}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn auto_cleanup_423_settings_ui_and_sidecar_round_trip() {
+    let root = temporary_directory("auto-cleanup-423-settings");
+    let data_file = root.join("store-v2.json");
+    let mut app = test_app(data_file.clone());
+    assert_eq!(
+        app.auto_cleanup.idle_stop_hours,
+        DEFAULT_AUTO_STOP_IDLE_HOURS
+    );
+    assert_eq!(
+        app.auto_cleanup.prune_ended_days,
+        DEFAULT_AUTO_PRUNE_ENDED_DAYS
+    );
+    assert!(app.set_auto_cleanup_policy(12, 3));
+    let (loaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&data_file);
+    assert!(aside.is_none());
+    assert_eq!(loaded.idle_stop_hours, 12);
+    assert_eq!(loaded.prune_ended_days, 3);
+
+    // Reverting on save failure leaves policy unchanged and surfaces a notice.
+    let bad_root = root.join("not-a-dir");
+    fs::write(&bad_root, b"file").unwrap();
+    app.data_file = bad_root.join("store-v2.json");
+    assert!(!app.set_auto_cleanup_policy(1, 1));
+    assert_eq!(app.auto_cleanup.idle_stop_hours, 12);
+    assert_eq!(app.auto_cleanup.prune_ended_days, 3);
+    assert!(app.notice.is_some());
+    app.data_file = data_file;
+
+    // Labels and Settings → Data copy in all languages.
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let texts = settings_texts(&mut app, SettingsSection::Data);
+            assert!(texts.iter().any(|t| t == tr("セッションの自動整理")));
+            assert!(texts
+                .iter()
+                .any(|t| t == tr("使っていないセッションを自動停止")));
+            assert!(texts
+                .iter()
+                .any(|t| t == tr("終了済みセッションの記録を自動削除")));
+            assert_eq!(auto_cleanup::auto_stop_duration_label(0), tr("オフ"));
+            assert_eq!(
+                auto_cleanup::auto_stop_duration_label(72),
+                tf!("{p0}日", p0 = 3)
+            );
+            assert_eq!(auto_cleanup::auto_prune_duration_label(0), tr("オフ"));
+            assert_eq!(
+                auto_cleanup::auto_prune_duration_label(7),
+                tf!("{p0}日", p0 = 7)
+            );
+        });
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_423_observer_reports_window_activity_for_alive_panes() {
+    let id = Uuid::new_v4();
+    let expected_ts = 1_790_000_123u64;
+    let stdout =
+        format!("1\t0\t\t/dev/ttys999\t{expected_ts}\t%0:1:80x24:0:0,0:0\t/tmp\toperon-423\n");
+    let panes = tmux_panes_result(true, &stdout, "");
+    let observer = SessionObserver::default();
+    let readings = observer.observe(
+        &[PolledSession {
+            id,
+            tmux_name: "operon-423".into(),
+            agent: "terminal".into(),
+            from_terminal: true,
+            transcript: None,
+            working: false,
+        }],
+        &panes,
+    );
+    assert_eq!(readings.last_outputs, vec![(id, expected_ts)]);
 }
 
 struct PairedLoopback424 {

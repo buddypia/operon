@@ -1,0 +1,12 @@
+# Change 423's evidence.
+digest: "c24454ae9cf4cf2b"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked auto_cleanup_423_stops_idle_cli_archived_and_plain_terminal_sessions
+  - R2 empirical-test :: cargo test --locked auto_cleanup_423_protects_active_pinned_port_dependent_and_open_custom
+  - R3 empirical-test :: cargo test --locked auto_cleanup_423_finish_auto_stop_records_cancelled_closes_tab_and_ended_at
+  - R4 empirical-test :: cargo test --locked auto_cleanup_423_prunes_expired_ended_sessions_and_cleans_tabs_and_caches
+  - R5 empirical-test :: cargo test --locked auto_cleanup_423_prune_protects_pinned_selected_dependent_and_relaunching
+  - R6 empirical-test :: cargo test --locked auto_cleanup_423_settings_ui_and_sidecar_round_trip
+  - R7 empirical-test :: cargo test --locked auto_cleanup_423_observer_reports_window_activity_for_alive_panes
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/423-auto-session-cleanup/mutations.py
