@@ -122668,6 +122668,7 @@ pub(crate) fn remote_350_permission_matrix_read_only_chat_and_full_control() {
         request_id: "r4".to_owned(),
         session_id: sid,
         data: "\x03".to_owned(),
+        paste: false,
     };
     let resize = RemoteCommand::ResizeTerminal {
         request_id: "r5".to_owned(),
@@ -138305,6 +138306,155 @@ fn remote_407_icons_cannot_crowd_out_sessions() {
         .iter()
         .all(|session| !session.unread && !session.pinned));
     fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn remote_420_paste_reaches_tmux_as_bracketed_paste_and_strips_paste_end() {
+    use crate::remote::bridge::execute_remote_command;
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+
+    let sid = Uuid::new_v4();
+    let legacy: RemoteCommand = serde_json::from_str(&format!(
+        r#"{{"type":"send_raw_input","request_id":"r1","session_id":"{sid}","data":"a\nb"}}"#
+    ))
+    .unwrap();
+    assert!(matches!(
+        legacy,
+        RemoteCommand::SendRawInput { paste: false, .. }
+    ));
+
+    let pasted: RemoteCommand = serde_json::from_str(&format!(
+        r#"{{"type":"send_raw_input","request_id":"r2","session_id":"{sid}","data":"line1\nline2\u001b[201~tail","paste":true}}"#
+    ))
+    .unwrap();
+    assert!(matches!(
+        pasted,
+        RemoteCommand::SendRawInput { paste: true, .. }
+    ));
+
+    let only_end = RemoteCommand::SendRawInput {
+        request_id: "r3".to_owned(),
+        session_id: sid,
+        data: "\x1b[201~".to_owned(),
+        paste: true,
+    };
+
+    let root = temporary_directory("remote-420-paste");
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "work".to_owned(),
+        agent: "claude".to_owned(),
+        folder: root.clone(),
+        tmux_name: "op-test-paste".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let layout = RemoteLayout::default();
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut target = FakeRemoteTargetHost {
+        sent: Vec::new(),
+        resizes: Vec::new(),
+        capture_text: String::new(),
+        diff_text: None,
+    };
+
+    for denied_mode in [
+        RemotePermissionMode::ReadOnly,
+        RemotePermissionMode::ChatAndApprove,
+    ] {
+        let (events, audit) = execute_remote_command(
+            &pasted,
+            denied_mode,
+            &snapshot,
+            &layout,
+            "c1",
+            "Phone",
+            &mut subs,
+            &mut fps,
+            &mut target,
+        );
+        assert!(target.sent.is_empty());
+        assert!(audit.is_some_and(|a| !a.allowed));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, RemoteEvent::CommandResult { ok: false, .. })));
+    }
+
+    let (events, audit) = execute_remote_command(
+        &pasted,
+        RemotePermissionMode::FullControl,
+        &snapshot,
+        &layout,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(audit.is_some_and(|a| a.allowed));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert_eq!(
+        target.sent,
+        vec![(
+            "op-test-paste".to_owned(),
+            vec![TerminalInput::Paste("line1\nline2tail".to_owned())],
+        )]
+    );
+
+    target.sent.clear();
+    let (events, audit) = execute_remote_command(
+        &only_end,
+        RemotePermissionMode::FullControl,
+        &snapshot,
+        &layout,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(audit.is_some_and(|a| a.allowed));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert!(target.sent.is_empty());
+
+    let (events, audit) = execute_remote_command(
+        &legacy,
+        RemotePermissionMode::FullControl,
+        &snapshot,
+        &layout,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(audit.is_some_and(|a| a.allowed));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert_eq!(
+        target.sent,
+        vec![(
+            "op-test-paste".to_owned(),
+            vec![
+                TerminalInput::Text("a".to_owned()),
+                TerminalInput::Key("Enter".to_owned()),
+                TerminalInput::Text("b".to_owned()),
+            ],
+        )]
+    );
+
+    fs::remove_dir_all(&root).ok();
 }
 
 /// Change 410, R1: a pathless project stores an empty path, round-trips on
