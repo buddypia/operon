@@ -5130,6 +5130,53 @@ impl OperonApp {
             }
         }
         ui.add_space(18.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new(tr("セッションの自動整理")).strong());
+            ui.label(
+                RichText::new(tr(
+                    "一定時間使っていないセッションを自動停止し、古い終了済みセッションの記録を Operon から整理します。ピン留め中・作業中・サーバー稼働中のセッションは対象外で、CLI 本体の会話履歴は残ります。",
+                ))
+                .small()
+                .weak(),
+            );
+            ui.add_space(SPACE_SM);
+            let mut next_idle_hours = self.auto_cleanup.idle_stop_hours;
+            ui.horizontal(|ui| {
+                ui.label(tr("使っていないセッションを自動停止"));
+                egui::ComboBox::from_id_salt("auto-stop-idle-hours")
+                    .selected_text(auto_cleanup::auto_stop_duration_label(next_idle_hours))
+                    .show_ui(ui, |ui| {
+                        for &hours in AUTO_STOP_IDLE_HOUR_OPTIONS {
+                            ui.selectable_value(
+                                &mut next_idle_hours,
+                                hours,
+                                auto_cleanup::auto_stop_duration_label(hours),
+                            );
+                        }
+                    });
+            });
+            let mut next_prune_days = self.auto_cleanup.prune_ended_days;
+            ui.horizontal(|ui| {
+                ui.label(tr("終了済みセッションの記録を自動削除"));
+                egui::ComboBox::from_id_salt("auto-prune-ended-days")
+                    .selected_text(auto_cleanup::auto_prune_duration_label(next_prune_days))
+                    .show_ui(ui, |ui| {
+                        for &days in AUTO_PRUNE_ENDED_DAY_OPTIONS {
+                            ui.selectable_value(
+                                &mut next_prune_days,
+                                days,
+                                auto_cleanup::auto_prune_duration_label(days),
+                            );
+                        }
+                    });
+            });
+            if next_idle_hours != self.auto_cleanup.idle_stop_hours
+                || next_prune_days != self.auto_cleanup.prune_ended_days
+            {
+                self.set_auto_cleanup_policy(next_idle_hours, next_prune_days);
+            }
+        });
+        ui.add_space(18.0);
         ui.separator();
         ui.add_space(8.0);
         self.ui_model_block(ui);

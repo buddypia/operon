@@ -4,6 +4,7 @@ pub(crate) mod account_usage;
 pub(crate) mod agent_send;
 pub(crate) use agent_send::AgentSend;
 pub(crate) mod agent_snapshot;
+pub(crate) mod auto_cleanup;
 pub(crate) mod broadcast;
 pub(crate) mod column_add;
 pub(crate) use column_add::*;
@@ -186,6 +187,12 @@ pub(crate) enum BackgroundKey {
     AgentSend(Uuid),
     /// Stopping the unused sessions the person confirmed (change 392).
     IdleStop,
+    /// Automatically stopping unused idle/archived sessions (change 423).
+    AutoIdleStop,
+    /// Probing idle plain terminals before automatic stop (change 423).
+    AutoIdleTerminalProbe,
+    /// Killing leftover dead tmux panes after pruning old ended records (change 423).
+    PrunedTerminalCleanup,
 }
 
 impl BackgroundKey {
@@ -349,6 +356,9 @@ pub(crate) enum BackgroundResult {
         result: UiResult<()>,
     },
     IdleSessionsStopped(Vec<(Uuid, UiResult<()>)>),
+    AutoIdleSessionsStopped(Vec<(Uuid, UiResult<()>)>),
+    AutoIdleTerminalsProbed(Vec<Uuid>),
+    PrunedTerminalsCleaned,
     ClosedTerminalProbed {
         session_id: Uuid,
         idle: bool,
@@ -881,6 +891,12 @@ pub(crate) struct OperonApp {
     pub(crate) broadcast_sheet: Option<broadcast::BroadcastSheet>,
     /// The sheet that stops the sessions unused for a day (change 392).
     pub(crate) idle_stop_sheet: Option<idle_stop::IdleStopSheet>,
+    /// Automatic session cleanup policy and per-session end times (change 423).
+    pub(crate) auto_cleanup: auto_cleanup::AutoCleanupState,
+    pub(crate) auto_cleanup_dirty: bool,
+    pub(crate) last_auto_cleanup_check: Instant,
+    /// Latest tmux `window_activity` epoch seconds observed per session (change 423).
+    pub(crate) session_last_output: HashMap<Uuid, u64>,
     /// The in-app folder picker, while it shows (change 317).
     pub(crate) folder_picker: Option<FolderPicker>,
     /// The pathless-project creation sheet, while it shows (change 410).
@@ -1358,6 +1374,8 @@ impl OperonApp {
         set_aside.extend(aside);
         let (appearance, aside) = ProjectAppearanceRuntime::load(&data_file);
         set_aside.extend(aside);
+        let (auto_cleanup, aside) = auto_cleanup::load_auto_cleanup_reporting(&data_file);
+        set_aside.extend(aside);
         for aside in set_aside {
             notice = with_set_aside_notice(notice, &aside);
         }
@@ -1556,6 +1574,10 @@ impl OperonApp {
             remote_error: None,
             broadcast_sheet: None,
             idle_stop_sheet: None,
+            auto_cleanup,
+            auto_cleanup_dirty: false,
+            last_auto_cleanup_check: Instant::now(),
+            session_last_output: HashMap::new(),
             folder_picker: None,
             pathless_project_sheet: None,
             folder_picker_view,
@@ -2235,6 +2257,7 @@ impl OperonApp {
                     laid_out,
                 } => {
                     self.background_tasks.remove(&BackgroundKey::SessionPoll);
+                    self.apply_session_last_outputs(&readings.last_outputs);
                     self.apply_plain_terminal_cwds(&readings.pane_cwds);
                     for (session_id, obs) in readings.clis {
                         self.adopt_terminal_cli_observed(session_id, obs);
@@ -2422,6 +2445,8 @@ impl OperonApp {
                                 progress.dismissed = false;
                             }
                             if self.persist() {
+                                self.record_session_ended_now(session_id, now());
+                                self.save_auto_cleanup_if_dirty();
                                 self.notice = Some(tf!(
                                     "セッションを開始できませんでした: {error}",
                                     error = error
@@ -2489,6 +2514,8 @@ impl OperonApp {
                                 progress.dismissed = false;
                             }
                             if self.persist() {
+                                self.record_session_ended_now(session_id, now());
+                                self.save_auto_cleanup_if_dirty();
                                 self.notice = Some(tf!(
                                     "空のターミナルを開始できませんでした: {error}",
                                     error = error
@@ -2503,6 +2530,19 @@ impl OperonApp {
                 BackgroundResult::IdleSessionsStopped(results) => {
                     self.background_tasks.remove(&BackgroundKey::IdleStop);
                     self.finish_idle_stop(results);
+                }
+                BackgroundResult::AutoIdleSessionsStopped(results) => {
+                    self.background_tasks.remove(&BackgroundKey::AutoIdleStop);
+                    self.finish_auto_idle_stop(results);
+                }
+                BackgroundResult::AutoIdleTerminalsProbed(idle_ids) => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::AutoIdleTerminalProbe);
+                    self.finish_auto_idle_terminal_probe(idle_ids, now());
+                }
+                BackgroundResult::PrunedTerminalsCleaned => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::PrunedTerminalCleanup);
                 }
                 BackgroundResult::SessionStopped { session_id, result } => {
                     self.background_tasks
@@ -2525,6 +2565,8 @@ impl OperonApp {
                                 tr("セッションをキャンセルしました。"),
                                 tr("tmux セッションはキャンセルされました"),
                             );
+                            self.record_session_ended_now(session_id, now());
+                            self.save_auto_cleanup_if_dirty();
                             if remove_requested {
                                 self.remove_session_record(session_id);
                             } else {
@@ -2555,6 +2597,8 @@ impl OperonApp {
                                     tr("セッションをキャンセルしました。"),
                                     tr("tmux セッションはキャンセルされました"),
                                 );
+                                self.record_session_ended_now(session_id, now());
+                                self.save_auto_cleanup_if_dirty();
                                 if remove_requested {
                                     self.remove_session_record(session_id);
                                 } else {
@@ -4190,6 +4234,7 @@ impl OperonApp {
         let mut exited_ids = Vec::new();
         let mut failed = Vec::new();
         let mut completed_cancellations = Vec::new();
+        let mut ended_now = Vec::new();
         let mut finished_setups: Vec<(Uuid, Option<i32>)> = Vec::new();
         let mut reopen_shells = Vec::new();
         let mut relaunch = Vec::new();
@@ -4230,6 +4275,7 @@ impl OperonApp {
                     exited_looked.push(id);
                     previous_store.get_or_insert_with(|| self.store.clone());
                     completed_cancellations.push(id);
+                    ended_now.push(id);
                     self.store.sessions[idx].status = SessionStatus::Cancelled;
                     changed = true;
                 } else if observation.state == TmuxState::Alive {
@@ -4268,6 +4314,7 @@ impl OperonApp {
                     lost_looked.push(id);
                     previous_store.get_or_insert_with(|| self.store.clone());
                     completed_cancellations.push(id);
+                    ended_now.push(id);
                     self.store.sessions[idx].status = SessionStatus::Cancelled;
                     changed = true;
                 } else if observation.state == TmuxState::Alive {
@@ -4360,6 +4407,9 @@ impl OperonApp {
                 {
                     finished_setups.push((id, observation.exit_status));
                 }
+                if auto_cleanup::is_session_ended_status(&next) {
+                    ended_now.push(id);
+                }
                 session.status = next;
                 changed = true;
             }
@@ -4380,6 +4430,13 @@ impl OperonApp {
                 self.store = previous_store;
             }
             return;
+        }
+        if !ended_now.is_empty() {
+            let ended_at = now();
+            for id in ended_now {
+                self.record_session_ended_now(id, ended_at);
+            }
+            self.save_auto_cleanup_if_dirty();
         }
         for id in looked {
             self.relaunch_candidates.remove(&id);
@@ -4967,6 +5024,8 @@ impl OperonApp {
             self.store = previous_store;
             return;
         }
+        self.record_session_ended_now(session_id, now());
+        self.save_auto_cleanup_if_dirty();
         self.clear_cancelled_unread_and_close_tab(session_id);
         self.notice = Some(tr("キュー内のセッションをキャンセルしました。").into());
     }
@@ -6946,6 +7005,8 @@ impl OperonApp {
         self.terminal_capture_missing.remove(&session_id);
         self.lost_tabs_on_load.remove(&session_id);
         self.exited_tabs_on_load.remove(&session_id);
+        self.clear_session_ended_timestamp(session_id);
+        self.save_auto_cleanup_if_dirty();
         let auto_approve_workspace_prompts = self.store.auto_approve_workspace_prompts;
         // Every registered folder, the session's own first: a session moved
         // to another project still runs where it started (change 330).
@@ -7044,7 +7105,8 @@ impl OperonApp {
         if self
             .background_tasks
             .contains(&BackgroundKey::SessionStop(session_id))
-            || (self.idle_stop_running() && self.cancellation_pending(session_id))
+            || ((self.idle_stop_running() || self.auto_idle_stop_running())
+                && self.cancellation_pending(session_id))
         {
             return;
         }
@@ -7262,9 +7324,28 @@ impl OperonApp {
             self.store = previous_store;
             return;
         }
+        self.cleanup_removed_session_state(session_id);
+        self.save_auto_cleanup_if_dirty();
+        self.notice =
+            Some(tr("セッションの記録を削除しました。ファイルと worktree は残っています。").into());
+    }
+
+    pub(crate) fn cleanup_removed_session_state(&mut self, session_id: Uuid) {
+        let tab = WorkspaceTab::Session(session_id);
+        self.workspace.retain(|candidate| *candidate != tab);
+        for (tabs, selected) in self.project_workspaces.values_mut() {
+            tabs.retain(|candidate| *candidate != tab);
+            if *selected == Some(session_id) {
+                *selected = None;
+            }
+        }
+        self.closed_tabs.retain(|candidate| *candidate != tab);
+        self.workspace_seen_sessions.remove(&session_id);
         self.session_output.remove(&session_id);
+        self.session_last_output.remove(&session_id);
         self.terminal_capture_missing.remove(&session_id);
         self.explicit_output_requests.remove(&session_id);
+        self.exited_tabs_on_load.remove(&session_id);
         self.lost_tabs_on_load.remove(&session_id);
         self.terminal_layouts.remove(&session_id);
         self.terminal_incremental_layouts.remove(&session_id);
@@ -7286,9 +7367,18 @@ impl OperonApp {
         self.session_prompt_turns.remove(&session_id);
         self.remove_after_close.remove(&session_id);
         self.unread_sessions.remove(&session_id);
+        self.attention_since.remove(&session_id);
+        self.attention_order.retain(|id| *id != session_id);
+        self.working_since.remove(&session_id);
+        self.working_since_epoch.remove(&session_id);
+        self.meter.by_session.remove(&session_id);
+        self.scheduled_auto_restore.remove(&session_id);
+        self.last_auto_restore.remove(&session_id);
+        self.auto_restore_streak.remove(&session_id);
         self.hook_status.remove(&session_id);
         self.awaiting_first_request.remove(&session_id);
         self.hook_launch_tokens.remove(&session_id);
+        self.clear_session_ended_timestamp(session_id);
         if self.unread_hold == Some(session_id) {
             self.unread_hold = None;
         }
@@ -7303,8 +7393,6 @@ impl OperonApp {
         if self.terminal_path_menu.as_ref().map(|(id, _)| *id) == Some(session_id) {
             self.terminal_path_menu = None;
         }
-        self.notice =
-            Some(tr("セッションの記録を削除しました。ファイルと worktree は残っています。").into());
     }
 
     pub(crate) fn refresh_session_output(&mut self, session_id: Uuid) {
@@ -7383,6 +7471,7 @@ impl eframe::App for OperonApp {
             self.poll_sessions_when_due(focused, Instant::now());
             self.poll_meter_when_due(focused, Instant::now());
             self.poll_plan_usage_when_due(focused, Instant::now());
+            self.tick_auto_cleanup(Instant::now(), now());
         }
         ctx.request_repaint_after(self.next_wake(focused, Instant::now()));
         // A toast leaves on time even when nothing else would wake the frame.

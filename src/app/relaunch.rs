@@ -886,7 +886,13 @@ impl OperonApp {
                 session.status = SessionStatus::Lost;
             }
         }
+        let ended_at = crate::now();
+        let lost_ids: Vec<Uuid> = sessions.iter().map(|(id, _)| *id).collect();
+        for id in lost_ids {
+            self.record_session_ended_now(id, ended_at);
+        }
         let _ = self.persist();
+        self.save_auto_cleanup_if_dirty();
         let mut persistent_notice = self.store_retry_pending;
         let mut fallback_names = Vec::new();
         let (_, restored_names) =
@@ -1414,6 +1420,8 @@ impl OperonApp {
                 tr("セッションをキャンセルしました。"),
                 tr("tmux セッションはキャンセルされました"),
             );
+            self.record_session_ended_now(session_id, crate::now());
+            self.save_auto_cleanup_if_dirty();
             if !self.remove_after_close.contains(&session_id) {
                 self.clear_cancelled_unread_and_close_tab(session_id);
             }
@@ -1430,6 +1438,8 @@ impl OperonApp {
             // Rolling back to `Active` would ask for a resize or capture every
             // frame; stay `Lost` and retry the save.
             session.status = SessionStatus::Lost;
+            self.record_session_ended_now(session_id, crate::now());
+            self.save_auto_cleanup_if_dirty();
             if !self.persist() {
                 self.store_retry_pending = true;
                 self.notice = Some(tr("tmux が見つからないためセッションを停止扱いにしましたが、保存できませんでした。Operon が自動的に再試行します。").into());
