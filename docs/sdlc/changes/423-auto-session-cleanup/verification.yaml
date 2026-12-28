@@ -1,5 +1,5 @@
 # Change 423's evidence.
-digest: "ba27281fc9927a91"
+digest: "c24454ae9cf4cf2b"
 
 obligations:
   - R1 empirical-test :: cargo test --locked auto_cleanup_423_stops_idle_cli_archived_and_plain_terminal_sessions

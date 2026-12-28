@@ -20,6 +20,8 @@
 | `docs/features/session-lifecycle/spec.md` | Document automatic idle stop and ended-record pruning behavior, invariants, symbols, and tests |
 | `docs/features/settings/spec.md` | Document the 「セッションの自動整理」 controls and `auto-cleanup.json` sidecar |
 | `docs/features/status-detection/spec.md` | Document `SessionReadings::last_outputs` (`window_activity`) surfaced by `SessionObserver::observe` |
+| `docs/features/index.yaml` | Register `src/app/auto_cleanup.rs` under `session-lifecycle` |
+| `docs/features/domains.yaml` | Register `src/app/auto_cleanup.rs` in the domain module map |
 | `src/tests.rs` | Unit tests prefixed `auto_cleanup_423_` and update `every_setting_is_in_one_section` |
 
 ## Decisions
