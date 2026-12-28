@@ -11,6 +11,7 @@
 		1AA5B89D59BD6605028AD875 /* agent-icons in Resources */ = {isa = PBXBuildFile; fileRef = EBCD55E2FDA217CEC4DEF848 /* agent-icons */; };
 		1D23F86F86BE0EB653021A16 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1288A59669E78A687BE690D /* SessionView.swift */; };
 		2D053B258682ABAFF2FA880D /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47A4F73E6BAA11308CDA0DBA /* Theme.swift */; };
+		2D730EC46FEF47237E44BD3D /* AccountUsageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC4103A775B0404092BE962A /* AccountUsageViews.swift */; };
 		3BF8D891B933C0161825A8AA /* project-icons in Resources */ = {isa = PBXBuildFile; fileRef = D22405CD233369DB1D7DC042 /* project-icons */; };
 		44C2487099468B76B03AE3C0 /* WorkspaceRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06B20446FCD940B2B3EFB5FE /* WorkspaceRows.swift */; };
 		44E22C6D26CDF4195E4F32B2 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0D1A2AA31892402327134F /* KeychainStore.swift */; };
@@ -54,6 +55,7 @@
 		99D2D91B62F162A421646F86 /* terminal-mark-128.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "terminal-mark-128.png"; sourceTree = "<group>"; };
 		9C6A3646AA07578B42FEDE7B /* WorkspaceFilters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceFilters.swift; sourceTree = "<group>"; };
 		A3CA36C45A5F9AF6173C2C6B /* operon-mark-128.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "operon-mark-128.png"; sourceTree = "<group>"; };
+		AC4103A775B0404092BE962A /* AccountUsageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountUsageViews.swift; sourceTree = "<group>"; };
 		B90B49CD47CEF01EB83D5504 /* Phosphor.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Phosphor.ttf; sourceTree = "<group>"; };
 		B9D394D75CF445D2160ECB3D /* OperonRemoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperonRemoteApp.swift; sourceTree = "<group>"; };
 		C13DE4F2E564D6E9D15A87C1 /* TerminalKeyInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalKeyInput.swift; sourceTree = "<group>"; };
@@ -136,6 +138,7 @@
 		9DB6A5482144CE2B7A931234 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				AC4103A775B0404092BE962A /* AccountUsageViews.swift */,
 				71676128D31D7C05E4D0D580 /* NavigationPad.swift */,
 				E2778B8E7D10233DED2CAC29 /* OwnerLoginView.swift */,
 				963F42BCB4CC2DB56E93C4AA /* PairingView.swift */,
@@ -261,6 +264,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2D730EC46FEF47237E44BD3D /* AccountUsageViews.swift in Sources */,
 				44E22C6D26CDF4195E4F32B2 /* KeychainStore.swift in Sources */,
 				BCF5861CA72666FC0B2A8508 /* NavigationPad.swift in Sources */,
 				5699640DE8350774AC17FB48 /* OperonRemoteApp.swift in Sources */,

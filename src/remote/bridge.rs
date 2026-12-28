@@ -1382,7 +1382,8 @@ pub(crate) fn execute_remote_command_with_redaction(
         | RemoteCommand::AddProject { request_id, .. }
         | RemoteCommand::SetSessionArchived { request_id, .. }
         | RemoteCommand::StopSession { request_id, .. }
-        | RemoteCommand::RestartSession { request_id, .. } => (
+        | RemoteCommand::RestartSession { request_id, .. }
+        | RemoteCommand::RefreshUsage { request_id } => (
             vec![RemoteEvent::CommandResult {
                 request_id: request_id.clone(),
                 ok: false,
@@ -1672,6 +1673,7 @@ fn answer_workspace_request(
         RemoteWorkspaceAction::RestartSession { session_id } => {
             ("restart_session", session_id.to_string())
         }
+        RemoteWorkspaceAction::RefreshUsage => ("refresh_usage", "usage".to_owned()),
     };
     let event = match &result {
         Ok(created_id) => RemoteEvent::CommandResult {
@@ -1769,12 +1771,14 @@ pub(crate) fn snapshot_event(
             .collect(),
         launch_choices: layout.launch_choices.clone(),
         launch_models: layout.launch_models.clone(),
+        account_usage: Vec::new(),
     };
     let mut room = REMOTE_MAX_SNAPSHOT_BYTES.saturating_sub(json_len(&event));
     if let RemoteEvent::Snapshot {
         projects,
         groups,
         sessions: kept,
+        account_usage,
         ..
     } = &mut event
     {
@@ -1793,6 +1797,21 @@ pub(crate) fn snapshot_event(
                 && reserve_bytes(&mut room, r#","pinned":true"#.len());
             session.unread = layout.unread.contains(&session.id)
                 && reserve_bytes(&mut room, r#","unread":true"#.len());
+        }
+        // Account usage goes after sessions and flags so telemetry can never
+        // displace a session from the snapshot frame.
+        for entry in &layout.account_usage {
+            let overhead = if account_usage.is_empty() {
+                r#","account_usage":[]"#.len()
+            } else {
+                1
+            };
+            let size = json_len(entry).saturating_add(overhead);
+            if reserve_bytes(&mut room, size) {
+                account_usage.push(entry.clone());
+            } else {
+                break;
+            }
         }
         // Send positions as a set. A partial order would move groups past
         // their neighbours on a phone using the legacy fallback.

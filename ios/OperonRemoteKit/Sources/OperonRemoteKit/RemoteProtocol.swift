@@ -66,6 +66,8 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case restartSession(requestId: String, sessionId: String)
     /// Request the structured waiting/approval inbox across all open projects.
     case getWaitingInbox(requestId: String)
+    /// Trigger a local refresh of plan usage and token meters on the Mac host.
+    case refreshUsage(requestId: String)
     case ping(ts: UInt64)
 
     private enum CodingKeys: String, CodingKey {
@@ -163,6 +165,9 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case .getWaitingInbox(let requestId):
             try c.encode("get_waiting_inbox", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
+        case .refreshUsage(let requestId):
+            try c.encode("refresh_usage", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
         case .ping(let ts):
             try c.encode("ping", forKey: .type)
             try c.encode(ts, forKey: .ts)
@@ -253,6 +258,10 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             )
         case "get_waiting_inbox":
             self = .getWaitingInbox(
+                requestId: try c.decode(String.self, forKey: .request_id)
+            )
+        case "refresh_usage":
+            self = .refreshUsage(
                 requestId: try c.decode(String.self, forKey: .request_id)
             )
         case "ping":
@@ -426,6 +435,273 @@ public struct RemoteModelOption: Codable, Equatable, Identifiable, Hashable, Sen
     }
 }
 
+public struct RemoteUsageWindow: Codable, Equatable, Sendable {
+    public let usedTenths: UInt16
+    public let resetsAt: UInt64?
+
+    public init(usedTenths: UInt16, resetsAt: UInt64? = nil) {
+        self.usedTenths = usedTenths
+        self.resetsAt = resetsAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case usedTenths = "used_tenths"
+        case resetsAt = "resets_at"
+    }
+}
+
+public struct RemoteQuotaBucket: Codable, Equatable, Identifiable, Sendable {
+    public let key: String
+    public let label: String
+    public let pool: String?
+    public let window: RemoteUsageWindow
+
+    public var id: String { key }
+
+    public init(key: String, label: String, pool: String? = nil, window: RemoteUsageWindow) {
+        self.key = key
+        self.label = label
+        self.pool = pool
+        self.window = window
+    }
+}
+
+public struct RemoteTokenWindow: Codable, Equatable, Sendable {
+    public let calls: UInt64
+    public let inputTokens: UInt64
+    public let cachedTokens: UInt64
+    public let outputTokens: UInt64
+    public let costMilliUsd: UInt64
+
+    public static let empty = RemoteTokenWindow()
+
+    public init(
+        calls: UInt64 = 0,
+        inputTokens: UInt64 = 0,
+        cachedTokens: UInt64 = 0,
+        outputTokens: UInt64 = 0,
+        costMilliUsd: UInt64 = 0
+    ) {
+        self.calls = calls
+        self.inputTokens = inputTokens
+        self.cachedTokens = cachedTokens
+        self.outputTokens = outputTokens
+        self.costMilliUsd = costMilliUsd
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case calls
+        case inputTokens = "input_tokens"
+        case cachedTokens = "cached_tokens"
+        case outputTokens = "output_tokens"
+        case costMilliUsd = "cost_milli_usd"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        calls = try c.decodeIfPresent(UInt64.self, forKey: .calls) ?? 0
+        inputTokens = try c.decodeIfPresent(UInt64.self, forKey: .inputTokens) ?? 0
+        cachedTokens = try c.decodeIfPresent(UInt64.self, forKey: .cachedTokens) ?? 0
+        outputTokens = try c.decodeIfPresent(UInt64.self, forKey: .outputTokens) ?? 0
+        costMilliUsd = try c.decodeIfPresent(UInt64.self, forKey: .costMilliUsd) ?? 0
+    }
+}
+
+public struct RemoteProviderTokens: Codable, Equatable, Sendable {
+    public let last5h: RemoteTokenWindow
+    public let last24h: RemoteTokenWindow
+    public let last7d: RemoteTokenWindow
+
+    public init(
+        last5h: RemoteTokenWindow = .empty,
+        last24h: RemoteTokenWindow = .empty,
+        last7d: RemoteTokenWindow = .empty
+    ) {
+        self.last5h = last5h
+        self.last24h = last24h
+        self.last7d = last7d
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case last5h = "last_5h"
+        case last24h = "last_24h"
+        case last7d = "last_7d"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        last5h = try c.decodeIfPresent(RemoteTokenWindow.self, forKey: .last5h) ?? .empty
+        last24h = try c.decodeIfPresent(RemoteTokenWindow.self, forKey: .last24h) ?? .empty
+        last7d = try c.decodeIfPresent(RemoteTokenWindow.self, forKey: .last7d) ?? .empty
+    }
+}
+
+public enum RemoteCodexCredits: Codable, Equatable, Sendable {
+    case unlimited
+    case balance(milliUsd: Int64)
+    case available
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case milliUsd = "milli_usd"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .unlimited:
+            try c.encode("unlimited", forKey: .kind)
+        case .balance(let milliUsd):
+            try c.encode("balance", forKey: .kind)
+            try c.encode(milliUsd, forKey: .milliUsd)
+        case .available:
+            try c.encode("available", forKey: .kind)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "unlimited":
+            self = .unlimited
+        case "balance":
+            self = .balance(milliUsd: try c.decode(Int64.self, forKey: .milliUsd))
+        case "available":
+            self = .available
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: c,
+                debugDescription: "Unknown credits kind: \(kind)"
+            )
+        }
+    }
+}
+
+public struct RemoteAccountUsageEntry: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let agent: String
+    public let name: String
+    public let badge: String?
+    public let accentRgb: [UInt8]?
+    public let isApi: Bool
+    public let plan: String?
+    public let source: String?
+    public let recordedAt: UInt64?
+    public let fiveHour: RemoteUsageWindow?
+    public let sevenDay: RemoteUsageWindow?
+    public let buckets: [RemoteQuotaBucket]
+    public let limitReached: Bool
+    public let extraUsage: Bool?
+    public let credits: RemoteCodexCredits?
+    public let apiCostMilliUsd: UInt64?
+    public let activeSessions: Int
+    public let activeTokens: UInt64
+    public let activeCostMilliUsd: UInt64
+    public let providerTokens: RemoteProviderTokens?
+    public let reportsUsage: Bool
+    public let hasAlternative: Bool
+    public let telemetryHint: String?
+
+    public init(
+        id: String,
+        agent: String,
+        name: String,
+        badge: String? = nil,
+        accentRgb: [UInt8]? = nil,
+        isApi: Bool = false,
+        plan: String? = nil,
+        source: String? = nil,
+        recordedAt: UInt64? = nil,
+        fiveHour: RemoteUsageWindow? = nil,
+        sevenDay: RemoteUsageWindow? = nil,
+        buckets: [RemoteQuotaBucket] = [],
+        limitReached: Bool = false,
+        extraUsage: Bool? = nil,
+        credits: RemoteCodexCredits? = nil,
+        apiCostMilliUsd: UInt64? = nil,
+        activeSessions: Int = 0,
+        activeTokens: UInt64 = 0,
+        activeCostMilliUsd: UInt64 = 0,
+        providerTokens: RemoteProviderTokens? = nil,
+        reportsUsage: Bool = false,
+        hasAlternative: Bool = false,
+        telemetryHint: String? = nil
+    ) {
+        self.id = id
+        self.agent = agent
+        self.name = name
+        self.badge = badge
+        self.accentRgb = accentRgb
+        self.isApi = isApi
+        self.plan = plan
+        self.source = source
+        self.recordedAt = recordedAt
+        self.fiveHour = fiveHour
+        self.sevenDay = sevenDay
+        self.buckets = buckets
+        self.limitReached = limitReached
+        self.extraUsage = extraUsage
+        self.credits = credits
+        self.apiCostMilliUsd = apiCostMilliUsd
+        self.activeSessions = activeSessions
+        self.activeTokens = activeTokens
+        self.activeCostMilliUsd = activeCostMilliUsd
+        self.providerTokens = providerTokens
+        self.reportsUsage = reportsUsage
+        self.hasAlternative = hasAlternative
+        self.telemetryHint = telemetryHint
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, agent, name, badge, plan, source, buckets, credits
+        case accentRgb = "accent_rgb"
+        case isApi = "is_api"
+        case recordedAt = "recorded_at"
+        case fiveHour = "five_hour"
+        case sevenDay = "seven_day"
+        case limitReached = "limit_reached"
+        case extraUsage = "extra_usage"
+        case apiCostMilliUsd = "api_cost_milli_usd"
+        case activeSessions = "active_sessions"
+        case activeTokens = "active_tokens"
+        case activeCostMilliUsd = "active_cost_milli_usd"
+        case providerTokens = "provider_tokens"
+        case reportsUsage = "reports_usage"
+        case hasAlternative = "has_alternative"
+        case telemetryHint = "telemetry_hint"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        agent = try c.decode(String.self, forKey: .agent)
+        name = try c.decode(String.self, forKey: .name)
+        badge = try? c.decode(String.self, forKey: .badge)
+        let color = try? c.decode([UInt8].self, forKey: .accentRgb)
+        accentRgb = color?.count == 3 ? color : nil
+        isApi = try c.decodeIfPresent(Bool.self, forKey: .isApi) ?? false
+        plan = try? c.decode(String.self, forKey: .plan)
+        source = try? c.decode(String.self, forKey: .source)
+        recordedAt = try? c.decode(UInt64.self, forKey: .recordedAt)
+        fiveHour = try? c.decode(RemoteUsageWindow.self, forKey: .fiveHour)
+        sevenDay = try? c.decode(RemoteUsageWindow.self, forKey: .sevenDay)
+        buckets = (try? c.decode([RemoteQuotaBucket].self, forKey: .buckets)) ?? []
+        limitReached = try c.decodeIfPresent(Bool.self, forKey: .limitReached) ?? false
+        extraUsage = try? c.decode(Bool.self, forKey: .extraUsage)
+        credits = try? c.decode(RemoteCodexCredits.self, forKey: .credits)
+        apiCostMilliUsd = try? c.decode(UInt64.self, forKey: .apiCostMilliUsd)
+        activeSessions = try c.decodeIfPresent(Int.self, forKey: .activeSessions) ?? 0
+        activeTokens = try c.decodeIfPresent(UInt64.self, forKey: .activeTokens) ?? 0
+        activeCostMilliUsd = try c.decodeIfPresent(UInt64.self, forKey: .activeCostMilliUsd) ?? 0
+        providerTokens = try? c.decode(RemoteProviderTokens.self, forKey: .providerTokens)
+        reportsUsage = try c.decodeIfPresent(Bool.self, forKey: .reportsUsage) ?? false
+        hasAlternative = try c.decodeIfPresent(Bool.self, forKey: .hasAlternative) ?? false
+        telemetryHint = try? c.decode(String.self, forKey: .telemetryHint)
+    }
+}
+
 public struct ConversationPreview: Codable, Equatable, Sendable {
     public let user: String?
     public let assistant: String?
@@ -585,7 +861,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         sessions: [RemoteSessionEntry],
         groups: [RemoteGroupEntry] = [],
         launchChoices: [String] = [],
-        launchModels: [String: [RemoteModelOption]] = [:]
+        launchModels: [String: [RemoteModelOption]] = [:],
+        accountUsage: [RemoteAccountUsageEntry] = []
     )
     case sessionDetail(
         requestId: String,
@@ -630,6 +907,7 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         case groups
         case launch_choices
         case launch_models
+        case account_usage
         case created_id
         case digest
         case items
@@ -644,7 +922,7 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encode(hostName, forKey: .host_name)
             try c.encode(permissionMode, forKey: .permission_mode)
             try c.encode(protocolVersion, forKey: .protocol_version)
-        case .snapshot(let requestId, let permissionMode, let projects, let sessions, let groups, let launchChoices, let launchModels):
+        case .snapshot(let requestId, let permissionMode, let projects, let sessions, let groups, let launchChoices, let launchModels, let accountUsage):
             try c.encode("snapshot", forKey: .type)
             try c.encodeIfPresent(requestId, forKey: .request_id)
             try c.encode(permissionMode, forKey: .permission_mode)
@@ -654,6 +932,9 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encode(launchChoices, forKey: .launch_choices)
             if !launchModels.isEmpty {
                 try c.encode(launchModels, forKey: .launch_models)
+            }
+            if !accountUsage.isEmpty {
+                try c.encode(accountUsage, forKey: .account_usage)
             }
         case .sessionDetail(let requestId, let sessionId, let preview, let tail, let diffSummary):
             try c.encode("session_detail", forKey: .type)
@@ -708,7 +989,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
                 sessions: try c.decode([RemoteSessionEntry].self, forKey: .sessions),
                 groups: try c.decodeIfPresent([RemoteGroupEntry].self, forKey: .groups) ?? [],
                 launchChoices: try c.decodeIfPresent([String].self, forKey: .launch_choices) ?? [],
-                launchModels: try c.decodeIfPresent([String: [RemoteModelOption]].self, forKey: .launch_models) ?? [:]
+                launchModels: try c.decodeIfPresent([String: [RemoteModelOption]].self, forKey: .launch_models) ?? [:],
+                accountUsage: (try? c.decode([RemoteAccountUsageEntry].self, forKey: .account_usage)) ?? []
             )
         case "session_detail":
             self = .sessionDetail(

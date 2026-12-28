@@ -143,7 +143,19 @@ function renderSessions() {
     ui.attentionBanner.classList.add("hidden");
   }
 
+  const prevSelected = state.selectedSessionId;
+  const selectedEnded = Boolean(prevSelected && !state.sessions.some((s) => s.id === prevSelected));
+  if (selectedEnded) {
+    state.pendingTerminalOutput = null;
+    ui.liveTerminal.textContent = "";
+    ui.termSessionLabel.textContent = "Select a session from Sessions tab";
+    if (!ui.panelTerminal.classList.contains("hidden")) {
+      void showSessionsTab();
+    }
+  }
+
   if (state.sessions.length === 0) {
+    state.selectedSessionId = null;
     const empty = document.createElement("p");
     empty.className = "muted";
     empty.textContent = "No running agent sessions reported by Operon.";
@@ -228,6 +240,18 @@ async function selectSession(sessionId) {
   });
   if (!ui.panelTerminal.classList.contains("hidden")) {
     await subscribeTerminal(sessionId);
+  }
+}
+
+async function showSessionsTab() {
+  ui.tabSessions.classList.add("active");
+  ui.tabTerminal.classList.remove("active");
+  ui.panelSessions.classList.remove("hidden");
+  ui.panelTerminal.classList.add("hidden");
+  if (state.subscribedSessionId) {
+    const sid = state.subscribedSessionId;
+    state.subscribedSessionId = null;
+    await sendEncryptedCommand({ type: "unsubscribe_terminal", request_id: nextReqId(), session_id: sid });
   }
 }
 
@@ -555,16 +579,8 @@ function wireEvents() {
     }
   });
 
-  ui.tabSessions.addEventListener("click", async () => {
-    ui.tabSessions.classList.add("active");
-    ui.tabTerminal.classList.remove("active");
-    ui.panelSessions.classList.remove("hidden");
-    ui.panelTerminal.classList.add("hidden");
-    if (state.subscribedSessionId) {
-      const sid = state.subscribedSessionId;
-      state.subscribedSessionId = null;
-      await sendEncryptedCommand({ type: "unsubscribe_terminal", request_id: nextReqId(), session_id: sid });
-    }
+  ui.tabSessions.addEventListener("click", () => {
+    void showSessionsTab();
   });
 
   const openTerminalTab = async () => {

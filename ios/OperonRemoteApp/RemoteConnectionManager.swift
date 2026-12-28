@@ -72,6 +72,9 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var groups: [RemoteGroupEntry] = []
     @Published private(set) var launchChoices: [String] = []
     @Published private(set) var launchModels: [String: [RemoteModelOption]] = [:]
+    @Published private(set) var accountUsage: [RemoteAccountUsageEntry] = []
+    @Published private(set) var lastUsageUpdatedAt: Date?
+    @Published private(set) var isRefreshingUsage: Bool = false
     /// The subscribed session's screen, styled (change 358).
     @Published private(set) var terminalLines: [[TerminalSpan]] = []
     @Published private(set) var terminalDigest: AgentDigest?
@@ -104,6 +107,9 @@ final class RemoteConnectionManager: ObservableObject {
     private var intentionalDisconnect = false
     /// Workspace actions waiting for the host's answer, by request id.
     private var pendingResults: [String: (Result<String?, RemoteActionError>) -> Void] = [:]
+    /// Best-effort requests (like usage refresh on older Macs) whose errors
+    /// should not surface in the command error banner.
+    private var silentRequestIds: Set<String> = []
     /// Keystrokes gathered for one frame, so fast typing and pastes go as a
     /// few ordered messages rather than one per key (change 358).
     private var rawInputBuffer: (sessionId: String, data: String)?
@@ -143,7 +149,7 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func session(_ id: String) -> RemoteSessionEntry? {
-        sessions.first(where: { $0.id == id })
+        sessions.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame })
     }
 
     /// The project's sessions this phone lists: every one not archived here.
@@ -395,6 +401,26 @@ final class RemoteConnectionManager: ObservableObject {
         }
     }
 
+    func usageEntries(forAgent agent: String) -> [RemoteAccountUsageEntry] {
+        let target = AccountUsageFormat.canonicalAgentId(agent)
+        return accountUsage.filter { $0.canonicalAgent == target }
+    }
+
+    func refreshUsage() {
+        guard wsTask != nil, e2eeSession != nil else { return }
+        isRefreshingUsage = true
+        let requestId = nextReqId()
+        silentRequestIds.insert(requestId)
+        pendingResults[requestId] = { [weak self] _ in
+            guard let self else { return }
+            self.isRefreshingUsage = false
+            if self.wsTask != nil, self.e2eeSession != nil {
+                self.sendCommand(.getSnapshot(requestId: self.nextReqId()))
+            }
+        }
+        sendCommand(.refreshUsage(requestId: requestId))
+    }
+
     func forgetPairedHost() {
         cancelReconnect()
         closeCurrentSocket()
@@ -403,6 +429,9 @@ final class RemoteConnectionManager: ObservableObject {
         projects = []
         sessions = []
         groups = []
+        accountUsage = []
+        lastUsageUpdatedAt = nil
+        isRefreshingUsage = false
         selectedSessionId = nil
         sessionDetail = nil
         terminalLines = []
@@ -420,6 +449,9 @@ final class RemoteConnectionManager: ObservableObject {
     func refreshSnapshot() {
         sendCommand(.getSnapshot(requestId: nextReqId()))
         sendCommand(.getWaitingInbox(requestId: nextReqId()))
+        if phase.isOnline {
+            refreshUsage()
+        }
     }
 
     func refreshWaitingInbox() {
@@ -748,19 +780,28 @@ final class RemoteConnectionManager: ObservableObject {
                 sendCommand(.subscribeTerminal(requestId: nextReqId(), sessionId: sessionId))
             }
 
-        case .snapshot(_, let mode, let projects, let sessions, let groups, let launchChoices, let launchModels):
+        case .snapshot(_, let mode, let projects, let sessions, let groups, let launchChoices, let launchModels, let accountUsage):
             self.permissionMode = mode
             self.projects = projects
             self.sessions = sessions
             self.groups = groups
             self.launchChoices = launchChoices
             self.launchModels = launchModels
+            self.accountUsage = accountUsage
+            self.lastUsageUpdatedAt = Date()
+            self.isRefreshingUsage = false
             let liveById = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.archived) })
             pendingArchiveOverrides = pendingArchiveOverrides.filter { sessionId, wanted in
                 guard let hostArchived = liveById[sessionId] else { return false }
                 return hostArchived != wanted
             }
             recomputeArchivedSessionIds()
+            if let termId = terminalSessionId,
+               !sessions.contains(where: { $0.id.caseInsensitiveCompare(termId) == .orderedSame }) {
+                terminalSessionId = nil
+                terminalLines = []
+                terminalDigest = nil
+            }
 
         case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
             guard sessionId == selectedSessionId else { return }
@@ -783,10 +824,13 @@ final class RemoteConnectionManager: ObservableObject {
 
         case .commandResult(let requestId, let ok, let code, let message, let createdId):
             let failure = message ?? code ?? "コマンドが拒否されました"
+            let silent = silentRequestIds.remove(requestId) != nil
             if let completion = pendingResults.removeValue(forKey: requestId) {
                 completion(ok ? .success(createdId) : .failure(RemoteActionError(message: failure)))
             }
-            self.lastCommandError = ok ? nil : failure
+            if !silent {
+                self.lastCommandError = ok ? nil : failure
+            }
 
         case .pong:
             break
@@ -804,6 +848,9 @@ final class RemoteConnectionManager: ObservableObject {
             sessions = []
             projects = []
             groups = []
+            accountUsage = []
+            lastUsageUpdatedAt = nil
+            isRefreshingUsage = false
             waitingInbox = []
             terminalDigest = nil
             pendingArchiveOverrides = [:]
@@ -867,6 +914,8 @@ final class RemoteConnectionManager: ObservableObject {
     private func failPendingResults() {
         let pending = pendingResults
         pendingResults = [:]
+        silentRequestIds.removeAll()
+        isRefreshingUsage = false
         for completion in pending.values {
             completion(.failure(RemoteActionError(message: "接続が切れました")))
         }
