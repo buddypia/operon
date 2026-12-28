@@ -30,7 +30,7 @@ final class WorkspaceColumnTests: XCTestCase {
                      {"id":"t","project_id":"b","name":"T","agent":"claude","state":"working"}]}
         """#
         let event = try JSONDecoder().decode(RemoteEvent.self, from: Data(json.utf8))
-        guard case .snapshot(_, _, let projects, let sessions, let groups, _, _) = event else {
+        guard case .snapshot(_, _, let projects, let sessions, let groups, _, _, _) = event else {
             return XCTFail("Expected a snapshot")
         }
         XCTAssertEqual(projects[0].appearance?.art, "animals_fox")
@@ -66,7 +66,7 @@ final class WorkspaceColumnTests: XCTestCase {
                       "pinned":1,"unread":"no"}]}
         """
         let event = try JSONDecoder().decode(RemoteEvent.self, from: Data(json.utf8))
-        guard case .snapshot(_, _, let projects, let sessions, let groups, _, _) = event else {
+        guard case .snapshot(_, _, let projects, let sessions, let groups, _, _, _) = event else {
             return XCTFail("Expected a snapshot")
         }
         XCTAssertNil(projects.first?.appearance?.thumbnail)

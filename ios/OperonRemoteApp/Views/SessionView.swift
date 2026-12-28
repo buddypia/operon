@@ -377,17 +377,20 @@ struct SessionView: View {
     private var emptyAgentPlaceholder: some View {
         VStack(alignment: .leading, spacing: 10) {
             if session?.agent == "terminal" {
-                Label("通常のターミナルセッションです", systemImage: "terminal")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(OperonPalette.text)
+                HStack(spacing: 8) {
+                    AgentMark(agent: "terminal", size: 20)
+                    Text("通常のターミナルセッションです")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(OperonPalette.text)
                 Text("シェル操作は「ターミナル」タブで直接入力できます。")
                     .font(.footnote)
                     .foregroundStyle(OperonPalette.textMuted)
             } else {
-                Label(
-                    lines.isEmpty ? "出力を読み込んでいます…" : "構造化できる会話・承認プロンプトはまだありません",
-                    systemImage: "sparkles"
-                )
+                HStack(spacing: 8) {
+                    AgentMark(agent: session?.agent ?? "terminal", size: 20)
+                    Text(lines.isEmpty ? "出力を読み込んでいます…" : "構造化できる会話・承認プロンプトはまだありません")
+                }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(OperonPalette.text)
                 Text("エージェントへ指示を送信するか、「ターミナル」タブで生出力を確認できます。")
@@ -413,12 +416,18 @@ struct SessionView: View {
         let isUser = message.role == "user"
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Label(
-                    isUser ? "あなた" : agentLabel(session?.agent ?? "agent"),
-                    systemImage: isUser ? "person.fill" : "sparkles"
-                )
-                .font(.caption.weight(.bold))
-                .foregroundStyle(isUser ? OperonPalette.accent : OperonPalette.info)
+                if isUser {
+                    Label("あなた", systemImage: "person.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(OperonPalette.accent)
+                } else {
+                    HStack(spacing: 5) {
+                        AgentMark(agent: session?.agent ?? "", size: 16)
+                        Text(agentLabel(session?.agent ?? "agent"))
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(OperonPalette.info)
+                }
                 Spacer()
                 Button {
                     copyExpiring(message.text)

@@ -45,6 +45,7 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var creating: CreateSheet?
     @State private var showingSwitcher = false
+    @State private var usageSheetTarget: UsageSheetTarget?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var filter: WorkspaceFilter
 
@@ -56,6 +57,15 @@ struct HomeView: View {
             if !manager.phase.isOnline {
                 ConnectionBadge()
                     .listRowBackground(OperonPalette.bgWindow)
+            }
+
+            if !manager.accountUsage.isEmpty {
+                AccountUsageStrip(entries: manager.accountUsage) { selectionId in
+                    usageSheetTarget = UsageSheetTarget(selectionId: selectionId)
+                }
+                .listRowInsets(EdgeInsets(top: 8, leading: 14, bottom: 2, trailing: 14))
+                .listRowSeparator(.hidden)
+                .listRowBackground(OperonPalette.bgWindow)
             }
 
             if !open.isEmpty || filter.isActive {
@@ -183,6 +193,9 @@ struct HomeView: View {
             QuickSessionSwitcherSheet(currentSessionId: router.currentSessionId, filter: filter) { id in
                 router.path = [.session(id)]
             }
+        }
+        .sheet(item: $usageSheetTarget) { target in
+            AccountUsageSheet(initialSelectionId: target.selectionId)
         }
     }
 
@@ -531,6 +544,7 @@ struct ProjectView: View {
     @State private var launchError: String?
     @State private var pickingModelForAgent: LaunchAgentTarget?
     @State private var showingArchived = false
+    @State private var usageSheetTarget: UsageSheetTarget?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -575,13 +589,14 @@ struct ProjectView: View {
             }
 
             if manager.permissionMode.allowsFullControl {
-                Section("新しいセッション") {
+                Section {
                     if manager.launchChoices.isEmpty {
                         Text("Mac 側で起動できるエージェントがありません（tmux を確認してください）。")
                             .font(.footnote)
                             .foregroundStyle(OperonPalette.textMuted)
                     }
                     ForEach(manager.launchChoices, id: \.self) { choice in
+                        let usage = manager.usageEntries(forAgent: choice)
                         Button {
                             if agentAcceptsModel(choice) {
                                 pickingModelForAgent = LaunchAgentTarget(agent: choice)
@@ -589,12 +604,16 @@ struct ProjectView: View {
                                 launch(choice, model: nil)
                             }
                         } label: {
-                            HStack {
-                                AgentMark(agent: choice)
-                                Text(agentLabel(choice))
-                                    .foregroundStyle(OperonPalette.text)
-                                    .frame(minHeight: 44)
-                                Spacer()
+                            HStack(spacing: 10) {
+                                AgentMark(agent: choice, size: 28)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(agentLabel(choice))
+                                        .foregroundStyle(OperonPalette.text)
+                                    if !usage.isEmpty {
+                                        AgentLaunchUsageSubtitle(entries: usage)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 if launching == choice {
                                     ProgressView()
                                 } else if agentAcceptsModel(choice) {
@@ -610,6 +629,21 @@ struct ProjectView: View {
                         Text(launchError)
                             .font(.footnote)
                             .foregroundStyle(OperonPalette.danger)
+                    }
+                } header: {
+                    HStack {
+                        Text("新しいセッション")
+                        Spacer()
+                        if !manager.accountUsage.isEmpty {
+                            Button {
+                                usageSheetTarget = UsageSheetTarget(selectionId: nil)
+                            } label: {
+                                Label("プラン・使用量", systemImage: "gauge.with.dots.needle.67percent")
+                                    .font(.caption.weight(.medium))
+                                    .textCase(nil)
+                            }
+                            .foregroundStyle(OperonPalette.accent)
+                        }
                     }
                 }
             }
@@ -633,6 +667,9 @@ struct ProjectView: View {
             ) { selectedModel in
                 launch(target.agent, model: selectedModel)
             }
+        }
+        .sheet(item: $usageSheetTarget) { target in
+            AccountUsageSheet(initialSelectionId: target.selectionId)
         }
     }
 
@@ -661,6 +698,7 @@ private func agentAcceptsModel(_ agent: String) -> Bool {
 }
 
 private struct LaunchModelSheet: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
     @Environment(\.dismiss) private var dismiss
     let agent: String
     let options: [RemoteModelOption]
@@ -678,14 +716,51 @@ private struct LaunchModelSheet: View {
     }
 
     var body: some View {
+        let usage = manager.usageEntries(forAgent: agent)
         NavigationStack {
             List {
+                if !usage.isEmpty {
+                    Section("プラン・使用量") {
+                        ForEach(usage) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: AccountBadgeSymbol.systemName(for: entry.badge))
+                                        .font(.caption)
+                                        .foregroundStyle(entry.accentColor)
+                                    Text(entry.name)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(OperonPalette.text)
+                                    if entry.isApi {
+                                        Text("API")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 4))
+                                    } else if let plan = entry.plan {
+                                        Text(plan)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 4))
+                                    }
+                                }
+                                AgentLaunchUsageSubtitle(entries: [entry])
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
                 Section {
                     Button {
                         dismiss()
                         onLaunch("")
                     } label: {
-                        Label("既定（CLI に任せる）", systemImage: "sparkles")
+                        HStack(spacing: 10) {
+                            AgentMark(agent: agent, size: 20)
+                            Text("既定（CLI に任せる）")
+                                .foregroundStyle(OperonPalette.text)
+                        }
                     }
                 }
 
@@ -731,6 +806,14 @@ private struct LaunchModelSheet: View {
             .navigationTitle("\(agentLabel(agent)) のモデル")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 8) {
+                        AgentMark(agent: agent, size: 22)
+                        Text("\(agentLabel(agent)) のモデル")
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("キャンセル") { dismiss() }
                 }

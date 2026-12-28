@@ -31,11 +31,15 @@ pub(crate) struct UsageEntry {
     pub(crate) owner: UsageOwner,
     pub(crate) name: String,
     pub(crate) badge_icon: &'static str,
+    pub(crate) badge_kind: &'static str,
     pub(crate) accent: Color32,
     pub(crate) is_api: bool,
     pub(crate) api_env: Option<String>,
     /// The freshest windows and how many seconds old they are.
     pub(crate) limits: Option<(RateLimits, u64)>,
+    /// Epoch seconds when `limits` was recorded (used on the wire so age jitter
+    /// never triggers snapshot diffs).
+    pub(crate) limits_recorded_at: Option<u64>,
     pub(crate) source: Option<UsageSource>,
     pub(crate) facts: Option<PlanFacts>,
     /// Estimated cost of this account's open sessions, API accounts only.
@@ -308,32 +312,33 @@ impl OperonApp {
     /// the machine's own logins that have something to say.
     pub(crate) fn usage_entries(&self, palette: &Palette) -> Vec<UsageEntry> {
         let current = now();
-        let limits_for = |owner: &UsageOwner| -> (Option<(RateLimits, u64)>, Option<UsageSource>) {
-            let posted = self.account_limits.get(owner).map(|(limits, at)| {
-                (
-                    (limits.clone(), current.saturating_sub(*at)),
-                    UsageSource::StatusLine,
-                )
-            });
-            let filed = self.plan_facts.get(owner).and_then(|facts| {
-                Some((
+        let limits_for =
+            |owner: &UsageOwner| -> (Option<(RateLimits, u64)>, Option<UsageSource>, Option<u64>) {
+                let posted = self.account_limits.get(owner).map(|(limits, at)| {
                     (
-                        facts.limits.clone()?,
-                        current.saturating_sub(facts.read_at?),
-                    ),
-                    UsageSource::CodexLog,
-                ))
-            });
-            match (posted, filed) {
-                (Some(a), Some(b)) => {
-                    let chosen = if a.0 .1 <= b.0 .1 { a } else { b };
-                    (Some(chosen.0), Some(chosen.1))
+                        (limits.clone(), current.saturating_sub(*at)),
+                        UsageSource::StatusLine,
+                        *at,
+                    )
+                });
+                let filed = self.plan_facts.get(owner).and_then(|facts| {
+                    let read_at = facts.read_at?;
+                    Some((
+                        (facts.limits.clone()?, current.saturating_sub(read_at)),
+                        UsageSource::CodexLog,
+                        read_at,
+                    ))
+                });
+                match (posted, filed) {
+                    (Some(a), Some(b)) => {
+                        let chosen = if a.0 .1 <= b.0 .1 { a } else { b };
+                        (Some(chosen.0), Some(chosen.1), Some(chosen.2))
+                    }
+                    (Some(a), None) => (Some(a.0), Some(a.1), Some(a.2)),
+                    (None, Some(b)) => (Some(b.0), Some(b.1), Some(b.2)),
+                    (None, None) => (None, None, None),
                 }
-                (Some(a), None) => (Some(a.0), Some(a.1)),
-                (None, Some(b)) => (Some(b.0), Some(b.1)),
-                (None, None) => (None, None),
-            }
-        };
+            };
         let statusline_for = |agent: &str| {
             self.hooks_enabled
                 .then(|| {
@@ -410,15 +415,17 @@ impl OperonApp {
                     .filter_map(|session| self.meter.by_session.get(&session.id)?.cost_usd)
                     .sum::<f64>()
             });
-            let (limits, source) = limits_for(&owner);
+            let (limits, source, limits_recorded_at) = limits_for(&owner);
             let (active_sessions, active_tokens, active_cost) = active_stats(&owner);
             entries.push(UsageEntry {
                 limits,
+                limits_recorded_at,
                 source,
                 facts: self.plan_facts.get(&owner).cloned(),
                 has_alternative: logins_of(&account.agent) > 1,
                 name: account.name.clone(),
                 badge_icon: account.badge_icon(),
+                badge_kind: account.badge_wire_name(),
                 accent,
                 is_api: account.is_api(),
                 api_env: account
@@ -462,15 +469,17 @@ impl OperonApp {
         machine.sort();
         machine.dedup();
         for owner in machine {
-            let (limits, source) = limits_for(&owner);
+            let (limits, source, limits_recorded_at) = limits_for(&owner);
             let (active_sessions, active_tokens, active_cost) = active_stats(&owner);
             entries.push(UsageEntry {
                 limits,
+                limits_recorded_at,
                 source,
                 facts: self.plan_facts.get(&owner).cloned(),
                 has_alternative: logins_of(&owner.agent) > 1,
                 name: tr("この Mac のログイン").to_owned(),
                 badge_icon: icons::DESKTOP,
+                badge_kind: "desktop",
                 accent: palette.text_muted,
                 is_api: false,
                 api_env: None,
@@ -484,6 +493,141 @@ impl OperonApp {
             });
         }
         entries
+    }
+
+    /// Wire-ready snapshot of every account's plan, quotas, and local token
+    /// totals for remote clients. Uses dark-theme accents and epoch timestamps
+    /// so layout comparisons remain stable, and never emits local paths or env
+    /// var names.
+    pub(crate) fn remote_account_usage(
+        &self,
+    ) -> Vec<crate::remote::protocol::RemoteAccountUsageEntry> {
+        use crate::remote::protocol::{
+            RemoteAccountUsageEntry, RemoteCodexCredits, RemoteProviderTokens, RemoteQuotaBucket,
+            RemoteTokenWindow, RemoteUsageWindow,
+        };
+        let palette = AppTheme::Dark.palette();
+        let to_window = |w: UsageWindow| RemoteUsageWindow {
+            used_tenths: (w.used_percent.clamp(0.0, 100.0) * 10.0).round() as u16,
+            resets_at: w.resets_at,
+        };
+        let to_milli_u64 = |usd: f64| -> u64 {
+            if usd.is_finite() && usd > 0.0 {
+                (usd * 1000.0).round() as u64
+            } else {
+                0
+            }
+        };
+        let to_tokens = |t: &TokenWindowTotals| RemoteTokenWindow {
+            calls: t.calls,
+            input_tokens: t.input_tokens,
+            cached_tokens: t.cached_tokens,
+            output_tokens: t.output_tokens,
+            cost_milli_usd: to_milli_u64(t.cost_usd),
+        };
+        self.usage_entries(palette)
+            .into_iter()
+            .map(|entry| {
+                let id = match entry.owner.account {
+                    Some(account_id) => format!("{}:{account_id}", entry.owner.agent),
+                    None => format!("{}:machine", entry.owner.agent),
+                };
+                let accent_rgb = (entry.accent != palette.text_muted).then_some([
+                    entry.accent.r(),
+                    entry.accent.g(),
+                    entry.accent.b(),
+                ]);
+                let plan = entry.plan_name().map(str::to_owned);
+                let source = match entry.source {
+                    Some(UsageSource::StatusLine) => Some("statusline".to_owned()),
+                    Some(UsageSource::CodexLog) => Some("codex_log".to_owned()),
+                    None => None,
+                };
+                let (five_hour, seven_day, buckets) = match entry.limits.as_ref() {
+                    Some((limits, _)) => (
+                        limits.five_hour.map(to_window),
+                        limits.seven_day.map(to_window),
+                        limits
+                            .buckets
+                            .iter()
+                            .map(|bucket| RemoteQuotaBucket {
+                                key: bucket.key.clone(),
+                                label: bucket.label.clone(),
+                                pool: bucket.pool.clone(),
+                                window: to_window(bucket.window),
+                            })
+                            .collect(),
+                    ),
+                    None => (None, None, Vec::new()),
+                };
+                let facts = entry.facts.as_ref();
+                let limit_reached = facts.is_some_and(|f| f.limit_reached);
+                let extra_usage = facts.and_then(|f| f.extra_usage);
+                let credits = facts.and_then(|f| f.credits).map(|c| match c {
+                    CodexCredits::Unlimited => RemoteCodexCredits::Unlimited,
+                    CodexCredits::Balance(balance) => RemoteCodexCredits::Balance {
+                        milli_usd: if balance.is_finite() {
+                            (balance * 1000.0).round() as i64
+                        } else {
+                            0
+                        },
+                    },
+                    CodexCredits::Available => RemoteCodexCredits::Available,
+                });
+                let api_cost_milli_usd = entry
+                    .api_cost
+                    .filter(|c| c.is_finite() && *c > 0.0)
+                    .map(|c| (c * 1000.0).round() as u64);
+                let provider_tokens = entry.provider_tokens.as_ref().and_then(|p| {
+                    let dto = RemoteProviderTokens {
+                        last_5h: to_tokens(&p.last_5h),
+                        last_24h: to_tokens(&p.last_24h),
+                        last_7d: to_tokens(&p.last_7d),
+                    };
+                    (!dto.last_5h.is_empty() || !dto.last_24h.is_empty() || !dto.last_7d.is_empty())
+                        .then_some(dto)
+                });
+                let reports = reports_usage(&entry.owner.agent);
+                let telemetry_hint = if matches!(
+                    entry.statusline_state,
+                    Some(StatusLineInstallState::UserOwned(_))
+                ) && reports
+                {
+                    Some("statusline_user_owned".to_owned())
+                } else if !self.hooks_enabled
+                    && matches!(entry.owner.agent.as_str(), "claude" | "gemini")
+                {
+                    Some("hooks_disabled".to_owned())
+                } else {
+                    None
+                };
+                RemoteAccountUsageEntry {
+                    id,
+                    agent: entry.owner.agent,
+                    name: entry.name,
+                    badge: Some(entry.badge_kind.to_owned()),
+                    accent_rgb,
+                    is_api: entry.is_api,
+                    plan,
+                    source,
+                    recorded_at: entry.limits_recorded_at,
+                    five_hour,
+                    seven_day,
+                    buckets,
+                    limit_reached,
+                    extra_usage,
+                    credits,
+                    api_cost_milli_usd,
+                    active_sessions: entry.active_sessions,
+                    active_tokens: entry.active_tokens,
+                    active_cost_milli_usd: to_milli_u64(entry.active_cost),
+                    provider_tokens,
+                    reports_usage: reports,
+                    has_alternative: entry.has_alternative,
+                    telemetry_hint,
+                }
+            })
+            .collect()
     }
 
     /// The usage strip. Absent while no login has anything to show.

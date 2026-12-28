@@ -275,6 +275,7 @@ impl OperonApp {
                 layout.unread.insert(session.id);
             }
         }
+        layout.account_usage = self.remote_account_usage();
         layout
     }
 
@@ -492,6 +493,10 @@ impl OperonApp {
                         refused(self, tr("セッションを再起動できませんでした。"))
                     }
                 }
+            }
+            RemoteWorkspaceAction::RefreshUsage => {
+                self.trigger_usage_refresh();
+                Ok(None)
             }
         }
     }
