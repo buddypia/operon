@@ -285,6 +285,8 @@ button:disabled {
   font-size: 13px;
   white-space: pre-wrap;
   word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .terminal-pre {
@@ -300,6 +302,8 @@ button:disabled {
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .terminal-pre.compact { max-height: 180px; }

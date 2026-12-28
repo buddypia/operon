@@ -22,7 +22,7 @@
 #
 # There is no field for a finding nobody reproduced, and no verdict. A worry
 # that cannot be turned into a failing test is not evidence of anything.
-digest: "abe963857f76f811"
+digest: "91525319436c62f0"
 
 obligations:
   - F1 empirical-test :: cargo test --locked remote_418_stopped_session_leaves_snapshot_while_siblings_stay

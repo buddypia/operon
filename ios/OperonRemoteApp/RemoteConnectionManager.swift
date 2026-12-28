@@ -507,6 +507,17 @@ final class RemoteConnectionManager: ObservableObject {
         }
     }
 
+    /// Sends clipboard text as bracketed paste chunks so multi-line text does
+    /// not trigger Enter on every line break.
+    func sendPaste(_ text: String, sessionId: String) {
+        let chunks = TerminalKeys.pasteChunks(text)
+        guard !chunks.isEmpty else { return }
+        flushRawInput()
+        for chunk in chunks {
+            sendCommand(.sendRawInput(requestId: nextReqId(), sessionId: sessionId, data: chunk, paste: true))
+        }
+    }
+
     func resizeTerminal(cols: UInt16, rows: UInt16, sessionId: String) {
         sendCommand(.resizeTerminal(requestId: nextReqId(), sessionId: sessionId, cols: cols, rows: rows))
     }

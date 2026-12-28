@@ -44,10 +44,12 @@ struct SessionView: View {
     @State private var confirmRestart = false
     @State private var hasSeenSession = false
     @State private var stopping = false
-    @State private var pinchBase: Double?
     @State private var keyTaps = 0
     @State private var copiedToast: String?
     @State private var confirmSlash: SlashCommand?
+    @State private var terminalSelecting = false
+    @State private var clearTerminalSelection = 0
+    @State private var agentSelectingIds: Set<String> = []
 
     private var session: RemoteSessionEntry? { manager.session(sessionId) }
     private var compactKeyboard: Bool { heightClass == .compact && (keyboardActive || composerFocused) }
@@ -229,15 +231,16 @@ struct SessionView: View {
     /// Copies text to iOS clipboard with a 60-second expiration and local-only
     /// flag so sensitive terminal output is never synced over Handoff.
     private func copyExpiring(_ text: String, label: String = "コピーしました（60秒後に自動消去）") {
-        let expiration = Date().addingTimeInterval(60)
-        UIPasteboard.general.setItems(
-            [[UIPasteboard.typeAutomatic: text]],
-            options: [
-                .expirationDate: expiration,
-                .localOnly: true,
-            ]
-        )
+        OperonClipboard.copyExpiring(text)
         copiedToast = label
+    }
+
+    private func setAgentSelecting(_ id: String, _ selecting: Bool) {
+        if selecting {
+            agentSelectingIds.insert(id)
+        } else {
+            agentSelectingIds.remove(id)
+        }
     }
 
     // MARK: Mode selector
@@ -348,8 +351,8 @@ struct SessionView: View {
                     if messages.isEmpty && digest?.pendingPrompt == nil {
                         emptyAgentPlaceholder
                     } else {
-                        ForEach(Array(messages.enumerated()), id: \.offset) { _, msg in
-                            messageBubble(msg)
+                        ForEach(Array(messages.enumerated()), id: \.offset) { offset, msg in
+                            messageBubble(msg, id: "msg-\(offset)")
                         }
                     }
 
@@ -360,6 +363,7 @@ struct SessionView: View {
             .background(OperonPalette.bgWindow)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: digest) { _, _ in
+                guard agentSelectingIds.isEmpty else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                     proxy.scrollTo("agent-bottom", anchor: .bottom)
                 }
@@ -405,7 +409,7 @@ struct SessionView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    private func messageBubble(_ message: AgentMessage) -> some View {
+    private func messageBubble(_ message: AgentMessage, id: String) -> some View {
         let isUser = message.role == "user"
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -426,11 +430,15 @@ struct SessionView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("メッセージをコピー")
             }
-            Text(message.text)
-                .font(.callout)
-                .foregroundStyle(OperonPalette.text)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            SelectableInlineText(
+                text: message.text,
+                font: .preferredFont(forTextStyle: .callout),
+                color: UIColor(OperonPalette.text),
+                wraps: true,
+                onCopy: { copyExpiring($0) },
+                onSelectionChange: { setAgentSelecting(id, $0) }
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12)
         .background(isUser ? OperonPalette.accent.opacity(0.12) : OperonPalette.bgCard)
@@ -455,16 +463,29 @@ struct SessionView: View {
                 Spacer()
             }
 
-            Text(prompt.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(OperonPalette.text)
+            SelectableInlineText(
+                text: prompt.title,
+                font: .systemFont(
+                    ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize,
+                    weight: .semibold
+                ),
+                color: UIColor(OperonPalette.text),
+                wraps: true,
+                onCopy: { copyExpiring($0) },
+                onSelectionChange: { setAgentSelecting("prompt-title", $0) }
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if let detail = prompt.detail, !detail.isEmpty {
                 ScrollView(.horizontal, showsIndicators: true) {
-                    Text(detail)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(OperonPalette.fgTerminal)
-                        .textSelection(.enabled)
+                    SelectableInlineText(
+                        text: detail,
+                        font: .monospacedSystemFont(ofSize: 12, weight: .regular),
+                        color: UIColor(OperonPalette.fgTerminal),
+                        wraps: false,
+                        onCopy: { copyExpiring($0) },
+                        onSelectionChange: { setAgentSelecting("prompt-detail", $0) }
+                    )
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -571,6 +592,18 @@ struct SessionView: View {
                 .padding(8)
                 .frame(minHeight: 44)
                 .background(OperonPalette.bgWindow, in: RoundedRectangle(cornerRadius: 8))
+            PasteButton(payloadType: String.self) { strings in
+                let text = strings.joined(separator: "\n")
+                DispatchQueue.main.async {
+                    guard !text.isEmpty else { return }
+                    composer += text
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonBorderShape(.roundedRectangle(radius: 8))
+            .controlSize(.regular)
+            .tint(OperonPalette.bgElevated)
+            .accessibilityLabel("クリップボードから貼り付け")
             Button {
                 manager.sendPrompt(composer, sessionId: sessionId)
                 composer = ""
@@ -636,37 +669,44 @@ struct SessionView: View {
     // MARK: Raw Terminal Output
 
     private var terminal: some View {
-        Group {
-            if wrapLines {
-                followingLines
-            } else {
-                pannedLines
-            }
-        }
-        .font(.system(size: fontSize, design: .monospaced))
-        .background(OperonPalette.bgTerminal)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 12).onChanged { value in
-                if value.translation.height > abs(value.translation.width) { follow = false }
-            }
-        )
-        .simultaneousGesture(
-            MagnificationGesture()
-                .onChanged { scale in
-                    let base = pinchBase ?? fontSize
-                    pinchBase = base
-                    fontSize = min(20, max(6, base * scale))
-                }
-                .onEnded { _ in pinchBase = nil }
-        )
-        .onTapGesture {
-            if manager.permissionMode.allowsFullControl {
+        SelectableTerminalOutputView(
+            sessionId: sessionId,
+            lines: lines,
+            placeholder: session == nil ? "セッションを準備しています…" : "(出力待機中…)",
+            fontSize: fontSize,
+            wrapLines: wrapLines,
+            allowsFullControl: manager.permissionMode.allowsFullControl,
+            allowsPaste: manager.phase.isOnline && manager.permissionMode.allowsFullControl,
+            follow: $follow,
+            isSelecting: $terminalSelecting,
+            clearSelectionTrigger: clearTerminalSelection,
+            onFontSizeChange: { fontSize = $0 },
+            onTapToType: {
                 composerFocused = false
                 keyboardActive = true
+            },
+            onCopy: { copyExpiring($0) },
+            onPaste: { paste($0) }
+        )
+        .background(OperonPalette.bgTerminal)
+        .overlay(alignment: .topTrailing) {
+            if terminalSelecting {
+                Button {
+                    clearTerminalSelection += 1
+                } label: {
+                    Label("選択中 · 解除", systemImage: "xmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(OperonPalette.bgElevated.opacity(0.95), in: Capsule())
+                        .foregroundStyle(OperonPalette.text)
+                }
+                .buttonStyle(.plain)
+                .padding(10)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !follow {
+            if !follow && !terminalSelecting {
                 Button {
                     follow = true
                 } label: {
@@ -678,74 +718,6 @@ struct SessionView: View {
                 .padding(10)
             }
         }
-    }
-
-    private var pannedLines: some View {
-        GeometryReader { viewport in
-            ScrollView(.horizontal) {
-                Text(attributed(TerminalText.widestLine(lines)))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 8)
-                    .hidden()
-                    .frame(minWidth: viewport.size.width, maxHeight: .infinity, alignment: .topLeading)
-                    .overlay { followingLines }
-            }
-        }
-    }
-
-    private var followingLines: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if lines.isEmpty {
-                        Text(session == nil ? "セッションを準備しています…" : "(出力待機中…)")
-                            .foregroundStyle(OperonPalette.textMuted)
-                    }
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        Text(attributed(line))
-                            .lineLimit(wrapLines ? nil : 1)
-                            .fixedSize(horizontal: !wrapLines, vertical: true)
-                            .frame(maxWidth: wrapLines ? .infinity : nil, alignment: .leading)
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
-                }
-                .foregroundStyle(OperonPalette.fgTerminal)
-                .textSelection(.enabled)
-                .padding(8)
-            }
-            .onChange(of: manager.terminalLines) { _, _ in
-                if follow { proxy.scrollTo("bottom") }
-            }
-            .onChange(of: follow) { _, following in
-                if following { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo("bottom") } }
-            }
-            .onAppear { proxy.scrollTo("bottom") }
-        }
-    }
-
-    private func attributed(_ line: [TerminalSpan]) -> AttributedString {
-        var result = AttributedString()
-        if line.isEmpty { return AttributedString(" ") }
-        for span in line {
-            var piece = AttributedString(span.text)
-            let style = span.style
-            var fg = style.foreground.map(terminalColor) ?? OperonPalette.fgTerminal
-            var bg = style.background.map(terminalColor)
-            if style.inverse {
-                let swapped = bg ?? OperonPalette.bgTerminal
-                bg = fg
-                fg = swapped
-            }
-            piece.foregroundColor = style.dim ? fg.opacity(0.6) : fg
-            if let bg { piece.backgroundColor = bg }
-            if style.bold {
-                piece.font = .system(size: fontSize, weight: .bold, design: .monospaced)
-            }
-            if style.underline { piece.underlineStyle = .single }
-            result += piece
-        }
-        return result
     }
 
     // MARK: Raw Terminal Input
@@ -801,9 +773,11 @@ struct SessionView: View {
                         .accessibilityLabel("送信して Enter")
                     }
                 }
-                TerminalKeyInput(isActive: $keyboardActive) { text in
-                    type(text)
-                }
+                TerminalKeyInput(
+                    isActive: $keyboardActive,
+                    onInput: { text in type(text) },
+                    onPaste: { text in paste(text) }
+                )
                 .frame(width: 1, height: 1)
                 .opacity(0.01)
             }
@@ -962,8 +936,9 @@ struct SessionView: View {
     }
 
     private func paste(_ text: String) {
+        guard !text.isEmpty else { return }
         follow = true
-        manager.sendRawInput(TerminalKeys.pasted(text), sessionId: sessionId)
+        manager.sendPaste(text, sessionId: sessionId)
     }
 
     private func type(_ text: String) {
@@ -1071,6 +1046,15 @@ struct SessionView: View {
                     Label("出力をコピー（60秒消去）", systemImage: "doc.on.doc")
                 }
                 .disabled(lines.isEmpty)
+                if manager.phase.isOnline, manager.permissionMode.allowsFullControl {
+                    Button {
+                        if let text = UIPasteboard.general.string, !text.isEmpty {
+                            paste(text)
+                        }
+                    } label: {
+                        Label("クリップボードを貼り付け", systemImage: "doc.on.clipboard")
+                    }
+                }
                 Toggle(isOn: $wrapLines) {
                     Label("行を折り返す", systemImage: "text.word.spacing")
                 }
@@ -1182,6 +1166,7 @@ private struct SessionTabs: View {
 struct SessionDetailSheet: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
     @Environment(\.dismiss) private var dismiss
+    @State private var copiedToast: String?
     let sessionId: String
 
     var body: some View {
@@ -1191,20 +1176,37 @@ struct SessionDetailSheet: View {
                     let detail = manager.sessionDetail?.sessionId == sessionId ? manager.sessionDetail : nil
                     if let preview = detail?.preview {
                         if let user = preview.user, !user.isEmpty {
-                            Text("User: \(user)").foregroundStyle(OperonPalette.info)
+                            SelectableInlineText(
+                                text: "User: \(user)",
+                                font: .preferredFont(forTextStyle: .callout),
+                                color: UIColor(OperonPalette.info),
+                                wraps: true,
+                                onCopy: { copyExpiring($0) }
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if let assistant = preview.assistant, !assistant.isEmpty {
-                            Text("Assistant: \(assistant)")
+                            SelectableInlineText(
+                                text: "Assistant: \(assistant)",
+                                font: .preferredFont(forTextStyle: .callout),
+                                color: UIColor(OperonPalette.text),
+                                wraps: true,
+                                onCopy: { copyExpiring($0) }
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     if let diff = detail?.diffSummary, !diff.isEmpty {
                         Text("Git diff")
                             .font(.headline)
                         ScrollView(.horizontal) {
-                            Text(diff)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(OperonPalette.fgTerminal)
-                                .textSelection(.enabled)
+                            SelectableInlineText(
+                                text: diff,
+                                font: .monospacedSystemFont(ofSize: 11, weight: .regular),
+                                color: UIColor(OperonPalette.fgTerminal),
+                                wraps: false,
+                                onCopy: { copyExpiring($0) }
+                            )
                         }
                         .padding(8)
                         .background(OperonPalette.bgTerminal)
@@ -1222,6 +1224,23 @@ struct SessionDetailSheet: View {
             }
             .navigationTitle("会話と差分")
             .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .top) {
+                if let copiedToast {
+                    Label(copiedToast, systemImage: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(OperonPalette.bgElevated, in: Capsule())
+                        .foregroundStyle(OperonPalette.text)
+                        .padding(.top, 12)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                        .task(id: copiedToast) {
+                            try? await Task.sleep(nanoseconds: 2_200_000_000)
+                            if !Task.isCancelled { self.copiedToast = nil }
+                        }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("閉じる") { dismiss() }
@@ -1229,5 +1248,10 @@ struct SessionDetailSheet: View {
             }
         }
         .onAppear { manager.selectSession(sessionId) }
+    }
+
+    private func copyExpiring(_ text: String) {
+        OperonClipboard.copyExpiring(text)
+        copiedToast = "コピーしました（60秒後に自動消去）"
     }
 }
