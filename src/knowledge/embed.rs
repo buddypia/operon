@@ -30,8 +30,33 @@ pub(crate) fn classification_input(text: &str) -> String {
 }
 
 /// Cosine of two vectors the embedder already normalised.
+/// Explicitly unrolled 8-lane accumulation lets LLVM emit paired 128-bit SIMD
+/// FMA chains without inner-loop overhead in debug or release builds.
+#[inline]
 pub(crate) fn cosine(left: &[f32], right: &[f32]) -> f32 {
-    left.iter().zip(right).map(|(a, b)| a * b).sum()
+    let len = left.len().min(right.len());
+    let mut s0 = 0.0_f32;
+    let mut s1 = 0.0_f32;
+    let mut s2 = 0.0_f32;
+    let mut s3 = 0.0_f32;
+    let mut s4 = 0.0_f32;
+    let mut s5 = 0.0_f32;
+    let mut s6 = 0.0_f32;
+    let mut s7 = 0.0_f32;
+    let (left_chunks, left_tail) = left[..len].as_chunks::<8>();
+    let (right_chunks, right_tail) = right[..len].as_chunks::<8>();
+    for (a, b) in left_chunks.iter().zip(right_chunks) {
+        s0 += a[0] * b[0];
+        s1 += a[1] * b[1];
+        s2 += a[2] * b[2];
+        s3 += a[3] * b[3];
+        s4 += a[4] * b[4];
+        s5 += a[5] * b[5];
+        s6 += a[6] * b[6];
+        s7 += a[7] * b[7];
+    }
+    let tail: f32 = left_tail.iter().zip(right_tail).map(|(a, b)| a * b).sum();
+    (s0 + s4) + (s1 + s5) + (s2 + s6) + (s3 + s7) + tail
 }
 
 pub(crate) fn normalised(vector: &[f32]) -> Vec<f32> {
@@ -52,18 +77,40 @@ pub(crate) fn vector_to_blob(vector: &[f32]) -> Vec<u8> {
 
 /// Cosine of a normalised query vector against a stored little-endian `f32`
 /// vector blob without allocating a `Vec<f32>`.
+/// Explicitly unrolled 8-lane accumulation matches `cosine` and saturates SIMD FMA.
+#[inline]
 pub(crate) fn cosine_blob(query: &[f32], blob: &[u8]) -> Option<f32> {
     if blob.len() != EMBEDDING_DIMENSIONS * 4 || query.len() != EMBEDDING_DIMENSIONS {
         return None;
     }
-    let (chunks, _) = blob.as_chunks::<4>();
-    Some(
-        chunks
-            .iter()
-            .zip(query)
-            .map(|(bytes, &value)| f32::from_le_bytes(*bytes) * value)
-            .sum(),
-    )
+    let mut s0 = 0.0_f32;
+    let mut s1 = 0.0_f32;
+    let mut s2 = 0.0_f32;
+    let mut s3 = 0.0_f32;
+    let mut s4 = 0.0_f32;
+    let mut s5 = 0.0_f32;
+    let mut s6 = 0.0_f32;
+    let mut s7 = 0.0_f32;
+    let (blob_chunks, blob_tail) = blob.as_chunks::<32>();
+    let (query_chunks, query_tail) = query.as_chunks::<8>();
+    for (b, q) in blob_chunks.iter().zip(query_chunks) {
+        s0 += f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * q[0];
+        s1 += f32::from_le_bytes([b[4], b[5], b[6], b[7]]) * q[1];
+        s2 += f32::from_le_bytes([b[8], b[9], b[10], b[11]]) * q[2];
+        s3 += f32::from_le_bytes([b[12], b[13], b[14], b[15]]) * q[3];
+        s4 += f32::from_le_bytes([b[16], b[17], b[18], b[19]]) * q[4];
+        s5 += f32::from_le_bytes([b[20], b[21], b[22], b[23]]) * q[5];
+        s6 += f32::from_le_bytes([b[24], b[25], b[26], b[27]]) * q[6];
+        s7 += f32::from_le_bytes([b[28], b[29], b[30], b[31]]) * q[7];
+    }
+    let tail: f32 = blob_tail
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(query_tail)
+        .map(|(bytes, &value)| f32::from_le_bytes(*bytes) * value)
+        .sum();
+    Some((s0 + s4) + (s1 + s5) + (s2 + s6) + (s3 + s7) + tail)
 }
 
 pub(crate) fn vector_from_blob(blob: &[u8]) -> Option<Vec<f32>> {

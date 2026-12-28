@@ -181,13 +181,28 @@ pub(crate) struct TmuxPanes {
 }
 
 /// The panes of one session's current window.
-#[derive(Default)]
 struct SessionPanes {
     /// `pane_dead\tpane_dead_status` of each.
     dead: Vec<String>,
+    /// Precomputed observation across `dead` so repeated lookups avoid re-parsing.
+    observation: TmuxObservation,
     /// The first pane's terminal device.
     device: String,
     mark: PaneMark,
+}
+
+impl Default for SessionPanes {
+    fn default() -> Self {
+        Self {
+            dead: Vec::new(),
+            observation: TmuxObservation {
+                state: TmuxState::Gone,
+                exit_status: None,
+            },
+            device: String::new(),
+            mark: PaneMark::default(),
+        }
+    }
 }
 
 /// Everything the listing says that moves when a window's screen does (change
@@ -254,6 +269,9 @@ pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> Tm
         entry.mark.shape.push_str(shape);
         entry.mark.shape.push(' ');
     }
+    for panes in sessions.values_mut() {
+        panes.observation = parse_tmux_observation_lines(panes.dead.iter().map(String::as_str));
+    }
     TmuxPanes {
         sessions,
         failed: None,
@@ -279,7 +297,7 @@ impl TmuxPanes {
             };
         }
         match self.sessions.get(name) {
-            Some(panes) => parse_tmux_observation_lines(panes.dead.iter().map(String::as_str)),
+            Some(panes) => panes.observation,
             None => TmuxObservation {
                 state: TmuxState::Gone,
                 exit_status: None,
@@ -414,39 +432,73 @@ pub(crate) fn split_by_device(listing: &str) -> HashMap<String, String> {
 
 /// Parses macOS `ps -o time=` strings (`M:SS.CC`, `H:MM:SS`, `D-HH:MM:SS`, or
 /// `M:SS`) into cumulative CPU centiseconds.
+#[inline]
 pub(crate) fn parse_ps_cpu_centis(raw: &str) -> Option<u64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let bytes = raw.trim().as_bytes();
+    if bytes.is_empty() {
         return None;
     }
-    let (days, rest) = match trimmed.split_once('-') {
-        Some((d, r)) => (d.parse::<u64>().ok()?, r),
-        None => (0, trimmed),
-    };
-    let (first, after_first) = rest.split_once(':')?;
-    let (hours, minutes, secs_raw) = match after_first.split_once(':') {
-        Some((m, s)) => {
-            if s.contains(':') {
+    #[inline]
+    fn parse_u64_ascii(b: &[u8]) -> Option<u64> {
+        if b.is_empty() {
+            return None;
+        }
+        let mut acc: u64 = 0;
+        for &ch in b {
+            let d = ch.wrapping_sub(b'0');
+            if d > 9 {
                 return None;
             }
-            (first.parse::<u64>().ok()?, m.parse::<u64>().ok()?, s)
+            acc = acc.checked_mul(10)?.checked_add(u64::from(d))?;
         }
-        None => (0u64, first.parse::<u64>().ok()?, after_first),
+        Some(acc)
+    }
+    let (days, rest) = match bytes.iter().position(|&b| b == b'-') {
+        Some(pos) => (parse_u64_ascii(&bytes[..pos])?, &bytes[pos + 1..]),
+        None => (0, bytes),
     };
-    let (secs, centis) = match secs_raw.split_once('.') {
-        Some((s, frac)) => {
-            let secs = s.parse::<u64>().ok()?;
-            let mut chars = frac.chars();
-            let centis = match (chars.next(), chars.next()) {
-                (None, _) => 0,
-                (Some(d1), None) => u64::from(d1.to_digit(10)?) * 10,
-                (Some(d1), Some(d2)) => {
-                    u64::from(d1.to_digit(10)?) * 10 + u64::from(d2.to_digit(10)?)
+    let c1 = rest.iter().position(|&b| b == b':')?;
+    let first = &rest[..c1];
+    let after_first = &rest[c1 + 1..];
+    let (hours, minutes, secs_raw) = match after_first.iter().position(|&b| b == b':') {
+        Some(c2) => {
+            let s = &after_first[c2 + 1..];
+            if s.contains(&b':') {
+                return None;
+            }
+            (
+                parse_u64_ascii(first)?,
+                parse_u64_ascii(&after_first[..c2])?,
+                s,
+            )
+        }
+        None => (0u64, parse_u64_ascii(first)?, after_first),
+    };
+    let (secs, centis) = match secs_raw.iter().position(|&b| b == b'.') {
+        Some(dot) => {
+            let secs = parse_u64_ascii(&secs_raw[..dot])?;
+            let frac = &secs_raw[dot + 1..];
+            let centis = match frac {
+                [] => 0,
+                [d1] => {
+                    let v1 = d1.wrapping_sub(b'0');
+                    if v1 > 9 {
+                        return None;
+                    }
+                    u64::from(v1) * 10
+                }
+                [d1, d2, ..] => {
+                    let v1 = d1.wrapping_sub(b'0');
+                    let v2 = d2.wrapping_sub(b'0');
+                    if v1 > 9 || v2 > 9 {
+                        return None;
+                    }
+                    u64::from(v1) * 10 + u64::from(v2)
                 }
             };
             (secs, centis)
         }
-        None => (secs_raw.parse::<u64>().ok()?, 0),
+        None => (parse_u64_ascii(secs_raw)?, 0),
     };
     let total_secs = days
         .checked_mul(86_400)?
