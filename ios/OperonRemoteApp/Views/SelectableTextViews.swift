@@ -108,6 +108,7 @@ final class TerminalSelectableTextView: UITextView {
         isEditable = false
         isSelectable = true
         isScrollEnabled = true
+        alwaysBounceVertical = true
         backgroundColor = UIColor(OperonPalette.bgTerminal)
         tintColor = UIColor(OperonPalette.accent)
         indicatorStyle = .white
@@ -201,6 +202,8 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
     let wrapLines: Bool
     let allowsFullControl: Bool
     let allowsPaste: Bool
+    let isAlternateScreen: Bool
+    let canRemoteScroll: Bool
     @Binding var follow: Bool
     @Binding var isSelecting: Bool
     let clearSelectionTrigger: Int
@@ -208,6 +211,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
     let onTapToType: () -> Void
     let onCopy: (String) -> Void
     let onPaste: (String) -> Void
+    let onRemoteScroll: (Int16) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -280,12 +284,19 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
 
         if sessionId != coordinator.lastSessionId {
             coordinator.lastSessionId = sessionId
+            coordinator.lastAlternateScreen = isAlternateScreen
             coordinator.lastClearTrigger = clearSelectionTrigger
+            coordinator.scrollTracker.reset()
             coordinator.clearSelection(in: textView)
             coordinator.gate.reset(to: snapshot)
             coordinator.apply(snapshot, to: textView, scrollToBottom: follow)
             coordinator.lastFollow = follow
             return
+        }
+
+        if isAlternateScreen != coordinator.lastAlternateScreen {
+            coordinator.lastAlternateScreen = isAlternateScreen
+            coordinator.scrollTracker.reset()
         }
 
         if clearSelectionTrigger != coordinator.lastClearTrigger {
@@ -311,7 +322,9 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: SelectableTerminalOutputView
         var gate: SelectionUpdateGate<TerminalRenderSnapshot>
+        var scrollTracker = TerminalScrollTracker()
         var lastSessionId: String
+        var lastAlternateScreen: Bool
         var lastClearTrigger: Int
         var lastFollow: Bool
         private var hadSelectionBeforeTap = false
@@ -322,6 +335,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             self.parent = parent
             self.gate = SelectionUpdateGate(initial: initial)
             self.lastSessionId = parent.sessionId
+            self.lastAlternateScreen = parent.isAlternateScreen
             self.lastClearTrigger = parent.clearSelectionTrigger
             self.lastFollow = parent.follow
         }
@@ -420,14 +434,45 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard !isUpdatingProgrammatically, scrollView.isDragging || scrollView.isTracking else { return }
-            let distanceFromBottom = scrollView.contentSize.height - (scrollView.contentOffset.y + scrollView.bounds.height)
-            if distanceFromBottom > 24 && parent.follow {
-                DispatchQueue.main.async {
-                    if self.parent.follow {
-                        self.parent.follow = false
+            guard !isUpdatingProgrammatically,
+                  !gate.isSelecting,
+                  scrollView.isDragging || scrollView.isTracking
+            else { return }
+            let insetTop = Double(scrollView.adjustedContentInset.top)
+            let insetBottom = Double(scrollView.adjustedContentInset.bottom)
+            let viewportHeight = Double(scrollView.bounds.height) - insetTop - insetBottom
+            let topMinY = -(Double(scrollView.contentOffset.y) + insetTop)
+            let bottomMaxY = topMinY + Double(scrollView.contentSize.height)
+            switch scrollTracker.evaluate(
+                topMinY: topMinY,
+                bottomMaxY: bottomMaxY,
+                viewportHeight: viewportHeight,
+                padding: 0,
+                alternateScreen: parent.isAlternateScreen,
+                isFollowing: parent.follow,
+                now: Date()
+            ) {
+            case .pauseFollow:
+                if parent.follow {
+                    DispatchQueue.main.async {
+                        if self.parent.follow { self.parent.follow = false }
                     }
                 }
+            case .resumeFollow:
+                if !parent.follow {
+                    DispatchQueue.main.async {
+                        if !self.parent.follow { self.parent.follow = true }
+                    }
+                }
+            case .remoteScroll(let notches):
+                if parent.canRemoteScroll {
+                    let callback = parent.onRemoteScroll
+                    DispatchQueue.main.async {
+                        callback(notches)
+                    }
+                }
+            case .none:
+                break
             }
         }
 

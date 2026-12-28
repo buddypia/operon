@@ -32,6 +32,9 @@ struct SessionView: View {
     @AppStorage("operon.terminal_font_size") private var fontSize: Double = 11
     @AppStorage("operon.terminal_wrap") private var wrapLines: Bool = false
     @State private var follow = true
+    @State private var agentFollow = true
+    @State private var altScrolledUp = false
+    @State private var agentScrollTracker = TerminalScrollTracker()
     @State private var keyboardActive = false
     @State private var shortcutsOverride: Bool?
     @State private var ctrl = false
@@ -64,6 +67,18 @@ struct SessionView: View {
     private var digest: AgentDigest? {
         manager.terminalSessionId == sessionId ? manager.terminalDigest : nil
     }
+    private var isPlainTerminal: Bool {
+        session?.agent == "terminal" || session?.agent == "existing terminal"
+    }
+    private var activeViewMode: SessionViewMode {
+        isPlainTerminal ? .terminal : viewMode.wrappedValue
+    }
+    private var isAlternateScreen: Bool {
+        manager.terminalSessionId == sessionId && manager.terminalAlternateScreen
+    }
+    private var canRemoteScroll: Bool {
+        isAlternateScreen && manager.permissionMode.allowsChatAndApprove && manager.phase.isOnline
+    }
     private var viewMode: Binding<SessionViewMode> {
         Binding(
             get: { SessionViewMode(rawValue: viewModeRaw) ?? .agent },
@@ -90,7 +105,7 @@ struct SessionView: View {
                 }
             }
             if !compactKeyboard { modeBar }
-            if viewMode.wrappedValue == .agent {
+            if activeViewMode == .agent {
                 agentView
                 agentControls
             } else {
@@ -211,6 +226,12 @@ struct SessionView: View {
         .onChange(of: composer) { _, text in
             router.drafts[sessionId] = text.isEmpty ? nil : text
         }
+        .onChange(of: sessionId) { _, _ in
+            altScrolledUp = false
+        }
+        .onChange(of: isAlternateScreen) { _, alt in
+            if !alt { altScrolledUp = false }
+        }
         .onDisappear {
             keyboardActive = false
             manager.unsubscribeTerminal(sessionId: sessionId)
@@ -253,12 +274,19 @@ struct SessionView: View {
 
     private var modeBar: some View {
         HStack(spacing: 8) {
-            Picker("表示モード", selection: viewMode) {
-                ForEach(SessionViewMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
+            if isPlainTerminal {
+                Label("ターミナル", systemImage: "terminal")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(OperonPalette.text)
+                Spacer()
+            } else {
+                Picker("表示モード", selection: viewMode) {
+                    ForEach(SessionViewMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
                 }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
 
             if manager.permissionMode.allowsChatAndApprove && !typingOnPhone {
                 Button {
@@ -276,7 +304,7 @@ struct SessionView: View {
                 .accessibilityLabel(shortcutsVisible ? "ショートカットを隠す" : "ショートカットを表示")
             }
 
-            if digest?.pendingPrompt != nil && viewMode.wrappedValue == .terminal {
+            if !isPlainTerminal && digest?.pendingPrompt != nil && activeViewMode == .terminal {
                 Button {
                     viewMode.wrappedValue = .agent
                 } label: {
@@ -331,52 +359,122 @@ struct SessionView: View {
     // MARK: Structured Agent View
 
     private var agentView: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if let prompt = digest?.pendingPrompt {
-                        pendingPromptCard(prompt)
-                    }
-
-                    if let activity = digest?.activityLine, !activity.isEmpty {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(activity)
-                                .font(.caption)
-                                .foregroundStyle(OperonPalette.info)
-                                .lineLimit(2)
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if let prompt = digest?.pendingPrompt {
+                            pendingPromptCard(prompt)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(OperonPalette.info.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
 
-                    let messages = digest?.messages ?? []
-                    if messages.isEmpty && digest?.pendingPrompt == nil {
-                        emptyAgentPlaceholder
-                    } else {
-                        ForEach(Array(messages.enumerated()), id: \.offset) { offset, msg in
-                            messageBubble(msg, id: "msg-\(offset)")
+                        if let activity = digest?.activityLine, !activity.isEmpty {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(activity)
+                                    .font(.caption)
+                                    .foregroundStyle(OperonPalette.info)
+                                    .lineLimit(2)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(OperonPalette.info.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
-                    }
 
-                    Color.clear.frame(height: 1).id("agent-bottom")
+                        let messages = digest?.messages ?? []
+                        if messages.isEmpty && digest?.pendingPrompt == nil {
+                            emptyAgentPlaceholder
+                        } else {
+                            ForEach(Array(messages.enumerated()), id: \.offset) { offset, msg in
+                                messageBubble(msg, id: "msg-\(offset)")
+                            }
+                        }
+
+                        Color.clear.frame(height: 1).id("agent-bottom")
+                    }
+                    .background(
+                        GeometryReader { geo in
+                            let frame = geo.frame(in: .named("agentScroll"))
+                            Color.clear.preference(
+                                key: TerminalScrollEdgesKey.self,
+                                value: TerminalScrollEdges.quantized(top: frame.minY, bottom: frame.maxY)
+                            )
+                        }
+                    )
+                    .padding(12)
                 }
-                .padding(12)
+                .coordinateSpace(name: "agentScroll")
+                .background(OperonPalette.bgWindow)
+                .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12).onChanged { value in
+                        guard agentSelectingIds.isEmpty else { return }
+                        if value.translation.height > abs(value.translation.width) {
+                            agentFollow = false
+                        }
+                    }
+                )
+                .onPreferenceChange(TerminalScrollEdgesKey.self) { edges in
+                    guard agentSelectingIds.isEmpty, let edges else { return }
+                    switch agentScrollTracker.evaluate(
+                        topMinY: Double(edges.top),
+                        bottomMaxY: Double(edges.bottom),
+                        viewportHeight: Double(viewport.size.height),
+                        padding: 12,
+                        alternateScreen: false,
+                        isFollowing: agentFollow,
+                        now: Date()
+                    ) {
+                    case .pauseFollow:
+                        agentFollow = false
+                    case .resumeFollow:
+                        agentFollow = true
+                    case .remoteScroll, .none:
+                        break
+                    }
+                }
+                .onChange(of: digest) { _, _ in
+                    guard agentSelectingIds.isEmpty else { return }
+                    if agentFollow { scrollAgentToBottom(proxy) }
+                }
+                .onChange(of: agentFollow) { _, following in
+                    if following { scrollAgentToBottom(proxy, animated: true) }
+                }
+                .onAppear {
+                    if agentFollow { scrollAgentToBottom(proxy) }
+                }
             }
-            .background(OperonPalette.bgWindow)
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: digest) { _, _ in
-                guard agentSelectingIds.isEmpty else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !agentFollow && agentSelectingIds.isEmpty {
+                Button {
+                    agentFollow = true
+                } label: {
+                    Label("最新へ", systemImage: "arrow.down.to.line")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(OperonPalette.accent)
+                .padding(10)
+            }
+        }
+    }
+
+    private func scrollAgentToBottom(_ proxy: ScrollViewProxy, animated: Bool = false) {
+        let perform = {
+            guard agentSelectingIds.isEmpty else { return }
+            if animated && !reduceMotion {
+                withAnimation(.easeOut(duration: 0.15)) {
                     proxy.scrollTo("agent-bottom", anchor: .bottom)
                 }
-            }
-            .onAppear {
+            } else {
                 proxy.scrollTo("agent-bottom", anchor: .bottom)
             }
+        }
+        perform()
+        DispatchQueue.main.async {
+            if agentFollow && agentSelectingIds.isEmpty { perform() }
         }
     }
 
@@ -707,6 +805,8 @@ struct SessionView: View {
             wrapLines: wrapLines,
             allowsFullControl: manager.permissionMode.allowsFullControl,
             allowsPaste: manager.phase.isOnline && manager.permissionMode.allowsFullControl,
+            isAlternateScreen: isAlternateScreen,
+            canRemoteScroll: canRemoteScroll,
             follow: $follow,
             isSelecting: $terminalSelecting,
             clearSelectionTrigger: clearTerminalSelection,
@@ -716,7 +816,14 @@ struct SessionView: View {
                 keyboardActive = true
             },
             onCopy: { copyExpiring($0) },
-            onPaste: { paste($0) }
+            onPaste: { paste($0) },
+            onRemoteScroll: { notches in
+                if notches > 0 {
+                    follow = false
+                    altScrolledUp = true
+                }
+                manager.scrollTerminal(lines: notches, sessionId: sessionId)
+            }
         )
         .background(OperonPalette.bgTerminal)
         .overlay(alignment: .topTrailing) {
@@ -736,16 +843,63 @@ struct SessionView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !follow && !terminalSelecting {
-                Button {
-                    follow = true
-                } label: {
-                    Label("最新へ", systemImage: "arrow.down.to.line")
-                        .font(.caption.weight(.semibold))
+            if !terminalSelecting {
+                if canRemoteScroll {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Button {
+                                follow = false
+                                altScrolledUp = true
+                                manager.scrollTerminal(lines: 5, sessionId: sessionId)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(width: 30, height: 30)
+                            }
+                            .buttonRepeatBehavior(.enabled)
+                            .buttonStyle(.borderedProminent)
+                            .tint(OperonPalette.bgElevated)
+                            .foregroundStyle(OperonPalette.text)
+                            .accessibilityLabel("上へスクロール")
+
+                            Button {
+                                manager.scrollTerminal(lines: -5, sessionId: sessionId)
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(width: 30, height: 30)
+                            }
+                            .buttonRepeatBehavior(.enabled)
+                            .buttonStyle(.borderedProminent)
+                            .tint(OperonPalette.bgElevated)
+                            .foregroundStyle(OperonPalette.text)
+                            .accessibilityLabel("下へスクロール")
+                        }
+                        if !follow || altScrolledUp {
+                            Button {
+                                follow = true
+                                altScrolledUp = false
+                                manager.scrollTerminal(lines: -50, sessionId: sessionId)
+                            } label: {
+                                Label("最新へ", systemImage: "arrow.down.to.line")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(OperonPalette.accent)
+                        }
+                    }
+                    .padding(10)
+                } else if !follow {
+                    Button {
+                        follow = true
+                    } label: {
+                        Label("最新へ", systemImage: "arrow.down.to.line")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(OperonPalette.accent)
+                    .padding(10)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(OperonPalette.accent)
-                .padding(10)
             }
         }
     }
@@ -1352,5 +1506,25 @@ struct SessionDetailSheet: View {
     private func copyExpiring(_ text: String) {
         OperonClipboard.copyExpiring(text)
         copiedToast = "コピーしました（60秒後に自動消去）"
+    }
+}
+
+private struct TerminalScrollEdges: Equatable {
+    let top: CGFloat
+    let bottom: CGFloat
+
+    static func quantized(top: CGFloat, bottom: CGFloat) -> TerminalScrollEdges {
+        TerminalScrollEdges(
+            top: (top / 2).rounded() * 2,
+            bottom: (bottom / 2).rounded() * 2
+        )
+    }
+}
+
+private struct TerminalScrollEdgesKey: PreferenceKey {
+    static var defaultValue: TerminalScrollEdges?
+
+    static func reduce(value: inout TerminalScrollEdges?, nextValue: () -> TerminalScrollEdges?) {
+        value = nextValue() ?? value
     }
 }

@@ -132,6 +132,26 @@ public enum TerminalText {
         return widest
     }
 
+    /// Drops trailing lines that carry no visible text or background block,
+    /// keeping blank lines in the middle intact.
+    public static func trimTrailingBlankLines(_ lines: [[TerminalSpan]]) -> [[TerminalSpan]] {
+        var end = lines.count
+        while end > 0 {
+            let line = lines[end - 1]
+            let isBlank = line.allSatisfy { span in
+                span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && span.style.background == nil
+                    && !span.style.inverse
+            }
+            if isBlank {
+                end -= 1
+            } else {
+                break
+            }
+        }
+        return end == lines.count ? lines : Array(lines[..<end])
+    }
+
     /// The capture's text with every escape sequence removed.
     public static func plain(_ capture: String) -> String {
         plain(lines(capture))
@@ -322,6 +342,76 @@ public enum TerminalKeys {
         default:
             return nil
         }
+    }
+}
+
+/// Decides when vertical scroll geometry changes should pause/resume auto-follow
+/// or forward scroll wheel notches to an alternate-screen CLI.
+public struct TerminalScrollTracker: Equatable, Sendable {
+    public enum ScrollAction: Equatable, Sendable {
+        case none
+        case pauseFollow
+        case resumeFollow
+        case remoteScroll(Int16)
+    }
+
+    public private(set) var lastTop: Double?
+    public private(set) var lastContentHeight: Double?
+    public private(set) var lastRemoteScrollAt: Date?
+
+    public init() {}
+
+    public mutating func reset() {
+        lastTop = nil
+        lastContentHeight = nil
+        lastRemoteScrollAt = nil
+    }
+
+    public mutating func evaluate(
+        topMinY: Double,
+        bottomMaxY: Double,
+        viewportHeight: Double,
+        padding: Double = 8,
+        alternateScreen: Bool,
+        isFollowing: Bool,
+        now: Date
+    ) -> ScrollAction {
+        guard viewportHeight > 0 else { return .none }
+        let contentHeight = max(0, bottomMaxY - topMinY)
+        let prevTop = lastTop
+        let prevHeight = lastContentHeight
+        lastTop = topMinY
+        lastContentHeight = contentHeight
+
+        if alternateScreen {
+            let overscrollThreshold: Double = 24
+            let cooldown: TimeInterval = 0.14
+            let fitsInViewport = contentHeight <= max(0, viewportHeight - padding * 2) + 4
+            let pulledTop = topMinY > padding + overscrollThreshold
+            let pulledBottom = fitsInViewport
+                ? topMinY < padding - overscrollThreshold
+                : bottomMaxY < viewportHeight - padding - overscrollThreshold
+            let cooledDown = lastRemoteScrollAt.map { now.timeIntervalSince($0) >= cooldown } ?? true
+            if pulledTop && cooledDown {
+                lastRemoteScrollAt = now
+                return .remoteScroll(5)
+            }
+            if pulledBottom && cooledDown {
+                lastRemoteScrollAt = now
+                return .remoteScroll(-5)
+            }
+        }
+
+        if let prevTop, let prevHeight, abs(contentHeight - prevHeight) < 4 {
+            if isFollowing && topMinY > prevTop + 2 && bottomMaxY > viewportHeight + 24 {
+                return .pauseFollow
+            }
+            if !isFollowing && !alternateScreen && topMinY < prevTop - 2 && bottomMaxY <= viewportHeight + 12 {
+                return .resumeFollow
+            }
+        }
+
+        return .none
     }
 }
 

@@ -163,6 +163,13 @@ pub(crate) enum RemoteCommand {
         cols: u16,
         rows: u16,
     },
+    /// Scrolls an alternate-screen terminal pane by `lines` wheel notches:
+    /// positive scrolls up toward older output, negative scrolls down.
+    ScrollTerminal {
+        request_id: String,
+        session_id: Uuid,
+        lines: i16,
+    },
     /// Starts `agent` (a `WORKSPACE_LAUNCH_CHOICES` value) in the project's
     /// own folder (change 358), optionally overriding its `--model`.
     CreateSession {
@@ -456,6 +463,7 @@ impl RemoteCommand {
             Self::SendApproval { .. } => "send_approval",
             Self::SendRawInput { .. } => "send_raw_input",
             Self::ResizeTerminal { .. } => "resize_terminal",
+            Self::ScrollTerminal { .. } => "scroll_terminal",
             Self::CreateSession { .. } => "create_session",
             Self::CreateGroup { .. } => "create_group",
             Self::AddProject { .. } => "add_project",
@@ -478,6 +486,7 @@ impl RemoteCommand {
             | Self::SendApproval { request_id, .. }
             | Self::SendRawInput { request_id, .. }
             | Self::ResizeTerminal { request_id, .. }
+            | Self::ScrollTerminal { request_id, .. }
             | Self::CreateSession { request_id, .. }
             | Self::CreateGroup { request_id, .. }
             | Self::AddProject { request_id, .. }
@@ -499,6 +508,7 @@ impl RemoteCommand {
             | Self::SendApproval { session_id, .. }
             | Self::SendRawInput { session_id, .. }
             | Self::ResizeTerminal { session_id, .. }
+            | Self::ScrollTerminal { session_id, .. }
             | Self::SetSessionArchived { session_id, .. }
             | Self::StopSession { session_id, .. }
             | Self::RestartSession { session_id, .. } => Some(*session_id),
@@ -635,6 +645,8 @@ pub(crate) enum RemoteEvent {
         cursor: Option<(u16, u16)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         digest: Option<AgentDigestDto>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alternate_screen: bool,
     },
     WaitingInbox {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -673,7 +685,9 @@ pub(crate) fn check_command_permission(
         | RemoteCommand::GetWaitingInbox { .. }
         | RemoteCommand::RefreshUsage { .. }
         | RemoteCommand::Ping { .. } => Ok(()),
-        RemoteCommand::SendPrompt { .. } | RemoteCommand::SendApproval { .. } => {
+        RemoteCommand::SendPrompt { .. }
+        | RemoteCommand::SendApproval { .. }
+        | RemoteCommand::ScrollTerminal { .. } => {
             if mode.allows_chat_and_approve() {
                 Ok(())
             } else {
