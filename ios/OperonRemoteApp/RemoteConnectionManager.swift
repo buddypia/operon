@@ -75,6 +75,7 @@ final class RemoteConnectionManager: ObservableObject {
     /// The subscribed session's screen, styled (change 358).
     @Published private(set) var terminalLines: [[TerminalSpan]] = []
     @Published private(set) var terminalDigest: AgentDigest?
+    @Published private(set) var terminalAlternateScreen: Bool = false
     @Published private(set) var terminalSessionId: String?
     @Published private(set) var subscribedSessionId: String?
     @Published private(set) var waitingInbox: [WaitingInboxItem] = []
@@ -407,6 +408,7 @@ final class RemoteConnectionManager: ObservableObject {
         sessionDetail = nil
         terminalLines = []
         terminalDigest = nil
+        terminalAlternateScreen = false
         terminalSessionId = nil
         subscribedSessionId = nil
         waitingInbox = []
@@ -444,6 +446,7 @@ final class RemoteConnectionManager: ObservableObject {
         if terminalSessionId != sessionId {
             terminalLines = []
             terminalDigest = nil
+            terminalAlternateScreen = false
             terminalSessionId = sessionId
         }
         subscribedSessionId = sessionId
@@ -509,6 +512,11 @@ final class RemoteConnectionManager: ObservableObject {
 
     func resizeTerminal(cols: UInt16, rows: UInt16, sessionId: String) {
         sendCommand(.resizeTerminal(requestId: nextReqId(), sessionId: sessionId, cols: cols, rows: rows))
+    }
+
+    func scrollTerminal(lines: Int16, sessionId: String) {
+        guard lines != 0 else { return }
+        sendCommand(.scrollTerminal(requestId: nextReqId(), sessionId: sessionId, lines: lines))
     }
 
     // MARK: - Internal Networking & E2EE
@@ -760,11 +768,12 @@ final class RemoteConnectionManager: ObservableObject {
                 diffSummary: diffSummary
             )
 
-        case .terminalFrame(let sessionId, _, let output, _, let digest):
+        case .terminalFrame(let sessionId, _, let output, _, let digest, let alternateScreen):
             if sessionId.lowercased() == subscribedSessionId?.lowercased() {
                 self.terminalSessionId = subscribedSessionId
-                self.terminalLines = TerminalText.lines(output)
+                self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(output))
                 self.terminalDigest = digest
+                self.terminalAlternateScreen = alternateScreen
             }
 
         case .waitingInbox(_, let items):

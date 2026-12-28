@@ -142006,3 +142006,255 @@ pub(crate) fn crash_416_process_args_parsers_and_same_provider_relaunch() {
 
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+pub(crate) fn remote_scroll_trims_trailing_blank_lines_and_keeps_middle_blanks() {
+    use crate::remote::bridge::{prepare_terminal_output, trim_trailing_blank_lines};
+
+    // Fresh plain terminal: 1 prompt line + 50 trailing blank lines.
+    let fresh_terminal = format!("user@mac ~ % \n{}", "\n".repeat(50));
+    assert_eq!(trim_trailing_blank_lines(&fresh_terminal), "user@mac ~ % ");
+    assert_eq!(
+        prepare_terminal_output(&fresh_terminal, false),
+        "user@mac ~ % "
+    );
+
+    // Fresh agy: 9 lines with middle blank line + 45 trailing blank lines.
+    let agy_head = [
+        "  ▄▀▀▄  Antigravity CLI",
+        " ▀▀▀▀▀▀  user@example.com",
+        "",
+        "────────────────────────",
+        ">",
+        "────────────────────────",
+        "? for shortcuts",
+        "ctx:0%",
+        "ready",
+    ]
+    .join("\n");
+    let fresh_agy = format!("{agy_head}\n{}", "   \n".repeat(45));
+    assert_eq!(prepare_terminal_output(&fresh_agy, false), agy_head);
+
+    // ANSI-only trailing blank lines are dropped while middle blank lines stay.
+    let ansi_blanks = "first\n\nsecond\n\x1b[0m   \n\x1b[2m\t\n";
+    assert_eq!(
+        prepare_terminal_output(ansi_blanks, false),
+        "first\n\nsecond"
+    );
+
+    // All-blank output collapses to empty.
+    assert_eq!(prepare_terminal_output("\n  \n\x1b[0m\n", false), "");
+
+    // Dense ANSI output exceeding the JSON budget snaps cleanly to a line
+    // boundary and fits under the 34 KiB JSON budget.
+    let mut dense = String::new();
+    for i in 0..900 {
+        dense.push_str(&format!("\x1b[32mline-{i:04}\x1b[0m payload\n"));
+    }
+    let prepared = prepare_terminal_output(&dense, false);
+    assert!(
+        serde_json::to_string(&prepared).unwrap().len() <= 34 * 1024,
+        "prepared output JSON must stay within 34 KiB budget"
+    );
+    assert!(
+        prepared.starts_with("\x1b[32mline-"),
+        "line 0 must start on a line boundary, got: {:?}",
+        &prepared[..prepared.len().min(32)]
+    );
+}
+
+#[test]
+pub(crate) fn remote_scroll_command_permissions_and_alternate_screen_wheel() {
+    use crate::remote::bridge::{execute_remote_command, remote_scroll_inputs, RemoteTargetHost};
+    use crate::remote::protocol::{
+        check_command_permission, RemoteCommand, RemoteEvent, RemoteLayout,
+    };
+
+    struct AltScreenTargetHost {
+        sent: Vec<Vec<TerminalInput>>,
+        capture_text: String,
+        mouse: TerminalMouse,
+        pane_rows: u16,
+    }
+
+    impl RemoteTargetHost for AltScreenTargetHost {
+        fn send_input(&mut self, _tmux_name: &str, input: &[TerminalInput]) -> Result<()> {
+            self.sent.push(input.to_vec());
+            Ok(())
+        }
+
+        fn resize(&mut self, _tmux_name: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+
+        fn capture_with_cursor(&mut self, _tmux_name: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.capture_text.clone(),
+                cursor: Some(TerminalCursor {
+                    x: 0,
+                    y: 0,
+                    pane_rows: self.pane_rows,
+                    mouse: self.mouse,
+                }),
+            })
+        }
+
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let sid = Uuid::new_v4();
+    let scroll_cmd = RemoteCommand::ScrollTerminal {
+        request_id: "s1".to_owned(),
+        session_id: sid,
+        lines: 25,
+    };
+    assert!(check_command_permission(RemotePermissionMode::ReadOnly, &scroll_cmd).is_err());
+    assert!(check_command_permission(RemotePermissionMode::ChatAndApprove, &scroll_cmd).is_ok());
+    assert!(check_command_permission(RemotePermissionMode::FullControl, &scroll_cmd).is_ok());
+
+    let sgr = TerminalMouse {
+        alternate: true,
+        tracking: true,
+        sgr: true,
+    };
+    let up_inputs = remote_scroll_inputs(sgr, 25, 30);
+    let up_bytes: Vec<u8> = up_inputs
+        .iter()
+        .flat_map(|inp| match inp {
+            TerminalInput::Bytes(b) => b.as_slice(),
+            _ => &[],
+        })
+        .copied()
+        .collect();
+    let up_text = String::from_utf8(up_bytes).unwrap();
+    assert_eq!(up_text.matches("\x1b[<64;").count(), 25);
+
+    let down_inputs = remote_scroll_inputs(sgr, -80, 30);
+    let down_bytes: Vec<u8> = down_inputs
+        .iter()
+        .flat_map(|inp| match inp {
+            TerminalInput::Bytes(b) => b.as_slice(),
+            _ => &[],
+        })
+        .copied()
+        .collect();
+    let down_text = String::from_utf8(down_bytes).unwrap();
+    assert_eq!(
+        down_text.matches("\x1b[<65;").count(),
+        50,
+        "scroll notches must be clamped to 50"
+    );
+    assert!(remote_scroll_inputs(TerminalMouse::default(), 5, 30).is_empty());
+
+    let root = temporary_directory("remote-scroll-419");
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "claude".to_owned(),
+        agent: "claude".to_owned(),
+        folder: root.clone(),
+        tmux_name: "op-scroll-test".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut alt_host = AltScreenTargetHost {
+        sent: Vec::new(),
+        capture_text: "hello\n\n\n".to_owned(),
+        mouse: sgr,
+        pane_rows: 30,
+    };
+
+    let (events, _) = execute_remote_command(
+        &RemoteCommand::SubscribeTerminal {
+            request_id: "sub1".to_owned(),
+            session_id: sid,
+        },
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut alt_host,
+    );
+    let frame = events
+        .iter()
+        .find(|e| matches!(e, RemoteEvent::TerminalFrame { .. }))
+        .expect("terminal frame");
+    assert!(matches!(
+        frame,
+        RemoteEvent::TerminalFrame {
+            output,
+            alternate_screen: true,
+            ..
+        } if output == "hello"
+    ));
+
+    let (scroll_events, scroll_audit) = execute_remote_command(
+        &scroll_cmd,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut alt_host,
+    );
+    assert!(scroll_audit.is_none());
+    assert!(scroll_events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert_eq!(alt_host.sent.len(), 1);
+
+    // Normal screen: alternate_screen is omitted on wire and scroll is a no-op.
+    alt_host.mouse = TerminalMouse::default();
+    alt_host.sent.clear();
+    let (plain_events, _) = execute_remote_command(
+        &RemoteCommand::SubscribeTerminal {
+            request_id: "sub2".to_owned(),
+            session_id: sid,
+        },
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut alt_host,
+    );
+    let plain_frame = plain_events
+        .iter()
+        .find(|e| matches!(e, RemoteEvent::TerminalFrame { .. }))
+        .expect("plain terminal frame");
+    let plain_json = serde_json::to_string(plain_frame).unwrap();
+    assert!(!plain_json.contains("alternate_screen"));
+
+    let (plain_scroll, _) = execute_remote_command(
+        &scroll_cmd,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut alt_host,
+    );
+    assert!(plain_scroll
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert!(alt_host.sent.is_empty());
+
+    fs::remove_dir_all(&root).ok();
+}

@@ -50,6 +50,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case sendApproval(requestId: String, sessionId: String, action: ApprovalAction)
     case sendRawInput(requestId: String, sessionId: String, data: String)
     case resizeTerminal(requestId: String, sessionId: String, cols: UInt16, rows: UInt16)
+    case scrollTerminal(requestId: String, sessionId: String, lines: Int16)
     /// Change 358: start `agent` (a launch choice) in the project's own folder,
     /// optionally overriding its `--model`.
     case createSession(requestId: String, projectId: String, agent: String, model: String? = nil)
@@ -77,6 +78,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case data
         case cols
         case rows
+        case lines
         case ts
         case project_id
         case agent
@@ -127,6 +129,11 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             try c.encode(sessionId.lowercased(), forKey: .session_id)
             try c.encode(cols, forKey: .cols)
             try c.encode(rows, forKey: .rows)
+        case .scrollTerminal(let requestId, let sessionId, let lines):
+            try c.encode("scroll_terminal", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(lines, forKey: .lines)
         case .createSession(let requestId, let projectId, let agent, let model):
             try c.encode("create_session", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -210,6 +217,12 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
                 sessionId: try c.decode(String.self, forKey: .session_id),
                 cols: try c.decode(UInt16.self, forKey: .cols),
                 rows: try c.decode(UInt16.self, forKey: .rows)
+            )
+        case "scroll_terminal":
+            self = .scrollTerminal(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                lines: try c.decode(Int16.self, forKey: .lines)
             )
         case "create_session":
             self = .createSession(
@@ -593,7 +606,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         fingerprint: UInt64,
         output: String,
         cursor: [UInt16]?,
-        digest: AgentDigest? = nil
+        digest: AgentDigest? = nil,
+        alternateScreen: Bool = false
     )
     case waitingInbox(requestId: String?, items: [WaitingInboxItem])
     case commandResult(requestId: String, ok: Bool, code: String?, message: String?, createdId: String? = nil)
@@ -627,6 +641,7 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         case created_id
         case digest
         case items
+        case alternate_screen
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -656,13 +671,16 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encodeIfPresent(preview, forKey: .preview)
             try c.encode(tail, forKey: .tail)
             try c.encodeIfPresent(diffSummary, forKey: .diff_summary)
-        case .terminalFrame(let sessionId, let fingerprint, let output, let cursor, let digest):
+        case .terminalFrame(let sessionId, let fingerprint, let output, let cursor, let digest, let alternateScreen):
             try c.encode("terminal_frame", forKey: .type)
             try c.encode(sessionId, forKey: .session_id)
             try c.encode(fingerprint, forKey: .fingerprint)
             try c.encode(output, forKey: .output)
             try c.encodeIfPresent(cursor, forKey: .cursor)
             try c.encodeIfPresent(digest, forKey: .digest)
+            if alternateScreen {
+                try c.encode(true, forKey: .alternate_screen)
+            }
         case .waitingInbox(let requestId, let items):
             try c.encode("waiting_inbox", forKey: .type)
             try c.encodeIfPresent(requestId, forKey: .request_id)
@@ -718,7 +736,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
                 fingerprint: try c.decode(UInt64.self, forKey: .fingerprint),
                 output: try c.decode(String.self, forKey: .output),
                 cursor: try c.decodeIfPresent([UInt16].self, forKey: .cursor),
-                digest: try c.decodeIfPresent(AgentDigest.self, forKey: .digest)
+                digest: try c.decodeIfPresent(AgentDigest.self, forKey: .digest),
+                alternateScreen: try c.decodeIfPresent(Bool.self, forKey: .alternate_screen) ?? false
             )
         case "waiting_inbox":
             self = .waitingInbox(
