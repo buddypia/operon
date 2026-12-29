@@ -1057,6 +1057,8 @@ fn report_mouse(
                     || tracker
                         .window_focused_at
                         .is_some_and(|at| now - at < WINDOW_CLICK_SECONDS);
+                let on_path_link =
+                    matches!(paint.hovered_target, Some(TerminalTargetKind::Path { .. }));
                 let press = if !takes_press
                     || modifiers.alt
                     || modifiers.command
@@ -1064,7 +1066,7 @@ fn report_mouse(
                     || (shift && engine.has_selection())
                 {
                     Press::Pane { shift }
-                } else if shift || only_focuses {
+                } else if shift || only_focuses || on_path_link {
                     Press::Undecided { shift, cell: at }
                 } else {
                     engine.clear_selection();
@@ -1279,7 +1281,7 @@ pub(crate) fn handle_terminal_grid_interaction(
     };
 
     if !pointer_on_scrollbar && !pointer_on_overlay {
-        if paint.hovered_target.is_some() && has_open_modifier {
+        if paint.hovered_target.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         } else if terminal_response.hovered() || terminal_response.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -1335,6 +1337,35 @@ pub(crate) fn handle_terminal_grid_interaction(
             if has_open_modifier {
                 if let Some(kind) = paint.hovered_target.clone() {
                     outcome.open_target = Some(kind);
+                    return outcome;
+                }
+            }
+            let plain_click = !has_open_modifier && !shift && !modifiers.ctrl && !modifiers.alt;
+            if plain_click {
+                if let Some(kind @ TerminalTargetKind::Path { .. }) = paint.hovered_target.clone() {
+                    let streak = click_tracker.advance_streak(pos, Instant::now());
+                    let is_single = streak == 1
+                        && !terminal_response.double_clicked()
+                        && !terminal_response.triple_clicked();
+                    if is_single {
+                        engine.clear_selection();
+                        outcome.open_path_menu = Some((kind, pos));
+                        outcome.should_focus |= !has_focus;
+                        return outcome;
+                    }
+                    outcome.should_focus |= !has_focus;
+                    let (point, side) = pointer_to_grid_point(pos, paint.grid_rect, cell, engine);
+                    let ty = if terminal_response.triple_clicked()
+                        || click_tracker.click_streak == 3
+                    {
+                        SelectionType::Lines
+                    } else if terminal_response.double_clicked() || click_tracker.click_streak == 2
+                    {
+                        SelectionType::Semantic
+                    } else {
+                        SelectionType::Simple
+                    };
+                    engine.start_selection(point, side, ty);
                     return outcome;
                 }
             }

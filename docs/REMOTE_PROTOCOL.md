@@ -22,6 +22,7 @@ Operon Remote (`v1`) is an open, zero-knowledge end-to-end encrypted protocol th
 - Relay frame ceiling: `MAX_RELAY_FRAME_BYTES = 65_536` bytes UTF-8.
 - Connected clients per channel: `MAX_CLIENTS_PER_CHANNEL = 8`.
 - Host rate limits: `MAX_CIPHERTEXT_BYTES = 65_536`, `MAX_DECRYPTED_JSON_BYTES = 32_768`, `MAX_COMMAND_INPUT_BYTES = 4_096`, `RATE_LIMIT_BURST = 30`, `RATE_LIMIT_REFILL_PER_SEC = 10`, `MAX_SNAPSHOT_BYTES = 48_000`.
+- Remote file transfer caps: `REMOTE_FILE_CHUNK_BYTES = 24_576`, `REMOTE_FILE_TEXT_MAX_BYTES = 524_288` (512 KiB), `REMOTE_FILE_BINARY_MAX_BYTES = 16_777_216` (16 MiB), `REMOTE_SESSION_FILES_LIMIT = 200`, `REMOTE_SESSION_FILES_MAX_BYTES = 32_768`.
 
 ---
 
@@ -235,11 +236,15 @@ The reference host (`src/remote/protocol.rs`) adds, all optional on the wire:
   - `send_approval.action` (`ChatAndApprove`+) accepts `approve`, `deny`, `enter`, `escape`, `ctrl_c`, `up`, `down`, `tab`, `back_tab`, `space`, and `digit_1`..`digit_4` so numbered CLI approval prompts, Space selection toggles, and mode toggles work without requiring `FullControl`. The host reads the screen when the action arrives (change 396): `digit_N`, `approve` and `deny` move the list's cursor to option N, to the option that says yes this once, or to the one that says no, and press Enter; `y` / `n` + Enter is sent only when no list is open. An option that is no longer on screen, or a list with no plain yes, answers `command_result` with `ok: false` and presses nothing.
   - A command the host cannot read answers `command_result` with `code: "UNREADABLE_COMMAND"` and is audited by its type alone.
   - **Host-side Secret Redaction**: enabled by default (`redact_secrets: true`). High-confidence API keys, JWTs, bearer tokens, PEM private keys, and sensitive `KEY=VALUE` assignments are replaced with `[REDACTED]` on the Mac host before encryption and transmission.
+- **Remote File Browsing (`ReadOnly`+)**:
+  - `list_session_files`: `{ type: "list_session_files", request_id, session_id, query? }` (`ReadOnly`+) scans the session's canonical workspace folder, filters out sensitive paths, optionally filters case-insensitively by `query`, and returns `session_files`: `{ type: "session_files", request_id, session_id, files: [{ path, file_kind, size_bytes? }], truncated? }` capped at `REMOTE_SESSION_FILES_LIMIT` (`200`) entries and `REMOTE_SESSION_FILES_MAX_BYTES` (`32_768` bytes).
+  - `read_remote_file`: `{ type: "read_remote_file", request_id, session_id, path, offset?, max_bytes? }` (`ReadOnly`+) resolves `path` (`file://` prefix stripped; relative, `~/`, absolute, or unique bare filename inside the session workspace) and returns `remote_file_chunk`: `{ type: "remote_file_chunk", request_id, session_id, path, name, file_kind, mime_type, total_bytes, offset, next_offset?, is_text, text?, data_b64?, truncated? }`. Text files (`<= 512 KiB`, UTF-8) are redacted via `redact_remote_secrets` when enabled and sliced on UTF-8 boundaries into `text` (`is_text: true`); binary files (`<= 16 MiB`, images/audio/video/PDF/other) return Base64 chunks in `data_b64` (`is_text: false`). Both shrink chunk sizes as needed so the serialized event stays within `REMOTE_MAX_SNAPSHOT_BYTES` (`48_000` bytes) and `MAX_RELAY_FRAME_BYTES` (`65_536` bytes).
+  - **Containment & Sensitive-File Rules**: Session folders blocked by `is_blocked_remote_project_path` are rejected; paths containing NUL bytes or `..` segments, symlinks resolving outside the canonical session workspace root, and macOS-protected folders outside the workspace root are denied with `FORBIDDEN_PATH`. Sensitive directories, filenames, and extensions (`.git`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.env`, `.env.*`, `.npmrc`, `.pypirc`, `.netrc`, `id_rsa*`, `id_ed25519*`, `credentials*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`) are omitted from `session_files` and rejected with `FORBIDDEN_PATH` by `read_remote_file`. Initial reads (`offset == 0`) and denials are recorded in the Mac host audit log.
 
 ### Host Permission Modes
-1. **`ReadOnly`**: Allows `select_session` and `refresh_snapshot`; rejects all mutations (`send_message`, `approve_prompt`, `raw_input`).
-2. **`ChatAndApprove`**: Adds `send_message` and `approve_prompt` (dispatched onto interactive approval menus via `tmux`); rejects `raw_input`.
-3. **`FullControl`**: Permits all commands including `raw_input` (`text:<s >`, `enter`, `esc`, `up`, `down`, `ctrl_c`, `backspace`, `tab`).
+1. **`ReadOnly`**: Allows read-only commands (`get_snapshot`, `get_session_detail`, `subscribe_terminal`, `unsubscribe_terminal`, `get_waiting_inbox`, `refresh_usage`, `list_session_files`, `read_remote_file`, `ping`, plus legacy `select_session` / `refresh_snapshot`); rejects all mutations (`send_prompt`, `send_approval`, `scroll_terminal`, `send_raw_input`, `resize_terminal`, workspace actions).
+2. **`ChatAndApprove`**: Adds `send_prompt` / `send_message`, `send_approval` / `approve_prompt` (dispatched onto interactive approval menus via `tmux`), and `scroll_terminal`; rejects `send_raw_input` / `raw_input`, `resize_terminal`, and workspace mutations.
+3. **`FullControl`**: Permits all commands including `send_raw_input` / `raw_input`, `resize_terminal`, and workspace actions (`create_session`, `create_group`, `add_project`, `set_session_archived`, `stop_session`, `restart_session`).
 
 ---
 

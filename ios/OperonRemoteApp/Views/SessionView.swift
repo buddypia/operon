@@ -2,6 +2,22 @@ import OperonRemoteKit
 import SwiftUI
 import UIKit
 
+private struct FileActionTarget: Identifiable, Equatable {
+    let id = UUID()
+    let path: String
+    let line: Int?
+    let fileKind: TerminalFileKind
+
+    var displayTitle: String {
+        let base = (path as NSString).lastPathComponent
+        let label = base.isEmpty ? path : base
+        if let line {
+            return "\(label):\(line)"
+        }
+        return label
+    }
+}
+
 enum SessionViewMode: String, CaseIterable, Identifiable {
     case agent
     case terminal
@@ -54,6 +70,10 @@ struct SessionView: View {
     @State private var terminalSelecting = false
     @State private var clearTerminalSelection = 0
     @State private var agentSelectingIds: Set<String> = []
+    @State private var showingFilesSheet = false
+    @State private var selectedFileTarget: FileActionTarget?
+    @State private var previewFileRequest: RemoteFilePreviewRequest?
+    @State private var selectedWebURL: URL?
 
     private var session: RemoteSessionEntry? { manager.session(sessionId) }
     private var compactKeyboard: Bool { heightClass == .compact && (keyboardActive || composerFocused) }
@@ -96,6 +116,14 @@ struct SessionView: View {
     ]
 
     var body: some View {
+        applyLifecycleHandlers(
+            to: applyAlertsAndDialogs(
+                to: applySheets(to: mainSessionContent)
+            )
+        )
+    }
+
+    private var mainSessionContent: some View {
         VStack(spacing: 0) {
             statusBanner
             if heightClass != .compact && (widthClass == .regular || (!keyboardActive && !composerFocused)), let session {
@@ -121,121 +149,187 @@ struct SessionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .overlay(alignment: .top) {
-            if let copiedToast {
-                Label(copiedToast, systemImage: "checkmark")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(OperonPalette.bgElevated, in: Capsule())
-                    .foregroundStyle(OperonPalette.text)
-                    .padding(.top, 52)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                    .task(id: copiedToast) {
-                        try? await Task.sleep(nanoseconds: 2_200_000_000)
-                        if !Task.isCancelled { self.copiedToast = nil }
-                    }
+            copiedToastOverlay
+        }
+    }
+
+    @ViewBuilder
+    private var copiedToastOverlay: some View {
+        if let copiedToast {
+            Label(copiedToast, systemImage: "checkmark")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(OperonPalette.bgElevated, in: Capsule())
+                .foregroundStyle(OperonPalette.text)
+                .padding(.top, 52)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+                .task(id: copiedToast) {
+                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    if !Task.isCancelled { self.copiedToast = nil }
+                }
+        }
+    }
+
+    private func applySheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showingDetail) {
+                SessionDetailSheet(sessionId: sessionId)
             }
-        }
-        .sheet(isPresented: $showingDetail) {
-            SessionDetailSheet(sessionId: sessionId)
-        }
-        .sheet(isPresented: $showingSwitcher) {
-            QuickSessionSwitcherSheet(currentSessionId: sessionId) { otherId in
-                switchTo(otherId)
-            }
-        }
-        .sheet(isPresented: $showingSlashCommands) {
-            SlashCommandSheet(agent: session?.agent ?? "") { command, insertOnly in
-                handleSlashSelection(command, insertOnly: insertOnly)
-            }
-        }
-        .alert("セッションを停止しますか？", isPresented: $confirmStop) {
-            Button("停止", role: .destructive) {
-                stopping = true
-                manager.stopSession(sessionId) { result in
-                    stopping = false
-                    if case .success = result {
-                        leaveEndedSession()
-                    }
+            .sheet(isPresented: $showingSwitcher) {
+                QuickSessionSwitcherSheet(currentSessionId: sessionId) { otherId in
+                    switchTo(otherId)
                 }
             }
-            .disabled(stopping)
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text("Mac 上の tmux プロセスを終了します。作業ディレクトリのファイルは保持されます。")
-        }
-        .alert("セッションを再起動しますか？", isPresented: $confirmRestart) {
-            Button("再起動") {
-                manager.restartSession(sessionId)
+            .sheet(isPresented: $showingSlashCommands) {
+                SlashCommandSheet(agent: session?.agent ?? "") { command, insertOnly in
+                    handleSlashSelection(command, insertOnly: insertOnly)
+                }
             }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text("停止・失敗状態のセッションを Mac 側で再起動します。")
-        }
-        .confirmationDialog(
-            "\(confirmSlash?.command ?? "") を送信しますか？",
-            isPresented: Binding(
-                get: { confirmSlash != nil },
-                set: { if !$0 { confirmSlash = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: confirmSlash
-        ) { command in
-            Button("送信", role: .destructive) { sendSlash(command) }
-            Button("キャンセル", role: .cancel) {}
-        } message: { _ in
-            Text("現在の会話がリセットされます。")
-        }
-        .onAppear {
-            composer = router.drafts[sessionId] ?? ""
-            if manager.session(sessionId) != nil {
-                hasSeenSession = true
+            .sheet(isPresented: $showingFilesSheet) {
+                SessionFilesSheet(sessionId: sessionId) { entry in
+                    showingFilesSheet = false
+                    selectedFileTarget = FileActionTarget(
+                        path: entry.path,
+                        line: nil,
+                        fileKind: TerminalFileKind(wireKind: entry.fileKind, path: entry.path)
+                    )
+                }
             }
-            subscribeIfKnown()
-        }
-        .onChange(of: manager.sessions) { _, newSessions in
-            if newSessions.contains(where: { $0.id.caseInsensitiveCompare(sessionId) == .orderedSame }) {
-                hasSeenSession = true
-                if manager.subscribedSessionId != sessionId { subscribeIfKnown() }
-            } else if SessionNavigation.sessionEnded(
-                sessionId: sessionId,
-                wasObservedInSnapshot: hasSeenSession,
-                isOnline: manager.phase.isOnline,
-                sessions: newSessions
-            ) {
-                leaveEndedSession()
+            .sheet(item: $previewFileRequest) { req in
+                RemoteFilePreviewSheet(request: req)
             }
-        }
-        .onChange(of: manager.phase.isOnline) { _, online in
-            if !online {
-                keyboardActive = false
-            } else if SessionNavigation.sessionEnded(
-                sessionId: sessionId,
-                wasObservedInSnapshot: hasSeenSession,
-                isOnline: true,
-                sessions: manager.sessions
-            ) {
-                leaveEndedSession()
-            } else if manager.subscribedSessionId != sessionId {
-                // The session could have been opened offline. The next
-                // snapshot may be identical to the one already on screen.
+    }
+
+    private func applyAlertsAndDialogs<Content: View>(to content: Content) -> some View {
+        content
+            .confirmationDialog(
+                selectedFileTarget?.displayTitle ?? "ファイル",
+                isPresented: Binding(
+                    get: { selectedFileTarget != nil },
+                    set: { if !$0 { selectedFileTarget = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: selectedFileTarget
+            ) { target in
+                fileActionButtons(for: target)
+            } message: { target in
+                Text("\(target.fileKind.displayBadge) · \(target.path)")
+            }
+            .confirmationDialog(
+                selectedWebURL?.host ?? "リンクを開く",
+                isPresented: Binding(
+                    get: { selectedWebURL != nil },
+                    set: { if !$0 { selectedWebURL = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: selectedWebURL
+            ) { url in
+                Button("ブラウザで開く") {
+                    UIApplication.shared.open(url)
+                }
+                Button("URL をコピー") {
+                    copyExpiring(url.absoluteString, label: "URL をコピーしました（60秒後に自動消去）")
+                }
+                Button("キャンセル", role: .cancel) {}
+            } message: { url in
+                Text(url.absoluteString)
+            }
+            .alert("セッションを停止しますか？", isPresented: $confirmStop) {
+                Button("停止", role: .destructive) {
+                    stopping = true
+                    manager.stopSession(sessionId) { result in
+                        stopping = false
+                        if case .success = result {
+                            leaveEndedSession()
+                        }
+                    }
+                }
+                .disabled(stopping)
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("Mac 上の tmux プロセスを終了します。作業ディレクトリのファイルは保持されます。")
+            }
+            .alert("セッションを再起動しますか？", isPresented: $confirmRestart) {
+                Button("再起動") {
+                    manager.restartSession(sessionId)
+                }
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("停止・失敗状態のセッションを Mac 側で再起動します。")
+            }
+            .confirmationDialog(
+                "\(confirmSlash?.command ?? "") を送信しますか？",
+                isPresented: Binding(
+                    get: { confirmSlash != nil },
+                    set: { if !$0 { confirmSlash = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: confirmSlash
+            ) { command in
+                Button("送信", role: .destructive) { sendSlash(command) }
+                Button("キャンセル", role: .cancel) {}
+            } message: { _ in
+                Text("現在の会話がリセットされます。")
+            }
+    }
+
+    private func applyLifecycleHandlers<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear {
+                composer = router.drafts[sessionId] ?? ""
+                if manager.session(sessionId) != nil {
+                    hasSeenSession = true
+                }
                 subscribeIfKnown()
             }
-        }
-        .onChange(of: composer) { _, text in
-            router.drafts[sessionId] = text.isEmpty ? nil : text
-        }
-        .onChange(of: sessionId) { _, _ in
-            altScrolledUp = false
-        }
-        .onChange(of: isAlternateScreen) { _, alt in
-            if !alt { altScrolledUp = false }
-        }
-        .onDisappear {
-            keyboardActive = false
-            manager.unsubscribeTerminal(sessionId: sessionId)
-        }
+            .onChange(of: manager.sessions) { _, newSessions in
+                if newSessions.contains(where: { $0.id.caseInsensitiveCompare(sessionId) == .orderedSame }) {
+                    hasSeenSession = true
+                    if manager.subscribedSessionId != sessionId { subscribeIfKnown() }
+                } else if SessionNavigation.sessionEnded(
+                    sessionId: sessionId,
+                    wasObservedInSnapshot: hasSeenSession,
+                    isOnline: manager.phase.isOnline,
+                    sessions: newSessions
+                ) {
+                    leaveEndedSession()
+                }
+            }
+            .onChange(of: manager.phase.isOnline) { _, online in
+                if !online {
+                    keyboardActive = false
+                } else if SessionNavigation.sessionEnded(
+                    sessionId: sessionId,
+                    wasObservedInSnapshot: hasSeenSession,
+                    isOnline: true,
+                    sessions: manager.sessions
+                ) {
+                    leaveEndedSession()
+                } else if manager.subscribedSessionId != sessionId {
+                    // The session could have been opened offline. The next
+                    // snapshot may be identical to the one already on screen.
+                    subscribeIfKnown()
+                }
+            }
+            .onChange(of: composer) { _, text in
+                router.drafts[sessionId] = text.isEmpty ? nil : text
+            }
+            .onChange(of: sessionId) { _, _ in
+                altScrolledUp = false
+            }
+            .onChange(of: isAlternateScreen) { _, alt in
+                if !alt { altScrolledUp = false }
+            }
+            .onChange(of: manager.lockGeneration) { _, _ in
+                cleanupFileViewingState()
+            }
+            .onDisappear {
+                keyboardActive = false
+                cleanupFileViewingState()
+                manager.unsubscribeTerminal(sessionId: sessionId)
+            }
     }
 
     private func subscribeIfKnown() {
@@ -251,8 +345,89 @@ struct SessionView: View {
         confirmRestart = false
         composerFocused = false
         keyboardActive = false
+        cleanupFileViewingState()
         manager.unsubscribeTerminal(sessionId: sessionId)
         router.leaveSession(sessionId)
+    }
+
+    private func cleanupFileViewingState() {
+        selectedFileTarget = nil
+        selectedWebURL = nil
+        showingFilesSheet = false
+        previewFileRequest = nil
+        RemoteFileTempStorage.purgeAll()
+    }
+
+    private func handleTappedLink(_ url: URL) {
+        if let parsed = TerminalLinks.parseFileURL(url) {
+            selectedFileTarget = FileActionTarget(
+                path: parsed.path,
+                line: parsed.line,
+                fileKind: TerminalFileKind(path: parsed.path)
+            )
+            return
+        }
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            selectedWebURL = url
+        }
+    }
+
+    private func openPreview(for target: FileActionTarget, mode: RemoteFilePreviewMode) {
+        previewFileRequest = RemoteFilePreviewRequest(
+            sessionId: sessionId,
+            path: target.path,
+            line: target.line,
+            fileKind: target.fileKind,
+            initialMode: mode
+        )
+    }
+
+    @ViewBuilder
+    private func fileActionButtons(for target: FileActionTarget) -> some View {
+        switch target.fileKind {
+        case .html:
+            Button("アプリ内で表示") {
+                openPreview(for: target, mode: .preview)
+            }
+            Button("ソースを見る") {
+                openPreview(for: target, mode: .source)
+            }
+            Button("共有 / Safari") {
+                openPreview(for: target, mode: .share)
+            }
+        case .video, .audio:
+            Button("アプリ内で再生") {
+                openPreview(for: target, mode: .preview)
+            }
+            Button("共有 / 外部アプリ") {
+                openPreview(for: target, mode: .share)
+            }
+        case .image:
+            Button("画像を表示") {
+                openPreview(for: target, mode: .preview)
+            }
+            Button("共有 / 保存") {
+                openPreview(for: target, mode: .share)
+            }
+        case .pdf:
+            Button("PDF を表示") {
+                openPreview(for: target, mode: .preview)
+            }
+            Button("共有 / 外部アプリ") {
+                openPreview(for: target, mode: .share)
+            }
+        case .markdown, .code, .other:
+            Button("ファイルを表示") {
+                openPreview(for: target, mode: .preview)
+            }
+            Button("共有") {
+                openPreview(for: target, mode: .share)
+            }
+        }
+        Button("パスをコピー") {
+            copyExpiring(target.path, label: "パスをコピーしました（60秒後に自動消去）")
+        }
+        Button("キャンセル", role: .cancel) {}
     }
 
     /// Copies text to iOS clipboard with a 60-second expiration and local-only
@@ -286,6 +461,21 @@ struct SessionView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+
+            if !typingOnPhone {
+                Button {
+                    showingFilesSheet = true
+                } label: {
+                    Label("ファイル", systemImage: "folder")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .tint(OperonPalette.textMuted)
+                .disabled(!manager.phase.isOnline)
+                .accessibilityLabel("セッションファイル一覧")
             }
 
             if manager.permissionMode.allowsChatAndApprove && !typingOnPhone {
@@ -518,6 +708,7 @@ struct SessionView: View {
 
     private func messageBubble(_ message: AgentMessage, id: String) -> some View {
         let isUser = message.role == "user"
+        let fileMentions = TerminalLinks.uniqueFileMentions(in: message.text)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 if isUser {
@@ -549,9 +740,43 @@ struct SessionView: View {
                 color: UIColor(OperonPalette.text),
                 wraps: true,
                 onCopy: { copyExpiring($0) },
-                onSelectionChange: { setAgentSelecting(id, $0) }
+                onSelectionChange: { setAgentSelecting(id, $0) },
+                onTapLink: { handleTappedLink($0) }
             )
             .frame(maxWidth: .infinity, alignment: .leading)
+            if !fileMentions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(fileMentions) { mention in
+                            Button {
+                                selectedFileTarget = FileActionTarget(
+                                    path: mention.path,
+                                    line: mention.line,
+                                    fileKind: mention.fileKind
+                                )
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: mention.fileKind.systemImage)
+                                        .font(.caption2)
+                                    Text(mention.displayName)
+                                        .font(.caption2.monospaced().weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(OperonPalette.bgElevated, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(OperonPalette.border, lineWidth: 1)
+                                )
+                                .foregroundStyle(OperonPalette.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
         }
         .padding(12)
         .background(isUser ? OperonPalette.accent.opacity(0.12) : OperonPalette.bgCard)
@@ -585,7 +810,8 @@ struct SessionView: View {
                 color: UIColor(OperonPalette.text),
                 wraps: true,
                 onCopy: { copyExpiring($0) },
-                onSelectionChange: { setAgentSelecting("prompt-title", $0) }
+                onSelectionChange: { setAgentSelecting("prompt-title", $0) },
+                onTapLink: { handleTappedLink($0) }
             )
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -597,7 +823,8 @@ struct SessionView: View {
                         color: UIColor(OperonPalette.fgTerminal),
                         wraps: false,
                         onCopy: { copyExpiring($0) },
-                        onSelectionChange: { setAgentSelecting("prompt-detail", $0) }
+                        onSelectionChange: { setAgentSelecting("prompt-detail", $0) },
+                        onTapLink: { handleTappedLink($0) }
                     )
                 }
                 .padding(10)
@@ -823,7 +1050,8 @@ struct SessionView: View {
                     altScrolledUp = true
                 }
                 manager.scrollTerminal(lines: notches, sessionId: sessionId)
-            }
+            },
+            onTapLink: { handleTappedLink($0) }
         )
         .background(OperonPalette.bgTerminal)
         .overlay(alignment: .topTrailing) {
@@ -1294,6 +1522,12 @@ struct SessionView: View {
                     Label("会話と差分", systemImage: "doc.text.magnifyingglass")
                 }
                 Button {
+                    showingFilesSheet = true
+                } label: {
+                    Label("ファイル一覧", systemImage: "folder")
+                }
+                .disabled(!manager.phase.isOnline)
+                Button {
                     copyExpiring(TerminalText.plain(lines))
                 } label: {
                     Label("出力をコピー（60秒消去）", systemImage: "doc.on.doc")
@@ -1434,6 +1668,7 @@ struct SessionDetailSheet: View {
                                 font: .preferredFont(forTextStyle: .callout),
                                 color: UIColor(OperonPalette.info),
                                 wraps: true,
+                                linkify: false,
                                 onCopy: { copyExpiring($0) }
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1444,6 +1679,7 @@ struct SessionDetailSheet: View {
                                 font: .preferredFont(forTextStyle: .callout),
                                 color: UIColor(OperonPalette.text),
                                 wraps: true,
+                                linkify: false,
                                 onCopy: { copyExpiring($0) }
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1458,6 +1694,7 @@ struct SessionDetailSheet: View {
                                 font: .monospacedSystemFont(ofSize: 11, weight: .regular),
                                 color: UIColor(OperonPalette.fgTerminal),
                                 wraps: false,
+                                linkify: false,
                                 onCopy: { copyExpiring($0) }
                             )
                         }
@@ -1506,6 +1743,170 @@ struct SessionDetailSheet: View {
     private func copyExpiring(_ text: String) {
         OperonClipboard.copyExpiring(text)
         copiedToast = "コピーしました（60秒後に自動消去）"
+    }
+}
+
+private struct SessionFilesSheet: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(\.dismiss) private var dismiss
+
+    let sessionId: String
+    let onSelect: (RemoteFileEntry) -> Void
+
+    @State private var query = ""
+    @State private var files: [RemoteFileEntry] = []
+    @State private var truncated = false
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    @State private var reloadTrigger = 0
+
+    private var fetchKey: String {
+        "\(reloadTrigger)|\(query)"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading && files.isEmpty {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .tint(OperonPalette.accent)
+                        Text("ファイル一覧を読み込んでいます…")
+                            .font(.footnote)
+                            .foregroundStyle(OperonPalette.textMuted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let errorMessage, files.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.title2)
+                            .foregroundStyle(OperonPalette.warning)
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(OperonPalette.textMuted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button("再試行") {
+                            reloadTrigger &+= 1
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(OperonPalette.accent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if files.isEmpty {
+                    ContentUnavailableView(
+                        "ファイルが見つかりません",
+                        systemImage: "doc.text.magnifyingglass",
+                        description: Text(query.isEmpty ? "作業フォルダに表示可能なファイルがありません。" : "検索条件に一致するファイルがありません。")
+                    )
+                } else {
+                    List {
+                        if truncated {
+                            Text("表示上限に達したため一部のファイルのみ表示しています。検索で絞り込んでください。")
+                                .font(.caption)
+                                .foregroundStyle(OperonPalette.textMuted)
+                                .listRowBackground(OperonPalette.bgCard)
+                        }
+                        ForEach(files) { entry in
+                            let kind = TerminalFileKind(wireKind: entry.fileKind, path: entry.path)
+                            let baseName = (entry.path as NSString).lastPathComponent
+                            let dirName = (entry.path as NSString).deletingLastPathComponent
+                            Button {
+                                onSelect(entry)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: kind.systemImage)
+                                        .font(.body)
+                                        .foregroundStyle(OperonPalette.accent)
+                                        .frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(baseName.isEmpty ? entry.path : baseName)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(OperonPalette.text)
+                                            .lineLimit(1)
+                                        if !dirName.isEmpty && dirName != "." {
+                                            Text(dirName)
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(OperonPalette.textMuted)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text(kind.displayBadge)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(OperonPalette.bgElevated, in: Capsule())
+                                            .foregroundStyle(OperonPalette.textMuted)
+                                        if let size = entry.sizeBytes {
+                                            Text(TerminalLinks.formatByteCount(size))
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(OperonPalette.textMuted)
+                                        }
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(OperonPalette.bgCard)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .background(OperonPalette.bgWindow)
+            .navigationTitle("ファイル")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "パスで絞り込み")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("閉じる") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        reloadTrigger &+= 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(isLoading)
+                    .accessibilityLabel("再読み込み")
+                }
+            }
+        }
+        .task(id: fetchKey) {
+            if !query.isEmpty {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if Task.isCancelled { return }
+            }
+            await loadFiles()
+        }
+        .onChange(of: manager.lockGeneration) { _, _ in
+            dismiss()
+        }
+    }
+
+    private func loadFiles() async {
+        isLoading = true
+        errorMessage = nil
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let payload = try await manager.listSessionFiles(
+                sessionId: sessionId,
+                query: trimmed.isEmpty ? nil : trimmed
+            )
+            guard !Task.isCancelled else { return }
+            files = payload.files
+            truncated = payload.truncated
+            isLoading = false
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
+            isLoading = false
+        }
     }
 }
 

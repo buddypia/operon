@@ -109,7 +109,11 @@ impl Look {
     /// The prompt whose first row this is, empty in an empty input field.
     fn prompt(self, row: &JumpRow) -> Option<&str> {
         let text = if self.opens {
-            row.text.as_str()
+            let trimmed = row.text.trim_start_matches(' ');
+            if row.text.len() - trimmed.len() > 4 {
+                return None;
+            }
+            trimmed
         } else {
             Self::conversation(row)
         };
@@ -200,6 +204,7 @@ enum Asked {
 
 pub(crate) struct PromptJump {
     look: Look,
+    sgr: bool,
     prompts: Vec<SentPrompt>,
     /// `None` for the end of the conversation.
     target: Option<usize>,
@@ -227,6 +232,7 @@ impl PromptJump {
     ) -> Option<Self> {
         Some(Self {
             look: Look::of(provider)?,
+            sgr: true,
             prompts: prompts.iter().map(|sent| SentPrompt::new(sent)).collect(),
             target,
             gave_up: false,
@@ -238,6 +244,11 @@ impl PromptJump {
             notches: JUMP_NOTCHES,
             pace: 1,
         })
+    }
+
+    pub(crate) fn with_sgr(mut self, sgr: bool) -> Self {
+        self.sgr = sgr;
+        self
     }
 
     /// The next step, from the screen as it is `waited` after the last one.
@@ -276,11 +287,11 @@ impl PromptJump {
 
     fn go_to_the_end(&mut self, screen: JumpScreen) -> JumpStep {
         if !self.look.opens {
-            let down = wheel(&screen, false, JUMP_NOTCHES_TO_END);
+            let down = wheel(&screen, false, JUMP_NOTCHES_TO_END, self.sgr);
             return self.ask(Asked::ToTheEnd, screen, down);
         }
         match label_to_the_end(&screen) {
-            Some(label) => self.ask(Asked::ToTheEnd, screen, click(label)),
+            Some(label) => self.ask(Asked::ToTheEnd, screen, click(label, self.sgr)),
             None => self.read_from_the_end(screen),
         }
     }
@@ -369,7 +380,11 @@ impl PromptJump {
             self.pass(&screen, 0);
             if !self.is_past_the_target() {
                 let column = column_to_click(screen.width);
-                return self.ask(Asked::ToPinned(pinned), screen, click((column, 0)));
+                return self.ask(
+                    Asked::ToPinned(pinned),
+                    screen,
+                    click((column, 0), self.sgr),
+                );
             }
         }
         if self.is_past_the_target() {
@@ -411,7 +426,7 @@ impl PromptJump {
         if self.look.opens || notches == 0 {
             return JumpStep::Landed;
         }
-        let down = wheel(screen, false, notches);
+        let down = wheel(screen, false, notches, self.sgr);
         self.ask(Asked::NearTheTop, JumpScreen::default(), down)
     }
 
@@ -424,7 +439,7 @@ impl PromptJump {
         // Half of the conversation stays in view, to tell how far it went.
         let half = self.look.end_of_conversation(&screen) / 2;
         self.notches = self.notches.min(half / self.pace).max(1);
-        let up = wheel(&screen, true, self.notches);
+        let up = wheel(&screen, true, self.notches, self.sgr);
         self.ask(Asked::Up, screen, up)
     }
 
@@ -480,15 +495,28 @@ fn column_to_click(width: u16) -> u16 {
     2 + 4 * (CLICKS.fetch_add(1, Ordering::Relaxed) % columns)
 }
 
-/// A click on a cell, in the SGR encoding.
-fn click((column, row): (u16, u16)) -> JumpStep {
+/// A click on a cell, in SGR or legacy X10/normal mouse encoding.
+fn click((column, row): (u16, u16), sgr: bool) -> JumpStep {
     let (x, y) = (column + 1, row + 1);
-    JumpStep::Click(format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m").into_bytes())
+    if sgr {
+        JumpStep::Click(format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m").into_bytes())
+    } else {
+        let byte = |value: u16| (value.min(223) + 32) as u8;
+        let mut bytes = vec![0x1b, b'[', b'M', byte(0), byte(x), byte(y)];
+        bytes.extend_from_slice(&[0x1b, b'[', b'M', byte(3), byte(x), byte(y)]);
+        JumpStep::Click(bytes)
+    }
 }
 
-fn wheel(screen: &JumpScreen, up: bool, notches: usize) -> JumpStep {
-    let button = if up { 64 } else { 65 };
-    let (x, y) = (screen.width / 4 + 1, screen.rows.len() / 3 + 1);
-    let notch = format!("\x1b[<{button};{x};{y}M");
-    JumpStep::Wheel(notch.repeat(notches).into_bytes())
+fn wheel(screen: &JumpScreen, up: bool, notches: usize, sgr: bool) -> JumpStep {
+    let button: u16 = if up { 64 } else { 65 };
+    let (x, y) = (screen.width / 4 + 1, screen.rows.len() as u16 / 3 + 1);
+    if sgr {
+        let notch = format!("\x1b[<{button};{x};{y}M");
+        JumpStep::Wheel(notch.repeat(notches).into_bytes())
+    } else {
+        let byte = |value: u16| (value.min(223) + 32) as u8;
+        let notch = [0x1b, b'[', b'M', byte(button), byte(x), byte(y)];
+        JumpStep::Wheel(notch.repeat(notches))
+    }
 }

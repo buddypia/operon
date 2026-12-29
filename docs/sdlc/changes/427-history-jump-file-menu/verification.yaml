@@ -1,0 +1,18 @@
+digest: "09c285eb7d81bdb3"
+obligations:
+  - R1 empirical-test :: cargo test --locked history_jump_427_prompt_turn_line_for_provider_matches_all_clis_and_disambiguates
+  - R2 empirical-test :: cargo test --locked history_jump_427_extract_prompt_turns_from_screen_opencode_and_grok
+  - R3 empirical-test :: cargo test --locked history_jump_427_prompt_jump_indent_legacy_mouse_and_no_key_invariant
+  - R4 empirical-test :: cargo test --locked history_jump_427_show_prompt_turn_timeline_and_prompt_sent_hydration
+  - R5 empirical-test :: cargo test --locked terminal_file_menu_427_file_kind_classification
+  - R6 empirical-test :: cargo test --locked terminal_file_menu_427_actions_for_in_project_and_external
+  - R7 empirical-test :: cargo test --locked terminal_file_menu_427_localized_labels_and_clear_menu_hygiene
+  - R8 empirical-test :: cargo test --locked terminal_file_menu_427_grid_interaction_single_double_cmd_and_mouse_program
+  - R9 empirical-test :: cargo test --locked terminal_file_menu_427_default_browser_bundle_id_parsing
+  - R10 empirical-test :: cargo test --locked remote_file_427_protocol_serde_and_readonly_permission
+  - R11 empirical-test :: cargo test --locked remote_file_427_host_rejects_traversal_external_and_symlinks
+  - R12 empirical-test :: cargo test --locked remote_file_427_host_blocks_sensitive_files_and_symlinks_on_read_and_list
+  - R13 empirical-test :: cargo test --locked remote_file_427_host_redacts_secrets_across_chunks_and_preserves_utf8_boundaries
+  - R14 empirical-test :: cargo test --locked remote_file_427_host_binary_chunks_and_list_cap
+  - R15 empirical-test :: cargo test --locked remote_file_427_host_redacts_secrets_in_non_utf8_text_file
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/427-history-jump-file-menu/mutations.py

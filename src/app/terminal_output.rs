@@ -1204,6 +1204,7 @@ impl OperonApp {
 
         self.terminal_layouts.insert(session_id, layouts);
         self.refresh_terminal_search(session_id);
+        self.sync_prompt_turns_from_sources(session_id);
     }
 
     /// What the focused pane does each frame: poll for its echo, and stand
@@ -2023,6 +2024,65 @@ impl OperonApp {
             self.pty_terminals
                 .maybe_sync_history(session_id, pty_normal_scroll_notches > 0);
         }
+        if pty_normal_scroll_notches != 0 {
+            self.pending_prompt_scroll.remove(&session_id);
+        }
+        if let Some(pending) = self.pending_prompt_scroll.get(&session_id).cloned() {
+            if !is_live {
+                self.pending_prompt_scroll.remove(&session_id);
+            } else {
+                let current_epoch = self.pty_terminals.history_sync_epoch(session_id);
+                let epoch_advanced = current_epoch.output_epoch != pending.last_epoch.output_epoch
+                    || current_epoch.history_sync_seq != pending.last_epoch.history_sync_seq;
+                let timed_out = pending.requested_at.elapsed() >= Duration::from_secs(2);
+                if epoch_advanced || timed_out {
+                    let lines = self.pty_terminals.plain_lines(session_id);
+                    let total_lines = lines.as_ref().map_or(0, Vec::len);
+                    let found = lines.as_deref().and_then(|lines| {
+                        prompt_turn_line_for_provider(
+                            lines,
+                            &pending.prompt,
+                            pending.recorded_line,
+                            pending.provider,
+                            pending.occurrence,
+                        )
+                    });
+                    if let Some(line) = found {
+                        let bounded = line.min(total_lines.saturating_sub(1));
+                        let search = self.terminal_search.entry(session_id).or_default();
+                        search.scroll_to = Some(bounded);
+                        if !current_epoch.history_syncing || timed_out {
+                            self.pending_prompt_scroll.remove(&session_id);
+                        } else if let Some(slot) = self.pending_prompt_scroll.get_mut(&session_id) {
+                            slot.last_epoch = current_epoch;
+                            slot.already_matched = true;
+                            ui.ctx().request_repaint_after(Duration::from_millis(50));
+                        }
+                    } else if !current_epoch.history_syncing || timed_out {
+                        self.pending_prompt_scroll.remove(&session_id);
+                        if !pending.already_matched {
+                            if lines.as_deref().is_some_and(|l| !l.is_empty())
+                                && pending.provider.is_some()
+                            {
+                                self.notice_lost_prompt();
+                            } else {
+                                let bounded =
+                                    pending.recorded_line.min(total_lines.saturating_sub(1));
+                                let search = self.terminal_search.entry(session_id).or_default();
+                                search.scroll_to = Some(bounded);
+                            }
+                        }
+                    } else if let Some(slot) = self.pending_prompt_scroll.get_mut(&session_id) {
+                        slot.last_epoch = current_epoch;
+                        ui.ctx().request_repaint_after(Duration::from_millis(50));
+                    }
+                } else if !current_epoch.history_syncing && pending.already_matched {
+                    self.pending_prompt_scroll.remove(&session_id);
+                } else {
+                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                }
+            }
+        }
         self.follow_terminal_search(ui.ctx(), session_id);
 
         let search_overlay =
@@ -2123,8 +2183,10 @@ impl OperonApp {
             egui::vec2(84.0, CONTROL_HEIGHT_SMALL),
         );
 
-        if let Some(search) = self.terminal_search.get_mut(&session_id) {
-            search.scroll_to = None;
+        if live_paint.is_some() {
+            if let Some(search) = self.terminal_search.get_mut(&session_id) {
+                search.scroll_to = None;
+            }
         }
         self.ui_terminal_search(ui, palette, session_id);
         if is_live {
@@ -2193,12 +2255,17 @@ impl OperonApp {
                     self.open_terminal_path_menu(session_id, &kind, Some(pos));
                 }
                 if let Some(pos) = outcome.open_context_menu {
-                    self.terminal_path_menu = None;
+                    self.clear_terminal_path_menu();
                     self.terminal_context_menu = Some((session_id, pos));
                 }
                 if outcome.should_focus && !has_focus {
                     terminal_response.request_focus();
                 }
+            }
+            if !menu_open && matches!(paint.hovered_target, Some(TerminalTargetKind::Path { .. })) {
+                terminal_response
+                    .clone()
+                    .on_hover_text(tr("クリックでメニュー / ⌘クリックで開く"));
             }
         }
 
@@ -2380,4 +2447,929 @@ impl OperonApp {
             self.terminal_context_menu = None;
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingPromptScroll {
+    pub(crate) prompt: String,
+    pub(crate) recorded_line: usize,
+    pub(crate) provider: Option<CliProvider>,
+    pub(crate) occurrence: Option<(usize, usize)>,
+    pub(crate) requested_at: Instant,
+    pub(crate) last_epoch: crate::terminal::manager::PtyEpoch,
+    pub(crate) already_matched: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PromptHydrationStamp {
+    pub(crate) pty_output_epoch: u64,
+    pub(crate) static_output_generation: u64,
+    pub(crate) screen_hydrated: bool,
+    pub(crate) native_identity: (Option<PathBuf>, Option<String>, Option<CliProvider>),
+    pub(crate) last_transcript_output: (u64, u64),
+    pub(crate) transcript_path: Option<PathBuf>,
+    pub(crate) transcript_len: Option<u64>,
+    pub(crate) transcript_modified: Option<std::time::SystemTime>,
+    pub(crate) last_transcript_probe: Option<Instant>,
+}
+
+impl OperonApp {
+    pub(crate) fn terminal_total_lines(&self, session_id: Uuid) -> usize {
+        self.pty_terminals
+            .content_line_count(session_id)
+            .or_else(|| self.terminal_layouts.get(&session_id).map(Vec::len))
+            .or_else(|| {
+                self.terminal_fallback_layouts
+                    .get(&session_id)
+                    .map(Vec::len)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Records a user prompt turn and its starting line in terminal output for timeline navigation.
+    pub(crate) fn record_prompt_turn(&mut self, session_id: Uuid, prompt: String) {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return;
+        }
+        self.pty_terminals.maybe_sync_history(session_id, true);
+        let line = self.terminal_total_lines(session_id);
+        let truncated: String = prompt.chars().take(PROMPT_TURN_CHARS).collect();
+        let key = normalize_prompt_key(&truncated);
+        let remote_match =
+            self.pending_remote_prompt
+                .get(&session_id)
+                .is_some_and(|(pending_key, at)| {
+                    at.elapsed() <= Duration::from_secs(10) && *pending_key == key
+                });
+        let turns = self.session_prompt_turns.entry(session_id).or_default();
+        if let Some(last) = turns.last_mut() {
+            let same_prompt = normalize_prompt_key(&last.prompt) == key;
+            if remote_match && !last.completed && same_prompt {
+                self.pending_remote_prompt.remove(&session_id);
+                if line > last.line {
+                    last.line = line;
+                }
+                return;
+            }
+            // Said twice of one request. A full-screen CLI never adds a line, so
+            // there only the answer tells the same request sent again.
+            if same_prompt && last.line == line && !last.completed {
+                return;
+            }
+            last.completed = true;
+        }
+        self.pending_remote_prompt.remove(&session_id);
+        let turn_number = turns.last().map(|t| t.turn + 1).unwrap_or(1);
+        if turns.len() >= 500 {
+            turns.remove(0);
+        }
+        turns.push(PromptTurn {
+            turn: turn_number,
+            prompt: truncated,
+            timestamp: Instant::now(),
+            line,
+            completed: false,
+        });
+        self.capture_checkpoint(session_id, prompt);
+    }
+
+    /// Records a prompt delivered from Remote (`BridgeEvent::PromptSent`) and
+    /// arms short-lived deduplication against the CLI's own `UserPromptSubmit`.
+    pub(crate) fn record_remote_prompt_turn(&mut self, session_id: Uuid, prompt: String) {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let truncated: String = trimmed.chars().take(PROMPT_TURN_CHARS).collect();
+        let key = normalize_prompt_key(&truncated);
+        self.record_prompt_turn(session_id, trimmed.to_owned());
+        self.pending_remote_prompt
+            .insert(session_id, (key, Instant::now()));
+    }
+
+    /// Marks the latest prompt turn for a session as completed when the agent finishes working.
+    pub(crate) fn mark_prompt_turn_completed(&mut self, session_id: Uuid) {
+        if let Some(turns) = self.session_prompt_turns.get_mut(&session_id) {
+            if let Some(last) = turns.last_mut() {
+                last.completed = true;
+            }
+        }
+    }
+
+    /// Seeds an initial prompt turn from the session's recorded goal if no turns have been captured yet.
+    pub(crate) fn ensure_initial_prompt_turn(&mut self, session_id: Uuid) {
+        if self
+            .session_prompt_turns
+            .get(&session_id)
+            .is_some_and(|turns| !turns.is_empty())
+        {
+            return;
+        }
+        let Some((goal, is_active)) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| {
+                (
+                    session.goal.clone(),
+                    session.status == SessionStatus::Active,
+                )
+            })
+        else {
+            return;
+        };
+        let goal = goal.trim();
+        if !goal.is_empty() {
+            let line = self.terminal_total_lines(session_id);
+            self.session_prompt_turns
+                .entry(session_id)
+                .or_default()
+                .push(PromptTurn {
+                    turn: 1,
+                    prompt: goal.chars().take(PROMPT_TURN_CHARS).collect(),
+                    timestamp: Instant::now(),
+                    line,
+                    completed: !is_active,
+                });
+        }
+    }
+
+    /// What a session's hooks last said, while that is still recent enough to
+    /// outrank the screen. A stale reading is dropped here rather than aged
+    /// forward: it is the poll that then re-baselines from what is visible.
+    pub(crate) fn fresh_hook_status(&self, session_id: Uuid) -> Option<&HookStatus> {
+        self.hook_status
+            .get(&session_id)
+            .filter(|status| hook_status_is_fresh(status, Instant::now()))
+    }
+
+    pub(crate) fn sync_selected_session_prompt_turns(&mut self) {
+        if self.selected_session != self.last_hydrated_selected_session {
+            self.last_hydrated_selected_session = self.selected_session;
+            if let Some(id) = self.selected_session {
+                if let Some(stamp) = self.prompt_hydration_stamps.get_mut(&id) {
+                    stamp.last_transcript_probe = None;
+                }
+                self.sync_prompt_turns_from_sources(id);
+            }
+        } else if let Some(id) = self.selected_session {
+            self.sync_prompt_turns_from_sources(id);
+        }
+    }
+
+    pub(crate) fn finish_prompt_turns_hydrated(
+        &mut self,
+        session_id: Uuid,
+        transcript_path: Option<PathBuf>,
+        transcript_len: Option<u64>,
+        transcript_modified: Option<std::time::SystemTime>,
+        prompts: Option<Vec<String>>,
+    ) {
+        self.background_tasks
+            .remove(&BackgroundKey::PromptTurnsHydrate(session_id));
+        if !self.store.sessions.iter().any(|s| s.id == session_id) {
+            return;
+        }
+        let stamp = self.prompt_hydration_stamps.entry(session_id).or_default();
+        stamp.transcript_path = transcript_path;
+        stamp.transcript_len = transcript_len;
+        stamp.transcript_modified = transcript_modified;
+        if let Some(prompts) = prompts {
+            if !prompts.is_empty() {
+                let incoming: Vec<(String, Option<usize>)> =
+                    prompts.into_iter().map(|p| (p, None)).collect();
+                self.merge_hydrated_prompt_turns(session_id, incoming, false);
+            }
+        }
+    }
+
+    /// Hydrates `session_prompt_turns` from screen scrollback (in-memory) and
+    /// native CLI transcripts (background thread via `spawn_background`).
+    ///
+    /// Steady frames where output generation/epoch and transcript identity
+    /// have not changed do zero disk I/O and zero background work.
+    pub(crate) fn sync_prompt_turns_from_sources(&mut self, session_id: Uuid) {
+        let Some(session) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .cloned()
+        else {
+            return;
+        };
+        let provider = cli_provider_for_agent(&session.agent);
+        let pty_epoch = self.pty_terminals.output_epoch(session_id);
+        let static_gen = self
+            .terminal_output_generations
+            .get(&session_id)
+            .copied()
+            .unwrap_or(0);
+        let has_screen_source = pty_epoch > 0
+            || static_gen > 0
+            || self.pty_terminals.has_live(session_id)
+            || self.session_output.contains_key(&session_id);
+
+        let (
+            prev_pty,
+            prev_static,
+            prev_screen_hydrated,
+            prev_identity,
+            last_tx_output,
+            last_probe,
+            transcript_len,
+        ) = {
+            let stamp = self.prompt_hydration_stamps.entry(session_id).or_default();
+            (
+                stamp.pty_output_epoch,
+                stamp.static_output_generation,
+                stamp.screen_hydrated,
+                stamp.native_identity.clone(),
+                stamp.last_transcript_output,
+                stamp.last_transcript_probe,
+                stamp.transcript_len,
+            )
+        };
+
+        let output_changed = pty_epoch != prev_pty || static_gen != prev_static;
+        if output_changed || (!prev_screen_hydrated && has_screen_source) {
+            if let Some(stamp) = self.prompt_hydration_stamps.get_mut(&session_id) {
+                stamp.pty_output_epoch = pty_epoch;
+                stamp.static_output_generation = static_gen;
+                stamp.screen_hydrated = true;
+            }
+            if let Some(provider) = provider {
+                let screen_lines = self.pty_terminals.plain_lines(session_id).or_else(|| {
+                    self.session_output
+                        .get(&session_id)
+                        .map(|out| out.lines().map(strip_ansi_codes).collect())
+                });
+                if let Some(lines) = screen_lines {
+                    let extracted = extract_prompt_turns_from_screen(&lines, provider);
+                    if !extracted.is_empty() {
+                        let is_screen_primary =
+                            matches!(provider, CliProvider::OpenCode | CliProvider::Grok);
+                        let no_transcript = transcript_len.is_none()
+                            && session.native_session_path.is_none()
+                            && session.native_session_id.is_none();
+                        let no_turns = self
+                            .session_prompt_turns
+                            .get(&session_id)
+                            .is_none_or(Vec::is_empty);
+                        let allow_screen_add = is_screen_primary || no_transcript || no_turns;
+                        let is_alternate =
+                            self.pty_terminals.probe_inner_mouse(session_id).alternate;
+                        if allow_screen_add {
+                            let incoming: Vec<(String, Option<usize>)> = extracted
+                                .into_iter()
+                                .map(|(prompt, line)| (prompt, (!is_alternate).then_some(line)))
+                                .collect();
+                            self.merge_hydrated_prompt_turns(session_id, incoming, true);
+                        } else if !is_alternate {
+                            self.refresh_prompt_turn_lines_from_screen(session_id, &extracted);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Transcript hydration (`Claude`, `Codex`, `Gemini`) runs off the draw path.
+        let Some(provider) = provider.filter(|p| {
+            matches!(
+                p,
+                CliProvider::Claude | CliProvider::Codex | CliProvider::Gemini
+            )
+        }) else {
+            return;
+        };
+        if session.native_session_path.is_none() && session.native_session_id.is_none() {
+            return;
+        }
+        let identity = (
+            session.native_session_path.clone(),
+            session.native_session_id.clone(),
+            Some(provider),
+        );
+        let identity_changed = identity != prev_identity;
+        let tx_output_changed = (pty_epoch, static_gen) != last_tx_output;
+        let is_live_status = matches!(
+            session.status,
+            SessionStatus::Active | SessionStatus::Starting | SessionStatus::Unknown
+        );
+        let due = last_probe.is_none()
+            || identity_changed
+            || (is_live_status
+                && tx_output_changed
+                && last_probe.is_some_and(|at| at.elapsed() >= Duration::from_millis(500)))
+            || (is_live_status
+                && last_probe.is_some_and(|at| at.elapsed() >= Duration::from_secs(2)));
+        if !due
+            || self
+                .background_tasks
+                .contains(&BackgroundKey::PromptTurnsHydrate(session_id))
+        {
+            return;
+        }
+
+        let (known_path, known_len, known_modified) = {
+            let stamp = self.prompt_hydration_stamps.entry(session_id).or_default();
+            stamp.last_transcript_probe = Some(Instant::now());
+            stamp.native_identity = identity;
+            stamp.last_transcript_output = (pty_epoch, static_gen);
+            (
+                stamp.transcript_path.clone(),
+                stamp.transcript_len,
+                stamp.transcript_modified,
+            )
+        };
+
+        let mut workspaces: Vec<PathBuf> =
+            session_launch_roots(&self.store.projects, session.project_id)
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect();
+        if let Some(ref wt) = session.worktree_path {
+            if !workspaces.contains(wt) {
+                workspaces.push(wt.clone());
+            }
+        }
+        if let Some(ref cwd) = session.native_session_cwd {
+            if !workspaces.contains(cwd) {
+                workspaces.push(cwd.clone());
+            }
+        }
+        let native_path = session.native_session_path;
+        let native_id = session.native_session_id;
+
+        self.spawn_background(BackgroundKey::PromptTurnsHydrate(session_id), move || {
+            let resolved_path = match provider {
+                CliProvider::Gemini => native_path
+                    .filter(|p| is_antigravity_conversation_transcript(p))
+                    .or_else(|| {
+                        native_id
+                            .as_deref()
+                            .and_then(|id| antigravity_conversation_transcript_path(id).ok())
+                    }),
+                CliProvider::Claude | CliProvider::Codex => native_path.or_else(|| {
+                    let id = native_id.as_deref()?;
+                    native_session_path_for_workspaces(provider, &workspaces, id)
+                }),
+                CliProvider::OpenCode | CliProvider::Grok => None,
+            };
+            let Some(path) = resolved_path else {
+                return BackgroundResult::PromptTurnsHydrated {
+                    session_id,
+                    transcript_path: None,
+                    transcript_len: None,
+                    transcript_modified: None,
+                    prompts: None,
+                };
+            };
+            let Some((modified, Some(len))) = prompt_transcript_file_stamp(&path) else {
+                return BackgroundResult::PromptTurnsHydrated {
+                    session_id,
+                    transcript_path: Some(path),
+                    transcript_len: None,
+                    transcript_modified: None,
+                    prompts: None,
+                };
+            };
+            if known_path.as_ref() == Some(&path)
+                && known_len == Some(len)
+                && known_modified == modified
+            {
+                return BackgroundResult::PromptTurnsHydrated {
+                    session_id,
+                    transcript_path: Some(path),
+                    transcript_len: Some(len),
+                    transcript_modified: modified,
+                    prompts: None,
+                };
+            }
+            let prompts = read_transcript_conversation(&path, provider)
+                .ok()
+                .map(|(turns, _)| {
+                    turns
+                        .into_iter()
+                        .filter(|(role, _)| *role == "user")
+                        .map(|(_, text)| {
+                            let cleaned = original_task_from_session_goal(&text);
+                            cleaned
+                                .trim()
+                                .chars()
+                                .take(PROMPT_TURN_CHARS)
+                                .collect::<String>()
+                        })
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                });
+            BackgroundResult::PromptTurnsHydrated {
+                session_id,
+                transcript_path: Some(path),
+                transcript_len: Some(len),
+                transcript_modified: modified,
+                prompts,
+            }
+        });
+    }
+
+    fn refresh_prompt_turn_lines_from_screen(
+        &mut self,
+        session_id: Uuid,
+        extracted: &[(String, usize)],
+    ) {
+        let Some(turns) = self.session_prompt_turns.get_mut(&session_id) else {
+            return;
+        };
+        let mut cursor = turns.len();
+        for (prompt, line) in extracted.iter().rev() {
+            let h_key = normalize_prompt_key(prompt);
+            if h_key.is_empty() {
+                continue;
+            }
+            if let Some(pos) = turns[..cursor].iter().rposition(|turn| {
+                let e_key = normalize_prompt_key(&original_task_from_session_goal(&turn.prompt));
+                e_key == h_key || (h_key.chars().count() >= 12 && e_key.starts_with(&h_key))
+            }) {
+                turns[pos].line = *line;
+                cursor = pos;
+            }
+        }
+    }
+
+    pub(crate) fn merge_hydrated_prompt_turns(
+        &mut self,
+        session_id: Uuid,
+        incoming: Vec<(String, Option<usize>)>,
+        from_screen: bool,
+    ) {
+        if incoming.is_empty() {
+            return;
+        }
+        let is_working = self
+            .store
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .is_some_and(|s| s.status == SessionStatus::Active)
+            && self.session_activity_for(session_id) == Some(AgentActivity::Working);
+        let fallback_line = self.terminal_total_lines(session_id);
+
+        let keep_start = incoming.len().saturating_sub(500);
+        let incoming = &incoming[keep_start..];
+        let existing = self
+            .session_prompt_turns
+            .remove(&session_id)
+            .unwrap_or_default();
+
+        if existing.is_empty() {
+            let total = incoming.len();
+            let merged: Vec<PromptTurn> = incoming
+                .iter()
+                .enumerate()
+                .map(|(idx, (prompt, line_opt))| PromptTurn {
+                    turn: idx + 1,
+                    prompt: prompt.chars().take(PROMPT_TURN_CHARS).collect(),
+                    timestamp: Instant::now(),
+                    line: line_opt.unwrap_or(0),
+                    completed: idx + 1 < total || !is_working,
+                })
+                .collect();
+            self.session_prompt_turns.insert(session_id, merged);
+            return;
+        }
+
+        let matches_turn = |existing_turn: &PromptTurn, incoming_prompt: &str| -> bool {
+            let e_key =
+                normalize_prompt_key(&original_task_from_session_goal(&existing_turn.prompt));
+            let h_key = normalize_prompt_key(incoming_prompt);
+            if e_key.is_empty() || h_key.is_empty() {
+                return false;
+            }
+            e_key == h_key
+                || (from_screen && h_key.chars().count() >= 12 && e_key.starts_with(&h_key))
+        };
+
+        let m = incoming.len();
+        let n = existing.len();
+        let mut dp = vec![vec![0usize; n + 1]; m + 1];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i][j] = if matches_turn(&existing[j], &incoming[i].0) {
+                    1 + dp[i + 1][j + 1]
+                } else {
+                    dp[i + 1][j].max(dp[i][j + 1])
+                };
+            }
+        }
+
+        let active_old_turn = self.active_prompt_turn.get(&session_id).copied();
+        let mut new_active_turn = None;
+        let mut merged: Vec<PromptTurn> = Vec::with_capacity(m.max(n));
+        let mut existing_iter = existing.into_iter().map(Some).collect::<Vec<_>>();
+        let mut i = 0;
+        let mut j = 0;
+        while i < m && j < n {
+            let Some(ex_ref) = existing_iter[j].as_ref() else {
+                j += 1;
+                continue;
+            };
+            let is_match = matches_turn(ex_ref, &incoming[i].0);
+            if is_match && dp[i][j] == 1 + dp[i + 1][j + 1] && dp[i + 1][j] < dp[i][j] {
+                if let Some(mut turn) = existing_iter[j].take() {
+                    let has_scaffolding =
+                        original_task_from_session_goal(&turn.prompt) != turn.prompt;
+                    if !from_screen && has_scaffolding {
+                        turn.prompt = incoming[i].0.chars().take(PROMPT_TURN_CHARS).collect();
+                    }
+                    if let Some(screen_line) = incoming[i].1 {
+                        turn.line = screen_line;
+                    }
+                    if active_old_turn == Some(turn.turn) {
+                        new_active_turn = Some(merged.len() + 1);
+                    }
+                    merged.push(turn);
+                }
+                i += 1;
+                j += 1;
+            } else if dp[i + 1][j] > dp[i][j + 1] {
+                merged.push(PromptTurn {
+                    turn: 0,
+                    prompt: incoming[i].0.chars().take(PROMPT_TURN_CHARS).collect(),
+                    timestamp: Instant::now(),
+                    line: incoming[i].1.unwrap_or(fallback_line),
+                    completed: true,
+                });
+                i += 1;
+            } else {
+                if let Some(turn) = existing_iter[j].take() {
+                    if active_old_turn == Some(turn.turn) {
+                        new_active_turn = Some(merged.len() + 1);
+                    }
+                    merged.push(turn);
+                }
+                j += 1;
+            }
+        }
+        while i < m {
+            merged.push(PromptTurn {
+                turn: 0,
+                prompt: incoming[i].0.chars().take(PROMPT_TURN_CHARS).collect(),
+                timestamp: Instant::now(),
+                line: incoming[i].1.unwrap_or(fallback_line),
+                completed: true,
+            });
+            i += 1;
+        }
+        while j < n {
+            if let Some(turn) = existing_iter[j].take() {
+                if active_old_turn == Some(turn.turn) {
+                    new_active_turn = Some(merged.len() + 1);
+                }
+                merged.push(turn);
+            }
+            j += 1;
+        }
+
+        let trimmed_front = merged.len().saturating_sub(500);
+        if trimmed_front > 0 {
+            merged.drain(..trimmed_front);
+            new_active_turn = new_active_turn
+                .and_then(|t| t.checked_sub(trimmed_front))
+                .filter(|t| *t >= 1);
+        }
+        let total = merged.len();
+        for (idx, turn) in merged.iter_mut().enumerate() {
+            turn.turn = idx + 1;
+            if idx + 1 < total || !is_working {
+                turn.completed = true;
+            }
+        }
+        if let Some(updated_active) = new_active_turn {
+            self.active_prompt_turn.insert(session_id, updated_active);
+        }
+        self.session_prompt_turns.insert(session_id, merged);
+    }
+
+    /// Has the terminal show where the prompt `index` of the 会話 list was sent.
+    ///
+    /// A full-screen CLI keeps its conversation itself, so it is the CLI that
+    /// goes there (change 402). Any other pane's history is here to scroll.
+    pub(crate) fn show_prompt_turn(&mut self, session_id: Uuid, index: usize) {
+        let (turn, occurrence) = {
+            let Some(turns) = self.session_prompt_turns.get(&session_id) else {
+                return;
+            };
+            let Some(turn) = turns.get(index).cloned() else {
+                return;
+            };
+            let target_key = normalize_prompt_key(&turn.prompt);
+            let mut total_same = 0usize;
+            let mut nth_from_start = 0usize;
+            for (i, candidate) in turns.iter().enumerate() {
+                if normalize_prompt_key(&candidate.prompt) == target_key {
+                    if i == index {
+                        nth_from_start = total_same;
+                    }
+                    total_same += 1;
+                }
+            }
+            let occurrence = (total_same > 1).then_some((nth_from_start, total_same));
+            (turn, occurrence)
+        };
+        self.active_prompt_turn.insert(session_id, turn.turn);
+        if self.workspace_initialized
+            && !self
+                .workspace
+                .visible()
+                .contains(&WorkspaceTab::Session(session_id))
+        {
+            self.activate_workspace_tab(&WorkspaceTab::Session(session_id));
+        }
+
+        let mouse = self.pty_terminals.probe_inner_mouse(session_id);
+        if mouse.alternate {
+            self.pending_prompt_scroll.remove(&session_id);
+            if !self.move_full_screen_cli(session_id, Some(index)) {
+                if !mouse.tracking {
+                    self.notice_briefly(tr(
+                        "この CLI 画面はマウススクロールに対応していないため、履歴へ移動できません。",
+                    ));
+                } else {
+                    self.notice_lost_prompt();
+                }
+            }
+            return;
+        }
+
+        let provider = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .and_then(|session| cli_provider_for_agent(&session.agent));
+        let is_live = self.pty_terminals.has_live(session_id);
+        let epoch_before = if is_live {
+            let epoch = self.pty_terminals.history_sync_epoch(session_id);
+            self.pty_terminals.maybe_sync_history(session_id, true);
+            Some(epoch)
+        } else {
+            None
+        };
+
+        let lines: Option<Vec<String>> = self.pty_terminals.plain_lines(session_id).or_else(|| {
+            self.session_output
+                .get(&session_id)
+                .map(|out| out.lines().map(strip_ansi_codes).collect())
+        });
+        let total_lines = lines
+            .as_ref()
+            .map_or_else(|| self.terminal_total_lines(session_id), Vec::len);
+        // The recorded line is only where the buffer ended at send time.
+        // Scrollback trimmed at the cap, a tmux resync, or a reflow on resize
+        // all move it, so the prompt's own text is looked for first.
+        let found = lines.as_deref().and_then(|lines| {
+            prompt_turn_line_for_provider(lines, &turn.prompt, turn.line, provider, occurrence)
+        });
+        if let Some(line) = found {
+            let bounded = line.min(total_lines.saturating_sub(1));
+            self.terminal_search
+                .entry(session_id)
+                .or_default()
+                .scroll_to = Some(bounded);
+            if is_live {
+                self.pending_prompt_scroll.insert(
+                    session_id,
+                    PendingPromptScroll {
+                        prompt: turn.prompt,
+                        recorded_line: turn.line,
+                        provider,
+                        occurrence,
+                        requested_at: Instant::now(),
+                        last_epoch: epoch_before.unwrap_or_default(),
+                        already_matched: true,
+                    },
+                );
+            } else {
+                self.pending_prompt_scroll.remove(&session_id);
+            }
+        } else if is_live {
+            self.pending_prompt_scroll.insert(
+                session_id,
+                PendingPromptScroll {
+                    prompt: turn.prompt,
+                    recorded_line: turn.line,
+                    provider,
+                    occurrence,
+                    requested_at: Instant::now(),
+                    last_epoch: epoch_before.unwrap_or_default(),
+                    already_matched: false,
+                },
+            );
+        } else {
+            self.pending_prompt_scroll.remove(&session_id);
+            if lines.as_deref().is_none_or(<[String]>::is_empty) || provider.is_none() {
+                let bounded = turn.line.min(total_lines.saturating_sub(1));
+                self.terminal_search
+                    .entry(session_id)
+                    .or_default()
+                    .scroll_to = Some(bounded);
+            } else {
+                self.notice_lost_prompt();
+            }
+        }
+    }
+
+    /// Has a CLI on the alternate screen go to a prompt of the 会話 list, or to
+    /// the end of its conversation. `false` for one that cannot be moved.
+    pub(crate) fn move_full_screen_cli(&mut self, session_id: Uuid, to: Option<usize>) -> bool {
+        let mut sessions = self.store.sessions.iter();
+        let provider = sessions
+            .find(|session| session.id == session_id)
+            .and_then(|session| cli_provider_for_agent(&session.agent));
+        let turns = self.session_prompt_turns.get(&session_id);
+        let turns = turns.map(Vec::as_slice).unwrap_or_default();
+        let prompts: Vec<&str> = turns.iter().map(|turn| turn.prompt.as_str()).collect();
+        // Without the mouse, what is sent would reach it as keys.
+        let mouse = self.pty_terminals.probe_inner_mouse(session_id);
+        let jump = provider
+            .filter(|_| mouse.tracking)
+            .and_then(|provider| PromptJump::new(provider, &prompts, to))
+            .map(|jump| jump.with_sgr(mouse.sgr));
+        jump.is_some_and(|jump| self.pty_terminals.jump(session_id, jump))
+    }
+
+    /// Says so when a CLI was asked for a prompt that it no longer shows.
+    pub(crate) fn notice_lost_jump(&mut self) {
+        if self.pty_terminals.take_lost_jump() {
+            self.notice_lost_prompt();
+        }
+    }
+
+    pub(crate) fn notice_lost_prompt(&mut self) {
+        self.notice_briefly(tr("この入力は、CLI の画面に残っている会話にありません。"));
+    }
+}
+
+pub(crate) fn normalize_prompt_key(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Extracts user prompt turns and their 0-based line indices from captured
+/// terminal screen / scrollback lines for `provider`, stopping before the
+/// bottom composer via `composer_start`.
+pub(crate) fn extract_prompt_turns_from_screen(
+    lines: &[String],
+    provider: CliProvider,
+) -> Vec<(String, usize)> {
+    let grammar = screen_grammar(provider);
+    let cleaned: Vec<String> = lines
+        .iter()
+        .map(|line| strip_ansi_codes(line).trim_end().to_owned())
+        .collect();
+    let box_trimmed: Vec<&str> = cleaned
+        .iter()
+        .map(|line| line.trim_start_matches([' ', '\t', '│']))
+        .collect();
+    let limit = composer_start(&box_trimmed, grammar).min(cleaned.len());
+    let mut out: Vec<(String, usize)> = Vec::new();
+    let mut open = false;
+    for (idx, line) in cleaned[..limit].iter().enumerate() {
+        let after_bar = box_trimmed[idx];
+        if let Some(after_mark) = after_bar.strip_prefix(grammar.request) {
+            let rest = after_mark.trim();
+            let rest = rest.split_once("   ").map_or(rest, |(text, _)| text).trim();
+            if rest.is_empty() || is_numbered_choice(rest) {
+                open = false;
+            } else {
+                out.push((rest.to_owned(), idx));
+                open = true;
+            }
+            continue;
+        }
+        let line_for_classify = if open {
+            line.trim_start().strip_prefix('│').unwrap_or(line)
+        } else {
+            line.as_str()
+        };
+        match classify_screen_line(line_for_classify, grammar, open) {
+            ScreenLine::Continues(fragment) if open => {
+                let fragment = fragment
+                    .split_once("   ")
+                    .map_or(fragment, |(text, _)| text)
+                    .trim_end();
+                if let Some((body, _)) = out.last_mut() {
+                    append_wrapped_fragment(body, fragment);
+                }
+            }
+            _ => {
+                open = false;
+            }
+        }
+    }
+    for (body, _) in &mut out {
+        *body = body.trim().chars().take(PROMPT_TURN_CHARS).collect();
+    }
+    out.retain(|(body, _)| !body.is_empty());
+    out
+}
+
+/// Provider-aware prompt turn locator with Tier 1 prompt-marker matching,
+/// Tier 2 plain-substring fallback, and chronological occurrence disambiguation.
+pub(crate) fn prompt_turn_line_for_provider(
+    lines: &[String],
+    prompt: &str,
+    recorded: usize,
+    provider: Option<CliProvider>,
+    occurrence: Option<(usize, usize)>,
+) -> Option<usize> {
+    fn collapse(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+    let first_line = prompt.lines().find(|line| !line.trim().is_empty())?;
+    let collapsed_prompt = collapse(first_line);
+    if collapsed_prompt.is_empty() {
+        return None;
+    }
+    let needle48: String = collapsed_prompt.chars().take(48).collect();
+    let needle48 = needle48.trim_end();
+    let needle24: String = collapsed_prompt.chars().take(24).collect();
+    let needle24 = needle24.trim_end();
+    let plain_lines: Vec<String> = lines.iter().map(|line| strip_ansi_codes(line)).collect();
+
+    let pick = |matches: Vec<usize>| -> Option<usize> {
+        if matches.is_empty() {
+            return None;
+        }
+        if let Some((nth_from_start, total_same)) = occurrence {
+            if total_same > 0 && matches.len() >= total_same && nth_from_start < total_same {
+                let offset = matches.len() - total_same + nth_from_start;
+                return Some(matches[offset]);
+            }
+        }
+        matches
+            .into_iter()
+            .min_by_key(|index| index.abs_diff(recorded))
+    };
+
+    if let Some(provider) = provider {
+        let mark = screen_grammar(provider).request;
+        let mut exact_matches = Vec::new();
+        let mut prefix_matches = Vec::new();
+        for (idx, plain) in plain_lines.iter().enumerate() {
+            let trimmed = plain.trim_start();
+            let after_bar = trimmed
+                .strip_prefix('│')
+                .map(str::trim_start)
+                .unwrap_or(trimmed);
+            let Some(after_mark) = after_bar.strip_prefix(mark) else {
+                continue;
+            };
+            let rest = after_mark.trim();
+            if rest.is_empty() || is_numbered_choice(rest) {
+                continue;
+            }
+            let body = rest.split_once("   ").map_or(rest, |(left, _)| left);
+            let rest_collapsed = collapse(body);
+            let ellipsized = rest_collapsed
+                .strip_suffix('…')
+                .map(str::trim_end)
+                .is_some_and(|prefix| !prefix.is_empty() && collapsed_prompt.starts_with(prefix));
+            let wrapped = rest_collapsed.chars().count() >= 12
+                && collapsed_prompt.starts_with(&rest_collapsed);
+            if rest_collapsed == collapsed_prompt {
+                exact_matches.push(idx);
+            } else if rest_collapsed.starts_with(needle48)
+                || rest_collapsed.starts_with(needle24)
+                || ellipsized
+                || wrapped
+            {
+                prefix_matches.push(idx);
+            }
+        }
+        if !exact_matches.is_empty() {
+            return pick(exact_matches);
+        }
+        if !prefix_matches.is_empty() {
+            return pick(prefix_matches);
+        }
+    }
+
+    let mut fallback: Vec<usize> = plain_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| collapse(line).contains(needle48))
+        .map(|(idx, _)| idx)
+        .collect();
+    if fallback.is_empty() && needle48 != needle24 {
+        fallback = plain_lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| collapse(line).contains(needle24))
+            .map(|(idx, _)| idx)
+            .collect();
+    }
+    pick(fallback)
 }

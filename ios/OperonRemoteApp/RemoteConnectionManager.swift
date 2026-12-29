@@ -45,9 +45,17 @@ struct SessionDetailState: Equatable {
     let diffSummary: String?
 }
 
-/// Why the host refused a workspace action, in its words.
-struct RemoteActionError: Error, Equatable {
+/// Why the host refused a workspace action or file request, in its words.
+struct RemoteActionError: Error, Equatable, LocalizedError {
+    let code: String?
     let message: String
+
+    init(code: String? = nil, message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    var errorDescription: String? { message }
 }
 
 struct AuthChallenge: Identifiable, Equatable {
@@ -90,6 +98,7 @@ final class RemoteConnectionManager: ObservableObject {
     private var pendingArchiveOverrides: [String: Bool] = [:]
     @Published private(set) var authRequired: Bool = false
     @Published private(set) var biometricLockEnabled: Bool = false
+    @Published private(set) var lockGeneration: Int = 0
     @Published var authChallenge: AuthChallenge?
     @Published var showingScanner: Bool = false
 
@@ -114,6 +123,9 @@ final class RemoteConnectionManager: ObservableObject {
     private var intentionalDisconnect = false
     /// Workspace actions waiting for the host's answer, by request id.
     private var pendingResults: [String: (Result<String?, RemoteActionError>) -> Void] = [:]
+    /// In-flight remote file chunk reads and directory listings, keyed by request id.
+    private var pendingFileReads: [String: CheckedContinuation<RemoteFileChunkPayload, Error>] = [:]
+    private var pendingFileLists: [String: CheckedContinuation<SessionFilesPayload, Error>] = [:]
     /// Best-effort requests (like usage refresh on older Macs) whose errors
     /// should not surface in the command error banner.
     private var silentRequestIds: Set<String> = []
@@ -145,6 +157,8 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func pauseForLock() {
+        lockGeneration &+= 1
+        RemoteFileTempStorage.purgeAll()
         cancelReconnect()
         closeCurrentSocket()
         phase = .offline
@@ -468,6 +482,8 @@ final class RemoteConnectionManager: ObservableObject {
         waitingInbox = []
         pendingArchiveOverrides = [:]
         archivedSessionIds = []
+        lockGeneration &+= 1
+        RemoteFileTempStorage.purgeAll()
         phase = .offline
     }
 
@@ -585,6 +601,108 @@ final class RemoteConnectionManager: ObservableObject {
     func scrollTerminal(lines: Int16, sessionId: String) {
         guard lines != 0 else { return }
         sendCommand(.scrollTerminal(requestId: nextReqId(), sessionId: sessionId, lines: lines))
+    }
+
+    func readRemoteFile(
+        sessionId: String,
+        path: String,
+        offset: UInt64 = 0,
+        maxBytes: UInt32? = nil
+    ) async throws -> RemoteFileChunkPayload {
+        try Task.checkCancellation()
+        guard wsTask != nil, e2eeSession != nil, phase.isOnline else {
+            throw RemoteActionError(code: "OFFLINE", message: "Mac に接続されていません")
+        }
+        let requestId = nextReqId()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                guard wsTask != nil, e2eeSession != nil, phase.isOnline else {
+                    continuation.resume(throwing: RemoteActionError(code: "OFFLINE", message: "Mac に接続されていません"))
+                    return
+                }
+                pendingFileReads[requestId] = continuation
+                sendCommand(
+                    .readRemoteFile(
+                        requestId: requestId,
+                        sessionId: sessionId,
+                        path: path,
+                        offset: offset,
+                        maxBytes: maxBytes
+                    )
+                )
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if let continuation = self?.pendingFileReads.removeValue(forKey: requestId) {
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        }
+    }
+
+    func readRemoteFile(
+        sessionId: UUID,
+        path: String,
+        offset: UInt64 = 0,
+        maxBytes: UInt32? = nil
+    ) async throws -> RemoteFileChunkPayload {
+        try await readRemoteFile(
+            sessionId: sessionId.uuidString.lowercased(),
+            path: path,
+            offset: offset,
+            maxBytes: maxBytes
+        )
+    }
+
+    func listSessionFiles(
+        sessionId: String,
+        query: String? = nil
+    ) async throws -> SessionFilesPayload {
+        try Task.checkCancellation()
+        guard wsTask != nil, e2eeSession != nil, phase.isOnline else {
+            throw RemoteActionError(code: "OFFLINE", message: "Mac に接続されていません")
+        }
+        let requestId = nextReqId()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                guard wsTask != nil, e2eeSession != nil, phase.isOnline else {
+                    continuation.resume(throwing: RemoteActionError(code: "OFFLINE", message: "Mac に接続されていません"))
+                    return
+                }
+                pendingFileLists[requestId] = continuation
+                sendCommand(
+                    .listSessionFiles(
+                        requestId: requestId,
+                        sessionId: sessionId,
+                        query: query
+                    )
+                )
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if let continuation = self?.pendingFileLists.removeValue(forKey: requestId) {
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        }
+    }
+
+    func listSessionFiles(
+        sessionId: UUID,
+        query: String? = nil
+    ) async throws -> SessionFilesPayload {
+        try await listSessionFiles(
+            sessionId: sessionId.uuidString.lowercased(),
+            query: query
+        )
     }
 
     // MARK: - Internal Networking & E2EE
@@ -857,11 +975,37 @@ final class RemoteConnectionManager: ObservableObject {
         case .waitingInbox(_, let items):
             self.waitingInbox = items
 
+        case .remoteFileChunk(let payload):
+            if let continuation = pendingFileReads.removeValue(forKey: payload.requestId) {
+                continuation.resume(returning: payload)
+            }
+
+        case .sessionFiles(let payload):
+            if let continuation = pendingFileLists.removeValue(forKey: payload.requestId) {
+                continuation.resume(returning: payload)
+            }
+
         case .commandResult(let requestId, let ok, let code, let message, let createdId):
             let failure = message ?? code ?? "コマンドが拒否されました"
             let silent = silentRequestIds.remove(requestId) != nil
+            if let continuation = pendingFileReads.removeValue(forKey: requestId) {
+                if ok {
+                    continuation.resume(throwing: RemoteActionError(code: "UNEXPECTED_OK", message: "ファイル応答が取得できませんでした"))
+                } else {
+                    continuation.resume(throwing: RemoteActionError(code: code, message: failure))
+                }
+                return
+            }
+            if let continuation = pendingFileLists.removeValue(forKey: requestId) {
+                if ok {
+                    continuation.resume(throwing: RemoteActionError(code: "UNEXPECTED_OK", message: "ファイル一覧が取得できませんでした"))
+                } else {
+                    continuation.resume(throwing: RemoteActionError(code: code, message: failure))
+                }
+                return
+            }
             if let completion = pendingResults.removeValue(forKey: requestId) {
-                completion(ok ? .success(createdId) : .failure(RemoteActionError(message: failure)))
+                completion(ok ? .success(createdId) : .failure(RemoteActionError(code: code, message: failure)))
             }
             if !silent {
                 self.lastCommandError = ok ? nil : failure
@@ -949,10 +1093,20 @@ final class RemoteConnectionManager: ObservableObject {
     private func failPendingResults() {
         let pending = pendingResults
         pendingResults = [:]
+        let fileReads = pendingFileReads
+        pendingFileReads = [:]
+        let fileLists = pendingFileLists
+        pendingFileLists = [:]
         silentRequestIds.removeAll()
         isRefreshingUsage = false
         for completion in pending.values {
-            completion(.failure(RemoteActionError(message: "接続が切れました")))
+            completion(.failure(RemoteActionError(code: "DISCONNECTED", message: "接続が切れました")))
+        }
+        for continuation in fileReads.values {
+            continuation.resume(throwing: RemoteActionError(code: "DISCONNECTED", message: "接続が切れました"))
+        }
+        for continuation in fileLists.values {
+            continuation.resume(throwing: RemoteActionError(code: "DISCONNECTED", message: "接続が切れました"))
         }
     }
 

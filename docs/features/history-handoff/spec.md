@@ -42,6 +42,7 @@
   - `src/history.rs::sweep_expired_handoff_archives`, `reusable_handoff_archive`, `transcript_fingerprint`: archive reuse and expiry.
   - `src/history.rs::full_history_restore_destination`, `full_history_restore_transcript`: allowed destinations and source.
   - `src/history.rs::read_transcript_conversation`, `restore_classification_notice`, `RestoreClassification`: classification and its notice.
+  - `src/history.rs::prompt_transcript_file_stamp`: lightweight file stamp (`modified`, `len`) used to detect transcript updates during prompt-turn hydration.
   - `src/transcript.rs::TRANSCRIPT_VOCABULARY`, `TranscriptClass`, `transcript_class`: the keep/exclude table.
   - `src/cli.rs::scan_native_cli_sessions`, `scan_codex_cli_sessions_in`, `scan_claude_cli_sessions_in`, `scan_gemini_cli_sessions_in`: discovery.
   - `src/cli.rs::search_local_transcripts`, `search_transcript_hit_limited`, `TranscriptSearchLimits`: full-text search with budgets.
@@ -94,3 +95,4 @@
 - Change 333: adds `CliProvider::Freehand` discovery (`scan_freehand_cli_sessions_in`), journal vocabulary (`TRANSCRIPT_VOCABULARY` `freehand` rows), `<context>` wrapper stripping, and bidirectional cross-CLI handoff.
 - Change 346: adds `src/transcript.rs::transcript_file_stamp` so background session polls can check transcript growth for hung-CLI detection without filesystem I/O in draw-path modules.
 - Change 416: crash recovery searches across expanded linked worktrees and non-`$HOME` subdirectories, prioritizes Claude registry `tmux` matches, removes the 160-file cap on Codex ID lookup, and reads OpenCode SQLite defensively in read-only mode.
+- Change 427: `prompt_transcript_file_stamp` lets background prompt-turn hydration check transcript growth without reading the full file on every poll.

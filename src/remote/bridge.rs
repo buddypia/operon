@@ -3,9 +3,12 @@ use crate::remote::config::*;
 use crate::remote::crypto::*;
 use crate::remote::protocol::*;
 use crate::remote::relay_link::*;
+use crate::remote::ui::is_blocked_remote_project_path;
 use crate::terminal_output::terminal_output_fingerprint;
 use crate::*;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use std::io::{Seek, SeekFrom};
 use std::sync::mpsc::{self, Receiver, Sender};
 use tungstenite::{client::IntoClientRequest, http::HeaderValue, Error as WsError, Message};
 
@@ -17,6 +20,11 @@ const MAX_TERMINAL_OUTPUT_JSON_BYTES: usize = 34 * 1024;
 const MAX_DETAIL_TAIL_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_DIFF_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_DECRYPTED_JSON_BYTES: usize = 32 * 1024;
+pub(crate) const REMOTE_FILE_CHUNK_BYTES: usize = 24_576;
+pub(crate) const REMOTE_FILE_TEXT_MAX_BYTES: u64 = 512 * 1024;
+pub(crate) const REMOTE_FILE_BINARY_MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const REMOTE_SESSION_FILES_LIMIT: usize = 200;
+pub(crate) const REMOTE_SESSION_FILES_MAX_BYTES: usize = 32_768;
 const PENDING_HANDSHAKE_TTL: Duration = Duration::from_secs(30);
 const MAX_PENDING_PEERS: usize = 16;
 
@@ -62,6 +70,11 @@ pub(crate) enum BridgeEvent {
     Error(String),
     /// A permitted workspace action for the window to carry out (change 358).
     WorkspaceRequest(RemoteWorkspaceRequest),
+    /// A remote prompt was delivered to a session's tmux pane.
+    PromptSent {
+        session_id: Uuid,
+        prompt: String,
+    },
 }
 
 /// One client's workspace action on its way to the window and back.
@@ -74,11 +87,42 @@ pub(crate) struct RemoteWorkspaceRequest {
     pub(crate) action: RemoteWorkspaceAction,
 }
 
+pub(crate) struct RemoteFileReadRequest<'a> {
+    pub(crate) request_id: &'a str,
+    pub(crate) session_id: Uuid,
+    pub(crate) session_folder: &'a Path,
+    pub(crate) path: &'a str,
+    pub(crate) offset: u64,
+    pub(crate) max_bytes: Option<u32>,
+    pub(crate) redact_secrets: bool,
+}
+
 pub(crate) trait RemoteTargetHost {
     fn send_input(&mut self, tmux_name: &str, input: &[TerminalInput]) -> Result<()>;
     fn resize(&mut self, tmux_name: &str, size: (u16, u16)) -> Result<()>;
     fn capture_with_cursor(&mut self, tmux_name: &str) -> Result<TerminalCapture>;
     fn diff_summary(&mut self, folder: &Path) -> Option<String>;
+    fn read_remote_file(
+        &mut self,
+        _req: RemoteFileReadRequest<'_>,
+    ) -> std::result::Result<RemoteEvent, (&'static str, String)> {
+        Err((
+            "UNSUPPORTED",
+            "Remote file access is not supported by this host".to_owned(),
+        ))
+    }
+    fn list_session_files(
+        &mut self,
+        _request_id: &str,
+        _session_id: Uuid,
+        _session_folder: &Path,
+        _query: Option<&str>,
+    ) -> std::result::Result<RemoteEvent, (&'static str, String)> {
+        Err((
+            "UNSUPPORTED",
+            "Remote file listing is not supported by this host".to_owned(),
+        ))
+    }
 }
 
 pub(crate) struct LiveRemoteTargetHost;
@@ -104,6 +148,23 @@ impl RemoteTargetHost for LiveRemoteTargetHost {
         } else {
             Some(truncate_head_utf8(trimmed, MAX_DETAIL_DIFF_BYTES))
         }
+    }
+
+    fn read_remote_file(
+        &mut self,
+        req: RemoteFileReadRequest<'_>,
+    ) -> std::result::Result<RemoteEvent, (&'static str, String)> {
+        read_session_remote_file(&req)
+    }
+
+    fn list_session_files(
+        &mut self,
+        request_id: &str,
+        session_id: Uuid,
+        session_folder: &Path,
+        query: Option<&str>,
+    ) -> std::result::Result<RemoteEvent, (&'static str, String)> {
+        list_session_remote_files(request_id, session_id, session_folder, query)
     }
 }
 
@@ -1063,6 +1124,20 @@ fn handle_peer_frame(
                     &mut peer.last_terminal_fingerprints,
                     target_host,
                 );
+                if let RemoteCommand::SendPrompt {
+                    session_id, text, ..
+                } = &cmd
+                {
+                    if events
+                        .iter()
+                        .any(|ev| matches!(ev, RemoteEvent::CommandResult { ok: true, .. }))
+                    {
+                        let _ = event_tx.send(BridgeEvent::PromptSent {
+                            session_id: *session_id,
+                            prompt: text.trim().to_owned(),
+                        });
+                    }
+                }
                 for ev in events {
                     send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut peer.session, &ev);
                 }
@@ -1599,6 +1674,108 @@ pub(crate) fn execute_remote_command_with_redaction(
                 },
             };
             (vec![event], None)
+        }
+        RemoteCommand::ReadRemoteFile {
+            request_id,
+            session_id,
+            path,
+            offset,
+            max_bytes,
+        } => {
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return session_not_found_with_audit(
+                    request_id,
+                    *session_id,
+                    "read_remote_file",
+                    client_id,
+                    device_name,
+                );
+            };
+            let req = RemoteFileReadRequest {
+                request_id,
+                session_id: *session_id,
+                session_folder: &entry.folder,
+                path,
+                offset: *offset,
+                max_bytes: *max_bytes,
+                redact_secrets,
+            };
+            match target_host.read_remote_file(req) {
+                Ok(event) => {
+                    let audit = (*offset == 0).then(|| AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: client_id.to_owned(),
+                        device_name: device_name.to_owned(),
+                        action: "read_remote_file".to_owned(),
+                        target_session: Some(session_id.to_string()),
+                        allowed: true,
+                        detail: format!("Read remote file {}", sanitize_audit_path(path)),
+                    });
+                    (vec![event], audit)
+                }
+                Err((code, message)) => {
+                    let safe_path = sanitize_audit_path(path);
+                    (
+                        vec![RemoteEvent::CommandResult {
+                            request_id: request_id.clone(),
+                            ok: false,
+                            code: Some(code.to_owned()),
+                            message: Some(message),
+                            created_id: None,
+                        }],
+                        Some(AuditEntry {
+                            timestamp: crate::now(),
+                            client_id: client_id.to_owned(),
+                            device_name: device_name.to_owned(),
+                            action: "read_remote_file".to_owned(),
+                            target_session: Some(session_id.to_string()),
+                            allowed: false,
+                            detail: format!("Denied remote file {safe_path} ({code})"),
+                        }),
+                    )
+                }
+            }
+        }
+        RemoteCommand::ListSessionFiles {
+            request_id,
+            session_id,
+            query,
+        } => {
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return session_not_found_with_audit(
+                    request_id,
+                    *session_id,
+                    "list_session_files",
+                    client_id,
+                    device_name,
+                );
+            };
+            match target_host.list_session_files(
+                request_id,
+                *session_id,
+                &entry.folder,
+                query.as_deref(),
+            ) {
+                Ok(event) => (vec![event], None),
+                Err((code, message)) => (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some(code.to_owned()),
+                        message: Some(message),
+                        created_id: None,
+                    }],
+                    Some(AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: client_id.to_owned(),
+                        device_name: device_name.to_owned(),
+                        action: "list_session_files".to_owned(),
+                        target_session: Some(session_id.to_string()),
+                        allowed: false,
+                        detail: format!("Denied session file listing ({code})"),
+                    }),
+                ),
+            }
         }
     }
 }
@@ -2476,4 +2653,541 @@ fn tail_last_lines_utf8(s: &str, max_lines: usize, max_bytes: usize) -> String {
     let start = lines.len().saturating_sub(max_lines);
     let joined = lines[start..].join("\n");
     truncate_tail_utf8(&joined, max_bytes)
+}
+
+fn sanitize_audit_path(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+fn forbidden_remote_path_err() -> (&'static str, String) {
+    (
+        "FORBIDDEN_PATH",
+        tr("このファイルはセッションの作業フォルダ外にあるため、リモートから閲覧できません。")
+            .to_owned(),
+    )
+}
+
+fn lexically_normal_path(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
+fn is_sensitive_component(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        ".git"
+            | ".ssh"
+            | ".aws"
+            | ".gnupg"
+            | ".kube"
+            | ".docker"
+            | ".env"
+            | ".envrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+    ) || lower.starts_with(".env.")
+        || lower.starts_with("id_rsa")
+        || lower.starts_with("id_ed25519")
+        || lower.starts_with("credentials")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.ends_with(".p12")
+        || lower.ends_with(".pfx")
+}
+
+pub(crate) fn is_sensitive_remote_path(path: &Path) -> bool {
+    path.components().any(|component| match component {
+        std::path::Component::Normal(part) => is_sensitive_component(&part.to_string_lossy()),
+        _ => false,
+    })
+}
+
+fn classify_remote_file(path: &Path) -> (&'static str, &'static str, bool) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "html" | "htm" | "mhtml" => ("html", "text/html; charset=utf-8", true),
+        "xhtml" => ("html", "application/xhtml+xml; charset=utf-8", true),
+        "md" | "markdown" | "mdx" => ("markdown", "text/markdown; charset=utf-8", true),
+        "png" => ("image", "image/png", false),
+        "jpg" | "jpeg" => ("image", "image/jpeg", false),
+        "gif" => ("image", "image/gif", false),
+        "webp" => ("image", "image/webp", false),
+        "bmp" => ("image", "image/bmp", false),
+        "ico" => ("image", "image/x-icon", false),
+        "tiff" | "tif" => ("image", "image/tiff", false),
+        "heic" => ("image", "image/heic", false),
+        "svg" => ("image", "image/svg+xml", false),
+        "mp4" => ("video", "video/mp4", false),
+        "mov" => ("video", "video/quicktime", false),
+        "m4v" => ("video", "video/x-m4v", false),
+        "webm" => ("video", "video/webm", false),
+        "mkv" => ("video", "video/x-matroska", false),
+        "avi" => ("video", "video/x-msvideo", false),
+        "flv" => ("video", "video/x-flv", false),
+        "wmv" => ("video", "video/x-ms-wmv", false),
+        "mp3" => ("audio", "audio/mpeg", false),
+        "wav" => ("audio", "audio/wav", false),
+        "m4a" => ("audio", "audio/mp4", false),
+        "aac" => ("audio", "audio/aac", false),
+        "flac" => ("audio", "audio/flac", false),
+        "ogg" => ("audio", "audio/ogg", false),
+        "opus" => ("audio", "audio/opus", false),
+        "aiff" => ("audio", "audio/aiff", false),
+        "pdf" => ("pdf", "application/pdf", false),
+        "json" => ("code", "application/json; charset=utf-8", true),
+        "css" => ("code", "text/css; charset=utf-8", true),
+        "xml" | "xsd" | "xsl" | "xslt" => ("code", "application/xml; charset=utf-8", true),
+        "csv" => ("code", "text/csv; charset=utf-8", true),
+        "tsv" => ("code", "text/tab-separated-values; charset=utf-8", true),
+        "txt" | "log" | "env" | "gitignore" | "lock" | "diff" | "patch" | "graphql" | "proto"
+        | "prisma" | "rtf" => ("code", "text/plain; charset=utf-8", true),
+        _ if editor_language(path) != EditorLanguage::Plain => {
+            ("code", "text/plain; charset=utf-8", true)
+        }
+        _ => ("other", "application/octet-stream", false),
+    }
+}
+
+fn is_known_binary_extension(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "zip"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "7z"
+            | "rar"
+            | "wasm"
+            | "exe"
+            | "dll"
+            | "so"
+            | "dylib"
+            | "a"
+            | "o"
+            | "class"
+            | "jar"
+            | "pyc"
+            | "sqlite"
+            | "db"
+            | "docx"
+            | "doc"
+            | "xlsx"
+            | "xls"
+            | "pptx"
+            | "ppt"
+            | "pages"
+            | "numbers"
+            | "key"
+    )
+}
+
+fn canonicalize_session_root(
+    session_folder: &Path,
+) -> std::result::Result<PathBuf, (&'static str, String)> {
+    if is_blocked_remote_project_path(session_folder) {
+        return Err(forbidden_remote_path_err());
+    }
+    let canonical_root = fs::canonicalize(session_folder)
+        .map_err(|_| ("NOT_FOUND", "Session workspace folder not found".to_owned()))?;
+    if !canonical_root.is_dir() {
+        return Err(("NOT_FOUND", "Session workspace folder not found".to_owned()));
+    }
+    if is_blocked_remote_project_path(&canonical_root) {
+        return Err(forbidden_remote_path_err());
+    }
+    Ok(canonical_root)
+}
+
+fn resolve_session_remote_file(
+    session_folder: &Path,
+    canonical_root: &Path,
+    raw_path: &str,
+) -> std::result::Result<(PathBuf, PathBuf), (&'static str, String)> {
+    let clean_path = raw_path.strip_prefix("file://").unwrap_or(raw_path);
+    if clean_path.trim().is_empty() {
+        return Err(("INVALID_INPUT", "File path must not be empty".to_owned()));
+    }
+    use std::path::Component;
+    if clean_path.contains('\0')
+        || clean_path.split(['/', '\\']).any(|seg| seg == "..")
+        || Path::new(clean_path)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(forbidden_remote_path_err());
+    }
+
+    let req_path = Path::new(clean_path);
+    let norm_session = lexically_normal_path(session_folder);
+    let req_check_rel = req_path
+        .strip_prefix(canonical_root)
+        .or_else(|_| req_path.strip_prefix(session_folder))
+        .or_else(|_| req_path.strip_prefix(&norm_session))
+        .unwrap_or(req_path);
+    if is_sensitive_remote_path(req_check_rel) {
+        return Err((
+            "FORBIDDEN_PATH",
+            "Access to sensitive or credential files is blocked".to_owned(),
+        ));
+    }
+
+    let home = home_directory();
+    let candidate = if clean_path == "~" || clean_path.starts_with("~/") {
+        let Some(home_dir) = home.as_deref() else {
+            return Err(forbidden_remote_path_err());
+        };
+        if clean_path == "~" {
+            home_dir.to_path_buf()
+        } else {
+            home_dir.join(&clean_path[2..])
+        }
+    } else if clean_path.starts_with('/') {
+        PathBuf::from(clean_path)
+    } else if !clean_path.contains('/') {
+        let direct = canonical_root.join(clean_path);
+        if fs::symlink_metadata(&direct).is_ok() {
+            direct
+        } else {
+            let scan = list_files(canonical_root, FILE_TREE_LIMIT);
+            let Some(rel) = unique_scanned_file(&scan, clean_path) else {
+                return Err((
+                    "NOT_FOUND",
+                    "File not found in session workspace".to_owned(),
+                ));
+            };
+            canonical_root.join(rel)
+        }
+    } else {
+        canonical_root.join(clean_path)
+    };
+
+    let normalized = lexically_normal_path(&candidate);
+    let inside_root_lex =
+        normalized.starts_with(canonical_root) || normalized.starts_with(&norm_session);
+    if is_in_protected_folder(&normalized, home.as_deref()) && !inside_root_lex {
+        return Err(forbidden_remote_path_err());
+    }
+    if !inside_root_lex {
+        return Err(forbidden_remote_path_err());
+    }
+
+    let resolved = fs::canonicalize(&candidate).map_err(|_| {
+        (
+            "NOT_FOUND",
+            "File not found in session workspace".to_owned(),
+        )
+    })?;
+    if !resolved.starts_with(canonical_root) {
+        return Err(forbidden_remote_path_err());
+    }
+
+    let rel_path = resolved
+        .strip_prefix(canonical_root)
+        .map_err(|_| forbidden_remote_path_err())?
+        .to_path_buf();
+    if is_sensitive_remote_path(&rel_path)
+        || resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_sensitive_component)
+    {
+        return Err((
+            "FORBIDDEN_PATH",
+            "Access to sensitive or credential files is blocked".to_owned(),
+        ));
+    }
+
+    let meta = fs::metadata(&resolved).map_err(|_| {
+        (
+            "NOT_FOUND",
+            "File not found in session workspace".to_owned(),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(("INVALID_INPUT", "Target is not a regular file".to_owned()));
+    }
+
+    Ok((resolved, rel_path))
+}
+
+fn read_session_remote_file(
+    req: &RemoteFileReadRequest<'_>,
+) -> std::result::Result<RemoteEvent, (&'static str, String)> {
+    let canonical_root = canonicalize_session_root(req.session_folder)?;
+    let (resolved, rel_path) =
+        resolve_session_remote_file(req.session_folder, &canonical_root, req.path)?;
+
+    let rel_display = rel_path.to_string_lossy().into_owned();
+    let name = resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&rel_display)
+        .to_owned();
+    let (mut file_kind, mut mime_type, is_text_kind) = classify_remote_file(&resolved);
+
+    let meta = fs::metadata(&resolved).map_err(|_| {
+        (
+            "NOT_FOUND",
+            "File not found in session workspace".to_owned(),
+        )
+    })?;
+    let file_len = meta.len();
+
+    let chunk_limit = req.max_bytes.map_or(REMOTE_FILE_CHUNK_BYTES, |m| {
+        (m as usize).clamp(1, REMOTE_FILE_CHUNK_BYTES)
+    });
+
+    if is_text_kind {
+        if file_len > REMOTE_FILE_TEXT_MAX_BYTES {
+            return Err((
+                "FILE_TOO_LARGE",
+                format!("Text file exceeds {REMOTE_FILE_TEXT_MAX_BYTES} byte limit"),
+            ));
+        }
+        let bytes = fs::read(&resolved)
+            .map_err(|err| ("EXECUTION_FAILED", format!("Failed to read file: {err}")))?;
+        let raw_text = String::from_utf8_lossy(&bytes);
+        return build_text_file_chunk(
+            req,
+            &rel_display,
+            &name,
+            (file_kind, mime_type),
+            &raw_text,
+            chunk_limit,
+        );
+    } else if file_kind == "other"
+        && !is_known_binary_extension(&resolved)
+        && file_len <= REMOTE_FILE_TEXT_MAX_BYTES
+    {
+        if let Ok(bytes) = fs::read(&resolved) {
+            if !bytes.contains(&0) {
+                if let Ok(raw_str) = std::str::from_utf8(&bytes) {
+                    file_kind = "code";
+                    mime_type = "text/plain; charset=utf-8";
+                    return build_text_file_chunk(
+                        req,
+                        &rel_display,
+                        &name,
+                        (file_kind, mime_type),
+                        raw_str,
+                        chunk_limit,
+                    );
+                }
+            }
+        }
+    }
+
+    if file_len > REMOTE_FILE_BINARY_MAX_BYTES {
+        return Err((
+            "FILE_TOO_LARGE",
+            format!("File exceeds {REMOTE_FILE_BINARY_MAX_BYTES} byte limit"),
+        ));
+    }
+    if req.offset > file_len {
+        return Err(("INVALID_INPUT", "Offset exceeds file size".to_owned()));
+    }
+
+    let mut file = fs::File::open(&resolved)
+        .map_err(|err| ("EXECUTION_FAILED", format!("Failed to open file: {err}")))?;
+    file.seek(SeekFrom::Start(req.offset))
+        .map_err(|err| ("EXECUTION_FAILED", format!("Failed to seek file: {err}")))?;
+    let mut buf = Vec::with_capacity(chunk_limit.min((file_len - req.offset) as usize));
+    file.take(chunk_limit as u64)
+        .read_to_end(&mut buf)
+        .map_err(|err| ("EXECUTION_FAILED", format!("Failed to read file: {err}")))?;
+
+    loop {
+        let end_offset = req.offset + buf.len() as u64;
+        let next_offset = (end_offset < file_len).then_some(end_offset);
+        let event = RemoteEvent::RemoteFileChunk {
+            request_id: req.request_id.to_owned(),
+            session_id: req.session_id,
+            path: rel_display.clone(),
+            name: name.clone(),
+            file_kind: file_kind.to_owned(),
+            mime_type: mime_type.to_owned(),
+            total_bytes: file_len,
+            offset: req.offset,
+            next_offset,
+            is_text: false,
+            text: None,
+            data_b64: Some(STANDARD.encode(&buf)),
+            truncated: false,
+        };
+        if json_len(&event) <= REMOTE_MAX_SNAPSHOT_BYTES {
+            return Ok(event);
+        }
+        if buf.len() <= 1 {
+            return Err((
+                "FILE_TOO_LARGE",
+                "Chunk exceeds remote frame limit".to_owned(),
+            ));
+        }
+        let next_len = (buf.len() * 3 / 4).max(1);
+        buf.truncate(next_len);
+    }
+}
+
+fn build_text_file_chunk(
+    req: &RemoteFileReadRequest<'_>,
+    rel_display: &str,
+    name: &str,
+    (file_kind, mime_type): (&str, &str),
+    raw_str: &str,
+    chunk_limit: usize,
+) -> std::result::Result<RemoteEvent, (&'static str, String)> {
+    let full_text: Cow<'_, str> = if req.redact_secrets {
+        Cow::Owned(redact_remote_secrets(raw_str))
+    } else {
+        Cow::Borrowed(raw_str)
+    };
+    let total_bytes = full_text.len() as u64;
+    let start = usize::try_from(req.offset).unwrap_or(usize::MAX);
+    if start > full_text.len() {
+        return Err(("INVALID_INPUT", "Offset exceeds file size".to_owned()));
+    }
+    if !full_text.is_char_boundary(start) {
+        return Err((
+            "INVALID_INPUT",
+            "Offset is not on a UTF-8 character boundary".to_owned(),
+        ));
+    }
+
+    let mut end = start.saturating_add(chunk_limit).min(full_text.len());
+    while end > start && !full_text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == start && start < full_text.len() {
+        if let Some(ch) = full_text[start..].chars().next() {
+            end = start + ch.len_utf8();
+        }
+    }
+
+    loop {
+        let next_offset = (end < full_text.len()).then_some(end as u64);
+        let event = RemoteEvent::RemoteFileChunk {
+            request_id: req.request_id.to_owned(),
+            session_id: req.session_id,
+            path: rel_display.to_owned(),
+            name: name.to_owned(),
+            file_kind: file_kind.to_owned(),
+            mime_type: mime_type.to_owned(),
+            total_bytes,
+            offset: req.offset,
+            next_offset,
+            is_text: true,
+            text: Some(full_text[start..end].to_owned()),
+            data_b64: None,
+            truncated: false,
+        };
+        if json_len(&event) <= REMOTE_MAX_SNAPSHOT_BYTES {
+            return Ok(event);
+        }
+        let span = end.saturating_sub(start);
+        if span == 0 {
+            return Err((
+                "FILE_TOO_LARGE",
+                "Chunk exceeds remote frame limit".to_owned(),
+            ));
+        }
+        let step_back = (span / 4).max(1);
+        let mut next_end = end.saturating_sub(step_back);
+        while next_end > start && !full_text.is_char_boundary(next_end) {
+            next_end -= 1;
+        }
+        if next_end == start {
+            return Err((
+                "FILE_TOO_LARGE",
+                "Chunk exceeds remote frame limit".to_owned(),
+            ));
+        }
+        end = next_end;
+    }
+}
+
+fn list_session_remote_files(
+    request_id: &str,
+    session_id: Uuid,
+    session_folder: &Path,
+    query: Option<&str>,
+) -> std::result::Result<RemoteEvent, (&'static str, String)> {
+    let canonical_root = canonicalize_session_root(session_folder)?;
+    let scan = list_files(&canonical_root, FILE_TREE_LIMIT);
+    let mut truncated = scan.truncated;
+    let needle = query
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let mut files = Vec::new();
+    let base_event = RemoteEvent::SessionFiles {
+        request_id: request_id.to_owned(),
+        session_id,
+        files: Vec::new(),
+        truncated: true,
+    };
+    let mut used_bytes = json_len(&base_event);
+
+    for rel_path in scan.paths {
+        if is_sensitive_remote_path(&rel_path) {
+            continue;
+        }
+        let rel_str = rel_path.to_string_lossy().into_owned();
+        if let Some(q) = needle.as_deref() {
+            if !rel_str.to_ascii_lowercase().contains(q) {
+                continue;
+            }
+        }
+        if files.len() >= REMOTE_SESSION_FILES_LIMIT {
+            truncated = true;
+            break;
+        }
+        let abs = canonical_root.join(&rel_path);
+        let size_bytes = fs::metadata(&abs)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        let (file_kind, _, _) = classify_remote_file(&rel_path);
+        let entry = RemoteFileEntry {
+            path: rel_str,
+            file_kind: file_kind.to_owned(),
+            size_bytes,
+        };
+        let entry_bytes = json_len(&entry).saturating_add(1);
+        if used_bytes.saturating_add(entry_bytes) > REMOTE_SESSION_FILES_MAX_BYTES {
+            truncated = true;
+            break;
+        }
+        used_bytes = used_bytes.saturating_add(entry_bytes);
+        files.push(entry);
+    }
+
+    Ok(RemoteEvent::SessionFiles {
+        request_id: request_id.to_owned(),
+        session_id,
+        files,
+        truncated,
+    })
 }

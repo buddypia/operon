@@ -1,5 +1,13 @@
-const CACHE_NAME = "operon-remote-v3";
-const CACHEABLE_ASSETS = new Set(["/", "/styles.css", "/app.js", "/crypto.js", "/connection-watch.js", "/manifest.webmanifest"]);
+const CACHE_NAME = "operon-remote-v4";
+const CACHEABLE_ASSETS = new Set([
+  "/",
+  "/styles.css",
+  "/app.js",
+  "/crypto.js",
+  "/connection-watch.js",
+  "/terminal-files.js",
+  "/manifest.webmanifest",
+]);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
