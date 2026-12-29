@@ -536,3 +536,165 @@ public struct SelectionUpdateGate<Content: Equatable>: Equatable {
 }
 
 extension SelectionUpdateGate: Sendable where Content: Sendable {}
+
+/// Converts two-finger vertical pan deltas into throttled remote wheel notches
+/// for alternate-screen CLIs (such as Grok Build or OpenCode).
+public struct TwoFingerScrollAccumulator: Equatable, Sendable {
+    public let deadzone: Double
+    public let pointsPerNotch: Double
+    public let maxNotchesPerBurst: Int16
+    public let cooldown: TimeInterval
+
+    private var pendingY: Double = 0
+    private var engaged: Bool = false
+    private var lastEmitAt: Date?
+
+    public init(
+        deadzone: Double = 6.0,
+        pointsPerNotch: Double = 8.0,
+        maxNotchesPerBurst: Int16 = 15,
+        cooldown: TimeInterval = 0.07
+    ) {
+        self.deadzone = max(0, deadzone)
+        self.pointsPerNotch = max(1, pointsPerNotch)
+        self.maxNotchesPerBurst = max(1, maxNotchesPerBurst)
+        self.cooldown = max(0, cooldown)
+    }
+
+    public mutating func reset() {
+        pendingY = 0
+        engaged = false
+        lastEmitAt = nil
+    }
+
+    /// Consumes a vertical finger movement delta (`deltaY > 0` = drag down ->
+    /// positive notches scrolling up toward older output).
+    public mutating func consume(deltaY: Double, now: Date) -> Int16? {
+        pendingY += deltaY
+        if !engaged {
+            guard abs(pendingY) >= deadzone else { return nil }
+            engaged = true
+        }
+        if let lastEmitAt, now.timeIntervalSince(lastEmitAt) < cooldown {
+            return nil
+        }
+        let raw = Int((pendingY / pointsPerNotch).rounded(.towardZero))
+        guard raw != 0 else { return nil }
+        pendingY -= Double(raw) * pointsPerNotch
+        let limit = Int(maxNotchesPerBurst)
+        let clamped = max(-limit, min(limit, raw))
+        lastEmitAt = now
+        return Int16(clamped)
+    }
+}
+
+/// Prepends older normal-screen scrollback chunks above live terminal frames
+/// without duplicating lines across the chunk boundary.
+public struct TerminalHistoryBuffer: Equatable, Sendable {
+    public private(set) var prependedLines: [String] = []
+    private var lastLiveTailLines: [String] = []
+    public private(set) var liveTailLineCount: Int = 0
+    public private(set) var hasMoreHistory: Bool = false
+    public private(set) var omittedLines: Int = 0
+    public private(set) var totalLines: Int = 0
+
+    public var heldLineCount: Int {
+        prependedLines.count + liveTailLineCount
+    }
+
+    public init() {}
+
+    public mutating func reset() {
+        prependedLines.removeAll()
+        lastLiveTailLines.removeAll()
+        liveTailLineCount = 0
+        hasMoreHistory = false
+        omittedLines = 0
+        totalLines = 0
+    }
+
+    public mutating func mergeLiveTail(
+        _ liveTail: String,
+        hasMoreHistory: Bool,
+        omittedLines: Int,
+        totalLines: Int?
+    ) -> String {
+        let liveLines = Self.splitLines(liveTail)
+        defer {
+            lastLiveTailLines = liveLines
+            liveTailLineCount = liveLines.count
+        }
+        if let totalLines {
+            self.totalLines = max(self.totalLines, totalLines)
+        }
+        if prependedLines.isEmpty {
+            self.hasMoreHistory = hasMoreHistory
+            self.omittedLines = max(0, omittedLines)
+            return liveTail
+        }
+        if !lastLiveTailLines.isEmpty && lastLiveTailLines != liveLines {
+            let tailOverlap = Self.suffixPrefixOverlap(lastLiveTailLines, liveLines)
+            if tailOverlap > 0 && tailOverlap < lastLiveTailLines.count {
+                let rolledOff = Array(lastLiveTailLines[0..<(lastLiveTailLines.count - tailOverlap)])
+                let existingOverlap = Self.suffixPrefixOverlap(prependedLines, rolledOff)
+                let uniqueRolled = existingOverlap > 0 ? Array(rolledOff.dropFirst(existingOverlap)) : rolledOff
+                prependedLines.append(contentsOf: uniqueRolled)
+            }
+        }
+        let overlap = Self.suffixPrefixOverlap(prependedLines, liveLines)
+        if overlap > 0 {
+            prependedLines.removeLast(overlap)
+        }
+        let combined = prependedLines + liveLines
+        if let totalLines {
+            self.totalLines = max(totalLines, combined.count)
+        } else {
+            self.totalLines = max(self.totalLines, combined.count)
+        }
+        self.omittedLines = max(0, self.totalLines - combined.count)
+        self.hasMoreHistory = self.hasMoreHistory && self.omittedLines > 0
+        return combined.joined(separator: "\n")
+    }
+
+    public mutating func prependOlder(
+        output: String,
+        liveTail: String,
+        hasMore: Bool,
+        omittedLines: Int,
+        totalLines: Int
+    ) -> String {
+        let olderLines = Self.splitLines(output)
+        let liveLines = Self.splitLines(liveTail)
+        lastLiveTailLines = liveLines
+        liveTailLineCount = liveLines.count
+        let currentHead = prependedLines + liveLines
+        if !olderLines.isEmpty {
+            let overlap = Self.suffixPrefixOverlap(olderLines, currentHead)
+            let uniqueOlder = overlap > 0 ? Array(olderLines.dropLast(overlap)) : olderLines
+            if !uniqueOlder.isEmpty {
+                prependedLines.insert(contentsOf: uniqueOlder, at: 0)
+            }
+        }
+        let combined = prependedLines + liveLines
+        self.totalLines = max(totalLines, combined.count)
+        self.omittedLines = max(0, omittedLines)
+        self.hasMoreHistory = hasMore && self.omittedLines > 0
+        return combined.joined(separator: "\n")
+    }
+
+    private static func splitLines(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        return text.components(separatedBy: "\n")
+    }
+
+    private static func suffixPrefixOverlap(_ lhs: [String], _ rhs: [String]) -> Int {
+        let limit = min(lhs.count, rhs.count, 128)
+        guard limit > 0 else { return 0 }
+        for k in stride(from: limit, through: 1, by: -1) {
+            if lhs[(lhs.count - k)..<lhs.count].elementsEqual(rhs[0..<k]) {
+                return k
+            }
+        }
+        return 0
+    }
+}

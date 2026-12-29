@@ -80,6 +80,7 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var groups: [RemoteGroupEntry] = []
     @Published private(set) var launchChoices: [String] = []
     @Published private(set) var launchModels: [String: [RemoteModelOption]] = [:]
+    @Published private(set) var isRefreshingModels: Bool = false
     @Published private(set) var accountUsage: [RemoteAccountUsageEntry] = []
     @Published private(set) var lastUsageUpdatedAt: Date?
     @Published private(set) var isRefreshingUsage: Bool = false
@@ -87,6 +88,10 @@ final class RemoteConnectionManager: ObservableObject {
     @Published private(set) var terminalLines: [[TerminalSpan]] = []
     @Published private(set) var terminalDigest: AgentDigest?
     @Published private(set) var terminalAlternateScreen: Bool = false
+    @Published private(set) var terminalHasMoreHistory: Bool = false
+    @Published private(set) var terminalOmittedLines: Int = 0
+    @Published private(set) var isLoadingTerminalHistory: Bool = false
+    @Published private(set) var terminalHistoryPrependSerial: Int = 0
     @Published private(set) var terminalSessionId: String?
     @Published private(set) var subscribedSessionId: String?
     @Published private(set) var waitingInbox: [WaitingInboxItem] = []
@@ -129,6 +134,10 @@ final class RemoteConnectionManager: ObservableObject {
     /// Best-effort requests (like usage refresh on older Macs) whose errors
     /// should not surface in the command error banner.
     private var silentRequestIds: Set<String> = []
+    private var terminalHistoryBuffer = TerminalHistoryBuffer()
+    private var lastLiveTailOutput: String = ""
+    private var pendingHistoryRequestId: String?
+    private var refreshModelsClearTask: Task<Void, Never>?
     /// Keystrokes gathered for one frame, so fast typing and pastes go as a
     /// few ordered messages rather than one per key (change 358).
     private var rawInputBuffer: (sessionId: String, data: String)?
@@ -186,6 +195,14 @@ final class RemoteConnectionManager: ObservableObject {
 
     func group(_ id: String) -> RemoteGroupEntry? {
         groups.first(where: { $0.id == id })
+    }
+
+    func group(forProjectId projectId: String) -> RemoteGroupEntry? {
+        groups.first(where: { $0.projects.contains(projectId) })
+    }
+
+    func breadcrumb(for session: RemoteSessionEntry) -> SessionBreadcrumb {
+        SessionBreadcrumb.resolve(session: session, projects: projects, groups: groups)
     }
 
     func session(_ id: String) -> RemoteSessionEntry? {
@@ -461,6 +478,57 @@ final class RemoteConnectionManager: ObservableObject {
         sendCommand(.refreshUsage(requestId: requestId))
     }
 
+    func refreshModels() {
+        guard wsTask != nil, e2eeSession != nil else { return }
+        isRefreshingModels = true
+        refreshModelsClearTask?.cancel()
+        let requestId = nextReqId()
+        silentRequestIds.insert(requestId)
+        pendingResults[requestId] = { [weak self] _ in
+            guard let self else { return }
+            self.refreshModelsClearTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if self.wsTask != nil, self.e2eeSession != nil {
+                    self.sendCommand(.getSnapshot(requestId: self.nextReqId()))
+                }
+                self.isRefreshingModels = false
+            }
+        }
+        sendCommand(.refreshModels(requestId: requestId))
+    }
+
+    func loadOlderTerminalHistory(sessionId: String) {
+        guard wsTask != nil,
+              e2eeSession != nil,
+              !isLoadingTerminalHistory,
+              !terminalAlternateScreen,
+              terminalHasMoreHistory,
+              sessionId.lowercased() == subscribedSessionId?.lowercased()
+        else { return }
+        isLoadingTerminalHistory = true
+        let requestId = nextReqId()
+        pendingHistoryRequestId = requestId
+        silentRequestIds.insert(requestId)
+        sendCommand(
+            .getTerminalHistory(
+                requestId: requestId,
+                sessionId: sessionId,
+                beforeLine: terminalHistoryBuffer.heldLineCount
+            )
+        )
+    }
+
+    private func resetTerminalHistoryState() {
+        terminalHistoryBuffer.reset()
+        lastLiveTailOutput = ""
+        pendingHistoryRequestId = nil
+        terminalHasMoreHistory = false
+        terminalOmittedLines = 0
+        isLoadingTerminalHistory = false
+        terminalHistoryPrependSerial = 0
+    }
+
     func forgetPairedHost() {
         cancelReconnect()
         closeCurrentSocket()
@@ -472,11 +540,15 @@ final class RemoteConnectionManager: ObservableObject {
         accountUsage = []
         lastUsageUpdatedAt = nil
         isRefreshingUsage = false
+        isRefreshingModels = false
+        refreshModelsClearTask?.cancel()
+        refreshModelsClearTask = nil
         selectedSessionId = nil
         sessionDetail = nil
         terminalLines = []
         terminalDigest = nil
         terminalAlternateScreen = false
+        resetTerminalHistoryState()
         terminalSessionId = nil
         subscribedSessionId = nil
         waitingInbox = []
@@ -520,6 +592,7 @@ final class RemoteConnectionManager: ObservableObject {
             terminalLines = []
             terminalDigest = nil
             terminalAlternateScreen = false
+            resetTerminalHistoryState()
             terminalSessionId = sessionId
         }
         subscribedSessionId = sessionId
@@ -938,7 +1011,13 @@ final class RemoteConnectionManager: ObservableObject {
             self.sessions = sessions
             self.groups = groups
             self.launchChoices = launchChoices
+            let modelsChanged = self.launchModels != launchModels
             self.launchModels = launchModels
+            if modelsChanged {
+                self.refreshModelsClearTask?.cancel()
+                self.refreshModelsClearTask = nil
+                self.isRefreshingModels = false
+            }
             self.accountUsage = accountUsage
             self.lastUsageUpdatedAt = Date()
             self.isRefreshingUsage = false
@@ -953,6 +1032,7 @@ final class RemoteConnectionManager: ObservableObject {
                 terminalSessionId = nil
                 terminalLines = []
                 terminalDigest = nil
+                resetTerminalHistoryState()
             }
 
         case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
@@ -964,13 +1044,48 @@ final class RemoteConnectionManager: ObservableObject {
                 diffSummary: diffSummary
             )
 
-        case .terminalFrame(let sessionId, _, let output, _, let digest, let alternateScreen):
+        case .terminalFrame(let sessionId, _, let output, _, let digest, let alternateScreen, let hasMoreHistory, let omittedLines, let totalLines):
             if sessionId.lowercased() == subscribedSessionId?.lowercased() {
                 self.terminalSessionId = subscribedSessionId
-                self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(output))
                 self.terminalDigest = digest
                 self.terminalAlternateScreen = alternateScreen
+                if alternateScreen {
+                    resetTerminalHistoryState()
+                    self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(output))
+                } else {
+                    self.lastLiveTailOutput = output
+                    let combined = terminalHistoryBuffer.mergeLiveTail(
+                        output,
+                        hasMoreHistory: hasMoreHistory,
+                        omittedLines: omittedLines,
+                        totalLines: totalLines
+                    )
+                    self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(combined))
+                    self.terminalHasMoreHistory = terminalHistoryBuffer.hasMoreHistory
+                    self.terminalOmittedLines = terminalHistoryBuffer.omittedLines
+                }
             }
+
+        case .terminalHistory(let requestId, let sessionId, let output, let hasMore, let omittedLines, let totalLines):
+            if pendingHistoryRequestId == requestId {
+                pendingHistoryRequestId = nil
+            }
+            silentRequestIds.remove(requestId)
+            isLoadingTerminalHistory = false
+            guard sessionId.lowercased() == subscribedSessionId?.lowercased(),
+                  !terminalAlternateScreen
+            else { return }
+            let combined = terminalHistoryBuffer.prependOlder(
+                output: output,
+                liveTail: lastLiveTailOutput,
+                hasMore: hasMore,
+                omittedLines: omittedLines,
+                totalLines: totalLines
+            )
+            self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(combined))
+            self.terminalHasMoreHistory = terminalHistoryBuffer.hasMoreHistory
+            self.terminalOmittedLines = terminalHistoryBuffer.omittedLines
+            self.terminalHistoryPrependSerial += 1
 
         case .waitingInbox(_, let items):
             self.waitingInbox = items
@@ -1004,6 +1119,13 @@ final class RemoteConnectionManager: ObservableObject {
                 }
                 return
             }
+            if pendingHistoryRequestId == requestId {
+                pendingHistoryRequestId = nil
+                isLoadingTerminalHistory = false
+                if !ok {
+                    terminalHasMoreHistory = false
+                }
+            }
             if let completion = pendingResults.removeValue(forKey: requestId) {
                 completion(ok ? .success(createdId) : .failure(RemoteActionError(code: code, message: failure)))
             }
@@ -1030,8 +1152,12 @@ final class RemoteConnectionManager: ObservableObject {
             accountUsage = []
             lastUsageUpdatedAt = nil
             isRefreshingUsage = false
+            isRefreshingModels = false
+            refreshModelsClearTask?.cancel()
+            refreshModelsClearTask = nil
             waitingInbox = []
             terminalDigest = nil
+            resetTerminalHistoryState()
             pendingArchiveOverrides = [:]
             archivedSessionIds = []
             phase = .revoked(reason)
@@ -1099,6 +1225,11 @@ final class RemoteConnectionManager: ObservableObject {
         pendingFileLists = [:]
         silentRequestIds.removeAll()
         isRefreshingUsage = false
+        isRefreshingModels = false
+        refreshModelsClearTask?.cancel()
+        refreshModelsClearTask = nil
+        pendingHistoryRequestId = nil
+        isLoadingTerminalHistory = false
         for completion in pending.values {
             completion(.failure(RemoteActionError(code: "DISCONNECTED", message: "接続が切れました")))
         }

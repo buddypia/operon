@@ -127447,25 +127447,23 @@ pub(crate) fn remote_396_an_approval_reads_the_screen_it_answers() {
     assert_eq!(send("⏺ Done.\n❯ \n", "digit_1"), (false, 0));
 }
 
-/// Enter and the arrows are one view, outside the rows that scroll, and all
-/// three modes of the session screen draw it.
+/// Enter and the arrows are one fixed NavigationPad inside the floating
+/// direction card opened from the radial menu, outside scrolling key rows.
 #[test]
 pub(crate) fn remote_396_enter_and_the_arrows_never_scroll_away() {
     let views = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios/OperonRemoteApp/Views");
     let screen = fs::read_to_string(views.join("SessionView.swift")).unwrap();
-    assert_eq!(screen.matches("                keyRow {\n").count(), 2);
-    assert!(screen.contains("private var keyBar: some View {\n        keyRow {\n"));
-    let row = screen
-        .split_once("private func keyRow<")
+    let radial = fs::read_to_string(views.join("RadialActionMenu.swift")).unwrap();
+    assert!(screen.contains("FloatingNavigationPadCard("));
+    assert!(radial.contains("struct FloatingNavigationPadCard"));
+    assert!(radial.contains("NavigationPad(hasSideways: hasSideways, press: onNavigate)"));
+    let key_bar = screen
+        .split_once("private var keyBar: some View {")
         .and_then(|(_, rest)| rest.split_once("\n    }\n"))
-        .expect("keyRow")
+        .expect("keyBar")
         .0;
-    let (scrolls, fixed) = row
-        .split_once("\n            }\n")
-        .expect("the scrolling half, then the fixed one");
-    assert!(scrolls.contains("ScrollView(.horizontal"));
-    assert!(!scrolls.contains("NavigationPad("));
-    assert!(fixed.contains("NavigationPad("));
+    assert!(key_bar.contains("ScrollView(.horizontal"));
+    assert!(!key_bar.contains("NavigationPad("));
     for scrolled in [
         "key(\"↑\"",
         "key(\"⏎\"",
@@ -127473,7 +127471,7 @@ pub(crate) fn remote_396_enter_and_the_arrows_never_scroll_away() {
         "approval(\"Enter\"",
     ] {
         assert!(
-            !screen.contains(scrolled),
+            !key_bar.contains(scrolled),
             "{scrolled} が流れる列に戻っている"
         );
     }
@@ -144966,7 +144964,9 @@ fn remote_425_ios_terminal_preserves_horizontal_scroll_offset() {
         fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SelectableTextViews.swift"))
             .unwrap();
     for expected in [
-        "isDirectionalLockEnabled = true",
+        "isDirectionalLockEnabled = false",
+        "contentInsetAdjustmentBehavior = .never",
+        "twoFingerPan",
         "unwrappedContentSize",
         "suppressesAutomaticScrollToVisible",
         "textView.textStorage.setAttributedString(built)",
@@ -146683,4 +146683,411 @@ fn terminal_file_menu_427_default_browser_bundle_id_parsing() {
         crate::sys::parse_default_browser_bundle_id("not json"),
         None
     );
+}
+
+#[test]
+fn remote_429_terminal_history_chunk_and_metadata() {
+    use crate::remote::bridge::{
+        prepare_terminal_history_chunk, prepare_terminal_output_with_meta,
+    };
+
+    let raw: String = (0..1200)
+        .map(|i| format!("line-{i:04}: {}\n", "x".repeat(48)))
+        .collect();
+    let prepared = prepare_terminal_output_with_meta(&raw, false);
+    assert!(prepared.has_more_history);
+    assert_eq!(prepared.total_lines, 1200);
+    assert!(prepared.omitted_lines > 0);
+    assert!(prepared.output.contains("line-1199:"));
+
+    let kept_lines = prepared.output.lines().count();
+    let (chunk1, has_more1, omitted1, total1) =
+        prepare_terminal_history_chunk(&raw, false, kept_lines);
+    assert_eq!(total1, 1200);
+    assert!(!chunk1.is_empty());
+    assert!(has_more1);
+    assert!(omitted1 < prepared.omitted_lines);
+    assert!(!chunk1.contains("line-1199:"));
+
+    let held = kept_lines + chunk1.lines().count();
+    let (chunk2, has_more2, omitted2, _) = prepare_terminal_history_chunk(&raw, false, held);
+    assert!(!chunk2.is_empty());
+    assert!(!has_more2);
+    assert_eq!(omitted2, 0);
+    assert!(chunk2.contains("line-0000:"));
+}
+
+#[test]
+fn remote_429_get_terminal_history_and_refresh_models_permissions() {
+    use crate::remote::bridge::{execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{
+        check_command_permission, RemoteCommand, RemoteEvent, RemoteLayout, RemoteWorkspaceAction,
+    };
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+
+    struct StubHost {
+        screen: String,
+    }
+    impl RemoteTargetHost for StubHost {
+        fn send_input(&mut self, _tmux: &str, _input: &[TerminalInput]) -> Result<()> {
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.screen.clone(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let sid = Uuid::new_v4();
+    let pid = Uuid::new_v4();
+    let history_cmd = RemoteCommand::GetTerminalHistory {
+        request_id: "h1".to_owned(),
+        session_id: sid,
+        before_line: 10,
+    };
+    let refresh_cmd = RemoteCommand::RefreshModels {
+        request_id: "m1".to_owned(),
+    };
+    for mode in [
+        RemotePermissionMode::ReadOnly,
+        RemotePermissionMode::ChatAndApprove,
+        RemotePermissionMode::FullControl,
+    ] {
+        assert!(check_command_permission(mode, &history_cmd).is_ok());
+        assert!(check_command_permission(mode, &refresh_cmd).is_ok());
+    }
+    assert_eq!(
+        RemoteWorkspaceAction::from_command(&refresh_cmd),
+        Some(RemoteWorkspaceAction::RefreshModels)
+    );
+
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: vec![AgentProject {
+            id: pid,
+            name: "Operon".to_owned(),
+            path: PathBuf::from("/tmp/operon"),
+        }],
+        sessions: vec![AgentEntry {
+            id: sid,
+            project_id: pid,
+            name: "s1".to_owned(),
+            agent: "codex".to_owned(),
+            folder: PathBuf::from("/tmp/operon"),
+            branch: None,
+            state: "idle".to_owned(),
+            tmux_name: "operon-s1".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let screen: String = (0..50).map(|i| format!("row-{i}\n")).collect();
+    let mut host = StubHost { screen };
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let (events, _) = execute_remote_command(
+        &history_cmd,
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    match events.first() {
+        Some(RemoteEvent::TerminalHistory {
+            request_id,
+            session_id,
+            output,
+            has_more,
+            omitted_lines,
+            total_lines,
+        }) => {
+            assert_eq!(request_id, "h1");
+            assert_eq!(*session_id, sid);
+            assert!(!has_more);
+            assert_eq!(*omitted_lines, 0);
+            assert_eq!(*total_lines, 50);
+            assert!(output.contains("row-39"));
+            assert!(!output.contains("row-40"));
+        }
+        other => panic!("expected TerminalHistory, got {other:?}"),
+    }
+
+    let root = temporary_directory("remote-429-model-revision");
+    let mut app = test_app(root.join("store.json"));
+    let initial_rev = app.agent_models.revision();
+    app.remote_published.model_revision = initial_rev;
+    app.remote_published.at = Some(Instant::now());
+    app.agent_models.set_for_test(
+        "codex",
+        vec![crate::AgentModelOption::new("gpt-5-codex", "GPT-5 Codex")],
+    );
+    assert_eq!(app.agent_models.revision(), initial_rev.wrapping_add(1));
+    app.sync_remote_bridge();
+    assert_eq!(
+        app.remote_published.model_revision,
+        app.agent_models.revision()
+    );
+    assert!(app.remote_published.at.is_none());
+}
+
+#[test]
+fn remote_429_snapshot_packs_lightweight_appearances_before_account_usage() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::{
+        RemoteAccountUsageEntry, RemoteAppearance, RemoteEvent, RemoteLayout,
+    };
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentProject, AgentSnapshot};
+
+    let pid = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: vec![AgentProject {
+            id: pid,
+            name: "Proj".to_owned(),
+            path: PathBuf::from("/tmp/proj"),
+        }],
+        sessions: Vec::new(),
+    };
+    let mut layout = RemoteLayout::default();
+    layout.appearances.insert(
+        pid,
+        RemoteAppearance {
+            art: Some("dev_code".to_owned()),
+            rgb: Some([76, 141, 246]),
+            ..Default::default()
+        },
+    );
+    for i in 0..80 {
+        layout.account_usage.push(RemoteAccountUsageEntry {
+            id: format!("acct-{i}"),
+            agent: "claude".to_owned(),
+            name: format!("Account {i} {}", "z".repeat(700)),
+            badge: None,
+            accent_rgb: None,
+            is_api: false,
+            plan: Some("Max".to_owned()),
+            source: None,
+            recorded_at: Some(1_700_000_000),
+            five_hour: None,
+            seven_day: None,
+            buckets: Vec::new(),
+            limit_reached: false,
+            extra_usage: None,
+            credits: None,
+            api_cost_milli_usd: None,
+            active_sessions: 0,
+            active_tokens: 0,
+            active_cost_milli_usd: 0,
+            provider_tokens: None,
+            reports_usage: false,
+            has_alternative: false,
+            telemetry_hint: None,
+        });
+    }
+    let event = snapshot_event(None, RemotePermissionMode::ReadOnly, &snapshot, &layout);
+    let RemoteEvent::Snapshot {
+        projects,
+        account_usage,
+        ..
+    } = event
+    else {
+        panic!("expected Snapshot");
+    };
+    assert_eq!(
+        projects[0]
+            .appearance
+            .as_ref()
+            .and_then(|a| a.art.as_deref()),
+        Some("dev_code")
+    );
+    assert_eq!(
+        projects[0].appearance.as_ref().and_then(|a| a.rgb),
+        Some([76, 141, 246])
+    );
+    assert!(account_usage.len() < layout.account_usage.len());
+}
+
+#[test]
+fn remote_429_digest_uses_full_sanitized_capture_before_output_truncation() {
+    use crate::remote::bridge::{execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+
+    struct StubHost {
+        screen: String,
+    }
+    impl RemoteTargetHost for StubHost {
+        fn send_input(&mut self, _tmux: &str, _input: &[TerminalInput]) -> Result<()> {
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.screen.clone(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let pid = Uuid::new_v4();
+    let sid = Uuid::new_v4();
+    let mut screen = String::from("❯ earliest-prompt-429\n");
+    for i in 0..450 {
+        screen.push_str(&format!(
+            "\u{1b}[38;5;244mline {i:04} {}\u{1b}[0m\n",
+            "payload".repeat(12)
+        ));
+    }
+    screen.push_str("❯ \n");
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: vec![AgentProject {
+            id: pid,
+            name: "Operon".to_owned(),
+            path: PathBuf::from("/tmp/operon"),
+        }],
+        sessions: vec![AgentEntry {
+            id: sid,
+            project_id: pid,
+            name: "claude-1".to_owned(),
+            agent: "claude".to_owned(),
+            folder: PathBuf::from("/tmp/operon"),
+            branch: None,
+            state: "idle".to_owned(),
+            tmux_name: "operon-claude-1".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let mut host = StubHost { screen };
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let (events, _) = execute_remote_command(
+        &RemoteCommand::SubscribeTerminal {
+            request_id: "sub1".to_owned(),
+            session_id: sid,
+        },
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    let frame = events
+        .iter()
+        .find_map(|ev| match ev {
+            RemoteEvent::TerminalFrame {
+                output,
+                digest,
+                has_more_history,
+                omitted_lines,
+                ..
+            } => Some((output, digest, *has_more_history, *omitted_lines)),
+            _ => None,
+        })
+        .expect("TerminalFrame");
+    assert!(!frame.0.contains("earliest-prompt-429"));
+    assert!(frame.2);
+    assert!(frame.3.unwrap_or(0) > 0);
+    let digest_text = frame
+        .1
+        .as_ref()
+        .map(|d| {
+            d.messages
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    assert!(digest_text.contains("earliest-prompt-429"));
+}
+
+#[test]
+fn remote_429_ios_mobile_ux_wiring() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let radial =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/RadialActionMenu.swift")).unwrap();
+    for expected in ["struct RadialActionOverlay", "struct RadialActionFAB"] {
+        assert!(
+            radial.contains(expected),
+            "missing `{expected}` in RadialActionMenu.swift"
+        );
+    }
+
+    let session =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SessionView.swift")).unwrap();
+    for expected in [
+        "RadialActionOverlay(",
+        "RadialActionFAB(",
+        "anyKeyboardActive",
+        "directKeyboardAccessoryBar",
+        "loadOlderTerminalHistory(",
+        "breadcrumb(for:",
+    ] {
+        assert!(
+            session.contains(expected),
+            "missing `{expected}` in SessionView.swift"
+        );
+    }
+
+    let marks =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/WorkspaceMarks.swift")).unwrap();
+    for expected in ["enum BundleIconLoader", "CTFontManagerRegisterFontsForURL("] {
+        assert!(
+            marks.contains(expected),
+            "missing `{expected}` in WorkspaceMarks.swift"
+        );
+    }
+
+    let workspace =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/WorkspaceViews.swift")).unwrap();
+    for expected in [
+        "manager.refreshModels()",
+        "ModelOptionSection.sections(from:",
+        "DisclosureGroup(\"モデル ID を直接指定\"",
+    ] {
+        assert!(
+            workspace.contains(expected),
+            "missing `{expected}` in WorkspaceViews.swift"
+        );
+    }
+
+    let selectable =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SelectableTextViews.swift"))
+            .unwrap();
+    for expected in [
+        "isDirectionalLockEnabled = false",
+        "TwoFingerScrollAccumulator",
+        "minimumNumberOfTouches = 2",
+        "onReachTopForHistory",
+    ] {
+        assert!(
+            selectable.contains(expected),
+            "missing `{expected}` in SelectableTextViews.swift"
+        );
+    }
 }

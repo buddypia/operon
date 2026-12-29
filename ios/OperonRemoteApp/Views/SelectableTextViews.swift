@@ -140,7 +140,7 @@ final class TerminalSelectableTextView: UITextView {
         isEditable = false
         isSelectable = true
         isScrollEnabled = true
-        isDirectionalLockEnabled = true
+        isDirectionalLockEnabled = false
         alwaysBounceVertical = true
         backgroundColor = UIColor(OperonPalette.bgTerminal)
         tintColor = UIColor(OperonPalette.accent)
@@ -151,7 +151,7 @@ final class TerminalSelectableTextView: UITextView {
         dataDetectorTypes = []
         autocorrectionType = .no
         spellCheckingType = .no
-        contentInsetAdjustmentBehavior = .automatic
+        contentInsetAdjustmentBehavior = .never
     }
 
     @available(*, unavailable)
@@ -314,6 +314,9 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
     let allowsPaste: Bool
     let isAlternateScreen: Bool
     let canRemoteScroll: Bool
+    let hasMoreHistory: Bool
+    let isLoadingHistory: Bool
+    let historyPrependSerial: Int
     @Binding var follow: Bool
     @Binding var isSelecting: Bool
     let clearSelectionTrigger: Int
@@ -323,6 +326,8 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
     let onPaste: (String) -> Void
     let onRemoteScroll: (Int16) -> Void
     var onTapLink: ((URL) -> Void)? = nil
+    let onReachTopForHistory: () -> Void
+    let onTwoFingerScrolling: (Bool, Int16) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -348,7 +353,20 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             target: context.coordinator,
             action: #selector(Coordinator.handlePinch(_:))
         )
+        pinch.delegate = context.coordinator
         textView.addGestureRecognizer(pinch)
+        context.coordinator.pinchRecognizer = pinch
+
+        let twoFingerPan = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleTwoFingerPan(_:))
+        )
+        twoFingerPan.minimumNumberOfTouches = 2
+        twoFingerPan.maximumNumberOfTouches = 2
+        twoFingerPan.cancelsTouchesInView = false
+        twoFingerPan.delegate = context.coordinator
+        textView.addGestureRecognizer(twoFingerPan)
+        context.coordinator.twoFingerPanRecognizer = twoFingerPan
 
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
@@ -397,8 +415,11 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             coordinator.lastSessionId = sessionId
             coordinator.lastAlternateScreen = isAlternateScreen
             coordinator.lastClearTrigger = clearSelectionTrigger
+            coordinator.lastHistoryPrependSerial = historyPrependSerial
+            coordinator.lastTopFetchAt = nil
             coordinator.dragStartOffset = nil
             coordinator.scrollTracker.reset()
+            coordinator.twoFingerAccumulator.reset()
             coordinator.clearSelection(in: textView)
             coordinator.gate.reset(to: snapshot)
             coordinator.apply(snapshot, to: textView, scrollToBottom: follow, resetHorizontal: true)
@@ -409,6 +430,22 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         if isAlternateScreen != coordinator.lastAlternateScreen {
             coordinator.lastAlternateScreen = isAlternateScreen
             coordinator.scrollTracker.reset()
+            coordinator.twoFingerAccumulator.reset()
+        }
+
+        if historyPrependSerial != coordinator.lastHistoryPrependSerial {
+            coordinator.lastHistoryPrependSerial = historyPrependSerial
+            let oldHeight = textView.contentSize.height
+            let oldOffset = textView.contentOffset
+            coordinator.gate.reset(to: snapshot)
+            coordinator.apply(
+                snapshot,
+                to: textView,
+                scrollToBottom: false,
+                prependAnchor: (oldHeight: oldHeight, oldOffset: oldOffset)
+            )
+            coordinator.lastFollow = follow
+            return
         }
 
         if clearSelectionTrigger != coordinator.lastClearTrigger {
@@ -444,11 +481,20 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         var parent: SelectableTerminalOutputView
         var gate: SelectionUpdateGate<TerminalRenderSnapshot>
         var scrollTracker = TerminalScrollTracker()
+        var twoFingerAccumulator = TwoFingerScrollAccumulator()
+        weak var pinchRecognizer: UIPinchGestureRecognizer?
+        weak var twoFingerPanRecognizer: UIPanGestureRecognizer?
         var lastSessionId: String
         var lastAlternateScreen: Bool
         var lastClearTrigger: Int
+        var lastHistoryPrependSerial: Int
         var lastFollow: Bool
+        var lastTopFetchAt: Date?
         var dragStartOffset: TerminalScrollOffset?
+        private var isTwoFingerScrolling = false
+        private var isPinching = false
+        private var lastTwoFingerTranslationY: CGFloat = 0
+        private var lockedTwoFingerOffset: CGPoint?
         private var applyGeneration: UInt64 = 0
         private var hadSelectionBeforeTap = false
         private var pinchBaseFontSize: Double?
@@ -460,6 +506,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             self.lastSessionId = parent.sessionId
             self.lastAlternateScreen = parent.isAlternateScreen
             self.lastClearTrigger = parent.clearSelectionTrigger
+            self.lastHistoryPrependSerial = parent.historyPrependSerial
             self.lastFollow = parent.follow
         }
 
@@ -484,7 +531,8 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             _ snapshot: TerminalRenderSnapshot,
             to textView: TerminalSelectableTextView,
             scrollToBottom: Bool,
-            resetHorizontal: Bool = false
+            resetHorizontal: Bool = false,
+            prependAnchor: (oldHeight: CGFloat, oldOffset: CGPoint)? = nil
         ) {
             applyGeneration &+= 1
             let generation = applyGeneration
@@ -543,12 +591,23 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                 textView.layoutManager.ensureLayout(for: textView.textContainer)
             }
 
-            let target = textView.resolvedOffset(
-                saved: savedOffset,
-                wrapLines: snapshot.wrapLines,
-                followBottom: scrollToBottom,
-                resetHorizontal: resetHorizontal
-            )
+            let target: CGPoint
+            if let prependAnchor {
+                let deltaY = max(0, textView.contentSize.height - prependAnchor.oldHeight)
+                target = textView.resolvedOffset(
+                    saved: CGPoint(x: prependAnchor.oldOffset.x, y: prependAnchor.oldOffset.y + deltaY),
+                    wrapLines: snapshot.wrapLines,
+                    followBottom: false,
+                    resetHorizontal: false
+                )
+            } else {
+                target = textView.resolvedOffset(
+                    saved: savedOffset,
+                    wrapLines: snapshot.wrapLines,
+                    followBottom: scrollToBottom,
+                    resetHorizontal: resetHorizontal
+                )
+            }
             if abs(textView.contentOffset.x - target.x) > 0.5
                 || abs(textView.contentOffset.y - target.y) > 0.5
             {
@@ -638,6 +697,12 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if isTwoFingerScrolling, let locked = lockedTwoFingerOffset, !isUpdatingProgrammatically {
+                isUpdatingProgrammatically = true
+                scrollView.setContentOffset(locked, animated: false)
+                isUpdatingProgrammatically = false
+                return
+            }
             guard !isUpdatingProgrammatically,
                   !gate.isSelecting,
                   scrollView.isDragging || scrollView.isTracking
@@ -653,6 +718,21 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             {
                 return
             }
+            let now = Date()
+            if !parent.isAlternateScreen
+                && parent.hasMoreHistory
+                && !parent.isLoadingHistory
+                && scrollView.contentOffset.y <= 40
+            {
+                let cooledDown = lastTopFetchAt.map { now.timeIntervalSince($0) >= 0.5 } ?? true
+                if cooledDown {
+                    lastTopFetchAt = now
+                    let fetch = parent.onReachTopForHistory
+                    DispatchQueue.main.async {
+                        fetch()
+                    }
+                }
+            }
             let insetTop = Double(scrollView.adjustedContentInset.top)
             let insetBottom = Double(scrollView.adjustedContentInset.bottom)
             let viewportHeight = Double(scrollView.bounds.height) - insetTop - insetBottom
@@ -665,7 +745,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                 padding: 0,
                 alternateScreen: parent.isAlternateScreen,
                 isFollowing: parent.follow,
-                now: Date()
+                now: now
             ) {
             case .pauseFollow:
                 if parent.follow {
@@ -681,11 +761,6 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                 }
             case .remoteScroll(let notches):
                 if parent.canRemoteScroll {
-                    if let terminal = scrollView as? TerminalSelectableTextView,
-                       let pending = gate.setScrolling(false)
-                    {
-                        apply(pending, to: terminal, scrollToBottom: false)
-                    }
                     let callback = parent.onRemoteScroll
                     DispatchQueue.main.async {
                         callback(notches)
@@ -718,6 +793,13 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                 return nil
             }
             return UITextItem.MenuConfiguration(menu: defaultMenu)
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === twoFingerPanRecognizer {
+                return parent.isAlternateScreen && parent.canRemoteScroll && !isPinching
+            }
+            return true
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -761,6 +843,47 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             return attributed.attribute(.link, at: index, effectiveRange: nil) as? URL
         }
 
+        @objc func handleTwoFingerPan(_ recognizer: UIPanGestureRecognizer) {
+            guard let textView = recognizer.view as? TerminalSelectableTextView else { return }
+            switch recognizer.state {
+            case .began:
+                guard parent.isAlternateScreen && parent.canRemoteScroll && !isPinching else { return }
+                isTwoFingerScrolling = true
+                lockedTwoFingerOffset = textView.contentOffset
+                lastTwoFingerTranslationY = 0
+                twoFingerAccumulator.reset()
+                let notify = parent.onTwoFingerScrolling
+                DispatchQueue.main.async {
+                    notify(true, 0)
+                }
+            case .changed:
+                guard isTwoFingerScrolling, !isPinching else { return }
+                let translationY = recognizer.translation(in: textView).y
+                let deltaY = Double(translationY - lastTwoFingerTranslationY)
+                lastTwoFingerTranslationY = translationY
+                if let notches = twoFingerAccumulator.consume(deltaY: deltaY, now: Date()) {
+                    let scrollCb = parent.onRemoteScroll
+                    let notify = parent.onTwoFingerScrolling
+                    DispatchQueue.main.async {
+                        scrollCb(notches)
+                        notify(true, notches)
+                    }
+                }
+            case .ended, .cancelled, .failed:
+                guard isTwoFingerScrolling else { return }
+                isTwoFingerScrolling = false
+                lockedTwoFingerOffset = nil
+                lastTwoFingerTranslationY = 0
+                twoFingerAccumulator.reset()
+                let notify = parent.onTwoFingerScrolling
+                DispatchQueue.main.async {
+                    notify(false, 0)
+                }
+            default:
+                break
+            }
+        }
+
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             guard recognizer.state == .ended,
                   let textView = recognizer.view as? UITextView,
@@ -777,12 +900,23 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         @objc func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
             switch recognizer.state {
             case .began:
+                isPinching = true
                 pinchBaseFontSize = parent.fontSize
             case .changed:
+                if abs(recognizer.scale - 1.0) > 0.08 && isTwoFingerScrolling {
+                    isTwoFingerScrolling = false
+                    lockedTwoFingerOffset = nil
+                    twoFingerAccumulator.reset()
+                    let notify = parent.onTwoFingerScrolling
+                    DispatchQueue.main.async {
+                        notify(false, 0)
+                    }
+                }
                 let base = pinchBaseFontSize ?? parent.fontSize
                 let next = min(20, max(6, base * Double(recognizer.scale)))
                 parent.onFontSizeChange(next)
             case .ended, .cancelled, .failed:
+                isPinching = false
                 pinchBaseFontSize = nil
             default:
                 break

@@ -111,10 +111,14 @@ public enum AccountUsageFormat {
     public static func canonicalAgentId(_ raw: String) -> String {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch normalized {
-        case "claude-code":
+        case "claude-code", "claude_code", "claude code":
             return "claude"
-        case "antigravity", "agy":
+        case "antigravity", "antigravity cli", "antigravity-cli", "antigravity_cli", "agy":
             return "gemini"
+        case "grok-build", "grok_build", "grok build":
+            return "grok"
+        case "open-code", "open_code", "open code":
+            return "opencode"
         default:
             return normalized
         }

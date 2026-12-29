@@ -148,4 +148,48 @@ final class WorkspaceColumnTests: XCTestCase {
         XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 4600)), "1時間")
         XCTAssertNil(session("s", "idle").workingTime(at: Date(timeIntervalSince1970: 4600)))
     }
+
+    func testSessionBreadcrumbResolution() {
+        let sInGroup = session("fix-scroll", "working", project: "b")
+        let bcGrouped = SessionBreadcrumb.resolve(session: sInGroup, projects: projects, groups: groups)
+        XCTAssertEqual(bcGrouped.groupName, "仕事")
+        XCTAssertEqual(bcGrouped.projectName, "B")
+        XCTAssertEqual(bcGrouped.sessionName, "fix-scroll")
+        XCTAssertEqual(bcGrouped.locationText, "仕事 › B")
+
+        let sStandalone = session("shell-1", "idle", project: "a")
+        let bcStandalone = SessionBreadcrumb.resolve(session: sStandalone, projects: projects, groups: groups)
+        XCTAssertNil(bcStandalone.groupName)
+        XCTAssertEqual(bcStandalone.locationText, "A")
+    }
+
+    func testModelOptionSectionGroupingAndFiltering() {
+        let options = [
+            RemoteModelOption(id: "old-1", label: "Legacy Model", group: "earlier"),
+            RemoteModelOption(id: "plain-1", label: "Plain Model", group: ""),
+            RemoteModelOption(id: "new-1", label: "Frontier", detail: "Fast & capable", group: "latest", cliDefault: true),
+            RemoteModelOption(id: "custom-1", label: "Typed", group: "typed"),
+        ]
+        let sections = ModelOptionSection.sections(from: options)
+        XCTAssertEqual(sections.map(\.title), ["以前のバージョン", "最新", "モデル", "入力したモデル"])
+
+        let filtered = ModelOptionSection.sections(from: options, query: "frontier fast")
+        XCTAssertEqual(filtered.count, 1)
+        XCTAssertEqual(filtered[0].options.map(\.id), ["new-1"])
+
+        XCTAssertEqual(ModelOptionSection.typedEntry(for: "gpt-5.4-mini", existing: options), "gpt-5.4-mini")
+        XCTAssertNil(ModelOptionSection.typedEntry(for: "new-1", existing: options))
+        XCTAssertNil(ModelOptionSection.typedEntry(for: "has space", existing: options))
+        XCTAssertNil(ModelOptionSection.typedEntry(for: "--flag", existing: options))
+    }
+
+    func testCanonicalAgentIdAliases() {
+        XCTAssertEqual(AccountUsageFormat.canonicalAgentId("claude_code"), "claude")
+        XCTAssertEqual(AccountUsageFormat.canonicalAgentId("Claude Code"), "claude")
+        XCTAssertEqual(AccountUsageFormat.canonicalAgentId("Antigravity CLI"), "gemini")
+        XCTAssertEqual(AccountUsageFormat.canonicalAgentId("grok-build"), "grok")
+        XCTAssertEqual(AccountUsageFormat.canonicalAgentId("Grok Build"), "grok")
+        XCTAssertEqual(AccountUsageFormat.canonicalAgentId("open-code"), "opencode")
+        XCTAssertEqual(AccountUsageFormat.canonicalAgentId("Open Code"), "opencode")
+    }
 }

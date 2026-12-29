@@ -47,6 +47,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case getSessionDetail(requestId: String, sessionId: String, tailLines: Int = 120)
     case subscribeTerminal(requestId: String, sessionId: String)
     case unsubscribeTerminal(requestId: String, sessionId: String)
+    case getTerminalHistory(requestId: String, sessionId: String, beforeLine: Int)
     case sendPrompt(requestId: String, sessionId: String, text: String)
     case sendApproval(requestId: String, sessionId: String, action: ApprovalAction)
     case sendRawInput(requestId: String, sessionId: String, data: String, paste: Bool = false)
@@ -69,6 +70,8 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case getWaitingInbox(requestId: String)
     /// Trigger a local refresh of plan usage and token meters on the Mac host.
     case refreshUsage(requestId: String)
+    /// Trigger a local refresh of discovered CLI agent models on the Mac host.
+    case refreshModels(requestId: String)
     /// Read a chunk of a file within a session's workspace folder.
     case readRemoteFile(requestId: String, sessionId: String, path: String, offset: UInt64 = 0, maxBytes: UInt32? = nil)
     /// List non-sensitive files within a session's workspace folder.
@@ -80,6 +83,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case request_id
         case session_id
         case tail_lines
+        case before_line
         case text
         case action
         case data
@@ -119,6 +123,11 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             try c.encode("unsubscribe_terminal", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
             try c.encode(sessionId.lowercased(), forKey: .session_id)
+        case .getTerminalHistory(let requestId, let sessionId, let beforeLine):
+            try c.encode("get_terminal_history", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(max(0, beforeLine), forKey: .before_line)
         case .sendPrompt(let requestId, let sessionId, let text):
             try c.encode("send_prompt", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -182,6 +191,9 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case .refreshUsage(let requestId):
             try c.encode("refresh_usage", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
+        case .refreshModels(let requestId):
+            try c.encode("refresh_models", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
         case .readRemoteFile(let requestId, let sessionId, let path, let offset, let maxBytes):
             try c.encode("read_remote_file", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -221,6 +233,12 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             self = .unsubscribeTerminal(
                 requestId: try c.decode(String.self, forKey: .request_id),
                 sessionId: try c.decode(String.self, forKey: .session_id)
+            )
+        case "get_terminal_history":
+            self = .getTerminalHistory(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                beforeLine: try c.decode(Int.self, forKey: .before_line)
             )
         case "send_prompt":
             self = .sendPrompt(
@@ -294,6 +312,10 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             )
         case "refresh_usage":
             self = .refreshUsage(
+                requestId: try c.decode(String.self, forKey: .request_id)
+            )
+        case "refresh_models":
+            self = .refreshModels(
                 requestId: try c.decode(String.self, forKey: .request_id)
             )
         case "read_remote_file":
@@ -474,10 +496,50 @@ public struct RemoteSessionEntry: Codable, Equatable, Identifiable, Sendable {
 public struct RemoteModelOption: Codable, Equatable, Identifiable, Hashable, Sendable {
     public let id: String
     public let label: String
+    public let detail: String?
+    public let group: String?
+    public let cliDefault: Bool
 
-    public init(id: String, label: String) {
+    public init(
+        id: String,
+        label: String,
+        detail: String? = nil,
+        group: String? = nil,
+        cliDefault: Bool = false
+    ) {
         self.id = id
         self.label = label
+        self.detail = detail
+        self.group = group
+        self.cliDefault = cliDefault
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case detail
+        case group
+        case cliDefault = "cli_default"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        group = try c.decodeIfPresent(String.self, forKey: .group)
+        cliDefault = try c.decodeIfPresent(Bool.self, forKey: .cliDefault) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(label, forKey: .label)
+        try c.encodeIfPresent(detail, forKey: .detail)
+        try c.encodeIfPresent(group, forKey: .group)
+        if cliDefault {
+            try c.encode(true, forKey: .cliDefault)
+        }
     }
 }
 
@@ -1080,7 +1142,18 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         output: String,
         cursor: [UInt16]?,
         digest: AgentDigest? = nil,
-        alternateScreen: Bool = false
+        alternateScreen: Bool = false,
+        hasMoreHistory: Bool = false,
+        omittedLines: Int = 0,
+        totalLines: Int? = nil
+    )
+    case terminalHistory(
+        requestId: String,
+        sessionId: String,
+        output: String,
+        hasMore: Bool,
+        omittedLines: Int,
+        totalLines: Int
     )
     case waitingInbox(requestId: String?, items: [WaitingInboxItem])
     case remoteFileChunk(RemoteFileChunkPayload)
@@ -1118,6 +1191,10 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         case digest
         case items
         case alternate_screen
+        case has_more_history
+        case omitted_lines
+        case total_lines
+        case has_more
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1150,7 +1227,7 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encodeIfPresent(preview, forKey: .preview)
             try c.encode(tail, forKey: .tail)
             try c.encodeIfPresent(diffSummary, forKey: .diff_summary)
-        case .terminalFrame(let sessionId, let fingerprint, let output, let cursor, let digest, let alternateScreen):
+        case .terminalFrame(let sessionId, let fingerprint, let output, let cursor, let digest, let alternateScreen, let hasMoreHistory, let omittedLines, let totalLines):
             try c.encode("terminal_frame", forKey: .type)
             try c.encode(sessionId, forKey: .session_id)
             try c.encode(fingerprint, forKey: .fingerprint)
@@ -1160,6 +1237,21 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             if alternateScreen {
                 try c.encode(true, forKey: .alternate_screen)
             }
+            if hasMoreHistory {
+                try c.encode(true, forKey: .has_more_history)
+            }
+            if omittedLines > 0 {
+                try c.encode(omittedLines, forKey: .omitted_lines)
+            }
+            try c.encodeIfPresent(totalLines, forKey: .total_lines)
+        case .terminalHistory(let requestId, let sessionId, let output, let hasMore, let omittedLines, let totalLines):
+            try c.encode("terminal_history", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId, forKey: .session_id)
+            try c.encode(output, forKey: .output)
+            try c.encode(hasMore, forKey: .has_more)
+            try c.encode(omittedLines, forKey: .omitted_lines)
+            try c.encode(totalLines, forKey: .total_lines)
         case .waitingInbox(let requestId, let items):
             try c.encode("waiting_inbox", forKey: .type)
             try c.encodeIfPresent(requestId, forKey: .request_id)
@@ -1223,7 +1315,19 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
                 output: try c.decode(String.self, forKey: .output),
                 cursor: try c.decodeIfPresent([UInt16].self, forKey: .cursor),
                 digest: try c.decodeIfPresent(AgentDigest.self, forKey: .digest),
-                alternateScreen: try c.decodeIfPresent(Bool.self, forKey: .alternate_screen) ?? false
+                alternateScreen: try c.decodeIfPresent(Bool.self, forKey: .alternate_screen) ?? false,
+                hasMoreHistory: try c.decodeIfPresent(Bool.self, forKey: .has_more_history) ?? false,
+                omittedLines: try c.decodeIfPresent(Int.self, forKey: .omitted_lines) ?? 0,
+                totalLines: try c.decodeIfPresent(Int.self, forKey: .total_lines)
+            )
+        case "terminal_history":
+            self = .terminalHistory(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                output: try c.decode(String.self, forKey: .output),
+                hasMore: try c.decode(Bool.self, forKey: .has_more),
+                omittedLines: try c.decode(Int.self, forKey: .omitted_lines),
+                totalLines: try c.decode(Int.self, forKey: .total_lines)
             )
         case "waiting_inbox":
             self = .waitingInbox(
