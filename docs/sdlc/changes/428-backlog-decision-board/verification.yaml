@@ -1,0 +1,9 @@
+digest: "5097b4744a25759c"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked backlog_428_hybrid_priority_moscow_wsjf_and_quadrant
+  - R2 empirical-test :: cargo test --locked backlog_428_decide_updates_moscow_and_explicit_wont_is_skipped_by_auto_claim
+  - R3 empirical-test :: cargo test --locked backlog_428_console_board_and_show_render_all_views_and_cjk_alignment
+  - R4 empirical-test :: cargo test --locked backlog_428_change_map_carries_hybrid_priority_and_escapes_hostile_fields
+  - I1 empirical-test :: cargo test --locked backlog_list_puts_the_highest_score_first
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/428-backlog-decision-board/mutations.py

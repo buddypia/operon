@@ -1423,11 +1423,20 @@ def read_backlog(root, seconds=BACKLOG_SECONDS):
         seen.add(int(number))
         url = item.get("url")
         held = item.get("held_by")
+        raw_moscow = item.get("moscow")
+        raw_moscow_source = item.get("moscow_source")
+        raw_quadrant = item.get("quadrant")
         out["items"].append({
             "number": int(number),
             "title": str(item.get("title") or ""),
             "kind": str(item.get("kind") or ""),
             "score": item.get("score") if finite(item.get("score")) else None,
+            "priority": item.get("priority") if finite(item.get("priority")) else None,
+            "urgency": item.get("urgency") if finite(item.get("urgency")) else None,
+            "wsjf": item.get("wsjf") if finite(item.get("wsjf")) else None,
+            "moscow": raw_moscow if raw_moscow in ("must", "should", "could", "wont") else "",
+            "moscow_source": raw_moscow_source if raw_moscow_source in ("explicit", "auto") else "",
+            "quadrant": raw_quadrant if raw_quadrant in ("quick_win", "major_bet", "fill_in", "defer") else "",
             "ice": [item.get(k) if finite(item.get(k)) else None
                     for k in ("impact", "confidence", "ease")],
             # A link is drawn only when it goes where the backlog lives.
@@ -1447,6 +1456,9 @@ def work_of(changes, backlog):
         cards.append({"id": "issue:%d" % item["number"], "column": "held" if held else "backlog",
                       "owner": "ai" if held else "none", "title": item["title"],
                       "issue": item["number"], "kind": item["kind"], "score": item["score"],
+                      "priority": item["priority"], "wsjf": item["wsjf"],
+                      "moscow": item["moscow"], "moscow_source": item["moscow_source"],
+                      "quadrant": item["quadrant"],
                       "url": item["url"], "held": item["held"], "text": item["text"]})
     landed = 0
     for change in changes:
