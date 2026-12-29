@@ -1,4 +1,4 @@
-digest: "ed788e7f2948c803"
+digest: "9c70e8deade456af"
 obligations:
   - R1 empirical-test :: cargo test --locked history_jump_427_prompt_turn_line_for_provider_matches_all_clis_and_disambiguates
   - R2 empirical-test :: cargo test --locked history_jump_427_extract_prompt_turns_from_screen_opencode_and_grok
