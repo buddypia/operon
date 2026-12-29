@@ -133396,6 +133396,404 @@ fn plan_usage_antigravity_zero_reset_and_multi_pool_do_not_clobber_gemini() {
 }
 
 #[test]
+fn plan_usage_antigravity_prefers_reset_time_and_ignores_stale_session_snapshots() {
+    let expected_ts = parse_iso8601_epoch("2028-05-01T12:00:00Z").expect("iso ts");
+    let prefers_exact = parse_antigravity_quota(&serde_json::json!({
+        "plan_tier": "Ultra",
+        "quota": {
+            "gemini-5h": {
+                "remaining_fraction": 0.90,
+                "reset_time": "2028-05-01T12:00:00Z",
+                "reset_in_seconds": 123
+            }
+        }
+    }))
+    .expect("quota with reset_time and reset_in_seconds");
+    assert_eq!(
+        prefers_exact.five_hour.unwrap().resets_at,
+        Some(expected_ts)
+    );
+
+    let before = now();
+    let fallback_rel = parse_antigravity_quota(&serde_json::json!({
+        "quota": {
+            "gemini-5h": {
+                "remaining_fraction": 0.85,
+                "reset_in_seconds": 1800
+            }
+        }
+    }))
+    .expect("quota with only reset_in_seconds");
+    let after = now();
+    let rel_at = fallback_rel
+        .five_hour
+        .unwrap()
+        .resets_at
+        .expect("relative fallback");
+    assert!(rel_at >= before + 1800 && rel_at <= after + 1800);
+
+    let zero_rel = parse_antigravity_quota(&serde_json::json!({
+        "quota": {
+            "gemini-5h": {
+                "remaining_fraction": 0.85,
+                "reset_in_seconds": 0
+            }
+        }
+    }))
+    .expect("quota with zero reset_in_seconds");
+    assert_eq!(zero_rel.five_hour.unwrap().resets_at, None);
+
+    let root = temporary_directory("agy-stale-snapshots");
+    let mut app = test_app(root.join("store-v2.json"));
+    let current = now();
+    let active_5h = current + 14_400;
+    let active_7d = current + 4 * 86_400;
+    let expired_5h = current - 600;
+    let owner = UsageOwner {
+        agent: "gemini".to_owned(),
+        account: None,
+    };
+    let send_gemini = |app: &mut OperonApp, payload: serde_json::Value| {
+        app.apply_hook_event(HookEvent {
+            source: CliProvider::Gemini,
+            session: "s-agy".to_owned(),
+            launch_token: String::new(),
+            event: STATUSLINE_EVENT.to_owned(),
+            cwd: None,
+            payload,
+        });
+    };
+
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "plan_tier": "Ultra",
+            "quota": {
+                "gemini-5h": { "used_percentage": 1.95, "reset_time": active_5h },
+                "gemini-weekly": { "used_percentage": 4.55, "reset_time": active_7d }
+            }
+        }),
+    );
+    let baseline_at = current - 30;
+    app.account_limits.get_mut(&owner).unwrap().1 = baseline_at;
+
+    // 1. Expired 5h idle session with older 7d usage is ignored.
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "quota": {
+                "gemini-5h": { "used_percentage": 10.0, "reset_time": expired_5h, "reset_in_seconds": 0 },
+                "gemini-weekly": { "used_percentage": 3.43, "reset_time": active_7d }
+            }
+        }),
+    );
+    let (stored, recorded_at) = app.account_limits.get(&owner).unwrap();
+    assert_eq!(*recorded_at, baseline_at);
+    assert_eq!(stored.five_hour.unwrap().resets_at, Some(active_5h));
+    assert!((stored.five_hour.unwrap().used_percent - 1.95).abs() < 0.01);
+    assert!((stored.seven_day.unwrap().used_percent - 4.55).abs() < 0.01);
+
+    // 2. Older active-cycle session with lower 5h and 7d usage is ignored.
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "quota": {
+                "gemini-5h": { "used_percentage": 0.60, "reset_time": active_5h },
+                "gemini-weekly": { "used_percentage": 4.19, "reset_time": active_7d }
+            }
+        }),
+    );
+    let (stored, recorded_at) = app.account_limits.get(&owner).unwrap();
+    assert_eq!(*recorded_at, baseline_at);
+    assert!((stored.five_hour.unwrap().used_percent - 1.95).abs() < 0.01);
+    assert!((stored.seven_day.unwrap().used_percent - 4.55).abs() < 0.01);
+
+    // 3. Unstarted session (0%, no reset timestamp) is ignored while active.
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "quota": {
+                "gemini-5h": { "used_percentage": 0.0 },
+                "gemini-weekly": { "used_percentage": 4.0, "reset_time": active_7d }
+            }
+        }),
+    );
+    let (stored, recorded_at) = app.account_limits.get(&owner).unwrap();
+    assert_eq!(*recorded_at, baseline_at);
+    assert_eq!(stored.five_hour.unwrap().resets_at, Some(active_5h));
+    assert!((stored.five_hour.unwrap().used_percent - 1.95).abs() < 0.01);
+
+    // 4. Fresher same-cycle session updates both windows even if weekly replenished.
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "quota": {
+                "gemini-5h": { "used_percentage": 2.50, "reset_time": active_5h },
+                "gemini-weekly": { "used_percentage": 4.20, "reset_time": active_7d }
+            }
+        }),
+    );
+    let (stored, recorded_at) = app.account_limits.get(&owner).unwrap();
+    assert!(*recorded_at >= current);
+    assert!((stored.five_hour.unwrap().used_percent - 2.50).abs() < 0.01);
+    assert!((stored.seven_day.unwrap().used_percent - 4.20).abs() < 0.01);
+
+    // 5. Rollover from expired -> active accepts replenished weekly usage.
+    let expired_existing = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 12.0,
+            resets_at: Some(current - 60),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 4.20,
+            resets_at: Some(active_7d),
+        }),
+        buckets: Vec::new(),
+        plan_tier: Some("Ultra".to_owned()),
+    };
+    let rolled = crate::account_usage::merge_rate_limits(
+        Some(&expired_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 0.50,
+                resets_at: Some(active_5h),
+            }),
+            seven_day: Some(UsageWindow {
+                used_percent: 1.50,
+                resets_at: Some(active_7d),
+            }),
+            buckets: Vec::new(),
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(rolled.five_hour.unwrap().resets_at, Some(active_5h));
+    assert!((rolled.seven_day.unwrap().used_percent - 1.50).abs() < 0.01);
+
+    // 6. Active cycle advance >30 min accepts lower 5h and replenished weekly usage.
+    let active_existing = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 8.0,
+            resets_at: Some(active_5h),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 4.20,
+            resets_at: Some(active_7d),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 8.0,
+                    resets_at: Some(active_5h),
+                },
+            },
+            QuotaBucket {
+                key: "5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 25.0,
+                    resets_at: None,
+                },
+            },
+        ],
+        plan_tier: Some("Ultra".to_owned()),
+    };
+    let advanced = crate::account_usage::merge_rate_limits(
+        Some(&active_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 0.50,
+                resets_at: Some(active_5h + 3600),
+            }),
+            seven_day: Some(UsageWindow {
+                used_percent: 1.20,
+                resets_at: Some(active_7d),
+            }),
+            buckets: vec![QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 0.50,
+                    resets_at: Some(active_5h + 3600),
+                },
+            }],
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(
+        advanced.five_hour.unwrap().resets_at,
+        Some(active_5h + 3600)
+    );
+    assert!((advanced.seven_day.unwrap().used_percent - 1.20).abs() < 0.01);
+    assert!(
+        advanced.buckets.iter().all(|b| b.key != "5h"),
+        "orphaned legacy 5h bucket must be evicted when gemini-5h arrives"
+    );
+
+    // 7. Fresher payload without reset_time preserves unexpired resets_at on top-level and bucket.
+    let preserved_reset = crate::account_usage::merge_rate_limits(
+        Some(&active_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 9.5,
+                resets_at: None,
+            }),
+            seven_day: None,
+            buckets: vec![QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 9.5,
+                    resets_at: None,
+                },
+            }],
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(
+        preserved_reset.five_hour.unwrap().resets_at,
+        Some(active_5h)
+    );
+    assert_eq!(
+        preserved_reset
+            .buckets
+            .iter()
+            .find(|b| b.key == "gemini-5h")
+            .unwrap()
+            .window
+            .resets_at,
+        Some(active_5h)
+    );
+
+    // 8. Windows with no reset timestamp on either side may still drop downward.
+    let timeless_existing = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 40.0,
+            resets_at: None,
+        }),
+        seven_day: None,
+        buckets: Vec::new(),
+        plan_tier: None,
+    };
+    let timeless_next = crate::account_usage::merge_rate_limits(
+        Some(&timeless_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 0.0,
+                resets_at: None,
+            }),
+            seven_day: None,
+            buckets: Vec::new(),
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(timeless_next.five_hour.unwrap().used_percent, 0.0);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_antigravity_statusline_ignores_ticking_reset_in_seconds() {
+    let root = temporary_directory("agy-statusline-tick");
+    let script = antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None);
+    let script_path = root.join("agy.sh");
+    fs::write(&script_path, script.as_bytes()).unwrap();
+    let status = Command::new("/bin/sh")
+        .arg("-n")
+        .arg(&script_path)
+        .status()
+        .expect("sh -n");
+    assert!(status.success(), "agy.sh failed sh -n");
+
+    let data_file = root.join("store-v2.json");
+    let endpoint = hook_endpoint_path(&data_file);
+    let socket = root.join("hook.sock");
+    let (listener, rx) = HookListener::bind(&socket, None).expect("bind hook listener");
+    let session = "operon-agy-tick-test";
+    let token = "tok-agy-tick";
+    let run_payload = |remaining: f64, reset_in_seconds: u64| {
+        let payload = serde_json::json!({
+            "quota": {
+                "gemini-5h": {
+                    "remaining_fraction": remaining,
+                    "reset_time": "2028-05-01T12:00:00Z",
+                    "reset_in_seconds": reset_in_seconds
+                }
+            }
+        })
+        .to_string();
+        let mut child = Command::new("/bin/bash")
+            .args(["--posix", script_path.to_str().unwrap()])
+            .env(HOOK_SESSION_ENV, session)
+            .env(HOOK_LAUNCH_ENV, token)
+            .env(HOOK_ENDPOINT_ENV, &endpoint)
+            .env(HOOK_SOCKET_ENV, &socket)
+            .env("TMPDIR", &root)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("run agy statusline");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    };
+
+    // Initial payload posts immediately.
+    run_payload(0.90, 12_000);
+    let first = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("initial event posted");
+    assert!(
+        (parse_rate_limits(&first.payload)
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent
+            - 10.0)
+            .abs()
+            < 0.1
+    );
+
+    // Identical quota with decremented reset_in_seconds must stay throttled.
+    run_payload(0.90, 11_999);
+    assert!(
+        rx.recv_timeout(Duration::from_millis(350)).is_err(),
+        "ticking reset_in_seconds must not bypass the throttle"
+    );
+
+    // Real remaining_fraction change bypasses the throttle immediately.
+    run_payload(0.85, 11_998);
+    let second = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("changed remaining_fraction must bypass throttle");
+    assert!(
+        (parse_rate_limits(&second.payload)
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent
+            - 15.0)
+            .abs()
+            < 0.1
+    );
+
+    drop(listener);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn plan_usage_statusline_posts_immediately_when_rate_limits_or_quota_change() {
     let claude = statusline_script_for(StatusLineMode::TelemetrySilent, None);
     let agy = antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None);

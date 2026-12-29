@@ -3858,14 +3858,21 @@ pub(crate) fn parse_antigravity_quota(payload: &serde_json::Value) -> Option<Rat
         } else {
             continue;
         };
-        // Antigravity sends `reset_in_seconds: 0` when no countdown is active;
-        // turning 0 into `Some(now)` would mark the bucket as already reset.
+        // Prefer the exact `reset_time` timestamp over relative
+        // `reset_in_seconds` so concurrent sessions agree on the exact cycle
+        // boundary without ±1 s clock jitter. Antigravity sends
+        // `reset_in_seconds: 0` when no countdown is active; turning 0 into
+        // `Some(now)` would mark the bucket as already reset.
         let resets_at = bucket
-            .get("reset_in_seconds")
-            .and_then(serde_json::Value::as_u64)
-            .filter(|secs| *secs > 0)
-            .map(|secs| current.saturating_add(secs))
-            .or_else(|| bucket.get("reset_time").and_then(parse_reset_timestamp));
+            .get("reset_time")
+            .and_then(parse_reset_timestamp)
+            .or_else(|| {
+                bucket
+                    .get("reset_in_seconds")
+                    .and_then(serde_json::Value::as_u64)
+                    .filter(|secs| *secs > 0)
+                    .map(|secs| current.saturating_add(secs))
+            });
         let window = UsageWindow {
             used_percent,
             resets_at,
@@ -4263,11 +4270,28 @@ if [ "$should_post" -eq 1 ]; then
       fi
     fi
     # Bypass the throttle whenever quota changes so plan updates arrive promptly.
+    # Strip ticking `reset_in_seconds` values so an idle session's countdown
+    # does not look like a fresh quota change on every status-line render.
     q_sig=''
     case "$payload" in
       *'"quota"'*)
         q_sec=${{payload#*\"quota\":}}
-        q_sig=${{q_sec%%\}}\}}*}}
+        q_tmp=${{q_sec%%\}}\}}*}}
+        while :; do
+          case "$q_tmp" in
+            *'"reset_in_seconds":'*)
+              q_sig="${{q_sig}}${{q_tmp%%\"reset_in_seconds\":*}}"
+              q_rest=${{q_tmp#*\"reset_in_seconds\":}}
+              q_rest=${{q_rest# }}
+              q_num=${{q_rest%%[!0-9]*}}
+              q_tmp=${{q_rest#"$q_num"}}
+              ;;
+            *)
+              q_sig="${{q_sig}}${{q_tmp}}"
+              break
+              ;;
+          esac
+        done
         ;;
     esac
     q_stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}.q"
