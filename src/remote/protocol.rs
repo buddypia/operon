@@ -140,6 +140,13 @@ pub(crate) enum RemoteCommand {
         request_id: String,
         session_id: Uuid,
     },
+    /// Fetches an older chunk of normal-screen scrollback above `before_line`
+    /// lines from the bottom of the trimmed capture.
+    GetTerminalHistory {
+        request_id: String,
+        session_id: Uuid,
+        before_line: usize,
+    },
     SendPrompt {
         request_id: String,
         session_id: Uuid,
@@ -217,6 +224,10 @@ pub(crate) enum RemoteCommand {
     RefreshUsage {
         request_id: String,
     },
+    /// Triggers a local refresh of discovered CLI agent models on the Mac host.
+    RefreshModels {
+        request_id: String,
+    },
     Ping {
         ts: u64,
     },
@@ -250,6 +261,7 @@ pub(crate) enum RemoteWorkspaceAction {
         session_id: Uuid,
     },
     RefreshUsage,
+    RefreshModels,
 }
 
 impl RemoteWorkspaceAction {
@@ -287,6 +299,7 @@ impl RemoteWorkspaceAction {
                 session_id: *session_id,
             }),
             RemoteCommand::RefreshUsage { .. } => Some(Self::RefreshUsage),
+            RemoteCommand::RefreshModels { .. } => Some(Self::RefreshModels),
             _ => None,
         }
     }
@@ -459,6 +472,7 @@ impl RemoteCommand {
             Self::GetSessionDetail { .. } => "get_session_detail",
             Self::SubscribeTerminal { .. } => "subscribe_terminal",
             Self::UnsubscribeTerminal { .. } => "unsubscribe_terminal",
+            Self::GetTerminalHistory { .. } => "get_terminal_history",
             Self::SendPrompt { .. } => "send_prompt",
             Self::SendApproval { .. } => "send_approval",
             Self::SendRawInput { .. } => "send_raw_input",
@@ -472,6 +486,7 @@ impl RemoteCommand {
             Self::RestartSession { .. } => "restart_session",
             Self::GetWaitingInbox { .. } => "get_waiting_inbox",
             Self::RefreshUsage { .. } => "refresh_usage",
+            Self::RefreshModels { .. } => "refresh_models",
             Self::Ping { .. } => "ping",
         }
     }
@@ -482,6 +497,7 @@ impl RemoteCommand {
             | Self::GetSessionDetail { request_id, .. }
             | Self::SubscribeTerminal { request_id, .. }
             | Self::UnsubscribeTerminal { request_id, .. }
+            | Self::GetTerminalHistory { request_id, .. }
             | Self::SendPrompt { request_id, .. }
             | Self::SendApproval { request_id, .. }
             | Self::SendRawInput { request_id, .. }
@@ -494,7 +510,8 @@ impl RemoteCommand {
             | Self::StopSession { request_id, .. }
             | Self::RestartSession { request_id, .. }
             | Self::GetWaitingInbox { request_id }
-            | Self::RefreshUsage { request_id } => Some(request_id),
+            | Self::RefreshUsage { request_id }
+            | Self::RefreshModels { request_id } => Some(request_id),
             Self::Ping { .. } => None,
         }
     }
@@ -504,6 +521,7 @@ impl RemoteCommand {
             Self::GetSessionDetail { session_id, .. }
             | Self::SubscribeTerminal { session_id, .. }
             | Self::UnsubscribeTerminal { session_id, .. }
+            | Self::GetTerminalHistory { session_id, .. }
             | Self::SendPrompt { session_id, .. }
             | Self::SendApproval { session_id, .. }
             | Self::SendRawInput { session_id, .. }
@@ -518,6 +536,7 @@ impl RemoteCommand {
             | Self::AddProject { .. }
             | Self::GetWaitingInbox { .. }
             | Self::RefreshUsage { .. }
+            | Self::RefreshModels { .. }
             | Self::Ping { .. } => None,
         }
     }
@@ -647,6 +666,20 @@ pub(crate) enum RemoteEvent {
         digest: Option<AgentDigestDto>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         alternate_screen: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        has_more_history: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_lines: Option<u32>,
+    },
+    TerminalHistory {
+        request_id: String,
+        session_id: Uuid,
+        output: String,
+        has_more: bool,
+        omitted_lines: u32,
+        total_lines: u32,
     },
     WaitingInbox {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -682,8 +715,10 @@ pub(crate) fn check_command_permission(
         | RemoteCommand::GetSessionDetail { .. }
         | RemoteCommand::SubscribeTerminal { .. }
         | RemoteCommand::UnsubscribeTerminal { .. }
+        | RemoteCommand::GetTerminalHistory { .. }
         | RemoteCommand::GetWaitingInbox { .. }
         | RemoteCommand::RefreshUsage { .. }
+        | RemoteCommand::RefreshModels { .. }
         | RemoteCommand::Ping { .. } => Ok(()),
         RemoteCommand::SendPrompt { .. }
         | RemoteCommand::SendApproval { .. }

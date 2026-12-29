@@ -1,0 +1,18 @@
+# Change 429. iOS mobile UX optimization: radial fan menu, keyboard layout, icons, model picker, 2D/2-finger scroll, full history, and session breadcrumbs
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "n/a"
+  features: "settings new-session"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

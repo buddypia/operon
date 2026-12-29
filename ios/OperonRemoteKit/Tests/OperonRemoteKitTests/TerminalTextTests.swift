@@ -143,7 +143,7 @@ final class TerminalTextTests: XCTestCase {
           }
         }
         """
-        guard case .terminalFrame(let sid, let fp, let output, _, let digest, let altScreen) = try JSONDecoder().decode(RemoteEvent.self, from: Data(frameJson.utf8)) else {
+        guard case .terminalFrame(let sid, let fp, let output, _, let digest, let altScreen, _, _, _) = try JSONDecoder().decode(RemoteEvent.self, from: Data(frameJson.utf8)) else {
             return XCTFail("not a terminal frame")
         }
         XCTAssertEqual(sid, "s1")
@@ -212,7 +212,7 @@ final class TerminalTextTests: XCTestCase {
         let altJson = """
         {"type":"terminal_frame","session_id":"s1","fingerprint":7,"output":"hi","alternate_screen":true}
         """
-        guard case .terminalFrame(_, _, _, _, _, let altOn) = try JSONDecoder().decode(RemoteEvent.self, from: Data(altJson.utf8)) else {
+        guard case .terminalFrame(_, _, _, _, _, let altOn, _, _, _) = try JSONDecoder().decode(RemoteEvent.self, from: Data(altJson.utf8)) else {
             return XCTFail("not a terminal frame")
         }
         XCTAssertTrue(altOn)
@@ -220,10 +220,110 @@ final class TerminalTextTests: XCTestCase {
         let legacyJson = """
         {"type":"terminal_frame","session_id":"s1","fingerprint":7,"output":"hi"}
         """
-        guard case .terminalFrame(_, _, _, _, _, let altOff) = try JSONDecoder().decode(RemoteEvent.self, from: Data(legacyJson.utf8)) else {
+        guard case .terminalFrame(_, _, _, _, _, let altOff, _, _, _) = try JSONDecoder().decode(RemoteEvent.self, from: Data(legacyJson.utf8)) else {
             return XCTFail("not a terminal frame")
         }
         XCTAssertFalse(altOff)
+    }
+
+    func testGetTerminalHistoryAndRefreshModelsRoundTrip() throws {
+        let history = RemoteCommand.getTerminalHistory(requestId: "h1", sessionId: "S1", beforeLine: 250)
+        let historyJson = try JSONSerialization.jsonObject(with: JSONEncoder().encode(history)) as? [String: Any]
+        XCTAssertEqual(historyJson?["type"] as? String, "get_terminal_history")
+        XCTAssertEqual(historyJson?["session_id"] as? String, "s1")
+        XCTAssertEqual(historyJson?["before_line"] as? Int, 250)
+        XCTAssertEqual(
+            try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(history)),
+            .getTerminalHistory(requestId: "h1", sessionId: "s1", beforeLine: 250)
+        )
+
+        let refresh = RemoteCommand.refreshModels(requestId: "m1")
+        let refreshJson = try JSONSerialization.jsonObject(with: JSONEncoder().encode(refresh)) as? [String: Any]
+        XCTAssertEqual(refreshJson?["type"] as? String, "refresh_models")
+        XCTAssertEqual(
+            try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(refresh)),
+            refresh
+        )
+    }
+
+    func testTerminalFrameHistoryMetadataAndTerminalHistoryEvent() throws {
+        let frameJson = """
+        {"type":"terminal_frame","session_id":"s1","fingerprint":9,"output":"tail","has_more_history":true,"omitted_lines":42,"total_lines":100}
+        """
+        guard case .terminalFrame(_, _, _, _, _, _, let hasMore, let omitted, let total) =
+            try JSONDecoder().decode(RemoteEvent.self, from: Data(frameJson.utf8)) else {
+            return XCTFail("not a terminal frame")
+        }
+        XCTAssertTrue(hasMore)
+        XCTAssertEqual(omitted, 42)
+        XCTAssertEqual(total, 100)
+
+        let historyEvent = RemoteEvent.terminalHistory(
+            requestId: "h1",
+            sessionId: "s1",
+            output: "line-1\nline-2",
+            hasMore: true,
+            omittedLines: 10,
+            totalLines: 100
+        )
+        let decoded = try JSONDecoder().decode(RemoteEvent.self, from: JSONEncoder().encode(historyEvent))
+        XCTAssertEqual(decoded, historyEvent)
+    }
+
+    func testRemoteModelOptionExtendedFieldsAndBackwardCompat() throws {
+        let fullJson = #"{"id":"claude-sonnet-4-6","label":"Sonnet 4.6","detail":"Balanced","group":"latest","cli_default":true}"#
+        let full = try JSONDecoder().decode(RemoteModelOption.self, from: Data(fullJson.utf8))
+        XCTAssertEqual(full.id, "claude-sonnet-4-6")
+        XCTAssertEqual(full.label, "Sonnet 4.6")
+        XCTAssertEqual(full.detail, "Balanced")
+        XCTAssertEqual(full.group, "latest")
+        XCTAssertTrue(full.cliDefault)
+
+        let legacyJson = #"{"id":"gpt-5","label":"GPT-5"}"#
+        let legacy = try JSONDecoder().decode(RemoteModelOption.self, from: Data(legacyJson.utf8))
+        XCTAssertNil(legacy.detail)
+        XCTAssertNil(legacy.group)
+        XCTAssertFalse(legacy.cliDefault)
+    }
+
+    func testTwoFingerScrollAccumulator() {
+        var acc = TwoFingerScrollAccumulator(deadzone: 6, pointsPerNotch: 8, maxNotchesPerBurst: 15, cooldown: 0.07)
+        let t0 = Date(timeIntervalSince1970: 2_000)
+        // Below deadzone -> nil.
+        XCTAssertNil(acc.consume(deltaY: 4, now: t0))
+        // Crosses deadzone (4 + 12 = 16 -> 2 notches up toward older output).
+        XCTAssertEqual(acc.consume(deltaY: 12, now: t0.addingTimeInterval(0.01)), 2)
+        // Within cooldown -> nil.
+        XCTAssertNil(acc.consume(deltaY: 20, now: t0.addingTimeInterval(0.03)))
+        // After cooldown -> clamped burst upward.
+        XCTAssertEqual(acc.consume(deltaY: 200, now: t0.addingTimeInterval(0.1)), 15)
+        // Dragging up emits negative notches (down toward newer output).
+        acc.reset()
+        XCTAssertEqual(acc.consume(deltaY: -24, now: t0.addingTimeInterval(0.2)), -3)
+    }
+
+    func testTerminalHistoryBufferPrependAndMerge() {
+        var buffer = TerminalHistoryBuffer()
+        let live1 = buffer.mergeLiveTail("L3\nL4\nL5", hasMoreHistory: true, omittedLines: 2, totalLines: 5)
+        XCTAssertEqual(live1, "L3\nL4\nL5")
+        XCTAssertEqual(buffer.heldLineCount, 3)
+
+        let merged = buffer.prependOlder(
+            output: "L1\nL2\nL3",
+            liveTail: "L3\nL4\nL5",
+            hasMore: false,
+            omittedLines: 0,
+            totalLines: 5
+        )
+        XCTAssertEqual(merged, "L1\nL2\nL3\nL4\nL5")
+        XCTAssertFalse(buffer.hasMoreHistory)
+        XCTAssertEqual(buffer.omittedLines, 0)
+        XCTAssertEqual(buffer.heldLineCount, 5)
+
+        // New line appended on live tail merges cleanly with no duplicate overlap.
+        let updated = buffer.mergeLiveTail("L4\nL5\nL6", hasMoreHistory: true, omittedLines: 1, totalLines: 6)
+        XCTAssertEqual(updated, "L1\nL2\nL3\nL4\nL5\nL6")
+        XCTAssertFalse(buffer.hasMoreHistory)
     }
 
     func testTerminalScrollTrackerFollowAndAlternateScreenOverscroll() {
@@ -393,5 +493,153 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(gate.displayed, "other")
         XCTAssertFalse(gate.isSelecting)
         XCTAssertNil(gate.setSelecting(false))
+    }
+
+    func testTerminalScrollOffsetPreservesAndClampsHorizontalPosition() {
+        // Live frame with followBottom keeps horizontal pan while snapping y to bottom.
+        let followed = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 260, y: 0),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 0,
+            insetRight: 0,
+            insetTop: 0,
+            insetBottom: 20,
+            wrapLines: false,
+            followBottom: true
+        )
+        XCTAssertEqual(followed, TerminalScrollOffset(x: 260, y: 620))
+
+        // Shrinking content clamps horizontal offset to the new maxX.
+        let clampedRight = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 260, y: 100),
+            contentWidth: 500,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 0,
+            insetRight: 10,
+            insetTop: 0,
+            insetBottom: 0,
+            wrapLines: false,
+            followBottom: true
+        )
+        XCTAssertEqual(clampedRight, TerminalScrollOffset(x: 120, y: 600))
+
+        // Negative rubber-band x clamps to -insetLeft.
+        let clampedLeft = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: -40, y: 50),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 16,
+            insetRight: 0,
+            insetTop: 0,
+            insetBottom: 0,
+            wrapLines: false,
+            followBottom: true
+        )
+        XCTAssertEqual(clampedLeft, TerminalScrollOffset(x: -16, y: 600))
+
+        // Wrapping enabled resets x to -insetLeft.
+        let wrapped = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 260, y: 50),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 12,
+            insetRight: 0,
+            insetTop: 0,
+            insetBottom: 0,
+            wrapLines: true,
+            followBottom: true
+        )
+        XCTAssertEqual(wrapped, TerminalScrollOffset(x: -12, y: 600))
+
+        // Session switch resetHorizontal resets x to -insetLeft.
+        let switched = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 260, y: 50),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            insetLeft: 8,
+            insetRight: 0,
+            insetTop: 0,
+            insetBottom: 0,
+            wrapLines: false,
+            followBottom: true,
+            resetHorizontal: true
+        )
+        XCTAssertEqual(switched, TerminalScrollOffset(x: -8, y: 600))
+
+        // Non-following mode preserves both x and y clamped.
+        let paused = TerminalScrollOffset.resolved(
+            saved: TerminalScrollOffset(x: 240, y: 310),
+            contentWidth: 900,
+            contentHeight: 1200,
+            viewportWidth: 390,
+            viewportHeight: 600,
+            wrapLines: false,
+            followBottom: false
+        )
+        XCTAssertEqual(paused, TerminalScrollOffset(x: 240, y: 310))
+
+        // Horizontal drag discrimination.
+        XCTAssertTrue(
+            TerminalScrollOffset.isHorizontalDrag(
+                from: TerminalScrollOffset(x: 0, y: 0),
+                to: TerminalScrollOffset(x: 40, y: 12)
+            )
+        )
+        XCTAssertFalse(
+            TerminalScrollOffset.isHorizontalDrag(
+                from: TerminalScrollOffset(x: 200, y: 0),
+                to: TerminalScrollOffset(x: 205, y: -40)
+            )
+        )
+        XCTAssertFalse(
+            TerminalScrollOffset.isHorizontalDrag(
+                from: TerminalScrollOffset(x: 0, y: 0),
+                to: TerminalScrollOffset(x: 4, y: 1)
+            )
+        )
+    }
+
+    func testSelectionUpdateGateDefersUpdatesDuringActiveScroll() {
+        var gate = SelectionUpdateGate(initial: "v1")
+        XCTAssertNil(gate.setScrolling(true))
+        XCTAssertTrue(gate.isScrolling)
+        XCTAssertTrue(gate.isPaused)
+
+        XCTAssertNil(gate.receive("v2"))
+        XCTAssertNil(gate.receive("v3"))
+        XCTAssertEqual(gate.displayed, "v1")
+
+        XCTAssertEqual(gate.setScrolling(false), "v3")
+        XCTAssertEqual(gate.displayed, "v3")
+        XCTAssertFalse(gate.isPaused)
+        XCTAssertNil(gate.setScrolling(false))
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.setScrolling(true))
+        XCTAssertNil(gate.receive("v4"))
+        XCTAssertNil(gate.setScrolling(false))
+        XCTAssertTrue(gate.isPaused)
+        XCTAssertEqual(gate.displayed, "v3")
+        XCTAssertEqual(gate.setSelecting(false), "v4")
+        XCTAssertFalse(gate.isPaused)
+
+        XCTAssertNil(gate.setSelecting(true))
+        XCTAssertNil(gate.setScrolling(true))
+        gate.reset(to: "fresh")
+        XCTAssertFalse(gate.isSelecting)
+        XCTAssertFalse(gate.isScrolling)
+        XCTAssertFalse(gate.isPaused)
+        XCTAssertEqual(gate.displayed, "fresh")
     }
 }

@@ -14,6 +14,7 @@ const TERMINAL_STREAM_INTERVAL: Duration = Duration::from_millis(180);
 const MAX_BACKOFF_SECS: u64 = 30;
 const MAX_TERMINAL_OUTPUT_BYTES: usize = 24 * 1024;
 const MAX_TERMINAL_OUTPUT_JSON_BYTES: usize = 34 * 1024;
+const MAX_DIGEST_INPUT_BYTES: usize = 128 * 1024;
 const MAX_DETAIL_TAIL_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_DIFF_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_DECRYPTED_JSON_BYTES: usize = 32 * 1024;
@@ -1299,21 +1300,72 @@ pub(crate) fn execute_remote_command_with_redaction(
                 created_id: None,
             }];
             if let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) {
-                let output = prepare_terminal_output(&cap.output, redact_secrets);
+                let sanitized = maybe_redact(&cap.output, redact_secrets);
+                let prepared = prepare_sanitized_terminal_output_with_meta(&sanitized);
                 let alternate_screen = cap.cursor.is_some_and(|c| c.mouse.alternate);
-                let fp = terminal_frame_fingerprint(&output, alternate_screen, &entry.state);
-                let digest = extract_agent_digest(&entry.agent, &entry.state, &output);
+                let fp =
+                    terminal_frame_fingerprint(&prepared.output, alternate_screen, &entry.state);
+                let digest = extract_agent_digest(
+                    &entry.agent,
+                    &entry.state,
+                    digest_input_slice(&sanitized),
+                );
                 last_terminal_fingerprints.insert(*session_id, fp);
-                events.push(RemoteEvent::TerminalFrame {
-                    session_id: *session_id,
-                    fingerprint: fp,
-                    output,
-                    cursor: cap.cursor.map(|c| (c.x, c.y)),
+                events.push(build_terminal_frame_event(
+                    *session_id,
+                    fp,
+                    prepared,
+                    cap.cursor.map(|c| (c.x, c.y)),
                     digest,
                     alternate_screen,
-                });
+                ));
             }
             (events, None)
+        }
+        RemoteCommand::GetTerminalHistory {
+            request_id,
+            session_id,
+            before_line,
+        } => {
+            let Some(entry) = resolve_session_tmux(snapshot, *session_id) else {
+                return (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some("SESSION_NOT_FOUND".to_owned()),
+                        message: Some("Session not found in managed workspace".to_owned()),
+                        created_id: None,
+                    }],
+                    None,
+                );
+            };
+            match target_host.capture_with_cursor(&entry.tmux_name) {
+                Ok(cap) => {
+                    let (output, has_more, omitted_lines, total_lines) =
+                        prepare_terminal_history_chunk(&cap.output, redact_secrets, *before_line);
+                    (
+                        vec![RemoteEvent::TerminalHistory {
+                            request_id: request_id.clone(),
+                            session_id: *session_id,
+                            output,
+                            has_more,
+                            omitted_lines,
+                            total_lines,
+                        }],
+                        None,
+                    )
+                }
+                Err(err) => (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some("EXECUTION_FAILED".to_owned()),
+                        message: Some(err.to_string()),
+                        created_id: None,
+                    }],
+                    None,
+                ),
+            }
         }
         RemoteCommand::UnsubscribeTerminal {
             request_id,
@@ -1503,7 +1555,8 @@ pub(crate) fn execute_remote_command_with_redaction(
         | RemoteCommand::SetSessionArchived { request_id, .. }
         | RemoteCommand::StopSession { request_id, .. }
         | RemoteCommand::RestartSession { request_id, .. }
-        | RemoteCommand::RefreshUsage { request_id } => (
+        | RemoteCommand::RefreshUsage { request_id }
+        | RemoteCommand::RefreshModels { request_id } => (
             vec![RemoteEvent::CommandResult {
                 request_id: request_id.clone(),
                 ok: false,
@@ -1695,7 +1748,7 @@ fn poll_subscribed_terminals(
     }
     type CachedTerminalFrame = (
         u64,
-        String,
+        PreparedTerminalOutput,
         Option<(u16, u16)>,
         bool,
         Option<crate::remote::agent_view::AgentDigestDto>,
@@ -1708,15 +1761,17 @@ fn poll_subscribed_terminals(
         let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) else {
             continue;
         };
-        let output = prepare_terminal_output(&cap.output, rt.settings.redact_secrets);
+        let sanitized = maybe_redact(&cap.output, rt.settings.redact_secrets);
+        let prepared = prepare_sanitized_terminal_output_with_meta(&sanitized);
         let alternate_screen = cap.cursor.is_some_and(|c| c.mouse.alternate);
-        let fp = terminal_frame_fingerprint(&output, alternate_screen, &entry.state);
-        let digest = extract_agent_digest(&entry.agent, &entry.state, &output);
+        let fp = terminal_frame_fingerprint(&prepared.output, alternate_screen, &entry.state);
+        let digest =
+            extract_agent_digest(&entry.agent, &entry.state, digest_input_slice(&sanitized));
         frames.insert(
             session_id,
             (
                 fp,
-                output,
+                prepared,
                 cap.cursor.map(|c| (c.x, c.y)),
                 alternate_screen,
                 digest,
@@ -1728,7 +1783,7 @@ fn poll_subscribed_terminals(
             continue;
         };
         for &session_id in &est.subscribed_sessions {
-            let Some((fp, output, cursor, alternate_screen, digest)) = frames.get(&session_id)
+            let Some((fp, prepared, cursor, alternate_screen, digest)) = frames.get(&session_id)
             else {
                 continue;
             };
@@ -1736,14 +1791,14 @@ fn poll_subscribed_terminals(
                 continue;
             }
             est.last_terminal_fingerprints.insert(session_id, *fp);
-            let ev = RemoteEvent::TerminalFrame {
+            let ev = build_terminal_frame_event(
                 session_id,
-                fingerprint: *fp,
-                output: output.clone(),
-                cursor: *cursor,
-                digest: digest.clone(),
-                alternate_screen: *alternate_screen,
-            };
+                *fp,
+                prepared.clone(),
+                *cursor,
+                digest.clone(),
+                *alternate_screen,
+            );
             send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
     }
@@ -1783,8 +1838,8 @@ pub(crate) fn build_waiting_inbox(
             .capture_with_cursor(&entry.tmux_name)
             .ok()
             .and_then(|cap| {
-                let tail = prepare_terminal_output(&cap.output, redact_secrets);
-                extract_agent_digest(&entry.agent, &entry.state, &tail)
+                let sanitized = maybe_redact(&cap.output, redact_secrets);
+                extract_agent_digest(&entry.agent, &entry.state, digest_input_slice(&sanitized))
             });
         let (summary, pending_prompt) = match digest {
             Some(d) => (d.waiting_summary, d.pending_prompt),
@@ -1862,6 +1917,7 @@ fn answer_workspace_request(
             ("restart_session", session_id.to_string())
         }
         RemoteWorkspaceAction::RefreshUsage => ("refresh_usage", "usage".to_owned()),
+        RemoteWorkspaceAction::RefreshModels => ("refresh_models", "models".to_owned()),
     };
     let event = match &result {
         Ok(created_id) => RemoteEvent::CommandResult {
@@ -1986,21 +2042,6 @@ pub(crate) fn snapshot_event(
             session.unread = layout.unread.contains(&session.id)
                 && reserve_bytes(&mut room, r#","unread":true"#.len());
         }
-        // Account usage goes after sessions and flags so telemetry can never
-        // displace a session from the snapshot frame.
-        for entry in &layout.account_usage {
-            let overhead = if account_usage.is_empty() {
-                r#","account_usage":[]"#.len()
-            } else {
-                1
-            };
-            let size = json_len(entry).saturating_add(overhead);
-            if reserve_bytes(&mut room, size) {
-                account_usage.push(entry.clone());
-            } else {
-                break;
-            }
-        }
         // Send positions as a set. A partial order would move groups past
         // their neighbours on a phone using the legacy fallback.
         let positions = layout
@@ -2014,6 +2055,8 @@ pub(crate) fn snapshot_event(
                 group.position = source.position;
             }
         }
+        // Lightweight marks and colors go before account usage so large usage
+        // payloads cannot strip project or group icons from the snapshot.
         let items = groups.iter_mut().map(|g| (g.id, &mut g.appearance)).chain(
             projects
                 .iter_mut()
@@ -2037,6 +2080,21 @@ pub(crate) fn snapshot_event(
                 fit_appearance(slot, &accent, &mut room);
             }
             previews.push((slot, source));
+        }
+        // Account usage goes after sessions, flags, positions, and lightweight
+        // marks so telemetry can never displace them from the snapshot frame.
+        for entry in &layout.account_usage {
+            let overhead = if account_usage.is_empty() {
+                r#","account_usage":[]"#.len()
+            } else {
+                1
+            };
+            let size = json_len(entry).saturating_add(overhead);
+            if reserve_bytes(&mut room, size) {
+                account_usage.push(entry.clone());
+            } else {
+                break;
+            }
         }
         // The larger previews go last. Keep the accent even when the image
         // would push the encrypted snapshot over the relay's frame limit.
@@ -2380,20 +2438,38 @@ pub(crate) fn trim_trailing_blank_lines(text: &str) -> &str {
     }
 }
 
-pub(crate) fn prepare_terminal_output(raw: &str, redact_secrets: bool) -> String {
-    let sanitized = maybe_redact(raw, redact_secrets);
-    let trimmed = trim_trailing_blank_lines(&sanitized);
-    if trimmed.is_empty() {
-        return String::new();
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreparedTerminalOutput {
+    pub(crate) output: String,
+    pub(crate) has_more_history: bool,
+    pub(crate) omitted_lines: u32,
+    pub(crate) total_lines: u32,
+}
+
+fn digest_input_slice(sanitized: &str) -> &str {
+    if sanitized.len() <= MAX_DIGEST_INPUT_BYTES {
+        return sanitized;
     }
-    let mut slice = if trimmed.len() <= MAX_TERMINAL_OUTPUT_BYTES {
-        trimmed
+    let mut start = sanitized.len() - MAX_DIGEST_INPUT_BYTES;
+    while start < sanitized.len() && !sanitized.is_char_boundary(start) {
+        start += 1;
+    }
+    let tail = &sanitized[start..];
+    match tail.find('\n') {
+        Some(pos) if pos + 1 < tail.len() => &tail[pos + 1..],
+        _ => tail,
+    }
+}
+
+fn fit_tail_within_budget(text: &str, max_bytes: usize, max_json_bytes: usize) -> &str {
+    let mut slice = if text.len() <= max_bytes {
+        text
     } else {
-        let mut start = trimmed.len() - MAX_TERMINAL_OUTPUT_BYTES;
-        while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        let mut start = text.len() - max_bytes;
+        while start < text.len() && !text.is_char_boundary(start) {
             start += 1;
         }
-        let tail = &trimmed[start..];
+        let tail = &text[start..];
         // Snap past the first newline so line 0 never starts mid-line or
         // mid-ANSI escape sequence.
         match tail.find('\n') {
@@ -2401,9 +2477,7 @@ pub(crate) fn prepare_terminal_output(raw: &str, redact_secrets: bool) -> String
             _ => tail,
         }
     };
-    while serde_json::to_string(slice).map_or(usize::MAX, |j| j.len())
-        > MAX_TERMINAL_OUTPUT_JSON_BYTES
-    {
+    while serde_json::to_string(slice).map_or(usize::MAX, |j| j.len()) > max_json_bytes {
         if let Some(pos) = slice.find('\n') {
             if pos + 1 < slice.len() {
                 slice = &slice[pos + 1..];
@@ -2420,7 +2494,165 @@ pub(crate) fn prepare_terminal_output(raw: &str, redact_secrets: bool) -> String
             break;
         }
     }
-    slice.to_owned()
+    slice
+}
+
+fn prepare_sanitized_terminal_output_with_meta(sanitized: &str) -> PreparedTerminalOutput {
+    let trimmed = trim_trailing_blank_lines(sanitized);
+    if trimmed.is_empty() {
+        return PreparedTerminalOutput {
+            output: String::new(),
+            has_more_history: false,
+            omitted_lines: 0,
+            total_lines: 0,
+        };
+    }
+    let total_lines = trimmed.lines().count();
+    let slice = fit_tail_within_budget(
+        trimmed,
+        MAX_TERMINAL_OUTPUT_BYTES,
+        MAX_TERMINAL_OUTPUT_JSON_BYTES,
+    );
+    let kept_lines = if slice.is_empty() {
+        0
+    } else {
+        slice.lines().count()
+    };
+    let omitted = total_lines.saturating_sub(kept_lines);
+    PreparedTerminalOutput {
+        output: slice.to_owned(),
+        has_more_history: omitted > 0,
+        omitted_lines: omitted.min(u32::MAX as usize) as u32,
+        total_lines: total_lines.min(u32::MAX as usize) as u32,
+    }
+}
+
+pub(crate) fn prepare_terminal_output_with_meta(
+    raw: &str,
+    redact_secrets: bool,
+) -> PreparedTerminalOutput {
+    let sanitized = maybe_redact(raw, redact_secrets);
+    prepare_sanitized_terminal_output_with_meta(&sanitized)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn prepare_terminal_output(raw: &str, redact_secrets: bool) -> String {
+    prepare_terminal_output_with_meta(raw, redact_secrets).output
+}
+
+pub(crate) fn prepare_terminal_history_chunk(
+    raw: &str,
+    redact_secrets: bool,
+    skip_from_bottom: usize,
+) -> (String, bool, u32, u32) {
+    let sanitized = maybe_redact(raw, redact_secrets);
+    let trimmed = trim_trailing_blank_lines(&sanitized);
+    if trimmed.is_empty() {
+        return (String::new(), false, 0, 0);
+    }
+    let total_lines = trimmed.lines().count();
+    let end_line = total_lines.saturating_sub(skip_from_bottom);
+    if end_line == 0 {
+        return (
+            String::new(),
+            false,
+            0,
+            total_lines.min(u32::MAX as usize) as u32,
+        );
+    }
+    let prefix = if end_line == total_lines {
+        trimmed
+    } else {
+        let mut lines_seen = 0usize;
+        let mut end_byte = trimmed.len();
+        for (idx, ch) in trimmed.char_indices() {
+            if ch == '\n' {
+                lines_seen += 1;
+                if lines_seen == end_line {
+                    end_byte = idx;
+                    break;
+                }
+            }
+        }
+        &trimmed[..end_byte]
+    };
+    let slice = fit_tail_within_budget(
+        prefix,
+        MAX_TERMINAL_OUTPUT_BYTES,
+        MAX_TERMINAL_OUTPUT_JSON_BYTES,
+    );
+    let kept_lines = if slice.is_empty() {
+        0
+    } else {
+        slice.lines().count()
+    };
+    let omitted = end_line.saturating_sub(kept_lines);
+    (
+        slice.to_owned(),
+        omitted > 0,
+        omitted.min(u32::MAX as usize) as u32,
+        total_lines.min(u32::MAX as usize) as u32,
+    )
+}
+
+fn build_terminal_frame_event(
+    session_id: Uuid,
+    fingerprint: u64,
+    prepared: PreparedTerminalOutput,
+    cursor: Option<(u16, u16)>,
+    digest: Option<crate::remote::agent_view::AgentDigestDto>,
+    alternate_screen: bool,
+) -> RemoteEvent {
+    let mut ev = RemoteEvent::TerminalFrame {
+        session_id,
+        fingerprint,
+        output: prepared.output,
+        cursor,
+        digest,
+        alternate_screen,
+        has_more_history: prepared.has_more_history,
+        omitted_lines: (prepared.omitted_lines > 0).then_some(prepared.omitted_lines),
+        total_lines: (prepared.total_lines > 0).then_some(prepared.total_lines),
+    };
+    while json_len(&ev) > REMOTE_MAX_SNAPSHOT_BYTES {
+        let RemoteEvent::TerminalFrame {
+            output,
+            digest,
+            has_more_history,
+            omitted_lines,
+            ..
+        } = &mut ev
+        else {
+            break;
+        };
+        if let Some(d) = digest.as_mut() {
+            if !d.messages.is_empty() {
+                d.messages.remove(0);
+                continue;
+            }
+            *digest = None;
+            continue;
+        }
+        if let Some(pos) = output.find('\n') {
+            if pos + 1 < output.len() {
+                *output = output[pos + 1..].to_owned();
+                *has_more_history = true;
+                *omitted_lines = Some(omitted_lines.unwrap_or(0).saturating_add(1));
+                continue;
+            }
+        }
+        if !output.is_empty() {
+            let drop_bytes = (output.len() / 8).max(1);
+            let mut next = drop_bytes.min(output.len());
+            while next < output.len() && !output.is_char_boundary(next) {
+                next += 1;
+            }
+            *output = output[next..].to_owned();
+            continue;
+        }
+        break;
+    }
+    ev
 }
 
 fn terminal_frame_fingerprint(output: &str, alternate_screen: bool, state: &str) -> u64 {

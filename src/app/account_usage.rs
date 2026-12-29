@@ -133,36 +133,167 @@ impl UsageEntry {
     }
 }
 
+const RESET_CYCLE_TOLERANCE_SECS: u64 = 60;
+const NEW_CYCLE_ADVANCE_SECS: u64 = 1800;
+const USED_PERCENT_EPS: f32 = 0.01;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowFreshness {
+    Older,
+    Same,
+    Newer,
+}
+
+fn compare_window_freshness(
+    existing: UsageWindow,
+    incoming: UsageWindow,
+    current: u64,
+) -> WindowFreshness {
+    let by_usage = || {
+        if incoming.used_percent > existing.used_percent + USED_PERCENT_EPS {
+            WindowFreshness::Newer
+        } else if incoming.used_percent + USED_PERCENT_EPS < existing.used_percent {
+            WindowFreshness::Older
+        } else {
+            WindowFreshness::Same
+        }
+    };
+    match (existing.resets_at, incoming.resets_at) {
+        (Some(old_at), Some(new_at)) => {
+            if old_at > current && new_at <= current {
+                WindowFreshness::Older
+            } else if old_at <= current && new_at > current {
+                WindowFreshness::Newer
+            } else if old_at <= current && new_at <= current {
+                if new_at > old_at.saturating_add(RESET_CYCLE_TOLERANCE_SECS) {
+                    WindowFreshness::Newer
+                } else if old_at > new_at.saturating_add(RESET_CYCLE_TOLERANCE_SECS) {
+                    WindowFreshness::Older
+                } else {
+                    by_usage()
+                }
+            } else if new_at > old_at.saturating_add(NEW_CYCLE_ADVANCE_SECS) {
+                WindowFreshness::Newer
+            } else {
+                by_usage()
+            }
+        }
+        (Some(old_at), None) => {
+            if old_at <= current {
+                WindowFreshness::Newer
+            } else {
+                by_usage()
+            }
+        }
+        (None, Some(new_at)) => {
+            if new_at <= current {
+                WindowFreshness::Older
+            } else {
+                WindowFreshness::Newer
+            }
+        }
+        (None, None) => WindowFreshness::Same,
+    }
+}
+
+fn is_older_rate_limits_snapshot(
+    existing: &RateLimits,
+    incoming: &RateLimits,
+    current: u64,
+) -> bool {
+    let expired_vs_active = |old: Option<UsageWindow>, new: Option<UsageWindow>| {
+        old.and_then(|w| w.resets_at).is_some_and(|at| at > current)
+            && new
+                .and_then(|w| w.resets_at)
+                .is_some_and(|at| at <= current)
+    };
+    if expired_vs_active(existing.five_hour, incoming.five_hour)
+        || expired_vs_active(existing.seven_day, incoming.seven_day)
+    {
+        return true;
+    }
+    let five_cmp = existing
+        .five_hour
+        .zip(incoming.five_hour)
+        .map(|(old, new)| compare_window_freshness(old, new, current));
+    let seven_cmp = existing
+        .seven_day
+        .zip(incoming.seven_day)
+        .map(|(old, new)| compare_window_freshness(old, new, current));
+    match five_cmp {
+        Some(WindowFreshness::Older) => true,
+        Some(WindowFreshness::Newer) => false,
+        Some(WindowFreshness::Same) | None => seven_cmp == Some(WindowFreshness::Older),
+    }
+}
+
 /// Merge an incoming status-line `RateLimits` reading with the previous one so
 /// partial payloads (e.g. `five_hour` without `seven_day`) keep unexpired
-/// windows instead of erasing them.
+/// windows instead of erasing them, and stale snapshots from idle sessions
+/// cannot roll back active readings.
 pub(crate) fn merge_rate_limits(
     existing: Option<&RateLimits>,
     incoming: RateLimits,
     current: u64,
 ) -> RateLimits {
+    if let Some(prev) = existing {
+        if is_older_rate_limits_snapshot(prev, &incoming, current) {
+            return prev.clone();
+        }
+    }
     let unexpired = |window: UsageWindow| window.resets_at.is_none_or(|at| at > current);
-    let five_hour = incoming
-        .five_hour
-        .or_else(|| existing.and_then(|e| e.five_hour).filter(|w| unexpired(*w)));
-    let seven_day = incoming
-        .seven_day
-        .or_else(|| existing.and_then(|e| e.seven_day).filter(|w| unexpired(*w)));
+    let merge_window = |prev: Option<UsageWindow>,
+                        next: Option<UsageWindow>|
+     -> Option<UsageWindow> {
+        match next {
+            Some(mut win) => {
+                if win.resets_at.is_none() {
+                    if let Some(at) = prev.and_then(|w| w.resets_at).filter(|at| *at > current) {
+                        win.resets_at = Some(at);
+                    }
+                }
+                Some(win)
+            }
+            None => prev.filter(|w| unexpired(*w)),
+        }
+    };
+    let five_hour = merge_window(existing.and_then(|e| e.five_hour), incoming.five_hour);
+    let seven_day = merge_window(existing.and_then(|e| e.seven_day), incoming.seven_day);
     let mut buckets = incoming.buckets;
     if let Some(existing) = existing {
+        for bucket in &mut buckets {
+            if bucket.window.resets_at.is_none() {
+                if let Some(old_bucket) = existing.buckets.iter().find(|b| b.key == bucket.key) {
+                    if let Some(at) = old_bucket.window.resets_at.filter(|at| *at > current) {
+                        if bucket.window.used_percent + USED_PERCENT_EPS
+                            >= old_bucket.window.used_percent
+                        {
+                            bucket.window.resets_at = Some(at);
+                        }
+                    }
+                }
+            }
+        }
         for bucket in &existing.buckets {
-            if unexpired(bucket.window) && !buckets.iter().any(|b| b.key == bucket.key) {
+            let replaced_orphan = bucket.window.resets_at.is_none()
+                && buckets
+                    .iter()
+                    .any(|b| b.pool == bucket.pool && b.label == bucket.label);
+            if unexpired(bucket.window)
+                && !buckets.iter().any(|b| b.key == bucket.key)
+                && !replaced_orphan
+            {
                 buckets.push(bucket.clone());
             }
         }
     }
     for bucket in &mut buckets {
         if bucket.key == "five_hour" {
-            if let Some(window) = incoming.five_hour {
+            if let Some(window) = five_hour {
                 bucket.window = window;
             }
         } else if bucket.key == "seven_day" {
-            if let Some(window) = incoming.seven_day {
+            if let Some(window) = seven_day {
                 bucket.window = window;
             }
         }
@@ -196,6 +327,13 @@ impl OperonApp {
             account,
         };
         let current = now();
+        if self
+            .account_limits
+            .get(&owner)
+            .is_some_and(|(prev, _)| is_older_rate_limits_snapshot(prev, &limits, current))
+        {
+            return;
+        }
         let merged = merge_rate_limits(
             self.account_limits.get(&owner).map(|(prev, _)| prev),
             limits,

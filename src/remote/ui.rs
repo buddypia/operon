@@ -24,6 +24,8 @@ pub(crate) struct RemotePublished {
     // Uploads have unique names. Keep only the small, re-encoded previews of
     // the ones still loaded, so a terminal update never resizes them again.
     pub(crate) thumbnails: HashMap<String, Option<String>>,
+    /// Tracks `AgentModelCatalog::revision` so newly discovered models flush immediately.
+    pub(crate) model_revision: u64,
 }
 
 impl OperonApp {
@@ -45,6 +47,7 @@ impl OperonApp {
                 let snapshot = self.agent_snapshot(crate::now());
                 self.remote_published = RemotePublished {
                     snapshot: serde_json::to_string(&snapshot).ok(),
+                    model_revision: self.agent_models.revision(),
                     ..Default::default()
                 };
                 self.remote_bridge = Some(RemoteBridgeHandle::start(
@@ -111,6 +114,11 @@ impl OperonApp {
             }
         }
 
+        let model_revision = self.agent_models.revision();
+        if self.remote_published.model_revision != model_revision {
+            self.remote_published.model_revision = model_revision;
+            self.remote_published.at = None;
+        }
         self.publish_remote_state(Instant::now());
     }
 
@@ -502,6 +510,19 @@ impl OperonApp {
             }
             RemoteWorkspaceAction::RefreshUsage => {
                 self.trigger_usage_refresh();
+                let missing_models = WORKSPACE_LAUNCH_CHOICES.into_iter().any(|choice| {
+                    choice != "terminal"
+                        && self.tools.agent_available(choice)
+                        && agent_accepts_model(choice)
+                        && self.agent_models.options_for(choice).is_empty()
+                });
+                if missing_models {
+                    self.refresh_agent_models();
+                }
+                Ok(None)
+            }
+            RemoteWorkspaceAction::RefreshModels => {
+                self.refresh_agent_models();
                 Ok(None)
             }
         }

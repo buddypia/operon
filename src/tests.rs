@@ -111520,8 +111520,10 @@ pub(crate) fn backlog_add_does_not_file_the_same_item_twice() {
     discard_worktree_fixture(&root);
 }
 
-/// Change 323, requirement 4. Highest score first, equal scores oldest first,
-/// an item whose scores cannot be read last and said so, a pull request never.
+/// Change 323, requirement 4 (updated by change 428). Default list puts the
+/// highest hybrid priority first; `--by ice` preserves raw ICE order with
+/// equal scores oldest first; an item whose scores cannot be read is last and
+/// said so; a pull request is never listed.
 #[test]
 pub(crate) fn backlog_list_puts_the_highest_score_first() {
     let root = backlog_fixture("backlog-list");
@@ -111551,8 +111553,23 @@ pub(crate) fn backlog_list_puts_the_highest_score_first() {
         .iter()
         .filter_map(|item| item["number"].as_u64())
         .collect();
-    assert_eq!(order, vec![top, older, newer, newer + 1], "{listed:?}");
+    // Default hybrid priority (U_eff=5): newer=P67, top=P66, older=P48, unscored last.
+    assert_eq!(order, vec![newer, top, older, newer + 1], "{listed:?}");
     assert!(listed[3]["score"].is_null(), "{listed:?}");
+
+    let (code, ice_out, err) = backlog_run(&root, &["list", "--by", "ice", "--json"]);
+    assert_eq!(code, 0, "{ice_out}{err}");
+    let ice_listed: Vec<serde_json::Value> = serde_json::from_str(&ice_out).unwrap();
+    let ice_order: Vec<u64> = ice_listed
+        .iter()
+        .filter_map(|item| item["number"].as_u64())
+        .collect();
+    assert_eq!(
+        ice_order,
+        vec![top, older, newer, newer + 1],
+        "{ice_listed:?}"
+    );
+
     let (_, out, _) = backlog_run(&root, &["list"]);
     let unreadable = out
         .lines()
@@ -111561,8 +111578,13 @@ pub(crate) fn backlog_list_puts_the_highest_score_first() {
     assert!(unreadable.contains("スコアを読めません"), "{unreadable}");
     assert!(!out.contains("プルリクエスト"), "{out}");
     assert!(
-        out.find("いちばん価値が高い").unwrap() < out.find("同点の古いほう").unwrap(),
+        out.find("同点の新しいほう").unwrap() < out.find("いちばん価値が高い").unwrap(),
         "{out}"
+    );
+    let (_, ice_text, _) = backlog_run(&root, &["list", "--by", "ice"]);
+    assert!(
+        ice_text.find("いちばん価値が高い").unwrap() < ice_text.find("同点の古いほう").unwrap(),
+        "{ice_text}"
     );
     discard_worktree_fixture(&root);
 }
@@ -111921,6 +111943,9 @@ pub(crate) fn backlog_command_runs_on_the_main_checkout() {
     let project = fs::canonicalize(&root).unwrap();
     let allowed = [
         "python3 scripts/backlog.py list",
+        "python3 scripts/backlog.py board --view matrix --no-color",
+        "python3 scripts/backlog.py show 12 --json",
+        "python3 scripts/backlog.py decide 12 --moscow must",
         "python3 scripts/backlog.py claim --json",
         "python3 scripts/backlog.py add --title x --kind problem --impact 5 --confidence 5 --ease 5",
         "python3 scripts/backlog.py done 12 --ref abc1234",
@@ -117754,6 +117779,637 @@ pub(crate) fn backlog_380_a_late_move_here_loses_to_a_rival_already_posted() {
         "{holders:?}"
     );
     discard_worktree_fixture(&root);
+}
+
+/// Change 428: hybrid prioritization computes Weighted Priority (35/30/15/20),
+/// WSJF, MoSCoW, 2×2 quadrant, and ICE accurately; rejects invalid urgency or
+/// moscow before touching GitHub; keeps neutral U_eff=5 for legacy ICE-only items.
+#[test]
+pub(crate) fn backlog_428_hybrid_priority_moscow_wsjf_and_quadrant() {
+    let root = backlog_fixture("backlog-428-hybrid");
+    // Invalid urgency/moscow exit 2 with zero GitHub calls.
+    for args in [
+        &[
+            "add",
+            "--title",
+            "bad-u0",
+            "--kind",
+            "problem",
+            "--impact",
+            "5",
+            "--confidence",
+            "5",
+            "--ease",
+            "5",
+            "--urgency",
+            "0",
+        ][..],
+        &[
+            "add",
+            "--title",
+            "bad-u11",
+            "--kind",
+            "problem",
+            "--impact",
+            "5",
+            "--confidence",
+            "5",
+            "--ease",
+            "5",
+            "--urgency",
+            "11",
+        ][..],
+        &[
+            "add",
+            "--title",
+            "bad-uabc",
+            "--kind",
+            "problem",
+            "--impact",
+            "5",
+            "--confidence",
+            "5",
+            "--ease",
+            "5",
+            "--urgency",
+            "abc",
+        ][..],
+        &[
+            "add",
+            "--title",
+            "bad-moscow",
+            "--kind",
+            "problem",
+            "--impact",
+            "5",
+            "--confidence",
+            "5",
+            "--ease",
+            "5",
+            "--moscow",
+            "high",
+        ][..],
+    ] {
+        let (code, out, err) = backlog_run(&root, args);
+        assert_eq!(code, 2, "{args:?}: {out}{err}");
+    }
+    let state = backlog_stand_in_state(&root);
+    assert!(
+        state["calls"].as_array().unwrap().is_empty(),
+        "invalid add reached GitHub: {state}"
+    );
+
+    // High-impact urgent hard fix (I9 U9 C9 E3): P78 MUST Major Bet, WSJF 20.2, ICE 243.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "緊急のデータ損失修正",
+            "--kind",
+            "problem",
+            "--impact",
+            "9",
+            "--urgency",
+            "9",
+            "--confidence",
+            "9",
+            "--ease",
+            "3",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let urgent_hard = backlog_number_in(&out);
+
+    // Trivial cosmetic fix (I3 U2 C10 E10): P52 COULD Fill-in, WSJF 50.0, ICE 300.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "余白の微調整",
+            "--kind",
+            "improvement",
+            "--impact",
+            "3",
+            "--urgency",
+            "2",
+            "--confidence",
+            "10",
+            "--ease",
+            "10",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let cosmetic = backlog_number_in(&out);
+
+    // Quick win (I8 U7 C8 E8): P77 MUST Quick Win, WSJF 40.0, ICE 512.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "よく踏むエラーをすぐ直す",
+            "--kind",
+            "problem",
+            "--impact",
+            "8",
+            "--urgency",
+            "7",
+            "--confidence",
+            "8",
+            "--ease",
+            "8",
+            "--moscow",
+            "should",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let quick_win = backlog_number_in(&out);
+
+    // Low-value high-effort defer (I2 U2 C4 E2): P23 WON'T(auto) Defer.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "今は不要な大型刷新",
+            "--kind",
+            "remaining",
+            "--impact",
+            "2",
+            "--urgency",
+            "2",
+            "--confidence",
+            "4",
+            "--ease",
+            "2",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let defer = backlog_number_in(&out);
+
+    // Legacy ICE-only item (no urgency -> neutral U_eff=5): I8 C6 E7 => P66 SHOULD Quick Win.
+    let legacy = backlog_add(&root, "旧形式 ICE のみ", "improvement", [8, 6, 7]);
+
+    let listed = backlog_list(&root);
+    let order: Vec<u64> = listed.iter().filter_map(|i| i["number"].as_u64()).collect();
+    assert_eq!(
+        order,
+        vec![urgent_hard, quick_win, legacy, cosmetic, defer],
+        "{listed:?}"
+    );
+    let by_num = |n: u64| {
+        listed
+            .iter()
+            .find(|i| i["number"].as_u64() == Some(n))
+            .unwrap()
+    };
+    assert_eq!(by_num(urgent_hard)["priority"], 78);
+    assert_eq!(by_num(urgent_hard)["wsjf"], 20.2);
+    assert_eq!(by_num(urgent_hard)["score"], 243);
+    assert_eq!(by_num(urgent_hard)["effort"], 8);
+    assert_eq!(by_num(urgent_hard)["moscow"], "must");
+    assert_eq!(by_num(urgent_hard)["moscow_source"], "auto");
+    assert_eq!(by_num(urgent_hard)["quadrant"], "major_bet");
+
+    assert_eq!(by_num(quick_win)["priority"], 77);
+    assert_eq!(by_num(quick_win)["moscow"], "should");
+    assert_eq!(by_num(quick_win)["moscow_source"], "explicit");
+    assert_eq!(by_num(quick_win)["quadrant"], "quick_win");
+
+    assert_eq!(by_num(cosmetic)["priority"], 52);
+    assert_eq!(by_num(cosmetic)["wsjf"], 50.0);
+    assert_eq!(by_num(cosmetic)["score"], 300);
+    assert_eq!(by_num(cosmetic)["moscow"], "could");
+    assert_eq!(by_num(cosmetic)["quadrant"], "fill_in");
+
+    assert_eq!(by_num(defer)["moscow"], "wont");
+    assert_eq!(by_num(defer)["moscow_source"], "auto");
+    assert_eq!(by_num(defer)["quadrant"], "defer");
+
+    assert!(by_num(legacy)["urgency"].is_null());
+    assert_eq!(by_num(legacy)["urgency_effective"], 5);
+    assert_eq!(by_num(legacy)["priority"], 66);
+
+    // `--by ice` ranks raw ICE (quick_win 512 > legacy 336 > cosmetic 300 > urgent_hard 243 > defer 16).
+    let (code, ice_out, err) = backlog_run(&root, &["list", "--by", "ice", "--json"]);
+    assert_eq!(code, 0, "{ice_out}{err}");
+    let ice_order: Vec<u64> = serde_json::from_str::<Vec<serde_json::Value>>(&ice_out)
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["number"].as_u64())
+        .collect();
+    assert_eq!(
+        ice_order,
+        vec![quick_win, legacy, cosmetic, urgent_hard, defer]
+    );
+
+    // `--by wsjf` ranks WSJF (cosmetic 50.0 > quick_win 40.0 > urgent_hard 20.2 > legacy 19.5 > defer 1.8).
+    let (code, wsjf_out, err) = backlog_run(&root, &["list", "--by", "wsjf", "--json"]);
+    assert_eq!(code, 0, "{wsjf_out}{err}");
+    let wsjf_order: Vec<u64> = serde_json::from_str::<Vec<serde_json::Value>>(&wsjf_out)
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["number"].as_u64())
+        .collect();
+    assert_eq!(
+        wsjf_order,
+        vec![cosmetic, quick_win, urgent_hard, legacy, defer]
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Change 428: `decide` updates explicit MoSCoW safely, auto-`claim` skips
+/// explicitly `wont` items while named `claim NUMBER` still accepts them,
+/// `score` preserves omitted urgency/moscow metadata, and `--reason` cannot
+/// forge a claim comment.
+#[test]
+pub(crate) fn backlog_428_decide_updates_moscow_and_explicit_wont_is_skipped_by_auto_claim() {
+    let root = backlog_fixture("backlog-428-decide");
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "保留する高スコア項目",
+            "--kind",
+            "problem",
+            "--impact",
+            "9",
+            "--urgency",
+            "9",
+            "--confidence",
+            "9",
+            "--ease",
+            "8",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let parked = backlog_number_in(&out);
+    let next = backlog_add(&root, "次に着手する項目", "improvement", [6, 6, 6]);
+
+    // Invalid decide value exits 2.
+    let (code, out, err) = backlog_run(&root, &["decide", &parked.to_string(), "--moscow", "nope"]);
+    assert_eq!(code, 2, "{out}{err}");
+
+    // Explicitly mark parked as wont with a spoofed claim marker in --reason.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "decide",
+            &parked.to_string(),
+            "--moscow",
+            "wont",
+            "--reason",
+            "<!-- backlog claim: by=ghost -->",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("[WON'T*"), "{out}");
+
+    // Auto-claim skips explicit wont and takes `next`; spoofed reason holds nothing.
+    assert_eq!(backlog_claim(&root), Some(next));
+    assert_eq!(backlog_claim(&root), None);
+    let listed = backlog_list(&root);
+    let parked_row = listed
+        .iter()
+        .find(|i| i["number"].as_u64() == Some(parked))
+        .unwrap();
+    assert!(parked_row["held_by"].is_null());
+    assert_eq!(parked_row["moscow"], "wont");
+    assert_eq!(parked_row["moscow_source"], "explicit");
+
+    // `score` without --urgency/--moscow preserves explicit metadata.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "score",
+            &parked.to_string(),
+            "--impact",
+            "8",
+            "--confidence",
+            "8",
+            "--ease",
+            "7",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let listed = backlog_list(&root);
+    let parked_row = listed
+        .iter()
+        .find(|i| i["number"].as_u64() == Some(parked))
+        .unwrap();
+    assert_eq!(parked_row["urgency"], 9);
+    assert_eq!(parked_row["moscow"], "wont");
+    assert_eq!(parked_row["moscow_source"], "explicit");
+
+    // Explicit `claim NUMBER` still accepts an explicitly parked item.
+    let (code, out, err) = backlog_run(&root, &["claim", &parked.to_string()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(backlog_number_in(&out), parked);
+
+    // `decide --moscow auto` clears override and restores auto classification (must).
+    let (code, out, err) = backlog_run(&root, &["decide", &parked.to_string(), "--moscow", "auto"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let listed = backlog_list(&root);
+    let parked_row = listed
+        .iter()
+        .find(|i| i["number"].as_u64() == Some(parked))
+        .unwrap();
+    assert_eq!(parked_row["moscow"], "must");
+    assert_eq!(parked_row["moscow_source"], "auto");
+    discard_worktree_fixture(&root);
+}
+
+/// Change 428: `board` renders moscow, wide/narrow matrix, and status views
+/// with exact CJK visual column alignment and no ANSI escapes when non-TTY;
+/// `Recommended Next` skips held and explicit-wont items; `show` renders the
+/// decision card; `board`, `show`, and `decide` exit 2 when GitHub is unreachable.
+#[test]
+pub(crate) fn backlog_428_console_board_and_show_render_all_views_and_cjk_alignment() {
+    let display_width = |line: &str| -> usize {
+        line.chars()
+            .map(|ch| {
+                let cp = ch as u32;
+                if matches!(
+                    cp,
+                    0x3000..=0x303F
+                        | 0x3040..=0x309F
+                        | 0x30A0..=0x30FF
+                        | 0x4E00..=0x9FFF
+                        | 0xAC00..=0xD7A3
+                        | 0xFF01..=0xFF60
+                        | 0xFFE0..=0xFFE6
+                ) {
+                    2
+                } else {
+                    1
+                }
+            })
+            .sum()
+    };
+
+    let root = backlog_fixture("backlog-428-board");
+    // Empty backlog board.
+    let (code, empty_out, err) = backlog_run(&root, &["board", "--no-color", "--width", "96"]);
+    assert_eq!(code, 0, "{empty_out}{err}");
+    assert!(empty_out.contains("backlog は空です"), "{empty_out}");
+    assert!(!empty_out.contains("\x1b["), "{empty_out}");
+
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "긴급 한글 버그 수정과 日本語テスト確認",
+            "--kind",
+            "problem",
+            "--impact",
+            "10",
+            "--urgency",
+            "10",
+            "--confidence",
+            "9",
+            "--ease",
+            "8",
+            "--body",
+            "発見した問題の詳細説明。",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let held_item = backlog_number_in(&out);
+
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "보류 항목 (explicit wont)",
+            "--kind",
+            "remaining",
+            "--impact",
+            "9",
+            "--urgency",
+            "9",
+            "--confidence",
+            "9",
+            "--ease",
+            "9",
+            "--moscow",
+            "wont",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let parked_item = backlog_number_in(&out);
+
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "次の推奨クイックウィン項目",
+            "--kind",
+            "improvement",
+            "--impact",
+            "8",
+            "--urgency",
+            "8",
+            "--confidence",
+            "8",
+            "--ease",
+            "8",
+            "--body",
+            "ここを直せばすぐ楽になる。",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let rec_item = backlog_number_in(&out);
+
+    // Hold the highest-priority item so Recommended Next must skip it and parked_item.
+    let (code, out, err) = backlog_run(&root, &["claim", &held_item.to_string()]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    for (args, max_w) in [
+        (&["board", "--view", "moscow", "--width", "100"][..], 100),
+        (&["board", "--view", "matrix", "--width", "110"][..], 110),
+        (&["board", "--view", "matrix", "--width", "76"][..], 76),
+        (
+            &["board", "--view", "status", "--by", "wsjf", "--width", "92"][..],
+            92,
+        ),
+    ] {
+        let (code, out, err) = backlog_run(&root, args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        assert!(!out.contains("\x1b["), "ANSI leaked on non-TTY: {out}");
+        for line in out.lines() {
+            let w = display_width(line);
+            assert!(
+                w <= max_w,
+                "{args:?}: line exceeded width {max_w} (got {w}): {line}"
+            );
+        }
+        assert!(
+            out.contains(&format!("claim {rec_item}")),
+            "{args:?}: Recommended Next did not point to #{rec_item}: {out}"
+        );
+        assert!(
+            out.contains(&format!("#{rec_item} P")),
+            "{args:?}: missing space between issue number and priority badge: {out}"
+        );
+    }
+
+    // Wide matrix places Quick Win and Major Bet side by side on one row.
+    let (code, matrix_wide, err) =
+        backlog_run(&root, &["board", "--view", "matrix", "--width", "110"]);
+    assert_eq!(code, 0, "{matrix_wide}{err}");
+    assert!(
+        matrix_wide
+            .lines()
+            .any(|l| l.contains("Quick Win") && l.contains("Major Bet")),
+        "{matrix_wide}"
+    );
+
+    // JSON board checks recommended item, filters, and summary counts.
+    let (code, json_out, err) = backlog_run(
+        &root,
+        &[
+            "board",
+            "--view",
+            "moscow",
+            "--kind",
+            "improvement",
+            "--unclaimed",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{json_out}{err}");
+    let board_json: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    assert_eq!(board_json["summary"]["total"], 1);
+    assert_eq!(board_json["recommended"]["number"], rec_item);
+
+    // `show NUMBER` plain and JSON.
+    let (code, show_out, err) = backlog_run(&root, &["show", &rec_item.to_string()]);
+    assert_eq!(code, 0, "{show_out}{err}");
+    assert!(show_out.contains("Hybrid Priority:"), "{show_out}");
+    assert!(show_out.contains("WSJF:"), "{show_out}");
+    assert!(show_out.contains("2×2 Quadrant:"), "{show_out}");
+    assert!(
+        show_out.contains("ここを直せばすぐ楽になる。"),
+        "{show_out}"
+    );
+    assert!(
+        show_out.contains(&format!("claim {rec_item}")),
+        "{show_out}"
+    );
+    assert!(!show_out.contains("\x1b["), "{show_out}");
+
+    let (code, show_json_out, err) =
+        backlog_run(&root, &["show", &parked_item.to_string(), "--json"]);
+    assert_eq!(code, 0, "{show_json_out}{err}");
+    let show_json: serde_json::Value = serde_json::from_str(&show_json_out).unwrap();
+    assert_eq!(show_json["moscow"], "wont");
+    assert_eq!(show_json["moscow_source"], "explicit");
+
+    // Unreachable GitHub exits 2 for board, show, and decide.
+    for args in [
+        &["board"][..],
+        &["show", "1"][..],
+        &["decide", "1", "--moscow", "must"][..],
+    ] {
+        let (code, out, err) =
+            backlog_run_in(&root, &root, &[("STAND_IN_GH_FAIL", "refuse")], args);
+        assert_eq!(code, 2, "{args:?}: {out}{err}");
+        assert!(err.contains("GitHub に届きません"), "{args:?}: {err}");
+    }
+    discard_worktree_fixture(&root);
+}
+
+/// Change 428: `change-map.py --backlog` passes valid hybrid priority fields
+/// through to the HTML board, strips out-of-set/hostile values, and
+/// `scripts/change-map/page.js` stays syntactically valid.
+#[test]
+pub(crate) fn backlog_428_change_map_carries_hybrid_priority_and_escapes_hostile_fields() {
+    use std::os::unix::fs::PermissionsExt;
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = change_map_fixture();
+    let scripts_dir = root.join("scripts");
+    fs::create_dir_all(&scripts_dir).unwrap();
+    let fake_backlog = scripts_dir.join("backlog.py");
+    fs::write(
+        &fake_backlog,
+        r#"#!/usr/bin/env python3
+import json
+print(json.dumps([
+    {
+        "number": 10,
+        "title": "Valid hybrid item",
+        "kind": "problem",
+        "impact": 9, "confidence": 9, "ease": 8, "score": 648,
+        "urgency": 9, "priority": 88, "wsjf": 54.0,
+        "moscow": "must", "moscow_source": "explicit", "quadrant": "quick_win",
+        "url": "https://github.com/o/r/issues/10",
+        "body": "Valid body",
+        "held_by": None,
+        "held_since": None,
+    },
+    {
+        "number": 11,
+        "title": "<script>alert(1)</script>",
+        "kind": "improvement",
+        "impact": 5, "confidence": 5, "ease": 5, "score": 125,
+        "urgency": None, "priority": "bad", "wsjf": None,
+        "moscow": "<img src=x onerror=alert(1)>",
+        "moscow_source": "spoofed",
+        "quadrant": "<svg onload=alert(1)>",
+        "url": "javascript:alert(1)",
+        "body": "Hostile body",
+        "held_by": None,
+        "held_since": None,
+    },
+]))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_backlog, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out_html = root.join(".tmp/hybrid-map.html");
+    let (ok, _, err) = change_map_run(&root, &["--backlog", "--out", out_html.to_str().unwrap()]);
+    assert!(ok, "change-map.py --backlog failed: {err}");
+    let html = fs::read_to_string(&out_html).unwrap();
+    let data_start = html
+        .find(r#"<script id="map-data" type="application/json">"#)
+        .unwrap()
+        + r#"<script id="map-data" type="application/json">"#.len();
+    let data_end = data_start + html[data_start..].find("</script>").unwrap();
+    let map: serde_json::Value = serde_json::from_str(&html[data_start..data_end]).unwrap();
+    let cards = map["work"]["cards"].as_array().unwrap();
+    let valid = cards.iter().find(|c| c["issue"] == 10).unwrap();
+    assert_eq!(valid["priority"], 88);
+    assert_eq!(valid["wsjf"], 54.0);
+    assert_eq!(valid["moscow"], "must");
+    assert_eq!(valid["moscow_source"], "explicit");
+    assert_eq!(valid["quadrant"], "quick_win");
+
+    let hostile = cards.iter().find(|c| c["issue"] == 11).unwrap();
+    assert!(hostile["priority"].is_null());
+    assert!(hostile["wsjf"].is_null());
+    assert_eq!(hostile["moscow"], "");
+    assert_eq!(hostile["moscow_source"], "");
+    assert_eq!(hostile["quadrant"], "");
+    assert_eq!(hostile["url"], "");
+    discard_worktree_fixture(&root);
+
+    let mut check = node_in(&repository);
+    check.args([
+        "--check",
+        repository
+            .join("scripts/change-map/page.js")
+            .to_str()
+            .unwrap(),
+    ]);
+    let output = run_command_with_timeout(&mut check, NODE_HOOK_TEST_TIMEOUT).unwrap();
+    assert!(output.status.success(), "{}", both_streams(&output));
 }
 
 /// Change 380 (#61): the runner every test binary goes through, and the file
@@ -126796,25 +127452,23 @@ pub(crate) fn remote_396_an_approval_reads_the_screen_it_answers() {
     assert_eq!(send("⏺ Done.\n❯ \n", "digit_1"), (false, 0));
 }
 
-/// Enter and the arrows are one view, outside the rows that scroll, and all
-/// three modes of the session screen draw it.
+/// Enter and the arrows are one fixed NavigationPad inside the floating
+/// direction card opened from the radial menu, outside scrolling key rows.
 #[test]
 pub(crate) fn remote_396_enter_and_the_arrows_never_scroll_away() {
     let views = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios/OperonRemoteApp/Views");
     let screen = fs::read_to_string(views.join("SessionView.swift")).unwrap();
-    assert_eq!(screen.matches("                keyRow {\n").count(), 2);
-    assert!(screen.contains("private var keyBar: some View {\n        keyRow {\n"));
-    let row = screen
-        .split_once("private func keyRow<")
+    let radial = fs::read_to_string(views.join("RadialActionMenu.swift")).unwrap();
+    assert!(screen.contains("FloatingNavigationPadCard("));
+    assert!(radial.contains("struct FloatingNavigationPadCard"));
+    assert!(radial.contains("NavigationPad(hasSideways: hasSideways, press: onNavigate)"));
+    let key_bar = screen
+        .split_once("private var keyBar: some View {")
         .and_then(|(_, rest)| rest.split_once("\n    }\n"))
-        .expect("keyRow")
+        .expect("keyBar")
         .0;
-    let (scrolls, fixed) = row
-        .split_once("\n            }\n")
-        .expect("the scrolling half, then the fixed one");
-    assert!(scrolls.contains("ScrollView(.horizontal"));
-    assert!(!scrolls.contains("NavigationPad("));
-    assert!(fixed.contains("NavigationPad("));
+    assert!(key_bar.contains("ScrollView(.horizontal"));
+    assert!(!key_bar.contains("NavigationPad("));
     for scrolled in [
         "key(\"↑\"",
         "key(\"⏎\"",
@@ -126822,7 +127476,7 @@ pub(crate) fn remote_396_enter_and_the_arrows_never_scroll_away() {
         "approval(\"Enter\"",
     ] {
         assert!(
-            !screen.contains(scrolled),
+            !key_bar.contains(scrolled),
             "{scrolled} が流れる列に戻っている"
         );
     }
@@ -133894,6 +134548,404 @@ fn plan_usage_antigravity_zero_reset_and_multi_pool_do_not_clobber_gemini() {
     assert_eq!(keys, ["gemini-5h", "gemini-weekly", "3p-weekly"]);
     assert_eq!(limits.buckets[0].pool.as_deref(), Some("Gemini"));
     assert_eq!(limits.buckets[2].pool.as_deref(), Some("Claude/GPT"));
+}
+
+#[test]
+fn plan_usage_antigravity_prefers_reset_time_and_ignores_stale_session_snapshots() {
+    let expected_ts = parse_iso8601_epoch("2028-05-01T12:00:00Z").expect("iso ts");
+    let prefers_exact = parse_antigravity_quota(&serde_json::json!({
+        "plan_tier": "Ultra",
+        "quota": {
+            "gemini-5h": {
+                "remaining_fraction": 0.90,
+                "reset_time": "2028-05-01T12:00:00Z",
+                "reset_in_seconds": 123
+            }
+        }
+    }))
+    .expect("quota with reset_time and reset_in_seconds");
+    assert_eq!(
+        prefers_exact.five_hour.unwrap().resets_at,
+        Some(expected_ts)
+    );
+
+    let before = now();
+    let fallback_rel = parse_antigravity_quota(&serde_json::json!({
+        "quota": {
+            "gemini-5h": {
+                "remaining_fraction": 0.85,
+                "reset_in_seconds": 1800
+            }
+        }
+    }))
+    .expect("quota with only reset_in_seconds");
+    let after = now();
+    let rel_at = fallback_rel
+        .five_hour
+        .unwrap()
+        .resets_at
+        .expect("relative fallback");
+    assert!(rel_at >= before + 1800 && rel_at <= after + 1800);
+
+    let zero_rel = parse_antigravity_quota(&serde_json::json!({
+        "quota": {
+            "gemini-5h": {
+                "remaining_fraction": 0.85,
+                "reset_in_seconds": 0
+            }
+        }
+    }))
+    .expect("quota with zero reset_in_seconds");
+    assert_eq!(zero_rel.five_hour.unwrap().resets_at, None);
+
+    let root = temporary_directory("agy-stale-snapshots");
+    let mut app = test_app(root.join("store-v2.json"));
+    let current = now();
+    let active_5h = current + 14_400;
+    let active_7d = current + 4 * 86_400;
+    let expired_5h = current - 600;
+    let owner = UsageOwner {
+        agent: "gemini".to_owned(),
+        account: None,
+    };
+    let send_gemini = |app: &mut OperonApp, payload: serde_json::Value| {
+        app.apply_hook_event(HookEvent {
+            source: CliProvider::Gemini,
+            session: "s-agy".to_owned(),
+            launch_token: String::new(),
+            event: STATUSLINE_EVENT.to_owned(),
+            cwd: None,
+            payload,
+        });
+    };
+
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "plan_tier": "Ultra",
+            "quota": {
+                "gemini-5h": { "used_percentage": 1.95, "reset_time": active_5h },
+                "gemini-weekly": { "used_percentage": 4.55, "reset_time": active_7d }
+            }
+        }),
+    );
+    let baseline_at = current - 30;
+    app.account_limits.get_mut(&owner).unwrap().1 = baseline_at;
+
+    // 1. Expired 5h idle session with older 7d usage is ignored.
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "quota": {
+                "gemini-5h": { "used_percentage": 10.0, "reset_time": expired_5h, "reset_in_seconds": 0 },
+                "gemini-weekly": { "used_percentage": 3.43, "reset_time": active_7d }
+            }
+        }),
+    );
+    let (stored, recorded_at) = app.account_limits.get(&owner).unwrap();
+    assert_eq!(*recorded_at, baseline_at);
+    assert_eq!(stored.five_hour.unwrap().resets_at, Some(active_5h));
+    assert!((stored.five_hour.unwrap().used_percent - 1.95).abs() < 0.01);
+    assert!((stored.seven_day.unwrap().used_percent - 4.55).abs() < 0.01);
+
+    // 2. Older active-cycle session with lower 5h and 7d usage is ignored.
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "quota": {
+                "gemini-5h": { "used_percentage": 0.60, "reset_time": active_5h },
+                "gemini-weekly": { "used_percentage": 4.19, "reset_time": active_7d }
+            }
+        }),
+    );
+    let (stored, recorded_at) = app.account_limits.get(&owner).unwrap();
+    assert_eq!(*recorded_at, baseline_at);
+    assert!((stored.five_hour.unwrap().used_percent - 1.95).abs() < 0.01);
+    assert!((stored.seven_day.unwrap().used_percent - 4.55).abs() < 0.01);
+
+    // 3. Unstarted session (0%, no reset timestamp) is ignored while active.
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "quota": {
+                "gemini-5h": { "used_percentage": 0.0 },
+                "gemini-weekly": { "used_percentage": 4.0, "reset_time": active_7d }
+            }
+        }),
+    );
+    let (stored, recorded_at) = app.account_limits.get(&owner).unwrap();
+    assert_eq!(*recorded_at, baseline_at);
+    assert_eq!(stored.five_hour.unwrap().resets_at, Some(active_5h));
+    assert!((stored.five_hour.unwrap().used_percent - 1.95).abs() < 0.01);
+
+    // 4. Fresher same-cycle session updates both windows even if weekly replenished.
+    send_gemini(
+        &mut app,
+        serde_json::json!({
+            "quota": {
+                "gemini-5h": { "used_percentage": 2.50, "reset_time": active_5h },
+                "gemini-weekly": { "used_percentage": 4.20, "reset_time": active_7d }
+            }
+        }),
+    );
+    let (stored, recorded_at) = app.account_limits.get(&owner).unwrap();
+    assert!(*recorded_at >= current);
+    assert!((stored.five_hour.unwrap().used_percent - 2.50).abs() < 0.01);
+    assert!((stored.seven_day.unwrap().used_percent - 4.20).abs() < 0.01);
+
+    // 5. Rollover from expired -> active accepts replenished weekly usage.
+    let expired_existing = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 12.0,
+            resets_at: Some(current - 60),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 4.20,
+            resets_at: Some(active_7d),
+        }),
+        buckets: Vec::new(),
+        plan_tier: Some("Ultra".to_owned()),
+    };
+    let rolled = crate::account_usage::merge_rate_limits(
+        Some(&expired_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 0.50,
+                resets_at: Some(active_5h),
+            }),
+            seven_day: Some(UsageWindow {
+                used_percent: 1.50,
+                resets_at: Some(active_7d),
+            }),
+            buckets: Vec::new(),
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(rolled.five_hour.unwrap().resets_at, Some(active_5h));
+    assert!((rolled.seven_day.unwrap().used_percent - 1.50).abs() < 0.01);
+
+    // 6. Active cycle advance >30 min accepts lower 5h and replenished weekly usage.
+    let active_existing = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 8.0,
+            resets_at: Some(active_5h),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 4.20,
+            resets_at: Some(active_7d),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 8.0,
+                    resets_at: Some(active_5h),
+                },
+            },
+            QuotaBucket {
+                key: "5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 25.0,
+                    resets_at: None,
+                },
+            },
+        ],
+        plan_tier: Some("Ultra".to_owned()),
+    };
+    let advanced = crate::account_usage::merge_rate_limits(
+        Some(&active_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 0.50,
+                resets_at: Some(active_5h + 3600),
+            }),
+            seven_day: Some(UsageWindow {
+                used_percent: 1.20,
+                resets_at: Some(active_7d),
+            }),
+            buckets: vec![QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 0.50,
+                    resets_at: Some(active_5h + 3600),
+                },
+            }],
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(
+        advanced.five_hour.unwrap().resets_at,
+        Some(active_5h + 3600)
+    );
+    assert!((advanced.seven_day.unwrap().used_percent - 1.20).abs() < 0.01);
+    assert!(
+        advanced.buckets.iter().all(|b| b.key != "5h"),
+        "orphaned legacy 5h bucket must be evicted when gemini-5h arrives"
+    );
+
+    // 7. Fresher payload without reset_time preserves unexpired resets_at on top-level and bucket.
+    let preserved_reset = crate::account_usage::merge_rate_limits(
+        Some(&active_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 9.5,
+                resets_at: None,
+            }),
+            seven_day: None,
+            buckets: vec![QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 9.5,
+                    resets_at: None,
+                },
+            }],
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(
+        preserved_reset.five_hour.unwrap().resets_at,
+        Some(active_5h)
+    );
+    assert_eq!(
+        preserved_reset
+            .buckets
+            .iter()
+            .find(|b| b.key == "gemini-5h")
+            .unwrap()
+            .window
+            .resets_at,
+        Some(active_5h)
+    );
+
+    // 8. Windows with no reset timestamp on either side may still drop downward.
+    let timeless_existing = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 40.0,
+            resets_at: None,
+        }),
+        seven_day: None,
+        buckets: Vec::new(),
+        plan_tier: None,
+    };
+    let timeless_next = crate::account_usage::merge_rate_limits(
+        Some(&timeless_existing),
+        RateLimits {
+            five_hour: Some(UsageWindow {
+                used_percent: 0.0,
+                resets_at: None,
+            }),
+            seven_day: None,
+            buckets: Vec::new(),
+            plan_tier: None,
+        },
+        current,
+    );
+    assert_eq!(timeless_next.five_hour.unwrap().used_percent, 0.0);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_antigravity_statusline_ignores_ticking_reset_in_seconds() {
+    let root = temporary_directory("agy-statusline-tick");
+    let script = antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None);
+    let script_path = root.join("agy.sh");
+    fs::write(&script_path, script.as_bytes()).unwrap();
+    let status = Command::new("/bin/sh")
+        .arg("-n")
+        .arg(&script_path)
+        .status()
+        .expect("sh -n");
+    assert!(status.success(), "agy.sh failed sh -n");
+
+    let data_file = root.join("store-v2.json");
+    let endpoint = hook_endpoint_path(&data_file);
+    let socket = root.join("hook.sock");
+    let (listener, rx) = HookListener::bind(&socket, None).expect("bind hook listener");
+    let session = "operon-agy-tick-test";
+    let token = "tok-agy-tick";
+    let run_payload = |remaining: f64, reset_in_seconds: u64| {
+        let payload = serde_json::json!({
+            "quota": {
+                "gemini-5h": {
+                    "remaining_fraction": remaining,
+                    "reset_time": "2028-05-01T12:00:00Z",
+                    "reset_in_seconds": reset_in_seconds
+                }
+            }
+        })
+        .to_string();
+        let mut child = Command::new("/bin/bash")
+            .args(["--posix", script_path.to_str().unwrap()])
+            .env(HOOK_SESSION_ENV, session)
+            .env(HOOK_LAUNCH_ENV, token)
+            .env(HOOK_ENDPOINT_ENV, &endpoint)
+            .env(HOOK_SOCKET_ENV, &socket)
+            .env("TMPDIR", &root)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("run agy statusline");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    };
+
+    // Initial payload posts immediately.
+    run_payload(0.90, 12_000);
+    let first = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("initial event posted");
+    assert!(
+        (parse_rate_limits(&first.payload)
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent
+            - 10.0)
+            .abs()
+            < 0.1
+    );
+
+    // Identical quota with decremented reset_in_seconds must stay throttled.
+    run_payload(0.90, 11_999);
+    assert!(
+        rx.recv_timeout(Duration::from_millis(350)).is_err(),
+        "ticking reset_in_seconds must not bypass the throttle"
+    );
+
+    // Real remaining_fraction change bypasses the throttle immediately.
+    run_payload(0.85, 11_998);
+    let second = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("changed remaining_fraction must bypass throttle");
+    assert!(
+        (parse_rate_limits(&second.payload)
+            .unwrap()
+            .five_hour
+            .unwrap()
+            .used_percent
+            - 15.0)
+            .abs()
+            < 0.1
+    );
+
+    drop(listener);
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -144389,4 +145441,452 @@ fn remote_424_secret_redaction_masks_aws_sts_modern_api_keys_and_url_passwords()
     assert!(redacted.contains("redis://:[REDACTED]@cache.example:6379/0"));
     assert!(redacted.contains("https://example.com/docs/getting-started"));
     assert!(redacted.contains("postgres://appuser:$DB_PASS@db.example:5432/prod"));
+}
+
+#[test]
+fn remote_425_ios_terminal_preserves_horizontal_scroll_offset() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let kit = fs::read_to_string(
+        root.join("ios/OperonRemoteKit/Sources/OperonRemoteKit/TerminalText.swift"),
+    )
+    .unwrap();
+    for expected in [
+        "struct TerminalScrollOffset",
+        "func isHorizontalDrag(",
+        "func setScrolling(",
+    ] {
+        assert!(
+            kit.contains(expected),
+            "missing `{expected}` in TerminalText.swift"
+        );
+    }
+
+    let views =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SelectableTextViews.swift"))
+            .unwrap();
+    for expected in [
+        "isDirectionalLockEnabled = false",
+        "contentInsetAdjustmentBehavior = .never",
+        "twoFingerPan",
+        "unwrappedContentSize",
+        "suppressesAutomaticScrollToVisible",
+        "textView.textStorage.setAttributedString(built)",
+        "TerminalScrollOffset.resolved",
+        "TerminalScrollOffset.isHorizontalDrag",
+        "func scrollViewWillBeginDragging(",
+        "func scrollViewDidEndDecelerating(",
+        "gate.setScrolling(",
+    ] {
+        assert!(
+            views.contains(expected),
+            "missing `{expected}` in SelectableTextViews.swift"
+        );
+    }
+}
+
+#[test]
+fn remote_429_terminal_history_chunk_and_metadata() {
+    use crate::remote::bridge::{
+        prepare_terminal_history_chunk, prepare_terminal_output_with_meta,
+    };
+
+    let raw: String = (0..1200)
+        .map(|i| format!("line-{i:04}: {}\n", "x".repeat(48)))
+        .collect();
+    let prepared = prepare_terminal_output_with_meta(&raw, false);
+    assert!(prepared.has_more_history);
+    assert_eq!(prepared.total_lines, 1200);
+    assert!(prepared.omitted_lines > 0);
+    assert!(prepared.output.contains("line-1199:"));
+
+    let kept_lines = prepared.output.lines().count();
+    let (chunk1, has_more1, omitted1, total1) =
+        prepare_terminal_history_chunk(&raw, false, kept_lines);
+    assert_eq!(total1, 1200);
+    assert!(!chunk1.is_empty());
+    assert!(has_more1);
+    assert!(omitted1 < prepared.omitted_lines);
+    assert!(!chunk1.contains("line-1199:"));
+
+    let held = kept_lines + chunk1.lines().count();
+    let (chunk2, has_more2, omitted2, _) = prepare_terminal_history_chunk(&raw, false, held);
+    assert!(!chunk2.is_empty());
+    assert!(!has_more2);
+    assert_eq!(omitted2, 0);
+    assert!(chunk2.contains("line-0000:"));
+}
+
+#[test]
+fn remote_429_get_terminal_history_and_refresh_models_permissions() {
+    use crate::remote::bridge::{execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{
+        check_command_permission, RemoteCommand, RemoteEvent, RemoteLayout, RemoteWorkspaceAction,
+    };
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+
+    struct StubHost {
+        screen: String,
+    }
+    impl RemoteTargetHost for StubHost {
+        fn send_input(&mut self, _tmux: &str, _input: &[TerminalInput]) -> Result<()> {
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.screen.clone(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let sid = Uuid::new_v4();
+    let pid = Uuid::new_v4();
+    let history_cmd = RemoteCommand::GetTerminalHistory {
+        request_id: "h1".to_owned(),
+        session_id: sid,
+        before_line: 10,
+    };
+    let refresh_cmd = RemoteCommand::RefreshModels {
+        request_id: "m1".to_owned(),
+    };
+    for mode in [
+        RemotePermissionMode::ReadOnly,
+        RemotePermissionMode::ChatAndApprove,
+        RemotePermissionMode::FullControl,
+    ] {
+        assert!(check_command_permission(mode, &history_cmd).is_ok());
+        assert!(check_command_permission(mode, &refresh_cmd).is_ok());
+    }
+    assert_eq!(
+        RemoteWorkspaceAction::from_command(&refresh_cmd),
+        Some(RemoteWorkspaceAction::RefreshModels)
+    );
+
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: vec![AgentProject {
+            id: pid,
+            name: "Operon".to_owned(),
+            path: PathBuf::from("/tmp/operon"),
+        }],
+        sessions: vec![AgentEntry {
+            id: sid,
+            project_id: pid,
+            name: "s1".to_owned(),
+            agent: "codex".to_owned(),
+            folder: PathBuf::from("/tmp/operon"),
+            branch: None,
+            state: "idle".to_owned(),
+            tmux_name: "operon-s1".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let screen: String = (0..50).map(|i| format!("row-{i}\n")).collect();
+    let mut host = StubHost { screen };
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let (events, _) = execute_remote_command(
+        &history_cmd,
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    match events.first() {
+        Some(RemoteEvent::TerminalHistory {
+            request_id,
+            session_id,
+            output,
+            has_more,
+            omitted_lines,
+            total_lines,
+        }) => {
+            assert_eq!(request_id, "h1");
+            assert_eq!(*session_id, sid);
+            assert!(!has_more);
+            assert_eq!(*omitted_lines, 0);
+            assert_eq!(*total_lines, 50);
+            assert!(output.contains("row-39"));
+            assert!(!output.contains("row-40"));
+        }
+        other => panic!("expected TerminalHistory, got {other:?}"),
+    }
+
+    let root = temporary_directory("remote-429-model-revision");
+    let mut app = test_app(root.join("store.json"));
+    let initial_rev = app.agent_models.revision();
+    app.remote_published.model_revision = initial_rev;
+    app.remote_published.at = Some(Instant::now());
+    app.agent_models.set_for_test(
+        "codex",
+        vec![crate::AgentModelOption::new("gpt-5-codex", "GPT-5 Codex")],
+    );
+    assert_eq!(app.agent_models.revision(), initial_rev.wrapping_add(1));
+    app.sync_remote_bridge();
+    assert_eq!(
+        app.remote_published.model_revision,
+        app.agent_models.revision()
+    );
+    assert!(app.remote_published.at.is_none());
+}
+
+#[test]
+fn remote_429_snapshot_packs_lightweight_appearances_before_account_usage() {
+    use crate::remote::bridge::snapshot_event;
+    use crate::remote::protocol::{
+        RemoteAccountUsageEntry, RemoteAppearance, RemoteEvent, RemoteLayout,
+    };
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentProject, AgentSnapshot};
+
+    let pid = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: vec![AgentProject {
+            id: pid,
+            name: "Proj".to_owned(),
+            path: PathBuf::from("/tmp/proj"),
+        }],
+        sessions: Vec::new(),
+    };
+    let mut layout = RemoteLayout::default();
+    layout.appearances.insert(
+        pid,
+        RemoteAppearance {
+            art: Some("dev_code".to_owned()),
+            rgb: Some([76, 141, 246]),
+            ..Default::default()
+        },
+    );
+    for i in 0..80 {
+        layout.account_usage.push(RemoteAccountUsageEntry {
+            id: format!("acct-{i}"),
+            agent: "claude".to_owned(),
+            name: format!("Account {i} {}", "z".repeat(700)),
+            badge: None,
+            accent_rgb: None,
+            is_api: false,
+            plan: Some("Max".to_owned()),
+            source: None,
+            recorded_at: Some(1_700_000_000),
+            five_hour: None,
+            seven_day: None,
+            buckets: Vec::new(),
+            limit_reached: false,
+            extra_usage: None,
+            credits: None,
+            api_cost_milli_usd: None,
+            active_sessions: 0,
+            active_tokens: 0,
+            active_cost_milli_usd: 0,
+            provider_tokens: None,
+            reports_usage: false,
+            has_alternative: false,
+            telemetry_hint: None,
+        });
+    }
+    let event = snapshot_event(None, RemotePermissionMode::ReadOnly, &snapshot, &layout);
+    let RemoteEvent::Snapshot {
+        projects,
+        account_usage,
+        ..
+    } = event
+    else {
+        panic!("expected Snapshot");
+    };
+    assert_eq!(
+        projects[0]
+            .appearance
+            .as_ref()
+            .and_then(|a| a.art.as_deref()),
+        Some("dev_code")
+    );
+    assert_eq!(
+        projects[0].appearance.as_ref().and_then(|a| a.rgb),
+        Some([76, 141, 246])
+    );
+    assert!(account_usage.len() < layout.account_usage.len());
+}
+
+#[test]
+fn remote_429_digest_uses_full_sanitized_capture_before_output_truncation() {
+    use crate::remote::bridge::{execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentProject, AgentSnapshot};
+
+    struct StubHost {
+        screen: String,
+    }
+    impl RemoteTargetHost for StubHost {
+        fn send_input(&mut self, _tmux: &str, _input: &[TerminalInput]) -> Result<()> {
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: self.screen.clone(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let pid = Uuid::new_v4();
+    let sid = Uuid::new_v4();
+    let mut screen = String::from("❯ earliest-prompt-429\n");
+    for i in 0..450 {
+        screen.push_str(&format!(
+            "\u{1b}[38;5;244mline {i:04} {}\u{1b}[0m\n",
+            "payload".repeat(12)
+        ));
+    }
+    screen.push_str("❯ \n");
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: vec![AgentProject {
+            id: pid,
+            name: "Operon".to_owned(),
+            path: PathBuf::from("/tmp/operon"),
+        }],
+        sessions: vec![AgentEntry {
+            id: sid,
+            project_id: pid,
+            name: "claude-1".to_owned(),
+            agent: "claude".to_owned(),
+            folder: PathBuf::from("/tmp/operon"),
+            branch: None,
+            state: "idle".to_owned(),
+            tmux_name: "operon-claude-1".to_owned(),
+            working_since: None,
+            context_percent: None,
+        }],
+    };
+    let mut host = StubHost { screen };
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let (events, _) = execute_remote_command(
+        &RemoteCommand::SubscribeTerminal {
+            request_id: "sub1".to_owned(),
+            session_id: sid,
+        },
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    let frame = events
+        .iter()
+        .find_map(|ev| match ev {
+            RemoteEvent::TerminalFrame {
+                output,
+                digest,
+                has_more_history,
+                omitted_lines,
+                ..
+            } => Some((output, digest, *has_more_history, *omitted_lines)),
+            _ => None,
+        })
+        .expect("TerminalFrame");
+    assert!(!frame.0.contains("earliest-prompt-429"));
+    assert!(frame.2);
+    assert!(frame.3.unwrap_or(0) > 0);
+    let digest_text = frame
+        .1
+        .as_ref()
+        .map(|d| {
+            d.messages
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    assert!(digest_text.contains("earliest-prompt-429"));
+}
+
+#[test]
+fn remote_429_ios_mobile_ux_wiring() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let radial =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/RadialActionMenu.swift")).unwrap();
+    for expected in ["struct RadialActionOverlay", "struct RadialActionFAB"] {
+        assert!(
+            radial.contains(expected),
+            "missing `{expected}` in RadialActionMenu.swift"
+        );
+    }
+
+    let session =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SessionView.swift")).unwrap();
+    for expected in [
+        "RadialActionOverlay(",
+        "RadialActionFAB(",
+        "anyKeyboardActive",
+        "directKeyboardAccessoryBar",
+        "loadOlderTerminalHistory(",
+        "breadcrumb(for:",
+    ] {
+        assert!(
+            session.contains(expected),
+            "missing `{expected}` in SessionView.swift"
+        );
+    }
+
+    let marks =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/WorkspaceMarks.swift")).unwrap();
+    for expected in ["enum BundleIconLoader", "CTFontManagerRegisterFontsForURL("] {
+        assert!(
+            marks.contains(expected),
+            "missing `{expected}` in WorkspaceMarks.swift"
+        );
+    }
+
+    let workspace =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/WorkspaceViews.swift")).unwrap();
+    for expected in [
+        "manager.refreshModels()",
+        "ModelOptionSection.sections(from:",
+        "DisclosureGroup(\"モデル ID を直接指定\"",
+    ] {
+        assert!(
+            workspace.contains(expected),
+            "missing `{expected}` in WorkspaceViews.swift"
+        );
+    }
+
+    let selectable =
+        fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SelectableTextViews.swift"))
+            .unwrap();
+    for expected in [
+        "isDirectionalLockEnabled = false",
+        "TwoFingerScrollAccumulator",
+        "minimumNumberOfTouches = 2",
+        "onReachTopForHistory",
+    ] {
+        assert!(
+            selectable.contains(expected),
+            "missing `{expected}` in SelectableTextViews.swift"
+        );
+    }
 }

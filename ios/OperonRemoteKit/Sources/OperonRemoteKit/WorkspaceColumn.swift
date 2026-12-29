@@ -117,3 +117,144 @@ public extension RemoteSessionEntry {
         return minutes < 60 ? "\(minutes)分" : "\(minutes / 60)時間"
     }
 }
+
+/// Human-readable hierarchy label (`Group › Project` + session name) so every
+/// session row and header identifies which project and task it belongs to.
+public struct SessionBreadcrumb: Equatable, Sendable {
+    public let groupName: String?
+    public let projectName: String
+    public let sessionName: String
+
+    public init(groupName: String?, projectName: String, sessionName: String) {
+        let trimmedGroup = groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.groupName = (trimmedGroup?.isEmpty == false) ? trimmedGroup : nil
+        self.projectName = projectName
+        self.sessionName = sessionName
+    }
+
+    public var locationText: String {
+        if let groupName {
+            return "\(groupName) › \(projectName)"
+        }
+        return projectName
+    }
+
+    public static func groupName(forProjectId projectId: String, groups: [RemoteGroupEntry]) -> String? {
+        guard let name = groups.first(where: { $0.projects.contains(projectId) })?.name
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else {
+            return nil
+        }
+        return name
+    }
+
+    public static func resolve(
+        session: RemoteSessionEntry,
+        projects: [RemoteProjectEntry],
+        groups: [RemoteGroupEntry]
+    ) -> SessionBreadcrumb {
+        let projectName = projects.first(where: { $0.id == session.project_id })?.name ?? "Workspace"
+        let groupName = groupName(forProjectId: session.project_id, groups: groups)
+        return SessionBreadcrumb(
+            groupName: groupName,
+            projectName: projectName,
+            sessionName: session.name
+        )
+    }
+}
+
+/// Groups and filters discovered CLI models to match the Mac model picker order.
+public struct ModelOptionSection: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let options: [RemoteModelOption]
+
+    public init(id: String, title: String, options: [RemoteModelOption]) {
+        self.id = id
+        self.title = title
+        self.options = options
+    }
+
+    public static func title(for group: String) -> String {
+        switch group {
+        case "latest":
+            return "最新"
+        case "earlier":
+            return "以前のバージョン"
+        case "typed":
+            return "入力したモデル"
+        case "":
+            return "モデル"
+        default:
+            return group
+        }
+    }
+
+    public static func sections(
+        from options: [RemoteModelOption],
+        query: String = ""
+    ) -> [ModelOptionSection] {
+        let tokens = query
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        let matched = tokens.isEmpty ? options : options.filter { option in
+            let haystack = [
+                option.id,
+                option.label,
+                option.detail ?? "",
+                option.group ?? "",
+            ].joined(separator: " ").lowercased()
+            return tokens.allSatisfy { haystack.contains($0) }
+        }
+        guard !matched.isEmpty else { return [] }
+
+        var groupKeys: [String] = []
+        for option in matched {
+            let key = option.group ?? ""
+            if !groupKeys.contains(key) {
+                groupKeys.append(key)
+            }
+        }
+        func rank(_ key: String) -> Int {
+            switch key {
+            case "typed": return 2
+            case "": return 1
+            default: return 0
+            }
+        }
+        let orderedKeys = groupKeys.enumerated().sorted { lhs, rhs in
+            let lr = rank(lhs.element)
+            let rr = rank(rhs.element)
+            if lr != rr { return lr < rr }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+
+        return orderedKeys.map { key in
+            ModelOptionSection(
+                id: key.isEmpty ? "__default__" : key,
+                title: title(for: key),
+                options: matched.filter { ($0.group ?? "") == key }
+            )
+        }
+    }
+
+    /// Safe single-word custom model entry matching Mac's `model_picker_typed_entry`.
+    public static func typedEntry(for query: String, existing options: [RemoteModelOption]) -> String? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 128,
+              !trimmed.contains(where: \.isWhitespace),
+              !trimmed.hasPrefix("-"),
+              options.allSatisfy({ $0.id != trimmed }),
+              trimmed.unicodeScalars.allSatisfy({
+                  let v = $0.value
+                  return (0x30...0x39).contains(v)
+                      || (0x41...0x5A).contains(v)
+                      || (0x61...0x7A).contains(v)
+                      || [0x2D, 0x2E, 0x2F, 0x3A, 0x40, 0x5F].contains(v)
+              })
+        else { return nil }
+        return trimmed
+    }
+}
