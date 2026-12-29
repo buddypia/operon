@@ -58,12 +58,20 @@ function relayCopy(t) {
     filter: (from) => !["node_modules", ".cloudflare"].includes(path.basename(from)),
   });
   fs.symlinkSync(path.join(relay, "node_modules"), path.join(copy, "node_modules"));
+  fs.writeFileSync(
+    path.join(copy, "placeholder-secrets.json"),
+    JSON.stringify({ secrets: { PLACEHOLDER: { type: "secret_text", text: "placeholder" } } }),
+  );
   return copy;
 }
 
 /** What cf says against a command, or null when it takes it. */
 function refusal(copy, args) {
-  const dry = args.includes("--dry-run") ? args : [...args, "--dry-run"];
+  const normalized =
+    args.at(-1) === "--file"
+      ? [...args, path.join(copy, "placeholder-secrets.json")]
+      : args;
+  const dry = normalized.includes("--dry-run") ? normalized : [...normalized, "--dry-run"];
   // No token and an empty home: nothing here can reach an account.
   const env = { PATH: process.env.PATH, HOME: path.dirname(copy), DO_NOT_TRACK: "1", CI: "1" };
   return new Promise((resolve) => {
