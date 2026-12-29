@@ -18,6 +18,7 @@ import {
 
 function createMinimalEnv() {
   return {
+    SITE_AUTH_ALLOW_OPEN: "true",
     CHANNELS: {
       idFromName(name) {
         return String(name);
