@@ -20,7 +20,7 @@ enum OperonClipboard {
 }
 
 enum TerminalAttributedText {
-    static func build(lines: [[TerminalSpan]], fontSize: CGFloat) -> NSAttributedString {
+    static func build(lines: [[TerminalSpan]], fontSize: CGFloat, linkify: Bool = true) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let defaultFg = UIColor(OperonPalette.fgTerminal)
         let defaultBg = UIColor(OperonPalette.bgTerminal)
@@ -34,6 +34,7 @@ enum TerminalAttributedText {
         ]
 
         for (index, line) in lines.enumerated() {
+            let lineStart = result.length
             for span in line {
                 let style = span.style
                 var fg = style.foreground.map { UIColor(terminalColor($0)) } ?? defaultFg
@@ -64,6 +65,35 @@ enum TerminalAttributedText {
                     attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
                 }
                 result.append(NSAttributedString(string: span.text, attributes: attrs))
+            }
+            if linkify {
+                let lineText = line.map(\.text).joined()
+                if !lineText.isEmpty {
+                    for target in TerminalLinks.detect(in: lineText) {
+                        guard let url = target.linkURL else { continue }
+                        let localRange = NSRange(target.range, in: lineText)
+                        guard localRange.location != NSNotFound, localRange.length > 0 else { continue }
+                        let globalRange = NSRange(
+                            location: lineStart + localRange.location,
+                            length: localRange.length
+                        )
+                        result.addAttribute(.link, value: url, range: globalRange)
+                        result.addAttribute(
+                            .underlineStyle,
+                            value: NSUnderlineStyle.single.rawValue,
+                            range: globalRange
+                        )
+                        let linkColor: UIColor = switch target.kind {
+                        case .path: UIColor(OperonPalette.accent)
+                        case .url: UIColor(OperonPalette.info)
+                        }
+                        result.enumerateAttribute(.backgroundColor, in: globalRange) { bgValue, subRange, _ in
+                            if bgValue == nil {
+                                result.addAttribute(.foregroundColor, value: linkColor, range: subRange)
+                            }
+                        }
+                    }
+                }
             }
             if index + 1 < lines.count {
                 result.append(NSAttributedString(string: "\n", attributes: newlineAttrs))
@@ -114,6 +144,7 @@ final class TerminalSelectableTextView: UITextView {
         alwaysBounceVertical = true
         backgroundColor = UIColor(OperonPalette.bgTerminal)
         tintColor = UIColor(OperonPalette.accent)
+        linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue]
         indicatorStyle = .white
         textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         textContainer.lineFragmentPadding = 0
@@ -294,6 +325,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
     let onCopy: (String) -> Void
     let onPaste: (String) -> Void
     let onRemoteScroll: (Int16) -> Void
+    var onTapLink: ((URL) -> Void)? = nil
     let onReachTopForHistory: () -> Void
     let onTwoFingerScrolling: (Bool, Int16) -> Void
 
@@ -739,6 +771,30 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             }
         }
 
+        func textView(
+            _ textView: UITextView,
+            primaryActionFor textItem: UITextItem,
+            defaultAction: UIAction
+        ) -> UIAction? {
+            if case .link(let url) = textItem.content, let onTapLink = parent.onTapLink {
+                return UIAction { _ in
+                    onTapLink(url)
+                }
+            }
+            return defaultAction
+        }
+
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            if case .link(let url) = textItem.content, url.scheme?.lowercased() == "operon-file" {
+                return nil
+            }
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             if gestureRecognizer === twoFingerPanRecognizer {
                 return parent.isAlternateScreen && parent.canRemoteScroll && !isPinching
@@ -758,6 +814,33 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
             true
+        }
+
+        private func linkURL(at point: CGPoint, in textView: UITextView) -> URL? {
+            guard let attributed = textView.attributedText, attributed.length > 0 else {
+                return nil
+            }
+            var location = point
+            location.x -= textView.textContainerInset.left
+            location.y -= textView.textContainerInset.top
+            guard location.x >= 0, location.y >= 0 else { return nil }
+
+            let layoutManager = textView.layoutManager
+            let textContainer = textView.textContainer
+            layoutManager.ensureLayout(for: textContainer)
+
+            var fraction: CGFloat = 0
+            let index = layoutManager.characterIndex(
+                for: location,
+                in: textContainer,
+                fractionOfDistanceBetweenInsertionPoints: &fraction
+            )
+            guard index < attributed.length else { return nil }
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: index)
+            var lineRange = NSRange(location: 0, length: 0)
+            let lineRect = layoutManager.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: &lineRange)
+            guard lineRect.contains(location) else { return nil }
+            return attributed.attribute(.link, at: index, effectiveRange: nil) as? URL
         }
 
         @objc func handleTwoFingerPan(_ recognizer: UIPanGestureRecognizer) {
@@ -805,9 +888,12 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             guard recognizer.state == .ended,
                   let textView = recognizer.view as? UITextView,
                   !hadSelectionBeforeTap,
-                  textView.selectedRange.length == 0,
-                  parent.allowsFullControl
+                  textView.selectedRange.length == 0
             else { return }
+            if linkURL(at: recognizer.location(in: textView), in: textView) != nil {
+                return
+            }
+            guard parent.allowsFullControl else { return }
             parent.onTapToType()
         }
 
@@ -844,6 +930,7 @@ struct InlineRenderSnapshot: Equatable {
     let font: UIFont
     let color: UIColor
     let wraps: Bool
+    let linkify: Bool
 }
 
 final class SelectableInlineTextView: UITextView {
@@ -856,6 +943,7 @@ final class SelectableInlineTextView: UITextView {
         isScrollEnabled = false
         backgroundColor = .clear
         tintColor = UIColor(OperonPalette.accent)
+        linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue]
         textContainerInset = .zero
         textContainer.lineFragmentPadding = 0
         dataDetectorTypes = []
@@ -904,13 +992,15 @@ struct SelectableInlineText: UIViewRepresentable {
     let font: UIFont
     let color: UIColor
     var wraps: Bool = true
+    var linkify: Bool = true
     var onCopy: ((String) -> Void)?
     var onSelectionChange: ((Bool) -> Void)?
+    var onTapLink: ((URL) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             parent: self,
-            initial: InlineRenderSnapshot(text: text, font: font, color: color, wraps: wraps)
+            initial: InlineRenderSnapshot(text: text, font: font, color: color, wraps: wraps, linkify: linkify)
         )
     }
 
@@ -919,7 +1009,7 @@ struct SelectableInlineText: UIViewRepresentable {
         view.delegate = context.coordinator
         view.onCopy = onCopy
         context.coordinator.apply(
-            InlineRenderSnapshot(text: text, font: font, color: color, wraps: wraps),
+            InlineRenderSnapshot(text: text, font: font, color: color, wraps: wraps, linkify: linkify),
             to: view
         )
         return view
@@ -928,7 +1018,7 @@ struct SelectableInlineText: UIViewRepresentable {
     func updateUIView(_ view: SelectableInlineTextView, context: Context) {
         context.coordinator.parent = self
         view.onCopy = onCopy
-        let snapshot = InlineRenderSnapshot(text: text, font: font, color: color, wraps: wraps)
+        let snapshot = InlineRenderSnapshot(text: text, font: font, color: color, wraps: wraps, linkify: linkify)
         if let next = context.coordinator.gate.receive(snapshot) {
             context.coordinator.apply(next, to: view)
         }
@@ -970,14 +1060,58 @@ struct SelectableInlineText: UIViewRepresentable {
             isUpdatingProgrammatically = true
             defer { isUpdatingProgrammatically = false }
             view.textContainer.lineBreakMode = snapshot.wraps ? .byWordWrapping : .byClipping
-            view.attributedText = NSAttributedString(
+            let attributed = NSMutableAttributedString(
                 string: snapshot.text,
                 attributes: [
                     .font: snapshot.font,
                     .foregroundColor: snapshot.color,
                 ]
             )
+            if snapshot.linkify {
+                for target in TerminalLinks.detect(in: snapshot.text) {
+                    guard let url = target.linkURL else { continue }
+                    let range = NSRange(target.range, in: snapshot.text)
+                    guard range.location != NSNotFound, range.length > 0 else { continue }
+                    let linkColor: UIColor = switch target.kind {
+                    case .path: UIColor(OperonPalette.accent)
+                    case .url: UIColor(OperonPalette.info)
+                    }
+                    attributed.addAttributes(
+                        [
+                            .link: url,
+                            .underlineStyle: NSUnderlineStyle.single.rawValue,
+                            .foregroundColor: linkColor,
+                        ],
+                        range: range
+                    )
+                }
+            }
+            view.attributedText = attributed
             view.invalidateIntrinsicContentSize()
+        }
+
+        func textView(
+            _ textView: UITextView,
+            primaryActionFor textItem: UITextItem,
+            defaultAction: UIAction
+        ) -> UIAction? {
+            if case .link(let url) = textItem.content, let onTapLink = parent.onTapLink {
+                return UIAction { _ in
+                    onTapLink(url)
+                }
+            }
+            return defaultAction
+        }
+
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            if case .link(let url) = textItem.content, url.scheme?.lowercased() == "operon-file" {
+                return nil
+            }
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {

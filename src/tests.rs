@@ -144983,6 +144983,1708 @@ fn remote_425_ios_terminal_preserves_horizontal_scroll_offset() {
     }
 }
 
+// --- feature 427: history jump, file action menu, and remote file viewing ----
+
+#[test]
+fn history_jump_427_prompt_turn_line_for_provider_matches_all_clis_and_disambiguates() {
+    use crate::screens::prompt_turn_line_for_provider;
+
+    // 1. Prompt marker matching across all 5 CLIs, ignoring numbered choices and plain echoes.
+    let cases = [
+        (CliProvider::Claude, "❯"),
+        (CliProvider::Codex, "›"),
+        (CliProvider::Gemini, ">"),
+        (CliProvider::OpenCode, "┃"),
+        (CliProvider::Grok, "❯"),
+    ];
+    for (provider, mark) in cases {
+        let lines = vec![
+            "assistant says fix the login bug".to_owned(),
+            format!("{mark} 1. fix the login bug"),
+            format!("│ {mark} fix the login bug   10:02"),
+            "working on fix the login bug".to_owned(),
+            format!("{mark} wrap line one of a longer prompt…"),
+            format!("{mark} another wrapped prompt prefix"),
+        ];
+        assert_eq!(
+            prompt_turn_line_for_provider(&lines, "fix the login bug", 0, Some(provider), None),
+            Some(2),
+            "{provider:?} must pick the prompt-marked line and skip numbered choice / plain output"
+        );
+        assert_eq!(
+            prompt_turn_line_for_provider(
+                &lines,
+                "wrap line one of a longer prompt that continues onto line two",
+                0,
+                Some(provider),
+                None,
+            ),
+            Some(4),
+            "{provider:?} must match ellipsized prompt line"
+        );
+        assert_eq!(
+            prompt_turn_line_for_provider(
+                &lines,
+                "another wrapped prompt prefix followed by more text here",
+                0,
+                Some(provider),
+                None,
+            ),
+            Some(5),
+            "{provider:?} must match wrapped prefix (>= 12 chars)"
+        );
+    }
+
+    // 2. Duplicate prompt occurrence disambiguation.
+    let dup_lines = vec![
+        "❯ 続けて".to_owned(),
+        "reply 1".to_owned(),
+        "❯ 別の質問".to_owned(),
+        "❯ 続けて".to_owned(),
+        "reply 2".to_owned(),
+        "❯ 続けて".to_owned(),
+        "reply 3".to_owned(),
+    ];
+    assert_eq!(
+        prompt_turn_line_for_provider(
+            &dup_lines,
+            "続けて",
+            99,
+            Some(CliProvider::Claude),
+            Some((0, 3)),
+        ),
+        Some(0)
+    );
+    assert_eq!(
+        prompt_turn_line_for_provider(
+            &dup_lines,
+            "続けて",
+            99,
+            Some(CliProvider::Claude),
+            Some((1, 3)),
+        ),
+        Some(3)
+    );
+    assert_eq!(
+        prompt_turn_line_for_provider(
+            &dup_lines,
+            "続けて",
+            0,
+            Some(CliProvider::Claude),
+            Some((2, 3)),
+        ),
+        Some(5)
+    );
+
+    // 3. Tier 2 plain fallback when no prompt marker exists, and None when absent.
+    let plain_only = vec![
+        "first line".to_owned(),
+        "  ship the release notes".to_owned(),
+    ];
+    assert_eq!(
+        prompt_turn_line_for_provider(
+            &plain_only,
+            "ship the release notes",
+            0,
+            Some(CliProvider::Codex),
+            None,
+        ),
+        Some(1)
+    );
+    assert_eq!(
+        prompt_turn_line_for_provider(
+            &plain_only,
+            "missing prompt",
+            0,
+            Some(CliProvider::Codex),
+            None,
+        ),
+        None
+    );
+}
+
+#[test]
+fn history_jump_427_extract_prompt_turns_from_screen_opencode_and_grok() {
+    let opencode_lines = vec![
+        "┃ first opencode prompt".to_owned(),
+        "  wrapped continuation".to_owned(),
+        "OpenCode answer line".to_owned(),
+        "┃ 1. Allow bash tool".to_owned(),
+        "┃   ".to_owned(),
+        "┃ second opencode task   12:30".to_owned(),
+        "OpenCode second answer".to_owned(),
+        "┃ composer draft prompt".to_owned(),
+    ];
+    let opencode_turns = extract_prompt_turns_from_screen(&opencode_lines, CliProvider::OpenCode);
+    assert_eq!(
+        opencode_turns,
+        vec![
+            ("first opencode prompt wrapped continuation".to_owned(), 0),
+            ("second opencode task".to_owned(), 5),
+        ]
+    );
+
+    let grok_lines = vec![
+        "❯ first grok prompt".to_owned(),
+        "◆ Thinking".to_owned(),
+        "Here is the answer.".to_owned(),
+        "❯ 2. Skip confirmation".to_owned(),
+        "❯ second grok prompt".to_owned(),
+        "More output".to_owned(),
+        "────────────────────────────────────────".to_owned(),
+        "❯ ".to_owned(),
+    ];
+    let grok_turns = extract_prompt_turns_from_screen(&grok_lines, CliProvider::Grok);
+    assert_eq!(
+        grok_turns,
+        vec![
+            ("first grok prompt".to_owned(), 0),
+            ("second grok prompt".to_owned(), 4),
+        ]
+    );
+}
+
+#[test]
+fn history_jump_427_prompt_jump_indent_legacy_mouse_and_no_key_invariant() {
+    // 1. Gemini stays None (`Look::of(CliProvider::Gemini)` is None).
+    assert!(PromptJump::new(CliProvider::Gemini, &["hello"], Some(0)).is_none());
+
+    // 2. Leading indentation <= 4 spaces matches in Claude & Codex; > 4 spaces is ignored.
+    for (provider, mark) in [(CliProvider::Claude, "❯"), (CliProvider::Codex, "›")] {
+        let mut jump = PromptJump::new(provider, &["indented prompt", "latest"], Some(0)).unwrap();
+        let screen = screen_402(
+            &[
+                "pinned bar".to_owned(),
+                format!("    {mark} indented prompt"),
+                "  answer line".to_owned(),
+                format!(" {mark} latest"),
+                "  status".to_owned(),
+            ],
+            80,
+        );
+        assert!(matches!(
+            jump.next(screen, Duration::ZERO),
+            JumpStep::Landed
+        ));
+
+        // More than 4 leading spaces must NOT match as the user prompt.
+        let mut too_indented =
+            PromptJump::new(provider, &["indented prompt", "latest"], Some(0)).unwrap();
+        let screen_far = screen_402(
+            &[
+                "pinned bar".to_owned(),
+                format!("     {mark} indented prompt"),
+                "  answer line".to_owned(),
+                format!(" {mark} latest"),
+                "  status".to_owned(),
+            ],
+            80,
+        );
+        assert!(!matches!(
+            too_indented.next(screen_far, Duration::ZERO),
+            JumpStep::Landed
+        ));
+    }
+
+    // 3. Legacy non-SGR mouse wheel bytes (`with_sgr(false)`) emit `\x1b[M` and never keys.
+    let assert_mouse_only_legacy = |bytes: &[u8]| {
+        assert!(!bytes.is_empty());
+        assert!(
+            bytes.starts_with(b"\x1b[M"),
+            "legacy mode must emit \\x1b[M mouse reports, got {bytes:?}"
+        );
+        assert!(
+            !bytes.starts_with(b"\x1b[<"),
+            "legacy mode must not emit SGR \\x1b[< bytes"
+        );
+        for forbidden in [b"\x1b[A".as_slice(), b"\x1b[B", b"\x1b[5~", b"\x1b[6~"] {
+            assert!(
+                !bytes.windows(forbidden.len()).any(|w| w == forbidden),
+                "strict no-key invariant violated: {bytes:?}"
+            );
+        }
+    };
+
+    let mut opencode_legacy = PromptJump::new(
+        CliProvider::OpenCode,
+        &["older prompt", "latest prompt"],
+        Some(0),
+    )
+    .unwrap()
+    .with_sgr(false);
+    let end_screen = screen_402(
+        &[
+            "┃ latest prompt".to_owned(),
+            "recent output".to_owned(),
+            "more output".to_owned(),
+            "end".to_owned(),
+        ],
+        80,
+    );
+    match opencode_legacy.next(end_screen, Duration::ZERO) {
+        JumpStep::Wheel(bytes) => assert_mouse_only_legacy(&bytes),
+        other => panic!("expected legacy Wheel step, got {other:?}"),
+    }
+
+    // Claude with a jump-to-bottom button at bottom-right emits legacy `\x1b[M` click bytes.
+    let mut claude_legacy = PromptJump::new(CliProvider::Claude, &["older", "latest"], None)
+        .unwrap()
+        .with_sgr(false);
+    let mid_screen = screen_402(
+        &[
+            "❯ older".to_owned(),
+            "  answer".to_owned(),
+            "                    Jump to bottom (click) ↓".to_owned(),
+        ],
+        80,
+    );
+    match claude_legacy.next(mid_screen, Duration::ZERO) {
+        JumpStep::Click(bytes) => assert_mouse_only_legacy(&bytes),
+        other => panic!("expected legacy Click step, got {other:?}"),
+    }
+}
+
+#[test]
+fn history_jump_427_show_prompt_turn_timeline_and_prompt_sent_hydration() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("history-jump-427");
+        let mut app = test_app(root.join("store.json"));
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.agent = "codex".to_owned();
+        let id = session.id;
+        app.store.sessions.push(session);
+
+        // 1. `record_prompt_turn` deduplicates remote `PromptSent` + hook double-delivery,
+        //    then records a second turn once completed.
+        app.record_prompt_turn(id, "続けて".to_owned());
+        app.record_prompt_turn(id, "続けて".to_owned());
+        assert_eq!(app.session_prompt_turns[&id].len(), 1);
+        app.mark_prompt_turn_completed(id);
+        app.record_prompt_turn(id, "別タスク".to_owned());
+        app.mark_prompt_turn_completed(id);
+        app.record_prompt_turn(id, "続けて".to_owned());
+        assert_eq!(app.session_prompt_turns[&id].len(), 3);
+
+        // 2. Fallback to `session_output` when `pty_terminals.plain_lines` is None.
+        let output = [
+            "banner",
+            "› 続けて",
+            "• first reply",
+            "› 別タスク",
+            "• middle reply",
+            "› 続けて",
+            "• latest reply",
+        ]
+        .join("\n");
+        app.session_output.insert(id, output);
+
+        app.show_prompt_turn(id, 0);
+        assert_eq!(app.active_prompt_turn.get(&id), Some(&1));
+        assert_eq!(
+            app.terminal_search.get(&id).and_then(|s| s.scroll_to),
+            Some(1)
+        );
+
+        app.show_prompt_turn(id, 2);
+        assert_eq!(app.active_prompt_turn.get(&id), Some(&3));
+        assert_eq!(
+            app.terminal_search.get(&id).and_then(|s| s.scroll_to),
+            Some(5)
+        );
+
+        // 3. `ui_prompt_timeline` renders cards and clicking #2 jumps to line 3.
+        let palette = app.store.theme.palette();
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let mut target_pos = None;
+        for pressed in [None, Some(true), Some(false)] {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            if let (Some(pos), Some(pressed)) = (target_pos, pressed) {
+                input.events.push(egui::Event::PointerMoved(pos));
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_prompt_timeline(ui, palette, id);
+                });
+            });
+            let rects = drawn_text_rects(&out, |text| text.contains("#2 ターン"));
+            target_pos = target_pos.or(rects.first().map(egui::Rect::center));
+        }
+        assert!(target_pos.is_some());
+        assert_eq!(app.active_prompt_turn.get(&id), Some(&2));
+        assert_eq!(
+            app.terminal_search.get(&id).and_then(|s| s.scroll_to),
+            Some(3)
+        );
+
+        // 4. Missing prompt in non-empty buffer surfaces lost-prompt notice.
+        app.session_prompt_turns.get_mut(&id).unwrap()[1].prompt = "already trimmed away".into();
+        app.notice = None;
+        app.show_prompt_turn(id, 1);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("この入力は、CLI の画面に残っている会話にありません。")
+        );
+
+        // 5. Live normal-screen pane records `pending_prompt_scroll`.
+        if tool_available("tmux") {
+            let pane =
+                Session381::running("printf '› live first\\nreply\\n› live second\\n'; sleep 5");
+            pane.wait_for("live second");
+            let live_id = Uuid::new_v4();
+            let mut live_session = test_session(live_id, SessionStatus::Active);
+            live_session.agent = "codex".to_owned();
+            live_session.tmux_name = pane.0.clone();
+            app.store.sessions.push(live_session);
+            app.record_prompt_turn(live_id, "live first".to_owned());
+            app.mark_prompt_turn_completed(live_id);
+            app.record_prompt_turn(live_id, "live second".to_owned());
+            assert!(within_381(PATIENCE_381, || app
+                .pty_terminals
+                .attach_live_sync_for_test(live_id, &pane.0, (80, 24))
+                .is_ok()));
+            assert!(within_381(PATIENCE_381, || {
+                app.pty_terminals
+                    .plain_text(live_id)
+                    .is_some_and(|t| t.contains("live second"))
+            }));
+            app.show_prompt_turn(live_id, 0);
+            assert!(app.pending_prompt_scroll.contains_key(&live_id));
+            assert_eq!(app.active_prompt_turn.get(&live_id), Some(&1));
+            app.pty_terminals.shutdown_all();
+        }
+
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn terminal_file_menu_427_file_kind_classification() {
+    let cases = [
+        ("dist/index.html", TerminalFileKind::Html),
+        ("page.HTM", TerminalFileKind::Html),
+        ("doc.xhtml", TerminalFileKind::Html),
+        ("archive.mhtml", TerminalFileKind::Html),
+        ("demo.mp4", TerminalFileKind::Video),
+        ("clip.MOV", TerminalFileKind::Video),
+        ("movie.m4v", TerminalFileKind::Video),
+        ("screen.webm", TerminalFileKind::Video),
+        ("film.mkv", TerminalFileKind::Video),
+        ("raw.avi", TerminalFileKind::Video),
+        ("stream.flv", TerminalFileKind::Video),
+        ("legacy.wmv", TerminalFileKind::Video),
+        // `.ts` and `.mts` must stay TypeScript code, never Video!
+        ("src/app.ts", TerminalFileKind::CodeOrText),
+        ("src/mod.mts", TerminalFileKind::CodeOrText),
+        ("src/Button.tsx", TerminalFileKind::CodeOrText),
+        ("src/main.rs", TerminalFileKind::CodeOrText),
+        ("notes.txt", TerminalFileKind::CodeOrText),
+        (".gitignore", TerminalFileKind::CodeOrText),
+        ("shot.png", TerminalFileKind::Image),
+        ("photo.jpeg", TerminalFileKind::Image),
+        ("anim.gif", TerminalFileKind::Image),
+        ("pic.webp", TerminalFileKind::Image),
+        ("icon.svg", TerminalFileKind::Image),
+        ("phone.heic", TerminalFileKind::Image),
+        ("track.mp3", TerminalFileKind::Audio),
+        ("sound.wav", TerminalFileKind::Audio),
+        ("voice.m4a", TerminalFileKind::Audio),
+        ("lossless.flac", TerminalFileKind::Audio),
+        ("podcast.ogg", TerminalFileKind::Audio),
+        ("spec.pdf", TerminalFileKind::PdfOrDocument),
+        ("slides.pptx", TerminalFileKind::PdfOrDocument),
+        ("sheet.xlsx", TerminalFileKind::PdfOrDocument),
+        ("report.docx", TerminalFileKind::PdfOrDocument),
+        ("README.md", TerminalFileKind::Markdown),
+        ("docs/guide.mdx", TerminalFileKind::Markdown),
+        ("bundle.zip", TerminalFileKind::Other),
+        ("module.wasm", TerminalFileKind::Other),
+    ];
+    for (path, expected) in cases {
+        assert_eq!(
+            terminal_file_kind(Path::new(path)),
+            expected,
+            "wrong TerminalFileKind for {path}"
+        );
+    }
+}
+
+#[test]
+fn terminal_file_menu_427_actions_for_in_project_and_external() {
+    use TerminalPathAction as A;
+
+    let cases: &[(&str, bool, &[TerminalPathAction])] = &[
+        (
+            "dist/report.html",
+            true,
+            &[
+                A::OpenInBrowser,
+                A::OpenInOperon,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
+        ),
+        (
+            "/tmp/external.html",
+            false,
+            &[
+                A::OpenInBrowser,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
+        ),
+        (
+            "demo.mp4",
+            true,
+            &[A::PlayVideo, A::RevealInFinder, A::CopyPath],
+        ),
+        (
+            "/tmp/demo.mp4",
+            false,
+            &[A::PlayVideo, A::RevealInFinder, A::CopyPath],
+        ),
+        (
+            "voice.mp3",
+            true,
+            &[A::PlayAudio, A::RevealInFinder, A::CopyPath],
+        ),
+        (
+            "shot.png",
+            true,
+            &[
+                A::PreviewInOperon,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
+        ),
+        (
+            "/tmp/shot.png",
+            false,
+            &[A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+        ),
+        (
+            "diagram.svg",
+            true,
+            &[
+                A::OpenWithDefaultApp,
+                A::OpenInOperon,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
+        ),
+        (
+            "/tmp/diagram.svg",
+            false,
+            &[A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+        ),
+        (
+            "manual.pdf",
+            true,
+            &[A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+        ),
+        (
+            "README.md",
+            true,
+            &[
+                A::PreviewInOperon,
+                A::OpenInOperon,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
+        ),
+        (
+            "/tmp/README.md",
+            false,
+            &[A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+        ),
+        (
+            "src/app.ts",
+            true,
+            &[
+                A::OpenInOperon,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
+        ),
+        (
+            "/tmp/app.ts",
+            false,
+            &[A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+        ),
+        (
+            "archive.zip",
+            true,
+            &[A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+        ),
+    ];
+
+    for &(path, in_project, expected) in cases {
+        let actions = terminal_path_actions_for(Path::new(path), in_project);
+        assert_eq!(
+            actions.as_slice(),
+            expected,
+            "unexpected actions for {path} (in_project={in_project})"
+        );
+        if !in_project {
+            assert!(!actions.contains(&A::OpenInOperon));
+            assert!(!actions.contains(&A::PreviewInOperon));
+        }
+    }
+}
+
+#[test]
+fn terminal_file_menu_427_localized_labels_and_clear_menu_hygiene() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        assert_eq!(
+            TerminalPathAction::OpenInBrowser.label(TerminalFileKind::Html),
+            "ブラウザで開く"
+        );
+        assert_eq!(
+            TerminalPathAction::PlayVideo.label(TerminalFileKind::Video),
+            "動画ソフトで再生"
+        );
+        assert_eq!(
+            TerminalPathAction::PlayAudio.label(TerminalFileKind::Audio),
+            "オーディオプレーヤーで再生"
+        );
+        assert_eq!(
+            TerminalPathAction::PreviewInOperon.label(TerminalFileKind::Markdown),
+            "Operon でプレビュー"
+        );
+        assert_eq!(
+            TerminalPathAction::OpenInOperon.label(TerminalFileKind::Markdown),
+            "Operon で編集"
+        );
+        assert_eq!(
+            TerminalPathAction::OpenInOperon.label(TerminalFileKind::CodeOrText),
+            "Operon で開く"
+        );
+
+        let (root, project_path, mut app, _project, session_id) =
+            terminal_293_fixture("t427-menu-ui");
+        fs::write(project_path.join("report.html"), "<h1>Hi</h1>\n").unwrap();
+        fs::write(project_path.join("README.md"), "# Readme\n").unwrap();
+
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Path {
+                path: "report.html".into(),
+                line: Some(12),
+            },
+            Some(egui::pos2(150.0, 180.0)),
+        );
+        assert_eq!(app.terminal_path_menu_line, Some(12));
+        assert!(app.terminal_path_menu_just_opened);
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let mut run_menu_frame = || {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.ui_terminal_path_menu(ui, session_id);
+                    });
+                },
+            )
+        };
+        let _ = run_menu_frame();
+        let output = run_menu_frame();
+        assert!(!drawn_text_rects(&output, |t| t.contains("ブラウザで開く")).is_empty());
+        assert!(!drawn_text_rects(&output, |t| t.contains("HTML")).is_empty());
+        assert!(!drawn_text_rects(&output, |t| t.contains("report.html:12")).is_empty());
+
+        app.clear_terminal_path_menu();
+        assert_eq!(app.terminal_path_menu, None);
+        assert_eq!(app.terminal_path_menu_at, None);
+        assert_eq!(app.terminal_path_menu_line, None);
+        assert!(!app.terminal_path_menu_just_opened);
+
+        // PreviewInOperon opens Markdown in Preview mode; OpenInOperon opens in Edit mode at line.
+        app.apply_terminal_path_action(
+            &ctx,
+            session_id,
+            &project_path.join("README.md"),
+            TerminalPathAction::PreviewInOperon,
+        );
+        assert_eq!(app.editor_view, EditorView::Preview);
+
+        app.terminal_path_menu_line = Some(1);
+        app.apply_terminal_path_action(
+            &ctx,
+            session_id,
+            &project_path.join("src/lib.rs"),
+            TerminalPathAction::OpenInOperon,
+        );
+        assert_eq!(app.editor_view, EditorView::Edit);
+        assert_eq!(
+            app.active_document.as_ref().map(|d| d.path.clone()),
+            Some(PathBuf::from("src/lib.rs"))
+        );
+
+        fs::remove_dir_all(&root).ok();
+    });
+
+    crate::i18n::with_test_language(Language::En, || {
+        assert_eq!(
+            TerminalPathAction::OpenInBrowser.label(TerminalFileKind::Html),
+            "Open in browser"
+        );
+        assert_eq!(
+            TerminalPathAction::PlayVideo.label(TerminalFileKind::Video),
+            "Play in video player"
+        );
+        assert_eq!(
+            TerminalPathAction::PlayAudio.label(TerminalFileKind::Audio),
+            "Play in audio player"
+        );
+        assert_eq!(
+            TerminalPathAction::PreviewInOperon.label(TerminalFileKind::Image),
+            "Preview in Operon"
+        );
+    });
+}
+
+struct PathGridPane427 {
+    ctx: egui::Context,
+    engine: TerminalEngine,
+    cache: TerminalGridRenderCache,
+    tracker: TerminalClickTracker,
+    resolved: HashMap<String, Option<PathBuf>>,
+    grid: egui::Rect,
+    cell: egui::Vec2,
+    tracks: bool,
+    has_focus: bool,
+    time: f64,
+    step: f64,
+    modifiers: egui::Modifiers,
+}
+
+impl PathGridPane427 {
+    fn new(line: &str, path_key: &str, resolved_path: PathBuf, tracks: bool) -> Self {
+        let mut engine = TerminalEngine::new(50, 6, 5_000, false);
+        engine.feed(line.as_bytes());
+        if tracks {
+            engine.feed(ALL_MOTION_403.as_bytes());
+        }
+        let mut resolved = HashMap::new();
+        resolved.insert(path_key.to_owned(), Some(resolved_path));
+        let mut pane = Self {
+            ctx: terminal_grid_context(),
+            engine,
+            cache: TerminalGridRenderCache::default(),
+            tracker: TerminalClickTracker::default(),
+            resolved,
+            grid: egui::Rect::NOTHING,
+            cell: egui::Vec2::ZERO,
+            tracks,
+            has_focus: true,
+            time: 0.0,
+            step: 1.0 / 60.0,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pane.settle();
+        pane
+    }
+
+    fn settle(&mut self) {
+        self.tracker.forget_last_press();
+        self.time += 1.0;
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn at(&self, column: usize, row: f32) -> egui::Pos2 {
+        self.grid.min
+            + egui::vec2(
+                (column as f32 + 0.25) * self.cell.x,
+                (row + 0.5) * self.cell.y,
+            )
+    }
+
+    fn button(&self, pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: self.modifiers,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> TerminalGridInteractionOutcome {
+        self.time += self.step;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 500.0),
+            )),
+            time: Some(self.time),
+            predicted_dt: self.step as f32,
+            events: [vec![egui::Event::ModifiersChanged(self.modifiers)], events].concat(),
+            ..Default::default()
+        };
+        let palette = AppTheme::default().palette();
+        let ctx = self.ctx.clone();
+        let mut outcome = None;
+        let _ = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(100.0);
+                let cell = terminal_cell_size(ui);
+                let paint = paint_terminal_grid(
+                    ui,
+                    &self.engine,
+                    egui::vec2(600.0, 6.0 * cell.y),
+                    0.0,
+                    cell,
+                    true,
+                    true,
+                    "",
+                    TerminalSearchOverlay {
+                        matches: &[],
+                        current: None,
+                        scroll_to: None,
+                        palette,
+                    },
+                    &mut TerminalLinkOverlay {
+                        resolved: &self.resolved,
+                        unresolved: &mut Vec::new(),
+                        palette,
+                        raw_output: None,
+                    },
+                    AppTheme::default(),
+                    &mut self.cache,
+                    palette,
+                );
+                (self.grid, self.cell) = (paint.grid_rect, cell);
+                let id = egui::Id::unique("pane-427-path");
+                let response = ui.interact(paint.shown, id, egui::Sense::click_and_drag());
+                outcome = Some(handle_terminal_grid_interaction(
+                    ui,
+                    &response,
+                    id.with("scrollbar"),
+                    &paint,
+                    cell,
+                    &mut self.engine,
+                    &mut self.tracker,
+                    self.modifiers,
+                    self.modifiers.alt || self.modifiers.command,
+                    self.has_focus,
+                    None,
+                    self.tracks,
+                ));
+            });
+        });
+        outcome.expect("the pane is drawn")
+    }
+}
+
+#[test]
+fn terminal_file_menu_427_grid_interaction_single_double_cmd_and_mouse_program() {
+    let resolved_file = PathBuf::from("/tmp/project-427/src/lib.rs");
+
+    // 1. Plain single primary click on a resolved path opens `open_path_menu` and focuses.
+    let mut pane = PathGridPane427::new(
+        "open src/lib.rs:12 now",
+        "src/lib.rs",
+        resolved_file.clone(),
+        false,
+    );
+    pane.has_focus = false;
+    let on_path = pane.at(10, 0.0); // over "lib" in "src/lib.rs:12"
+    pane.frame(vec![egui::Event::PointerMoved(on_path)]);
+    let down = pane.frame(vec![pane.button(on_path, true)]);
+    let up = pane.frame(vec![pane.button(on_path, false)]);
+    assert!(down.should_focus || up.should_focus);
+    assert!(
+        matches!(
+            up.open_path_menu,
+            Some((
+                TerminalTargetKind::Path { ref path, line: Some(12) },
+                _,
+            )) if path == "src/lib.rs"
+        ),
+        "single plain click on resolved path must set open_path_menu"
+    );
+    assert_eq!(up.open_target, None);
+
+    // 2. Rapid double-click on the same resolved path selects the word instead of opening menu.
+    pane.has_focus = true;
+    pane.frame(vec![pane.button(on_path, true)]);
+    let dbl_up = pane.frame(vec![pane.button(on_path, false)]);
+    assert!(
+        dbl_up.open_path_menu.is_none(),
+        "double-click must NOT open path menu"
+    );
+    assert!(pane
+        .engine
+        .selected_text()
+        .is_some_and(|text| text.contains("lib")));
+
+    // 3. Cmd-click opens `open_target` directly instead of `open_path_menu`.
+    pane.settle();
+    pane.modifiers = egui::Modifiers::COMMAND;
+    pane.frame(vec![egui::Event::PointerMoved(on_path)]);
+    pane.frame(vec![pane.button(on_path, true)]);
+    let cmd_up = pane.frame(vec![pane.button(on_path, false)]);
+    assert_eq!(
+        cmd_up.open_target,
+        Some(TerminalTargetKind::Path {
+            path: "src/lib.rs".to_owned(),
+            line: Some(12),
+        })
+    );
+    assert!(cmd_up.open_path_menu.is_none());
+
+    // 4. Program tracking mouse: plain click on resolved path uses `Press::Undecided`
+    //    (does NOT leak `\x1b[<0;...M`), while drag promotes to `Press::Program`.
+    let mut mouse_pane = PathGridPane427::new(
+        "open src/lib.rs:12 now\r\nrow 1\r\nrow 2",
+        "src/lib.rs",
+        resolved_file,
+        true,
+    );
+    let link_pos = mouse_pane.at(10, 0.0);
+    mouse_pane.frame(vec![egui::Event::PointerMoved(link_pos)]);
+    let p_down = mouse_pane.frame(vec![mouse_pane.button(link_pos, true)]);
+    let p_up = mouse_pane.frame(vec![mouse_pane.button(link_pos, false)]);
+    assert_eq!(p_down.reports, "", "press on path must be Press::Undecided");
+    assert_eq!(
+        p_up.reports, "",
+        "plain click on path must not leak mouse report to CLI"
+    );
+    assert!(p_up.open_path_menu.is_some());
+
+    mouse_pane.settle();
+    let drag_end = mouse_pane.at(18, 2.0);
+    mouse_pane.frame(vec![egui::Event::PointerMoved(link_pos)]);
+    let d_down = mouse_pane.frame(vec![mouse_pane.button(link_pos, true)]);
+    let d_move = mouse_pane.frame(vec![egui::Event::PointerMoved(drag_end)]);
+    let d_up = mouse_pane.frame(vec![mouse_pane.button(drag_end, false)]);
+    assert_eq!(d_down.reports, "");
+    assert!(
+        d_move.reports.contains("\x1b[<0;") && d_move.reports.contains("\x1b[<32;"),
+        "drag starting on path must promote Press::Undecided -> Press::Program: {:?}",
+        d_move.reports
+    );
+    assert!(d_up.reports.contains("\x1b[<0;") && d_up.reports.ends_with('m'));
+    assert!(d_up.open_path_menu.is_none());
+}
+
+#[test]
+fn remote_file_427_protocol_serde_and_readonly_permission() {
+    use crate::remote::protocol::{
+        check_command_permission, RemoteCommand, RemoteEvent, RemoteFileEntry,
+    };
+
+    let sid = Uuid::new_v4();
+    let cmds = [
+        RemoteCommand::ReadRemoteFile {
+            request_id: "rf-1".to_owned(),
+            session_id: sid,
+            path: "src/main.rs".to_owned(),
+            offset: 1024,
+            max_bytes: Some(8192),
+        },
+        RemoteCommand::ListSessionFiles {
+            request_id: "lf-1".to_owned(),
+            session_id: sid,
+            query: Some("main".to_owned()),
+        },
+    ];
+    for cmd in &cmds {
+        let json = serde_json::to_string(cmd).unwrap();
+        let parsed: RemoteCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.action_name(), cmd.action_name());
+        assert_eq!(parsed.target_session_id(), Some(sid));
+        for mode in [
+            RemotePermissionMode::ReadOnly,
+            RemotePermissionMode::ChatAndApprove,
+            RemotePermissionMode::FullControl,
+        ] {
+            assert!(
+                check_command_permission(mode, cmd).is_ok(),
+                "{:?} must be allowed in {mode:?}",
+                cmd.action_name()
+            );
+        }
+    }
+
+    let chunk = RemoteEvent::RemoteFileChunk {
+        request_id: "rf-1".to_owned(),
+        session_id: sid,
+        path: "src/main.rs".to_owned(),
+        name: "main.rs".to_owned(),
+        file_kind: "code".to_owned(),
+        mime_type: "text/plain; charset=utf-8".to_owned(),
+        total_bytes: 2048,
+        offset: 0,
+        next_offset: Some(1024),
+        is_text: true,
+        text: Some("fn main() {}\n".to_owned()),
+        data_b64: None,
+        truncated: false,
+    };
+    let chunk_rt: RemoteEvent =
+        serde_json::from_str(&serde_json::to_string(&chunk).unwrap()).unwrap();
+    assert!(matches!(
+        chunk_rt,
+        RemoteEvent::RemoteFileChunk {
+            next_offset: Some(1024),
+            is_text: true,
+            ..
+        }
+    ));
+
+    let listing = RemoteEvent::SessionFiles {
+        request_id: "lf-1".to_owned(),
+        session_id: sid,
+        files: vec![RemoteFileEntry {
+            path: "src/main.rs".to_owned(),
+            file_kind: "code".to_owned(),
+            size_bytes: Some(128),
+        }],
+        truncated: true,
+    };
+    let list_rt: RemoteEvent =
+        serde_json::from_str(&serde_json::to_string(&listing).unwrap()).unwrap();
+    assert!(matches!(
+        list_rt,
+        RemoteEvent::SessionFiles {
+            truncated: true,
+            ref files,
+            ..
+        } if files.len() == 1 && files[0].path == "src/main.rs"
+    ));
+}
+
+#[test]
+fn remote_file_427_host_rejects_traversal_external_and_symlinks() {
+    use crate::remote::bridge::{execute_remote_command, LiveRemoteTargetHost};
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+
+    let root = temporary_directory("remote-file-427-sec");
+    let workspace = root.join("workspace");
+    let outside = root.join("outside");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(workspace.join("ok.txt"), "ok\n").unwrap();
+    let outside_file = outside.join("secret.txt");
+    fs::write(&outside_file, "outside secret\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_file, workspace.join("escape-link.txt")).unwrap();
+
+    let sid = Uuid::new_v4();
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "work".to_owned(),
+        agent: "claude".to_owned(),
+        folder: workspace.clone(),
+        tmux_name: "op-test-rf".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let layout = RemoteLayout::default();
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut host = LiveRemoteTargetHost;
+
+    let mut forbidden_paths = vec![
+        "../outside/secret.txt".to_owned(),
+        "sub/../../outside/secret.txt".to_owned(),
+        "ok\0.txt".to_owned(),
+        outside_file.to_string_lossy().into_owned(),
+    ];
+    if cfg!(unix) {
+        forbidden_paths.push("escape-link.txt".to_owned());
+    }
+
+    for bad_path in forbidden_paths {
+        let cmd = RemoteCommand::ReadRemoteFile {
+            request_id: "bad-1".to_owned(),
+            session_id: sid,
+            path: bad_path.clone(),
+            offset: 0,
+            max_bytes: None,
+        };
+        let (events, audit) = execute_remote_command(
+            &cmd,
+            RemotePermissionMode::ReadOnly,
+            &snapshot,
+            &layout,
+            "c1",
+            "iPhone",
+            &mut subs,
+            &mut fps,
+            &mut host,
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                RemoteEvent::CommandResult {
+                    ok: false,
+                    code: Some(code),
+                    ..
+                } if code == "FORBIDDEN_PATH"
+            )),
+            "path {bad_path:?} must be refused with FORBIDDEN_PATH, got {events:?}"
+        );
+        let entry = audit.expect("refusal must emit an audit entry");
+        assert!(!entry.allowed);
+        assert_eq!(entry.action, "read_remote_file");
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_file_427_host_blocks_sensitive_files_and_symlinks_on_read_and_list() {
+    use crate::remote::bridge::{execute_remote_command, LiveRemoteTargetHost};
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+
+    let root = temporary_directory("remote-file-427-sens");
+    let workspace = root.join("workspace");
+    fs::create_dir_all(workspace.join(".git")).unwrap();
+    fs::create_dir_all(workspace.join("certs")).unwrap();
+    fs::create_dir_all(workspace.join("src")).unwrap();
+    fs::write(workspace.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(workspace.join("index.html"), "<h1>ok</h1>\n").unwrap();
+
+    let sensitive_rel = [
+        ".env",
+        ".env.local",
+        ".envrc",
+        ".git/config",
+        "certs/server.pem",
+        "certs/private.key",
+        "id_rsa",
+        "credentials.json",
+    ];
+    for rel in sensitive_rel {
+        fs::write(workspace.join(rel), "SECRET=1\n").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(workspace.join(".env"), workspace.join("public_link.txt")).unwrap();
+
+    let sid = Uuid::new_v4();
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "work".to_owned(),
+        agent: "codex".to_owned(),
+        folder: workspace,
+        tmux_name: "op-test-sens".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let layout = RemoteLayout::default();
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut host = LiveRemoteTargetHost;
+
+    let mut to_block: Vec<&str> = sensitive_rel.to_vec();
+    if cfg!(unix) {
+        to_block.push("public_link.txt");
+    }
+    for rel in to_block {
+        let cmd = RemoteCommand::ReadRemoteFile {
+            request_id: "sens".to_owned(),
+            session_id: sid,
+            path: rel.to_owned(),
+            offset: 0,
+            max_bytes: None,
+        };
+        let (events, audit) = execute_remote_command(
+            &cmd,
+            RemotePermissionMode::ReadOnly,
+            &snapshot,
+            &layout,
+            "c1",
+            "iPhone",
+            &mut subs,
+            &mut fps,
+            &mut host,
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                RemoteEvent::CommandResult {
+                    ok: false,
+                    code: Some(code),
+                    ..
+                } if code == "FORBIDDEN_PATH"
+            )),
+            "sensitive file {rel} must be rejected with FORBIDDEN_PATH"
+        );
+        assert!(audit.is_some_and(|a| !a.allowed));
+    }
+
+    let list_cmd = RemoteCommand::ListSessionFiles {
+        request_id: "list-sens".to_owned(),
+        session_id: sid,
+        query: None,
+    };
+    let (events, _) = execute_remote_command(
+        &list_cmd,
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &layout,
+        "c1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    let listed_paths: Vec<String> = match &events[0] {
+        RemoteEvent::SessionFiles { files, .. } => {
+            files.iter().map(|entry| entry.path.clone()).collect()
+        }
+        other => panic!("expected SessionFiles, got {other:?}"),
+    };
+    assert!(listed_paths.contains(&"src/main.rs".to_owned()));
+    assert!(listed_paths.contains(&"index.html".to_owned()));
+    for blocked in [
+        ".env",
+        ".env.local",
+        ".envrc",
+        ".git/config",
+        "certs/server.pem",
+        "certs/private.key",
+        "id_rsa",
+        "credentials.json",
+        "public_link.txt",
+    ] {
+        assert!(
+            !listed_paths.iter().any(|p| p == blocked),
+            "sensitive file {blocked} must be excluded from list_session_files: {listed_paths:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_file_427_host_redacts_secrets_across_chunks_and_preserves_utf8_boundaries() {
+    use crate::remote::bridge::{
+        execute_remote_command, LiveRemoteTargetHost, REMOTE_FILE_CHUNK_BYTES,
+    };
+    use crate::remote::protocol::{
+        RemoteCommand, RemoteEvent, RemoteLayout, REMOTE_MAX_FRAME_BYTES, REMOTE_MAX_SNAPSHOT_BYTES,
+    };
+
+    let root = temporary_directory("remote-file-427-utf8");
+    let workspace = root.join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+
+    // Craft a ~36 KiB UTF-8 document where a PEM private key straddles the
+    // 24 KiB raw boundary and multi-byte Japanese text straddles chunk 0's end.
+    let mut content = String::new();
+    let line = "日本語ログ行: 処理を確認中\n";
+    while content.len() + line.len() <= REMOTE_FILE_CHUNK_BYTES - 20 {
+        content.push_str(line);
+    }
+    while content.len() < REMOTE_FILE_CHUNK_BYTES - 20 {
+        content.push('a');
+    }
+    content.push_str("-----BEGIN RSA PRIVATE KEY-----\n");
+    content.push_str("MIIEpAIBAAKCAQEAtokenAcrossBoundary1234567890\n");
+    content.push_str("MIIEpAIBAAKCAQEAsecondLineAcrossBoundaryabcdef\n");
+    content.push_str("-----END RSA PRIVATE KEY-----\n");
+    content.push_str("API=sk-or-v1-1234567890abcdef123456\n");
+    content.push_str(&"あいうえお".repeat(1200));
+    fs::write(workspace.join("notes.md"), &content).unwrap();
+
+    let sid = Uuid::new_v4();
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "work".to_owned(),
+        agent: "claude".to_owned(),
+        folder: workspace,
+        tmux_name: "op-test-utf8".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let layout = RemoteLayout::default();
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut host = LiveRemoteTargetHost;
+
+    let mut offset = 0u64;
+    let mut reassembled = String::new();
+    let mut chunk_count = 0usize;
+    loop {
+        let cmd = RemoteCommand::ReadRemoteFile {
+            request_id: format!("chunk-{chunk_count}"),
+            session_id: sid,
+            path: "notes.md".to_owned(),
+            offset,
+            max_bytes: None,
+        };
+        let (events, audit) = execute_remote_command(
+            &cmd,
+            RemotePermissionMode::ReadOnly,
+            &snapshot,
+            &layout,
+            "c1",
+            "iPhone",
+            &mut subs,
+            &mut fps,
+            &mut host,
+        );
+        if chunk_count == 0 {
+            let entry = audit.expect("initial read must emit audit entry");
+            assert!(entry.allowed);
+            assert_eq!(entry.action, "read_remote_file");
+        } else {
+            assert!(
+                audit.is_none(),
+                "continuation chunk must not emit audit spam"
+            );
+        }
+        assert_eq!(events.len(), 1);
+        let serialized_len = serde_json::to_string(&events[0]).unwrap().len();
+        assert!(serialized_len <= REMOTE_MAX_SNAPSHOT_BYTES);
+        assert!(serialized_len < REMOTE_MAX_FRAME_BYTES);
+        match &events[0] {
+            RemoteEvent::RemoteFileChunk {
+                file_kind,
+                is_text,
+                text,
+                next_offset,
+                ..
+            } => {
+                assert_eq!(file_kind, "markdown");
+                assert!(*is_text);
+                reassembled.push_str(text.as_deref().unwrap());
+                chunk_count += 1;
+                if let Some(next) = next_offset {
+                    assert!(*next > offset);
+                    offset = *next;
+                } else {
+                    break;
+                }
+            }
+            other => panic!("expected RemoteFileChunk, got {other:?}"),
+        }
+    }
+
+    assert!(
+        chunk_count >= 2,
+        "expected multi-chunk read, got {chunk_count}"
+    );
+    assert!(reassembled.contains("日本語ログ行: 処理を確認中"));
+    assert!(reassembled.contains("[REDACTED_PRIVATE_KEY]"));
+    assert!(!reassembled.contains("tokenAcrossBoundary1234567890"));
+    assert!(!reassembled.contains("secondLineAcrossBoundaryabcdef"));
+    assert!(!reassembled.contains("sk-or-v1-1234567890abcdef123456"));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_file_427_host_binary_chunks_and_list_cap() {
+    use crate::remote::bridge::{
+        execute_remote_command, LiveRemoteTargetHost, REMOTE_FILE_CHUNK_BYTES,
+        REMOTE_SESSION_FILES_LIMIT,
+    };
+    use crate::remote::protocol::{
+        RemoteCommand, RemoteEvent, RemoteLayout, REMOTE_MAX_FRAME_BYTES,
+    };
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let root = temporary_directory("remote-file-427-bin");
+    let workspace = root.join("workspace");
+    fs::create_dir_all(workspace.join("files")).unwrap();
+
+    // 1. Multi-chunk binary video file (> 24 KiB) round-trips byte-for-byte.
+    let raw_video: Vec<u8> = (0..(REMOTE_FILE_CHUNK_BYTES + 4096))
+        .map(|i| ((i * 31 + 7) & 0xff) as u8)
+        .collect();
+    fs::write(workspace.join("demo.mp4"), &raw_video).unwrap();
+
+    // 2. Populate > REMOTE_SESSION_FILES_LIMIT files to verify cap & truncated flag.
+    for idx in 0..(REMOTE_SESSION_FILES_LIMIT + 15) {
+        fs::write(
+            workspace.join(format!("files/f_{idx:03}.txt")),
+            format!("{idx}"),
+        )
+        .unwrap();
+    }
+
+    let sid = Uuid::new_v4();
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "work".to_owned(),
+        agent: "claude".to_owned(),
+        folder: workspace,
+        tmux_name: "op-test-bin".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let layout = RemoteLayout::default();
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut host = LiveRemoteTargetHost;
+
+    let mut offset = 0u64;
+    let mut decoded_video = Vec::new();
+    let mut chunks = 0usize;
+    loop {
+        let cmd = RemoteCommand::ReadRemoteFile {
+            request_id: format!("bin-{chunks}"),
+            session_id: sid,
+            path: "demo.mp4".to_owned(),
+            offset,
+            max_bytes: None,
+        };
+        let (events, _) = execute_remote_command(
+            &cmd,
+            RemotePermissionMode::ReadOnly,
+            &snapshot,
+            &layout,
+            "c1",
+            "iPhone",
+            &mut subs,
+            &mut fps,
+            &mut host,
+        );
+        assert!(serde_json::to_string(&events[0]).unwrap().len() < REMOTE_MAX_FRAME_BYTES);
+        match &events[0] {
+            RemoteEvent::RemoteFileChunk {
+                file_kind,
+                mime_type,
+                is_text,
+                data_b64,
+                next_offset,
+                total_bytes,
+                ..
+            } => {
+                assert_eq!(file_kind, "video");
+                assert_eq!(mime_type, "video/mp4");
+                assert!(!is_text);
+                assert_eq!(*total_bytes, raw_video.len() as u64);
+                let part = STANDARD.decode(data_b64.as_deref().unwrap()).unwrap();
+                decoded_video.extend_from_slice(&part);
+                chunks += 1;
+                if let Some(next) = next_offset {
+                    offset = *next;
+                } else {
+                    break;
+                }
+            }
+            other => panic!("expected binary RemoteFileChunk, got {other:?}"),
+        }
+    }
+    assert!(chunks >= 2);
+    assert_eq!(decoded_video, raw_video);
+
+    let list_cmd = RemoteCommand::ListSessionFiles {
+        request_id: "list-cap".to_owned(),
+        session_id: sid,
+        query: None,
+    };
+    let (events, _) = execute_remote_command(
+        &list_cmd,
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &layout,
+        "c1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    assert!(serde_json::to_string(&events[0]).unwrap().len() < REMOTE_MAX_FRAME_BYTES);
+    match &events[0] {
+        RemoteEvent::SessionFiles {
+            files, truncated, ..
+        } => {
+            assert_eq!(files.len(), REMOTE_SESSION_FILES_LIMIT);
+            assert!(*truncated);
+        }
+        other => panic!("expected SessionFiles, got {other:?}"),
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn history_jump_427_record_prompt_turn_dedup_long_and_line_advance() {
+    let root = temporary_directory("history-jump-427-long-dedup");
+    let mut app = test_app(root.join("store.json"));
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.agent = "codex".to_owned();
+    let id = session.id;
+    app.store.sessions.push(session);
+
+    let long_prompt = format!(
+        "{} extra_tail_beyond_limit",
+        "p".repeat(PROMPT_TURN_CHARS + 16)
+    );
+    app.set_session_output(id, "out 1\nout 2".to_owned(), None);
+    assert_eq!(app.terminal_total_lines(id), 2);
+    app.record_remote_prompt_turn(id, long_prompt.clone());
+    assert_eq!(app.session_prompt_turns[&id].len(), 1);
+    assert_eq!(app.session_prompt_turns[&id][0].line, 2);
+
+    // Advance terminal output by 2 lines and deliver the same prompt via
+    // `UserPromptSubmit` hook after PTY echo: deduped and updated to line 4.
+    app.set_session_output(id, "out 1\nout 2\nout 3\nout 4".to_owned(), None);
+    assert_eq!(app.terminal_total_lines(id), 4);
+    app.record_prompt_turn(id, long_prompt.clone());
+    assert_eq!(app.session_prompt_turns[&id].len(), 1);
+    assert_eq!(app.session_prompt_turns[&id][0].line, 4);
+
+    // Advance output to 6 lines and call `record_prompt_turn` a second time
+    // without a pending remote prompt: records turn 2 at line 6.
+    app.set_session_output(
+        id,
+        "out 1\nout 2\nout 3\nout 4\nout 5\nout 6".to_owned(),
+        None,
+    );
+    assert_eq!(app.terminal_total_lines(id), 6);
+    app.record_prompt_turn(id, long_prompt);
+    assert_eq!(app.session_prompt_turns[&id].len(), 2);
+    assert_eq!(app.session_prompt_turns[&id][1].line, 6);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn history_jump_427_extract_prompt_turns_box_bordered_continuation() {
+    let lines = vec![
+        "│ ❯ multi line prompt".to_owned(),
+        "│   wrapped tail".to_owned(),
+        "╰──────────────────".to_owned(),
+        "⏺ answer".to_owned(),
+        "❯ ".to_owned(),
+    ];
+    let turns = extract_prompt_turns_from_screen(&lines, CliProvider::Claude);
+    assert_eq!(
+        turns,
+        vec![("multi line prompt wrapped tail".to_owned(), 0)]
+    );
+}
+
+#[test]
+fn history_jump_427_finish_prompt_turns_hydrated_ignores_closed_session() {
+    let root = temporary_directory("history-jump-427-closed-hydrate");
+    let mut app = test_app(root.join("store.json"));
+    let missing_id = Uuid::new_v4();
+    app.background_tasks
+        .insert(BackgroundKey::PromptTurnsHydrate(missing_id));
+
+    app.finish_prompt_turns_hydrated(
+        missing_id,
+        Some(root.join("missing.jsonl")),
+        Some(128),
+        None,
+        Some(vec!["stale prompt".to_owned()]),
+    );
+
+    assert!(!app
+        .background_tasks
+        .contains(&BackgroundKey::PromptTurnsHydrate(missing_id)));
+    assert!(!app.session_prompt_turns.contains_key(&missing_id));
+    assert!(!app.prompt_hydration_stamps.contains_key(&missing_id));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remote_file_427_host_redacts_secrets_in_non_utf8_text_file() {
+    use crate::remote::bridge::{execute_remote_command, LiveRemoteTargetHost};
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+
+    let root = temporary_directory("remote-file-427-nonutf8");
+    let workspace = root.join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+
+    let mut raw = b"log start\n".to_vec();
+    raw.push(0xff);
+    raw.extend_from_slice(b" broken bytes\nAPI=sk-ant-api03-secretvalue1234567890abcdef\n");
+    fs::write(workspace.join("debug.log"), &raw).unwrap();
+
+    let sid = Uuid::new_v4();
+    let app = test_app(root.join("store.json"));
+    let mut snapshot = app.agent_snapshot(crate::now());
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: sid,
+        project_id: Uuid::new_v4(),
+        name: "work".to_owned(),
+        agent: "claude".to_owned(),
+        folder: workspace,
+        tmux_name: "op-test-nonutf8".to_owned(),
+        branch: Some("main".to_owned()),
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let layout = RemoteLayout::default();
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut host = LiveRemoteTargetHost;
+
+    let cmd = RemoteCommand::ReadRemoteFile {
+        request_id: "nonutf8-1".to_owned(),
+        session_id: sid,
+        path: "debug.log".to_owned(),
+        offset: 0,
+        max_bytes: None,
+    };
+    let (events, audit) = execute_remote_command(
+        &cmd,
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &layout,
+        "c1",
+        "iPhone",
+        &mut subs,
+        &mut fps,
+        &mut host,
+    );
+    assert!(audit.is_some_and(|a| a.allowed));
+    match &events[0] {
+        RemoteEvent::RemoteFileChunk {
+            is_text,
+            text,
+            data_b64,
+            ..
+        } => {
+            assert!(
+                *is_text,
+                "non-UTF-8 .log must still use text redaction path"
+            );
+            assert!(data_b64.is_none(), "must not leak raw bytes via data_b64");
+            let body = text.as_deref().unwrap();
+            assert!(body.contains("log start"));
+            assert!(!body.contains("sk-ant-api03-secretvalue1234567890abcdef"));
+            assert!(body.contains("[REDACTED]"));
+        }
+        other => panic!("expected RemoteFileChunk, got {other:?}"),
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn history_jump_427_probe_inner_mouse_does_not_starve_history_sync() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("history-jump-427-nonstarve");
+    let pane = Session381::running("printf 'line 1\\nline 2\\n'; sleep 5");
+    pane.wait_for("line 2");
+    let mut app = test_app(root.join("store.json"));
+    let live_id = Uuid::new_v4();
+    let mut session = test_session(live_id, SessionStatus::Active);
+    session.agent = "codex".to_owned();
+    session.tmux_name = pane.0.clone();
+    app.store.sessions.push(session);
+    assert!(within_381(PATIENCE_381, || app
+        .pty_terminals
+        .attach_live_sync_for_test(live_id, &pane.0, (80, 24))
+        .is_ok()));
+
+    let seq_before = app
+        .pty_terminals
+        .history_sync_epoch(live_id)
+        .history_sync_seq;
+    let _ = app.pty_terminals.probe_inner_mouse(live_id);
+    app.pty_terminals.maybe_sync_history(live_id, true);
+    assert!(within_381(PATIENCE_381, || {
+        let _ = app.pty_terminals.probe_inner_mouse(live_id);
+        let ep = app.pty_terminals.history_sync_epoch(live_id);
+        ep.history_sync_seq > seq_before && !ep.history_syncing
+    }));
+
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn terminal_file_menu_427_default_browser_bundle_id_parsing() {
+    let https_and_http = r#"{
+      "LSHandlers": [
+        { "LSHandlerURLScheme": "http", "LSHandlerRoleAll": "org.mozilla.firefox" },
+        { "LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.apple.Safari" },
+        { "LSHandlerURLScheme": "HTTPS", "LSHandlerRoleAll": "  com.google.chrome  " },
+        { "LSHandlerURLScheme": "mailto", "LSHandlerRoleAll": "com.apple.mail" },
+        { "LSHandlerURLScheme": "https", "LSHandlerRoleAll": "   " }
+      ]
+    }"#;
+    assert_eq!(
+        crate::sys::parse_default_browser_bundle_id(https_and_http),
+        Some("com.google.chrome".to_owned())
+    );
+
+    let http_only = r#"{
+      "LSHandlers": [
+        { "LSHandlerURLScheme": "http", "LSHandlerRoleAll": "company.thebrowser.Browser" },
+        { "LSHandlerURLScheme": "http", "LSHandlerRoleAll": "org.mozilla.firefox" }
+      ]
+    }"#;
+    assert_eq!(
+        crate::sys::parse_default_browser_bundle_id(http_only),
+        Some("org.mozilla.firefox".to_owned())
+    );
+
+    let none_matching = r#"{
+      "LSHandlers": [
+        { "LSHandlerURLScheme": "mailto", "LSHandlerRoleAll": "com.apple.mail" }
+      ]
+    }"#;
+    assert_eq!(
+        crate::sys::parse_default_browser_bundle_id(none_matching),
+        None
+    );
+    assert_eq!(
+        crate::sys::parse_default_browser_bundle_id("not json"),
+        None
+    );
+}
+
 #[test]
 fn remote_429_terminal_history_chunk_and_metadata() {
     use crate::remote::bridge::{

@@ -221,6 +221,50 @@ pub(crate) fn is_image(path: &Path) -> bool {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico"
     )
 }
+
+/// High-level file category for terminal link action menus and viewers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum TerminalFileKind {
+    Html,
+    Video,
+    Image,
+    Audio,
+    PdfOrDocument,
+    Markdown,
+    CodeOrText,
+    Other,
+}
+
+/// Classify a terminal file path by its extension (or filename) for action menus.
+pub(crate) fn terminal_file_kind(path: &Path) -> TerminalFileKind {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if name == ".gitignore" {
+        return TerminalFileKind::CodeOrText;
+    }
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match extension.as_str() {
+        "html" | "htm" | "xhtml" | "mhtml" => TerminalFileKind::Html,
+        "mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "flv" | "wmv" => TerminalFileKind::Video,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tiff" | "tif" | "heic"
+        | "svg" => TerminalFileKind::Image,
+        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "aiff" => TerminalFileKind::Audio,
+        "pdf" | "docx" | "doc" | "xlsx" | "xls" | "pptx" | "ppt" | "pages" | "numbers" | "key"
+        | "rtf" => TerminalFileKind::PdfOrDocument,
+        "md" | "markdown" | "mdx" => TerminalFileKind::Markdown,
+        "txt" | "log" | "csv" | "tsv" | "env" | "gitignore" | "lock" | "diff" | "patch"
+        | "graphql" | "proto" | "prisma" => TerminalFileKind::CodeOrText,
+        _ if editor_language(path) != EditorLanguage::Plain => TerminalFileKind::CodeOrText,
+        _ => TerminalFileKind::Other,
+    }
+}
 pub(crate) fn file_scan_warning(scan: &FileScanSnapshot) -> Option<String> {
     (scan.truncated || scan.unreadable_directories > 0).then(|| {
         tf!(

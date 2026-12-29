@@ -1061,6 +1061,16 @@ pub(crate) fn read_transcript_conversation(
     Err(tf!("この会話は {TRANSCRIPT_FILE_LINE_LIMIT} 件を超える記録を含むため、Operon は一度に復元できません。", TRANSCRIPT_FILE_LINE_LIMIT = TRANSCRIPT_FILE_LINE_LIMIT))
 }
 
+/// Returns `(modified, len)` for an existing regular transcript file, or `None`
+/// if it cannot be stat'd or is not a file.
+pub(crate) fn prompt_transcript_file_stamp(
+    path: &Path,
+) -> Option<(Option<SystemTime>, Option<u64>)> {
+    let meta = fs::metadata(path).ok()?;
+    meta.is_file()
+        .then(|| (meta.modified().ok(), Some(meta.len())))
+}
+
 /// The turns alone. Every caller in the app reads the accounting alongside
 /// them — a restore that does not know what it left behind is the defect this
 /// module was rewritten to remove — so this exists for the tests that are only

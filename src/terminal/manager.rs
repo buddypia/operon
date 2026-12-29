@@ -83,7 +83,17 @@ struct PaneReadings {
     history_at: Option<Instant>,
     /// The output the history was last read after.
     history_epoch: u64,
-    asking: bool,
+    /// Monotonic count of completed `sync_history` passes for this pane.
+    history_sync_seq: u64,
+    asking_mouse: bool,
+    asking_history: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PtyEpoch {
+    pub(crate) output_epoch: u64,
+    pub(crate) history_sync_seq: u64,
+    pub(crate) history_syncing: bool,
 }
 
 impl PaneLink {
@@ -1221,13 +1231,13 @@ impl PtyTerminalManager {
         let stale = readings
             .mouse_at
             .is_none_or(|at| at.elapsed() >= PTY_MOUSE_PROBE_INTERVAL);
-        if stale && !readings.asking {
-            readings.asking = true;
+        if stale && !readings.asking_mouse {
+            readings.asking_mouse = true;
             let link = Arc::clone(&pane.link);
             thread::spawn(move || {
                 let answer = ask_pane(&link.tmux_name, 0);
                 let mut readings = link.readings();
-                readings.asking = false;
+                readings.asking_mouse = false;
                 readings.mouse_at = Some(Instant::now());
                 if let Some((state, _)) = answer {
                     readings.mouse = state.mouse;
@@ -1247,6 +1257,25 @@ impl PtyTerminalManager {
             .is_some_and(|pane| pane.link.readings().mouse.tracking)
     }
 
+    pub(crate) fn output_epoch(&self, session_id: Uuid) -> u64 {
+        self.live
+            .get(&session_id)
+            .map_or(0, |pane| pane.link.output_epoch.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn history_sync_epoch(&self, session_id: Uuid) -> PtyEpoch {
+        let Some(pane) = self.live.get(&session_id) else {
+            return PtyEpoch::default();
+        };
+        let output_epoch = pane.link.output_epoch.load(Ordering::Acquire);
+        let readings = pane.link.readings();
+        PtyEpoch {
+            output_epoch,
+            history_sync_seq: readings.history_sync_seq,
+            history_syncing: readings.asking_history,
+        }
+    }
+
     /// Synchronizes `tmux`'s own scrollback history (`#{history_size}`) into the
     /// live `TerminalEngine` whenever new PTY output arrives or on demand.
     pub(crate) fn maybe_sync_history(&self, session_id: Uuid, force: bool) {
@@ -1263,7 +1292,7 @@ impl PtyTerminalManager {
                 let wait = readings.history_at.map_or(Duration::ZERO, |at| {
                     PTY_HISTORY_SYNC_INTERVAL.saturating_sub(at.elapsed())
                 });
-                if readings.asking || !wait.is_zero() {
+                if readings.asking_history || !wait.is_zero() {
                     // This may be the last frame the output asks for, and what
                     // came with it still has to be read.
                     if let Some(window) = self.repaint.window() {
@@ -1271,10 +1300,10 @@ impl PtyTerminalManager {
                     }
                     return;
                 }
-            } else if readings.asking {
+            } else if readings.asking_history {
                 return;
             }
-            readings.asking = true;
+            readings.asking_history = true;
         }
         let link = Arc::clone(&pane.link);
         let repaint = Arc::clone(&self.repaint);
@@ -1282,15 +1311,16 @@ impl PtyTerminalManager {
             let synced = sync_history(&link);
             {
                 let mut readings = link.readings();
-                readings.asking = false;
+                readings.asking_history = false;
                 readings.history_at = Some(Instant::now());
+                readings.history_sync_seq = readings.history_sync_seq.saturating_add(1);
                 if let Some((state, _)) = synced {
                     readings.history_epoch = epoch;
                     readings.mouse = state.mouse;
                     readings.mouse_at = readings.history_at;
                 }
             }
-            if synced.is_some_and(|(_, moved)| moved) {
+            if force || synced.is_some_and(|(_, moved)| moved) {
                 repaint.request();
             }
         });

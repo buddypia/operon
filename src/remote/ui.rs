@@ -111,6 +111,9 @@ impl OperonApp {
                     // The client is waiting to see what its request did.
                     self.remote_published.at = None;
                 }
+                BridgeEvent::PromptSent { session_id, prompt } => {
+                    self.record_remote_prompt_turn(session_id, prompt);
+                }
             }
         }
 

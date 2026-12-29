@@ -31,7 +31,7 @@ function securityHeaders(url?: URL): HeadersInit {
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-    "Content-Security-Policy": `default-src 'self'; connect-src ${connectSrc}; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+    "Content-Security-Policy": `default-src 'self'; connect-src ${connectSrc}; img-src 'self' data: blob:; media-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
   };
 }
 

@@ -20,6 +20,75 @@ pub(crate) fn open_url(url: &str) -> Result<()> {
 use anyhow::bail;
 use std::ffi::{c_char, c_void, CStr, CString};
 
+/// Extract the default web browser bundle identifier from LaunchServices JSON
+/// produced by `plutil -convert json -o - com.apple.launchservices.secure.plist`.
+pub(crate) fn parse_default_browser_bundle_id(json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let handlers = value.get("LSHandlers")?.as_array()?;
+    let mut last_https: Option<String> = None;
+    let mut last_http: Option<String> = None;
+    for entry in handlers {
+        let Some(scheme) = entry.get("LSHandlerURLScheme").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(role) = entry
+            .get("LSHandlerRoleAll")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if scheme.eq_ignore_ascii_case("https") {
+            last_https = Some(role.to_owned());
+        } else if scheme.eq_ignore_ascii_case("http") {
+            last_http = Some(role.to_owned());
+        }
+    }
+    last_https.or(last_http)
+}
+
+/// Thread-safe, zero-`unsafe` lookup of the default macOS HTTPS browser bundle
+/// identifier using `plutil` on LaunchServices preferences.
+fn default_browser_bundle_id() -> Option<String> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let plist_path = home
+        .join("Library")
+        .join("Preferences")
+        .join("com.apple.LaunchServices")
+        .join("com.apple.launchservices.secure.plist");
+    if !plist_path.exists() {
+        return Some("com.apple.Safari".to_owned());
+    }
+    let mut command = Command::new("plutil");
+    command
+        .args(["-convert", "json", "-o", "-"])
+        .arg(&plist_path);
+    let limited =
+        run_command_with_output_limit(&mut command, Duration::from_secs(2), 512 * 1024, 64 * 1024)
+            .ok()?;
+    if !limited.output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(limited.output.stdout).ok()?;
+    Some(parse_default_browser_bundle_id(&stdout).unwrap_or_else(|| "com.apple.Safari".to_owned()))
+}
+
+/// Open a local HTML file in the user's default web browser (not an arbitrary
+/// HTML editor that may claim `.html`), falling back to `open <path>`.
+pub(crate) fn open_html_in_browser(path: &Path) -> Result<()> {
+    if let Some(bundle_id) = default_browser_bundle_id() {
+        let mut command = Command::new("open");
+        command.arg("-b").arg(&bundle_id).arg(path);
+        if run_system_command(&mut command).is_ok() {
+            return Ok(());
+        }
+    }
+    let mut command = Command::new("open");
+    command.arg(path);
+    run_system_command(&mut command).with_context(|| format!("opening {}", path.display()))
+}
+
 #[repr(C)]
 struct BlockDescriptor {
     reserved: libc::c_ulong,
