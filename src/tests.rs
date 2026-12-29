@@ -144967,7 +144967,7 @@ fn remote_425_ios_terminal_preserves_horizontal_scroll_offset() {
         "isDirectionalLockEnabled = false",
         "contentInsetAdjustmentBehavior = .never",
         "twoFingerPan",
-        "unwrappedContentSize",
+        "final class TerminalScrollView: UIScrollView",
         "suppressesAutomaticScrollToVisible",
         "textView.textStorage.setAttributedString(built)",
         "TerminalScrollOffset.resolved",
@@ -144979,6 +144979,67 @@ fn remote_425_ios_terminal_preserves_horizontal_scroll_offset() {
         assert!(
             views.contains(expected),
             "missing `{expected}` in SelectableTextViews.swift"
+        );
+    }
+}
+
+/// `UITextView` draws no wider than its own bounds, so one that scrolls itself
+/// sideways shows black to the right of the first screen (change 432). The text
+/// view has to be as large as its text, inside the scroll view that moves it.
+#[test]
+fn remote_432_ios_terminal_text_view_is_as_wide_as_its_text() {
+    let views = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("ios/OperonRemoteApp/Views/SelectableTextViews.swift"),
+    )
+    .unwrap();
+    let between = |start: &str, end: &str| {
+        let from = views
+            .find(start)
+            .unwrap_or_else(|| panic!("missing `{start}`"));
+        let len = views[from..]
+            .find(end)
+            .unwrap_or_else(|| panic!("missing `{end}` after `{start}`"));
+        &views[from..from + len]
+    };
+
+    let text_view = between(
+        "final class TerminalSelectableTextView: UITextView",
+        "final class TerminalScrollView: UIScrollView",
+    );
+    assert!(
+        text_view.contains("isScrollEnabled = false"),
+        "the terminal's text view scrolls itself again"
+    );
+
+    let scroll_view = between(
+        "final class TerminalScrollView: UIScrollView",
+        "struct SelectableTerminalOutputView",
+    );
+    for expected in [
+        "addSubview(textView)",
+        "max(bounds.width, ceil(used.maxX) + inset.left + inset.right)",
+        "textView.frame = CGRect(origin: .zero, size: size)",
+        "contentSize = size",
+        "if bounds.size != laidOutViewport {",
+    ] {
+        assert!(
+            scroll_view.contains(expected),
+            "missing `{expected}` in TerminalScrollView"
+        );
+    }
+
+    let representable = between(
+        "struct SelectableTerminalOutputView",
+        "struct InlineRenderSnapshot",
+    );
+    for expected in [
+        "func makeUIView(context: Context) -> TerminalScrollView",
+        "scrollView.layoutText()",
+    ] {
+        assert!(
+            representable.contains(expected),
+            "missing `{expected}` in SelectableTerminalOutputView"
         );
     }
 }
