@@ -1,0 +1,5 @@
+digest: "724a83b0c51a486e"
+obligations:
+  - R1 empirical-test :: cargo test --locked relay_431_cf_version_is_pinned_and_locked
+  - R2 empirical-test :: cargo test --locked relay_389_npm_run_dev_has_the_dev_server_cf_needs
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/431-upgrade-cf/mutations.py

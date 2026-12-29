@@ -133394,6 +133394,21 @@ pub(crate) fn relay_389_npm_run_dev_has_the_dev_server_cf_needs() {
     );
 }
 
+#[test]
+pub(crate) fn relay_431_cf_version_is_pinned_and_locked() {
+    let relay = Path::new(env!("CARGO_MANIFEST_DIR")).join("relay");
+    let read = |file: &str| fs::read_to_string(relay.join(file)).unwrap_or_default();
+    let manifest: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap();
+    let lock: serde_json::Value = serde_json::from_str(&read("package-lock.json")).unwrap();
+    assert_eq!(manifest["devDependencies"]["cf"], "1.4.0");
+    assert_eq!(lock["packages"][""]["devDependencies"]["cf"], "1.4.0");
+    assert_eq!(lock["packages"]["node_modules/cf"]["version"], "1.4.0");
+    assert!(
+        read("README.md").contains("(`cf@1.4.0`)"),
+        "relay/README.md does not match the pinned cf version"
+    );
+}
+
 /// Sends `event` through the bridge's own sender over a real socket and reads
 /// it back as the client would. `None` when nothing was sent; then the error
 /// the host kept is returned instead.
