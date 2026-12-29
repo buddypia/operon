@@ -53,6 +53,7 @@
 - `src/util.rs`, `src/prelude.rs`: shared helpers and imports.
 - `src/app/working_time.rs::next_wake`: when the next frame comes with nothing happening.
 - `src/text_input.rs::TextInput`, `KeyStroke`, `Owner`, `enters_the_ime_owns` and `src/sys.rs::install_text_input`: the keyboard and the input method; `src/app.rs::raw_input_hook` feeds a frame.
+- `src/sys.rs::open_html_in_browser`, `src/sys.rs::parse_default_browser_bundle_id`: zero-`unsafe` LaunchServices lookup via `plutil` and `open -b` for opening local HTML files in the default browser (falling back to `open <path>`).
 - Tests: `includes_standard_macos_agent_install_locations_in_command_path` and `login_shell_path_327_is_read_from_the_persons_shell`, `login_shell_path_327_parses_only_the_path_record`, `login_shell_path_327_merges_shell_first_without_duplicates`, `login_shell_path_327_uses_flags_each_shell_accepts`, `login_shell_path_327_is_skipped_when_started_from_a_terminal`, `login_shell_path_327_failure_keeps_todays_path_and_says_why`, `login_shell_path_327_a_profile_daemon_cannot_hold_startup`, `login_shell_path_327_sessions_carry_operons_path`, `login_shell_path_327_a_full_path_is_used_as_written` pin the PATH setup.
 - Tests: `the_app_icon_comes_from_the_bundle_alone` pins the empty icon.
 - Tests: `bundled_terminal_fonts_keep_cjk_at_exactly_two_ascii_cells`, `bundled_ui_font_has_english_japanese_and_korean_glyphs`, `the_icon_face_is_registered_under_the_name_the_font_chain_names`, `the_system_font_fallback_answers_only_the_terminal`, `the_terminal_draws_what_an_agent_status_line_prints` pin fonts.
@@ -64,6 +65,7 @@
 - Tests: `poll_275_front_window_reads_sessions_every_two_seconds`, `poll_275_background_window_waits_longer_between_reads`, `poll_275_returning_to_the_window_reads_at_once`, `poll_275_frame_reads_the_windows_focus`, `poll_275_pending_store_retry_keeps_its_cadence_in_the_background` pin the polling cadence.
 - Tests: `instance_lock_rejects_a_second_process_and_releases_after_crash` pins the single-instance lock.
 - Tests: `every_subprocess_uses_the_budgeted_wrappers`, `main_configures_command_path_before_starting_threads`, `draw_path_modules_never_spawn_processes_or_touch_filesystem`, `drawing_code_uses_palette_roles_instead_of_color_literals`, and `no_test_functions_outside_tests_rs` pin the crate invariants.
+- Tests: `terminal_file_menu_427_default_browser_bundle_id_parsing` pins LaunchServices JSON parsing for default browser resolution.
 
 ## Decisions inherited
 - Change 041: body text must clear 4.5:1 and focus marks 3:1 in all three themes; the contrast suite pins it.
@@ -78,3 +80,4 @@
 - Change 367: Operon answers AppKit's text input calls itself, as `NSTextView` does, because winit's reading drops text the Korean input method inserts and types its space twice; winit keeps the window, the pointer and the drawing.
 - Change 381: a window in the background wakes for what is due rather than every 2 s, and a composition ends where it was typed.
 - Change 391: the window's text document no longer says its text can be read back, because winit's view has none to give and the Korean input method believed it.
+- Change 427: `open_html_in_browser` resolves the default HTTPS/HTTP browser bundle ID with `plutil` (no `unsafe` FFI) and launches via `open -b`, falling back to `open <path>`.

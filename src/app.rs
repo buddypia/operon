@@ -53,9 +53,12 @@ pub(crate) use session_order::{
     session_runs_at_home, ColumnRows, SidebarGroupCount, SidebarLine, StatusChipCycle,
 };
 #[cfg(test)]
-pub(crate) use terminal_output::{stream_coalesce_delay, terminal_echo_poll_wait};
 pub(crate) use terminal_output::{
-    terminal_empty_placeholder, terminal_search_overlay_from, TerminalStreamManager,
+    extract_prompt_turns_from_screen, stream_coalesce_delay, terminal_echo_poll_wait,
+};
+pub(crate) use terminal_output::{
+    terminal_empty_placeholder, terminal_search_overlay_from, PendingPromptScroll,
+    PromptHydrationStamp, TerminalStreamManager,
 };
 #[cfg(test)]
 pub(crate) use terminal_paths::*;
@@ -193,6 +196,8 @@ pub(crate) enum BackgroundKey {
     AutoIdleTerminalProbe,
     /// Killing leftover dead tmux panes after pruning old ended records (change 423).
     PrunedTerminalCleanup,
+    /// Hydrating prompt turns from a session's native transcript off the draw path.
+    PromptTurnsHydrate(Uuid),
 }
 
 impl BackgroundKey {
@@ -211,7 +216,8 @@ impl BackgroundKey {
             | BackgroundKey::Checkpoints(id)
             | BackgroundKey::CheckpointRestore(id)
             | BackgroundKey::CheckpointDiff(id)
-            | BackgroundKey::SessionWorkspaceSync(id) => Some(*id),
+            | BackgroundKey::SessionWorkspaceSync(id)
+            | BackgroundKey::PromptTurnsHydrate(id) => Some(*id),
             _ => None,
         }
     }
@@ -391,6 +397,13 @@ pub(crate) enum BackgroundResult {
     NativeSessionResolved {
         session_id: Uuid,
         result: UiResult<CliSession>,
+    },
+    PromptTurnsHydrated {
+        session_id: Uuid,
+        transcript_path: Option<PathBuf>,
+        transcript_len: Option<u64>,
+        transcript_modified: Option<std::time::SystemTime>,
+        prompts: Option<Vec<String>>,
     },
     WorktreeCreated {
         project_id: Uuid,
@@ -1016,8 +1029,23 @@ pub(crate) struct OperonApp {
     /// Where the pointer was when `terminal_path_menu` was opened: the menu is
     /// drawn there, beside the path it is about.
     pub(crate) terminal_path_menu_at: Option<egui::Pos2>,
+    /// Optional 1-based line number carried by the clicked terminal path link.
+    pub(crate) terminal_path_menu_line: Option<usize>,
+    /// Guards against closing the path menu on the exact frame it was opened.
+    pub(crate) terminal_path_menu_just_opened: bool,
     /// User prompt turns recorded per session for navigation.
     pub(crate) session_prompt_turns: HashMap<Uuid, Vec<PromptTurn>>,
+    /// Active / last-jumped prompt turn number per session for timeline highlighting.
+    pub(crate) active_prompt_turn: HashMap<Uuid, usize>,
+    /// Pending post-history-sync scroll request for a normal-screen jump.
+    pub(crate) pending_prompt_scroll: HashMap<Uuid, PendingPromptScroll>,
+    /// Per-session hydration stamp gating screen/transcript turn collection.
+    pub(crate) prompt_hydration_stamps: HashMap<Uuid, PromptHydrationStamp>,
+    /// Tracks selection transitions so `select_session` triggers immediate hydration.
+    pub(crate) last_hydrated_selected_session: Option<Uuid>,
+    /// Tracks recent remote-sent prompts (`BridgeEvent::PromptSent`) to dedup
+    /// subsequent `UserPromptSubmit` hooks even if PTY output advances `line`.
+    pub(crate) pending_remote_prompt: HashMap<Uuid, (String, Instant)>,
     /// Whether the views about the selected session are open, wherever they
     /// are docked. Defaults to true; folded from a group's tab row and
     /// reopened from the header.
@@ -1623,7 +1651,14 @@ impl OperonApp {
             hunk_staged_files: HashMap::new(),
             terminal_path_menu: None,
             terminal_path_menu_at: None,
+            terminal_path_menu_line: None,
+            terminal_path_menu_just_opened: false,
             session_prompt_turns: HashMap::new(),
+            active_prompt_turn: HashMap::new(),
+            pending_prompt_scroll: HashMap::new(),
+            prompt_hydration_stamps: HashMap::new(),
+            last_hydrated_selected_session: None,
+            pending_remote_prompt: HashMap::new(),
             show_session_inspector: true,
             dock: DockLayout::default(),
             dock_drag: None,
@@ -2426,6 +2461,7 @@ impl OperonApp {
                                 self.request_session_output(session_id);
                             }
                             self.request_native_session_resolution(session_id);
+                            self.sync_prompt_turns_from_sources(session_id);
                         }
                         Err(error) => {
                             if let Some(session) = self
@@ -2698,6 +2734,12 @@ impl OperonApp {
                                     "ネイティブ再開の準備ができました: {p0}",
                                     p0 = native_resume_display(native.provider, &native.native_id)
                                 ));
+                                if let Some(stamp) =
+                                    self.prompt_hydration_stamps.get_mut(&session_id)
+                                {
+                                    stamp.last_transcript_probe = None;
+                                }
+                                self.sync_prompt_turns_from_sources(session_id);
                             } else {
                                 self.store = previous_store;
                                 self.notice = Some(
@@ -2717,6 +2759,19 @@ impl OperonApp {
                         }
                     }
                 }
+                BackgroundResult::PromptTurnsHydrated {
+                    session_id,
+                    transcript_path,
+                    transcript_len,
+                    transcript_modified,
+                    prompts,
+                } => self.finish_prompt_turns_hydrated(
+                    session_id,
+                    transcript_path,
+                    transcript_len,
+                    transcript_modified,
+                    prompts,
+                ),
                 BackgroundResult::AgentInputSent {
                     session_id,
                     sent,
@@ -3137,8 +3192,9 @@ impl OperonApp {
                                 continue;
                             }
                             let previous_store = self.store.clone();
+                            let adopted_id = Uuid::new_v4();
                             self.store.sessions.push(Session {
-                                id: Uuid::new_v4(),
+                                id: adopted_id,
                                 project_id,
                                 name: plain_terminal_name(&orphan.cwd),
                                 goal: tr("実行中の Operon tmux セッションから復旧しました").into(),
@@ -3166,6 +3222,7 @@ impl OperonApp {
                             }
                             self.orphaned_tmux_sessions
                                 .retain(|candidate| candidate.name != orphan.name);
+                            self.sync_prompt_turns_from_sources(adopted_id);
                             self.notice = Some(
                                 tr("ターミナルセッションをこのプロジェクトに復旧しました。").into(),
                             );
@@ -4839,6 +4896,8 @@ impl OperonApp {
         }
         if !self.persist() {
             self.store = previous_store;
+        } else {
+            self.sync_prompt_turns_from_sources(session_id);
         }
     }
 
@@ -4859,106 +4918,6 @@ impl OperonApp {
                 native_session_id: None,
             },
         );
-    }
-
-    pub(crate) fn terminal_total_lines(&self, session_id: Uuid) -> usize {
-        self.pty_terminals
-            .content_line_count(session_id)
-            .or_else(|| self.terminal_layouts.get(&session_id).map(Vec::len))
-            .or_else(|| {
-                self.terminal_fallback_layouts
-                    .get(&session_id)
-                    .map(Vec::len)
-            })
-            .unwrap_or(0)
-    }
-
-    /// Records a user prompt turn and its starting line in terminal output for timeline navigation.
-    pub(crate) fn record_prompt_turn(&mut self, session_id: Uuid, prompt: String) {
-        let prompt = prompt.trim();
-        if prompt.is_empty() {
-            return;
-        }
-        self.pty_terminals.maybe_sync_history(session_id, true);
-        let line = self.terminal_total_lines(session_id);
-        let turns = self.session_prompt_turns.entry(session_id).or_default();
-        if let Some(last) = turns.last_mut() {
-            // Said twice of one request. A full-screen CLI never adds a line, so
-            // there only the answer tells the same request sent again.
-            if last.prompt == prompt && last.line == line && !last.completed {
-                return;
-            }
-            last.completed = true;
-        }
-        let turn_number = turns.last().map(|t| t.turn + 1).unwrap_or(1);
-        if turns.len() >= 500 {
-            turns.remove(0);
-        }
-        turns.push(PromptTurn {
-            turn: turn_number,
-            prompt: prompt.chars().take(PROMPT_TURN_CHARS).collect(),
-            timestamp: Instant::now(),
-            line,
-            completed: false,
-        });
-        self.capture_checkpoint(session_id, prompt);
-    }
-
-    /// Marks the latest prompt turn for a session as completed when the agent finishes working.
-    pub(crate) fn mark_prompt_turn_completed(&mut self, session_id: Uuid) {
-        if let Some(turns) = self.session_prompt_turns.get_mut(&session_id) {
-            if let Some(last) = turns.last_mut() {
-                last.completed = true;
-            }
-        }
-    }
-
-    /// Seeds an initial prompt turn from the session's recorded goal if no turns have been captured yet.
-    pub(crate) fn ensure_initial_prompt_turn(&mut self, session_id: Uuid) {
-        if self
-            .session_prompt_turns
-            .get(&session_id)
-            .is_some_and(|turns| !turns.is_empty())
-        {
-            return;
-        }
-        let Some((goal, is_active)) = self
-            .store
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)
-            .map(|session| {
-                (
-                    session.goal.clone(),
-                    session.status == SessionStatus::Active,
-                )
-            })
-        else {
-            return;
-        };
-        let goal = goal.trim();
-        if !goal.is_empty() {
-            let line = self.terminal_total_lines(session_id);
-            self.session_prompt_turns
-                .entry(session_id)
-                .or_default()
-                .push(PromptTurn {
-                    turn: 1,
-                    prompt: goal.chars().take(PROMPT_TURN_CHARS).collect(),
-                    timestamp: Instant::now(),
-                    line,
-                    completed: !is_active,
-                });
-        }
-    }
-
-    /// What a session's hooks last said, while that is still recent enough to
-    /// outrank the screen. A stale reading is dropped here rather than aged
-    /// forward: it is the poll that then re-baselines from what is visible.
-    pub(crate) fn fresh_hook_status(&self, session_id: Uuid) -> Option<&HookStatus> {
-        self.hook_status
-            .get(&session_id)
-            .filter(|status| hook_status_is_fresh(status, Instant::now()))
     }
 
     /// The activity a row draws: what the hooks reported while that is fresh,
@@ -5123,7 +5082,7 @@ impl OperonApp {
             self.resolved_paths_generation += 1;
             self.unresolved_paths.clear();
             self.resolved_paths_session = None;
-            self.terminal_path_menu = None;
+            self.clear_terminal_path_menu();
         }
         self.terminal_path_caches
             .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
@@ -7057,6 +7016,10 @@ impl OperonApp {
             self.page = Page::Sessions;
             self.session_library_open = false;
         }
+        if let Some(stamp) = self.prompt_hydration_stamps.get_mut(&session_id) {
+            stamp.last_transcript_probe = None;
+        }
+        self.sync_prompt_turns_from_sources(session_id);
         self.spawn_background(BackgroundKey::SessionStart(session_id), move || {
             let directory = session_launch_directory(&session, &project_path);
             let (project_path, auto_approve) = session_launch_folder(
@@ -7369,6 +7332,10 @@ impl OperonApp {
             self.terminal_context_menu = None;
         }
         self.session_prompt_turns.remove(&session_id);
+        self.active_prompt_turn.remove(&session_id);
+        self.pending_prompt_scroll.remove(&session_id);
+        self.prompt_hydration_stamps.remove(&session_id);
+        self.pending_remote_prompt.remove(&session_id);
         self.remove_after_close.remove(&session_id);
         self.unread_sessions.remove(&session_id);
         self.attention_since.remove(&session_id);
@@ -7395,7 +7362,7 @@ impl OperonApp {
             self.resolved_paths_session = None;
         }
         if self.terminal_path_menu.as_ref().map(|(id, _)| *id) == Some(session_id) {
-            self.terminal_path_menu = None;
+            self.clear_terminal_path_menu();
         }
     }
 
@@ -7454,6 +7421,7 @@ impl eframe::App for OperonApp {
         }
         self.resolve_terminal_paths();
         self.process_background_results();
+        self.sync_selected_session_prompt_turns();
         self.track_notification_permission(notification_permission());
         self.tick_knowledge();
         self.start_ready_queued_sessions();

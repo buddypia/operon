@@ -11,6 +11,15 @@ import {
   toBase64Url,
 } from "/crypto.js";
 import { ConnectionWatch, closeEndsPairing } from "/connection-watch.js";
+import {
+  FileChunkAssembler,
+  actionsForFileKind,
+  classifyFileKind,
+  fileKindLabel,
+  formatBytes,
+  formatRemoteFileError,
+  tokenizeTerminalText,
+} from "/terminal-files.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,6 +47,7 @@ const ui = {
   detailMeta: $("detail-meta"),
   detailPreview: $("detail-preview"),
   detailTail: $("detail-tail"),
+  btnOpenFiles: $("btn-open-files"),
   btnOpenTerm: $("btn-open-term"),
   controlActions: $("control-actions"),
   quickActions: $("quick-actions"),
@@ -58,6 +68,27 @@ const ui = {
   btnLogout: $("btn-logout"),
   btnForgetHost: $("btn-forget-host"),
   settingsStatus: $("settings-status"),
+  modalFiles: $("modal-files"),
+  filesSessionLabel: $("files-session-label"),
+  btnCloseFiles: $("btn-close-files"),
+  filesSearchForm: $("files-search-form"),
+  filesSearchInput: $("files-search-input"),
+  filesStatus: $("files-status"),
+  filesError: $("files-error"),
+  filesList: $("files-list"),
+  modalFilePreview: $("modal-file-preview"),
+  filePreviewKind: $("file-preview-kind"),
+  filePreviewName: $("file-preview-name"),
+  filePreviewPath: $("file-preview-path"),
+  btnCloseFilePreview: $("btn-close-file-preview"),
+  filePreviewActions: $("file-preview-actions"),
+  filePreviewProgressBox: $("file-preview-progress-box"),
+  filePreviewProgressText: $("file-preview-progress-text"),
+  filePreviewProgressFill: $("file-preview-progress-fill"),
+  btnCancelFileLoad: $("btn-cancel-file-load"),
+  filePreviewStatus: $("file-preview-status"),
+  filePreviewError: $("file-preview-error"),
+  filePreviewStage: $("file-preview-stage"),
 };
 
 const state = {
@@ -72,6 +103,11 @@ const state = {
   selectedSessionId: null,
   subscribedSessionId: null,
   pendingTerminalOutput: null,
+  lastLiveTerminalText: "",
+  activeFilesRequestId: null,
+  filesSearchTimer: null,
+  activeFileLoad: null,
+  activeBlobUrls: new Set(),
   reqCounter: 0,
   reconnectTimer: null,
   watch: null,
@@ -98,7 +134,69 @@ function stripPairFragmentIfPresent() {
   return null;
 }
 
+function registerBlobUrl(blob) {
+  const url = URL.createObjectURL(blob);
+  state.activeBlobUrls.add(url);
+  return url;
+}
+
+function revokeAllBlobUrls() {
+  for (const url of state.activeBlobUrls) {
+    URL.revokeObjectURL(url);
+  }
+  state.activeBlobUrls.clear();
+}
+
+function clearFilePreviewStage() {
+  for (const media of ui.filePreviewStage.querySelectorAll("video, audio")) {
+    try {
+      media.pause();
+      media.removeAttribute("src");
+      media.load();
+    } catch {
+      // ignore cleanup failures
+    }
+  }
+  ui.filePreviewStage.textContent = "";
+  revokeAllBlobUrls();
+}
+
+function closeFilePreviewModal() {
+  if (state.activeFileLoad) {
+    state.activeFileLoad.cancelled = true;
+    state.activeFileLoad.loading = false;
+    state.activeFileLoad.activeRequestId = null;
+    state.activeFileLoad = null;
+  }
+  clearFilePreviewStage();
+  ui.filePreviewActions.textContent = "";
+  ui.filePreviewProgressBox.classList.add("hidden");
+  ui.filePreviewProgressFill.style.width = "0%";
+  ui.filePreviewError.classList.add("hidden");
+  ui.filePreviewError.textContent = "";
+  ui.filePreviewStatus.classList.add("hidden");
+  ui.filePreviewStatus.textContent = "";
+  ui.modalFilePreview.classList.add("hidden");
+}
+
+function closeFilesModal() {
+  if (state.filesSearchTimer) {
+    clearTimeout(state.filesSearchTimer);
+    state.filesSearchTimer = null;
+  }
+  state.activeFilesRequestId = null;
+  ui.filesList.textContent = "";
+  ui.filesError.classList.add("hidden");
+  ui.filesError.textContent = "";
+  ui.filesStatus.classList.add("hidden");
+  ui.filesStatus.textContent = "";
+  ui.modalFiles.classList.add("hidden");
+}
+
 function showUnpaired(errorMsg = "") {
+  closeFilePreviewModal();
+  closeFilesModal();
+  state.lastLiveTerminalText = "";
   ui.viewUnpaired.classList.remove("hidden");
   ui.viewConnected.classList.add("hidden");
   if (errorMsg) {
@@ -146,7 +244,10 @@ function renderSessions() {
   const prevSelected = state.selectedSessionId;
   const selectedEnded = Boolean(prevSelected && !state.sessions.some((s) => s.id === prevSelected));
   if (selectedEnded) {
+    closeFilePreviewModal();
+    closeFilesModal();
     state.pendingTerminalOutput = null;
+    state.lastLiveTerminalText = "";
     ui.liveTerminal.textContent = "";
     ui.termSessionLabel.textContent = "Select a session from Sessions tab";
     if (!ui.panelTerminal.classList.contains("hidden")) {
@@ -155,6 +256,8 @@ function renderSessions() {
   }
 
   if (state.sessions.length === 0) {
+    closeFilePreviewModal();
+    closeFilesModal();
     state.selectedSessionId = null;
     const empty = document.createElement("p");
     empty.className = "muted";
@@ -218,16 +321,63 @@ function hasSelectionIn(el) {
   );
 }
 
+function renderLinkifiedTerminal(container, text) {
+  container.textContent = "";
+  const tokens = tokenizeTerminalText(text);
+  if (tokens.length === 0) return;
+
+  const frag = document.createDocumentFragment();
+  for (const tok of tokens) {
+    if (tok.type === "url") {
+      const a = document.createElement("a");
+      a.className = "terminal-url-link";
+      a.href = tok.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = tok.raw;
+      frag.appendChild(a);
+    } else if (tok.type === "file") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "terminal-file-link";
+      btn.textContent = tok.raw;
+      btn.dataset.filePath = tok.path;
+      if (tok.line) btn.dataset.fileLine = String(tok.line);
+      btn.dataset.fileKind = tok.fileKind;
+      btn.addEventListener("click", (e) => {
+        if (hasSelectionIn(container)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void openFileActionModal({
+          path: tok.path,
+          line: tok.line,
+          fileKind: tok.fileKind,
+        });
+      });
+      frag.appendChild(btn);
+    } else {
+      frag.appendChild(document.createTextNode(tok.raw));
+    }
+  }
+  container.appendChild(frag);
+}
+
 function flushPendingTerminalOutput() {
   if (state.pendingTerminalOutput === null) return;
   if (hasSelectionIn(ui.liveTerminal)) return;
-  ui.liveTerminal.textContent = state.pendingTerminalOutput;
+  state.lastLiveTerminalText = state.pendingTerminalOutput;
+  renderLinkifiedTerminal(ui.liveTerminal, state.pendingTerminalOutput);
   state.pendingTerminalOutput = null;
 }
 
 async function selectSession(sessionId) {
+  if (state.selectedSessionId !== sessionId) {
+    closeFilePreviewModal();
+    closeFilesModal();
+  }
   state.selectedSessionId = sessionId;
   state.pendingTerminalOutput = null;
+  state.lastLiveTerminalText = "";
   renderSessions();
   ui.detailPreview.classList.add("hidden");
   ui.detailPreview.textContent = "";
@@ -269,6 +419,386 @@ async function subscribeTerminal(sessionId) {
     request_id: nextReqId(),
     session_id: sessionId,
   });
+}
+
+async function openFilesModal() {
+  if (!state.selectedSessionId) return;
+  const active = state.sessions.find((s) => s.id === state.selectedSessionId);
+  ui.filesSessionLabel.textContent = active ? `${active.name} (${active.agent})` : "";
+  ui.filesSearchInput.value = "";
+  ui.filesList.textContent = "";
+  ui.filesError.classList.add("hidden");
+  ui.modalFiles.classList.remove("hidden");
+  await requestSessionFiles("");
+}
+
+async function requestSessionFiles(query) {
+  if (!state.selectedSessionId) return;
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.session) {
+    ui.filesStatus.classList.add("hidden");
+    ui.filesError.textContent = "Not connected to Mac host.";
+    ui.filesError.classList.remove("hidden");
+    return;
+  }
+  const reqId = nextReqId();
+  state.activeFilesRequestId = reqId;
+  ui.filesError.classList.add("hidden");
+  ui.filesStatus.textContent = "Loading workspace files…";
+  ui.filesStatus.classList.remove("hidden");
+  const trimmed = String(query || "").trim();
+  const cmd = {
+    type: "list_session_files",
+    request_id: reqId,
+    session_id: state.selectedSessionId,
+  };
+  if (trimmed) cmd.query = trimmed;
+  await sendEncryptedCommand(cmd);
+}
+
+function renderSessionFiles(files, truncated) {
+  ui.filesList.textContent = "";
+  const list = Array.isArray(files) ? files : [];
+  if (list.length === 0) {
+    ui.filesStatus.textContent = "No matching files found in session workspace.";
+    ui.filesStatus.classList.remove("hidden");
+    return;
+  }
+  ui.filesStatus.textContent = truncated
+    ? `Showing ${list.length} files (truncated — use search to narrow results).`
+    : `${list.length} file(s)`;
+  ui.filesStatus.classList.remove("hidden");
+
+  const frag = document.createDocumentFragment();
+  for (const entry of list) {
+    const kind = classifyFileKind(entry.path, entry.file_kind);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "file-row";
+
+    const main = document.createElement("div");
+    main.className = "file-row-main";
+    const pill = document.createElement("span");
+    pill.className = "file-kind-pill";
+    pill.dataset.kind = kind;
+    pill.textContent = fileKindLabel(kind);
+    const pathEl = document.createElement("span");
+    pathEl.className = "file-row-path";
+    pathEl.textContent = entry.path;
+    main.append(pill, pathEl);
+
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "file-row-size";
+    sizeEl.textContent = typeof entry.size_bytes === "number" ? formatBytes(entry.size_bytes) : "";
+
+    btn.append(main, sizeEl);
+    btn.addEventListener("click", () => {
+      void openFileActionModal({ path: entry.path, fileKind: kind });
+    });
+    frag.appendChild(btn);
+  }
+  ui.filesList.appendChild(frag);
+}
+
+function triggerBlobDownload(load) {
+  if (!load?.loaded) return;
+  if (!load.blobUrl) {
+    const blob = new Blob([load.loaded.bytes], {
+      type: load.loaded.mimeType || "application/octet-stream",
+    });
+    load.blobUrl = registerBlobUrl(blob);
+  }
+  const a = document.createElement("a");
+  a.href = load.blobUrl;
+  a.download = load.loaded.name || "file";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function renderCodePreview(text, highlightLine) {
+  const pre = document.createElement("pre");
+  pre.className = "preview-code";
+  const code = document.createElement("code");
+  const content = text ?? "";
+  const lines = content.split("\n");
+  if (highlightLine && highlightLine >= 1 && highlightLine <= lines.length && lines.length <= 5000) {
+    let targetEl = null;
+    const frag = document.createDocumentFragment();
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const lineEl = document.createElement("span");
+      lineEl.className = idx + 1 === highlightLine ? "code-line highlight" : "code-line";
+      lineEl.textContent = idx < lines.length - 1 ? `${lines[idx]}\n` : lines[idx];
+      if (idx + 1 === highlightLine) targetEl = lineEl;
+      frag.appendChild(lineEl);
+    }
+    code.appendChild(frag);
+    pre.appendChild(code);
+    ui.filePreviewStage.appendChild(pre);
+    if (targetEl) {
+      requestAnimationFrame(() => targetEl.scrollIntoView({ block: "center" }));
+    }
+  } else {
+    code.textContent = content;
+    pre.appendChild(code);
+    ui.filePreviewStage.appendChild(pre);
+  }
+}
+
+function renderFileActionMenu(load) {
+  ui.filePreviewActions.textContent = "";
+  const actions = actionsForFileKind(load.fileKind);
+  for (const act of actions) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isActiveMode =
+      (act.id === "preview_render" || act.id === "preview_source") && load.mode === act.id;
+    btn.className = isActiveMode ? "btn-primary btn-compact" : "btn-secondary btn-compact";
+    btn.textContent = act.label;
+
+    if ((act.id === "copy_text" || act.id === "download") && !load.loaded && load.loading) {
+      btn.disabled = act.id === "copy_text";
+    }
+
+    btn.addEventListener("click", async () => {
+      if (act.id === "preview_render" || act.id === "preview_source") {
+        load.mode = act.id;
+        renderFileActionMenu(load);
+        if (load.loaded) {
+          renderFilePreview(load);
+        } else if (!load.loading) {
+          await restartFileChunkLoad(load);
+        }
+      } else if (act.id === "download") {
+        if (load.loaded) {
+          triggerBlobDownload(load);
+        } else {
+          load.pendingDownload = true;
+          if (!load.loading) {
+            await restartFileChunkLoad(load);
+          }
+        }
+      } else if (act.id === "copy_text") {
+        if (load.loaded?.text != null && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(load.loaded.text);
+            ui.filePreviewStatus.textContent = "Copied file contents to clipboard.";
+            ui.filePreviewStatus.classList.remove("hidden");
+          } catch {
+            ui.filePreviewError.textContent = "Clipboard write permission denied.";
+            ui.filePreviewError.classList.remove("hidden");
+          }
+        }
+      } else if (act.id === "copy_path") {
+        const textToCopy = load.line ? `${load.path}:${load.line}` : load.path;
+        if (navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(textToCopy);
+            ui.filePreviewStatus.textContent = "Copied path to clipboard.";
+            ui.filePreviewStatus.classList.remove("hidden");
+          } catch {
+            ui.filePreviewError.textContent = "Clipboard write permission denied.";
+            ui.filePreviewError.classList.remove("hidden");
+          }
+        }
+      }
+    });
+    ui.filePreviewActions.appendChild(btn);
+  }
+}
+
+function renderFilePreview(load) {
+  for (const media of ui.filePreviewStage.querySelectorAll("video, audio")) {
+    try {
+      media.pause();
+      media.removeAttribute("src");
+      media.load();
+    } catch {
+      // ignore cleanup failures
+    }
+  }
+  ui.filePreviewStage.textContent = "";
+  const loaded = load.loaded;
+  if (!loaded) return;
+
+  if (load.fileKind === "html") {
+    const htmlText = loaded.text ?? new TextDecoder().decode(loaded.bytes);
+    if (load.mode === "preview_source") {
+      renderCodePreview(htmlText, load.line);
+      return;
+    }
+    const note = document.createElement("p");
+    note.className = "muted";
+    note.textContent = "Sandboxed HTML preview (scripts and external requests blocked).";
+    const iframe = document.createElement("iframe");
+    iframe.className = "preview-iframe";
+    iframe.setAttribute("sandbox", "");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.title = loaded.name;
+    iframe.srcdoc = htmlText;
+    ui.filePreviewStage.append(note, iframe);
+    return;
+  }
+
+  if (load.fileKind === "video") {
+    const video = document.createElement("video");
+    video.className = "preview-video";
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    video.src = load.blobUrl;
+    ui.filePreviewStage.appendChild(video);
+    return;
+  }
+
+  if (load.fileKind === "audio") {
+    const audio = document.createElement("audio");
+    audio.className = "preview-audio";
+    audio.controls = true;
+    audio.preload = "metadata";
+    audio.src = load.blobUrl;
+    ui.filePreviewStage.appendChild(audio);
+    return;
+  }
+
+  if (load.fileKind === "image") {
+    const img = document.createElement("img");
+    img.className = "preview-image";
+    img.alt = loaded.name;
+    img.src = load.blobUrl;
+    ui.filePreviewStage.appendChild(img);
+    return;
+  }
+
+  if (load.fileKind === "pdf") {
+    const fallback = document.createElement("div");
+    fallback.className = "preview-fallback-box";
+    const note = document.createElement("p");
+    note.className = "muted";
+    note.textContent = "If mobile Safari only shows the first PDF page inline, use Open / Download PDF.";
+    const link = document.createElement("a");
+    link.className = "btn-secondary preview-fallback-link";
+    link.href = load.blobUrl;
+    link.download = loaded.name || "document.pdf";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Open / Download PDF";
+    fallback.append(note, link);
+
+    const iframe = document.createElement("iframe");
+    iframe.className = "preview-iframe";
+    iframe.setAttribute("sandbox", "allow-same-origin");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.title = loaded.name;
+    iframe.src = load.blobUrl;
+    ui.filePreviewStage.append(iframe, fallback);
+    return;
+  }
+
+  if (load.fileKind === "markdown" || load.fileKind === "code" || loaded.isText) {
+    renderCodePreview(loaded.text ?? "", load.line);
+    return;
+  }
+
+  const box = document.createElement("div");
+  box.className = "preview-fallback-box";
+  const info = document.createElement("p");
+  info.className = "muted";
+  info.textContent = `Binary file (${loaded.mimeType || "application/octet-stream"}, ${formatBytes(loaded.totalBytes)}).`;
+  const dlBtn = document.createElement("button");
+  dlBtn.type = "button";
+  dlBtn.className = "btn-primary preview-fallback-link";
+  dlBtn.textContent = "Download File";
+  dlBtn.addEventListener("click", () => triggerBlobDownload(load));
+  box.append(info, dlBtn);
+  ui.filePreviewStage.appendChild(box);
+}
+
+async function requestNextFileChunk(load, offset) {
+  if (load.cancelled || state.activeFileLoad !== load) return;
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.session) {
+    load.loading = false;
+    load.activeRequestId = null;
+    ui.filePreviewProgressBox.classList.add("hidden");
+    ui.filePreviewError.textContent = "Not connected to Mac host.";
+    ui.filePreviewError.classList.remove("hidden");
+    renderFileActionMenu(load);
+    return;
+  }
+  const reqId = nextReqId();
+  load.activeRequestId = reqId;
+  await sendEncryptedCommand({
+    type: "read_remote_file",
+    request_id: reqId,
+    session_id: load.sessionId,
+    path: load.path,
+    offset,
+  });
+}
+
+async function restartFileChunkLoad(load) {
+  clearFilePreviewStage();
+  load.cancelled = false;
+  load.loading = true;
+  load.loaded = null;
+  load.blobUrl = null;
+  load.assembler = new FileChunkAssembler({
+    path: load.path,
+    name: load.path.split("/").pop() || load.path,
+    fileKind: load.fileKind,
+  });
+  ui.filePreviewError.classList.add("hidden");
+  ui.filePreviewStatus.classList.add("hidden");
+  ui.filePreviewProgressFill.style.width = "0%";
+  ui.filePreviewProgressText.textContent = "Requesting file…";
+  ui.filePreviewProgressBox.classList.remove("hidden");
+  renderFileActionMenu(load);
+  await requestNextFileChunk(load, 0);
+}
+
+async function openFileActionModal({ path, line = null, fileKind = null }) {
+  if (!state.selectedSessionId) return;
+  if (state.activeFileLoad) {
+    state.activeFileLoad.cancelled = true;
+    state.activeFileLoad.loading = false;
+    state.activeFileLoad.activeRequestId = null;
+  }
+  clearFilePreviewStage();
+
+  const kind = classifyFileKind(path, fileKind);
+  const baseName = path.split("/").pop() || path;
+  ui.filePreviewKind.textContent = fileKindLabel(kind);
+  ui.filePreviewKind.dataset.kind = kind;
+  ui.filePreviewName.textContent = baseName;
+  ui.filePreviewPath.textContent = line ? `${path}:${line}` : path;
+
+  const load = {
+    sessionId: state.selectedSessionId,
+    path,
+    line,
+    fileKind: kind,
+    mode: "preview_render",
+    assembler: new FileChunkAssembler({ path, name: baseName, fileKind: kind }),
+    activeRequestId: null,
+    cancelled: false,
+    loading: true,
+    loaded: null,
+    blobUrl: null,
+    pendingDownload: false,
+  };
+  state.activeFileLoad = load;
+
+  ui.filePreviewError.classList.add("hidden");
+  ui.filePreviewError.textContent = "";
+  ui.filePreviewStatus.classList.add("hidden");
+  ui.filePreviewStatus.textContent = "";
+  ui.filePreviewProgressFill.style.width = "0%";
+  ui.filePreviewProgressText.textContent = "Requesting file…";
+  ui.filePreviewProgressBox.classList.remove("hidden");
+  renderFileActionMenu(load);
+  ui.modalFilePreview.classList.remove("hidden");
+
+  await requestNextFileChunk(load, 0);
 }
 
 async function handleRemoteEvent(ev) {
@@ -314,7 +844,7 @@ async function handleRemoteEvent(ev) {
       } else {
         ui.detailPreview.classList.add("hidden");
       }
-      ui.detailTail.textContent = ev.tail || "(no output yet)";
+      renderLinkifiedTerminal(ui.detailTail, ev.tail || "(no output yet)");
       break;
     }
     case "terminal_frame": {
@@ -322,20 +852,105 @@ async function handleRemoteEvent(ev) {
         const next = ev.output || "";
         if (hasSelectionIn(ui.liveTerminal)) {
           state.pendingTerminalOutput = next;
-        } else {
+        } else if (next !== state.lastLiveTerminalText || state.pendingTerminalOutput !== null) {
           state.pendingTerminalOutput = null;
-          ui.liveTerminal.textContent = next;
+          state.lastLiveTerminalText = next;
+          renderLinkifiedTerminal(ui.liveTerminal, next);
+        }
+      }
+      break;
+    }
+    case "session_files": {
+      if (ev.session_id !== state.selectedSessionId) break;
+      if (state.activeFilesRequestId && ev.request_id !== state.activeFilesRequestId) break;
+      state.activeFilesRequestId = null;
+      renderSessionFiles(ev.files, Boolean(ev.truncated));
+      break;
+    }
+    case "remote_file_chunk": {
+      const load = state.activeFileLoad;
+      if (
+        !load ||
+        load.cancelled ||
+        ev.session_id !== load.sessionId ||
+        ev.request_id !== load.activeRequestId
+      ) {
+        break;
+      }
+      const prevKind = load.fileKind;
+      const progress = load.assembler.pushChunk(ev);
+      load.path = load.assembler.path || load.path;
+      load.fileKind = load.assembler.fileKind;
+      ui.filePreviewKind.textContent = fileKindLabel(load.fileKind);
+      ui.filePreviewKind.dataset.kind = load.fileKind;
+      ui.filePreviewName.textContent = load.assembler.name || load.path.split("/").pop() || load.path;
+      ui.filePreviewPath.textContent = load.line ? `${load.path}:${load.line}` : load.path;
+      if (load.fileKind !== prevKind) {
+        renderFileActionMenu(load);
+      }
+
+      const pct = Math.round(progress.progressRatio * 100);
+      ui.filePreviewProgressFill.style.width = `${pct}%`;
+      ui.filePreviewProgressText.textContent = `Loading ${formatBytes(progress.receivedBytes)} / ${formatBytes(progress.totalBytes)} (${pct}%)`;
+
+      if (!progress.done && ev.next_offset !== null && ev.next_offset !== undefined) {
+        await requestNextFileChunk(load, ev.next_offset);
+      } else {
+        load.loading = false;
+        load.activeRequestId = null;
+        load.loaded = load.assembler.finalize();
+        ui.filePreviewProgressBox.classList.add("hidden");
+        if (load.loaded.truncated) {
+          ui.filePreviewStatus.textContent = "Note: file preview was truncated by host limits.";
+          ui.filePreviewStatus.classList.remove("hidden");
+        }
+        if (
+          load.fileKind === "video" ||
+          load.fileKind === "audio" ||
+          load.fileKind === "image" ||
+          load.fileKind === "pdf" ||
+          load.fileKind === "other" ||
+          load.pendingDownload
+        ) {
+          const blob = new Blob([load.loaded.bytes], {
+            type: load.loaded.mimeType || "application/octet-stream",
+          });
+          load.blobUrl = registerBlobUrl(blob);
+        }
+        renderFileActionMenu(load);
+        renderFilePreview(load);
+        if (load.pendingDownload) {
+          load.pendingDownload = false;
+          triggerBlobDownload(load);
         }
       }
       break;
     }
     case "command_result": {
       if (!ev.ok) {
-        ui.settingsStatus.textContent = ev.message || ev.code || "Command rejected";
+        if (ev.request_id && state.activeFileLoad?.activeRequestId === ev.request_id) {
+          const load = state.activeFileLoad;
+          load.loading = false;
+          load.activeRequestId = null;
+          load.pendingDownload = false;
+          ui.filePreviewProgressBox.classList.add("hidden");
+          ui.filePreviewError.textContent = formatRemoteFileError(ev.code, ev.message);
+          ui.filePreviewError.classList.remove("hidden");
+          renderFileActionMenu(load);
+        } else if (ev.request_id && state.activeFilesRequestId === ev.request_id) {
+          state.activeFilesRequestId = null;
+          ui.filesStatus.classList.add("hidden");
+          ui.filesError.textContent = formatRemoteFileError(ev.code, ev.message);
+          ui.filesError.classList.remove("hidden");
+        } else {
+          ui.settingsStatus.textContent = ev.message || ev.code || "Command rejected";
+        }
       }
       break;
     }
     case "revoked": {
+      closeFilePreviewModal();
+      closeFilesModal();
       setStatus("error", `Disconnected (${ev.reason || "revoked"})`);
       await clearPairedHost();
       state.host = null;
@@ -454,6 +1069,8 @@ async function watchConnection(verdict) {
 async function connectionEnded(code, reason) {
   state.ws = null;
   state.session = null;
+  closeFilePreviewModal();
+  closeFilesModal();
   if (closeEndsPairing(code, reason)) {
     setStatus("error", "Access revoked by Mac");
     return;
@@ -594,6 +1211,54 @@ function wireEvents() {
   };
   ui.tabTerminal.addEventListener("click", openTerminalTab);
   ui.btnOpenTerm.addEventListener("click", openTerminalTab);
+  ui.btnOpenFiles.addEventListener("click", () => {
+    void openFilesModal();
+  });
+  ui.btnCloseFiles.addEventListener("click", closeFilesModal);
+  ui.modalFiles.addEventListener("click", (e) => {
+    if (e.target === ui.modalFiles) closeFilesModal();
+  });
+  ui.filesSearchForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (state.filesSearchTimer) {
+      clearTimeout(state.filesSearchTimer);
+      state.filesSearchTimer = null;
+    }
+    void requestSessionFiles(ui.filesSearchInput.value);
+  });
+  ui.filesSearchInput.addEventListener("input", () => {
+    if (state.filesSearchTimer) clearTimeout(state.filesSearchTimer);
+    state.filesSearchTimer = setTimeout(() => {
+      state.filesSearchTimer = null;
+      void requestSessionFiles(ui.filesSearchInput.value);
+    }, 220);
+  });
+
+  ui.btnCloseFilePreview.addEventListener("click", closeFilePreviewModal);
+  ui.modalFilePreview.addEventListener("click", (e) => {
+    if (e.target === ui.modalFilePreview) closeFilePreviewModal();
+  });
+  ui.btnCancelFileLoad.addEventListener("click", () => {
+    if (state.activeFileLoad) {
+      state.activeFileLoad.cancelled = true;
+      state.activeFileLoad.loading = false;
+      state.activeFileLoad.activeRequestId = null;
+      state.activeFileLoad.pendingDownload = false;
+      ui.filePreviewProgressBox.classList.add("hidden");
+      ui.filePreviewStatus.textContent = "Download cancelled.";
+      ui.filePreviewStatus.classList.remove("hidden");
+      renderFileActionMenu(state.activeFileLoad);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!ui.modalFilePreview.classList.contains("hidden")) {
+      closeFilePreviewModal();
+    } else if (!ui.modalFiles.classList.contains("hidden")) {
+      closeFilesModal();
+    }
+  });
 
   ui.btnRefresh.addEventListener("click", () => {
     sendEncryptedCommand({ type: "get_snapshot", request_id: nextReqId() });
@@ -670,6 +1335,8 @@ function wireEvents() {
   if (ui.btnLogout) {
     ui.btnLogout.addEventListener("click", async () => {
       state.destroyed = true;
+      closeFilePreviewModal();
+      closeFilesModal();
       try {
         await fetch("/api/auth/logout", { method: "POST" });
       } catch {
@@ -694,6 +1361,8 @@ function wireEvents() {
     });
   }
   ui.btnForgetHost.addEventListener("click", async () => {
+    closeFilePreviewModal();
+    closeFilesModal();
     await clearPairedHost();
     state.host = null;
     if (state.ws) state.ws.close(1000, "forgotten");
@@ -711,8 +1380,23 @@ async function boot() {
   setInterval(() => {
     if (state.ws && !document.hidden) watchConnection(state.watch.check(Date.now()));
   }, 1000);
-  document.addEventListener("visibilitychange", () => {
-    if (state.ws && state.session && !document.hidden) watchConnection(state.watch.ask(Date.now()));
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden) return;
+    try {
+      const authRes = await fetch("/api/auth/status", { cache: "no-store" });
+      if (authRes.ok) {
+        const authData = await authRes.json();
+        if (authData.authRequired && !authData.authenticated) {
+          closeFilePreviewModal();
+          closeFilesModal();
+          location.reload();
+          return;
+        }
+      }
+    } catch {
+      // Ignore offline check failures.
+    }
+    if (state.ws && state.session) watchConnection(state.watch.ask(Date.now()));
   });
   try {
     const authRes = await fetch("/api/auth/status", { cache: "no-store" });

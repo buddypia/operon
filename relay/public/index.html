@@ -64,7 +64,10 @@
               <h2 id="detail-name"></h2>
               <div class="muted" id="detail-meta"></div>
             </div>
-            <button type="button" class="btn-ghost" id="btn-open-term">Terminal</button>
+            <div class="detail-head-actions">
+              <button type="button" class="btn-ghost" id="btn-open-files">Files</button>
+              <button type="button" class="btn-ghost" id="btn-open-term">Terminal</button>
+            </div>
           </div>
           <div id="detail-preview" class="preview-box hidden"></div>
           <pre id="detail-tail" class="terminal-pre compact"></pre>
@@ -122,6 +125,53 @@
         <button type="button" class="btn-danger" id="btn-forget-host">Forget Paired Mac</button>
       </div>
       <p class="muted" id="settings-status"></p>
+    </section>
+
+    <section id="modal-files" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="files-modal-title">
+      <div class="card stack modal-sheet">
+        <div class="detail-head">
+          <div>
+            <h2 id="files-modal-title">Session Files</h2>
+            <div class="muted" id="files-session-label"></div>
+          </div>
+          <button type="button" class="btn-ghost" id="btn-close-files">Close</button>
+        </div>
+        <form id="files-search-form" class="composer">
+          <input id="files-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Filter files by path…">
+          <button type="submit" class="btn-secondary" id="btn-files-search">Search</button>
+        </form>
+        <p class="muted hidden" id="files-status"></p>
+        <p class="error-banner hidden" id="files-error"></p>
+        <div id="files-list" class="file-list"></div>
+      </div>
+    </section>
+
+    <section id="modal-file-preview" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="file-preview-name">
+      <div class="card stack modal-sheet modal-sheet-wide">
+        <div class="detail-head">
+          <div class="file-preview-title-wrap">
+            <div class="file-preview-heading">
+              <span class="file-kind-pill" id="file-preview-kind">File</span>
+              <h2 id="file-preview-name">File</h2>
+            </div>
+            <div class="muted file-preview-path" id="file-preview-path"></div>
+          </div>
+          <button type="button" class="btn-ghost" id="btn-close-file-preview">Close</button>
+        </div>
+        <div id="file-preview-actions" class="preview-actions-bar"></div>
+        <div id="file-preview-progress-box" class="progress-box hidden">
+          <div class="progress-row">
+            <span class="muted" id="file-preview-progress-text">Loading…</span>
+            <button type="button" class="btn-ghost btn-compact" id="btn-cancel-file-load">Cancel</button>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="file-preview-progress-fill"></div>
+          </div>
+        </div>
+        <p class="muted hidden" id="file-preview-status"></p>
+        <p class="error-banner hidden" id="file-preview-error"></p>
+        <div id="file-preview-stage" class="preview-stage"></div>
+      </div>
     </section>
   </div>
   <script type="module" src="/app.js"></script>

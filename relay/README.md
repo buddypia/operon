@@ -5,7 +5,7 @@ Self-hostable zero-knowledge relay and mobile Progressive Web App for [Operon](.
 - **Outbound-only from your Mac**: Operon opens an outbound WebSocket (`wss://...:443`) to your own Worker URL — no inbound ports, no Tailscale UDP hole-punching, no firewall rewrites.
 - **Zero-knowledge**: All session lists, prompts, approvals, and terminal captures are encrypted end-to-end (ECDH P-256 + ECDSA P-256 + HKDF-SHA256 + AES-256-GCM) between your Mac and paired phone. The Worker and Durable Object see only ciphertext and public SHA-256 routing hashes (`docs/REMOTE_PROTOCOL.md`).
 - **Hibernatable Durable Objects**: `ChannelRelay` (`cloudflare.config.ts`) stores paired client allowlist hashes and pairing gate state in Durable Object SQLite storage and hibernates idle WebSockets so cost stays near zero on Cloudflare Free / Paid plans.
-- **No Wrangler required**: Managed directly with `cf` (`cf@^1.0.0-beta.21`) and `cloudflare.config.ts`.
+- **No Wrangler required**: Managed directly with `cf` (`cf@1.4.0`) and `cloudflare.config.ts`.
 
 ---
 

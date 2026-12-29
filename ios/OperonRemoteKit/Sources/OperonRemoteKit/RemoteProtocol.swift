@@ -72,6 +72,10 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case refreshUsage(requestId: String)
     /// Trigger a local refresh of discovered CLI agent models on the Mac host.
     case refreshModels(requestId: String)
+    /// Read a chunk of a file within a session's workspace folder.
+    case readRemoteFile(requestId: String, sessionId: String, path: String, offset: UInt64 = 0, maxBytes: UInt32? = nil)
+    /// List non-sensitive files within a session's workspace folder.
+    case listSessionFiles(requestId: String, sessionId: String, query: String? = nil)
     case ping(ts: UInt64)
 
     private enum CodingKeys: String, CodingKey {
@@ -95,6 +99,9 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case path
         case group_id
         case archived
+        case offset
+        case max_bytes
+        case query
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -187,6 +194,18 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case .refreshModels(let requestId):
             try c.encode("refresh_models", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
+        case .readRemoteFile(let requestId, let sessionId, let path, let offset, let maxBytes):
+            try c.encode("read_remote_file", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(path, forKey: .path)
+            try c.encode(offset, forKey: .offset)
+            try c.encodeIfPresent(maxBytes, forKey: .max_bytes)
+        case .listSessionFiles(let requestId, let sessionId, let query):
+            try c.encode("list_session_files", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encodeIfPresent(query, forKey: .query)
         case .ping(let ts):
             try c.encode("ping", forKey: .type)
             try c.encode(ts, forKey: .ts)
@@ -298,6 +317,20 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
         case "refresh_models":
             self = .refreshModels(
                 requestId: try c.decode(String.self, forKey: .request_id)
+            )
+        case "read_remote_file":
+            self = .readRemoteFile(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                path: try c.decode(String.self, forKey: .path),
+                offset: try c.decodeIfPresent(UInt64.self, forKey: .offset) ?? 0,
+                maxBytes: try c.decodeIfPresent(UInt32.self, forKey: .max_bytes)
+            )
+        case "list_session_files":
+            self = .listSessionFiles(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                query: try c.decodeIfPresent(String.self, forKey: .query)
             )
         case "ping":
             self = .ping(ts: try c.decode(UInt64.self, forKey: .ts))
@@ -927,6 +960,163 @@ public struct WaitingInboxItem: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct RemoteFileEntry: Codable, Equatable, Identifiable, Sendable {
+    public let path: String
+    public let fileKind: String
+    public let sizeBytes: UInt64?
+
+    public var id: String { path }
+
+    public init(path: String, fileKind: String, sizeBytes: UInt64? = nil) {
+        self.path = path
+        self.fileKind = fileKind
+        self.sizeBytes = sizeBytes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case fileKind = "file_kind"
+        case sizeBytes = "size_bytes"
+    }
+}
+
+public struct RemoteFileChunkPayload: Codable, Equatable, Sendable {
+    public let requestId: String
+    public let sessionId: String
+    public let path: String
+    public let name: String
+    public let fileKind: String
+    public let mimeType: String
+    public let totalBytes: UInt64
+    public let offset: UInt64
+    public let nextOffset: UInt64?
+    public let isText: Bool
+    public let text: String?
+    public let dataB64: String?
+    public let truncated: Bool
+
+    public init(
+        requestId: String,
+        sessionId: String,
+        path: String,
+        name: String,
+        fileKind: String,
+        mimeType: String,
+        totalBytes: UInt64,
+        offset: UInt64,
+        nextOffset: UInt64? = nil,
+        isText: Bool,
+        text: String? = nil,
+        dataB64: String? = nil,
+        truncated: Bool = false
+    ) {
+        self.requestId = requestId
+        self.sessionId = sessionId
+        self.path = path
+        self.name = name
+        self.fileKind = fileKind
+        self.mimeType = mimeType
+        self.totalBytes = totalBytes
+        self.offset = offset
+        self.nextOffset = nextOffset
+        self.isText = isText
+        self.text = text
+        self.dataB64 = dataB64
+        self.truncated = truncated
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId = "request_id"
+        case sessionId = "session_id"
+        case path
+        case name
+        case fileKind = "file_kind"
+        case mimeType = "mime_type"
+        case totalBytes = "total_bytes"
+        case offset
+        case nextOffset = "next_offset"
+        case isText = "is_text"
+        case text
+        case dataB64 = "data_b64"
+        case truncated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decode(String.self, forKey: .requestId)
+        sessionId = try c.decode(String.self, forKey: .sessionId)
+        path = try c.decode(String.self, forKey: .path)
+        name = try c.decode(String.self, forKey: .name)
+        fileKind = try c.decode(String.self, forKey: .fileKind)
+        mimeType = try c.decode(String.self, forKey: .mimeType)
+        totalBytes = try c.decode(UInt64.self, forKey: .totalBytes)
+        offset = try c.decode(UInt64.self, forKey: .offset)
+        nextOffset = try c.decodeIfPresent(UInt64.self, forKey: .nextOffset)
+        isText = try c.decode(Bool.self, forKey: .isText)
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        dataB64 = try c.decodeIfPresent(String.self, forKey: .dataB64)
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(requestId, forKey: .requestId)
+        try c.encode(sessionId, forKey: .sessionId)
+        try c.encode(path, forKey: .path)
+        try c.encode(name, forKey: .name)
+        try c.encode(fileKind, forKey: .fileKind)
+        try c.encode(mimeType, forKey: .mimeType)
+        try c.encode(totalBytes, forKey: .totalBytes)
+        try c.encode(offset, forKey: .offset)
+        try c.encodeIfPresent(nextOffset, forKey: .nextOffset)
+        try c.encode(isText, forKey: .isText)
+        try c.encodeIfPresent(text, forKey: .text)
+        try c.encodeIfPresent(dataB64, forKey: .dataB64)
+        if truncated {
+            try c.encode(true, forKey: .truncated)
+        }
+    }
+}
+
+public struct SessionFilesPayload: Codable, Equatable, Sendable {
+    public let requestId: String
+    public let sessionId: String
+    public let files: [RemoteFileEntry]
+    public let truncated: Bool
+
+    public init(requestId: String, sessionId: String, files: [RemoteFileEntry], truncated: Bool = false) {
+        self.requestId = requestId
+        self.sessionId = sessionId
+        self.files = files
+        self.truncated = truncated
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId = "request_id"
+        case sessionId = "session_id"
+        case files
+        case truncated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decode(String.self, forKey: .requestId)
+        sessionId = try c.decode(String.self, forKey: .sessionId)
+        files = try c.decodeIfPresent([RemoteFileEntry].self, forKey: .files) ?? []
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(requestId, forKey: .requestId)
+        try c.encode(sessionId, forKey: .sessionId)
+        try c.encode(files, forKey: .files)
+        if truncated {
+            try c.encode(true, forKey: .truncated)
+        }
+    }
+}
+
 public enum RemoteEvent: Codable, Equatable, Sendable {
     case welcome(hostId: String, hostName: String, permissionMode: RemotePermissionMode, protocolVersion: UInt32)
     case snapshot(
@@ -966,6 +1156,8 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
         totalLines: Int
     )
     case waitingInbox(requestId: String?, items: [WaitingInboxItem])
+    case remoteFileChunk(RemoteFileChunkPayload)
+    case sessionFiles(SessionFilesPayload)
     case commandResult(requestId: String, ok: Bool, code: String?, message: String?, createdId: String? = nil)
     case pong(ts: UInt64)
     case revoked(reason: String)
@@ -1064,6 +1256,12 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
             try c.encode("waiting_inbox", forKey: .type)
             try c.encodeIfPresent(requestId, forKey: .request_id)
             try c.encode(items, forKey: .items)
+        case .remoteFileChunk(let payload):
+            try c.encode("remote_file_chunk", forKey: .type)
+            try payload.encode(to: encoder)
+        case .sessionFiles(let payload):
+            try c.encode("session_files", forKey: .type)
+            try payload.encode(to: encoder)
         case .commandResult(let requestId, let ok, let code, let message, let createdId):
             try c.encode("command_result", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -1136,6 +1334,10 @@ public enum RemoteEvent: Codable, Equatable, Sendable {
                 requestId: try c.decodeIfPresent(String.self, forKey: .request_id),
                 items: try c.decodeIfPresent([WaitingInboxItem].self, forKey: .items) ?? []
             )
+        case "remote_file_chunk":
+            self = .remoteFileChunk(try RemoteFileChunkPayload(from: decoder))
+        case "session_files":
+            self = .sessionFiles(try SessionFilesPayload(from: decoder))
         case "command_result":
             self = .commandResult(
                 requestId: try c.decode(String.self, forKey: .request_id),

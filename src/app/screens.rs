@@ -24,6 +24,9 @@
 
 use crate::*;
 
+#[cfg(test)]
+pub(crate) use super::terminal_output::prompt_turn_line_for_provider;
+
 impl OperonApp {
     /// The toolbar, which on macOS is also the window's title bar.
     ///
@@ -6502,8 +6505,10 @@ impl OperonApp {
                     };
                     // Once the pane has jumped, the request is spent: keeping it would undo
                     // the next scroll a person makes by hand.
-                    if let Some(search) = self.terminal_search.get_mut(&session_id) {
-                        search.scroll_to = None;
+                    if lines.is_some() {
+                        if let Some(search) = self.terminal_search.get_mut(&session_id) {
+                            search.scroll_to = None;
+                        }
                     }
                     self.ui_terminal_search(ui, palette, session_id);
                     // A size still settling is sent from a later frame; wake
@@ -6533,11 +6538,26 @@ impl OperonApp {
                     // trace happened to be under the pointer. Holding ⌘ (Command) or ⌥ (Option)
                     // says "open this", which is the gesture the screen was agreed on.
                     if let Some(kind) = hovered_target.clone() {
-                        if has_open_modifier {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        if self.terminal_path_menu.is_none()
+                            && matches!(kind, TerminalTargetKind::Path { .. })
+                        {
+                            terminal_response
+                                .clone()
+                                .on_hover_text(tr("クリックでメニュー / ⌘クリックで開く"));
                         }
                         if terminal_response.clicked() {
-                            self.open_clicked_terminal_target(&modifiers, kind.clone());
+                            if has_open_modifier {
+                                self.open_clicked_terminal_target(&modifiers, kind.clone());
+                            } else if !modifiers.shift
+                                && !modifiers.ctrl
+                                && !terminal_response.double_clicked()
+                                && !terminal_response.triple_clicked()
+                                && matches!(kind, TerminalTargetKind::Path { .. })
+                            {
+                                let pointer = ui.input(|input| input.pointer.interact_pos());
+                                self.open_terminal_path_menu(session_id, &kind, pointer);
+                            }
                         }
                         if terminal_response.secondary_clicked() {
                             let pointer = ui.input(|input| input.pointer.interact_pos());
@@ -8737,12 +8757,14 @@ impl OperonApp {
         palette: &Palette,
         session_id: Uuid,
     ) {
+        self.sync_prompt_turns_from_sources(session_id);
         let turns = self
             .session_prompt_turns
             .get(&session_id)
             .cloned()
             .unwrap_or_default();
         let turns_count = turns.len();
+        let active_turn = self.active_prompt_turn.get(&session_id).copied();
 
         // The frame, the title, and the count are the side panel's tab now,
         // and the jump to the newest line is on the terminal it scrolls.
@@ -8769,12 +8791,17 @@ impl OperonApp {
                 ui.spacing_mut().item_spacing.y = SPACE_SM;
                 for (index, turn) in turns.iter().enumerate().rev() {
                     let is_latest = turn.turn == turns_count;
-                    let card_fill = if is_latest && !turn.completed {
+                    let is_selected = active_turn == Some(turn.turn);
+                    let card_fill = if is_selected {
+                        palette.raised
+                    } else if is_latest && !turn.completed {
                         palette.card
                     } else {
                         palette.panel
                     };
-                    let card_stroke = if is_latest && !turn.completed {
+                    let card_stroke = if is_selected {
+                        egui::Stroke::new(1.5_f32, palette.selection_border)
+                    } else if is_latest && !turn.completed {
                         egui::Stroke::new(1.0_f32, palette.accent)
                     } else {
                         egui::Stroke::new(1.0_f32, palette.border_subtle)
@@ -8854,66 +8881,6 @@ impl OperonApp {
                 }
             });
     }
-
-    /// Has the terminal show where the prompt `index` of the 会話 list was sent.
-    ///
-    /// A full-screen CLI keeps its conversation itself, so it is the CLI that
-    /// goes there (change 402). Any other pane's history is here to scroll.
-    pub(crate) fn show_prompt_turn(&mut self, session_id: Uuid, index: usize) {
-        let turns = self.session_prompt_turns.get(&session_id);
-        let Some(turn) = turns.and_then(|turns| turns.get(index)).cloned() else {
-            return;
-        };
-        if self.pty_terminals.probe_inner_mouse(session_id).alternate {
-            if !self.move_full_screen_cli(session_id, Some(index)) {
-                self.notice_lost_prompt();
-            }
-            return;
-        }
-        self.pty_terminals.maybe_sync_history(session_id, true);
-        let total_lines = self.terminal_total_lines(session_id);
-        // The recorded line is only where the buffer ended at send time.
-        // Scrollback trimmed at the cap, a tmux resync, or a reflow on resize
-        // all move it, so the prompt's own text is looked for first.
-        let found = self
-            .pty_terminals
-            .plain_lines(session_id)
-            .and_then(|lines| prompt_turn_line(&lines, &turn.prompt, turn.line));
-        let line = found
-            .unwrap_or(turn.line)
-            .min(total_lines.saturating_sub(1));
-        let search = self.terminal_search.entry(session_id).or_default();
-        search.scroll_to = Some(line);
-    }
-
-    /// Has a CLI on the alternate screen go to a prompt of the 会話 list, or to
-    /// the end of its conversation. `false` for one that cannot be moved.
-    pub(crate) fn move_full_screen_cli(&mut self, session_id: Uuid, to: Option<usize>) -> bool {
-        let mut sessions = self.store.sessions.iter();
-        let provider = sessions
-            .find(|session| session.id == session_id)
-            .and_then(|session| cli_provider_for_agent(&session.agent));
-        let turns = self.session_prompt_turns.get(&session_id);
-        let turns = turns.map(Vec::as_slice).unwrap_or_default();
-        let prompts: Vec<&str> = turns.iter().map(|turn| turn.prompt.as_str()).collect();
-        // Without the mouse, what is sent would reach it as keys.
-        let mouse = self.pty_terminals.probe_inner_mouse(session_id);
-        let jump = provider
-            .filter(|_| mouse.tracking && mouse.sgr)
-            .and_then(|provider| PromptJump::new(provider, &prompts, to));
-        jump.is_some_and(|jump| self.pty_terminals.jump(session_id, jump))
-    }
-
-    /// Says so when a CLI was asked for a prompt that it no longer shows.
-    pub(crate) fn notice_lost_jump(&mut self) {
-        if self.pty_terminals.take_lost_jump() {
-            self.notice_lost_prompt();
-        }
-    }
-
-    fn notice_lost_prompt(&mut self) {
-        self.notice_briefly(tr("この入力は、CLI の画面に残っている会話にありません。"));
-    }
 }
 
 /// The terminal line where a prompt turn's text shows, the one closest to
@@ -8921,6 +8888,7 @@ impl OperonApp {
 /// the prompt's first line is matched, with runs of whitespace collapsed, so a
 /// prompt the agent wraps or indents is still found. `None` when it is not on
 /// screen any more, and the caller falls back to `recorded`.
+#[cfg(test)]
 pub(crate) fn prompt_turn_line(lines: &[String], prompt: &str, recorded: usize) -> Option<usize> {
     fn collapse(text: &str) -> String {
         text.split_whitespace().collect::<Vec<_>>().join(" ")

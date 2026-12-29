@@ -55,6 +55,10 @@ pub(crate) const ICON_LOGIN: &str = icons::SIGN_IN;
 pub(crate) const ICON_FILE: &str = icons::FILE_TEXT;
 pub(crate) const ICON_FILE_MARKDOWN: &str = icons::FILE_MD;
 pub(crate) const ICON_FILE_CODE: &str = icons::FILE_CODE;
+pub(crate) const ICON_WEB: &str = icons::GLOBE;
+pub(crate) const ICON_IMAGE: &str = icons::IMAGE;
+pub(crate) const ICON_VIDEO: &str = icons::FILM_STRIP;
+pub(crate) const ICON_AUDIO: &str = icons::SPEAKER_HIGH;
 pub(crate) const ICON_FOLDER_CLOSED: &str = icons::FOLDER;
 pub(crate) const ICON_FOLDER_OPEN: &str = icons::FOLDER_OPEN;
 /// The folder above the one listed, in the folder picker.
@@ -217,6 +221,10 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_FILE", ICON_FILE),
     ("ICON_FILE_MARKDOWN", ICON_FILE_MARKDOWN),
     ("ICON_FILE_CODE", ICON_FILE_CODE),
+    ("ICON_WEB", ICON_WEB),
+    ("ICON_IMAGE", ICON_IMAGE),
+    ("ICON_VIDEO", ICON_VIDEO),
+    ("ICON_AUDIO", ICON_AUDIO),
     ("ICON_FOLDER_CLOSED", ICON_FOLDER_CLOSED),
     ("ICON_FOLDER_OPEN", ICON_FOLDER_OPEN),
     ("ICON_PARENT_FOLDER", ICON_PARENT_FOLDER),

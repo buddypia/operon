@@ -228,6 +228,23 @@ pub(crate) enum RemoteCommand {
     RefreshModels {
         request_id: String,
     },
+    /// Reads a chunk of a file within a session's workspace folder.
+    ReadRemoteFile {
+        request_id: String,
+        session_id: Uuid,
+        path: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default)]
+        max_bytes: Option<u32>,
+    },
+    /// Lists non-sensitive files within a session's workspace folder.
+    ListSessionFiles {
+        request_id: String,
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
     Ping {
         ts: u64,
     },
@@ -487,6 +504,8 @@ impl RemoteCommand {
             Self::GetWaitingInbox { .. } => "get_waiting_inbox",
             Self::RefreshUsage { .. } => "refresh_usage",
             Self::RefreshModels { .. } => "refresh_models",
+            Self::ReadRemoteFile { .. } => "read_remote_file",
+            Self::ListSessionFiles { .. } => "list_session_files",
             Self::Ping { .. } => "ping",
         }
     }
@@ -511,7 +530,9 @@ impl RemoteCommand {
             | Self::RestartSession { request_id, .. }
             | Self::GetWaitingInbox { request_id }
             | Self::RefreshUsage { request_id }
-            | Self::RefreshModels { request_id } => Some(request_id),
+            | Self::RefreshModels { request_id }
+            | Self::ReadRemoteFile { request_id, .. }
+            | Self::ListSessionFiles { request_id, .. } => Some(request_id),
             Self::Ping { .. } => None,
         }
     }
@@ -529,7 +550,9 @@ impl RemoteCommand {
             | Self::ScrollTerminal { session_id, .. }
             | Self::SetSessionArchived { session_id, .. }
             | Self::StopSession { session_id, .. }
-            | Self::RestartSession { session_id, .. } => Some(*session_id),
+            | Self::RestartSession { session_id, .. }
+            | Self::ReadRemoteFile { session_id, .. }
+            | Self::ListSessionFiles { session_id, .. } => Some(*session_id),
             Self::GetSnapshot { .. }
             | Self::CreateSession { .. }
             | Self::CreateGroup { .. }
@@ -622,6 +645,14 @@ pub(crate) struct WaitingInboxItemDto {
     pub(crate) pending_prompt: Option<PendingPromptDto>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteFileEntry {
+    pub(crate) path: String,
+    pub(crate) file_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) size_bytes: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum RemoteEvent {
@@ -686,6 +717,32 @@ pub(crate) enum RemoteEvent {
         request_id: Option<String>,
         items: Vec<WaitingInboxItemDto>,
     },
+    RemoteFileChunk {
+        request_id: String,
+        session_id: Uuid,
+        path: String,
+        name: String,
+        file_kind: String,
+        mime_type: String,
+        total_bytes: u64,
+        offset: u64,
+        #[serde(default)]
+        next_offset: Option<u64>,
+        is_text: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_b64: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    SessionFiles {
+        request_id: String,
+        session_id: Uuid,
+        files: Vec<RemoteFileEntry>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
     CommandResult {
         request_id: String,
         ok: bool,
@@ -719,6 +776,8 @@ pub(crate) fn check_command_permission(
         | RemoteCommand::GetWaitingInbox { .. }
         | RemoteCommand::RefreshUsage { .. }
         | RemoteCommand::RefreshModels { .. }
+        | RemoteCommand::ReadRemoteFile { .. }
+        | RemoteCommand::ListSessionFiles { .. }
         | RemoteCommand::Ping { .. } => Ok(()),
         RemoteCommand::SendPrompt { .. }
         | RemoteCommand::SendApproval { .. }
