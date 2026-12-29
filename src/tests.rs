@@ -133161,6 +133161,7 @@ pub(crate) fn safer_defaults_handoff_bundle_masks_secrets() {
         branch: None,
         updated_at: now(),
         path: PathBuf::from("/tmp/rollout.jsonl"),
+        cwd: None,
     };
     let turns: Vec<(&'static str, String)> = vec![
         (
