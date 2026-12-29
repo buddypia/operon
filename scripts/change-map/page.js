@@ -1196,6 +1196,22 @@ const BACKLOG = M.backlog || { asked: false, items: [], total: 0, error: "", not
 const COLUMN = { backlog: "バックログ", held: "着手中", flight: "進行中", you: "あなたの対応待ち", done: "最近の完了" };
 const OWNER = { person: "あなた", ai: "AI", none: "" };
 const ISSUE_KIND = { problem: "問題", improvement: "改善", remaining: "残り作業" };
+const MOSCOW_LABEL = { must: "MUST", should: "SHOULD", could: "COULD", wont: "WON'T" };
+const QUADRANT_LABEL = { quick_win: "Quick Win", major_bet: "Major Bet", fill_in: "Fill-in", defer: "Defer" };
+function issuePriorityMeta(card) {
+  const parts = [];
+  if (card.moscow && MOSCOW_LABEL[card.moscow]) {
+    parts.push('<span class="pill">' + esc(MOSCOW_LABEL[card.moscow] + (card.moscow_source === "explicit" ? "*" : "")) + "</span>");
+  }
+  if (card.quadrant && QUADRANT_LABEL[card.quadrant]) {
+    parts.push('<span class="pill">' + esc(QUADRANT_LABEL[card.quadrant]) + "</span>");
+  }
+  const hasPriority = card.priority !== null && card.priority !== undefined;
+  const label = hasPriority
+    ? "P" + card.priority + (card.wsjf !== null && card.wsjf !== undefined ? " · WSJF " + card.wsjf : "") + " · ICE " + card.score
+    : "スコア " + card.score;
+  return { pills: parts.join(""), label };
+}
 function workCard(card) {
   if (card.change) {
     const c = byName.get(card.change);
@@ -1203,9 +1219,10 @@ function workCard(card) {
       '</span><span class="wt">' + esc(card.title) + "</span></span>" + (card.stage && card.column !== "done" ? '<span class="pill ' + (c ? c.group : "") + '">' + esc(stageWord(card.stage)) + "</span>" : "") +
       (card.text && card.column !== "done" ? '<span class="wx">' + esc(card.text) + "</span>" : "") + "</button>";
   }
+  const pm = issuePriorityMeta(card);
   const link = /^https:\/\/github\.com\//.test(String(card.url)) ? ' <a href="' + esc(card.url) + '" target="_blank" rel="noopener noreferrer">GitHub で開く</a>' : "";
   return '<details class="wcard ' + esc(card.column) + '"><summary><span class="wh"><span class="num">#' + esc(card.issue) + '</span><span class="wt">' + esc(card.title) +
-    '</span></span><span class="wm"><span class="pill">' + esc(ISSUE_KIND[card.kind] || card.kind) + "</span><span>スコア " + esc(card.score) + "</span>" +
+    '</span></span><span class="wm"><span class="pill">' + esc(ISSUE_KIND[card.kind] || card.kind) + "</span>" + pm.pills + "<span>" + esc(pm.label) + "</span>" +
     (card.held === "unknown" ? '<span class="warn">着手中かどうか不明</span>' : card.held ? "<span>着手: " + esc(card.held) + "</span>" : "") + "</span></summary>" +
     '<div class="wb">' + (card.text ? mdBlock(card.text) : '<p class="empty">本文がありません</p>') + '<div class="tools">' + basketBox("issue", card.issue) +
     '<span class="said"></span><button data-issue-copy="' + esc(card.issue) + '">指示をコピー</button>' + link + "</div></div></details>";
@@ -1227,7 +1244,7 @@ function renderWork(query) {
         const c = card.change ? byName.get(card.change) : null;
         return "<tr" + (c ? ' class="pick" data-open="' + esc(card.change) + '"' : "") + "><td>" + esc(COLUMN[card.column] || card.column) + '</td><td class="num">' +
           esc(c ? c.number : "#" + card.issue) + "</td><td>" + esc(card.title) + "</td><td>" + esc(OWNER[card.owner] || "") + "</td><td>" +
-          esc(c ? stageWord(card.stage) : "スコア " + card.score) + "</td></tr>";
+          esc(c ? stageWord(card.stage) : issuePriorityMeta(card).label) + "</td></tr>";
       }).join("") + "</tbody></table>" : '<div class="empty">ありません</div>');
     return;
   }

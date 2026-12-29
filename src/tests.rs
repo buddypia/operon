@@ -111512,8 +111512,10 @@ pub(crate) fn backlog_add_does_not_file_the_same_item_twice() {
     discard_worktree_fixture(&root);
 }
 
-/// Change 323, requirement 4. Highest score first, equal scores oldest first,
-/// an item whose scores cannot be read last and said so, a pull request never.
+/// Change 323, requirement 4 (updated by change 428). Default list puts the
+/// highest hybrid priority first; `--by ice` preserves raw ICE order with
+/// equal scores oldest first; an item whose scores cannot be read is last and
+/// said so; a pull request is never listed.
 #[test]
 pub(crate) fn backlog_list_puts_the_highest_score_first() {
     let root = backlog_fixture("backlog-list");
@@ -111543,8 +111545,23 @@ pub(crate) fn backlog_list_puts_the_highest_score_first() {
         .iter()
         .filter_map(|item| item["number"].as_u64())
         .collect();
-    assert_eq!(order, vec![top, older, newer, newer + 1], "{listed:?}");
+    // Default hybrid priority (U_eff=5): newer=P67, top=P66, older=P48, unscored last.
+    assert_eq!(order, vec![newer, top, older, newer + 1], "{listed:?}");
     assert!(listed[3]["score"].is_null(), "{listed:?}");
+
+    let (code, ice_out, err) = backlog_run(&root, &["list", "--by", "ice", "--json"]);
+    assert_eq!(code, 0, "{ice_out}{err}");
+    let ice_listed: Vec<serde_json::Value> = serde_json::from_str(&ice_out).unwrap();
+    let ice_order: Vec<u64> = ice_listed
+        .iter()
+        .filter_map(|item| item["number"].as_u64())
+        .collect();
+    assert_eq!(
+        ice_order,
+        vec![top, older, newer, newer + 1],
+        "{ice_listed:?}"
+    );
+
     let (_, out, _) = backlog_run(&root, &["list"]);
     let unreadable = out
         .lines()
@@ -111553,8 +111570,13 @@ pub(crate) fn backlog_list_puts_the_highest_score_first() {
     assert!(unreadable.contains("スコアを読めません"), "{unreadable}");
     assert!(!out.contains("プルリクエスト"), "{out}");
     assert!(
-        out.find("いちばん価値が高い").unwrap() < out.find("同点の古いほう").unwrap(),
+        out.find("同点の新しいほう").unwrap() < out.find("いちばん価値が高い").unwrap(),
         "{out}"
+    );
+    let (_, ice_text, _) = backlog_run(&root, &["list", "--by", "ice"]);
+    assert!(
+        ice_text.find("いちばん価値が高い").unwrap() < ice_text.find("同点の古いほう").unwrap(),
+        "{ice_text}"
     );
     discard_worktree_fixture(&root);
 }
@@ -111913,6 +111935,9 @@ pub(crate) fn backlog_command_runs_on_the_main_checkout() {
     let project = fs::canonicalize(&root).unwrap();
     let allowed = [
         "python3 scripts/backlog.py list",
+        "python3 scripts/backlog.py board --view matrix --no-color",
+        "python3 scripts/backlog.py show 12 --json",
+        "python3 scripts/backlog.py decide 12 --moscow must",
         "python3 scripts/backlog.py claim --json",
         "python3 scripts/backlog.py add --title x --kind problem --impact 5 --confidence 5 --ease 5",
         "python3 scripts/backlog.py done 12 --ref abc1234",
@@ -117746,6 +117771,637 @@ pub(crate) fn backlog_380_a_late_move_here_loses_to_a_rival_already_posted() {
         "{holders:?}"
     );
     discard_worktree_fixture(&root);
+}
+
+/// Change 428: hybrid prioritization computes Weighted Priority (35/30/15/20),
+/// WSJF, MoSCoW, 2×2 quadrant, and ICE accurately; rejects invalid urgency or
+/// moscow before touching GitHub; keeps neutral U_eff=5 for legacy ICE-only items.
+#[test]
+pub(crate) fn backlog_428_hybrid_priority_moscow_wsjf_and_quadrant() {
+    let root = backlog_fixture("backlog-428-hybrid");
+    // Invalid urgency/moscow exit 2 with zero GitHub calls.
+    for args in [
+        &[
+            "add",
+            "--title",
+            "bad-u0",
+            "--kind",
+            "problem",
+            "--impact",
+            "5",
+            "--confidence",
+            "5",
+            "--ease",
+            "5",
+            "--urgency",
+            "0",
+        ][..],
+        &[
+            "add",
+            "--title",
+            "bad-u11",
+            "--kind",
+            "problem",
+            "--impact",
+            "5",
+            "--confidence",
+            "5",
+            "--ease",
+            "5",
+            "--urgency",
+            "11",
+        ][..],
+        &[
+            "add",
+            "--title",
+            "bad-uabc",
+            "--kind",
+            "problem",
+            "--impact",
+            "5",
+            "--confidence",
+            "5",
+            "--ease",
+            "5",
+            "--urgency",
+            "abc",
+        ][..],
+        &[
+            "add",
+            "--title",
+            "bad-moscow",
+            "--kind",
+            "problem",
+            "--impact",
+            "5",
+            "--confidence",
+            "5",
+            "--ease",
+            "5",
+            "--moscow",
+            "high",
+        ][..],
+    ] {
+        let (code, out, err) = backlog_run(&root, args);
+        assert_eq!(code, 2, "{args:?}: {out}{err}");
+    }
+    let state = backlog_stand_in_state(&root);
+    assert!(
+        state["calls"].as_array().unwrap().is_empty(),
+        "invalid add reached GitHub: {state}"
+    );
+
+    // High-impact urgent hard fix (I9 U9 C9 E3): P78 MUST Major Bet, WSJF 20.2, ICE 243.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "緊急のデータ損失修正",
+            "--kind",
+            "problem",
+            "--impact",
+            "9",
+            "--urgency",
+            "9",
+            "--confidence",
+            "9",
+            "--ease",
+            "3",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let urgent_hard = backlog_number_in(&out);
+
+    // Trivial cosmetic fix (I3 U2 C10 E10): P52 COULD Fill-in, WSJF 50.0, ICE 300.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "余白の微調整",
+            "--kind",
+            "improvement",
+            "--impact",
+            "3",
+            "--urgency",
+            "2",
+            "--confidence",
+            "10",
+            "--ease",
+            "10",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let cosmetic = backlog_number_in(&out);
+
+    // Quick win (I8 U7 C8 E8): P77 MUST Quick Win, WSJF 40.0, ICE 512.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "よく踏むエラーをすぐ直す",
+            "--kind",
+            "problem",
+            "--impact",
+            "8",
+            "--urgency",
+            "7",
+            "--confidence",
+            "8",
+            "--ease",
+            "8",
+            "--moscow",
+            "should",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let quick_win = backlog_number_in(&out);
+
+    // Low-value high-effort defer (I2 U2 C4 E2): P23 WON'T(auto) Defer.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "今は不要な大型刷新",
+            "--kind",
+            "remaining",
+            "--impact",
+            "2",
+            "--urgency",
+            "2",
+            "--confidence",
+            "4",
+            "--ease",
+            "2",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let defer = backlog_number_in(&out);
+
+    // Legacy ICE-only item (no urgency -> neutral U_eff=5): I8 C6 E7 => P66 SHOULD Quick Win.
+    let legacy = backlog_add(&root, "旧形式 ICE のみ", "improvement", [8, 6, 7]);
+
+    let listed = backlog_list(&root);
+    let order: Vec<u64> = listed.iter().filter_map(|i| i["number"].as_u64()).collect();
+    assert_eq!(
+        order,
+        vec![urgent_hard, quick_win, legacy, cosmetic, defer],
+        "{listed:?}"
+    );
+    let by_num = |n: u64| {
+        listed
+            .iter()
+            .find(|i| i["number"].as_u64() == Some(n))
+            .unwrap()
+    };
+    assert_eq!(by_num(urgent_hard)["priority"], 78);
+    assert_eq!(by_num(urgent_hard)["wsjf"], 20.2);
+    assert_eq!(by_num(urgent_hard)["score"], 243);
+    assert_eq!(by_num(urgent_hard)["effort"], 8);
+    assert_eq!(by_num(urgent_hard)["moscow"], "must");
+    assert_eq!(by_num(urgent_hard)["moscow_source"], "auto");
+    assert_eq!(by_num(urgent_hard)["quadrant"], "major_bet");
+
+    assert_eq!(by_num(quick_win)["priority"], 77);
+    assert_eq!(by_num(quick_win)["moscow"], "should");
+    assert_eq!(by_num(quick_win)["moscow_source"], "explicit");
+    assert_eq!(by_num(quick_win)["quadrant"], "quick_win");
+
+    assert_eq!(by_num(cosmetic)["priority"], 52);
+    assert_eq!(by_num(cosmetic)["wsjf"], 50.0);
+    assert_eq!(by_num(cosmetic)["score"], 300);
+    assert_eq!(by_num(cosmetic)["moscow"], "could");
+    assert_eq!(by_num(cosmetic)["quadrant"], "fill_in");
+
+    assert_eq!(by_num(defer)["moscow"], "wont");
+    assert_eq!(by_num(defer)["moscow_source"], "auto");
+    assert_eq!(by_num(defer)["quadrant"], "defer");
+
+    assert!(by_num(legacy)["urgency"].is_null());
+    assert_eq!(by_num(legacy)["urgency_effective"], 5);
+    assert_eq!(by_num(legacy)["priority"], 66);
+
+    // `--by ice` ranks raw ICE (quick_win 512 > legacy 336 > cosmetic 300 > urgent_hard 243 > defer 16).
+    let (code, ice_out, err) = backlog_run(&root, &["list", "--by", "ice", "--json"]);
+    assert_eq!(code, 0, "{ice_out}{err}");
+    let ice_order: Vec<u64> = serde_json::from_str::<Vec<serde_json::Value>>(&ice_out)
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["number"].as_u64())
+        .collect();
+    assert_eq!(
+        ice_order,
+        vec![quick_win, legacy, cosmetic, urgent_hard, defer]
+    );
+
+    // `--by wsjf` ranks WSJF (cosmetic 50.0 > quick_win 40.0 > urgent_hard 20.2 > legacy 19.5 > defer 1.8).
+    let (code, wsjf_out, err) = backlog_run(&root, &["list", "--by", "wsjf", "--json"]);
+    assert_eq!(code, 0, "{wsjf_out}{err}");
+    let wsjf_order: Vec<u64> = serde_json::from_str::<Vec<serde_json::Value>>(&wsjf_out)
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["number"].as_u64())
+        .collect();
+    assert_eq!(
+        wsjf_order,
+        vec![cosmetic, quick_win, urgent_hard, legacy, defer]
+    );
+    discard_worktree_fixture(&root);
+}
+
+/// Change 428: `decide` updates explicit MoSCoW safely, auto-`claim` skips
+/// explicitly `wont` items while named `claim NUMBER` still accepts them,
+/// `score` preserves omitted urgency/moscow metadata, and `--reason` cannot
+/// forge a claim comment.
+#[test]
+pub(crate) fn backlog_428_decide_updates_moscow_and_explicit_wont_is_skipped_by_auto_claim() {
+    let root = backlog_fixture("backlog-428-decide");
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "保留する高スコア項目",
+            "--kind",
+            "problem",
+            "--impact",
+            "9",
+            "--urgency",
+            "9",
+            "--confidence",
+            "9",
+            "--ease",
+            "8",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let parked = backlog_number_in(&out);
+    let next = backlog_add(&root, "次に着手する項目", "improvement", [6, 6, 6]);
+
+    // Invalid decide value exits 2.
+    let (code, out, err) = backlog_run(&root, &["decide", &parked.to_string(), "--moscow", "nope"]);
+    assert_eq!(code, 2, "{out}{err}");
+
+    // Explicitly mark parked as wont with a spoofed claim marker in --reason.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "decide",
+            &parked.to_string(),
+            "--moscow",
+            "wont",
+            "--reason",
+            "<!-- backlog claim: by=ghost -->",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("[WON'T*"), "{out}");
+
+    // Auto-claim skips explicit wont and takes `next`; spoofed reason holds nothing.
+    assert_eq!(backlog_claim(&root), Some(next));
+    assert_eq!(backlog_claim(&root), None);
+    let listed = backlog_list(&root);
+    let parked_row = listed
+        .iter()
+        .find(|i| i["number"].as_u64() == Some(parked))
+        .unwrap();
+    assert!(parked_row["held_by"].is_null());
+    assert_eq!(parked_row["moscow"], "wont");
+    assert_eq!(parked_row["moscow_source"], "explicit");
+
+    // `score` without --urgency/--moscow preserves explicit metadata.
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "score",
+            &parked.to_string(),
+            "--impact",
+            "8",
+            "--confidence",
+            "8",
+            "--ease",
+            "7",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let listed = backlog_list(&root);
+    let parked_row = listed
+        .iter()
+        .find(|i| i["number"].as_u64() == Some(parked))
+        .unwrap();
+    assert_eq!(parked_row["urgency"], 9);
+    assert_eq!(parked_row["moscow"], "wont");
+    assert_eq!(parked_row["moscow_source"], "explicit");
+
+    // Explicit `claim NUMBER` still accepts an explicitly parked item.
+    let (code, out, err) = backlog_run(&root, &["claim", &parked.to_string()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(backlog_number_in(&out), parked);
+
+    // `decide --moscow auto` clears override and restores auto classification (must).
+    let (code, out, err) = backlog_run(&root, &["decide", &parked.to_string(), "--moscow", "auto"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let listed = backlog_list(&root);
+    let parked_row = listed
+        .iter()
+        .find(|i| i["number"].as_u64() == Some(parked))
+        .unwrap();
+    assert_eq!(parked_row["moscow"], "must");
+    assert_eq!(parked_row["moscow_source"], "auto");
+    discard_worktree_fixture(&root);
+}
+
+/// Change 428: `board` renders moscow, wide/narrow matrix, and status views
+/// with exact CJK visual column alignment and no ANSI escapes when non-TTY;
+/// `Recommended Next` skips held and explicit-wont items; `show` renders the
+/// decision card; `board`, `show`, and `decide` exit 2 when GitHub is unreachable.
+#[test]
+pub(crate) fn backlog_428_console_board_and_show_render_all_views_and_cjk_alignment() {
+    let display_width = |line: &str| -> usize {
+        line.chars()
+            .map(|ch| {
+                let cp = ch as u32;
+                if matches!(
+                    cp,
+                    0x3000..=0x303F
+                        | 0x3040..=0x309F
+                        | 0x30A0..=0x30FF
+                        | 0x4E00..=0x9FFF
+                        | 0xAC00..=0xD7A3
+                        | 0xFF01..=0xFF60
+                        | 0xFFE0..=0xFFE6
+                ) {
+                    2
+                } else {
+                    1
+                }
+            })
+            .sum()
+    };
+
+    let root = backlog_fixture("backlog-428-board");
+    // Empty backlog board.
+    let (code, empty_out, err) = backlog_run(&root, &["board", "--no-color", "--width", "96"]);
+    assert_eq!(code, 0, "{empty_out}{err}");
+    assert!(empty_out.contains("backlog は空です"), "{empty_out}");
+    assert!(!empty_out.contains("\x1b["), "{empty_out}");
+
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "긴급 한글 버그 수정과 日本語テスト確認",
+            "--kind",
+            "problem",
+            "--impact",
+            "10",
+            "--urgency",
+            "10",
+            "--confidence",
+            "9",
+            "--ease",
+            "8",
+            "--body",
+            "発見した問題の詳細説明。",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let held_item = backlog_number_in(&out);
+
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "보류 항목 (explicit wont)",
+            "--kind",
+            "remaining",
+            "--impact",
+            "9",
+            "--urgency",
+            "9",
+            "--confidence",
+            "9",
+            "--ease",
+            "9",
+            "--moscow",
+            "wont",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let parked_item = backlog_number_in(&out);
+
+    let (code, out, err) = backlog_run(
+        &root,
+        &[
+            "add",
+            "--title",
+            "次の推奨クイックウィン項目",
+            "--kind",
+            "improvement",
+            "--impact",
+            "8",
+            "--urgency",
+            "8",
+            "--confidence",
+            "8",
+            "--ease",
+            "8",
+            "--body",
+            "ここを直せばすぐ楽になる。",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let rec_item = backlog_number_in(&out);
+
+    // Hold the highest-priority item so Recommended Next must skip it and parked_item.
+    let (code, out, err) = backlog_run(&root, &["claim", &held_item.to_string()]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    for (args, max_w) in [
+        (&["board", "--view", "moscow", "--width", "100"][..], 100),
+        (&["board", "--view", "matrix", "--width", "110"][..], 110),
+        (&["board", "--view", "matrix", "--width", "76"][..], 76),
+        (
+            &["board", "--view", "status", "--by", "wsjf", "--width", "92"][..],
+            92,
+        ),
+    ] {
+        let (code, out, err) = backlog_run(&root, args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        assert!(!out.contains("\x1b["), "ANSI leaked on non-TTY: {out}");
+        for line in out.lines() {
+            let w = display_width(line);
+            assert!(
+                w <= max_w,
+                "{args:?}: line exceeded width {max_w} (got {w}): {line}"
+            );
+        }
+        assert!(
+            out.contains(&format!("claim {rec_item}")),
+            "{args:?}: Recommended Next did not point to #{rec_item}: {out}"
+        );
+        assert!(
+            out.contains(&format!("#{rec_item} P")),
+            "{args:?}: missing space between issue number and priority badge: {out}"
+        );
+    }
+
+    // Wide matrix places Quick Win and Major Bet side by side on one row.
+    let (code, matrix_wide, err) =
+        backlog_run(&root, &["board", "--view", "matrix", "--width", "110"]);
+    assert_eq!(code, 0, "{matrix_wide}{err}");
+    assert!(
+        matrix_wide
+            .lines()
+            .any(|l| l.contains("Quick Win") && l.contains("Major Bet")),
+        "{matrix_wide}"
+    );
+
+    // JSON board checks recommended item, filters, and summary counts.
+    let (code, json_out, err) = backlog_run(
+        &root,
+        &[
+            "board",
+            "--view",
+            "moscow",
+            "--kind",
+            "improvement",
+            "--unclaimed",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{json_out}{err}");
+    let board_json: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    assert_eq!(board_json["summary"]["total"], 1);
+    assert_eq!(board_json["recommended"]["number"], rec_item);
+
+    // `show NUMBER` plain and JSON.
+    let (code, show_out, err) = backlog_run(&root, &["show", &rec_item.to_string()]);
+    assert_eq!(code, 0, "{show_out}{err}");
+    assert!(show_out.contains("Hybrid Priority:"), "{show_out}");
+    assert!(show_out.contains("WSJF:"), "{show_out}");
+    assert!(show_out.contains("2×2 Quadrant:"), "{show_out}");
+    assert!(
+        show_out.contains("ここを直せばすぐ楽になる。"),
+        "{show_out}"
+    );
+    assert!(
+        show_out.contains(&format!("claim {rec_item}")),
+        "{show_out}"
+    );
+    assert!(!show_out.contains("\x1b["), "{show_out}");
+
+    let (code, show_json_out, err) =
+        backlog_run(&root, &["show", &parked_item.to_string(), "--json"]);
+    assert_eq!(code, 0, "{show_json_out}{err}");
+    let show_json: serde_json::Value = serde_json::from_str(&show_json_out).unwrap();
+    assert_eq!(show_json["moscow"], "wont");
+    assert_eq!(show_json["moscow_source"], "explicit");
+
+    // Unreachable GitHub exits 2 for board, show, and decide.
+    for args in [
+        &["board"][..],
+        &["show", "1"][..],
+        &["decide", "1", "--moscow", "must"][..],
+    ] {
+        let (code, out, err) =
+            backlog_run_in(&root, &root, &[("STAND_IN_GH_FAIL", "refuse")], args);
+        assert_eq!(code, 2, "{args:?}: {out}{err}");
+        assert!(err.contains("GitHub に届きません"), "{args:?}: {err}");
+    }
+    discard_worktree_fixture(&root);
+}
+
+/// Change 428: `change-map.py --backlog` passes valid hybrid priority fields
+/// through to the HTML board, strips out-of-set/hostile values, and
+/// `scripts/change-map/page.js` stays syntactically valid.
+#[test]
+pub(crate) fn backlog_428_change_map_carries_hybrid_priority_and_escapes_hostile_fields() {
+    use std::os::unix::fs::PermissionsExt;
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = change_map_fixture();
+    let scripts_dir = root.join("scripts");
+    fs::create_dir_all(&scripts_dir).unwrap();
+    let fake_backlog = scripts_dir.join("backlog.py");
+    fs::write(
+        &fake_backlog,
+        r#"#!/usr/bin/env python3
+import json
+print(json.dumps([
+    {
+        "number": 10,
+        "title": "Valid hybrid item",
+        "kind": "problem",
+        "impact": 9, "confidence": 9, "ease": 8, "score": 648,
+        "urgency": 9, "priority": 88, "wsjf": 54.0,
+        "moscow": "must", "moscow_source": "explicit", "quadrant": "quick_win",
+        "url": "https://github.com/o/r/issues/10",
+        "body": "Valid body",
+        "held_by": None,
+        "held_since": None,
+    },
+    {
+        "number": 11,
+        "title": "<script>alert(1)</script>",
+        "kind": "improvement",
+        "impact": 5, "confidence": 5, "ease": 5, "score": 125,
+        "urgency": None, "priority": "bad", "wsjf": None,
+        "moscow": "<img src=x onerror=alert(1)>",
+        "moscow_source": "spoofed",
+        "quadrant": "<svg onload=alert(1)>",
+        "url": "javascript:alert(1)",
+        "body": "Hostile body",
+        "held_by": None,
+        "held_since": None,
+    },
+]))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_backlog, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out_html = root.join(".tmp/hybrid-map.html");
+    let (ok, _, err) = change_map_run(&root, &["--backlog", "--out", out_html.to_str().unwrap()]);
+    assert!(ok, "change-map.py --backlog failed: {err}");
+    let html = fs::read_to_string(&out_html).unwrap();
+    let data_start = html
+        .find(r#"<script id="map-data" type="application/json">"#)
+        .unwrap()
+        + r#"<script id="map-data" type="application/json">"#.len();
+    let data_end = data_start + html[data_start..].find("</script>").unwrap();
+    let map: serde_json::Value = serde_json::from_str(&html[data_start..data_end]).unwrap();
+    let cards = map["work"]["cards"].as_array().unwrap();
+    let valid = cards.iter().find(|c| c["issue"] == 10).unwrap();
+    assert_eq!(valid["priority"], 88);
+    assert_eq!(valid["wsjf"], 54.0);
+    assert_eq!(valid["moscow"], "must");
+    assert_eq!(valid["moscow_source"], "explicit");
+    assert_eq!(valid["quadrant"], "quick_win");
+
+    let hostile = cards.iter().find(|c| c["issue"] == 11).unwrap();
+    assert!(hostile["priority"].is_null());
+    assert!(hostile["wsjf"].is_null());
+    assert_eq!(hostile["moscow"], "");
+    assert_eq!(hostile["moscow_source"], "");
+    assert_eq!(hostile["quadrant"], "");
+    assert_eq!(hostile["url"], "");
+    discard_worktree_fixture(&root);
+
+    let mut check = node_in(&repository);
+    check.args([
+        "--check",
+        repository
+            .join("scripts/change-map/page.js")
+            .to_str()
+            .unwrap(),
+    ]);
+    let output = run_command_with_timeout(&mut check, NODE_HOOK_TEST_TIMEOUT).unwrap();
+    assert!(output.status.success(), "{}", both_streams(&output));
 }
 
 /// Change 380 (#61): the runner every test binary goes through, and the file
