@@ -1,0 +1,6 @@
+digest: "c896f8195fbd85eb"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked plan_usage_antigravity_prefers_reset_time_and_ignores_stale_session_snapshots
+  - F2 empirical-test :: cargo test --locked plan_usage_antigravity_statusline_ignores_ticking_reset_in_seconds
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/426-gemini-quota-stability/mutations.py
