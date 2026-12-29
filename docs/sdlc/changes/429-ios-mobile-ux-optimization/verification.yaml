@@ -1,0 +1,12 @@
+# Change 429 evidence: terminal scrollback pagination, model refresh,
+# lightweight appearance packing priority, full-capture digest extraction,
+# and iOS mobile UX wiring.
+digest: "7b8e8a8e444f104e"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked remote_429_terminal_history_chunk_and_metadata
+  - R2 empirical-test :: cargo test --locked remote_429_get_terminal_history_and_refresh_models_permissions
+  - R3 empirical-test :: cargo test --locked remote_429_snapshot_packs_lightweight_appearances_before_account_usage
+  - R4 empirical-test :: cargo test --locked remote_429_digest_uses_full_sanitized_capture_before_output_truncation
+  - I1 empirical-test :: cargo test --locked remote_429_ios_mobile_ux_wiring
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/429-ios-mobile-ux-optimization/mutations.py

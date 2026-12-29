@@ -36,7 +36,13 @@ struct SessionView: View {
     @State private var altScrolledUp = false
     @State private var agentScrollTracker = TerminalScrollTracker()
     @State private var keyboardActive = false
-    @State private var shortcutsOverride: Bool?
+    @State private var radialMenuOpen = false
+    @State private var activeToolCard: FloatingToolCard?
+    @State private var showAltScrollHint = false
+    @State private var dismissedAltHintSessions: Set<String> = []
+    @State private var twoFingerScrollActive = false
+    @State private var twoFingerScrollDirection: Int16 = 0
+    @State private var altHintTask: Task<Void, Never>?
     @State private var ctrl = false
     @State private var alt = false
     @State private var composer = ""
@@ -56,10 +62,24 @@ struct SessionView: View {
     @State private var agentSelectingIds: Set<String> = []
 
     private var session: RemoteSessionEntry? { manager.session(sessionId) }
-    private var compactKeyboard: Bool { heightClass == .compact && (keyboardActive || composerFocused) }
-    private var typingOnPhone: Bool { composerFocused && (widthClass == .compact || heightClass == .compact) }
-    private var shortcutsVisible: Bool {
-        shortcutsOverride ?? (heightClass != .compact && !typeSize.isAccessibilitySize)
+    private var breadcrumb: SessionBreadcrumb? { session.map { manager.breadcrumb(for: $0) } }
+    private var anyKeyboardActive: Bool { composerFocused || keyboardActive }
+    private var compactKeyboard: Bool { heightClass == .compact && anyKeyboardActive }
+    private var typingOnPhone: Bool { anyKeyboardActive && (widthClass == .compact || heightClass == .compact) }
+    private var radialActions: [RadialMenuAction] {
+        var items: [RadialMenuAction] = [.dpad, .keys]
+        if !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
+            items.append(.slash)
+        } else {
+            items.append(.detail)
+        }
+        if activeViewMode == .terminal && manager.permissionMode.allowsFullControl {
+            items.append(.directKeyboard)
+        } else if !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
+            items.append(.detail)
+        }
+        items.append(.display)
+        return items
     }
     private var lines: [[TerminalSpan]] {
         manager.terminalSessionId == sessionId ? manager.terminalLines : []
@@ -98,21 +118,23 @@ struct SessionView: View {
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
-            if heightClass != .compact && (widthClass == .regular || (!keyboardActive && !composerFocused)), let session {
+            if heightClass != .compact && (widthClass == .regular || !anyKeyboardActive), let session {
                 let tabs = manager.sessions(inProject: session.project_id)
                 if tabs.count > 1 && !manager.isArchived(sessionId) {
                     SessionTabs(sessions: tabs, current: sessionId, select: switchTo)
                 }
             }
-            if !compactKeyboard { modeBar }
+            if !compactKeyboard && !typingOnPhone { modeBar }
             if activeViewMode == .agent {
                 agentView
+                floatingCardArea
                 agentControls
             } else {
                 if let prompt = digest?.pendingPrompt {
                     compactPromptBanner(prompt)
                 }
                 terminal
+                floatingCardArea
                 terminalControls
             }
         }
@@ -120,6 +142,15 @@ struct SessionView: View {
         .navigationTitle(session?.name ?? "セッション")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
+        .overlay(alignment: .bottomTrailing) {
+            if radialMenuOpen && !anyKeyboardActive {
+                RadialActionOverlay(
+                    actions: radialActions,
+                    onSelect: handleRadialAction,
+                    onDismiss: { setRadialOpen(false) }
+                )
+            }
+        }
         .overlay(alignment: .top) {
             if let copiedToast {
                 Label(copiedToast, systemImage: "checkmark")
@@ -228,13 +259,91 @@ struct SessionView: View {
         }
         .onChange(of: sessionId) { _, _ in
             altScrolledUp = false
+            radialMenuOpen = false
+            activeToolCard = nil
+            twoFingerScrollActive = false
+            scheduleAltScrollHintIfNeeded()
         }
         .onChange(of: isAlternateScreen) { _, alt in
-            if !alt { altScrolledUp = false }
+            if !alt {
+                altScrolledUp = false
+                showAltScrollHint = false
+                altHintTask?.cancel()
+                twoFingerScrollActive = false
+            } else {
+                scheduleAltScrollHintIfNeeded()
+            }
+        }
+        .onChange(of: anyKeyboardActive) { _, active in
+            if active {
+                radialMenuOpen = false
+                activeToolCard = nil
+            }
         }
         .onDisappear {
             keyboardActive = false
+            radialMenuOpen = false
+            activeToolCard = nil
+            altHintTask?.cancel()
             manager.unsubscribeTerminal(sessionId: sessionId)
+        }
+    }
+
+    private func setRadialOpen(_ open: Bool) {
+        if reduceMotion {
+            radialMenuOpen = open
+        } else {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                radialMenuOpen = open
+            }
+        }
+    }
+
+    private func handleRadialAction(_ action: RadialMenuAction) {
+        keyTaps += 1
+        setRadialOpen(false)
+        switch action {
+        case .dpad:
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                activeToolCard = activeToolCard == .dpad ? nil : .dpad
+            }
+        case .keys:
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                activeToolCard = activeToolCard == .keys ? nil : .keys
+            }
+        case .slash:
+            showingSlashCommands = true
+        case .directKeyboard:
+            activeToolCard = nil
+            composerFocused = false
+            keyboardActive = true
+        case .detail:
+            showingDetail = true
+        case .display:
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                activeToolCard = activeToolCard == .display ? nil : .display
+            }
+        }
+    }
+
+    private func scheduleAltScrollHintIfNeeded() {
+        altHintTask?.cancel()
+        guard isAlternateScreen,
+              activeViewMode == .terminal,
+              !dismissedAltHintSessions.contains(sessionId)
+        else {
+            showAltScrollHint = false
+            return
+        }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            showAltScrollHint = true
+        }
+        altHintTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.25)) {
+                showAltScrollHint = false
+            }
         }
     }
 
@@ -288,22 +397,6 @@ struct SessionView: View {
                 .pickerStyle(.segmented)
             }
 
-            if manager.permissionMode.allowsChatAndApprove && !typingOnPhone {
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                        shortcutsOverride = !shortcutsVisible
-                    }
-                } label: {
-                    Image(systemName: "command")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(shortcutsVisible ? OperonPalette.accent : OperonPalette.textMuted)
-                .accessibilityLabel(shortcutsVisible ? "ショートカットを隠す" : "ショートカットを表示")
-            }
-
             if !isPlainTerminal && digest?.pendingPrompt != nil && activeViewMode == .terminal {
                 Button {
                     viewMode.wrappedValue = .agent
@@ -317,7 +410,7 @@ struct SessionView: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(minHeight: 44)
+        .frame(minHeight: 38)
         .background(OperonPalette.bgCard)
     }
 
@@ -693,11 +786,162 @@ struct SessionView: View {
         return OperonPalette.accent
     }
 
-    // MARK: Agent Controls (Quick actions + presets + prompt composer)
+    // MARK: Floating Tool Cards (opened from Radial Fan Menu)
 
-    /// Keep the conversation visible above the software keyboard. Text input
-    /// and terminal key capture each have their own keyboard mode.
-    private var promptComposer: some View {
+    @ViewBuilder
+    private var floatingCardArea: some View {
+        if !anyKeyboardActive, let card = activeToolCard {
+            switch card {
+            case .dpad:
+                FloatingNavigationPadCard(
+                    hasSideways: manager.permissionMode.allowsFullControl,
+                    canRemoteScroll: canRemoteScroll,
+                    isOnline: manager.phase.isOnline,
+                    onNavigate: navigate,
+                    onQuickKey: { action, _ in
+                        keyTaps += 1
+                        follow = true
+                        if manager.permissionMode.allowsFullControl {
+                            switch action {
+                            case .space: type(TerminalKeys.space)
+                            case .escape: type(TerminalKeys.escape)
+                            case .tab: type(TerminalKeys.tab)
+                            case .backTab: type(TerminalKeys.backTab)
+                            case .ctrlC: type(TerminalKeys.ctrlC)
+                            default: manager.sendApproval(action, sessionId: sessionId)
+                            }
+                        } else {
+                            manager.sendApproval(action, sessionId: sessionId)
+                        }
+                    },
+                    onRemoteScroll: { notches in
+                        if notches > 0 {
+                            follow = false
+                            altScrolledUp = true
+                        }
+                        manager.scrollTerminal(lines: notches, sessionId: sessionId)
+                    },
+                    onScrollToBottom: {
+                        follow = true
+                        altScrolledUp = false
+                        manager.scrollTerminal(lines: -50, sessionId: sessionId)
+                    },
+                    onClose: { activeToolCard = nil }
+                )
+                .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
+
+            case .keys:
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label("キー・プリセット", systemImage: "command")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(OperonPalette.text)
+                        Spacer()
+                        Button {
+                            activeToolCard = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.body)
+                                .foregroundStyle(OperonPalette.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("キー一覧を閉じる")
+                    }
+                    if activeViewMode == .agent {
+                        slashCommandBar
+                        agentQuickKeysStrip
+                    } else if manager.permissionMode.allowsFullControl {
+                        slashCommandBar
+                        keyBar
+                    } else {
+                        slashCommandBar
+                        chatApproveKeyStrip
+                    }
+                }
+                .padding(10)
+                .background(OperonPalette.bgCard)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(OperonPalette.bgElevated).frame(height: 1)
+                }
+
+            case .display:
+                FloatingDisplayCard(
+                    fontSize: $fontSize,
+                    wrapLines: $wrapLines,
+                    hasOutput: !lines.isEmpty,
+                    canCopy: true,
+                    onCopyAll: { copyExpiring(TerminalText.plain(lines)) },
+                    onOpenDetail: {
+                        activeToolCard = nil
+                        showingDetail = true
+                    },
+                    onClose: { activeToolCard = nil }
+                )
+            }
+        }
+    }
+
+    private var agentQuickKeysStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    approval("Space", .space, OperonPalette.accent)
+                    approval("Esc", .escape, OperonPalette.textMuted)
+                    approval("中断 (^C)", .ctrlC, OperonPalette.danger)
+                    approval("モード切替 (⇧Tab)", .backTab, OperonPalette.accent)
+                    approval("Tab", .tab, OperonPalette.textMuted)
+                }
+                HStack(spacing: 6) {
+                    Button {
+                        activeToolCard = nil
+                        showingDetail = true
+                    } label: {
+                        Label("差分", systemImage: "doc.text.magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(OperonPalette.info)
+
+                    ForEach(quickPresets, id: \.title) { preset in
+                        Button(preset.title) {
+                            keyTaps += 1
+                            manager.sendPrompt(preset.prompt, sessionId: sessionId)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(OperonPalette.textMuted)
+                    }
+                }
+            }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
+        .disabled(!manager.phase.isOnline)
+    }
+
+    private var chatApproveKeyStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    approval("承認", .approve, OperonPalette.success)
+                    approval("拒否", .deny, OperonPalette.danger)
+                    approval("Space", .space, OperonPalette.accent)
+                }
+                HStack(spacing: 6) {
+                    approval("Esc", .escape, OperonPalette.textMuted)
+                    approval("Tab", .tab, OperonPalette.textMuted)
+                    approval("⇧Tab", .backTab, OperonPalette.textMuted)
+                    approval("Ctrl+C", .ctrlC, OperonPalette.danger)
+                }
+            }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
+        .disabled(!manager.phase.isOnline)
+    }
+
+    // MARK: Agent Controls (Single-row dock + Radial FAB)
+
+    /// Compact single-row composer dock with inline send button and trailing radial FAB.
+    private func dockComposer(placeholder: String, sendsRaw: Bool) -> some View {
         HStack(spacing: 8) {
             if !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
                 Button {
@@ -711,81 +955,83 @@ struct SessionView: View {
                 .tint(OperonPalette.accent)
                 .accessibilityLabel("スラッシュコマンド一覧")
                 .disabled(!manager.phase.isOnline)
-            }
-            TextField("エージェントへ指示を送信…", text: $composer, axis: .vertical)
-                .focused($composerFocused)
-                .lineLimit(1...(heightClass == .compact ? 2 : 4))
-                .padding(8)
-                .frame(minHeight: 44)
-                .background(OperonPalette.bgWindow, in: RoundedRectangle(cornerRadius: 8))
-            PasteButton(payloadType: String.self) { strings in
-                let text = strings.joined(separator: "\n")
-                DispatchQueue.main.async {
-                    guard !text.isEmpty else { return }
-                    composer += text
+            } else if sendsRaw {
+                Button {
+                    composerFocused = false
+                    keyboardActive = true
+                } label: {
+                    Image(systemName: "keyboard")
+                        .frame(width: 36, height: 36)
                 }
+                .buttonStyle(.bordered)
+                .tint(OperonPalette.textMuted)
+                .accessibilityLabel("直接入力キーボード")
+                .disabled(!manager.phase.isOnline)
             }
-            .labelStyle(.iconOnly)
-            .buttonBorderShape(.roundedRectangle(radius: 8))
-            .controlSize(.regular)
-            .tint(OperonPalette.bgElevated)
-            .accessibilityLabel("クリップボードから貼り付け")
-            Button {
-                manager.sendPrompt(composer, sessionId: sessionId)
-                composer = ""
-            } label: {
-                Image(systemName: "paperplane.fill").frame(width: 34, height: 34)
+
+            HStack(spacing: 6) {
+                TextField(placeholder, text: $composer, axis: .vertical)
+                    .focused($composerFocused)
+                    .lineLimit(1...(heightClass == .compact ? 2 : 4))
+                    .textInputAutocapitalization(sendsRaw ? .never : .sentences)
+                    .autocorrectionDisabled(sendsRaw)
+                    .onChange(of: composerFocused) { _, focused in
+                        if focused { keyboardActive = false }
+                    }
+
+                let canSend = manager.phase.isOnline && (sendsRaw ? !composer.isEmpty : !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button {
+                    if sendsRaw {
+                        guard !composer.isEmpty else { return }
+                        manager.sendRawInput(composer + TerminalKeys.enter, sessionId: sessionId)
+                    } else {
+                        manager.sendPrompt(composer, sessionId: sessionId)
+                    }
+                    composer = ""
+                } label: {
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 32, height: 32)
+                        .foregroundStyle(canSend ? OperonPalette.bgWindow : OperonPalette.textMuted)
+                        .background(canSend ? OperonPalette.accent : OperonPalette.bgElevated, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel(sendsRaw ? "送信して Enter" : "指示を送信")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(OperonPalette.accent)
-            .foregroundStyle(OperonPalette.bgWindow)
-            .disabled(!manager.phase.isOnline || composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityLabel("指示を送信")
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .padding(.vertical, 6)
+            .frame(minHeight: 44)
+            .background(OperonPalette.bgWindow, in: RoundedRectangle(cornerRadius: 22))
+            .overlay {
+                RoundedRectangle(cornerRadius: 22)
+                    .strokeBorder(composerFocused ? OperonPalette.accent.opacity(0.6) : OperonPalette.bgElevated, lineWidth: 1)
+            }
+
+            if !anyKeyboardActive {
+                RadialActionFAB(
+                    isOpen: radialMenuOpen,
+                    hasActiveCard: activeToolCard != nil,
+                    toggle: {
+                        keyTaps += 1
+                        if activeToolCard != nil && !radialMenuOpen {
+                            activeToolCard = nil
+                        }
+                        setRadialOpen(!radialMenuOpen)
+                    }
+                )
+            }
         }
     }
 
     @ViewBuilder
     private var agentControls: some View {
         if manager.permissionMode.allowsChatAndApprove {
-            VStack(spacing: 6) {
-                if !typingOnPhone && shortcutsVisible {
-                    slashCommandBar
-                    keyRow {
-                        HStack(spacing: 6) {
-                            approval("Space", .space, OperonPalette.accent)
-                            approval("Esc", .escape, OperonPalette.textMuted)
-                            approval("中断 (^C)", .ctrlC, OperonPalette.danger)
-                            approval("モード切替 (⇧Tab)", .backTab, OperonPalette.accent)
-                            approval("Tab", .tab, OperonPalette.textMuted)
-                        }
-                        HStack(spacing: 6) {
-                            Button {
-                                showingDetail = true
-                            } label: {
-                                Label("差分", systemImage: "doc.text.magnifyingglass")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(OperonPalette.info)
-
-                            ForEach(quickPresets, id: \.title) { preset in
-                                Button(preset.title) {
-                                    keyTaps += 1
-                                    manager.sendPrompt(preset.prompt, sessionId: sessionId)
-                                }
-                                .font(.caption.weight(.semibold))
-                                .buttonStyle(.bordered)
-                                .tint(OperonPalette.textMuted)
-                            }
-                        }
-                    }
-                }
-
-                promptComposer
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
-            .background(OperonPalette.bgCard)
+            dockComposer(placeholder: "エージェントへ指示を送信…", sendsRaw: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(OperonPalette.bgCard)
         } else {
             Text("Mac 側で「読み取り専用」モードが有効です。")
                 .font(.caption)
@@ -807,6 +1053,9 @@ struct SessionView: View {
             allowsPaste: manager.phase.isOnline && manager.permissionMode.allowsFullControl,
             isAlternateScreen: isAlternateScreen,
             canRemoteScroll: canRemoteScroll,
+            hasMoreHistory: manager.terminalSessionId == sessionId && manager.terminalHasMoreHistory,
+            isLoadingHistory: manager.isLoadingTerminalHistory,
+            historyPrependSerial: manager.terminalHistoryPrependSerial,
             follow: $follow,
             isSelecting: $terminalSelecting,
             clearSelectionTrigger: clearTerminalSelection,
@@ -823,9 +1072,81 @@ struct SessionView: View {
                     altScrolledUp = true
                 }
                 manager.scrollTerminal(lines: notches, sessionId: sessionId)
+            },
+            onReachTopForHistory: {
+                manager.loadOlderTerminalHistory(sessionId: sessionId)
+            },
+            onTwoFingerScrolling: { active, direction in
+                twoFingerScrollActive = active
+                twoFingerScrollDirection = direction
+                if active {
+                    showAltScrollHint = false
+                }
             }
         )
         .background(OperonPalette.bgTerminal)
+        .overlay(alignment: .top) {
+            if twoFingerScrollActive {
+                let label = twoFingerScrollDirection > 0
+                    ? "履歴スクロール中 ↑"
+                    : (twoFingerScrollDirection < 0 ? "履歴スクロール中 ↓" : "2本指スクロール")
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(OperonPalette.accent.opacity(0.92), in: Capsule())
+                    .foregroundStyle(OperonPalette.bgWindow)
+                    .padding(.top, 8)
+                    .allowsHitTesting(false)
+            } else if showAltScrollHint && isAlternateScreen {
+                Button {
+                    dismissedAltHintSessions.insert(sessionId)
+                    altHintTask?.cancel()
+                    withAnimation(reduceMotion ? nil : .easeIn(duration: 0.2)) {
+                        showAltScrollHint = false
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "hand.draw")
+                            .font(.caption.weight(.semibold))
+                        Text(canRemoteScroll ? "2本指で上下スクロール · 1本指で画面移動" : "1本指で画面移動 · ピンチで文字サイズ")
+                            .font(.caption.weight(.medium))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(OperonPalette.bgElevated.opacity(0.94), in: Capsule())
+                    .foregroundStyle(OperonPalette.text)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
+                .transition(.opacity)
+            } else if !isAlternateScreen
+                        && !follow
+                        && manager.terminalSessionId == sessionId
+                        && manager.terminalHasMoreHistory {
+                Button {
+                    manager.loadOlderTerminalHistory(sessionId: sessionId)
+                } label: {
+                    HStack(spacing: 6) {
+                        if manager.isLoadingTerminalHistory {
+                            ProgressView().controlSize(.mini)
+                            Text("以前の履歴を読み込み中…")
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                            Text("以前の履歴を読み込む（残り \(manager.terminalOmittedLines) 行）")
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(OperonPalette.bgElevated.opacity(0.95), in: Capsule())
+                    .foregroundStyle(OperonPalette.text)
+                }
+                .buttonStyle(.plain)
+                .disabled(manager.isLoadingTerminalHistory || !manager.phase.isOnline)
+                .padding(.top, 8)
+            }
+        }
         .overlay(alignment: .topTrailing) {
             if terminalSelecting {
                 Button {
@@ -843,119 +1164,69 @@ struct SessionView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !terminalSelecting {
-                if canRemoteScroll {
-                    VStack(alignment: .trailing, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Button {
-                                follow = false
-                                altScrolledUp = true
-                                manager.scrollTerminal(lines: 5, sessionId: sessionId)
-                            } label: {
-                                Image(systemName: "arrow.up")
-                                    .font(.caption.weight(.semibold))
-                                    .frame(width: 30, height: 30)
-                            }
-                            .buttonRepeatBehavior(.enabled)
-                            .buttonStyle(.borderedProminent)
-                            .tint(OperonPalette.bgElevated)
-                            .foregroundStyle(OperonPalette.text)
-                            .accessibilityLabel("上へスクロール")
-
-                            Button {
-                                manager.scrollTerminal(lines: -5, sessionId: sessionId)
-                            } label: {
-                                Image(systemName: "arrow.down")
-                                    .font(.caption.weight(.semibold))
-                                    .frame(width: 30, height: 30)
-                            }
-                            .buttonRepeatBehavior(.enabled)
-                            .buttonStyle(.borderedProminent)
-                            .tint(OperonPalette.bgElevated)
-                            .foregroundStyle(OperonPalette.text)
-                            .accessibilityLabel("下へスクロール")
-                        }
-                        if !follow || altScrolledUp {
-                            Button {
-                                follow = true
-                                altScrolledUp = false
-                                manager.scrollTerminal(lines: -50, sessionId: sessionId)
-                            } label: {
-                                Label("最新へ", systemImage: "arrow.down.to.line")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(OperonPalette.accent)
-                        }
+            if !terminalSelecting && (!follow || (canRemoteScroll && altScrolledUp)) {
+                Button {
+                    follow = true
+                    if canRemoteScroll {
+                        altScrolledUp = false
+                        manager.scrollTerminal(lines: -50, sessionId: sessionId)
                     }
-                    .padding(10)
-                } else if !follow {
-                    Button {
-                        follow = true
-                    } label: {
-                        Label("最新へ", systemImage: "arrow.down.to.line")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(OperonPalette.accent)
-                    .padding(10)
+                } label: {
+                    Label("最新へ", systemImage: "arrow.down.to.line")
+                        .font(.caption.weight(.semibold))
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(OperonPalette.accent)
+                .padding(.trailing, 12)
+                .padding(.bottom, 10)
             }
         }
     }
 
     // MARK: Raw Terminal Input
 
+    private var directKeyboardAccessoryBar: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    key("Esc", TerminalKeys.escape)
+                    key("Tab", TerminalKeys.tab)
+                    key("⇧Tab", TerminalKeys.backTab)
+                    key("^C", TerminalKeys.ctrlC, tint: OperonPalette.danger)
+                    key("↑", TerminalKeys.up, repeats: true)
+                    key("↓", TerminalKeys.down, repeats: true)
+                    key("←", TerminalKeys.left, repeats: true)
+                    key("→", TerminalKeys.right, repeats: true)
+                    key("⏎", TerminalKeys.enter, tint: OperonPalette.accent)
+                    key("Space", TerminalKeys.space)
+                    toggleKey("Ctrl", isOn: $ctrl)
+                    toggleKey("Alt", isOn: $alt)
+                }
+            }
+            Button {
+                keyboardActive = false
+            } label: {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 38, height: 34)
+            }
+            .buttonStyle(.bordered)
+            .tint(OperonPalette.textMuted)
+            .accessibilityLabel("キーボードを閉じる")
+        }
+        .frame(height: 40)
+        .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
+        .disabled(!manager.phase.isOnline)
+    }
+
     @ViewBuilder
     private var terminalControls: some View {
         if manager.permissionMode.allowsFullControl {
-            VStack(spacing: 6) {
-                if !typingOnPhone && shortcutsVisible {
-                    if !compactKeyboard { slashCommandBar }
-                    keyBar
-                }
-                if !keyboardActive || !compactKeyboard {
-                    HStack(spacing: 8) {
-                        Button {
-                            if !keyboardActive { composerFocused = false }
-                            keyboardActive.toggle()
-                        } label: {
-                            Image(systemName: keyboardActive ? "keyboard.chevron.compact.down" : "keyboard")
-                                .frame(width: 34, height: 34)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(keyboardActive ? OperonPalette.accent : OperonPalette.textMuted)
-                        .accessibilityLabel("直接入力キーボード")
-                        .disabled(!manager.phase.isOnline)
-
-                        TextField("テキストを送信（日本語可）", text: $composer, axis: .vertical)
-                            .lineLimit(1...(heightClass == .compact ? 2 : 4))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .padding(8)
-                            .background(OperonPalette.bgWindow)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            // The raw key capture view cannot compose IME text, so
-                            // it must give up the keyboard while this field edits.
-                            .focused($composerFocused)
-                            .onChange(of: composerFocused) { _, focused in
-                                if focused { keyboardActive = false }
-                            }
-
-                        Button {
-                            guard !composer.isEmpty else { return }
-                            manager.sendRawInput(composer + TerminalKeys.enter, sessionId: sessionId)
-                            composer = ""
-                        } label: {
-                            Image(systemName: "paperplane.fill")
-                                .frame(width: 34, height: 34)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(OperonPalette.accent)
-                        .foregroundStyle(OperonPalette.bgWindow)
-                        .disabled(!manager.phase.isOnline || composer.isEmpty)
-                        .accessibilityLabel("送信して Enter")
-                    }
+            VStack(spacing: 0) {
+                if keyboardActive {
+                    directKeyboardAccessoryBar
+                } else {
+                    dockComposer(placeholder: "テキストを送信（日本語可）", sendsRaw: true)
                 }
                 TerminalKeyInput(
                     isActive: $keyboardActive,
@@ -969,32 +1240,10 @@ struct SessionView: View {
             .padding(.vertical, 6)
             .background(OperonPalette.bgCard)
         } else if manager.permissionMode.allowsChatAndApprove {
-            VStack(spacing: 6) {
-                if !typingOnPhone && shortcutsVisible {
-                    slashCommandBar
-                    keyRow {
-                        HStack(spacing: 6) {
-                            approval("承認", .approve, OperonPalette.success)
-                            approval("拒否", .deny, OperonPalette.danger)
-                            approval("Space", .space, OperonPalette.accent)
-                        }
-                        HStack(spacing: 6) {
-                            approval("Esc", .escape, OperonPalette.textMuted)
-                            approval("Tab", .tab, OperonPalette.textMuted)
-                            approval("⇧Tab", .backTab, OperonPalette.textMuted)
-                            approval("Ctrl+C", .ctrlC, OperonPalette.danger)
-                        }
-                    }
-                }
-                promptComposer
-                if !typingOnPhone && shortcutsVisible {
-                    Text("自由なキー入力には Mac 側で「フル操作」権限が必要です。")
-                        .font(.caption2)
-                        .foregroundStyle(OperonPalette.textMuted)
-                }
-            }
-            .padding(8)
-            .background(OperonPalette.bgCard)
+            dockComposer(placeholder: "エージェントへ指示を送信…", sendsRaw: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(OperonPalette.bgCard)
         } else {
             Text("Mac 側で「読み取り専用」モードが有効です。")
                 .font(.caption)
@@ -1078,82 +1327,70 @@ struct SessionView: View {
     }
 
     private var keyBar: some View {
-        keyRow {
-            HStack(spacing: 6) {
-                key("Space", TerminalKeys.space, tint: OperonPalette.accent)
-                    .accessibilityLabel("スペース")
-                key("Esc", TerminalKeys.escape)
-                key("Tab", TerminalKeys.tab)
-                key("⇧Tab", TerminalKeys.backTab)
-                key("⇧⏎", TerminalKeys.shiftEnter)
-                    .accessibilityLabel("改行（Shift+Enter）")
-                key("Del", TerminalKeys.delete, repeats: true)
-                    .accessibilityLabel("削除（Delete）")
-                key("Home", TerminalKeys.home)
-                key("End", TerminalKeys.end)
-                key("PgUp", TerminalKeys.pageUp, repeats: true)
-                key("PgDn", TerminalKeys.pageDown, repeats: true)
-            }
-            HStack(spacing: 6) {
-                toggleKey("Ctrl", isOn: $ctrl)
-                key("^C", TerminalKeys.ctrlC, tint: OperonPalette.danger)
-                key("⌫", TerminalKeys.backspace, repeats: true)
-                PasteButton(payloadType: String.self) { strings in
-                    let text = strings.joined(separator: "\n")
-                    DispatchQueue.main.async { paste(text) }
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    key("Space", TerminalKeys.space, tint: OperonPalette.accent)
+                        .accessibilityLabel("スペース")
+                    key("Esc", TerminalKeys.escape)
+                    key("Tab", TerminalKeys.tab)
+                    key("⇧Tab", TerminalKeys.backTab)
+                    key("⇧⏎", TerminalKeys.shiftEnter)
+                        .accessibilityLabel("改行（Shift+Enter）")
+                    key("Del", TerminalKeys.delete, repeats: true)
+                        .accessibilityLabel("削除（Delete）")
+                    key("Home", TerminalKeys.home)
+                    key("End", TerminalKeys.end)
+                    key("PgUp", TerminalKeys.pageUp, repeats: true)
+                    key("PgDn", TerminalKeys.pageDown, repeats: true)
                 }
-                .labelStyle(.iconOnly)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .tint(OperonPalette.bgElevated)
-                .accessibilityLabel("クリップボードから貼り付け")
-                toggleKey("Alt", isOn: $alt)
-                key("^O", TerminalKeys.ctrlO)
-                    .accessibilityLabel("Ctrl+O（詳細表示切替）")
-                key("^T", TerminalKeys.ctrlT)
-                    .accessibilityLabel("Ctrl+T（タスク・履歴）")
-                key("^L", TerminalKeys.ctrlL)
-                    .accessibilityLabel("Ctrl+L（画面再描画）")
-                key("^U", TerminalKeys.ctrlU)
-                    .accessibilityLabel("Ctrl+U（入力行クリア）")
-                key("^B", TerminalKeys.ctrlB)
-                    .accessibilityLabel("Ctrl+B（バックグラウンド）")
-                key("^G", TerminalKeys.ctrlG)
-                    .accessibilityLabel("Ctrl+G（外部エディタ）")
-                key("^R", TerminalKeys.ctrlR)
-                    .accessibilityLabel("Ctrl+R（履歴検索・レビュー）")
-                key("^D", TerminalKeys.ctrlD)
-                    .accessibilityLabel("Ctrl+D（終了・EOF）")
-                key("^X", TerminalKeys.ctrlX)
-                    .accessibilityLabel("Ctrl+X（リーダーキー）")
-                key("^Z", TerminalKeys.ctrlZ)
-                    .accessibilityLabel("Ctrl+Z（一時停止）")
-                key("@", "@")
-                    .accessibilityLabel("@（ファイル指定）")
-                key("/", "/")
-                key("?", "?")
-                    .accessibilityLabel("?（ヘルプ）")
-                key("|", "|")
-                key("~", "~")
-                key("-", "-")
-                key("y", "y")
-                key("n", "n")
-            }
-        }
-    }
-
-    /// Two scrolling rows of the keys used now and then, beside the ones used
-    /// all the time. Every mode of this screen puts them in the same place.
-    private func keyRow<Keys: View>(@ViewBuilder _ keys: () -> Keys) -> some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    keys().frame(height: NavigationPad.height / 2)
+                HStack(spacing: 6) {
+                    toggleKey("Ctrl", isOn: $ctrl)
+                    key("^C", TerminalKeys.ctrlC, tint: OperonPalette.danger)
+                    key("⌫", TerminalKeys.backspace, repeats: true)
+                    PasteButton(payloadType: String.self) { strings in
+                        let text = strings.joined(separator: "\n")
+                        DispatchQueue.main.async { paste(text) }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(OperonPalette.bgElevated)
+                    .accessibilityLabel("クリップボードから貼り付け")
+                    toggleKey("Alt", isOn: $alt)
+                    key("^O", TerminalKeys.ctrlO)
+                        .accessibilityLabel("Ctrl+O（詳細表示切替）")
+                    key("^T", TerminalKeys.ctrlT)
+                        .accessibilityLabel("Ctrl+T（タスク・履歴）")
+                    key("^L", TerminalKeys.ctrlL)
+                        .accessibilityLabel("Ctrl+L（画面再描画）")
+                    key("^U", TerminalKeys.ctrlU)
+                        .accessibilityLabel("Ctrl+U（入力行クリア）")
+                    key("^B", TerminalKeys.ctrlB)
+                        .accessibilityLabel("Ctrl+B（バックグラウンド）")
+                    key("^G", TerminalKeys.ctrlG)
+                        .accessibilityLabel("Ctrl+G（外部エディタ）")
+                    key("^R", TerminalKeys.ctrlR)
+                        .accessibilityLabel("Ctrl+R（履歴検索・レビュー）")
+                    key("^D", TerminalKeys.ctrlD)
+                        .accessibilityLabel("Ctrl+D（終了・EOF）")
+                    key("^X", TerminalKeys.ctrlX)
+                        .accessibilityLabel("Ctrl+X（リーダーキー）")
+                    key("^Z", TerminalKeys.ctrlZ)
+                        .accessibilityLabel("Ctrl+Z（一時停止）")
+                    key("@", "@")
+                        .accessibilityLabel("@（ファイル指定）")
+                    key("/", "/")
+                    key("?", "?")
+                        .accessibilityLabel("?（ヘルプ）")
+                    key("|", "|")
+                    key("~", "~")
+                    key("-", "-")
+                    key("y", "y")
+                    key("n", "n")
                 }
             }
-            NavigationPad(hasSideways: manager.permissionMode.allowsFullControl, press: navigate)
         }
-        .frame(height: NavigationPad.height)
         .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
         .disabled(!manager.phase.isOnline)
     }
@@ -1238,18 +1475,28 @@ struct SessionView: View {
             Button {
                 showingSwitcher = true
             } label: {
-                HStack(spacing: 9) {
+                HStack(spacing: 8) {
                     if let session {
-                        SessionMark(session: session, size: 24)
+                        SessionMark(session: session, size: 22)
                     }
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(session?.name ?? "セッション")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(OperonPalette.text)
-                        if let session {
-                            Text("\(agentLabel(session.agent)) · \(session.stateLabel)")
+                        if let breadcrumb {
+                            Text(breadcrumb.locationText)
                                 .font(.caption2)
-                                .foregroundStyle(OperonPalette.bucketColor(session.bucket))
+                                .foregroundStyle(OperonPalette.textMuted)
+                        }
+                        HStack(spacing: 5) {
+                            Text(session?.name ?? "セッション")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(OperonPalette.text)
+                            if let session {
+                                Circle()
+                                    .fill(OperonPalette.bucketColor(session.bucket))
+                                    .frame(width: 6, height: 6)
+                                Text(session.stateLabel)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(OperonPalette.bucketColor(session.bucket))
+                            }
                         }
                     }
                     .lineLimit(1)
@@ -1260,7 +1507,7 @@ struct SessionView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("セッションを切り替え")
-            .accessibilityValue(session?.name ?? "")
+            .accessibilityValue(breadcrumb.map { "\($0.locationText) \($0.sessionName)" } ?? session?.name ?? "")
         }
         if composerFocused || (keyboardActive && compactKeyboard) {
             ToolbarItem(placement: .topBarTrailing) {

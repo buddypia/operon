@@ -1,6 +1,56 @@
+import CoreText
 import ImageIO
 import OperonRemoteKit
 import SwiftUI
+
+/// Loads bundled PNG/WebP icons reliably from Xcode folder references and
+/// ensures the Phosphor glyph font is registered at runtime if Info.plist missed it.
+enum BundleIconLoader {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 128
+        return cache
+    }()
+
+    private static var fontRegistrationAttempted = false
+
+    static func image(named name: String, ext: String, subdirectory: String?) -> UIImage? {
+        let key = "\(subdirectory ?? "")/\(name).\(ext)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        var loaded: UIImage?
+        if let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: subdirectory) {
+            if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                loaded = UIImage(cgImage: cgImage)
+            } else {
+                loaded = UIImage(contentsOfFile: url.path)
+            }
+        }
+        if loaded == nil {
+            let full = subdirectory.map { "\($0)/\(name)" } ?? name
+            loaded = UIImage(named: full) ?? UIImage(named: "\(full).\(ext)")
+        }
+        if let loaded {
+            cache.setObject(loaded, forKey: key)
+        }
+        return loaded
+    }
+
+    static func ensurePhosphorFont() -> Bool {
+        if UIFont(name: "Phosphor", size: 16) != nil {
+            return true
+        }
+        if !fontRegistrationAttempted {
+            fontRegistrationAttempted = true
+            if let url = Bundle.main.url(forResource: "Phosphor", withExtension: "ttf") {
+                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
+        }
+        return UIFont(name: "Phosphor", size: 16) != nil
+    }
+}
 
 /// These are the exact assets the Mac embeds. Never use an agent or project
 /// name from the wire as an arbitrary file path.
@@ -8,22 +58,47 @@ struct AgentMark: View {
     let agent: String
     var size: CGFloat = 26
 
-    private var asset: String? {
+    private struct Spec {
+        let subdirectory: String?
+        let name: String
+        let ext: String
+        let needsDarkSurfaceBorder: Bool
+    }
+
+    private var spec: Spec? {
         switch AccountUsageFormat.canonicalAgentId(agent) {
-        case "codex": return "agent-icons/codex"
-        case "claude": return "agent-icons/claude-code"
-        case "gemini": return "agent-icons/antigravity"
-        case "opencode": return "agent-icons/opencode"
-        case "grok": return "agent-icons/grok"
-        case "terminal", "existing terminal": return "terminal-mark-128"
-        default: return nil
+        case "codex":
+            return Spec(subdirectory: "agent-icons", name: "codex", ext: "png", needsDarkSurfaceBorder: false)
+        case "claude":
+            return Spec(subdirectory: "agent-icons", name: "claude-code", ext: "png", needsDarkSurfaceBorder: false)
+        case "gemini":
+            return Spec(subdirectory: "agent-icons", name: "antigravity", ext: "png", needsDarkSurfaceBorder: false)
+        case "opencode":
+            return Spec(subdirectory: "agent-icons", name: "opencode", ext: "png", needsDarkSurfaceBorder: true)
+        case "grok":
+            return Spec(subdirectory: "agent-icons", name: "grok", ext: "png", needsDarkSurfaceBorder: true)
+        case "terminal", "existing terminal":
+            return Spec(subdirectory: nil, name: "terminal-mark-128", ext: "png", needsDarkSurfaceBorder: false)
+        default:
+            return nil
         }
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
         Group {
-            if let asset, let image = UIImage(named: asset) ?? UIImage(named: "\(asset).png") {
-                Image(uiImage: image).renderingMode(.original).resizable()
+            if let spec,
+               let image = BundleIconLoader.image(named: spec.name, ext: spec.ext, subdirectory: spec.subdirectory) {
+                Image(uiImage: image)
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(shape)
+                    .overlay {
+                        if spec.needsDarkSurfaceBorder {
+                            shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+                        }
+                    }
             } else {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: size * 0.65, weight: .medium))
@@ -55,7 +130,8 @@ struct WorkspaceMark: View {
 
     private var picture: UIImage? {
         if let name = appearance?.art {
-            return UIImage(named: "project-icons/\(name).webp")
+            return BundleIconLoader.image(named: name, ext: "webp", subdirectory: "project-icons")
+                ?? BundleIconLoader.image(named: name, ext: "png", subdirectory: "project-icons")
         }
         guard let png = appearance?.thumbnail else { return nil }
         if let cached = Self.previews.object(forKey: png as NSString) { return cached }
@@ -75,8 +151,8 @@ struct WorkspaceMark: View {
         let accent = appearance?.accent
         Group {
             if let picture {
-                Image(uiImage: picture).renderingMode(.original).resizable()
-            } else if let glyph = appearance?.glyph, UIFont(name: "Phosphor", size: size) != nil {
+                Image(uiImage: picture).renderingMode(.original).resizable().scaledToFit()
+            } else if let glyph = appearance?.glyph, BundleIconLoader.ensurePhosphorFont() {
                 Text(glyph).font(.custom("Phosphor", fixedSize: size * 0.68))
             } else {
                 Image(systemName: fallback)
