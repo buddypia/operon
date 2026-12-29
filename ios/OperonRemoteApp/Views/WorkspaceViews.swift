@@ -285,7 +285,7 @@ struct WaitingInboxCard: View {
                     Text(session.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    Text("\(manager.projectName(for: session.project_id)) · \(agentLabel(session.agent))")
+                    Text("\(manager.breadcrumb(for: session).locationText) · \(agentLabel(session.agent))")
                         .font(.caption)
                         .foregroundStyle(OperonPalette.textMuted)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
@@ -452,10 +452,18 @@ struct SessionPickerList: View {
                             .buttonStyle(.plain)
                         }
                     } header: {
-                        WorkspaceTitle(name: project.name, appearance: project.appearance,
-                                       fallback: project.fallbackIcon)
-                            .textCase(nil)
-                            .foregroundStyle(OperonPalette.text)
+                        let groupName = SessionBreadcrumb.groupName(forProjectId: project.id, groups: manager.groups)
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let groupName {
+                                Text(groupName)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(OperonPalette.textMuted)
+                            }
+                            WorkspaceTitle(name: project.name, appearance: project.appearance,
+                                           fallback: project.fallbackIcon)
+                        }
+                        .textCase(nil)
+                        .foregroundStyle(OperonPalette.text)
                     }
                     .listRowBackground(OperonPalette.bgWindow)
                 }
@@ -464,7 +472,7 @@ struct SessionPickerList: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(OperonPalette.bgWindow)
-        .searchable(text: $search, prompt: "名前・ブランチ・CLI")
+        .searchable(text: $search, prompt: "名前・グループ・プロジェクト・CLI")
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
     }
@@ -473,8 +481,10 @@ struct SessionPickerList: View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return manager.openSessions }
         return manager.openSessions.filter { session in
-            [session.name, agentLabel(session.agent), session.branch ?? "",
-             manager.projectName(for: session.project_id)].contains { $0.localizedCaseInsensitiveContains(query) }
+            let groupName = SessionBreadcrumb.groupName(forProjectId: session.project_id, groups: manager.groups) ?? ""
+            return [session.name, agentLabel(session.agent), session.branch ?? "",
+                    manager.projectName(for: session.project_id), groupName]
+                .contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
 }
@@ -656,15 +666,21 @@ struct ProjectView: View {
         .toolbar {
             if let project = manager.project(projectId) {
                 ToolbarItem(placement: .principal) {
-                    WorkspaceTitle(name: project.name, appearance: project.appearance, fallback: project.fallbackIcon)
+                    let groupName = SessionBreadcrumb.groupName(forProjectId: project.id, groups: manager.groups)
+                    VStack(spacing: 1) {
+                        if let groupName {
+                            Text(groupName)
+                                .font(.caption2)
+                                .foregroundStyle(OperonPalette.textMuted)
+                                .lineLimit(1)
+                        }
+                        WorkspaceTitle(name: project.name, appearance: project.appearance, fallback: project.fallbackIcon)
+                    }
                 }
             }
         }
         .sheet(item: $pickingModelForAgent) { target in
-            LaunchModelSheet(
-                agent: target.agent,
-                options: manager.launchModels[target.agent] ?? []
-            ) { selectedModel in
+            LaunchModelSheet(agent: target.agent) { selectedModel in
                 launch(target.agent, model: selectedModel)
             }
         }
@@ -701,96 +717,173 @@ private struct LaunchModelSheet: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
     @Environment(\.dismiss) private var dismiss
     let agent: String
-    let options: [RemoteModelOption]
     let onLaunch: (String?) -> Void
     @State private var searchText = ""
     @State private var customModel = ""
+    @State private var showingManualInput = false
 
-    private var filteredOptions: [RemoteModelOption] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return options }
-        return options.filter {
-            $0.label.localizedCaseInsensitiveContains(query)
-                || $0.id.localizedCaseInsensitiveContains(query)
-        }
+    private var options: [RemoteModelOption] {
+        manager.launchModels[agent] ?? []
+    }
+
+    private var defaultOption: RemoteModelOption? {
+        options.first(where: \.cliDefault)
+    }
+
+    private var sections: [ModelOptionSection] {
+        ModelOptionSection.sections(from: options, query: searchText)
+    }
+
+    private var typedCandidate: String? {
+        ModelOptionSection.typedEntry(for: searchText, existing: options)
     }
 
     var body: some View {
         let usage = manager.usageEntries(forAgent: agent)
-        NavigationStack {
-            List {
-                if !usage.isEmpty {
-                    Section("プラン・使用量") {
-                        ForEach(usage) { entry in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: AccountBadgeSymbol.systemName(for: entry.badge))
-                                        .font(.caption)
-                                        .foregroundStyle(entry.accentColor)
-                                    Text(entry.name)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(OperonPalette.text)
-                                    if entry.isApi {
-                                        Text("API")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 4))
-                                    } else if let plan = entry.plan {
-                                        Text(plan)
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 4))
-                                    }
+        let listView = List {
+            if !usage.isEmpty {
+                Section("プラン・使用量") {
+                    ForEach(usage) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: AccountBadgeSymbol.systemName(for: entry.badge))
+                                    .font(.caption)
+                                    .foregroundStyle(entry.accentColor)
+                                Text(entry.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(OperonPalette.text)
+                                if entry.isApi {
+                                    Text("API")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 4))
+                                } else if let plan = entry.plan {
+                                    Text(plan)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 4))
                                 }
-                                AgentLaunchUsageSubtitle(entries: [entry])
                             }
-                            .padding(.vertical, 2)
+                            AgentLaunchUsageSubtitle(entries: [entry])
                         }
+                        .padding(.vertical, 2)
                     }
                 }
+            }
 
-                Section {
-                    Button {
-                        dismiss()
-                        onLaunch("")
-                    } label: {
-                        HStack(spacing: 10) {
-                            AgentMark(agent: agent, size: 20)
+            Section {
+                Button {
+                    dismiss()
+                    onLaunch("")
+                } label: {
+                    HStack(spacing: 10) {
+                        AgentMark(agent: agent, size: 22)
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("既定（CLI に任せる）")
                                 .foregroundStyle(OperonPalette.text)
+                            if let defaultOption {
+                                Text("現在: \(defaultOption.label)")
+                                    .font(.caption)
+                                    .foregroundStyle(OperonPalette.textMuted)
+                            }
                         }
+                        Spacer()
+                        Image(systemName: "play.fill")
+                            .font(.caption)
+                            .foregroundStyle(OperonPalette.accent)
                     }
                 }
+            }
 
-                if !options.isEmpty {
-                    Section("モデルを選択") {
-                        if options.count > 8 {
-                            TextField("モデルを絞り込む", text: $searchText)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+            if options.isEmpty {
+                Section {
+                    HStack(spacing: 12) {
+                        if manager.isRefreshingModels {
+                            ProgressView()
+                            Text("Mac からモデル一覧を取得中…")
+                                .font(.subheadline)
+                                .foregroundStyle(OperonPalette.textMuted)
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("モデル一覧がまだ取得されていません。")
+                                    .font(.subheadline)
+                                    .foregroundStyle(OperonPalette.textMuted)
+                                Button {
+                                    manager.refreshModels()
+                                } label: {
+                                    Label("Mac から再取得", systemImage: "arrow.clockwise")
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(OperonPalette.accent)
+                                .disabled(!manager.phase.isOnline)
+                            }
                         }
-                        ForEach(filteredOptions) { option in
+                    }
+                    .padding(.vertical, 4)
+                }
+            } else {
+                ForEach(sections) { section in
+                    Section(section.title) {
+                        ForEach(section.options) { option in
                             Button {
                                 dismiss()
                                 onLaunch(option.id)
                             } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(option.label)
-                                        .foregroundStyle(OperonPalette.text)
-                                    if option.label != option.id {
-                                        Text(option.id)
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(OperonPalette.textMuted)
+                                HStack(alignment: .center, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(option.label)
+                                                .foregroundStyle(OperonPalette.text)
+                                            if option.cliDefault {
+                                                Text("既定")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(OperonPalette.accent)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(
+                                                        OperonPalette.accent.opacity(0.16),
+                                                        in: Capsule()
+                                                    )
+                                            }
+                                        }
+                                        if let detail = option.detail, !detail.isEmpty {
+                                            Text(detail)
+                                                .font(.caption)
+                                                .foregroundStyle(OperonPalette.textMuted)
+                                                .lineLimit(2)
+                                        }
+                                        if option.label != option.id {
+                                            Text(option.id)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(OperonPalette.textMuted)
+                                        }
                                     }
+                                    Spacer()
                                 }
+                                .contentShape(Rectangle())
                             }
                         }
                     }
                 }
+            }
 
-                Section("直接入力") {
+            if let typedCandidate {
+                Section {
+                    Button {
+                        dismiss()
+                        onLaunch(typedCandidate)
+                    } label: {
+                        Label("「\(typedCandidate)」で起動", systemImage: "arrow.up.right.circle.fill")
+                            .foregroundStyle(OperonPalette.accent)
+                    }
+                }
+            }
+
+            Section {
+                DisclosureGroup("モデル ID を直接指定", isExpanded: $showingManualInput) {
                     TextField("モデル ID を入力", text: $customModel)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -801,6 +894,19 @@ private struct LaunchModelSheet: View {
                         onLaunch(trimmed)
                     }
                     .disabled(customModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+
+        NavigationStack {
+            Group {
+                if options.count > 5 {
+                    listView
+                        .searchable(text: $searchText, prompt: "モデルを検索・絞り込み")
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    listView
                 }
             }
             .navigationTitle("\(agentLabel(agent)) のモデル")
@@ -816,6 +922,24 @@ private struct LaunchModelSheet: View {
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("キャンセル") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        manager.refreshModels()
+                    } label: {
+                        if manager.isRefreshingModels {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .accessibilityLabel("モデル一覧を更新")
+                    .disabled(!manager.phase.isOnline || manager.isRefreshingModels)
+                }
+            }
+            .onAppear {
+                if options.isEmpty && manager.phase.isOnline && !manager.isRefreshingModels {
+                    manager.refreshModels()
                 }
             }
         }

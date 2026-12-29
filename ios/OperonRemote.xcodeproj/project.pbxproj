@@ -8,11 +8,11 @@
 
 /* Begin PBXBuildFile section */
 		018B7ABFE9BA537FB3712852 /* RemoteConnectionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B32F85D7BDA9254EDEC3031 /* RemoteConnectionManager.swift */; };
-		1AA5B89D59BD6605028AD875 /* agent-icons in Resources */ = {isa = PBXBuildFile; fileRef = EBCD55E2FDA217CEC4DEF848 /* agent-icons */; };
 		1D23F86F86BE0EB653021A16 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1288A59669E78A687BE690D /* SessionView.swift */; };
+		220E7A7723D97928DDBF1718 /* operon-mark-128.png in Resources */ = {isa = PBXBuildFile; fileRef = 7D5389AF717E90574D949E8F /* operon-mark-128.png */; };
 		2D053B258682ABAFF2FA880D /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47A4F73E6BAA11308CDA0DBA /* Theme.swift */; };
 		2D730EC46FEF47237E44BD3D /* AccountUsageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC4103A775B0404092BE962A /* AccountUsageViews.swift */; };
-		3BF8D891B933C0161825A8AA /* project-icons in Resources */ = {isa = PBXBuildFile; fileRef = D22405CD233369DB1D7DC042 /* project-icons */; };
+		2FF0CFFCAE47272AA0D21AA7 /* Phosphor.ttf in Resources */ = {isa = PBXBuildFile; fileRef = F5BEF48F79DE01970BF4A42C /* Phosphor.ttf */; };
 		44C2487099468B76B03AE3C0 /* WorkspaceRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06B20446FCD940B2B3EFB5FE /* WorkspaceRows.swift */; };
 		44E22C6D26CDF4195E4F32B2 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0D1A2AA31892402327134F /* KeychainStore.swift */; };
 		456DC3E297189E7666F5EC8B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DB59F2E09F44482DA3FB2680 /* Assets.xcassets */; };
@@ -20,52 +20,54 @@
 		659BFCD7192B03C80931082D /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 963F42BCB4CC2DB56E93C4AA /* PairingView.swift */; };
 		6FA5D94CD521D8DDA277540A /* SelectableTextViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC0D7D32AAC209CD5CCFF876 /* SelectableTextViews.swift */; };
 		701DA9778AD2D52E839786C3 /* OwnerLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2778B8E7D10233DED2CAC29 /* OwnerLoginView.swift */; };
-		769028917350673114ABC8B4 /* LICENSE-PHOSPHOR.txt in Resources */ = {isa = PBXBuildFile; fileRef = 0079B462870097B4FEEDFC5C /* LICENSE-PHOSPHOR.txt */; };
+		7527D8A977BC794762CA435D /* RadialActionMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F7740526A6239EF36D8E3FA /* RadialActionMenu.swift */; };
 		7BDE1B78208A19678762AB2D /* WorkspaceFilters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C6A3646AA07578B42FEDE7B /* WorkspaceFilters.swift */; };
+		83AB30D6DFAF5FF1E56E9D40 /* project-icons in Resources */ = {isa = PBXBuildFile; fileRef = CB2F2F082045795536E6F75A /* project-icons */; };
 		86033A55ABA34F2ECEDD1152 /* OperonRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = D29BFFD8E03B7658FBA75ECB /* OperonRemoteKit */; };
+		8C9E7875E2B2A57FEC3914C6 /* LICENSE-PHOSPHOR.txt in Resources */ = {isa = PBXBuildFile; fileRef = 4918DEAE3E345DC41B5D35CC /* LICENSE-PHOSPHOR.txt */; };
 		9207C753C4847B05822FE294 /* WorkspaceMarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = D769502D2D7C063731E4BCD3 /* WorkspaceMarks.swift */; };
 		97320AE998EFB60B3987D960 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F5D5B6A89E90D430B812419 /* SettingsView.swift */; };
 		9AE78D239BB6252A5BC866F1 /* TerminalKeyInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13DE4F2E564D6E9D15A87C1 /* TerminalKeyInput.swift */; };
-		9D0413B4A37BEFA73B46975C /* operon-mark-128.png in Resources */ = {isa = PBXBuildFile; fileRef = A3CA36C45A5F9AF6173C2C6B /* operon-mark-128.png */; };
 		BCF5861CA72666FC0B2A8508 /* NavigationPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71676128D31D7C05E4D0D580 /* NavigationPad.swift */; };
-		D2F02D930A22EEA400C76ED3 /* Phosphor.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B90B49CD47CEF01EB83D5504 /* Phosphor.ttf */; };
 		D86DBD2FD2DC609CCE5BF3C1 /* WorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 197C2A398B2A292D5CB1829A /* WorkspaceViews.swift */; };
 		D972EEB4B4C20313E00543A7 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8247B04E10E0F712AFDF7837 /* QRScannerView.swift */; };
-		E398B2E66C20137E09FD5FFD /* terminal-mark-128.png in Resources */ = {isa = PBXBuildFile; fileRef = 99D2D91B62F162A421646F86 /* terminal-mark-128.png */; };
+		DFFAF59FDFA58D2BB005B58C /* terminal-mark-128.png in Resources */ = {isa = PBXBuildFile; fileRef = 544B79BF5C41A6B6F3B3433F /* terminal-mark-128.png */; };
+		F38EA3733861F87C3EEC0B7C /* agent-icons in Resources */ = {isa = PBXBuildFile; fileRef = DC23A6A6C99BCF5CE55CDE2E /* agent-icons */; };
 		F40785EF4FF4CC6CF12AD09B /* SlashCommandSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82D35EBDF6D6AFE6629C0EA1 /* SlashCommandSheet.swift */; };
 		FC0819A63C719DB396E01EA1 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14EE76DFE7B188F18CFC2D03 /* RootView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		0079B462870097B4FEEDFC5C /* LICENSE-PHOSPHOR.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-PHOSPHOR.txt"; sourceTree = "<group>"; };
 		03753215277E2E3479E73FD7 /* OperonRemoteKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OperonRemoteKit; path = OperonRemoteKit; sourceTree = SOURCE_ROOT; };
 		06B20446FCD940B2B3EFB5FE /* WorkspaceRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRows.swift; sourceTree = "<group>"; };
 		074C82C1086727382F854420 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
 		14EE76DFE7B188F18CFC2D03 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		197C2A398B2A292D5CB1829A /* WorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceViews.swift; sourceTree = "<group>"; };
+		1F7740526A6239EF36D8E3FA /* RadialActionMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadialActionMenu.swift; sourceTree = "<group>"; };
 		2A0D1A2AA31892402327134F /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		47A4F73E6BAA11308CDA0DBA /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		4918DEAE3E345DC41B5D35CC /* LICENSE-PHOSPHOR.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-PHOSPHOR.txt"; sourceTree = "<group>"; };
 		4F5D5B6A89E90D430B812419 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		544B79BF5C41A6B6F3B3433F /* terminal-mark-128.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "terminal-mark-128.png"; sourceTree = "<group>"; };
 		5B32F85D7BDA9254EDEC3031 /* RemoteConnectionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConnectionManager.swift; sourceTree = "<group>"; };
 		71676128D31D7C05E4D0D580 /* NavigationPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPad.swift; sourceTree = "<group>"; };
+		7D5389AF717E90574D949E8F /* operon-mark-128.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "operon-mark-128.png"; sourceTree = "<group>"; };
 		8247B04E10E0F712AFDF7837 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		82D35EBDF6D6AFE6629C0EA1 /* SlashCommandSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlashCommandSheet.swift; sourceTree = "<group>"; };
 		8D504A36B49910118AC4E49F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		963F42BCB4CC2DB56E93C4AA /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
-		99D2D91B62F162A421646F86 /* terminal-mark-128.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "terminal-mark-128.png"; sourceTree = "<group>"; };
 		9C6A3646AA07578B42FEDE7B /* WorkspaceFilters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceFilters.swift; sourceTree = "<group>"; };
-		A3CA36C45A5F9AF6173C2C6B /* operon-mark-128.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "operon-mark-128.png"; sourceTree = "<group>"; };
 		AC4103A775B0404092BE962A /* AccountUsageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountUsageViews.swift; sourceTree = "<group>"; };
-		B90B49CD47CEF01EB83D5504 /* Phosphor.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Phosphor.ttf; sourceTree = "<group>"; };
 		B9D394D75CF445D2160ECB3D /* OperonRemoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperonRemoteApp.swift; sourceTree = "<group>"; };
 		C13DE4F2E564D6E9D15A87C1 /* TerminalKeyInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalKeyInput.swift; sourceTree = "<group>"; };
-		D22405CD233369DB1D7DC042 /* project-icons */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "project-icons"; path = "../assets/project-icons"; sourceTree = SOURCE_ROOT; };
+		CB2F2F082045795536E6F75A /* project-icons */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "project-icons"; path = "../assets/project-icons"; sourceTree = SOURCE_ROOT; };
 		D769502D2D7C063731E4BCD3 /* WorkspaceMarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceMarks.swift; sourceTree = "<group>"; };
 		DB59F2E09F44482DA3FB2680 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		DC23A6A6C99BCF5CE55CDE2E /* agent-icons */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "agent-icons"; path = "../assets/agent-icons"; sourceTree = SOURCE_ROOT; };
 		E2778B8E7D10233DED2CAC29 /* OwnerLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnerLoginView.swift; sourceTree = "<group>"; };
-		EBCD55E2FDA217CEC4DEF848 /* agent-icons */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "agent-icons"; path = "../assets/agent-icons"; sourceTree = SOURCE_ROOT; };
 		EC0D7D32AAC209CD5CCFF876 /* SelectableTextViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectableTextViews.swift; sourceTree = "<group>"; };
 		F1288A59669E78A687BE690D /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
+		F5BEF48F79DE01970BF4A42C /* Phosphor.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Phosphor.ttf; sourceTree = "<group>"; };
 		FB955263CBC702BEAAA486EC /* OperonRemote.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = OperonRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -89,16 +91,25 @@
 			name = Packages;
 			sourceTree = "<group>";
 		};
-		22421A39105015041DC84179 /* assets */ = {
+		5E610B9A8081DB84575B47AB /* assets */ = {
 			isa = PBXGroup;
 			children = (
-				EBCD55E2FDA217CEC4DEF848 /* agent-icons */,
-				A3CA36C45A5F9AF6173C2C6B /* operon-mark-128.png */,
-				D22405CD233369DB1D7DC042 /* project-icons */,
-				99D2D91B62F162A421646F86 /* terminal-mark-128.png */,
-				8C3256C2C3FAAD0169F1FB9A /* fonts */,
+				DC23A6A6C99BCF5CE55CDE2E /* agent-icons */,
+				7D5389AF717E90574D949E8F /* operon-mark-128.png */,
+				CB2F2F082045795536E6F75A /* project-icons */,
+				544B79BF5C41A6B6F3B3433F /* terminal-mark-128.png */,
+				AC3350484A03FC09AE07E95D /* fonts */,
 			);
 			path = assets;
+			sourceTree = "<group>";
+		};
+		6C964209D3C69AC3398F9E35 /* 429-ios-mobile-ux-optimization */ = {
+			isa = PBXGroup;
+			children = (
+				5E610B9A8081DB84575B47AB /* assets */,
+			);
+			name = "429-ios-mobile-ux-optimization";
+			path = ..;
 			sourceTree = "<group>";
 		};
 		6ED461D111CC7A5966C6C1AD /* OperonRemoteApp */ = {
@@ -118,21 +129,12 @@
 		8506C65DD2BC89FF0DDB311A = {
 			isa = PBXGroup;
 			children = (
-				B9C418C96C1E0569A60AB725 /* 422-ios-cli-commands-and-keys */,
+				6C964209D3C69AC3398F9E35 /* 429-ios-mobile-ux-optimization */,
 				F9785BD498ED6A27C5484389 /* Config */,
 				6ED461D111CC7A5966C6C1AD /* OperonRemoteApp */,
 				031BAE5CA38A8CBC23987676 /* Packages */,
 				DFB5A266D4CC1040EA5EE36C /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		8C3256C2C3FAAD0169F1FB9A /* fonts */ = {
-			isa = PBXGroup;
-			children = (
-				0079B462870097B4FEEDFC5C /* LICENSE-PHOSPHOR.txt */,
-				B90B49CD47CEF01EB83D5504 /* Phosphor.ttf */,
-			);
-			path = fonts;
 			sourceTree = "<group>";
 		};
 		9DB6A5482144CE2B7A931234 /* Views */ = {
@@ -143,6 +145,7 @@
 				E2778B8E7D10233DED2CAC29 /* OwnerLoginView.swift */,
 				963F42BCB4CC2DB56E93C4AA /* PairingView.swift */,
 				8247B04E10E0F712AFDF7837 /* QRScannerView.swift */,
+				1F7740526A6239EF36D8E3FA /* RadialActionMenu.swift */,
 				14EE76DFE7B188F18CFC2D03 /* RootView.swift */,
 				EC0D7D32AAC209CD5CCFF876 /* SelectableTextViews.swift */,
 				F1288A59669E78A687BE690D /* SessionView.swift */,
@@ -157,13 +160,13 @@
 			path = Views;
 			sourceTree = "<group>";
 		};
-		B9C418C96C1E0569A60AB725 /* 422-ios-cli-commands-and-keys */ = {
+		AC3350484A03FC09AE07E95D /* fonts */ = {
 			isa = PBXGroup;
 			children = (
-				22421A39105015041DC84179 /* assets */,
+				4918DEAE3E345DC41B5D35CC /* LICENSE-PHOSPHOR.txt */,
+				F5BEF48F79DE01970BF4A42C /* Phosphor.ttf */,
 			);
-			name = "422-ios-cli-commands-and-keys";
-			path = ..;
+			path = fonts;
 			sourceTree = "<group>";
 		};
 		DFB5A266D4CC1040EA5EE36C /* Products */ = {
@@ -248,12 +251,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				456DC3E297189E7666F5EC8B /* Assets.xcassets in Resources */,
-				769028917350673114ABC8B4 /* LICENSE-PHOSPHOR.txt in Resources */,
-				D2F02D930A22EEA400C76ED3 /* Phosphor.ttf in Resources */,
-				1AA5B89D59BD6605028AD875 /* agent-icons in Resources */,
-				9D0413B4A37BEFA73B46975C /* operon-mark-128.png in Resources */,
-				3BF8D891B933C0161825A8AA /* project-icons in Resources */,
-				E398B2E66C20137E09FD5FFD /* terminal-mark-128.png in Resources */,
+				8C9E7875E2B2A57FEC3914C6 /* LICENSE-PHOSPHOR.txt in Resources */,
+				2FF0CFFCAE47272AA0D21AA7 /* Phosphor.ttf in Resources */,
+				F38EA3733861F87C3EEC0B7C /* agent-icons in Resources */,
+				220E7A7723D97928DDBF1718 /* operon-mark-128.png in Resources */,
+				83AB30D6DFAF5FF1E56E9D40 /* project-icons in Resources */,
+				DFFAF59FDFA58D2BB005B58C /* terminal-mark-128.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -271,6 +274,7 @@
 				701DA9778AD2D52E839786C3 /* OwnerLoginView.swift in Sources */,
 				659BFCD7192B03C80931082D /* PairingView.swift in Sources */,
 				D972EEB4B4C20313E00543A7 /* QRScannerView.swift in Sources */,
+				7527D8A977BC794762CA435D /* RadialActionMenu.swift in Sources */,
 				018B7ABFE9BA537FB3712852 /* RemoteConnectionManager.swift in Sources */,
 				FC0819A63C719DB396E01EA1 /* RootView.swift in Sources */,
 				6FA5D94CD521D8DDA277540A /* SelectableTextViews.swift in Sources */,

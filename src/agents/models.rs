@@ -486,13 +486,18 @@ fn discover_agent_models(agent: &str) -> Vec<AgentModelOption> {
 pub(crate) struct AgentModelCatalog {
     models: HashMap<String, Vec<AgentModelOption>>,
     rx: Option<Receiver<HashMap<String, Vec<AgentModelOption>>>>,
+    revision: u64,
 }
 
 impl Default for AgentModelCatalog {
     fn default() -> Self {
         let mut models = HashMap::new();
         models.insert("claude".to_owned(), claude_model_options());
-        Self { models, rx: None }
+        Self {
+            models,
+            rx: None,
+            revision: 0,
+        }
     }
 }
 
@@ -501,13 +506,20 @@ impl AgentModelCatalog {
         self.rx.is_some()
     }
 
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(crate) fn options_for(&self, agent: &str) -> &[AgentModelOption] {
         self.models.get(agent).map(Vec::as_slice).unwrap_or(&[])
     }
 
     #[cfg(test)]
     pub(crate) fn set_for_test(&mut self, agent: &str, options: Vec<AgentModelOption>) {
-        self.models.insert(agent.to_owned(), options);
+        if self.models.get(agent) != Some(&options) {
+            self.models.insert(agent.to_owned(), options);
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     /// Start an asynchronous refresh of model lists for every installed agent.
@@ -535,12 +547,19 @@ impl AgentModelCatalog {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut result = HashMap::new();
-            for agent in targets {
-                let discovered = discover_agent_models(agent);
-                if !discovered.is_empty() {
-                    result.insert(agent.to_owned(), discovered);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = targets
+                    .into_iter()
+                    .map(|agent| scope.spawn(move || (agent, discover_agent_models(agent))))
+                    .collect();
+                for handle in handles {
+                    if let Ok((agent, discovered)) = handle.join() {
+                        if !discovered.is_empty() {
+                            result.insert(agent.to_owned(), discovered);
+                        }
+                    }
                 }
-            }
+            });
             let _ = tx.send(result);
         });
         self.rx = Some(rx);
@@ -561,6 +580,9 @@ impl AgentModelCatalog {
                         self.models.insert(agent, options);
                         changed = true;
                     }
+                }
+                if changed {
+                    self.revision = self.revision.wrapping_add(1);
                 }
                 changed
             }
