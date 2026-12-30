@@ -2873,7 +2873,7 @@ pub(crate) fn knowledge_cli(
     let Some(embedder) = embedder else {
         return fail(
             3,
-            tr("モデルが取得されていません。Operon の設定 › データ で取得してください。")
+            tr("モデルが取得されていません。Operon の設定 › データと復旧 で取得してください。")
                 .to_owned(),
         );
     };
@@ -2921,7 +2921,7 @@ pub(crate) fn knowledge_cli(
                 format!(
                     "[{}] {} ({:.0}%)\n{}\n",
                     tf!(
-                        "{kind}・{status}",
+                        "{kind} · {status}",
                         kind = hit.entry.kind.label(),
                         status = verified_label(hit.entry.verified)
                     ),
@@ -2989,7 +2989,7 @@ pub(crate) fn knowledge_brief(
         let line = format!(
             "- [{}] {}\n",
             tf!(
-                "{kind}・{status}",
+                "{kind} · {status}",
                 kind = entry.kind.label(),
                 status = verified_label(entry.verified)
             ),

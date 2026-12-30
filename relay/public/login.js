@@ -1,3 +1,8 @@
+import { setLanguage, t } from "/i18n.js";
+
+// The relay chose the page's language from the request; the errors follow it.
+setLanguage(document.documentElement.lang);
+
 const form = document.getElementById("login-form");
 const passwordInput = document.getElementById("login-password");
 const submitButton = document.getElementById("login-submit");
@@ -13,7 +18,7 @@ form.addEventListener("submit", async (event) => {
   errorBanner.classList.add("hidden");
   const password = passwordInput.value;
   if (!password) {
-    showError("Enter your owner password.");
+    showError(t("passwordEmpty"));
     return;
   }
 
@@ -30,20 +35,22 @@ form.addEventListener("submit", async (event) => {
       location.reload();
       return;
     }
-    let payload = {};
-    try {
-      payload = await res.json();
-    } catch {
-      // ignore non-JSON error body
-    }
     if (res.status === 429) {
+      let payload = {};
+      try {
+        payload = await res.json();
+      } catch {
+        // ignore non-JSON error body
+      }
       const wait = typeof payload.retryAfterSec === "number" ? payload.retryAfterSec : 60;
-      showError(`Too many attempts. Try again in ${wait}s.`);
+      showError(t("tooManyAttempts", { n: wait }));
+    } else if (res.status === 401) {
+      showError(t("wrongPassword"));
     } else {
-      showError(payload.error || `Sign in failed (${res.status}).`);
+      showError(t("signInFailed", { status: res.status }));
     }
   } catch {
-    showError("Network error while signing in.");
+    showError(t("signInNetwork"));
   } finally {
     submitButton.disabled = false;
   }

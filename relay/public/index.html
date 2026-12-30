@@ -7,7 +7,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Operon Remote</title>
-  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -17,31 +19,51 @@
         <span class="brand-dot" id="status-dot" data-state="offline"></span>
         <div>
           <div class="brand-title" id="host-title">Operon Remote</div>
-          <div class="brand-sub" id="status-text">Not paired</div>
+          <div class="brand-sub" id="status-text" data-i18n="notPaired">未接続</div>
         </div>
       </div>
       <div class="topbar-actions">
         <span class="mode-badge" id="mode-badge">E2EE</span>
-        <button type="button" class="btn-ghost" id="btn-settings" aria-label="Settings">Settings</button>
+        <button type="button" class="btn-ghost" id="btn-settings" data-i18n="settings">設定</button>
       </div>
     </header>
 
+    <section id="modal-settings" class="card stack hidden">
+      <div class="detail-head">
+        <h2 data-i18n="connectionAndSecurity">接続とセキュリティ</h2>
+        <button type="button" class="btn-ghost" id="btn-close-settings" data-i18n="close">閉じる</button>
+      </div>
+      <div class="kv-list" id="settings-info"></div>
+      <div class="row-actions">
+        <button type="button" class="btn-secondary" id="btn-enable-push" data-i18n="enablePush">要対応の通知を有効にする</button>
+        <button type="button" class="btn-secondary hidden" id="btn-logout" data-i18n="signOut">サインアウト</button>
+        <button type="button" class="btn-danger" id="btn-forget-host" data-i18n="forgetMac">ペアリング情報を削除</button>
+      </div>
+      <div class="question stack hidden" id="forget-question" role="alertdialog" aria-labelledby="forget-question-title" aria-describedby="forget-question-detail">
+        <p class="question-title" id="forget-question-title" data-i18n="forgetQuestion">ペアリング情報を削除しますか？</p>
+        <p class="muted" id="forget-question-detail" data-i18n="forgetDetail">この端末に保存されているホスト情報のみ削除します。再接続するには Mac の新しい QR コードを読み取ってください。</p>
+        <div class="row-actions">
+          <button type="button" class="btn-secondary" id="btn-forget-cancel" data-i18n="cancel">キャンセル</button>
+          <button type="button" class="btn-danger" id="btn-forget-confirm" data-i18n="remove">削除</button>
+        </div>
+      </div>
+      <p class="muted" id="settings-status"></p>
+    </section>
+
     <main id="view-unpaired" class="panel stack hidden">
       <section class="card stack">
-        <h1>Pair with your Mac</h1>
-        <p class="muted">
-          Open <strong>Settings → Remote access</strong> in Operon on your Mac, enable remote access, and scan the QR code with your phone camera or paste the pairing link below.
-        </p>
+        <h1 data-i18n="pairHeading">Mac とペアリング</h1>
+        <p class="muted" data-i18n="pairText">Mac の Operon で「設定 › リモート接続」を開き、ペアリング QR を表示してください。</p>
         <form id="pair-form" class="stack">
           <label class="field">
-            <span>Pairing link (#pair=…)</span>
+            <span data-i18n="pairLink">ペアリングリンク（#pair=…）</span>
             <input id="pair-uri-input" type="url" autocomplete="off" spellcheck="false" placeholder="https://relay.example.workers.dev/#pair=...">
           </label>
           <label class="field">
-            <span>Device label</span>
+            <span data-i18n="deviceName">端末名</span>
             <input id="device-name-input" type="text" maxlength="64" placeholder="iPhone / Pixel">
           </label>
-          <button type="submit" class="btn-primary">Connect &amp; Pair (E2EE)</button>
+          <button type="submit" class="btn-primary" data-i18n="connectAndPair">接続してペアリング（E2EE）</button>
         </form>
         <p class="error-banner hidden" id="pair-error"></p>
       </section>
@@ -49,12 +71,14 @@
 
     <main id="view-connected" class="panel stack hidden">
       <nav class="tab-bar" role="tablist">
-        <button type="button" class="tab-btn active" id="tab-sessions" role="tab" aria-selected="true">Sessions</button>
-        <button type="button" class="tab-btn" id="tab-terminal" role="tab" aria-selected="false">Terminal</button>
-        <button type="button" class="btn-ghost btn-refresh" id="btn-refresh">Refresh</button>
+        <button type="button" class="tab-btn active" id="tab-sessions" role="tab" aria-selected="true" aria-controls="panel-sessions" data-i18n="sessions">セッション</button>
+        <button type="button" class="tab-btn" id="tab-terminal" role="tab" aria-selected="false" aria-controls="panel-terminal" data-i18n="terminal">ターミナル</button>
+        <button type="button" class="btn-ghost btn-refresh" id="btn-refresh" data-i18n="refresh">更新</button>
       </nav>
 
-      <section id="panel-sessions" class="stack">
+      <p class="error-banner hidden" id="command-error" role="alert"></p>
+
+      <section id="panel-sessions" class="stack" role="tabpanel" aria-labelledby="tab-sessions">
         <div id="attention-banner" class="attention-banner hidden"></div>
         <div id="session-list" class="session-list"></div>
 
@@ -65,35 +89,32 @@
               <div class="muted" id="detail-meta"></div>
             </div>
             <div class="detail-head-actions">
-              <button type="button" class="btn-ghost" id="btn-open-files">Files</button>
-              <button type="button" class="btn-ghost" id="btn-open-term">Terminal</button>
+              <button type="button" class="btn-ghost" id="btn-open-files" data-i18n="files">ファイル</button>
+              <button type="button" class="btn-ghost" id="btn-open-term" data-i18n="terminal">ターミナル</button>
             </div>
           </div>
           <div id="detail-preview" class="preview-box hidden"></div>
           <pre id="detail-tail" class="terminal-pre compact"></pre>
           <div id="control-actions" class="stack">
             <div class="quick-actions" id="quick-actions">
-              <button type="button" class="btn-success" data-approval="approve">Approve (y)</button>
-              <button type="button" class="btn-danger" data-approval="deny">Deny (n)</button>
+              <button type="button" class="btn-success" data-approval="approve" data-i18n="approve">承認</button>
+              <button type="button" class="btn-danger" data-approval="deny" data-i18n="deny">拒否</button>
               <button type="button" class="btn-secondary" data-approval="enter">Enter</button>
               <button type="button" class="btn-secondary" data-approval="escape">Esc</button>
-              <button type="button" class="btn-secondary" data-approval="ctrl_c">Ctrl+C</button>
+              <button type="button" class="btn-danger" data-approval="ctrl_c">Ctrl+C</button>
             </div>
             <form id="prompt-form" class="composer">
-              <textarea id="prompt-input" rows="2" placeholder="Send prompt to active agent…"></textarea>
-              <button type="submit" class="btn-primary">Send</button>
+              <textarea id="prompt-input" rows="2" aria-label="指示" data-i18n-label="instruction" placeholder="エージェントに指示を送る…" data-i18n-placeholder="promptPlaceholder"></textarea>
+              <button type="submit" class="btn-primary" data-i18n="send">送信</button>
             </form>
           </div>
-          <div id="readonly-note" class="muted hidden">Read-only mode active on Mac host.</div>
+          <div id="readonly-note" class="muted hidden" data-i18n="readOnlyNote">Mac 側で「読み取り専用」モードが有効です。</div>
         </article>
       </section>
 
-      <section id="panel-terminal" class="stack hidden">
+      <section id="panel-terminal" class="stack hidden" role="tabpanel" aria-labelledby="tab-terminal">
         <div class="card stack">
-          <div class="detail-head">
-            <div class="muted" id="term-session-label">Select a session from Sessions tab</div>
-            <button type="button" class="btn-ghost" id="btn-resize-term">Fit 80×24</button>
-          </div>
+          <div class="muted" id="term-session-label" data-i18n="chooseSession">セッション一覧からセッションを選んでください。</div>
           <pre id="live-terminal" class="terminal-pre live"></pre>
           <div id="full-control-bar" class="stack hidden">
             <div class="quick-actions">
@@ -104,41 +125,27 @@
               <button type="button" class="btn-danger" data-raw="\u0003">Ctrl+C</button>
             </div>
             <form id="raw-form" class="composer">
-              <input id="raw-input" type="text" autocomplete="off" spellcheck="false" placeholder="Send raw terminal text…">
-              <button type="submit" class="btn-primary">Send</button>
+              <input id="raw-input" type="text" autocomplete="off" spellcheck="false" aria-label="ターミナルに送る文字" data-i18n-label="rawLabel" placeholder="ターミナルに送る文字…" data-i18n-placeholder="rawPlaceholder">
+              <button type="submit" class="btn-primary" data-i18n="send">送信</button>
             </form>
           </div>
-          <div id="term-mode-note" class="muted">Switch Mac host to Full Control to send arbitrary keys.</div>
+          <div id="term-mode-note" class="muted" data-i18n="fullControlNote">任意のキーを送るには、Mac 側で操作権限を「フル操作」にしてください。</div>
         </div>
       </section>
     </main>
-
-    <section id="modal-settings" class="card stack hidden">
-      <div class="detail-head">
-        <h2>Connection &amp; Security</h2>
-        <button type="button" class="btn-ghost" id="btn-close-settings">Close</button>
-      </div>
-      <div class="kv-list" id="settings-info"></div>
-      <div class="row-actions">
-        <button type="button" class="btn-secondary" id="btn-enable-push">Enable Waiting Alerts (Web Push)</button>
-        <button type="button" class="btn-secondary hidden" id="btn-logout">Sign Out</button>
-        <button type="button" class="btn-danger" id="btn-forget-host">Forget Paired Mac</button>
-      </div>
-      <p class="muted" id="settings-status"></p>
-    </section>
 
     <section id="modal-files" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="files-modal-title">
       <div class="card stack modal-sheet">
         <div class="detail-head">
           <div>
-            <h2 id="files-modal-title">Session Files</h2>
+            <h2 id="files-modal-title" data-i18n="files">ファイル</h2>
             <div class="muted" id="files-session-label"></div>
           </div>
-          <button type="button" class="btn-ghost" id="btn-close-files">Close</button>
+          <button type="button" class="btn-ghost" id="btn-close-files" data-i18n="close">閉じる</button>
         </div>
         <form id="files-search-form" class="composer">
-          <input id="files-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Filter files by path…">
-          <button type="submit" class="btn-secondary" id="btn-files-search">Search</button>
+          <input id="files-search-input" type="search" autocomplete="off" spellcheck="false" aria-label="ファイルを絞り込む" data-i18n-label="filterFiles" placeholder="ファイルを絞り込む" data-i18n-placeholder="filterFiles">
+          <button type="submit" class="btn-secondary" id="btn-files-search" data-i18n="search">検索</button>
         </form>
         <p class="muted hidden" id="files-status"></p>
         <p class="error-banner hidden" id="files-error"></p>
@@ -151,18 +158,18 @@
         <div class="detail-head">
           <div class="file-preview-title-wrap">
             <div class="file-preview-heading">
-              <span class="file-kind-pill" id="file-preview-kind">File</span>
-              <h2 id="file-preview-name">File</h2>
+              <span class="file-kind-pill" id="file-preview-kind"></span>
+              <h2 id="file-preview-name"></h2>
             </div>
             <div class="muted file-preview-path" id="file-preview-path"></div>
           </div>
-          <button type="button" class="btn-ghost" id="btn-close-file-preview">Close</button>
+          <button type="button" class="btn-ghost" id="btn-close-file-preview" data-i18n="close">閉じる</button>
         </div>
         <div id="file-preview-actions" class="preview-actions-bar"></div>
         <div id="file-preview-progress-box" class="progress-box hidden">
           <div class="progress-row">
-            <span class="muted" id="file-preview-progress-text">Loading…</span>
-            <button type="button" class="btn-ghost btn-compact" id="btn-cancel-file-load">Cancel</button>
+            <span class="muted" id="file-preview-progress-text"></span>
+            <button type="button" class="btn-ghost btn-compact" id="btn-cancel-file-load" data-i18n="cancel">キャンセル</button>
           </div>
           <div class="progress-track">
             <div class="progress-fill" id="file-preview-progress-fill"></div>

@@ -82,11 +82,11 @@ struct WorkspaceFilters: View {
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, minHeight: 44)
             .foregroundStyle(selected ? color : OperonPalette.text)
-            .background(selected ? color.opacity(0.14) : OperonPalette.bgElevated,
-                        in: RoundedRectangle(cornerRadius: 10))
+            .background(selected ? color.opacity(0.14) : OperonPalette.control,
+                        in: RoundedRectangle(cornerRadius: OperonRadius.card))
             .overlay {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(selected ? color : OperonPalette.border, lineWidth: selected ? 1.5 : 1)
+                RoundedRectangle(cornerRadius: OperonRadius.card)
+                    .strokeBorder(selected ? color : OperonPalette.borderSubtle, lineWidth: selected ? 1.5 : 1)
             }
             .contentShape(Rectangle())
         }
@@ -113,11 +113,11 @@ struct WorkspaceFilters: View {
                     }
                     .opacity(!filter.agents.isEmpty && !selected ? 0.45 : 1)
                     .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-                    .background(selected ? OperonPalette.accent.opacity(0.15) : .clear,
-                                in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(alignment: .bottom) {
+                    .background(selected ? OperonPalette.rowSelected : .clear,
+                                in: RoundedRectangle(cornerRadius: OperonRadius.control))
+                    .overlay {
                         if selected {
-                            Capsule().fill(OperonPalette.accent).frame(width: 24, height: 3)
+                            RoundedRectangle(cornerRadius: OperonRadius.control).strokeBorder(OperonPalette.border)
                         }
                     }
                     .contentShape(Rectangle())
@@ -128,8 +128,8 @@ struct WorkspaceFilters: View {
             }
         }
         .padding(3)
-        .background(OperonPalette.bgCard, in: RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(OperonPalette.border) }
+        .background(OperonPalette.bgCard, in: RoundedRectangle(cornerRadius: OperonRadius.card))
+        .overlay { RoundedRectangle(cornerRadius: OperonRadius.card).strokeBorder(OperonPalette.borderSubtle) }
     }
 
     private func change(_ update: () -> Void) {

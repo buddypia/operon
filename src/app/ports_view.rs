@@ -6,6 +6,44 @@
 
 use crate::*;
 
+/// The words on a session's port badge. It counts this folder only: a folder
+/// serving nothing in a project that is serving something says so quietly, so
+/// the list of the rest stays one click away. Servers whose session has stopped
+/// or gone (change 318) follow the count in the warning colour.
+fn ports_badge(palette: &Palette, ports: &SessionPorts) -> egui::text::LayoutJob {
+    let (text, ink) = match ports.own.as_slice() {
+        [] => (
+            tf!(
+                "プロジェクトで {p0} ポート稼働中",
+                p0 = ports.elsewhere.len()
+            ),
+            palette.text_muted,
+        ),
+        [only] => (
+            format!(":{p0} {p1}", p0 = only.port.port, p1 = only.port.process),
+            palette.info,
+        ),
+        several => (tf!("{p0} ポート稼働中", p0 = several.len()), palette.info),
+    };
+    let mut badge = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat {
+        font_id: egui::FontId::proportional(11.5),
+        color,
+        ..Default::default()
+    };
+    badge.append(&format!("{ICON_OPEN_EXTERNAL} {text}"), 0.0, format(ink));
+    let leftovers = ports.leftovers();
+    if leftovers > 0 {
+        badge.append(" · ", 0.0, format(palette.text_muted));
+        badge.append(
+            &format!("{ICON_ATTENTION} {}", tf!("終了忘れ? {p0}", p0 = leftovers)),
+            0.0,
+            format(palette.warning),
+        );
+    }
+    badge
+}
+
 /// A session's listening ports in its header, and the confirmation before
 /// one is stopped (change 262).
 impl OperonApp {
@@ -24,52 +62,12 @@ impl OperonApp {
             return;
         }
         meta_separator(ui, palette);
-        // The badge counts this folder only. A folder serving nothing in a
-        // project that is serving something says so quietly, so the list of
-        // the rest stays one click away.
-        let (badge_text, badge_color) = match ports.own.as_slice() {
-            [] => (
-                tf!(
-                    "プロジェクトで {p0} ポート稼働中",
-                    p0 = ports.elsewhere.len()
-                ),
-                palette.text_muted,
-            ),
-            [only] => (
-                format!(":{p0} {p1}", p0 = only.port.port, p1 = only.port.process),
-                palette.info,
-            ),
-            several => (tf!("{p0} ポート稼働中", p0 = several.len()), palette.info),
-        };
         let stopping = self.background_tasks.contains(&BackgroundKey::PortStop);
         let mut action = None;
 
-        // Servers whose session has stopped or gone (change 318) follow the
-        // count in the warning colour, inside the same button.
-        let mut badge = egui::text::LayoutJob::default();
-        let badge_format = |color| egui::TextFormat {
-            font_id: egui::FontId::proportional(11.5),
-            color,
-            ..Default::default()
-        };
-        badge.append(
-            &format!("{ICON_OPEN_EXTERNAL} {badge_text}"),
-            0.0,
-            badge_format(badge_color),
-        );
-        let leftovers = ports.leftovers();
-        if leftovers > 0 {
-            badge.append(" · ", 0.0, badge_format(palette.text_muted));
-            badge.append(
-                &format!("{ICON_ATTENTION} {}", tf!("終了忘れ? {p0}", p0 = leftovers)),
-                0.0,
-                badge_format(palette.warning),
-            );
-        }
-
         let badge_res = menu_custom_button(
             ui,
-            egui::Button::new(badge)
+            egui::Button::new(ports_badge(palette, &ports))
                 .frame(false)
                 .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL)),
             |ui| {
@@ -88,7 +86,7 @@ impl OperonApp {
             }
             Some(PortMenuAction::Copy(url)) => {
                 ui.ctx().copy_text(url);
-                self.notice = Some(tr("URL をコピーしました。").into());
+                self.notice_briefly(tr("URL をコピーしました。"));
             }
             Some(PortMenuAction::Stop(attributed)) => {
                 self.pending_port_stop = Some(attributed);
@@ -97,8 +95,23 @@ impl OperonApp {
         }
     }
 
+    /// How wide that badge is after its dot, or `None` with nothing listening
+    /// (change 430).
+    pub(crate) fn session_ports_width(
+        &self,
+        ui: &egui::Ui,
+        palette: &Palette,
+        session: &Session,
+    ) -> Option<f32> {
+        let ports = self.session_ports(session);
+        (!ports.own.is_empty() || !ports.elsewhere.is_empty()).then(|| {
+            let badge = ports_badge(palette, &ports);
+            ui.painter().layout_job(badge).size().x
+        })
+    }
+
     /// The confirmation before a listener is stopped: which process, which
-    /// PID, working where. Nothing is sent until 「停止する」.
+    /// PID, working where. Nothing is sent until 「停止」.
     pub(crate) fn ui_port_stop_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
         let Some(attributed) = self.pending_port_stop.clone() else {
             return;
@@ -109,95 +122,90 @@ impl OperonApp {
         let origin = self.port_origin(&attributed);
         let process = attributed.process.as_deref();
         let unknown = || tr("不明").to_owned();
-        let start = process.and_then(|process| {
-            let relative = process.started_at.map(relative_time);
-            match (&process.started, relative) {
-                (Some(started), Some(relative)) => Some(format!("{started} ({relative})")),
-                (Some(started), None) => Some(started.clone()),
-                (None, relative) => relative,
-            }
-        });
+        let start = process.and_then(port_start_text);
         let parent = match process.and_then(|process| process.parent_pid) {
-            Some(1) => tf!("終了済み (PID {ppid})", ppid = 1),
+            Some(1) => tf!("終了済み（PID {ppid}）", ppid = 1),
             Some(ppid) => tf!("PID {ppid}", ppid = ppid),
             None => unknown(),
         };
-        let mut open = true;
+        let mut close = dialog_escape(ctx, "port-stop");
         let mut confirmed = false;
-        let mut cancelled = false;
-        egui::Window::new(tr("ポートを停止"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(440.0)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(tf!(
-                        ":{port} {process} を停止しますか？",
-                        port = port.port,
-                        process = port.process
-                    ))
-                    .strong(),
-                );
-                ui.add_space(SPACE_SM);
+        dialog(ctx, palette, "port-stop", DIALOG_WIDTH, |ui| {
+            let title = tr("ポートを停止");
+            close |= dialog_title(ui, palette, DialogMark::Plain, title, |_| {});
+            ui.add_space(SPACE_SM);
+            ui.label(
+                RichText::new(tf!(
+                    ":{port} {process} を停止しますか？",
+                    port = port.port,
+                    process = port.process
+                ))
+                .strong(),
+            );
+            ui.add_space(SPACE_SM);
+            // A command line can be a thousand characters, and took the buttons
+            // out of a short window.
+            dialog_body(ui, f32::INFINITY, |ui| {
                 egui::Grid::new("port-stop-facts")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        let muted = |ui: &mut egui::Ui, text: &str| {
-                            ui.label(RichText::new(text).color(palette.text_muted));
+                        // Wrapped, never cut short: this says which process ends.
+                        // A grid does not wrap a label by itself, and a long path
+                        // widened the dialog.
+                        let mut fact = |name: &str, value: RichText| {
+                            ui.label(RichText::new(name).color(palette.text_muted));
+                            ui.add(egui::Label::new(value).wrap());
+                            ui.end_row();
                         };
-                        muted(ui, tr("起動したセッション"));
-                        ui.label(port_origin_text(&origin));
-                        ui.end_row();
-                        muted(ui, tr("起動時刻"));
-                        ui.label(start.clone().unwrap_or_else(unknown));
-                        ui.end_row();
-                        muted(ui, tr("コマンド"));
-                        match process.and_then(|process| process.command.as_deref()) {
-                            Some(command) => ui.add(
-                                egui::Label::new(RichText::new(command).monospace()).wrap(),
-                            ),
-                            None => ui.label(unknown()),
+                        let or_unknown = |value: Option<String>| match value {
+                            Some(value) => RichText::new(value).monospace(),
+                            None => RichText::new(unknown()),
                         };
-                        ui.end_row();
-                        muted(ui, tr("フォルダ"));
-                        match &attributed.directory {
-                            Some(directory) => ui.monospace(friendly_path(directory)),
-                            None => ui.label(unknown()),
-                        };
-                        ui.end_row();
-                        muted(ui, tr("PID"));
-                        ui.monospace(port.pid.to_string());
-                        ui.end_row();
-                        muted(ui, tr("親プロセス"));
-                        ui.label(parent.clone());
-                        ui.end_row();
+                        fact(
+                            tr("起動したセッション"),
+                            RichText::new(port_origin_text(&origin)),
+                        );
+                        fact(
+                            tr("起動時刻"),
+                            RichText::new(start.clone().unwrap_or_else(unknown)),
+                        );
+                        fact(
+                            tr("コマンド"),
+                            or_unknown(process.and_then(|process| process.command.clone())),
+                        );
+                        fact(
+                            tr("フォルダ"),
+                            or_unknown(attributed.directory.as_deref().map(friendly_path)),
+                        );
+                        fact(tr("PID"), RichText::new(port.pid.to_string()).monospace());
+                        fact(tr("親プロセス"), RichText::new(parent.clone()));
                     });
-                ui.add_space(SPACE_SM);
-                ui.label(
-                    RichText::new(tr(
-                        "終了シグナル (SIGTERM) を送ります。Operon の外で起動したプロセスも含まれます。",
-                    ))
-                    .color(palette.text_muted),
-                );
-                ui.add_space(SPACE_MD);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("キャンセル")).clicked() {
-                        cancelled = true;
-                    }
-                    if ui
-                        .button(RichText::new(tr("停止する")).color(palette.danger))
-                        .clicked()
-                    {
-                        confirmed = true;
-                    }
-                });
             });
+            ui.add_space(SPACE_SM);
+            ui.label(
+                RichText::new(tr(
+                    "終了シグナル（SIGTERM）を送ります。Operon の外で起動したプロセスも含まれます。",
+                ))
+                .color(palette.text_muted),
+            );
+            dialog_rule(ui, palette);
+            let (_, (pressed, cancelled)) = dialog_buttons(
+                ui,
+                |_| {},
+                |ui| {
+                    (
+                        danger_button(ui, palette, tr("停止")).clicked(),
+                        secondary_button(ui, tr("キャンセル")).clicked(),
+                    )
+                },
+            );
+            confirmed = pressed;
+            close |= cancelled;
+        });
         if confirmed {
             self.pending_port_stop = None;
             self.stop_port(attributed.port);
-        } else if cancelled || !open {
+        } else if close {
             self.pending_port_stop = None;
         }
     }
@@ -222,6 +230,7 @@ pub(crate) fn session_ports_menu(
 ) -> Option<PortMenuAction> {
     let mut action = None;
     egui::ScrollArea::vertical()
+        .id_salt("session-ports")
         .max_height(240.0)
         .show(ui, |ui| {
             if !ports.own.is_empty() {
@@ -260,7 +269,7 @@ pub(crate) fn port_origin_text(origin: &PortOrigin) -> String {
         PortOrigin::Session {
             name,
             running: false,
-        } => tf!("「{name}」(停止中)", name = name),
+        } => tf!("「{name}」（停止中）", name = name),
         PortOrigin::RemovedSession => tr("削除済みのセッション").to_owned(),
         PortOrigin::Unknown => tr("起動元不明").to_owned(),
         PortOrigin::Unread => tr("起動元を読み取れませんでした").to_owned(),
@@ -278,7 +287,7 @@ fn port_leftover_reason(origin: &PortOrigin) -> Option<&'static str> {
     }
 }
 
-/// `11/24 19:30 · 14時間前`, or the part that was read.
+/// `11/24 19:30 · 14 時間前`, or the part that was read.
 fn port_start_text(process: &ListenerProcess) -> Option<String> {
     let relative = process.started_at.map(relative_time);
     match (&process.started, relative) {
@@ -349,16 +358,8 @@ fn port_menu_rows(
                     } else {
                         root.label.clone()
                     };
-                    ui.scope(|ui| {
-                        ui.set_max_width(180.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(label).size(12.0).color(palette.text_muted),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(friendly_path(&root.path));
-                    });
+                    let label = RichText::new(label).size(12.0).color(palette.text_muted);
+                    capped_label(ui, 180.0, label).on_hover_text(friendly_path(&root.path));
                 }
             }
             if small_icon_button(ui, palette, ICON_COPY, tr("URL をコピー")).clicked() {

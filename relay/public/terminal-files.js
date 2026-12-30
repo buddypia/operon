@@ -1,6 +1,8 @@
 // Pure helpers for terminal linkification, file-type action menus, and
 // chunked remote file assembly in the Operon Remote PWA.
 
+import { t } from "./i18n.js";
+
 const VALID_FILE_KINDS = new Set([
   "html",
   "video",
@@ -27,16 +29,9 @@ const CODE_EXTS = new Set([
   "zig", "nim", "dart", "scala", "clj", "cljs", "tf", "tfvars", "nix", "cmake",
 ]);
 
-const FILE_KIND_LABELS = {
-  html: "HTML",
-  video: "Video",
-  audio: "Audio",
-  image: "Image",
-  pdf: "PDF",
-  markdown: "Markdown",
-  code: "Code",
-  other: "File",
-};
+// Format names are the same word in every language.
+const FORMAT_NAMES = { html: "HTML", pdf: "PDF", markdown: "Markdown" };
+const KIND_IDS = { video: "kindVideo", audio: "kindAudio", image: "kindImage", code: "kindCode" };
 
 export function classifyFileKind(pathOrName, serverKind = null) {
   if (typeof serverKind === "string" && VALID_FILE_KINDS.has(serverKind)) {
@@ -60,54 +55,54 @@ export function classifyFileKind(pathOrName, serverKind = null) {
 }
 
 export function fileKindLabel(kind) {
-  return FILE_KIND_LABELS[kind] || "File";
+  return FORMAT_NAMES[kind] || t(KIND_IDS[kind] || "kindFile");
 }
 
 export function actionsForFileKind(kind) {
   switch (kind) {
     case "html":
       return [
-        { id: "preview_render", label: "Preview Page", primary: true },
-        { id: "preview_source", label: "View Source", primary: false },
-        { id: "download", label: "Download", primary: false },
-        { id: "copy_path", label: "Copy Path", primary: false },
+        { id: "preview_render", label: t("preview"), primary: true },
+        { id: "preview_source", label: t("viewSource"), primary: false },
+        { id: "download", label: t("download"), primary: false },
+        { id: "copy_path", label: t("copyPath"), primary: false },
       ];
     case "video":
       return [
-        { id: "preview_render", label: "Play Video", primary: true },
-        { id: "download", label: "Download", primary: false },
-        { id: "copy_path", label: "Copy Path", primary: false },
+        { id: "preview_render", label: t("play"), primary: true },
+        { id: "download", label: t("download"), primary: false },
+        { id: "copy_path", label: t("copyPath"), primary: false },
       ];
     case "audio":
       return [
-        { id: "preview_render", label: "Play Audio", primary: true },
-        { id: "download", label: "Download", primary: false },
-        { id: "copy_path", label: "Copy Path", primary: false },
+        { id: "preview_render", label: t("play"), primary: true },
+        { id: "download", label: t("download"), primary: false },
+        { id: "copy_path", label: t("copyPath"), primary: false },
       ];
     case "image":
       return [
-        { id: "preview_render", label: "View Image", primary: true },
-        { id: "download", label: "Download", primary: false },
-        { id: "copy_path", label: "Copy Path", primary: false },
+        { id: "preview_render", label: t("preview"), primary: true },
+        { id: "download", label: t("download"), primary: false },
+        { id: "copy_path", label: t("copyPath"), primary: false },
       ];
     case "pdf":
       return [
-        { id: "preview_render", label: "View PDF", primary: true },
-        { id: "download", label: "Download PDF", primary: false },
-        { id: "copy_path", label: "Copy Path", primary: false },
+        { id: "preview_render", label: t("preview"), primary: true },
+        { id: "download", label: t("download"), primary: false },
+        { id: "copy_path", label: t("copyPath"), primary: false },
       ];
     case "markdown":
     case "code":
       return [
-        { id: "preview_render", label: "View File", primary: true },
-        { id: "copy_text", label: "Copy Contents", primary: false },
-        { id: "download", label: "Download", primary: false },
-        { id: "copy_path", label: "Copy Path", primary: false },
+        { id: "preview_render", label: t("preview"), primary: true },
+        { id: "copy_text", label: t("copyContents"), primary: false },
+        { id: "download", label: t("download"), primary: false },
+        { id: "copy_path", label: t("copyPath"), primary: false },
       ];
     default:
       return [
-        { id: "download", label: "Download", primary: true },
-        { id: "copy_path", label: "Copy Path", primary: false },
+        { id: "download", label: t("download"), primary: true },
+        { id: "copy_path", label: t("copyPath"), primary: false },
       ];
   }
 }
@@ -398,20 +393,4 @@ export function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-export function formatRemoteFileError(code, message) {
-  if (code === "FORBIDDEN_PATH") {
-    return message || "Access denied: file is outside the session workspace or is sensitive.";
-  }
-  if (code === "FILE_TOO_LARGE") {
-    return message || "File exceeds the remote preview size limit.";
-  }
-  if (code === "NOT_FOUND") {
-    return message || "File not found in this session's workspace.";
-  }
-  if (code === "PERMISSION_DENIED") {
-    return message || "Permission denied by Mac host.";
-  }
-  return message || code || "Failed to load remote file.";
 }

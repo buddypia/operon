@@ -31,6 +31,8 @@ pub(crate) struct PendingRunScript {
     pub(crate) project: Uuid,
     pub(crate) worktree: PathBuf,
     pub(crate) script: SetupScript,
+    /// It was approved, but the file had changed by then: this is the new one.
+    pub(crate) changed: bool,
 }
 
 #[derive(Debug, Clone)]

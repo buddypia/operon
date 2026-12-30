@@ -58,11 +58,11 @@ private struct PadKeyStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(prominent ? OperonPalette.bgWindow : OperonPalette.text)
+            .foregroundStyle(prominent ? OperonPalette.onAccent : OperonPalette.text)
             .frame(width: width, height: height)
             .background(
-                prominent ? OperonPalette.accent : OperonPalette.textMuted.opacity(0.28),
-                in: RoundedRectangle(cornerRadius: 9)
+                prominent ? OperonPalette.accent : OperonPalette.control,
+                in: RoundedRectangle(cornerRadius: OperonRadius.control)
             )
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.55 : 1)

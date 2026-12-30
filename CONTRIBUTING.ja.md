@@ -10,8 +10,10 @@
 
 - macOS（Apple Silicon または Intel）
 - [rustup](https://rustup.rs/) で導入した Rust
+- Xcode Command Line Tools と CMake（`xcode-select --install`、`brew install cmake`）。端末内で動く
+  埋め込みライブラリをソースからビルドするためです
 - `tmux`（セッションの起動に必要。一部のテストも tmux 関連のロジックを実行します）
-- 起動経路を手動で確かめる場合は、agent CLI を 1 つ以上（`codex`、`claude`、`agy`）
+- 起動経路を手動で確かめる場合は、agent CLI を 1 つ以上（`claude`、`codex`、`agy`、`opencode`、`grok`）
 
 ```sh
 git clone https://github.com/buddypia/operon.git
@@ -39,6 +41,13 @@ cargo test --locked
 
 ```sh
 cargo test --locked -- --ignored
+```
+
+`relay/` や `ios/` を変更した場合、CI は次の検査も実行します（Node 22.18 以降と Xcode が必要です）。
+
+```sh
+(cd relay && npm ci --ignore-scripts && npm run typecheck && npm test)
+swift test --package-path ios/OperonRemoteKit
 ```
 
 `Cargo.lock` の変更は意図したものに限り、可能な限り無関係な変更とは分けてください。

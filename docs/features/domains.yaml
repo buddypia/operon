@@ -1,7 +1,7 @@
 # The domains of Operon: the areas of responsibility the product is made of.
 #
-# A domain owns code; a feature owns behaviour. Every module the module map of
-# CLAUDE.md names belongs to exactly one domain, and every feature of
+# A domain owns code; a feature owns behaviour. Every `.rs` file under src/ but
+# src/tests.rs belongs to exactly one domain, and every feature of
 # docs/features/index.yaml names its one domain in `domain:`. Read by
 # scripts/change-map.py for the ドメイン view and checked by
 # `domains_cover_every_module_once_and_every_feature` in src/tests.rs
@@ -49,7 +49,7 @@ domains:
   - id: knowledge
     title: ナレッジ
     summary: プロジェクトのエージェントの会話から学んだことを手元で蓄え、意味で検索し、地図として見せる領域。
-    owns: プロジェクトごとの知識ベース（SQLite）、埋め込みモデル（EmbeddingGemma）と Metal での計算、順位付けと検索、近さとまとまりを示す 2D の地図、ナレッジタブ、Operon knowledge search コマンド。
+    owns: プロジェクトごとの知識ベース（SQLite）、埋め込みモデル（EmbeddingGemma）と Metal での計算、順位付けと検索、近さとまとまりを示す 2D の地図、ナレッジタブ、`"$OPERON_EXECUTABLE" knowledge search` コマンド。
     excludes: 知識の元になる会話記録の読み取りはエージェント連携、プロジェクトの一覧やファイルの表示はプロジェクトとコードが担当する。
     adjacent: agents code shell data
     modules: src/knowledge.rs src/knowledge/embed.rs src/knowledge/map.rs src/app/knowledge.rs src/ui/knowledge_map.rs
@@ -60,7 +60,7 @@ domains:
     owns: 起動と PATH・フォントの準備、アプリ全体の状態と背景処理の取りまとめ、ツールバーとページの描画、⌘K の検索・操作、設定画面と設定値、複数の場所で一致させる名前の定数、キー割り当て、隅に出る通知、表示言語と文言の表、色とアイコン、共通の部品。
     excludes: 各ページの中身はそれぞれの領域（セッション・プロジェクトとコード・ナレッジ）が担当する。ただしそのコードの多くは src/app.rs と src/app/screens.rs に同居している。セッションとプロジェクトの記録を壊さず書く仕組みは保存と実行の基盤が担当する。
     adjacent: sessions agents code knowledge data
-    modules: src/main.rs src/font_fallback.rs src/text_input.rs src/app.rs src/app/screens.rs src/app/keymap.rs src/app/toast.rs src/app/panicked_job.rs src/ui/mod.rs src/ui/widgets.rs src/theme.rs src/glyphs.rs src/i18n.rs src/i18n_tables.rs src/config.rs src/prelude.rs src/util.rs src/remote.rs src/remote/
+    modules: src/main.rs src/font_fallback.rs src/text_input.rs src/app.rs src/app/topbar.rs src/app/screens.rs src/app/dialogs.rs src/app/keymap.rs src/app/toast.rs src/app/panicked_job.rs src/ui/mod.rs src/ui/widgets.rs src/ui/dialog.rs src/theme.rs src/glyphs.rs src/i18n.rs src/i18n_tables.rs src/config.rs src/prelude.rs src/util.rs src/remote.rs src/remote/
 
   - id: data
     title: 保存と実行の基盤

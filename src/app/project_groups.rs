@@ -486,7 +486,6 @@ impl OperonApp {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().interact_size.y = CONTROL_HEIGHT_SMALL;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().button_padding = egui::vec2(SPACE_XS, SPACE_XS);
                     ui.spacing_mut().item_spacing.x = SPACE_XS;
                     let (icon, tip) = if filtering {
                         (ICON_DISCLOSURE_OPEN, tr("フィルタ中はすべて表示されます"))

@@ -82,7 +82,7 @@ struct HomeView: View {
 
             Section {
                 if column.items.isEmpty && filter.isActive {
-                    Text("該当するセッションはありません。")
+                    Text("一致するセッションはありません。")
                         .font(.subheadline)
                         .foregroundStyle(OperonPalette.textMuted)
                 } else if column.items.isEmpty && manager.phase.isOnline {
@@ -96,10 +96,12 @@ struct HomeView: View {
                         let sessions = members.flatMap { column.sessions[$0.id] ?? [] }
                         WorkspaceHeading(
                             name: group.name, appearance: group.appearance, fallback: "folder",
-                            counts: SessionStatusCounts(states: sessions.map(\.state)),
+                            counts: WorkspaceStatus.counts(of: sessions),
                             caption: "\(members.count) プロジェクト", expanded: expanded,
                             canFold: !members.isEmpty && !filter.isActive,
-                            selected: router.path.last == .group(group.id),
+                            // Folded over the current project, the group stands in for it.
+                            selected: router.path.last == .group(group.id)
+                                || !expanded && members.contains { isCurrent($0, column.sessions[$0.id] ?? []) },
                             toggle: { self.toggle(group.id, in: $router.collapsedGroups) },
                             open: { router.path = [.group(group.id)] }
                         )
@@ -126,7 +128,7 @@ struct HomeView: View {
                         Button {
                             showingSwitcher = true
                         } label: {
-                            Label("切り替え (\(open.count))", systemImage: "rectangle.stack")
+                            Label("切り替え \(open.count)", systemImage: "rectangle.stack")
                                 .font(.subheadline.weight(.medium))
                                 .frame(minHeight: 44)
                         }
@@ -205,6 +207,12 @@ struct HomeView: View {
         }
     }
 
+    /// The person is on the project's page or in one of its sessions.
+    private func isCurrent(_ project: RemoteProjectEntry, _ sessions: [RemoteSessionEntry]) -> Bool {
+        router.path.last == .project(project.id)
+            || sessions.contains { $0.id == router.currentSessionId }
+    }
+
     @ViewBuilder
     private func projectRows(_ project: RemoteProjectEntry, column: WorkspaceColumn, nested: Bool) -> some View {
         let sessions = column.sessions[project.id] ?? []
@@ -212,11 +220,10 @@ struct HomeView: View {
         let indent: CGFloat = nested ? 30 : 12
         WorkspaceHeading(
             name: project.name, appearance: project.appearance, fallback: project.fallbackIcon,
-            counts: SessionStatusCounts(states: sessions.map(\.state)),
+            counts: WorkspaceStatus.counts(of: sessions),
             caption: "\(sessions.count) セッション", expanded: expanded,
             canFold: !sessions.isEmpty && !filter.isActive,
-            selected: router.path.last == .project(project.id)
-                || sessions.contains(where: { $0.id == router.currentSessionId }),
+            selected: isCurrent(project, sessions),
             toggle: { toggle(project.id, in: $router.expandedProjects) },
             open: { router.path = [.project(project.id)] }
         )
@@ -249,7 +256,7 @@ struct HomeView: View {
                     HStack {
                         Image(systemName: "chevron.right")
                             .rotationEffect(.degrees(router.inboxExpanded ? 90 : 0))
-                        Text("承認・入力待ち (\(waiting.count))")
+                        Text("承認・入力待ち \(waiting.count)")
                     }
                     .frame(minHeight: 44)
                 }
@@ -305,13 +312,13 @@ struct WaitingInboxCard: View {
                     .lineLimit(3)
                 if let detail = prompt.detail, !detail.isEmpty {
                     Text(detail)
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.caption2.monospaced())
                         .foregroundStyle(OperonPalette.fgTerminal)
                         .lineLimit(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(8)
                         .background(OperonPalette.bgTerminal)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(RoundedRectangle(cornerRadius: OperonRadius.control))
                 }
                 if manager.permissionMode.allowsChatAndApprove, !prompt.options.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -324,10 +331,7 @@ struct WaitingInboxCard: View {
                                         .font(.caption.weight(.semibold))
                                         .lineLimit(1)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.large)
-                                .foregroundStyle(OperonPalette.bgWindow)
-                                .tint(optionTint(option))
+                                .buttonStyle(.answer(option))
                                 .disabled(!manager.phase.isOnline || option.approvalAction == nil)
                             }
                         }
@@ -348,42 +352,29 @@ struct WaitingInboxCard: View {
                         Button("承認") {
                             manager.sendApproval(.approve, sessionId: session.id)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .foregroundStyle(OperonPalette.bgWindow)
-                        .tint(OperonPalette.success)
+                        .buttonStyle(.prominentTarget(OperonPalette.success))
 
                         Button("拒否") {
                             manager.sendApproval(.deny, sessionId: session.id)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(OperonPalette.danger)
-                        .foregroundStyle(OperonPalette.text)
+                        .buttonStyle(.target(OperonPalette.danger))
 
                         Button("Enter") {
                             manager.sendApproval(.enter, sessionId: session.id)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(OperonPalette.textMuted)
-                        .foregroundStyle(OperonPalette.text)
+                        .buttonStyle(.target)
                     }
                     .font(.subheadline.weight(.semibold))
-                    .controlSize(.large)
                     .disabled(!manager.phase.isOnline)
                 }
             }
+            if !manager.permissionMode.allowsChatAndApprove {
+                Text("応答するには Mac 側で「対話と承認」以上の権限が必要です。")
+                    .font(.caption)
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
         }
         .padding(.vertical, 4)
-    }
-
-    private func optionTint(_ option: PromptOption) -> Color {
-        let lower = option.label.lowercased()
-        if lower.hasPrefix("no") || lower.contains("拒否") || lower.contains("deny") || lower.contains("cancel") {
-            return OperonPalette.danger
-        }
-        if option.index == 1 || option.selected {
-            return OperonPalette.success
-        }
-        return OperonPalette.accent
     }
 }
 
@@ -438,7 +429,7 @@ struct SessionPickerList: View {
                     .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
             }
             if column.matchCount == 0 {
-                Text("該当するセッションはありません。")
+                Text("一致するセッションはありません。")
                     .foregroundStyle(OperonPalette.textMuted)
             }
             ForEach(column.orderedProjects) { project in
@@ -506,11 +497,12 @@ struct GroupView: View {
             }
             ForEach(projects) { project in
                 Button { router.open(.project(project.id)) } label: {
-                    let counts = manager.statusCounts(inProject: project.id)
+                    let sessions = manager.sessions(inProject: project.id)
                     FolderStatusRow(name: project.name, appearance: project.appearance, fallback: project.fallbackIcon,
-                                    counts: counts, caption: "\(counts.total) セッション")
+                                    counts: WorkspaceStatus.counts(of: sessions), caption: "\(sessions.count) セッション")
                 }
                 .buttonStyle(.plain)
+                .listRowBackground(OperonPalette.bgCard)
             }
             CommandErrorRow()
         }
@@ -532,6 +524,7 @@ struct GroupView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    .accessibilityLabel("プロジェクトを追加")
                     .disabled(!manager.phase.isOnline)
                 }
             }
@@ -562,11 +555,12 @@ struct ProjectView: View {
             let sessions = manager.sessions(inProject: projectId)
             let archived = manager.archivedSessions(inProject: projectId)
             if sessions.isEmpty {
-                Text(archived.isEmpty ? "実行中のセッションはありません。" : "セッションはすべてアーカイブ済みです。")
+                Text(archived.isEmpty ? "開いているセッションはありません。" : "セッションはすべてアーカイブ済みです。")
                     .foregroundStyle(OperonPalette.textMuted)
             }
             ForEach(sessions) { session in
                 SessionLink(session: session)
+                    .listRowBackground(OperonPalette.bgCard)
             }
 
             if !archived.isEmpty {
@@ -596,6 +590,7 @@ struct ProjectView: View {
                         Text("行を左にスワイプすると、一覧と Mac 側のタブに戻せます。")
                     }
                 }
+                .listRowBackground(OperonPalette.bgCard)
             }
 
             if manager.permissionMode.allowsFullControl {
@@ -651,11 +646,14 @@ struct ProjectView: View {
                                 Label("プラン・使用量", systemImage: "gauge.with.dots.needle.67percent")
                                     .font(.caption.weight(.medium))
                                     .textCase(nil)
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .foregroundStyle(OperonPalette.accent)
                         }
                     }
                 }
+                .listRowBackground(OperonPalette.bgCard)
             }
         }
         .scrollContentBackground(.hidden)
@@ -757,13 +755,13 @@ private struct LaunchModelSheet: View {
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
-                                        .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 4))
+                                        .background(OperonPalette.control, in: RoundedRectangle(cornerRadius: OperonRadius.control))
                                 } else if let plan = entry.plan {
                                     Text(plan)
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
-                                        .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 4))
+                                        .background(OperonPalette.control, in: RoundedRectangle(cornerRadius: OperonRadius.control))
                                 }
                             }
                             AgentLaunchUsageSubtitle(entries: [entry])
@@ -790,10 +788,8 @@ private struct LaunchModelSheet: View {
                             }
                         }
                         Spacer()
-                        Image(systemName: "play.fill")
-                            .font(.caption)
-                            .foregroundStyle(OperonPalette.accent)
                     }
+                    .contentShape(Rectangle())
                 }
             }
 
@@ -816,8 +812,7 @@ private struct LaunchModelSheet: View {
                                     Label("Mac から再取得", systemImage: "arrow.clockwise")
                                         .font(.subheadline.weight(.medium))
                                 }
-                                .buttonStyle(.bordered)
-                                .tint(OperonPalette.accent)
+                                .buttonStyle(.target)
                                 .disabled(!manager.phase.isOnline)
                             }
                         }
@@ -837,17 +832,7 @@ private struct LaunchModelSheet: View {
                                         HStack(spacing: 6) {
                                             Text(option.label)
                                                 .foregroundStyle(OperonPalette.text)
-                                            if option.cliDefault {
-                                                Text("既定")
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(OperonPalette.accent)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1)
-                                                    .background(
-                                                        OperonPalette.accent.opacity(0.16),
-                                                        in: Capsule()
-                                                    )
-                                            }
+                                            if option.cliDefault { RowBadge(title: "既定") }
                                         }
                                         if let detail = option.detail, !detail.isEmpty {
                                             Text(detail)
@@ -876,7 +861,7 @@ private struct LaunchModelSheet: View {
                         dismiss()
                         onLaunch(typedCandidate)
                     } label: {
-                        Label("「\(typedCandidate)」で起動", systemImage: "arrow.up.right.circle.fill")
+                        Label("「\(typedCandidate)」で起動", systemImage: "plus")
                             .foregroundStyle(OperonPalette.accent)
                     }
                 }
@@ -948,12 +933,14 @@ private struct LaunchModelSheet: View {
 
 func agentLabel(_ agent: String) -> String {
     switch agent {
-    case "terminal", "existing terminal": return "ターミナル"
-    case "claude": return "Claude Code"
+    case "terminal": return "ターミナル"
+    case "existing terminal": return "復旧ターミナル"
+    case "claude": return "Claude"
     case "codex": return "Codex"
-    case "gemini": return "Antigravity CLI"
+    case "gemini": return "Antigravity"
     case "opencode": return "OpenCode"
     case "grok": return "Grok"
+    case "custom": return "カスタム CLI"
     default: return agent
     }
 }
@@ -1067,7 +1054,7 @@ struct ConnectionBadge: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(manager.phase.label)
                     .font(.subheadline.weight(.medium))
-                Text("権限モード: \(manager.permissionMode.displayLabel)")
+                Text("操作権限: \(manager.permissionMode.displayLabel)")
                     .font(.caption)
                     .foregroundStyle(OperonPalette.textMuted)
             }

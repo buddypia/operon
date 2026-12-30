@@ -440,15 +440,15 @@ pub(crate) fn relative_time(timestamp: u64) -> String {
     let seconds = now().saturating_sub(timestamp);
     match seconds {
         0..=59 => tr("たった今").into(),
-        60..=3599 => tf!("{p0}分前", p0 = seconds / 60),
-        3600..=86399 => tf!("{p0}時間前", p0 = seconds / 3600),
-        _ => tf!("{p0}日前", p0 = seconds / 86400),
+        60..=3599 => tf!("{p0} 分前", p0 = seconds / 60),
+        3600..=86399 => tf!("{p0} 時間前", p0 = seconds / 3600),
+        _ => tf!("{p0} 日前", p0 = seconds / 86400),
     }
 }
 
 /// How long until a moment in the future, said the way a person would.
 ///
-/// `time_until_detailed_from` cut to fit a toolbar chip: `15分`, `2時間`, `3日`.
+/// `time_until_detailed_from` cut to fit a toolbar chip: `15 分`, `2 時間`, `3 日`.
 #[cfg(test)]
 pub(crate) fn time_until_compact(timestamp: u64) -> String {
     time_until_compact_from(timestamp, now())
@@ -458,9 +458,9 @@ pub(crate) fn time_until_compact_from(timestamp: u64, current: u64) -> String {
     let seconds = timestamp.saturating_sub(current);
     match seconds {
         0 => tr("まもなく").into(),
-        1..=3599 => tf!("{p0}分", p0 = seconds.div_ceil(60)),
-        3600..=86399 => tf!("{p0}時間", p0 = seconds / 3600),
-        _ => tf!("{p0}日", p0 = seconds / 86400),
+        1..=3599 => tf!("{p0} 分", p0 = seconds.div_ceil(60)),
+        3600..=86399 => tf!("{p0} 時間", p0 = seconds / 3600),
+        _ => tf!("{p0} 日", p0 = seconds / 86400),
     }
 }
 
@@ -639,13 +639,13 @@ fn weekday_clock_compact(weekday: u8, time: &str) -> String {
 
 fn weekday_clock_detailed(weekday: u8, month: u32, day: u32, time: &str) -> String {
     match weekday {
-        0 => tf!("{m}/{d}(日) {time}", m = month, d = day, time = time),
-        1 => tf!("{m}/{d}(月) {time}", m = month, d = day, time = time),
-        2 => tf!("{m}/{d}(火) {time}", m = month, d = day, time = time),
-        3 => tf!("{m}/{d}(水) {time}", m = month, d = day, time = time),
-        4 => tf!("{m}/{d}(木) {time}", m = month, d = day, time = time),
-        5 => tf!("{m}/{d}(金) {time}", m = month, d = day, time = time),
-        _ => tf!("{m}/{d}(土) {time}", m = month, d = day, time = time),
+        0 => tf!("{m}/{d}（日）{time}", m = month, d = day, time = time),
+        1 => tf!("{m}/{d}（月）{time}", m = month, d = day, time = time),
+        2 => tf!("{m}/{d}（火）{time}", m = month, d = day, time = time),
+        3 => tf!("{m}/{d}（水）{time}", m = month, d = day, time = time),
+        4 => tf!("{m}/{d}（木）{time}", m = month, d = day, time = time),
+        5 => tf!("{m}/{d}（金）{time}", m = month, d = day, time = time),
+        _ => tf!("{m}/{d}（土）{time}", m = month, d = day, time = time),
     }
 }
 
@@ -675,7 +675,7 @@ fn format_reset_clock_compact_offsets(
 }
 
 /// Detailed local reset date/clock for popovers and tooltips: `18:00` today,
-/// otherwise `1/2(金) 14:00` / `1/2 Fri 14:00` / `1/2(금) 14:00`.
+/// otherwise `1/2（金）14:00` / `1/2 Fri 14:00` / `1/2(금) 14:00`.
 #[cfg(test)]
 pub(crate) fn format_reset_clock_detailed(
     resets_at: u64,

@@ -15,14 +15,10 @@ final class SessionStatusTests: XCTestCase {
         XCTAssertEqual(SessionStatusBucket(state: "not-started"), .notStarted)
     }
 
-    func testCountsMergeAndPickTheMostUrgentBucket() {
-        var counts = SessionStatusCounts(states: ["idle", "working", "idle"])
-        XCTAssertEqual(counts.dominant, .working)
-        XCTAssertEqual(counts.total, 3)
-        counts.merge(SessionStatusCounts(states: ["waiting", "failed"]))
-        XCTAssertEqual(counts.dominant, .waiting)
-        XCTAssertEqual(counts.nonEmpty.map(\.bucket), [.waiting, .error, .working, .done])
-        XCTAssertEqual(counts[.done], 2)
-        XCTAssertNil(SessionStatusCounts().dominant)
+    func testOnlyAWaitingSessionCanBeAnswered() {
+        for state in ["waiting", "blocked", "failed", "lost", "working", "idle", "queued"] {
+            let session = RemoteSessionEntry(id: "s", project_id: "p", name: "s", agent: "claude", branch: nil, state: state)
+            XCTAssertEqual(session.awaitsAnswer, state == "waiting", state)
+        }
     }
 }

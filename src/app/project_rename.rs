@@ -110,7 +110,7 @@ pub(crate) fn ui_project_heading_menu(
 ) -> Option<ProjectHeadingMenuAction> {
     let mut action = None;
     // Create, edit, move, then delete (change 370).
-    if menu_item(ui, palette, ICON_START, tr("セッションを開始"), false).clicked() {
+    if menu_item(ui, palette, ICON_ADD, tr("セッションを開始"), false).clicked() {
         action = Some(ProjectHeadingMenuAction::StartSession);
         ui.close();
     }
@@ -159,12 +159,15 @@ pub(crate) fn ui_project_heading_menu(
     }
     ui.separator();
     // Removal asks in the detail, where the project is shown whole (change 329).
-    if menu_item(ui, palette, ICON_DELETE, tr("プロジェクトを削除"), true).clicked() {
+    if menu_item(ui, palette, ICON_DELETE, tr("プロジェクトを削除…"), true).clicked() {
         action = Some(ProjectHeadingMenuAction::Remove);
         ui.close();
     }
     action
 }
+
+/// The width a project's name keeps beside the buttons of its heading.
+const PROJECT_NAME_LEAST: f32 = 160.0;
 
 impl OperonApp {
     pub(crate) fn begin_project_rename(&mut self, project_id: Uuid) {
@@ -221,7 +224,7 @@ impl OperonApp {
             .store
             .projects
             .iter_mut()
-            .find(|project| project.id == project_id && project.has_folder())
+            .find(|project| project.id == project_id && !project.is_unsorted())
         else {
             return;
         };
@@ -271,6 +274,7 @@ impl OperonApp {
         let mut rename_finished = None;
         let renaming_here =
             self.renaming_project == Some(project.id) && self.project_rename_in_detail;
+        let (remove, link) = (tr("プロジェクトを削除…"), tr("フォルダを関連付け…"));
         ui.horizontal(|ui| {
             let appearance = self.item_appearance(project.id);
             if self
@@ -287,16 +291,39 @@ impl OperonApp {
                 appearance_requested = true;
             }
             ui.add_space(SPACE_XS);
-            let max_title_width = (ui.available_width() - 200.0).max(160.0);
+            // The buttons at the right end are measured first: the row laid
+            // them over a long name, and over any name when there is no folder.
+            // With no room for their words, they are their icons (change 430).
+            let gap = ui.spacing().item_spacing.x;
+            let around = 2.0 * ui.spacing().button_padding.x + gap;
+            let worded = |icon: &str, label: &str| {
+                text_width(ui, &format!("{icon}  {label}"), 13.5) + around
+            };
+            let square = CONTROL_HEIGHT + gap;
+            let mut words = worded(ICON_DELETE, remove);
+            let mut word_icons = square;
+            let mut icons = square;
+            if project.has_folder() {
+                icons += square;
+            } else {
+                words += worded(ICON_FOLDER_OPEN, link);
+                word_icons += square;
+            }
+            if !renaming_here {
+                icons += square;
+            }
+            let room = ui.available_width() - icons;
+            let in_words = room - words >= PROJECT_NAME_LEAST;
+            let max_title_width =
+                (room - if in_words { words } else { word_icons }).max(PROJECT_NAME_LEAST);
             ui.vertical(|ui| {
                 ui.set_max_width(max_title_width);
-                ui.add_space(SPACE_SM);
                 if renaming_here {
                     rename_finished = workspace_inline_name_editor(
                         ui,
                         &mut self.project_rename_input,
                         &mut self.project_rename_needs_focus,
-                        max_title_width.clamp(160.0, 360.0),
+                        max_title_width.clamp(PROJECT_NAME_LEAST, 360.0),
                         CONTROL_HEIGHT + 4.0,
                         Some(20.0),
                         tr("プロジェクト名"),
@@ -365,23 +392,30 @@ impl OperonApp {
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if secondary_button(ui, tr("削除…"))
+                let button = |ui: &mut egui::Ui, icon: &str, label: &str| {
+                    if in_words && icon == ICON_DELETE {
+                        verb_button(ui, palette, icon, label, true)
+                    } else if in_words {
+                        icon_text_button(ui, icon, label)
+                    } else {
+                        icon_button(ui, palette, icon, label)
+                    }
+                };
+                if button(ui, ICON_DELETE, remove)
                     .on_hover_text(tr("Operon の記録からこのプロジェクトを外します"))
                     .clicked()
                 {
                     remove_requested = true;
                 }
                 if project.has_folder() {
-                    if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示")).clicked()
+                    if icon_button(ui, palette, ICON_FOLDER_OPEN, tr("Finder で表示")).clicked()
                     {
                         let path = project.path.clone();
                         self.request_system_action(tr("Finder で表示"), move || {
                             reveal_path(&path)
                         });
                     }
-                } else if icon_text_button(ui, ICON_FOLDER_OPEN, tr("フォルダを関連付け…"))
-                    .clicked()
-                {
+                } else if button(ui, ICON_FOLDER_OPEN, link).clicked() {
                     link_folder_requested = true;
                 }
                 if !renaming_here && icon_button(ui, palette, ICON_EDIT, tr("名前を変更")).clicked()

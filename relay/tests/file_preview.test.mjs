@@ -10,11 +10,13 @@ import {
   decodeBase64,
   fileKindLabel,
   formatBytes,
-  formatRemoteFileError,
   looksLikeFilePath,
   splitPathAndLine,
   tokenizeTerminalText,
 } from "../public/terminal-files.js";
+import { errorText, setLanguage } from "../public/i18n.js";
+
+setLanguage("en");
 
 function createMinimalEnv() {
   return {
@@ -236,12 +238,17 @@ test("FileChunkAssembler stitches multi-chunk text and binary payloads", () => {
   assert.equal(emptyAsm.finalize().text, "");
 });
 
-test("formatBytes and formatRemoteFileError return readable feedback", () => {
+test("formatBytes and errorText return readable feedback", () => {
   assert.equal(formatBytes(512), "512 B");
   assert.equal(formatBytes(2048), "2.0 KB");
   assert.equal(formatBytes(3 * 1024 * 1024), "3.0 MB");
-  assert.match(formatRemoteFileError("FORBIDDEN_PATH", ""), /outside the session workspace/);
-  assert.equal(formatRemoteFileError("NOT_FOUND", "Custom missing"), "Custom missing");
+  // A known code is said in the page's language; another keeps the host's words.
+  assert.match(errorText("FORBIDDEN_PATH", "アクセスできません", "fileFailed"), /outside the session folder/);
+  assert.equal(errorText("EXECUTION_FAILED", "Custom failure", "commandRejected"), "Custom failure");
+  assert.equal(errorText("EXECUTION_FAILED", "No such file (os error 2)", "fileFailed"), "Could not load the file.");
+  assert.equal(errorText(undefined, undefined, "fileFailed"), "Could not load the file.");
+  assert.equal(errorText("INVALID_INPUT", "Target is not a regular file", "fileFailed"), "Could not load the file.");
+  assert.equal(errorText("INVALID_INPUT", "empty", "commandRejected"), "The input is empty or too long.");
 });
 
 test("PWA app.js and index.html uphold safe DOM rendering, iframe sandboxing, and Blob URL cleanup", () => {

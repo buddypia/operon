@@ -248,7 +248,7 @@ public enum AccountUsageFormat {
             when = clock
         } else {
             let weekday = weekdayLabel(r.weekday)
-            when = "\(r.month ?? 1)/\(r.day ?? 1)(\(weekday)) \(clock)"
+            when = "\(r.month ?? 1)/\(r.day ?? 1)（\(weekday)）\(clock)"
         }
         return "\(when) · \(countdown)"
     }
@@ -259,21 +259,21 @@ public enum AccountUsageFormat {
         if seconds < 60 {
             return "たった今"
         } else if seconds < 3_600 {
-            return "\(seconds / 60)分前"
+            return "\(seconds / 60) 分前"
         } else if seconds < 86_400 {
-            return "\(seconds / 3_600)時間前"
+            return "\(seconds / 3_600) 時間前"
         } else {
-            return "\(seconds / 86_400)日前"
+            return "\(seconds / 86_400) 日前"
         }
     }
 
     private static func compactDuration(seconds: UInt64) -> String {
         if seconds < 3_600 {
-            return "\((seconds + 59) / 60)分"
+            return "\((seconds + 59) / 60) 分"
         } else if seconds < 86_400 {
-            return "\(seconds / 3_600)時間"
+            return "\(seconds / 3_600) 時間"
         } else {
-            return "\(seconds / 86_400)日"
+            return "\(seconds / 86_400) 日"
         }
     }
 

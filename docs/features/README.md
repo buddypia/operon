@@ -36,8 +36,12 @@ and a bar for a verdict (OK, 要修正, 保留) and a note. The basket, the verd
 and the theme are kept in the browser only, under names beginning
 `operon-map-`; the copied texts are what reach a session.
 
-Two options:
+The page is written to `.tmp/change-map.html` (`--out` names another file).
 
+Options:
+
+- `--find WORD` — print the features, changes, domains, terms and screens
+  that match a word, without writing the page.
 - `--backlog` — also read the backlog (change 323) through
   `scripts/backlog.py`, within `--backlog-seconds` (default 30); without it the
   作業 view says the backlog was not read.
@@ -57,8 +61,9 @@ In `flow.yaml`, each screen carries exactly one of:
   demo project (`verify-demo`), that bring the screen up; `-` for the first
   window. Each word is pressed by the rule of `scripts/verify-app.py`: the
   control whose name is exactly the words, else the only one containing them.
-- `noshot` — a Japanese reason the screen cannot be photographed (it is not a
-  window, or nothing a press reaches opens it).
+- `noshot` — a Japanese reason the screen has no picture: it cannot be
+  photographed (it is not a window, or nothing a press reaches opens it), or
+  the committed pictures do not include it yet.
 
 And each way may carry:
 
@@ -67,7 +72,8 @@ And each way may carry:
   same words. The map places a pressable area on the picture where the
   control is.
 - `unseen` — a Japanese reason the way has no control on the picture (it shows
-  only in a state the demo project does not have, or its button has no name).
+  only in a state the demo project does not have, its button has no name, or
+  the committed picture does not show it).
 
 ### Retaking them
 

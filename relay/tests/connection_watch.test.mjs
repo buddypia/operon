@@ -6,6 +6,7 @@ import {
   ConnectionWatch,
   WELCOME_WITHIN_MS,
   closeEndsPairing,
+  eventEndsPairing,
 } from "../public/connection-watch.js";
 
 test("a connection with no welcome is given up", () => {
@@ -38,4 +39,8 @@ test("only the relay's revocation ends the pairing", () => {
   assert.equal(closeEndsPairing(4001, "Client access revoked"), true);
   assert.equal(closeEndsPairing(4001, "Disconnected by host"), false);
   assert.equal(closeEndsPairing(1012, "Host reconnected"), false);
+  assert.equal(eventEndsPairing("revoked"), true);
+  for (const reason of ["host_shutdown", "kill_switch", "disabled", "relay_reconfigured"]) {
+    assert.equal(eventEndsPairing(reason), false, reason);
+  }
 });

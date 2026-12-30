@@ -7,9 +7,9 @@
 <!-- Link the committed artifacts, or say which stages were skipped and why.
      See ../docs/sdlc/routes.yaml. -->
 
-- Intent: `docs/sdlc/changes/…/intent.md`
-- Spec: `docs/sdlc/changes/…/spec.md`
-- Plan: `docs/sdlc/changes/…/plan.md`
+- Plan: `docs/sdlc/changes/…/plan.md` (features and changes to existing behaviour)
+- State: `docs/sdlc/changes/…/state.yaml`
+- Verification: `docs/sdlc/changes/…/verification.yaml`
 - Skipped because: <!-- typo / translation / one-line fix / n/a -->
 
 ## Type of change / 変更の種類 / 변경 유형

@@ -101,6 +101,42 @@ impl WorkspaceSyncMemo {
     }
 }
 
+/// A session meter's facts in the order its header writes them, each in its ink.
+fn meter_facts(meter: &SessionMeter, palette: &Palette) -> Vec<(String, Color32)> {
+    let mut facts = Vec::new();
+    if meter.last_context_tokens > 0 {
+        let context = format_compact_tokens(meter.last_context_tokens);
+        let text = match meter.context_percent() {
+            Some(percent) => format!("{ICON_QUOTA} {context} ({percent}%)"),
+            None => format!("{ICON_TOKENS} {context}"),
+        };
+        let ink = if meter.is_context_high() {
+            palette.warning
+        } else {
+            palette.text_muted
+        };
+        facts.push((text, ink));
+    } else if meter.input_tokens > 0 {
+        let tokens = format_compact_tokens(meter.input_tokens);
+        facts.push((format!("{ICON_TOKENS} {tokens}"), palette.text_muted));
+    }
+    if let Some(cache) = meter.cache_hit_percent() {
+        let ink = if cache >= 75 {
+            palette.success
+        } else {
+            palette.text_muted
+        };
+        facts.push((format!("{ICON_CACHE} {cache}%"), ink));
+    }
+    if let Some(cost) = meter.cost_usd {
+        facts.push((
+            format!("{ICON_COST} {}", format_usd(cost)),
+            palette.text_muted,
+        ));
+    }
+    facts
+}
+
 impl OperonApp {
     /// Schedule a local-only meter refresh when its interval has elapsed.
     pub(crate) fn poll_meter_when_due(&mut self, focused: bool, now: Instant) {
@@ -167,68 +203,30 @@ impl OperonApp {
         let Some(meter) = self.meter.by_session.get(&session.id) else {
             return;
         };
-        if meter.compact_label().is_empty() {
-            return;
-        }
         let tooltip = session_meter_tooltip(meter);
-        meta_separator(ui, palette);
-        let mut wrote_any = false;
-        let sep = |ui: &mut egui::Ui, wrote: &mut bool| {
-            if *wrote {
-                ui.label(RichText::new("·").size(11.5).color(palette.text_faint));
-            }
-            *wrote = true;
-        };
-        if meter.last_context_tokens > 0 {
-            sep(ui, &mut wrote_any);
-            let ctx = format_compact_tokens(meter.last_context_tokens);
-            let text = if let Some(pct) = meter.context_percent() {
-                format!("{ICON_QUOTA} {ctx} ({pct}%)")
-            } else {
-                format!("{ICON_TOKENS} {ctx}")
-            };
-            let ink = if meter.is_context_high() {
-                palette.warning
-            } else {
-                palette.text_muted
-            };
+        for (text, ink) in meter_facts(meter, palette) {
+            meta_separator(ui, palette);
             ui.label(RichText::new(text).size(11.5).color(ink))
                 .on_hover_text(&tooltip);
-        } else if meter.input_tokens > 0 {
-            sep(ui, &mut wrote_any);
-            ui.label(
-                RichText::new(format!(
-                    "{ICON_TOKENS} {}",
-                    format_compact_tokens(meter.input_tokens)
-                ))
-                .size(11.5)
-                .color(palette.text_muted),
-            )
-            .on_hover_text(&tooltip);
         }
-        if let Some(cache) = meter.cache_hit_percent() {
-            sep(ui, &mut wrote_any);
-            let ink = if cache >= 75 {
-                palette.success
-            } else {
-                palette.text_muted
-            };
-            ui.label(
-                RichText::new(format!("{ICON_CACHE} {cache}%"))
-                    .size(11.5)
-                    .color(ink),
-            )
-            .on_hover_text(&tooltip);
-        }
-        if let Some(cost) = meter.cost_usd {
-            sep(ui, &mut wrote_any);
-            ui.label(
-                RichText::new(format!("{ICON_COST} {}", format_usd(cost)))
-                    .size(11.5)
-                    .color(palette.text_muted),
-            )
-            .on_hover_text(&tooltip);
-        }
+    }
+
+    /// How wide that meter is after its first dot, or `None` with nothing to
+    /// say (change 430).
+    pub(crate) fn session_meter_width(
+        &self,
+        ui: &egui::Ui,
+        palette: &Palette,
+        session: &Session,
+    ) -> Option<f32> {
+        let facts = meter_facts(self.meter.by_session.get(&session.id)?, palette);
+        let dot = text_width(ui, "·", 12.0) + 2.0 * ui.spacing().item_spacing.x;
+        let gaps = facts.len().checked_sub(1)? as f32 * dot;
+        let words: f32 = facts
+            .iter()
+            .map(|(text, _)| text_width(ui, text, 11.5))
+            .sum();
+        Some(words + gaps)
     }
 
     /// Compact 7-day local efficiency comparison across Codex CLI and Claude
@@ -239,9 +237,8 @@ impl OperonApp {
             return;
         }
         ui.add_space(SPACE_MD);
-        card_frame(palette).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+        wide_card(ui, palette, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
                         "{ICON_QUOTA} {}",
@@ -254,79 +251,104 @@ impl OperonApp {
                     .strong()
                     .color(palette.text_strong),
                 );
-                ui.label(
-                    RichText::new(format!(
-                        "{ICON_LOCAL_SAFE} {}",
-                        tr("ローカルログ集計（API 単価換算）")
-                    ))
-                    .size(11.5)
-                    .color(palette.text_muted),
+                let source = format!(
+                    "{ICON_LOCAL_SAFE} {}",
+                    tr("ローカルログ集計（API 単価換算）")
                 );
+                let room = text_width(ui, &source, 11.5);
+                keep_together(ui, room);
+                ui.label(RichText::new(source).size(11.5).color(palette.text_muted));
             });
             ui.add_space(SPACE_XS);
             for row in &self.meter.summary.rows {
-                ui.horizontal(|ui| {
-                    agent_icon(ui, row.provider.agent(), 16.0);
-                    ui.label(
-                        RichText::new(row.provider.label())
-                            .size(12.5)
-                            .strong()
-                            .color(palette.text),
-                    );
+                efficiency_row(ui, palette, row);
+            }
+        });
+    }
+}
+
+/// One CLI of that card: who, what it did, and at the right end what it would
+/// have cost. Where the row has no room for all of it, what it did goes under
+/// the name (change 430).
+fn efficiency_row(ui: &mut egui::Ui, palette: &Palette, row: &HarnessStatsRow) {
+    const ICON: f32 = 16.0;
+    let mut facts = vec![
+        (tf!("{n} セッション", n = row.sessions), palette.text_muted),
+        (
+            format!(
+                "{ICON_TOKENS} {}",
+                tf!(
+                    "入力 {tokens}",
+                    tokens = format_compact_tokens(row.input_tokens)
+                )
+            ),
+            palette.text_muted,
+        ),
+    ];
+    if let Some(cache) = row.cache_hit_percent() {
+        let ink = if cache >= 75 {
+            palette.success
+        } else {
+            palette.text_muted
+        };
+        let words = tf!("キャッシュ {pct}%", pct = cache);
+        facts.push((format!("{ICON_CACHE} {words}"), ink));
+    }
+    let cost = if row.unpriced_tokens > 0 && row.cost_usd == 0.0 {
+        tr("単価未登録").to_owned()
+    } else if let Some(avg) = row.avg_cost_per_session() {
+        tf!(
+            "{total}（平均 {avg}/件）",
+            total = format_usd(row.cost_usd),
+            avg = format_usd(avg)
+        )
+    } else {
+        format_usd(row.cost_usd)
+    };
+    let cost = format!("{ICON_COST} {cost}");
+    let gap = ui.spacing().item_spacing.x;
+    let dot = gap + text_width(ui, "·", 12.0) + gap;
+    let words: f32 = facts
+        .iter()
+        .map(|(text, _)| dot + text_width(ui, text, 12.0))
+        .sum();
+    let ends = text_width(ui, row.provider.label(), 12.5) + gap + text_width(ui, &cost, 12.0);
+    let beside = ICON + gap + words + ends <= ui.available_width();
+    let fact = |ui: &mut egui::Ui, (text, ink): &(String, Color32)| {
+        ui.label(RichText::new(text).size(12.0).color(*ink));
+    };
+    title_row(
+        ui,
+        |ui| {
+            ui.label(
+                RichText::new(cost)
+                    .size(12.0)
+                    .strong()
+                    .color(palette.text_strong),
+            );
+        },
+        |ui| {
+            agent_icon(ui, row.provider.agent(), ICON);
+            ui.label(
+                RichText::new(row.provider.label())
+                    .size(12.5)
+                    .strong()
+                    .color(palette.text),
+            );
+            for each in facts.iter().filter(|_| beside) {
+                meta_separator(ui, palette);
+                fact(ui, each);
+            }
+        },
+    );
+    if !beside {
+        ui.horizontal(|ui| {
+            ui.add_space(ICON + gap);
+            for (index, each) in facts.iter().enumerate() {
+                if index > 0 {
                     meta_separator(ui, palette);
-                    ui.label(
-                        RichText::new(tf!("{n} セッション", n = row.sessions))
-                            .size(12.0)
-                            .color(palette.text_muted),
-                    );
-                    meta_separator(ui, palette);
-                    ui.label(
-                        RichText::new(format!(
-                            "{ICON_TOKENS} {}",
-                            tf!(
-                                "入力 {tokens}",
-                                tokens = format_compact_tokens(row.input_tokens)
-                            )
-                        ))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                    );
-                    if let Some(cache) = row.cache_hit_percent() {
-                        meta_separator(ui, palette);
-                        let cache_color = if cache >= 75 {
-                            palette.success
-                        } else {
-                            palette.text_muted
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "{ICON_CACHE} {}",
-                                tf!("キャッシュ {pct}%", pct = cache)
-                            ))
-                            .size(12.0)
-                            .color(cache_color),
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let cost_label = if row.unpriced_tokens > 0 && row.cost_usd == 0.0 {
-                            tr("単価未登録").to_owned()
-                        } else if let Some(avg) = row.avg_cost_per_session() {
-                            tf!(
-                                "{total}（平均 {avg}/件）",
-                                total = format_usd(row.cost_usd),
-                                avg = format_usd(avg)
-                            )
-                        } else {
-                            format_usd(row.cost_usd)
-                        };
-                        ui.label(
-                            RichText::new(format!("{ICON_COST} {cost_label}"))
-                                .size(12.0)
-                                .strong()
-                                .color(palette.text_strong),
-                        );
-                    });
-                });
+                }
+                fact(ui, each);
             }
         });
     }
@@ -365,7 +387,7 @@ pub(crate) fn session_meter_tooltip(meter: &SessionMeter) -> String {
     }
     if let Some(cost) = meter.cost_usd {
         lines.push(tf!(
-            "推定コスト (API 単価): {cost}",
+            "推定コスト（API 単価）: {cost}",
             cost = format_usd(cost)
         ));
     }
@@ -376,7 +398,7 @@ impl OperonApp {
     pub(crate) fn save_hook_preferences(&mut self) {
         self.hook_settings.enabled = self.hooks_enabled;
         if let Err(error) = save_hook_settings(&self.data_file, &self.hook_settings) {
-            self.notice = Some(tf!(
+            self.notice_failed(tf!(
                 "フック設定を保存できませんでした: {error}",
                 error = error
             ));
@@ -398,6 +420,45 @@ impl OperonApp {
         self.request_hook_apply(enabled);
     }
 
+    /// Reads what a pass came to back into the app.
+    pub(crate) fn finish_hook_apply(&mut self, applied: HookApply) {
+        // The names of Operon's blocks in Codex's config are new with every
+        // pass. A preference saved without them would forget them, and
+        // switching the hooks off would leave the blocks behind (change 430).
+        self.hook_settings
+            .codex_trust_keys
+            .clone_from(&applied.settings.codex_trust_keys);
+        // Only a failure is worth interrupting for: a CLI that is simply not
+        // installed is a row in Settings, not a notice.
+        let failed = applied
+            .installs
+            .iter()
+            .find_map(|install| match &install.state {
+                HookInstallState::Failed(error) => Some((install.provider.label(), error)),
+                _ => None,
+            });
+        if let Some((cli, error)) = failed {
+            self.notice_failed(tf!(
+                "{p0} のフックを登録できませんでした: {error}",
+                p0 = cli,
+                error = error
+            ));
+        } else if let Err(error) = &applied.saved {
+            self.notice_failed(tf!(
+                "フック設定を保存できませんでした: {error}",
+                error = error
+            ));
+        }
+        self.hook_installs = applied.installs;
+        if std::mem::take(&mut self.hook_apply_again) {
+            self.request_hook_apply(self.hooks_enabled);
+        } else if applied.saved.is_ok() && self.hook_settings != applied.settings {
+            // A box ticked during the pass was saved, and the pass wrote the
+            // settings of its start over it.
+            self.save_hook_preferences();
+        }
+    }
+
     pub(crate) fn request_codex_tui_statusline_apply(&mut self) {
         if self
             .background_tasks
@@ -410,7 +471,8 @@ impl OperonApp {
         };
         let accounts = self.accounts.clone();
         self.spawn_background(BackgroundKey::CodexStatusLineApply, move || {
-            let result = install_codex_tui_statusline(&home, &accounts).map_err(|e| e.to_string());
+            let result = install_codex_tui_statusline(&home, &accounts)
+                .map_err(|error| format!("{error:#}"));
             BackgroundResult::CodexStatusLineApplied { result }
         });
     }
@@ -698,6 +760,8 @@ impl OperonApp {
         }
     }
 
+    /// The offer to set the CLI hooks up, over every page but Settings until it
+    /// is taken or closed.
     pub(crate) fn ui_hooks_setup_banner(&mut self, root: &mut egui::Ui, palette: &Palette) {
         if self.hook_settings.setup_completed
             || self.hooks_enabled
@@ -707,35 +771,59 @@ impl OperonApp {
             return;
         }
         let ctx_for_setup = root.ctx().clone();
+        // The margin the central panel has, and the fill, so that the notice
+        // stands on the page and lines up with what is under it.
+        let margin = egui::Margin {
+            bottom: 0,
+            ..egui::Margin::same(SPACE_SM as i8)
+        };
+        let frame = egui::Frame::new().fill(palette.panel).inner_margin(margin);
+        let words = tr("CLI フックを設定すると、状態検知・worktree のタブ名自動変更・使用量表示が有効になります。");
         egui::Panel::top("hooks-setup-banner")
             .resizable(false)
             .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0, palette.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(SPACE_MD as i8, SPACE_XS as i8)),
-            )
+            .frame(frame)
             .show(root, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(tr(
-                            "CLI フックを設定すると、状態検知・Worktree のタブ名自動変更・使用量表示が有効になります。",
-                        ))
-                        .size(12.5)
-                        .color(palette.text),
+                let room = ui.available_width();
+                let width = if self.page.has_session_column() {
+                    room
+                } else {
+                    page_column_width(room)
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space((room - width) / 2.0);
+                    let column = egui::vec2(width, 0.0);
+                    ui.allocate_ui_with_layout(
+                        column,
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::splat(SPACE_SM);
+                            banner_frame(ui, palette, palette.info, |ui| {
+                                let close = Some(tr("この通知を閉じる"));
+                                if notice_row(
+                                    ui,
+                                    palette,
+                                    ICON_NOTICE,
+                                    palette.info,
+                                    words,
+                                    true,
+                                    close,
+                                ) {
+                                    self.dismiss_hook_setup_banner();
+                                }
+                                banner_actions(ui, |ui| {
+                                    if icon_text_button(ui, ICON_START, tr("自動設定")).clicked()
+                                    {
+                                        self.apply_hook_setup(&ctx_for_setup, true);
+                                    }
+                                    if secondary_button(ui, tr("詳細を見る")).clicked() {
+                                        self.open_settings(SettingsSection::Agents);
+                                    }
+                                });
+                            });
+                        },
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if secondary_button(ui, tr("後で")).clicked() {
-                            self.dismiss_hook_setup_banner();
-                        }
-                        if secondary_button(ui, tr("詳細を見る")).clicked() {
-                            self.open_settings(SettingsSection::Agents);
-                        }
-                        if primary_button(ui, palette, ICON_START, tr("自動設定")).clicked() {
-                            self.apply_hook_setup(&ctx_for_setup, true);
-                        }
-                    });
                 });
             });
     }
@@ -746,9 +834,8 @@ impl OperonApp {
         palette: &Palette,
         tools: &ToolStatus,
     ) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(tr("CLI フック・StatusLine セットアップ")).strong());
-            ui.add_space(SPACE_XS);
+        wide_card(ui, palette, |ui| {
+            section_title(ui, palette, tr("CLI フック・StatusLine セットアップ"));
             ui.label(
                 RichText::new(tr("導入すると次の機能が使えるようになります:"))
                     .size(12.5)
@@ -756,14 +843,10 @@ impl OperonApp {
             );
             for reason in [
                 tr("エージェントの作業中・承認待ち・完了をリアルタイムで検知して通知"),
-                tr("Worktree やブランチの作成・切り替え時にタブ名と Diff・Files の作業パスを自動同期"),
-                tr("Claude Code・Antigravity の StatusLine から使用量や Worktree 情報をローカル取得"),
+                tr("worktree やブランチの作成・切り替え時にタブ名と「変更」「ファイル」の作業パスを自動同期"),
+                tr("Claude Code・Antigravity の StatusLine から使用量や worktree 情報をローカル取得"),
             ] {
-                ui.label(
-                    RichText::new(format!("- {reason}"))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
+                list_point(ui, palette, reason, 12.0);
             }
             ui.add_space(SPACE_XS);
             ui.label(
@@ -771,7 +854,7 @@ impl OperonApp {
                     "ローカルの Unix ソケットのみで通信し、外部へ送信しません。既存のユーザー設定は保持し、初回変更前に .operon.bak を作成します。",
                 ))
                 .small()
-                .weak(),
+                .color(palette.text_muted),
             );
             ui.add_space(SPACE_XS);
             let toggle_label = if self.hook_files_preview_open {
@@ -795,7 +878,7 @@ impl OperonApp {
                         ui.label(
                             RichText::new(tr("対象となるインストール済み CLI が見つかりません。"))
                                 .small()
-                                .weak(),
+                                .color(palette.text_muted),
                         );
                     } else {
                         for (provider, path) in targets {
@@ -817,18 +900,18 @@ impl OperonApp {
             let ctx_for_setup = ui.ctx().clone();
             ui.horizontal_wrapped(|ui| {
                 let mut hooks_enabled = self.hooks_enabled;
-                if ui
-                    .checkbox(
+                if choice_mark(ui, palette, |ui| {
+                    ui.checkbox(
                         &mut hooks_enabled,
                         tr("エージェント CLI のフックで状態を検知する"),
                     )
-                    .changed()
+                })
+                .changed()
                 {
                     self.apply_hook_setup(&ctx_for_setup, hooks_enabled);
                 }
                 if !self.hooks_enabled {
-                    if primary_button(ui, palette, ICON_START, tr("CLI フックを自動設定"))
-                        .clicked()
+                    if icon_text_button(ui, ICON_START, tr("CLI フックを自動設定")).clicked()
                     {
                         self.apply_hook_setup(&ctx_for_setup, true);
                     }
@@ -844,12 +927,13 @@ impl OperonApp {
             ui.add_space(SPACE_XS);
             let previous_auto_approve_workspace_prompts = self.store.auto_approve_workspace_prompts;
             ui.horizontal(|ui| {
-                if ui
-                    .checkbox(
+                if choice_mark(ui, palette, |ui| {
+                    ui.checkbox(
                         &mut self.store.auto_approve_workspace_prompts,
                         tr("初回起動時のフォルダ信頼プロンプトを自動承認する"),
                     )
-                    .changed()
+                })
+                .changed()
                     && !self.persist()
                 {
                     self.store.auto_approve_workspace_prompts =
@@ -858,25 +942,28 @@ impl OperonApp {
                 ui.label(
                     RichText::new(tr("フォルダ信頼のみ"))
                         .size(12.0)
-                        .color(palette.text_faint),
+                        .color(palette.text_muted),
                 );
             });
-            ui.add_space(SPACE_SM);
-            ui.separator();
-            ui.add_space(SPACE_XS);
-            ui.label(RichText::new(tr("Worktree・ブランチ連動")).strong());
-            let mut prefs_changed = ui
-                .checkbox(
+        });
+        ui.add_space(SPACE_MD);
+        let mut prefs_changed = false;
+        wide_card(ui, palette, |ui| {
+            section_title(ui, palette, tr("worktree・ブランチ連動"));
+            prefs_changed |= choice_mark(ui, palette, |ui| {
+                ui.checkbox(
                     &mut self.hook_settings.inherit_tab_folder,
                     tr("新しいタブをプロジェクト直下ではなく現在のセッションのフォルダで開く"),
                 )
-                .changed();
-            if ui
-                .checkbox(
+            })
+            .changed();
+            if choice_mark(ui, palette, |ui| {
+                ui.checkbox(
                     &mut self.hook_settings.auto_rename_tab_on_worktree,
-                    tr("Worktree・ブランチの作成時にタブ名を自動で変更する"),
+                    tr("worktree・ブランチの作成時にタブ名を自動で変更する"),
                 )
-                .changed()
+            })
+            .changed()
             {
                 prefs_changed = true;
             }
@@ -885,33 +972,35 @@ impl OperonApp {
                     "手動で変更したタブ名や既定ブランチ（main 等）は上書きしません。",
                 ))
                 .small()
-                .weak(),
+                .color(palette.text_muted),
             );
             ui.add_enabled_ui(self.hook_settings.auto_rename_tab_on_worktree, |ui| {
-                if ui
-                    .checkbox(
+                if choice_mark(ui, palette, |ui| {
+                    ui.checkbox(
                         &mut self.hook_settings.shorten_branch_tab_name,
                         tr("ブランチの接頭辞（feature/・fix/ 等）を省略して短く表示する"),
                     )
-                    .changed()
+                })
+                .changed()
                 {
                     prefs_changed = true;
                 }
             });
-            if ui
-                .checkbox(
+            if choice_mark(ui, palette, |ui| {
+                ui.checkbox(
                     &mut self.hook_settings.auto_sync_worktree_path,
-                    tr("Worktree の作成・移動に合わせて Diff・Files の作業パスも同期する"),
+                    tr("worktree の作成・移動に合わせて「変更」「ファイル」の作業パスも同期する"),
                 )
-                .changed()
+            })
+            .changed()
             {
                 prefs_changed = true;
             }
-            ui.add_space(SPACE_XS);
-            ui.separator();
-            ui.add_space(SPACE_XS);
-            ui.label(RichText::new(tr("StatusLine の設定")).strong());
-            let mut mode_changed = false;
+        });
+        ui.add_space(SPACE_MD);
+        let mut mode_changed = false;
+        wide_card(ui, palette, |ui| {
+            section_title(ui, palette, tr("StatusLine の設定"));
             for (mode, label) in [
                 (
                     StatusLineMode::TelemetrySilent,
@@ -927,11 +1016,11 @@ impl OperonApp {
                 ),
                 (StatusLineMode::Off, tr("StatusLine を使わない")),
             ] {
-                if ui
-                    .radio_value(&mut self.hook_settings.statusline_mode, mode, label)
-                    .changed()
+                if choice_mark(ui, palette, |ui| {
+                    ui.radio_value(&mut self.hook_settings.statusline_mode, mode, label)
+                })
+                .changed()
                 {
-                    prefs_changed = true;
                     mode_changed = true;
                 }
             }
@@ -939,21 +1028,22 @@ impl OperonApp {
                 ui.add_space(SPACE_XS);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new(tr("Codex CLI は組み込み TUI ステータス行を使用します"))
+                        RichText::new(tr("Codex CLI は組み込み TUI ステータス行を使用します。"))
                             .small()
-                            .weak(),
+                            .color(palette.text_muted),
                     );
-                    if secondary_button(ui, tr("Codex おすすめ status_line を適用")).clicked() {
+                    if secondary_button(ui, tr("Codex おすすめ status_line を適用")).clicked()
+                    {
                         self.request_codex_tui_statusline_apply();
                     }
                 });
             }
-            if prefs_changed {
-                self.save_hook_preferences();
-            }
-            if mode_changed && self.hooks_enabled {
-                self.request_hook_apply(true);
-            }
         });
+        if prefs_changed || mode_changed {
+            self.save_hook_preferences();
+        }
+        if mode_changed && self.hooks_enabled {
+            self.request_hook_apply(true);
+        }
     }
 }

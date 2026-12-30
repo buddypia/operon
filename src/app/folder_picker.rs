@@ -415,8 +415,8 @@ pub(crate) fn folder_picker_places(projects: &[Project], home: Option<&Path>) ->
 }
 
 /// The sheet's state. Everything the frame draws is here already: `rows`,
-/// `location`, `note` and `question` are built when the text changes or a
-/// listing arrives, never while drawing.
+/// `note` and `question` are built when the text changes or a listing arrives,
+/// never while drawing.
 pub(crate) struct FolderPicker {
     pub(crate) target: FolderPickerTarget,
     pub(crate) input: String,
@@ -438,8 +438,6 @@ pub(crate) struct FolderPicker {
     pub(crate) scroll_to: Option<usize>,
     scroll_offset: f32,
     view_height: f32,
-    /// The folder being listed, as the location row shows it.
-    pub(crate) location: String,
     /// The text is not a path: no listing is asked for it.
     pub(crate) refused: bool,
     pub(crate) at_root: bool,
@@ -567,14 +565,10 @@ fn picker_home() -> Option<PathBuf> {
 }
 
 impl OperonApp {
-    /// Opens the picker, unless a progress modal owns the window. The palette
+    /// Opens the picker, unless another dialog owns the window. The palette
     /// that asked for it closes first.
     pub(crate) fn open_folder_picker(&mut self, target: FolderPickerTarget) {
-        let launching = self
-            .launch_progress
-            .as_ref()
-            .is_some_and(|progress| !progress.dismissed);
-        if launching
+        if self.launch_failed()
             || self.restore_progress.is_some()
             || self.folder_picker.is_some()
             || self.pathless_project_sheet.is_some()
@@ -605,7 +599,6 @@ impl OperonApp {
             scroll_to: None,
             scroll_offset: 0.0,
             view_height: 0.0,
-            location: String::new(),
             refused: false,
             at_root: false,
             note: None,
@@ -785,13 +778,11 @@ impl OperonApp {
                 picker.at_root = input.dir.parent().is_none();
                 // Rebuilt from its components, which drops the text's trailing `/`.
                 let dir = input.dir.components().collect::<PathBuf>();
-                picker.location = friendly_path(&dir);
                 picker.listed_dir = Some(dir);
             }
             None => {
                 picker.refused = true;
                 picker.at_root = true;
-                picker.location.clear();
                 picker.listed_dir = None;
             }
         }
@@ -915,7 +906,7 @@ impl OperonApp {
             None => self.open_folder_from_picker(path),
             Some(error) => {
                 picker.question = None;
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "「{path}」を作成できませんでした: {error}",
                     path = friendly_path(&path),
                     error = error
@@ -936,10 +927,10 @@ impl OperonApp {
             }
             FolderPickerTarget::LaunchSheet => self.apply_launch_project_folder(Some(path)),
             FolderPickerTarget::SessionColumn => {
-                self.apply_column_project_folder(Some(path));
+                self.apply_column_project_folder(path);
             }
-            FolderPickerTarget::Group(group) => self.apply_group_project_folder(group, Some(path)),
-            FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(Some(path)),
+            FolderPickerTarget::Group(group) => self.apply_group_project_folder(group, path),
+            FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(path),
             FolderPickerTarget::LinkProject(project_id) => {
                 self.link_project_folder(project_id, path);
             }
@@ -1051,13 +1042,15 @@ impl OperonApp {
             return;
         };
         match picker.target {
-            FolderPickerTarget::Projects => self.apply_project_folder_choice(Some(path)),
+            FolderPickerTarget::Projects => {
+                self.add_project_path(path);
+            }
             FolderPickerTarget::LaunchSheet => self.apply_launch_project_folder(Some(path)),
             FolderPickerTarget::SessionColumn => {
-                self.apply_column_project_folder(Some(path));
+                self.apply_column_project_folder(path);
             }
-            FolderPickerTarget::Group(group) => self.apply_group_project_folder(group, Some(path)),
-            FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(Some(path)),
+            FolderPickerTarget::Group(group) => self.apply_group_project_folder(group, path),
+            FolderPickerTarget::WorkspaceScan => self.apply_workspace_folder_choice(path),
             FolderPickerTarget::LinkProject(project_id) => {
                 self.link_project_folder(project_id, path);
             }
@@ -1085,25 +1078,13 @@ impl OperonApp {
         self.open_folder_picker(FolderPickerTarget::Projects);
     }
 
-    pub(crate) fn apply_project_folder_choice(&mut self, selection: Option<PathBuf>) {
-        if let Some(path) = selection {
-            self.add_project_path(path);
-        } else {
-            self.notice = Some(tr("プロジェクトの選択をキャンセルしました。").into());
-        }
-    }
-
     pub(crate) fn choose_workspace_folder(&mut self) {
         self.open_folder_picker(FolderPickerTarget::WorkspaceScan);
     }
 
-    pub(crate) fn apply_workspace_folder_choice(&mut self, selection: Option<PathBuf>) {
-        if let Some(path) = selection {
-            self.workspace_scan_input = path.display().to_string();
-            self.import_workspace();
-        } else {
-            self.notice = Some(tr("ワークスペースの選択をキャンセルしました。").into());
-        }
+    fn apply_workspace_folder_choice(&mut self, path: PathBuf) {
+        self.workspace_scan_input = path.display().to_string();
+        self.import_workspace();
     }
 
     /// The sheet. Reads `FolderPicker` and nothing on disk.
@@ -1112,16 +1093,6 @@ impl OperonApp {
             return;
         };
         let palette = self.store.theme.palette();
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("folder-picker-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                // Takes the click and does nothing: a stray click must not
-                // throw away a path somebody was typing.
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, palette.scrim);
-            });
         // Read before the field draws, so that none of the three reaches it:
         // Tab completes rather than leaving the field, Enter opens. While a
         // conversion is open they are the IME's, and the Enter that confirms
@@ -1136,7 +1107,11 @@ impl OperonApp {
                     .any(|event| matches!(event, egui::Event::Ime(_)))
             });
         picker.composing = composing;
+        let front = dialog_in_front(ctx, "folder-picker");
         let (escape, tab) = ctx.input_mut(|input| {
+            if !front {
+                return (false, false);
+            }
             // Taken from the field either way: a single-line field gives up
             // the keyboard on Enter.
             input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
@@ -1148,7 +1123,7 @@ impl OperonApp {
                 input.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
             )
         });
-        let enter = step == Some(true);
+        let enter = front && step == Some(true);
         if conversion && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             // egui takes the keyboard from a field on any Esc; it asks for it back.
             picker.focus_field = true;
@@ -1157,7 +1132,8 @@ impl OperonApp {
         // Finder's keys (change 328). Left to the IME during a conversion, and
         // still while a question or a folder being made owns the sheet. The
         // more specific chord is asked first: egui ignores an extra Shift.
-        let finder_key = if conversion || asking || picker.creating || escape || enter || tab {
+        let taken = escape || enter || tab;
+        let finder_key = if !front || conversion || asking || picker.creating || taken {
             None
         } else {
             ctx.input_mut(|input| {
@@ -1209,335 +1185,276 @@ impl OperonApp {
         }
         let view = self.folder_picker_view;
         let mut edited = false;
-        const WIDTH: f32 = 820.0;
-        egui::Area::new(egui::Id::unique("folder-picker"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(
-                screen.center().x - WIDTH / 2.0 - SPACE_LG,
-                screen.top() + screen.height() * 0.1,
-            ))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_WINDOW))
-                    .inner_margin(egui::Margin::same(SPACE_LG as i8))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_width(WIDTH);
-                        ui.horizontal(|ui| {
-                            let sheet_title = match picker.target {
-                                FolderPickerTarget::WorkspaceScan => {
-                                    tr("スキャンするワークスペースを選択")
-                                }
-                                FolderPickerTarget::LinkProject(_) => {
-                                    tr("関連付けるフォルダを選択")
-                                }
-                                _ => tr("プロジェクトフォルダを開く"),
-                            };
-                            ui.label(
-                                RichText::new(sheet_title)
-                                    .size(16.0)
-                                    .strong()
-                                    .color(palette.text_strong),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if small_icon_button(ui, palette, ICON_CLOSE, tr("閉じる"))
-                                        .clicked()
-                                    {
-                                        act = Some(FolderPickerAct::Cancel);
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(SPACE_SM);
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(!picker.creating, |ui| {
-                                let elsewhere = |texts: &[String]| {
-                                    texts.iter().any(|text| *text != picker.input)
-                                };
-                                ui.add_enabled_ui(elsewhere(&picker.back), |ui| {
-                                    if small_icon_button(ui, palette, ICON_HISTORY_BACK, tr("戻る"))
-                                        .clicked()
-                                    {
-                                        act = Some(FolderPickerAct::Back);
-                                    }
-                                });
-                                ui.add_enabled_ui(elsewhere(&picker.forward), |ui| {
-                                    if small_icon_button(
-                                        ui,
-                                        palette,
-                                        ICON_HISTORY_FORWARD,
-                                        tr("進む"),
-                                    )
-                                    .clicked()
-                                    {
-                                        act = Some(FolderPickerAct::Forward);
-                                    }
-                                });
-                                ui.add_enabled_ui(!picker.at_root, |ui| {
-                                    if small_icon_button(
-                                        ui,
-                                        palette,
-                                        ICON_PARENT_FOLDER,
-                                        tr("上のフォルダへ"),
-                                    )
-                                    .clicked()
-                                    {
-                                        act = Some(FolderPickerAct::Parent);
-                                    }
-                                });
-                            });
-                            let field = ui.add_enabled(
-                                !picker.creating,
-                                egui::TextEdit::singleline(&mut picker.input)
-                                    .id(field_id)
-                                    .hint_text("~/path/to/project")
-                                    .desired_width(f32::INFINITY)
-                                    .lock_focus(true),
-                            );
-                            if picker.focus_field {
-                                picker.focus_field = false;
-                                field.request_focus();
-                            }
-                            edited = field.changed();
-                        });
-                        if let Some(line) = picker.status_line() {
-                            ui.label(RichText::new(line).color(palette.text_muted));
-                        }
-                        ui.add_space(SPACE_XS);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&picker.location).color(palette.text_muted),
-                            )
-                            .truncate(),
-                        );
-                        let row = CONTROL_HEIGHT_SMALL;
-                        let row_full = row + ui.spacing().item_spacing.y;
-                        ui.horizontal_top(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(FOLDER_PICKER_SIDEBAR_WIDTH);
-                                ui.add_enabled_ui(!picker.creating, |ui| {
-                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                                    ui.label(
-                                        RichText::new(tr("よく使う場所"))
-                                            .small()
-                                            .color(palette.text_muted),
-                                    );
-                                    let mut headed = false;
-                                    for (index, place) in picker.places.iter().enumerate() {
-                                        if place.kind == FolderPlaceKind::Project && !headed {
-                                            headed = true;
-                                            ui.add_space(SPACE_XS);
-                                            ui.label(
-                                                RichText::new(tr("プロジェクトの場所"))
-                                                    .small()
-                                                    .color(palette.text_muted),
-                                            );
-                                        }
-                                        let here = picker.listed_dir.as_deref()
-                                            == Some(place.path.as_path());
-                                        if ui
-                                            .add(
-                                                egui::Button::selectable(here, &place.label)
-                                                    .min_size(egui::vec2(
-                                                        FOLDER_PICKER_SIDEBAR_WIDTH,
-                                                        CONTROL_HEIGHT_SMALL,
-                                                    )),
-                                            )
-                                            .on_hover_text(&place.tip)
-                                            .clicked()
-                                        {
-                                            act = Some(FolderPickerAct::Place(index));
-                                        }
-                                    }
-                                });
-                            });
-                            ui.vertical(|ui| {
-                                ui.add_enabled_ui(!picker.creating, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let [name, modified] = &picker.headings;
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(name).color(palette.text_muted),
-                                                )
-                                                .frame(false)
-                                                .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL)),
-                                            )
-                                            .clicked()
-                                        {
-                                            act = Some(FolderPickerAct::Sort(FolderSortKey::Name));
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(modified)
-                                                                .color(palette.text_muted),
-                                                        )
-                                                        .frame(false)
-                                                        .min_size(egui::vec2(
-                                                            0.0,
-                                                            CONTROL_HEIGHT_SMALL,
-                                                        )),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    act = Some(FolderPickerAct::Sort(
-                                                        FolderSortKey::Modified,
-                                                    ));
-                                                }
-                                            },
-                                        );
-                                    });
-                                    card_frame(palette).show(ui, |ui| {
-                                        let mut area = egui::ScrollArea::vertical()
-                                            .id_salt("folder-picker-rows")
-                                            .auto_shrink([false, false])
-                                            .max_height(
-                                                row_full * FOLDER_PICKER_VISIBLE_ROWS as f32,
-                                            );
-                                        if let Some(index) = picker.scroll_to.take() {
-                                            let top = index as f32 * row_full;
-                                            let bottom = top + row_full;
-                                            let offset = if top < picker.scroll_offset {
-                                                top
-                                            } else if bottom
-                                                > picker.scroll_offset + picker.view_height
-                                            {
-                                                bottom - picker.view_height
-                                            } else {
-                                                picker.scroll_offset
-                                            };
-                                            area = area.vertical_scroll_offset(offset);
-                                        }
-                                        let shown = area.show_rows(
-                                            ui,
-                                            row,
-                                            picker.rows.len(),
-                                            |ui, visible| {
-                                                ui.style_mut().wrap_mode =
-                                                    Some(egui::TextWrapMode::Truncate);
-                                                if let (true, Some(line)) =
-                                                    (picker.rows.is_empty(), picker.empty_line())
-                                                {
-                                                    ui.label(
-                                                        RichText::new(line)
-                                                            .color(palette.text_muted),
-                                                    );
-                                                }
-                                                let width = ui.available_width();
-                                                for index in visible {
-                                                    let entry = &picker.rows[index];
-                                                    let selected = picker.selected.as_deref()
-                                                        == Some(entry.name.as_str());
-                                                    let response = ui.add(
-                                                        egui::Button::selectable(
-                                                            selected,
-                                                            RichText::new(&entry.label)
-                                                                .color(palette.text_strong),
-                                                        )
-                                                        .right_text(
-                                                            RichText::new(&entry.age)
-                                                                .color(palette.text_muted),
-                                                        )
-                                                        .min_size(egui::vec2(
-                                                            width,
-                                                            CONTROL_HEIGHT_SMALL,
-                                                        )),
-                                                    );
-                                                    if response.double_clicked() {
-                                                        act = Some(FolderPickerAct::Descend(index));
-                                                    } else if response.clicked() {
-                                                        act = Some(FolderPickerAct::Select(index));
-                                                    }
-                                                }
-                                            },
-                                        );
-                                        picker.scroll_offset = shown.state.clamped_offset().y;
-                                        picker.view_height = shown.inner_rect.height();
-                                    });
-                                    let mut hidden = view.show_hidden;
-                                    if ui.checkbox(&mut hidden, tr("隠しフォルダを表示")).changed()
-                                    {
-                                        act = Some(FolderPickerAct::ToggleHidden);
-                                    }
-                                });
-                            });
-                        });
-                        if let Some(note) = &picker.note {
-                            ui.label(RichText::new(note).small().color(palette.text_muted));
-                        }
-                        ui.add_space(SPACE_SM);
-                        if picker.creating {
-                            ui.label(RichText::new(tr("作成中…")).color(palette.text_muted));
-                        } else if let Some(question) = &picker.question {
-                            ui.label(RichText::new(question).color(palette.text_strong));
-                            ui.label(
-                                RichText::new(tr("途中のフォルダも、まだなければ作成します。"))
-                                    .color(palette.text_muted),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if primary_button(ui, palette, ICON_ADD, tr("作成して開く"))
-                                        .clicked()
-                                    {
-                                        act = Some(FolderPickerAct::Submit);
-                                    }
-                                    if secondary_button(ui, tr("やめる")).clicked() {
-                                        act = Some(FolderPickerAct::Withdraw);
-                                    }
-                                },
-                            );
-                        } else {
-                            let target = picker.target();
-                            // A selection is only ever a row of the listing shown.
-                            let chosen = picker.selected.is_some();
-                            ui.horizontal(|ui| {
-                                if quiet_button(ui, palette, tr("Finder で選ぶ…")).clicked() {
-                                    act = Some(FolderPickerAct::Finder);
-                                }
-                                if PathlessProjectTarget::from_folder_picker(picker.target)
-                                    .is_some()
-                                    && quiet_button(ui, palette, tr("フォルダなしで作成…"))
-                                        .clicked()
-                                {
-                                    act = Some(FolderPickerAct::SwitchToPathless);
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let (icon, label) =
-                                            if !chosen && target == Some(FolderTarget::Missing) {
-                                                (ICON_ADD, tr("フォルダを作成…"))
-                                            } else {
-                                                (ICON_FOLDER_OPEN, tr("開く"))
-                                            };
-                                        let ready = chosen
-                                            || matches!(
-                                                target,
-                                                Some(FolderTarget::Folder | FolderTarget::Missing)
-                                            );
-                                        ui.add_enabled_ui(ready, |ui| {
-                                            if primary_button(ui, palette, icon, label).clicked() {
-                                                act = Some(FolderPickerAct::Submit);
-                                            }
-                                        });
-                                        if secondary_button(ui, tr("キャンセル")).clicked() {
-                                            act = Some(FolderPickerAct::Cancel);
-                                        }
-                                    },
-                                );
-                            });
+        dialog(ctx, palette, "folder-picker", DIALOG_WIDTH_WIDE, |ui| {
+            let title = match picker.target {
+                FolderPickerTarget::WorkspaceScan => tr("スキャンするワークスペースを選択"),
+                FolderPickerTarget::LinkProject(_) => tr("関連付けるフォルダを選択"),
+                _ => tr("プロジェクトフォルダを選択"),
+            };
+            if dialog_title(ui, palette, DialogMark::Plain, title, |_| {}) {
+                act = Some(FolderPickerAct::Cancel);
+            }
+            ui.add_space(SPACE_SM);
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!picker.creating, |ui| {
+                    let elsewhere =
+                        |texts: &[String]| texts.iter().any(|text| *text != picker.input);
+                    ui.add_enabled_ui(elsewhere(&picker.back), |ui| {
+                        if small_icon_button(ui, palette, ICON_HISTORY_BACK, tr("戻る")).clicked()
+                        {
+                            act = Some(FolderPickerAct::Back);
                         }
                     });
+                    ui.add_enabled_ui(elsewhere(&picker.forward), |ui| {
+                        if small_icon_button(ui, palette, ICON_HISTORY_FORWARD, tr("進む"))
+                            .clicked()
+                        {
+                            act = Some(FolderPickerAct::Forward);
+                        }
+                    });
+                    ui.add_enabled_ui(!picker.at_root, |ui| {
+                        if small_icon_button(ui, palette, ICON_PARENT_FOLDER, tr("上のフォルダへ"))
+                            .clicked()
+                        {
+                            act = Some(FolderPickerAct::Parent);
+                        }
+                    });
+                });
+                let field = ui.add_enabled(
+                    !picker.creating,
+                    egui::TextEdit::singleline(&mut picker.input)
+                        .id(field_id)
+                        .hint_text("~/path/to/project")
+                        .desired_width(f32::INFINITY)
+                        .lock_focus(true),
+                );
+                if picker.focus_field {
+                    picker.focus_field = false;
+                    field.request_focus();
+                }
+                edited = field.changed();
             });
+            if let Some(line) = picker.status_line() {
+                ui.label(RichText::new(line).color(palette.text_muted));
+            }
+            ui.add_space(SPACE_XS);
+            let row = CONTROL_HEIGHT_SMALL;
+            let row_full = row + ui.spacing().item_spacing.y;
+            let rows_height = dialog_body_height(ui, row_full * FOLDER_PICKER_VISIBLE_ROWS as f32);
+            dialog_body_drawn(ui, rows_height);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(FOLDER_PICKER_SIDEBAR_WIDTH);
+                    ui.add_enabled_ui(!picker.creating, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                        ui.label(
+                            RichText::new(tr("よく使う場所"))
+                                .small()
+                                .color(palette.text_muted),
+                        );
+                        // As tall as the listing beside it with its headings and
+                        // its checkbox; more places than that scroll.
+                        egui::ScrollArea::vertical()
+                            .id_salt("folder-picker-places")
+                            .max_height(rows_height + 3.0 * row_full)
+                            .show(ui, |ui| {
+                                let mut headed = false;
+                                for (index, place) in picker.places.iter().enumerate() {
+                                    if place.kind == FolderPlaceKind::Project && !headed {
+                                        headed = true;
+                                        ui.add_space(SPACE_XS);
+                                        ui.label(
+                                            RichText::new(tr("プロジェクトの場所"))
+                                                .small()
+                                                .color(palette.text_muted),
+                                        );
+                                    }
+                                    let here =
+                                        picker.listed_dir.as_deref() == Some(place.path.as_path());
+                                    if ui
+                                        .add(egui::Button::selectable(here, &place.label).min_size(
+                                            egui::vec2(ui.available_width(), CONTROL_HEIGHT_SMALL),
+                                        ))
+                                        .on_hover_text(&place.tip)
+                                        .clicked()
+                                    {
+                                        act = Some(FolderPickerAct::Place(index));
+                                    }
+                                }
+                            });
+                    });
+                });
+                ui.vertical(|ui| {
+                    ui.add_enabled_ui(!picker.creating, |ui| {
+                        // Over the column each one names, whose rows stand in
+                        // from the edge of their card.
+                        let inset =
+                            card_frame(palette).total_margin().left + ui.spacing().button_padding.x;
+                        ui.horizontal(|ui| {
+                            ui.add_space(inset);
+                            let [name, modified] = &picker.headings;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(name).color(palette.text_muted),
+                                    )
+                                    .frame(false)
+                                    .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL)),
+                                )
+                                .clicked()
+                            {
+                                act = Some(FolderPickerAct::Sort(FolderSortKey::Name));
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add_space(inset);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(modified).color(palette.text_muted),
+                                            )
+                                            .frame(false)
+                                            .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL)),
+                                        )
+                                        .clicked()
+                                    {
+                                        act = Some(FolderPickerAct::Sort(FolderSortKey::Modified));
+                                    }
+                                },
+                            );
+                        });
+                        card_frame(palette).show(ui, |ui| {
+                            let mut area = egui::ScrollArea::vertical()
+                                .id_salt("folder-picker-rows")
+                                .auto_shrink([false, false])
+                                .max_height(rows_height);
+                            if let Some(index) = picker.scroll_to.take() {
+                                let top = index as f32 * row_full;
+                                let bottom = top + row_full;
+                                let offset = if top < picker.scroll_offset {
+                                    top
+                                } else if bottom > picker.scroll_offset + picker.view_height {
+                                    bottom - picker.view_height
+                                } else {
+                                    picker.scroll_offset
+                                };
+                                area = area.vertical_scroll_offset(offset);
+                            }
+                            let shown =
+                                area.show_rows(ui, row, picker.rows.len(), |ui, visible| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                                    if let (true, Some(line)) =
+                                        (picker.rows.is_empty(), picker.empty_line())
+                                    {
+                                        ui.label(RichText::new(line).color(palette.text_muted));
+                                    }
+                                    let width = ui.available_width();
+                                    for index in visible {
+                                        let entry = &picker.rows[index];
+                                        let selected =
+                                            picker.selected.as_deref() == Some(entry.name.as_str());
+                                        let response = ui.add(
+                                            egui::Button::selectable(
+                                                selected,
+                                                RichText::new(&entry.label)
+                                                    .color(palette.text_strong),
+                                            )
+                                            .right_text(
+                                                RichText::new(&entry.age).color(palette.text_muted),
+                                            )
+                                            .min_size(egui::vec2(width, CONTROL_HEIGHT_SMALL)),
+                                        );
+                                        if response.double_clicked() {
+                                            act = Some(FolderPickerAct::Descend(index));
+                                        } else if response.clicked() {
+                                            act = Some(FolderPickerAct::Select(index));
+                                        }
+                                    }
+                                });
+                            picker.scroll_offset = shown.state.clamped_offset().y;
+                            picker.view_height = shown.inner_rect.height();
+                        });
+                        let mut hidden = view.show_hidden;
+                        if choice_mark(ui, palette, |ui| {
+                            ui.checkbox(&mut hidden, tr("隠しフォルダを表示"))
+                        })
+                        .changed()
+                        {
+                            act = Some(FolderPickerAct::ToggleHidden);
+                        }
+                    });
+                });
+            });
+            if let Some(note) = &picker.note {
+                ui.label(RichText::new(note).small().color(palette.text_muted));
+            }
+            dialog_rule(ui, palette);
+            if picker.creating {
+                ui.label(RichText::new(tr("作成中…")).color(palette.text_muted));
+            } else if let Some(question) = &picker.question {
+                ui.label(RichText::new(question).color(palette.text_strong));
+                ui.label(
+                    RichText::new(tr("途中のフォルダも、まだなければ作成します。"))
+                        .color(palette.text_muted),
+                );
+                dialog_buttons(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        let create = tr("作成して開く");
+                        if primary_button(ui, palette, ICON_ADD, create).clicked() {
+                            act = Some(FolderPickerAct::Submit);
+                        }
+                        if secondary_button(ui, tr("やめる")).clicked() {
+                            act = Some(FolderPickerAct::Withdraw);
+                        }
+                    },
+                );
+            } else {
+                let target = picker.target();
+                // A selection is only ever a row of the listing shown.
+                let chosen = picker.selected.is_some();
+                let pathless = PathlessProjectTarget::from_folder_picker(picker.target).is_some();
+                let (elsewhere, answer) = dialog_buttons(
+                    ui,
+                    |ui| {
+                        let mut act = None;
+                        if quiet_button(ui, palette, tr("Finder で選ぶ…")).clicked() {
+                            act = Some(FolderPickerAct::Finder);
+                        }
+                        if pathless
+                            && quiet_button(ui, palette, tr("フォルダなしで作成…")).clicked()
+                        {
+                            act = Some(FolderPickerAct::SwitchToPathless);
+                        }
+                        act
+                    },
+                    |ui| {
+                        let mut act = None;
+                        let (icon, label) = if !chosen && target == Some(FolderTarget::Missing) {
+                            (ICON_ADD, tr("フォルダを作成…"))
+                        } else {
+                            (ICON_FOLDER_OPEN, tr("開く"))
+                        };
+                        let ready = chosen
+                            || matches!(target, Some(FolderTarget::Folder | FolderTarget::Missing));
+                        ui.add_enabled_ui(ready, |ui| {
+                            if primary_button(ui, palette, icon, label).clicked() {
+                                act = Some(FolderPickerAct::Submit);
+                            }
+                        });
+                        if secondary_button(ui, tr("キャンセル")).clicked() {
+                            act = Some(FolderPickerAct::Cancel);
+                        }
+                        act
+                    },
+                );
+                if let Some(pressed) = answer.or(elsewhere) {
+                    act = Some(pressed);
+                }
+            }
+        });
         self.folder_picker = Some(picker);
         if edited {
             self.folder_picker_input_changed();

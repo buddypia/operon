@@ -113,6 +113,17 @@ final class WorkspaceColumnTests: XCTestCase {
         XCTAssertEqual(legacy.items.map(\.id), ["misc", "old", "a", "c"])
     }
 
+    /// An unread session whose agent is idle needs a person and is idle, on a
+    /// heading as on the tiles.
+    func testHeadingsCountAsTheTilesDo() {
+        let sessions = [
+            session("read", "idle", unread: true), session("broken", "failed"), session("new", "not-started"),
+        ]
+        let column = WorkspaceColumn(projects: projects, groups: groups, openSessions: sessions, filter: WorkspaceFilter())
+        XCTAssertEqual(WorkspaceStatus.counts(of: sessions), [.needsYou: 2, .busy: 0, .idle: 2])
+        XCTAssertEqual(column.counts, WorkspaceStatus.counts(of: sessions))
+    }
+
     func testStatusCountsFollowAgentsAndFiltersExposeOnlyMatchingBranches() {
         let sessions = [
             session("first", "working", project: "c"), session("next", "idle", project: "c", unread: true),
@@ -144,8 +155,8 @@ final class WorkspaceColumnTests: XCTestCase {
         let working = session("s", "working")
         XCTAssertNil(working.workingTime(at: Date(timeIntervalSince1970: 900)))
         XCTAssertNil(working.workingTime(at: Date(timeIntervalSince1970: 1059)))
-        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 1060)), "1分")
-        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 4600)), "1時間")
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 1060)), "1 分")
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 4600)), "1 時間")
         XCTAssertNil(session("s", "idle").workingTime(at: Date(timeIntervalSince1970: 4600)))
     }
 

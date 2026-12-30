@@ -91,7 +91,7 @@ pub(crate) fn import_full_cli_history_with_note(
             None => {
                 let archive_path =
                     snapshot_native_transcript(&source_transcript, archive_root, import_id)
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| format!("{error:#}"))?;
                 let conversation = read_transcript_conversation(&archive_path, source.provider)?;
                 (archive_path, note.to_owned(), now, None, conversation)
             }
@@ -100,7 +100,7 @@ pub(crate) fn import_full_cli_history_with_note(
         return Err(tr("選択した元履歴には、復元できる記録がありません。").into());
     }
     let archive_directory = archive_path.parent().ok_or_else(|| {
-        tr("共有セッションのスナップショットに親ディレクトリがありません。").to_owned()
+        tr("共有セッションのスナップショットに親フォルダがありません。").to_owned()
     })?;
     let (handoff_bundle, included_turns) =
         build_compact_handoff_bundle(source, destination, &turns, &archive_path, &note);
@@ -1493,9 +1493,9 @@ CREATE TABLE `battle_mode_infos` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))
         turns: &[(&'static str, String)],
         created_at: u64,
     ) -> UiResult<()> {
-        let directory = path.parent().ok_or_else(|| {
-            tr("Antigravity の会話ストアに親ディレクトリがありません。").to_owned()
-        })?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| tr("Antigravity の会話ストアに親フォルダがありません。").to_owned())?;
         fs::create_dir_all(directory).map_err(|error| {
             tf!(
                 "Antigravity の会話ストア {p0} を作成できません: {error}",
@@ -1770,7 +1770,7 @@ CREATE TABLE `battle_mode_infos` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| {
                 tf!(
-                    "Antigravity の履歴ディレクトリ {p0} を作成できません: {error}",
+                    "Antigravity の履歴フォルダ {p0} を作成できません: {error}",
                     error = error,
                     p0 = parent.display()
                 )
@@ -1791,7 +1791,7 @@ CREATE TABLE `battle_mode_infos` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))
             })?;
         file.write_all(&line).map_err(|error| {
             tf!(
-                "{p0} への復元会話の記録: {error}",
+                "{p0} に復元した会話を記録できませんでした: {error}",
                 error = error,
                 p0 = path.display()
             )
@@ -1808,7 +1808,7 @@ CREATE TABLE `battle_mode_infos` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))
 
 pub(crate) fn antigravity_store_directory() -> UiResult<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-        tr("ホームディレクトリを取得できないため、Antigravity の会話ストアを特定できません。")
+        tr("ホームフォルダを取得できないため、Antigravity の会話ストアを特定できません。")
             .to_owned()
     })?;
     Ok(home.join(".gemini").join("antigravity-cli"))
@@ -1870,9 +1870,9 @@ mod legacy_claude_codex_synthesis {
         turns: &[(&'static str, String)],
         created_at: u64,
     ) -> UiResult<()> {
-        let directory = path.parent().ok_or_else(|| {
-            tr("Claude Code の会話ストアに親ディレクトリがありません。").to_owned()
-        })?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| tr("Claude Code の会話ストアに親フォルダがありません。").to_owned())?;
         fs::create_dir_all(directory).map_err(|error| {
             tf!(
                 "Claude Code の会話ストア {p0} を作成できません: {error}",
@@ -2196,7 +2196,7 @@ mod legacy_claude_codex_synthesis {
         let (mut next_ordinal, session_id) = codex_rollout_metadata(rollout)?;
         let parent = rollout
             .parent()
-            .ok_or_else(|| tr("Codex の復元先履歴に親ディレクトリがありません。").to_owned())?;
+            .ok_or_else(|| tr("Codex の復元先履歴に親フォルダがありません。").to_owned())?;
         let temporary = parent.join(format!(".operon-rollout.tmp-{}", Uuid::new_v4()));
         let written = (|| -> UiResult<usize> {
             let mut writer = BufWriter::new(
@@ -3488,7 +3488,7 @@ pub(crate) fn unique_native_session_match(
         [] => Ok(None),
         [session] => Ok(Some(session.clone())),
         _ => Err(
-            tr("この起動トークンを持つ Codex 履歴が複数あります。再開 ID を一意に特定できないため、中止します")
+            tr("この起動トークンを持つ Codex 履歴が複数あります。会話 ID を一意に特定できないため、中止します。")
                 .into(),
         ),
     }

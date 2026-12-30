@@ -4,12 +4,11 @@
 //! ranking and key handling among them, which decide rather than draw but have
 //! no caller outside this file.
 //!
-//! It is a line range, not a rule. Three drawing methods stayed in
-//! `src/app.rs` — `ui_restore_modal`, `ui_setup_prompt`, and
-//! `ui_diff_comment_footer` — because they sit in impl blocks with the state
-//! they read, and moving them would have made this something other than a pure
-//! relocation. Say "this run moved" rather than "drawing lives here": the
-//! second is a rule a reader would follow to the wrong file.
+//! It is a line range, not a rule. `ui_setup_prompt` and
+//! `ui_diff_comment_footer` stayed in `src/app.rs`, because they sit in impl
+//! blocks with the state they read, and the dialogs are in
+//! `src/app/dialogs.rs`. Say "this run moved" rather than "drawing lives here":
+//! the second is a rule a reader would follow to the wrong file.
 //!
 //! Why at all: `largest_module_lines` had been recorded as breached in three
 //! commits in a row, at 8862, 9078, and 9269 against a warn of 8800, and three
@@ -27,213 +26,82 @@ use crate::*;
 #[cfg(test)]
 pub(crate) use super::terminal_output::prompt_turn_line_for_provider;
 
-impl OperonApp {
-    /// The toolbar, which on macOS is also the window's title bar.
-    ///
-    /// Left to right: the mark, the segmented navigation, and — pushed to the
-    /// far right — search, the one filled button on the screen, and settings.
-    /// Nothing else. A toolbar is the one strip a person's eye returns to
-    /// between tasks, so anything in it that is not a way somewhere else is
-    /// noise; the sentence about where metadata lives moved to Settings, where
-    /// somebody asking that question would go looking for it.
-    pub(crate) fn ui_topbar(&mut self, root: &mut egui::Ui) {
-        let ctx = &root.ctx().clone();
-        let palette = self.store.theme.palette();
-        egui::Panel::top("topbar")
-            .resizable(false)
-            .exact_size(TOOLBAR_HEIGHT)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .inner_margin(egui::Margin::symmetric(SPACE_MD as i8, 0)),
-            )
-            .show(root, |ui| {
-                let panel_bounds = ui.clip_rect();
-                let draggable_rect = egui::Rect::from_min_max(
-                    egui::pos2(panel_bounds.min.x + TRAFFIC_LIGHT_INSET, panel_bounds.min.y),
-                    panel_bounds.max,
-                );
-                let title_bar_response = ui.interact(
-                    draggable_rect,
-                    ui.scope_id().with("topbar_drag"),
-                    egui::Sense::click_and_drag(),
-                );
+/// What a terminal's header has room for (change 430).
+struct HeaderRoom {
+    /// The widest the title may be.
+    heading: f32,
+    /// Whether the state says its word beside its mark.
+    word: bool,
+    /// Whether the state says how long it has lasted.
+    time: bool,
+    /// The widest the branch may be, or none of it.
+    branch: Option<f32>,
+    ports: bool,
+    meter: bool,
+}
 
-                // Zero-allocation stack buffer for topbar control exclusion bounds.
-                // 16 entries comfortably cover the traffic-lights inset, all navigation tabs,
-                // brand mark, action buttons, and rate limit indicators without heap allocations.
-                let mut control_rects = [egui::Rect::NOTHING; 16];
-                let mut control_count = 0;
-                let mut register_control = |rect: egui::Rect| {
-                    if control_count < control_rects.len() {
-                        control_rects[control_count] = rect;
-                        control_count += 1;
-                    }
-                };
+/// How a session's row shares its line (change 430). What stands at the row's
+/// right does not stop what stands at its left, so with an account's name on it
+/// a row ran under its own time and buttons.
+struct SessionRowRoom {
+    /// The widest the title may be: half of the line at the least.
+    title: f32,
+    /// An account's name goes before the title is hard to tell from another.
+    account: AccountChip,
+    /// The widest the project's name may be.
+    project: f32,
+    /// Whether enough is left to tell a branch by.
+    branch: bool,
+}
 
-                // Exclude macOS window buttons (traffic lights inset).
-                register_control(egui::Rect::from_min_max(
-                    panel_bounds.min,
-                    egui::pos2(panel_bounds.min.x + TRAFFIC_LIGHT_INSET, panel_bounds.max.y),
-                ));
+impl SessionRowRoom {
+    /// What the time, the marks and a title short but readable take. A verb
+    /// says its word where this is left beside it.
+    const BESIDE_VERB: f32 = 240.0;
 
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = SPACE_XS;
-                    // The three window buttons live at the top left of this
-                    // strip now, so the toolbar's own content starts after them.
-                    ui.add_space(TRAFFIC_LIGHT_INSET - SPACE_MD);
-                    let wordmark = RichText::new("Operon")
-                        .size(14.0)
-                        .strong()
-                        .color(palette.text_strong);
-                    // Mark and word are one control, so there is one hover
-                    // target and one click target rather than two widgets that
-                    // happen to sit together. A build whose bundled mark will
-                    // not decode still gets a button, with the word alone.
-                    let brand = match brand_mark_image(ui.ctx(), 18.0) {
-                        Some(mark) => egui::Button::image_and_text(mark, wordmark),
-                        None => egui::Button::new(wordmark),
-                    };
-                    let brand_res = ui.add(
-                        brand
-                            .stroke(egui::Stroke::NONE)
-                            .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
-                    );
-                    paint_button_focus(ui, &brand_res, palette);
-                    register_control(brand_res.rect);
-                    if brand_res.on_hover_text(tr("ホーム")).clicked() {
-                        self.page = Page::Home;
-                    }
-                    ui.add_space(SPACE_MD);
-                    // No プロジェクト tab: a project's detail opens beside the
-                    // session column, so セッション is current on both
-                    // (change 329).
-                    for (page, icon, label) in [
-                        (Page::Home, ICON_TREE_MAIN, tr("ホーム")),
-                        (Page::Sessions, ICON_SHOW, tr("セッション")),
-                    ] {
-                        let current = self.page == page
-                            || (page == Page::Sessions && self.page.has_session_column());
-                        let tab_res = nav_tab(ui, palette, icon, label, current);
-                        register_control(tab_res.rect);
-                        if tab_res.clicked() {
-                            self.page = page;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let settings_res = icon_button(ui, palette, ICON_SETTINGS, tr("設定"));
-                        register_control(settings_res.rect);
-                        if settings_res.on_hover_text(tr("設定")).clicked() {
-                            self.page = Page::Settings;
-                        }
-                        // One "+" in the window, and it starts a session: the
-                        // project picker it used to be is the column's +,
-                        // ⌘O, and a drop. The chord is read from the
-                        // keymap, so a rebound key is the key it shows.
-                        let new_session_label = match self.keymap.chord_for("session.new") {
-                            Some(chord) => {
-                                tf!("新しいセッション  {chord}", chord = chord_label(chord))
-                            }
-                            None => tr("新しいセッション").to_owned(),
-                        };
-                        let new_session_res =
-                            primary_button(ui, palette, ICON_ADD, &new_session_label);
-                        register_control(new_session_res.rect);
-                        if new_session_res.clicked() {
-                            self.open_new_session();
-                        }
-                        let search_label = match self.keymap.chord_for("palette.open") {
-                            Some(chord) => tf!("検索・操作  {chord}", chord = chord_label(chord)),
-                            None => tr("検索・操作").to_owned(),
-                        };
-                        let search_res = icon_text_button(ui, ICON_SEARCH, &search_label);
-                        register_control(search_res.rect);
-                        if search_res.clicked() {
-                            self.open_command_palette();
-                        }
-                        // While a session waits for a person, the way to it
-                        // stays in reach from every page. Gone while none
-                        // does: a zero is not something to act on.
-                        if !self.attention_order.is_empty() {
-                            let waiting = self.attention_order.len();
-                            let attention_label = match self.keymap.chord_for("attention.next") {
-                                Some(chord) => tf!(
-                                    "要対応 {p0}  {chord}",
-                                    p0 = waiting,
-                                    chord = chord_label(chord)
-                                ),
-                                None => tf!("要対応 {p0}", p0 = waiting),
-                            };
-                            let attention_res = secondary_button(ui, attention_label)
-                                .on_hover_text(tr("次の要対応セッションへ移動します"));
-                            register_control(attention_res.rect);
-                            if attention_res.clicked() {
-                                self.open_next_waiting_session();
-                            }
-                        }
-                        // Left of the controls in this right-to-left row:
-                        // a fact rather than a way somewhere, so it sits before
-                        // the things that are.
-                        ui.add_space(SPACE_SM);
-                        if let Some(remote_rect) = self.ui_remote_status_pill(ui, palette) {
-                            register_control(remote_rect);
-                        }
-                        if let Some(usage_rect) = self.ui_account_usage(ui, palette) {
-                            register_control(usage_rect);
-                        }
-                    });
-                });
-
-                // Synchronize OS-reported viewport maximize state in a single query.
-                if let Some(maximized) = ctx.input(|i| i.viewport().maximized) {
-                    self.window_maximized = maximized;
-                }
-
-                // Defensive hit testing: coordinates must lie strictly inside the draggable
-                // toolbar region, must not collide with any child control, and must fail closed.
-                let is_over_control = |pos: egui::Pos2| -> bool {
-                    !draggable_rect.contains(pos)
-                        || control_rects[..control_count]
-                            .iter()
-                            .any(|rect| rect.contains(pos))
-                };
-
-                if title_bar_response.double_clicked() {
-                    let pos =
-                        ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
-                    if let Some(pos) = pos {
-                        if !is_over_control(pos) {
-                            let new_state = !self.window_maximized;
-                            self.window_maximized = new_state;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(new_state));
-                        }
-                    }
-                } else if title_bar_response.drag_started_by(egui::PointerButton::Primary) {
-                    let origin = ctx.input(|i| {
-                        i.pointer
-                            .press_origin()
-                            .or_else(|| i.pointer.interact_pos())
-                    });
-                    if let Some(origin) = origin {
-                        if !is_over_control(origin) {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-                    }
-                }
-            });
-        // The toolbar and the page below it are two surfaces of nearly the same
-        // value, so the hairline is what says where one ends. There are no
-        // shadows in the content area.
-        egui::Panel::top("topbar-rule")
-            .resizable(false)
-            .exact_size(1.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(palette.border_subtle))
-            .show(root, |_| {});
-        self.ui_hooks_setup_banner(root, palette);
+    fn of(
+        ui: &egui::Ui,
+        session: &Session,
+        account: Option<&AgentAccount>,
+        project: Option<&str>,
+    ) -> Self {
+        const TITLE_COMFORT: f32 = 160.0;
+        const BRANCH_LEAST: f32 = 72.0;
+        let gap = ui.spacing().item_spacing.x;
+        let mut room = ui.available_width() - agent_chip_width(ui, &session.agent, 12.0) - gap;
+        let mut shown = AccountChip::Name;
+        if let Some(account) = account {
+            shown = shown.within(ui, account, room - 2.0 * TITLE_COMFORT - gap);
+            room -= shown.width(ui, account) + gap;
+        }
+        // Each of the two has a quarter at the most, so the title has half.
+        let share = |text: &str| (text_width(ui, text, 12.0), room / 4.0);
+        let project = project.map(|name| {
+            let (wanted, quarter) = share(name);
+            wanted.min(quarter)
+        });
+        let branch = session.branch.as_ref().and_then(|branch| {
+            let (wanted, quarter) = share(&format!("{ICON_BRANCH} {branch}"));
+            (quarter >= wanted.min(BRANCH_LEAST)).then_some(wanted.min(quarter))
+        });
+        let taken = |fact: Option<f32>| fact.map_or(0.0, |width| width + gap);
+        Self {
+            title: room - taken(project) - taken(branch),
+            account: shown,
+            project: project.unwrap_or(0.0),
+            branch: branch.is_some(),
+        }
     }
+}
 
+/// What was pressed in the last line of the New session sheet.
+struct LaunchAnswer {
+    launch: bool,
+    terminal_only: bool,
+    cancelled: bool,
+}
+
+impl OperonApp {
     /// The fixed actions: the key the dispatch matches, the label a person reads
     /// and searches, and the keymap id whose chord is drawn beside it.
     ///
@@ -242,7 +110,7 @@ impl OperonApp {
     /// shortcut typed into the label any more. That was a place the application
     /// told a person which key to press and was under no obligation to be
     /// right; the chord is now read from the map the frame loop listens with.
-    pub(crate) fn palette_actions() -> [(&'static str, &'static str, &'static str); 12] {
+    pub(crate) fn palette_actions() -> [(&'static str, &'static str, &'static str); 13] {
         [
             (
                 "New session",
@@ -250,6 +118,7 @@ impl OperonApp {
                 "session.new",
             ),
             ("Open history", tr("履歴を開く"), ""),
+            ("Open Home", tr(action_label("page.home")), "page.home"),
             (
                 "Open Projects",
                 tr(action_label("page.projects")),
@@ -333,7 +202,7 @@ impl OperonApp {
                     .iter()
                     .find(|project| project.id == session.project_id);
                 let project_name = project.map(|project| project.name.as_str()).unwrap_or("");
-                let title = session_title(session);
+                let title = self.shown_title(session);
                 let agent = agent_short_label(&session.agent);
                 let branch = session.branch.as_deref().unwrap_or_default();
                 // What the agent last said is searchable too: "the one that asked
@@ -612,6 +481,7 @@ impl OperonApp {
                 self.page = Page::Sessions;
                 self.session_library_open = true;
             }
+            PaletteKind::Action("Open Home") => self.page = Page::Home,
             PaletteKind::Action("Open Projects") => self.open_chosen_project_detail(),
             PaletteKind::Action("Open Sessions") => self.page = Page::Sessions,
             PaletteKind::Action("Open Settings") => self.page = Page::Settings,
@@ -669,6 +539,9 @@ impl OperonApp {
         // The results change as the query does, so the selection is put back
         // inside them every frame rather than only when a key moves it.
         self.command_selection = self.command_selection.min(entries.len() - 1);
+        if !dialog_in_front(ctx, "command-palette") {
+            return;
+        }
         let (down, up, enter) = ctx.input_mut(|input| {
             (
                 input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
@@ -692,63 +565,42 @@ impl OperonApp {
         if !self.command_palette_open {
             return;
         }
-        let mut open = true;
-        egui::Window::new(tr("検索・操作"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 68.0])
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut self.command_search)
-                        .hint_text(tr("操作・セッション・プロジェクトを検索"))
-                        .desired_width(f32::INFINITY),
-                );
-                if self.command_palette_needs_focus {
-                    search.request_focus();
-                    self.command_palette_needs_focus = false;
-                }
-                let palette = self.store.theme.palette();
-                let (entries, overflow) = self.palette_visible_entries_cached();
-                if entries.is_empty() {
-                    ui.add_space(SPACE_SM);
-                    ui.label(RichText::new(tr("一致する項目がありません")).weak());
-                }
-                let mut chosen = None;
+        let palette = self.store.theme.palette();
+        let mut close = dialog_escape(ctx, "command-palette");
+        let shown = dialog(ctx, palette, "command-palette", DIALOG_WIDTH, |ui| {
+            close |= dialog_title(ui, palette, DialogMark::Plain, tr("検索・操作"), |_| {});
+            ui.add_space(SPACE_SM);
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.command_search)
+                    .hint_text(tr("操作・セッション・プロジェクトを検索"))
+                    .desired_width(f32::INFINITY),
+            );
+            if self.command_palette_needs_focus {
+                search.request_focus();
+                self.command_palette_needs_focus = false;
+            }
+            ui.add_space(SPACE_XS);
+            let (entries, overflow) = self.palette_visible_entries_cached();
+            if entries.is_empty() {
+                ui.label(RichText::new(tr("一致する項目がありません。")).color(palette.text_muted));
+            }
+            let mut chosen = None;
+            dialog_body(ui, f32::INFINITY, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for (index, entry) in entries.iter().enumerate() {
                     let selected = index == self.command_selection;
-                    // The chord sits at the right of the row it belongs to,
-                    // drawn from the same map the frame loop listens with, so
-                    // the palette cannot name a key the application ignores.
-                    let row = ui
-                        .horizontal(|ui| {
-                            let row = ui.selectable_label(
-                                selected,
-                                RichText::new(&entry.label).size(14.0).color(palette.text),
-                            );
-                            if !entry.chord.is_empty() {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(&entry.chord)
-                                                .size(12.0)
-                                                .color(palette.text_muted),
-                                        );
-                                    },
-                                );
-                            }
-                            row
-                        })
-                        .inner;
-                    if !entry.detail.is_empty() {
-                        ui.label(
-                            RichText::new(&entry.detail)
-                                .size(11.5)
-                                .color(palette.text_muted),
-                        );
-                    }
+                    // The chord comes from the map the frame loop listens
+                    // with, so the palette cannot name a key the
+                    // application ignores.
+                    let row = PickRow {
+                        label: &entry.label,
+                        badge: None,
+                        aside: &entry.chord,
+                        aside_mono: false,
+                        detail: &entry.detail,
+                        marks_chosen: false,
+                    };
+                    let row = pick_row(ui, palette, &row, selected, false);
                     if row.clicked() {
                         chosen = Some(entry.kind.clone());
                     }
@@ -756,26 +608,26 @@ impl OperonApp {
                         row.scroll_to_me(None);
                     }
                 }
-                // The cap is not a scrollbar: a query is how the list gets
-                // shorter, so say what is being left out rather than hiding it.
-                if overflow > 0 {
-                    ui.add_space(SPACE_XS);
-                    ui.label(
-                        RichText::new(tf!(
-                            "ほかに {p0} 件あります。検索語を足してください。",
-                            p0 = overflow
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                }
-                if let Some(kind) = chosen {
-                    self.activate_palette_entry(&kind);
-                }
             });
-        if !open {
-            self.command_palette_open = false;
-            self.command_search.clear();
+            // The cap is not a scrollbar: a query is how the list gets
+            // shorter, so say what is being left out rather than hiding it.
+            if overflow > 0 {
+                ui.add_space(SPACE_XS);
+                ui.label(
+                    RichText::new(tf!(
+                        "ほかに {p0} 件あります。検索語を足してください。",
+                        p0 = overflow
+                    ))
+                    .small()
+                    .color(palette.text_muted),
+                );
+            }
+            chosen
+        });
+        if let Some(kind) = shown.inner {
+            self.activate_palette_entry(&kind);
+        } else if close || shown.outside {
+            self.close_command_palette();
         }
     }
 
@@ -794,7 +646,7 @@ impl OperonApp {
             ui,
             palette,
             tr("ホーム"),
-            Some(tr("いま何が動いていて、どれがあなたを待っているか。")),
+            Some(tr("いま何が動いていて、どれがあなたを待っているか")),
             |_| {},
         );
 
@@ -852,24 +704,22 @@ impl OperonApp {
                     }
                 });
         } else {
-            card_frame(palette).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
+            wide_card(ui, palette, |ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(ICON_STATUS_DONE)
                             .size(16.0)
                             .color(palette.success),
                     );
                     ui.label(
-                        RichText::new(tr("あなたを待っているセッションはありません"))
+                        RichText::new(tr("あなたを待っているセッションはありません。"))
                             .color(palette.text_strong)
                             .strong(),
                     );
-                    ui.label(
-                        RichText::new(tr("要対応になったセッションは、ここの一番上に表示されます"))
-                            .size(12.0)
-                            .color(palette.text_muted),
-                    );
+                    let where_to = tr("要対応になったセッションは、ここの一番上に表示されます。");
+                    let room = text_width(ui, where_to, 12.0);
+                    keep_together(ui, room);
+                    ui.label(RichText::new(where_to).size(12.0).color(palette.text_muted));
                 });
             });
         }
@@ -918,7 +768,9 @@ impl OperonApp {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| self.home_recent_sessions(ui),
                 );
-                ui.add_space(SPACE_LG);
+                // The row already put its own gap after the list; a full one
+                // more pushed the projects past the page's right edge.
+                ui.add_space(SPACE_LG - ui.spacing().item_spacing.x);
                 ui.allocate_ui_with_layout(
                     egui::vec2(PROJECT_COLUMN, height),
                     egui::Layout::top_down(egui::Align::Min),
@@ -932,15 +784,10 @@ impl OperonApp {
         let palette = self.store.theme.palette();
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("最近のセッション"))
-                    .size(15.0)
-                    .strong()
-                    .color(palette.text_strong),
-            );
+            section_title(ui, palette, tr("最近のセッション"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if quiet_button(ui, palette, tr("すべて表示")).clicked() {
-                    self.page = Page::Sessions;
+                if trailing_quiet_button(ui, palette, tr("すべて表示")).clicked() {
+                    self.show_history_list();
                 }
             });
         });
@@ -969,45 +816,31 @@ impl OperonApp {
     fn home_project_starts(&mut self, ui: &mut egui::Ui) {
         let palette = self.store.theme.palette();
         ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new(tr("プロジェクトから始める"))
-                .size(15.0)
-                .strong()
-                .color(palette.text_strong),
-        );
+        // A row, so it is as tall as the recent list's heading beside it.
+        ui.horizontal(|ui| {
+            section_title(ui, palette, tr("プロジェクトから始める"));
+        });
         ui.add_space(SPACE_SM);
         let mut start = None;
         for project in registered_projects(&self.store.projects) {
-            card_frame(palette)
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    // The button first, so a long name is cut short rather
-                    // than drawn under it.
-                    // `horizontal` holds the row to one line's height.
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_text_button(ui, ICON_ADD, tr("セッション")).clicked() {
-                                start = Some(project.id);
-                            }
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.label(RichText::new(ICON_PROJECT).color(palette.accent));
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&project.name)
-                                                .strong()
-                                                .color(palette.text_strong),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                            );
-                        });
-                    });
-                });
-            ui.add_space(SPACE_XS);
+            wide_card(ui, palette, |ui| {
+                let begin = title_row(
+                    ui,
+                    |ui| {
+                        icon_text_button(ui, ICON_ADD, tr("開始"))
+                            .on_hover_text(tr("セッションを開始"))
+                            .clicked()
+                    },
+                    |ui| {
+                        self.ui_project_mark(ui, palette, project);
+                        let name = RichText::new(&project.name).strong();
+                        ui.add(egui::Label::new(name.color(palette.text_strong)).truncate());
+                    },
+                );
+                if begin {
+                    start = Some(project.id);
+                }
+            });
         }
         if let Some(project_id) = start {
             self.open_project_session_setup(project_id);
@@ -1030,7 +863,7 @@ impl OperonApp {
     ) {
         let palette = self.store.theme.palette();
         let status = self.status_view(session);
-        let title = session_title(session);
+        let title = self.shown_title(session);
         let project_name = self
             .store
             .projects
@@ -1039,7 +872,8 @@ impl OperonApp {
             .map(|project| project.name.as_str())
             .unwrap_or_else(|| tr("登録されていないプロジェクト"))
             .to_owned();
-        let verb = session_verb(session, self.cancellation_pending(session.id));
+        let pending = self.cancellation_pending(session.id);
+        let verb = session_verb(session, pending);
         let mut open_requested = false;
         let mut verb_requested = None;
         let mut close_requested = false;
@@ -1047,53 +881,57 @@ impl OperonApp {
         let row = clickable_card(ui, palette, ("home-row", list, session.id), true, |ui| {
             ui.horizontal(|ui| {
                 // The state is a mark; its word is in the hover (change 287).
-                session_status_icon(ui, palette, status.kind).on_hover_ui(|ui| {
-                    ui.label(&status.label);
-                    ui.label(&status.hint);
-                });
+                session_status_mark(ui, palette, &status);
                 // Right to left first, so the action and the menu keep their
                 // place and the title takes whatever width is left.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let _ = ui
-                        .menu_button(RichText::new(ICON_MORE).size(14.0), |ui| {
-                            if let Some(stop) = verb
-                                .as_ref()
-                                .filter(|verb| matches!(verb.action, SessionVerbAction::Stop))
-                            {
-                                if ui.button(stop.label).clicked() {
-                                    verb_requested = Some(SessionVerbAction::Stop);
-                                    ui.close();
-                                }
+                    let _ = more_menu(ui, |ui| {
+                        if let Some(stop) = verb
+                            .as_ref()
+                            .filter(|verb| matches!(verb.action, SessionVerbAction::Stop))
+                        {
+                            let activity = self.session_activity_for(session.id);
+                            let mut words = RichText::new(stop.label);
+                            if verb_is_loud(stop, &session.status, pending, activity) {
+                                words = words.color(palette.danger);
                             }
-                            if matches!(
-                                session.status,
-                                SessionStatus::Exited | SessionStatus::Failed
-                            ) && ui
-                                .button(if session.status == SessionStatus::Failed {
-                                    tr("残ったターミナルを閉じる")
-                                } else {
-                                    tr("ターミナルを閉じる")
-                                })
-                                .clicked()
-                            {
-                                close_requested = true;
+                            if ui.button(words).clicked() {
+                                verb_requested = Some(SessionVerbAction::Stop);
                                 ui.close();
                             }
-                            if ui.button(tr("セッションを削除")).clicked() {
-                                removal_requested = true;
-                                ui.close();
-                            }
-                            ui.separator();
-                            self.home_session_details(ui, session, &title);
-                        })
-                        .response
-                        .on_hover_text(tr("その他の操作"));
+                        }
+                        if matches!(
+                            session.status,
+                            SessionStatus::Exited | SessionStatus::Failed
+                        ) && ui
+                            .button(if session.status == SessionStatus::Failed {
+                                tr("残ったターミナルを閉じる")
+                            } else {
+                                tr("ターミナルを閉じる")
+                            })
+                            .clicked()
+                        {
+                            close_requested = true;
+                            ui.close();
+                        }
+                        if ui
+                            .button(RichText::new(tr("セッションを削除")).color(palette.danger))
+                            .clicked()
+                        {
+                            removal_requested = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                        self.home_session_details(ui, session, &title);
+                    });
                     match verb
                         .as_ref()
                         .filter(|verb| !matches!(verb.action, SessionVerbAction::Stop))
                     {
                         Some(verb) => {
-                            if verb_button(ui, palette, verb.icon, verb.label, verb.danger)
+                            let room = ui.available_width() - SessionRowRoom::BESIDE_VERB;
+                            let (icon, danger) = (verb.icon, verb.danger);
+                            if verb_button_in(ui, palette, room, icon, verb.label, danger)
                                 .on_hover_text(&verb.hint)
                                 .clicked()
                             {
@@ -1112,39 +950,32 @@ impl OperonApp {
                             .color(palette.text_muted),
                     );
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // A truncated label takes all the width it is offered,
-                        // so each one is offered its share: a long title is cut
-                        // short instead of pushing the agent, project, and
-                        // branch over the time and the action.
-                        let shared = (ui.available_width() - 60.0).max(0.0);
+                        let account = self
+                            .accounts
+                            .account_of_session(session.id)
+                            .and_then(|id| self.accounts.get(id));
+                        // A project's own page is not told its name per row.
+                        let project = (list != "project").then_some(project_name.as_str());
+                        let room = SessionRowRoom::of(ui, session, account, project);
                         capped_label(
                             ui,
-                            shared * 0.5,
+                            room.title,
                             RichText::new(&title).strong().color(palette.text_strong),
                         );
                         agent_chip(ui, &session.agent, 12.0, palette);
-                        if let Some(account) = self
-                            .accounts
-                            .account_of_session(session.id)
-                            .and_then(|id| self.accounts.get(id))
-                        {
-                            account_chip(ui, palette, account, true);
+                        if let Some(account) = account {
+                            account_chip(ui, palette, account, room.account);
                         }
-                        capped_label(
-                            ui,
-                            shared * 0.25,
-                            RichText::new(&project_name)
+                        if let Some(project) = project {
+                            let project = RichText::new(project).size(12.0);
+                            capped_label(ui, room.project, project.color(palette.text_muted));
+                        }
+                        // Last on the line, so it has what the others left.
+                        if let Some(branch) = session.branch.as_ref().filter(|_| room.branch) {
+                            let branch = RichText::new(format!("{ICON_BRANCH} {branch}"))
                                 .size(12.0)
-                                .color(palette.text_muted),
-                        );
-                        if let Some(branch) = &session.branch {
-                            capped_label(
-                                ui,
-                                shared * 0.25,
-                                RichText::new(format!("{ICON_BRANCH} {branch}"))
-                                    .size(12.0)
-                                    .color(palette.branch),
-                            );
+                                .color(palette.branch);
+                            ui.add(egui::Label::new(branch).truncate());
                         }
                     });
                 });
@@ -1164,7 +995,6 @@ impl OperonApp {
         } else if open_requested || row.response.clicked() {
             self.open_session_in_terminal(session.id);
         }
-        ui.add_space(SPACE_XS);
     }
 
     /// What the old card printed under every session, drawn only while the
@@ -1175,17 +1005,12 @@ impl OperonApp {
         if goal != title && !goal.trim().is_empty() {
             ui.label(RichText::new(goal).small().color(palette.text));
         }
-        ui.label(
-            RichText::new(format!("tmux: {}", session.tmux_name))
-                .small()
-                .weak(),
-        );
+        plumbing_row(ui, palette, tr("tmux セッション"), &session.tmux_name);
+        if let Some(branch) = &session.branch {
+            plumbing_row(ui, palette, tr("ブランチ"), branch);
+        }
         if let Some(path) = &session.worktree_path {
-            ui.label(
-                RichText::new(format!("cwd: {}", path.display()))
-                    .small()
-                    .weak(),
-            );
+            plumbing_row(ui, palette, tr("作業フォルダ"), &path.display().to_string());
         }
         if let (Some(provider), Some(native_session_id)) = (
             cli_provider_for_agent(&session.agent),
@@ -1193,25 +1018,19 @@ impl OperonApp {
         ) {
             // The same command the card printed and the resume verb runs,
             // launch options included.
-            ui.label(
-                RichText::new(format!(
-                    "native resume: {}",
-                    resume_command_with_launch_options(
-                        provider,
-                        &session.agent,
-                        &session.agent_command,
-                        native_session_id,
-                    )
-                ))
-                .small()
-                .weak(),
+            plumbing_row(
+                ui,
+                palette,
+                tr("再開コマンド"),
+                &resume_command_with_launch_options(
+                    provider,
+                    &session.agent,
+                    &session.agent_command,
+                    native_session_id,
+                ),
             );
         } else if cli_provider_for_agent(&session.agent).is_some() {
-            ui.label(
-                RichText::new(tr("ネイティブ再開 ID を待っています"))
-                    .small()
-                    .weak(),
-            );
+            ui.label(RichText::new(tr("会話 ID を待っています…")).small().weak());
         }
         if !session.depends_on.is_empty() {
             ui.label(
@@ -1226,11 +1045,11 @@ impl OperonApp {
         if let Some(parent) = blocking_dependency_label(&self.store.sessions, session) {
             ui.label(
                 RichText::new(tf!(
-                    "ブロック中: 前提 “{parent}” が完了していません。",
+                    "ブロック中: 前提「{parent}」が完了していません。",
                     parent = parent
                 ))
                 .small()
-                .color(palette.accent_soft),
+                .color(palette.warning),
             );
         }
     }
@@ -1259,7 +1078,9 @@ impl OperonApp {
             return;
         };
         if self.project_tab == ProjectTab::Files {
-            self.ui_project_detail(ui, &project);
+            // Its tree and its editor scroll by themselves.
+            let mut column = page_column(ui, "project-files");
+            self.ui_project_detail(&mut column, &project);
             return;
         }
         egui::ScrollArea::vertical()
@@ -1268,12 +1089,19 @@ impl OperonApp {
             .show(ui, |ui| {
                 let available = ui.available_width();
                 let width = page_column_width(available);
+                // Read out here: inside the row there is one line's height,
+                // and a pane that fills what is left was drawn at its minimum.
+                let height = ui.available_height();
                 ui.horizontal_top(|ui| {
                     ui.add_space((available - width) / 2.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        self.ui_project_detail(ui, &project);
-                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, height),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(width);
+                            self.ui_project_detail(ui, &project);
+                        },
+                    );
                 });
             });
     }
@@ -1282,7 +1110,7 @@ impl OperonApp {
     /// a first session needs.
     pub(crate) fn ui_first_launch(&mut self, ui: &mut egui::Ui) {
         let palette = self.store.theme.palette();
-        ui.add_space(26.0);
+        ui.add_space(SPACE_XL);
         ui.vertical_centered(|ui| {
             // A build whose bundled mark will not decode draws no mark
             // and keeps its heading: an empty state that cannot say
@@ -1295,7 +1123,7 @@ impl OperonApp {
                 RichText::new(tr("フォルダを選ぶと、その中で AI を起動できます。"))
                     .color(palette.text),
             );
-            ui.add_space(14.0);
+            ui.add_space(SPACE_MD);
             if ui
                 .add_sized(
                     [240.0, CONTROL_HEIGHT],
@@ -1305,7 +1133,7 @@ impl OperonApp {
             {
                 self.choose_project_folder();
             }
-            ui.add_space(4.0);
+            ui.add_space(SPACE_XS);
             if ui
                 .add_sized(
                     [240.0, CONTROL_HEIGHT],
@@ -1315,7 +1143,7 @@ impl OperonApp {
             {
                 self.open_pathless_project_sheet(PathlessProjectTarget::Projects);
             }
-            ui.add_space(4.0);
+            ui.add_space(SPACE_XS);
             if ui
                 .add_sized(
                     [240.0, CONTROL_HEIGHT],
@@ -1325,7 +1153,7 @@ impl OperonApp {
             {
                 self.choose_workspace_folder();
             }
-            ui.add_space(10.0);
+            ui.add_space(SPACE_SM);
             // The chord is read from the keymap, so a rebound key is
             // the key it names.
             let hint = match self.keymap.chord_for("project.add") {
@@ -1337,9 +1165,9 @@ impl OperonApp {
             };
             ui.label(RichText::new(hint).small().color(palette.text_muted));
         });
-        ui.add_space(24.0);
+        ui.add_space(SPACE_XL);
         ui.vertical_centered(|ui| {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            card_frame(palette).show(ui, |ui| {
                 ui.set_min_width(380.0);
                 ui.label(RichText::new(tr("最初のセッションを始める前に")).strong());
                 readiness_row(
@@ -1356,19 +1184,19 @@ impl OperonApp {
                     if self.tools.available_agent_count() > 0 {
                         tr("1 つ以上インストール済み")
                     } else {
-                        tr("Codex・Claude・Antigravity のいずれかが必要です")
+                        tr("Claude Code・Codex・Antigravity・OpenCode・Grok Build のいずれかが必要です")
                     },
                     palette,
                 );
                 if (!self.tools.tmux || self.tools.available_agent_count() == 0)
-                    && ui.button(tr("セットアップ手順を開く")).clicked()
+                    && secondary_button(ui, tr("セットアップ手順を開く")).clicked()
                 {
                     self.open_settings(SettingsSection::Agents);
                 }
                 ui.label(
                     RichText::new(tr("信頼できるフォルダでのみ起動してください。"))
                         .small()
-                        .color(palette.accent_soft),
+                        .color(palette.warning),
                 );
             });
         });
@@ -1378,52 +1206,26 @@ impl OperonApp {
     /// the breadcrumb back to the card list stood: the column is the list.
     pub(crate) fn ui_project_detail(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
-        if quiet_button(ui, palette, tr("ターミナルに戻る")).clicked() {
+        if back_button(ui, palette, tr("ターミナルに戻る")).clicked() {
             self.page = Page::Sessions;
         }
         ui.add_space(SPACE_XS);
         self.ui_project_detail_header(ui, project);
         if self.pending_project_removal == Some(project.id) {
-            card_frame(palette)
-                .stroke(egui::Stroke::new(1.0_f32, palette.danger))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(
-                        RichText::new(tr("このプロジェクトを Operon から削除しますか？"))
-                            .strong()
-                            .color(palette.text_strong),
-                    );
-                    ui.label(
-                        RichText::new(tr(
-                            "記録だけを削除します。ファイル・ブランチ・worktree は残ります。",
-                        ))
-                        .size(12.5)
-                        .color(palette.text_muted),
-                    );
-                    ui.add_space(SPACE_SM);
-                    ui.horizontal(|ui| {
-                        let remove_res = ui.add(
-                            egui::Button::new(
-                                RichText::new(tr("Operon から削除"))
-                                    .color(readable_text_on(palette.danger, palette)),
-                            )
-                            .fill(palette.danger)
-                            .stroke(egui::Stroke::NONE)
-                            .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
-                        );
-                        paint_button_focus(ui, &remove_res, palette);
-                        if remove_res.clicked() {
-                            self.remove_project(project.id);
-                        }
-                        if secondary_button(ui, tr("キャンセル")).clicked() {
-                            self.pending_project_removal = None;
-                        }
-                    });
-                });
+            match delete_question(
+                ui,
+                palette,
+                tr("このプロジェクトを Operon から削除しますか？"),
+                tr("記録だけを削除します。ファイル・ブランチ・worktree は残ります。"),
+                tr("Operon から削除"),
+            ) {
+                Some(true) => self.remove_project(project.id),
+                Some(false) => self.pending_project_removal = None,
+                None => {}
+            }
             ui.add_space(SPACE_MD);
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SPACE_XS;
+        tab_bar(ui, palette, |ui| {
             for tab in ProjectTab::all() {
                 let count = self.project_tab_count(tab, project.id);
                 // Only uncommitted changes ask to be looked at; a worktree or
@@ -1443,7 +1245,6 @@ impl OperonApp {
                 }
             }
         });
-        tab_bar_rule(ui, palette);
         if !project.has_folder() {
             match self.project_tab {
                 ProjectTab::Overview => self.ui_pathless_overview(ui, project),
@@ -1758,58 +1559,27 @@ impl OperonApp {
         self.save_pinned_launch();
     }
 
-    /// One agent on the sheet's single row: its mark, its name, and whether
-    /// this Mac can run it. The whole frame is the button.
+    /// One agent on the sheet's row of choices: its mark, its name, and whether
+    /// this Mac can run it.
     pub(crate) fn ui_agent_choice(&mut self, ui: &mut egui::Ui, agent: &str) {
         let palette = self.store.theme.palette();
-        let selected = self.selected_agent == agent;
-        let available = self.tools.agent_available(agent);
-        let (title, _) = agent_choice_copy(agent);
-        let accent = palette.agent_accent(agent);
-        let (fill, stroke) = if selected {
-            (
-                accent.gamma_multiply(0.18),
-                egui::Stroke::new(1.5_f32, accent),
-            )
-        } else {
-            (palette.card, egui::Stroke::new(1.0_f32, palette.border))
-        };
-        let (dot, dot_color, dot_hint) = if available {
-            (ICON_AVAILABLE, palette.success, tr("この Mac で使用可能"))
+        // Not the × of 「未検出」 in the settings: at the end of a chip that
+        // reads as the button that takes the chip away.
+        let (note, hint) = if self.tools.agent_available(agent) {
+            ((ICON_AVAILABLE, palette.success), tr("この Mac で使用可能"))
         } else {
             (
-                ICON_UNAVAILABLE,
-                palette.accent_soft,
+                (ICON_ATTENTION, palette.warning),
                 tr("未準備（設定で確認）"),
             )
         };
-        launch_menu::wrap_before_choice_chip(ui, title, Some(dot));
-        let response = ui
-            .scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt(("agent-choice", agent))
-                    .sense(egui::Sense::click()),
-                |ui| {
-                    ui.style_mut().interaction.selectable_labels = false;
-                    egui::Frame::new()
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                        .inner_margin(egui::Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                agent_icon(ui, agent, 16.0);
-                                ui.label(RichText::new(title).strong());
-                                ui.label(RichText::new(dot).size(12.0).color(dot_color));
-                            });
-                        });
-                },
-            )
-            .response
-            .on_hover_text(dot_hint)
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if response.clicked() {
+        let mark = agent_icon_texture(ui.ctx(), agent);
+        let (name, _) = agent_choice_copy(agent);
+        let selected = self.selected_agent == agent;
+        if launch_chip(ui, palette, mark, name, Some(note), true, selected)
+            .on_hover_text(hint)
+            .clicked()
+        {
             self.select_agent(agent);
         }
     }
@@ -1837,11 +1607,10 @@ impl OperonApp {
         let switches = agent_flag_options(&self.selected_agent);
         let mode_label = agent_mode_label(&self.selected_agent);
         if !modes.is_empty() {
-            ui.horizontal(|ui| {
-                // The CLI's own word for the setting. "モード" over Codex's
-                // sandbox picker would leave a person guessing which of its two
-                // approval-shaped settings they were looking at.
-                ui.label(mode_label);
+            // The CLI's own word for the setting. "モード" over Codex's
+            // sandbox picker would leave a person guessing which of its two
+            // approval-shaped settings they were looking at.
+            launch_field(ui, mode_label, |ui| {
                 // Through a local and then a setter, rather than straight into
                 // the field: a mode can invalidate a switch that was ticked
                 // while there was no mode, and a `selectable_value` writing the
@@ -1849,13 +1618,13 @@ impl OperonApp {
                 // be unticked, and the launch button enabled over a combination
                 // the CLI will refuse.
                 let mut chosen = self.agent_mode_input.clone();
-                egui::ComboBox::from_id_salt("launch-mode")
+                choice_box("launch-mode")
                     .selected_text(if chosen.is_empty() {
                         tr("既定（CLI に任せる）")
                     } else {
                         &chosen
                     })
-                    .width(200.0)
+                    .width(LAUNCH_FIELD_WIDTH)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut chosen, String::new(), tr("既定（CLI に任せる）"));
                         for mode in modes {
@@ -1866,26 +1635,25 @@ impl OperonApp {
                     self.set_launch_mode(chosen);
                 }
                 if is_dangerous_agent_mode(&self.agent_mode_input) {
-                    ui.label(RichText::new(tr("危険")).small().color(palette.accent_soft));
+                    ui.label(RichText::new(tr("危険")).small().color(palette.warning));
                 }
             });
         }
         if !efforts.is_empty() {
-            ui.horizontal(|ui| {
+            launch_field(ui, tr("推論の深さ"), |ui| {
                 // Straight into the field, unlike the mode above. Effort carries
                 // no exclusivity with any switch and no CLI treats it as
                 // dangerous, so there is nothing for a setter to withdraw. The
                 // next valued option added here should check that of itself
                 // rather than copy whichever neighbour it sits beside.
-                ui.label(tr("推論の深さ"));
                 let mut effort_chosen = self.agent_effort_input.clone();
-                egui::ComboBox::from_id_salt("launch-effort")
+                choice_box("launch-effort")
                     .selected_text(if effort_chosen.is_empty() {
                         tr("既定（CLI に任せる）")
                     } else {
                         &effort_chosen
                     })
-                    .width(200.0)
+                    .width(LAUNCH_FIELD_WIDTH)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut effort_chosen,
@@ -1911,13 +1679,17 @@ impl OperonApp {
             // already written.
             let blocked_by_mode = flag.conflicts_with_mode && !self.agent_mode_input.is_empty();
             let label = if flag.dangerous {
-                RichText::new(tf!("{p0}（危険）", p0 = tr(flag.label))).color(palette.accent_soft)
+                RichText::new(tf!("{p0}（危険）", p0 = tr(flag.label))).color(palette.warning)
             } else {
                 RichText::new(tr(flag.label))
             };
-            let mut response =
-                ui.add_enabled(!blocked_by_mode, egui::Checkbox::new(&mut on, label));
-            response = response.on_hover_text(tr(flag.detail));
+            // Its own words are its name, so the names' column stays empty.
+            let response = launch_field(ui, "", |ui| {
+                choice_mark(ui, palette, |ui| {
+                    ui.add_enabled(!blocked_by_mode, egui::Checkbox::new(&mut on, label))
+                })
+            })
+            .on_hover_text(tr(flag.detail));
             if blocked_by_mode {
                 response.on_disabled_hover_text(tf!(
                     "「{label}」は{p1}の指定と同時に使えません。",
@@ -2004,35 +1776,29 @@ impl OperonApp {
             .filter(|session| session.project_id == project.id)
             .count();
         let changes = match self.git_changes_cache.get(&project.id) {
-            Some(Ok(snapshot)) => snapshot.files.len().to_string(),
-            _ => "—".to_owned(),
+            Some(Ok(snapshot)) => Some(snapshot.files.len()),
+            _ => None,
         };
         let worktrees = match self.worktree_cache.get(&project.id) {
-            Some(Ok(worktrees)) => worktrees.len().to_string(),
-            _ => "—".to_owned(),
+            Some(Ok(worktrees)) => Some(worktrees.len()),
+            _ => None,
         };
-        ui.add_space(SPACE_MD);
-        ui.columns(3, |columns| {
-            overview_tile(
-                &mut columns[0],
-                palette,
-                tr("セッション"),
-                &session_count.to_string(),
-            );
-            overview_tile(&mut columns[1], palette, tr("未コミットの変更"), &changes);
-            overview_tile(&mut columns[2], palette, "worktree", &worktrees);
+        let counts = [
+            (tr("セッション"), Some(session_count)),
+            (tr("未コミットの変更"), changes),
+            (tr("worktree"), worktrees),
+        ];
+        ui.columns(counts.len(), |columns| {
+            for (column, (label, count)) in columns.iter_mut().zip(counts) {
+                number_tile(column, palette, label, count, palette.text_strong);
+            }
         });
         ui.add_space(SPACE_MD);
         if icon_text_button(ui, ICON_ADD, tr("新しいセッション")).clicked() {
             self.open_project_session_setup(project.id);
         }
         ui.add_space(SPACE_LG);
-        ui.label(
-            RichText::new(tr("このプロジェクトのセッション"))
-                .size(15.0)
-                .strong()
-                .color(palette.text_strong),
-        );
+        section_title(ui, palette, tr("このプロジェクトのセッション"));
         ui.add_space(SPACE_SM);
         let mut sessions: Vec<&Session> = self
             .store
@@ -2043,7 +1809,7 @@ impl OperonApp {
         sessions.sort_by_key(|session| std::cmp::Reverse(session.created_at));
         let sessions: Vec<Session> = sessions.into_iter().take(8).cloned().collect();
         if sessions.is_empty() {
-            ui.label(RichText::new(tr("セッションはまだありません。")).weak());
+            empty_state(ui, palette, ICON_SHOW, tr("セッションはまだありません。"));
         }
         for session in &sessions {
             self.home_session_row(ui, session, "project");
@@ -2073,55 +1839,30 @@ impl OperonApp {
                     self.ui_agent_choice(ui, choice);
                 }
             }
-            if secondary_button(ui, tr("別のコマンドを使う")).clicked() {
+            let custom = self.selected_agent == "custom";
+            if launch_chip(
+                ui,
+                palette,
+                None,
+                tr("別のコマンドを使う"),
+                None,
+                true,
+                custom,
+            )
+            .clicked()
+            {
                 self.select_agent("custom");
             }
         });
         if self.launch_sheet_is_git {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(
-                        &mut self.arena_mode_enabled,
-                        tr("複数エージェントで並走（別 worktree で比較）"),
-                    )
-                    .changed()
-                    && self.arena_mode_enabled
-                    && self.arena_agents.len() < 2
-                {
-                    self.arena_agents = arena_candidates()
-                        .filter(|p| self.tools.agent_available(p.agent()))
-                        .collect();
-                }
-                if self.arena_mode_enabled {
-                    for provider in arena_candidates() {
-                        let available = self.tools.agent_available(provider.agent());
-                        let mut selected = available && self.arena_agents.contains(&provider);
-                        if ui
-                            .add_enabled(
-                                available,
-                                egui::Checkbox::new(&mut selected, provider.label()),
-                            )
-                            .changed()
-                        {
-                            if selected {
-                                if !self.arena_agents.contains(&provider) {
-                                    self.arena_agents.push(provider);
-                                }
-                            } else {
-                                self.arena_agents.retain(|p| *p != provider);
-                            }
-                        }
-                    }
-                }
-            });
+            self.ui_launch_arena_row(ui);
         }
         if self.selected_agent == "custom" {
-            ui.horizontal(|ui| {
-                ui.label(tr("起動コマンド（必須）"));
+            launch_field(ui, tr("起動コマンド（必須）"), |ui| {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.custom_command)
-                        .hint_text(tr("例: aider --model ..."))
-                        .desired_width(280.0),
+                        .hint_text(tr("例: aider --model …"))
+                        .desired_width(LAUNCH_FIELD_WIDTH),
                 );
                 if response.lost_focus() {
                     self.persist_recent_agent_settings();
@@ -2132,25 +1873,25 @@ impl OperonApp {
         // than under the optional detail below, because it is the same
         // question as the agent — which CLI, as whom — and because a
         // person with two logins has to answer it every time. It spent
-        // one release folded into 「3. 詳しい設定（任意）」, where a
+        // one release folded into 「詳しい設定（任意）」, where a
         // choice somebody had already made was invisible until they
         // opened a section labelled optional.
         //
-        // Drawn only for the two CLIs that have a variable for it: an
-        // account row for an agent that cannot be pointed anywhere
-        // would be a choice with no effect.
+        // Drawn only for a CLI that can be pointed at an account
+        // (`agent_supports_accounts`): for any other agent the row would be a
+        // choice with no effect.
         self.ui_launch_account_row(ui, palette, project.id);
         // The model, for the same reason: which model runs is part of
         // choosing the agent, not an optional detail (change 373).
         self.ui_launch_model_row(ui, palette);
         ui.add_space(SPACE_MD);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("依頼（任意）"))
-                    .strong()
-                    .color(palette.text_strong),
-            );
-            ui.menu_button(tr("テンプレートを挿入"), |ui| {
+        ui.label(
+            RichText::new(tr("依頼（任意）"))
+                .strong()
+                .color(palette.text_strong),
+        );
+        ui.horizontal_wrapped(|ui| {
+            named_menu(ui, tr("テンプレートを挿入"), |ui| {
                 let mut chosen = None;
                 for t in self.cached_prompt_templates_for(project.folder_path()) {
                     if ui.button(&t.title).clicked() {
@@ -2173,7 +1914,7 @@ impl OperonApp {
                 self.fetch_github_issues(project);
             }
             if project.has_folder() {
-                ui.menu_button(tr("@ コンテキストを挿入"), |ui| {
+                named_menu(ui, tr("@ コンテキストを挿入"), |ui| {
                     let candidates = self.project_context_mentions(project, "");
                     let mut picked = None;
                     for item in &candidates {
@@ -2196,14 +1937,15 @@ impl OperonApp {
         });
         if let Some(issues) = self.cached_github_issues.get(&project.id) {
             if !issues.is_empty() {
-                egui::CollapsingHeader::new(tf!("GitHub Issues ({count})", count = issues.len()))
+                fold(tf!("GitHub Issues ({count})", count = issues.len()))
                     .id_salt("launch-github-issues")
                     .default_open(false)
                     .show(ui, |ui| {
                         for issue in issues.iter().take(10) {
                             ui.horizontal(|ui| {
                                 ui.monospace(format!("#{}", issue.number));
-                                if ui.button(&issue.title).clicked() {
+                                let title = egui::Button::new(&issue.title).truncate();
+                                if ui.add(title).clicked() {
                                     self.session_name_input = format!("issue-{}", issue.number);
                                     self.goal_input = format!(
                                         "Fix #{}: {}\n\n{}",
@@ -2253,46 +1995,45 @@ impl OperonApp {
         ui.add_space(SPACE_MD);
         self.ui_launch_location_row(ui, palette, project);
         ui.add_space(SPACE_SM);
-        egui::CollapsingHeader::new(self.launch_detail_title())
+        fold(self.launch_detail_title())
             .id_salt("launch-detail")
             .default_open(false)
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr("セッション名（任意）"));
+            .show_unindented(ui, |ui| {
+                ui.add_space(SPACE_XS);
+                launch_field(ui, tr("セッション名（任意）"), |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.session_name_input)
                             .hint_text(tr("例: ログイン不具合の修正"))
-                            .desired_width(240.0),
+                            .desired_width(LAUNCH_FIELD_WIDTH),
                     );
                 });
                 self.ui_launch_options(ui, palette);
                 if self.selected_agent != "custom" {
-                    ui.horizontal(|ui| {
-                        ui.label(tr("追加の引数（任意）"));
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.agent_extra_args_input)
-                                .char_limit(LAUNCH_EXTRA_ARGS_MAX_CHARS)
-                                .hint_text(tr("例: --add-dir=../shared --verbose"))
-                                .desired_width(280.0),
-                        );
-                        if response.lost_focus() {
-                            self.persist_recent_agent_settings();
-                        }
+                    launch_field(ui, tr("追加の引数（任意）"), |ui| {
+                        ui.vertical(|ui| {
+                            let response = ui.add(
+                                egui::TextEdit::singleline(&mut self.agent_extra_args_input)
+                                    .char_limit(LAUNCH_EXTRA_ARGS_MAX_CHARS)
+                                    .hint_text(tr("例: --add-dir=../shared --verbose"))
+                                    .desired_width(LAUNCH_FIELD_WIDTH),
+                            );
+                            if response.lost_focus() {
+                                self.persist_recent_agent_settings();
+                            }
+                            ui.label(
+                                RichText::new(tr(
+                                    "チェックした項目の後ろに付けて起動します。値は --name=value の形で書きます。",
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        });
                     });
-                    ui.label(
-                        RichText::new(tr(
-                            "チェックした項目の後ろに付けて起動します。値は --name=value の形で書きます。",
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label(tr("再開する会話 ID（任意）"));
+                    launch_field(ui, tr("再開する会話 ID（任意）"), |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.resume_conversation_input)
                                 .hint_text(tr("空なら新しい会話を始めます"))
-                                .desired_width(280.0),
+                                .desired_width(LAUNCH_FIELD_WIDTH),
                         );
                     });
                 }
@@ -2314,21 +2055,22 @@ impl OperonApp {
                         // The same word the sidebar says for this session.
                         let label = format!(
                             "{} ({})",
-                            session_title(session),
+                            self.shown_title(session),
                             self.status_view(session).label
                         );
                         (session.id, label)
                     })
                     .collect::<Vec<_>>();
-                ui.horizontal(|ui| {
-                    ui.label(tr("ほかのセッションの後に開始"));
+                launch_field(ui, tr("ほかのセッションの後に開始"), |ui| {
                     let selected_label = self
                         .depends_on_input
                         .and_then(|id| dependency_choices.iter().find(|(choice, _)| *choice == id))
                         .map(|(_, label)| label.clone())
                         .unwrap_or_else(|| tr("すぐ開始する（既定）").into());
-                    egui::ComboBox::from_id_salt("depends-on")
+                    choice_box("depends-on")
                         .selected_text(selected_label)
+                        .width(LAUNCH_FIELD_WIDTH)
+                        .truncate()
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut self.depends_on_input,
@@ -2349,8 +2091,8 @@ impl OperonApp {
     }
 
     /// Under the sheet's scroll area: what the launch will do, what stops it,
-    /// and the two ways to start. Returns (launch, terminal only).
-    fn ui_launch_footer(&mut self, ui: &mut egui::Ui, project: &Project) -> (bool, bool) {
+    /// the two ways to start and the way out.
+    fn ui_launch_footer(&mut self, ui: &mut egui::Ui, project: &Project) -> LaunchAnswer {
         let palette = self.store.theme.palette();
         let worktree_mutation_running = self.worktree_mutation_running(project.id);
         // A refusal from `launch_session` is set as the notice, which the
@@ -2358,11 +2100,8 @@ impl OperonApp {
         // Brief success toasts belong in the corner overlay alone.
         if !notice_is_brief(&self.notice, &self.brief_notice) {
             if let Some(notice) = &self.notice {
-                ui.label(
-                    RichText::new(notice.as_str())
-                        .small()
-                        .color(palette.accent_soft),
-                );
+                let (icon, tone) = self.notice_tone(palette);
+                banner(ui, palette, icon, tone, notice);
             }
         }
         let dangerous_mode = launch_needs_acknowledgement(
@@ -2372,33 +2111,31 @@ impl OperonApp {
             &self.custom_command,
             &self.agent_extra_args_input,
         );
-        ui.label(RichText::new(tr("選んだ AI は外部ツールとして実行され、プロジェクトの内容を提供元へ送信することがあります。")).small().weak());
-        if agent_requires_visible_terminal(&self.selected_agent) {
-            ui.label(
-                RichText::new(tr("Claude Code は起動後にアプリ内ターミナルで開きます。"))
-                    .small()
-                    .weak(),
-            );
-        }
+        ui.label(RichText::new(tr("選んだエージェントは外部ツールとして実行され、プロジェクトの内容を提供元へ送信することがあります。")).small().weak());
         if dangerous_mode {
             ui.label(
                 RichText::new(tr(
                     "警告: 確認もサンドボックスもなしに、プロジェクトの外（書類・ダウンロード・デスクトップなど）のファイルも読み書きできます。",
                 ))
                 .small()
-                .color(palette.accent_soft),
+                .color(palette.warning),
             );
             let mut acknowledged = self.launch_acknowledged();
-            if ui
-                .checkbox(&mut acknowledged, tr("理解したうえで起動する"))
-                .changed()
+            if choice_mark(ui, palette, |ui| {
+                ui.checkbox(&mut acknowledged, tr("理解したうえで起動する"))
+            })
+            .changed()
             {
                 self.set_launch_acknowledged(acknowledged);
             }
         }
         // Change 138: the next sheet opens on the pin, whatever this one does.
         let mut pinned = self.recent_agent_settings.pinned.is_some();
-        if ui.checkbox(&mut pinned, tr("この設定を毎回使う")).changed() {
+        if choice_mark(ui, palette, |ui| {
+            ui.checkbox(&mut pinned, tr("この設定を毎回使う"))
+        })
+        .changed()
+        {
             if pinned {
                 self.pin_launch_settings();
             } else {
@@ -2415,7 +2152,7 @@ impl OperonApp {
                 .as_ref()
                 .is_some_and(|pin| pin.agent != self.selected_agent)
             {
-                tr("固定した AI とは別の AI を選んでいます。次回もこの AI で開きます。")
+                tr("固定したエージェントとは別のエージェントを選んでいます。次回もこのエージェントで開きます。")
             } else {
                 tr("固定した設定から変更しています。次回は固定した設定で開きます。")
             };
@@ -2432,20 +2169,29 @@ impl OperonApp {
             let custom_command_ready =
                 self.selected_agent != "custom" || !self.custom_command.trim().is_empty();
             let input_error = self.launch_input_error();
-            let reason = if !custom_command_ready {
-                tr("起動コマンドを入力してください")
-            } else if let Some(error) = &input_error {
-                error.as_str()
+            // First what also holds back 「ターミナルだけ開く」, whose button
+            // has no line of its own.
+            let reason = if worktree_mutation_running {
+                tr("worktree 操作中です。完了後に起動できます。").into()
             } else if !self.tools.tmux {
-                tr("tmux が必要です")
+                tr("tmux が必要です。").into()
+            } else if !custom_command_ready {
+                tr("起動コマンドを入力してください。").into()
+            } else if let Some(error) = input_error {
+                error
             } else if !agent_ready {
-                tr("選んだ AI が見つかりません")
-            } else if worktree_mutation_running {
-                tr("worktree 操作の完了待ち")
+                tr("選んだエージェントが見つかりません。").into()
+            } else if dangerous_mode && !self.launch_acknowledged() {
+                tr("上の確認にチェックを入れてください。").into()
+            } else if let Some(provider) = self.unaccepted_arena_agent() {
+                tf!(
+                    "{p0} の設定に、まだ確認していない危険な項目があります。上で {p0} を選んで確認してください。",
+                    p0 = provider.label()
+                )
             } else {
-                tr("上の確認にチェックを入れてください")
+                String::new()
             };
-            ui.label(RichText::new(reason).small().color(palette.accent_soft));
+            ui.label(RichText::new(reason).small().color(palette.warning));
             if (!self.tools.tmux || !agent_ready)
                 && icon_text_button(ui, ICON_SETTINGS, tr("設定を開く")).clicked()
             {
@@ -2456,47 +2202,49 @@ impl OperonApp {
         if !self.launch_sheet_is_git {
             ui.label(
                 RichText::new(tr(
-                    "Git リポジトリではありません。AI の起動とファイル閲覧は使えます。",
+                    "Git リポジトリではありません。エージェントの起動とファイル閲覧は使えます。",
                 ))
                 .small()
-                .color(palette.accent_soft),
-            );
-        }
-        if worktree_mutation_running {
-            ui.label(
-                RichText::new(tr("worktree 操作中です。完了後に起動できます。"))
-                    .small()
-                    .color(palette.accent_soft),
+                .weak(),
             );
         }
         ui.add_space(SPACE_SM);
-        let mut launch = false;
-        let mut terminal_only = false;
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(self.tools.tmux && !worktree_mutation_running, |ui| {
-                if secondary_button(ui, tr("ターミナルだけ開く")).clicked() {
-                    terminal_only = true;
-                }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = tf!(
-                    "{p0} を起動  ⌘↩",
-                    p0 = agent_choice_copy(&self.selected_agent).0
-                );
-                ui.add_enabled_ui(launch_ready, |ui| {
-                    if primary_button(ui, palette, ICON_START, &label).clicked() {
-                        launch = true;
-                    }
-                });
-            });
-        });
-        (launch, terminal_only)
+        let terminal_ready = self.tools.tmux && !worktree_mutation_running;
+        let label = match self.arena_launch_agents().len() {
+            0 => tf!(
+                "{p0} を起動  ⌘↩",
+                p0 = agent_choice_copy(&self.selected_agent).0
+            ),
+            agents => tf!("{p0} 個のエージェントを起動  ⌘↩", p0 = agents),
+        };
+        let (terminal_only, (launch, cancelled)) = dialog_buttons(
+            ui,
+            |ui| {
+                ui.add_enabled_ui(terminal_ready, |ui| {
+                    quiet_button(ui, palette, tr("ターミナルだけ開く")).clicked()
+                })
+                .inner
+            },
+            |ui| {
+                let launch = ui
+                    .add_enabled_ui(launch_ready, |ui| {
+                        primary_button(ui, palette, ICON_START, &label).clicked()
+                    })
+                    .inner;
+                (launch, secondary_button(ui, tr("キャンセル")).clicked())
+            },
+        );
+        LaunchAnswer {
+            launch,
+            terminal_only,
+            cancelled,
+        }
     }
 
     /// The launch sheet (change 092): the form over whatever page is showing,
-    /// so starting a session never navigates away. Closed by ✕ or Esc; ⌘↩
-    /// presses its button. Drawn before the launch-progress modal, which a
-    /// launch hands over to.
+    /// so starting a session never navigates away. Closed by ✕, 「キャンセル」 or
+    /// Esc; ⌘↩ presses its button. Drawn before the modal of a launch that failed,
+    /// which takes its place.
     pub(crate) fn ui_launch_sheet(&mut self, ctx: &egui::Context) {
         if !self.launch_sheet_shows() {
             return;
@@ -2509,25 +2257,11 @@ impl OperonApp {
             return;
         }
         let palette = self.store.theme.palette();
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("launch-sheet-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                // Takes the click and does nothing: a stray click must not
-                // throw away a request somebody was typing.
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, palette.scrim);
-            });
-        // An open project list takes Esc for itself (change 294).
-        if !self.command_palette_open
-            && !egui::Popup::is_any_open(ctx)
-            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
+        if dialog_escape(ctx, "launch-sheet") {
             self.launch_sheet_open = false;
             return;
         }
-        let command_enter = !self.command_palette_open
+        let command_enter = dialog_in_front(ctx, "launch-sheet")
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let sessions_before = self.store.sessions.len();
         let mut close = false;
@@ -2537,60 +2271,27 @@ impl OperonApp {
                 .as_ref()
                 .is_some_and(|project| self.launch_ready(project));
         let mut terminal_only = false;
-        const WIDTH: f32 = 560.0;
-        egui::Area::new(egui::Id::unique("launch-sheet"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(
-                screen.center().x - WIDTH / 2.0 - 18.0,
-                screen.top() + screen.height() * 0.1,
-            ))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_WINDOW))
-                    .inner_margin(egui::Margin::same(18))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_width(WIDTH);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("新しいセッション"))
-                                    .size(16.0)
-                                    .strong()
-                                    .color(palette.text_strong),
-                            );
-                            if let Some(project) = &project {
-                                pick = self.ui_launch_sheet_project_picker(ui, project);
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if small_icon_button(ui, palette, ICON_CLOSE, tr("閉じる"))
-                                        .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(SPACE_SM);
-                        let Some(project) = &project else {
-                            pick = self.ui_launch_sheet_without_project(ui, palette);
-                            return;
-                        };
-                        terminal_only = egui::ScrollArea::vertical()
-                            .id_salt("launch-sheet-body")
-                            .max_height((screen.height() * 0.8 - 200.0).max(160.0))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| self.ui_launch_form(ui, project))
-                            .inner;
-                        ui.separator();
-                        let (pressed, empty) = self.ui_launch_footer(ui, project);
-                        launch |= pressed;
-                        terminal_only = empty || terminal_only;
-                    });
+        dialog(ctx, palette, "launch-sheet", DIALOG_WIDTH, |ui| {
+            let title = tr("新しいセッション");
+            close = dialog_title(ui, palette, DialogMark::Plain, title, |ui| {
+                if let Some(project) = &project {
+                    pick = self.ui_launch_sheet_project_picker(ui, project);
+                }
             });
+            ui.add_space(SPACE_SM);
+            let Some(project) = &project else {
+                let (picked, cancelled) = self.ui_launch_sheet_without_project(ui, palette);
+                pick = picked;
+                close |= cancelled;
+                return;
+            };
+            terminal_only = dialog_body(ui, f32::INFINITY, |ui| self.ui_launch_form(ui, project));
+            dialog_rule(ui, palette);
+            let answer = self.ui_launch_footer(ui, project);
+            launch |= answer.launch;
+            terminal_only |= answer.terminal_only;
+            close |= answer.cancelled;
+        });
         if close {
             self.launch_sheet_open = false;
             return;
@@ -2605,10 +2306,10 @@ impl OperonApp {
         // Asked again after the form drew: a click in the same frame can have
         // changed the agent or a switch since `launch` was first computed.
         if launch && self.launch_ready(&project) {
-            if self.arena_mode_enabled && parallel_arena_agents(&self.arena_agents).len() >= 2 {
-                self.launch_parallel_arena_sessions(&project);
-            } else {
+            if self.arena_launch_agents().is_empty() {
                 self.launch_session();
+            } else {
+                self.launch_parallel_arena_sessions(&project);
             }
         } else if terminal_only {
             self.launch_empty_session();
@@ -2642,14 +2343,15 @@ impl OperonApp {
         let projects: Vec<(Uuid, String)> = folder_projects(&self.store.projects)
             .map(|project| (project.id, project.name.clone()))
             .collect();
-        egui::CollapsingHeader::new(tr("CLI セッション（過去の会話の検出と復元）"))
+        fold(tr("CLI セッション（過去の会話の検出と復元）"))
             .id_salt("history-cli")
             .default_open(false)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                let find = ui.horizontal_wrapped(|ui| {
                     ui.label(tr("プロジェクト"));
-                    egui::ComboBox::from_id_salt("history-project")
+                    choice_box("history-project")
                         .selected_text(&project.name)
+                        .truncate()
                         .show_ui(ui, |ui| {
                             for (id, name) in &projects {
                                 if ui.selectable_label(*id == project.id, name).clicked()
@@ -2662,7 +2364,17 @@ impl OperonApp {
                                 }
                             }
                         });
+                    let find = tr("ローカル CLI セッションを検出");
+                    let room = button_width(ui, &format!("{ICON_SEARCH}  {find}"));
+                    keep_together(ui, room);
+                    icon_text_button(ui, ICON_SEARCH, find)
+                        .on_hover_text(tr("このプロジェクトのフォルダで会話を探す"))
+                        .clicked()
                 });
+                let find = find.inner;
+                if find {
+                    self.scan_cli_sessions(&project);
+                }
                 self.ui_cli_sessions(ui, &project);
             });
         ui.separator();
@@ -2670,20 +2382,6 @@ impl OperonApp {
 
     pub(crate) fn ui_cli_sessions(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("CLI セッション")).strong());
-            ui.label(
-                RichText::new(tr("Operon の外で見つかったネイティブセッション"))
-                    .small()
-                    .weak(),
-            );
-            if icon_text_button(ui, ICON_SEARCH, tr("ローカル CLI セッションを検出"))
-                .on_hover_text(tr("このプロジェクトのフォルダで会話を探す"))
-                .clicked()
-            {
-                self.scan_cli_sessions(project);
-            }
-        });
         let remembered_count = self
             .store
             .native_session_references
@@ -2735,7 +2433,7 @@ impl OperonApp {
             if !cli_sessions.is_empty() {
                 ui.label(
                     RichText::new(tf!(
-                        "{ICON_RESUME} 元の CLI で再開 · {ICON_RESTORE} コンパクトな Handoff バンドルで別 CLI または新規セッションへ引き継ぎ",
+                        "{ICON_RESUME} 元の CLI で再開 · {ICON_RESTORE} コンパクトな Handoff バンドルで別 CLI または新しいセッションへ引き継ぎ",
                         ICON_RESTORE = ICON_RESTORE,
                         ICON_RESUME = ICON_RESUME
                     ))
@@ -2749,34 +2447,47 @@ impl OperonApp {
                         .desired_width(f32::INFINITY),
                 );
             }
-            for cli_session in cli_sessions.into_iter().take(12) {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(cli_session.provider.label()).small().weak());
-                        ui.label(
-                            RichText::new(cli_session.title.as_deref().unwrap_or(&cli_session.id))
-                                .strong(),
-                        );
-                        ui.label(
-                            RichText::new(relative_time(cli_session.updated_at))
-                                .small()
-                                .weak(),
-                        );
-                        if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示"))
-                            .clicked()
-                        {
-                            let path = cli_session.path.clone();
-                            self.request_system_action(tr("Finder で表示"), move || {
-                                open_path(&path)
-                            });
-                        }
-                        if is_safe_cli_session_id(&cli_session.id)
-                            && icon_button(ui, palette, ICON_RESUME, tr("元の CLI で再開"))
-                                .clicked()
-                        {
-                            self.resume_cli_session(project, &cli_session);
-                        }
-                    });
+            let found = cli_sessions.len();
+            for cli_session in cli_sessions.into_iter().take(CLI_SESSIONS_SHOWN) {
+                wide_card(ui, palette, |ui| {
+                    let (resume, show_file) = title_row(
+                        ui,
+                        |ui| {
+                            let resume = is_safe_cli_session_id(&cli_session.id)
+                                && icon_button(ui, palette, ICON_RESUME, tr("元の CLI で再開"))
+                                    .clicked();
+                            let show_file =
+                                icon_button(ui, palette, ICON_FOLDER_OPEN, tr("Finder で表示"))
+                                    .clicked();
+                            ui.label(
+                                RichText::new(relative_time(cli_session.updated_at))
+                                    .small()
+                                    .weak(),
+                            );
+                            (resume, show_file)
+                        },
+                        |ui| {
+                            ui.label(RichText::new(cli_session.provider.label()).small().weak());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        cli_session.title.as_deref().unwrap_or(&cli_session.id),
+                                    )
+                                    .strong(),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
+                    if show_file {
+                        let path = cli_session.path.clone();
+                        self.request_system_action(tr("Finder で表示"), move || {
+                            reveal_path(&path)
+                        });
+                    }
+                    if resume {
+                        self.resume_cli_session(project, &cli_session);
+                    }
                     // The ID the CLI itself resumes with. A titled card used to
                     // hide it, which left the two conversations a person is
                     // choosing between looking identical — and it is the ID
@@ -2791,14 +2502,14 @@ impl OperonApp {
                             .size(11.5)
                             .color(palette.text_faint),
                         );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&cli_session.id)
-                                    .size(11.5)
-                                    .monospace()
-                                    .color(palette.text_faint),
-                            )
-                            .truncate(),
+                        let copy = CONTROL_HEIGHT_SMALL + ui.spacing().item_spacing.x;
+                        capped_label(
+                            ui,
+                            ui.available_width() - copy,
+                            RichText::new(&cli_session.id)
+                                .size(11.5)
+                                .monospace()
+                                .color(palette.text_faint),
                         );
                         resume_copy_button(ui, palette, cli_session.provider, &cli_session.id);
                     });
@@ -2821,7 +2532,7 @@ impl OperonApp {
                                 .color(palette.text),
                         );
                     }
-                    let target = ui.horizontal(|ui| {
+                    let target = ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(tr("復元先"))
                                 .size(12.0)
@@ -2837,8 +2548,9 @@ impl OperonApp {
                             .unwrap_or_else(|| {
                                 default_handoff_target(cli_session.provider, &self.tools).to_owned()
                             });
-                        egui::ComboBox::from_id_salt(("handoff-target", &cli_session.id))
+                        choice_box(("handoff-target", &cli_session.id))
                             .selected_text(restore_target_label(&target, cli_session.provider))
+                            .truncate()
                             .show_ui(ui, |ui| {
                                 // The CLI this conversation already lives in is
                                 // on the list too: restoring there forks it into
@@ -2855,8 +2567,11 @@ impl OperonApp {
                             });
                         // The picker beside it already names the destination, so
                         // the button says what happens rather than repeating it.
+                        let hand_over = tr("Handoff バンドルで引き継ぐ");
+                        let room = button_width(ui, &format!("{ICON_RESTORE}  {hand_over}"));
+                        keep_together(ui, room);
                         if is_safe_cli_session_id(&cli_session.id)
-                            && icon_text_button(ui, ICON_RESTORE, tr("Handoff バンドルで引き継ぐ"))
+                            && icon_text_button(ui, ICON_RESTORE, hand_over)
                                 .on_hover_text(if target == cli_session.provider.agent() {
                                     tf!(
                                         "同じ {p0} にコンパクトな Handoff バンドルで新しい会話を開始します",
@@ -2879,7 +2594,18 @@ impl OperonApp {
                     self.handoff_target_inputs
                         .insert(cli_session.id.clone(), target);
                 });
-                ui.add_space(4.0);
+                ui.add_space(SPACE_XS);
+            }
+            if found > CLI_SESSIONS_SHOWN {
+                ui.label(
+                    RichText::new(tf!(
+                        "{total} 件のうち新しい {shown} 件を表示しています。",
+                        total = found,
+                        shown = CLI_SESSIONS_SHOWN
+                    ))
+                    .small()
+                    .weak(),
+                );
             }
         } else {
             ui.label(
@@ -2895,7 +2621,7 @@ impl OperonApp {
         let palette = self.store.theme.palette();
         // No heading: the 変更 tab already says this is the project's
         // changes (change 247). The row is the view switch and refresh.
-        ui.horizontal(|ui| {
+        let refresh = refresh_row(ui, palette, |ui| {
             for view in GitView::all() {
                 if ui
                     .selectable_label(self.git_view == view, view.label())
@@ -2904,126 +2630,37 @@ impl OperonApp {
                     self.git_view = view;
                 }
             }
-            if icon_button(ui, palette, ICON_REFRESH, tr("更新")).clicked() {
-                match self.git_view {
-                    GitView::Changes => {
-                        self.request_git_changes(project);
-                        self.request_git_diff(project, self.git_selected_file.clone());
-                    }
-                    GitView::Diff => self.request_git_diff(project, self.git_selected_file.clone()),
-                    GitView::History => self.request_git_history(project),
-                }
-            }
         });
+        if refresh {
+            match self.git_view {
+                GitView::Changes => {
+                    self.request_git_changes(project);
+                    self.request_git_diff(project, self.git_selected_file.clone());
+                }
+                GitView::Diff => self.request_git_diff(project, self.git_selected_file.clone()),
+                GitView::History => self.request_git_history(project),
+            }
+        }
         ui.separator();
         match self.git_view {
             GitView::Changes => {
                 let left_width = 280.0_f32.min((ui.available_width() * 0.4).max(200.0));
+                // Measured out here: inside the row there is one row of height,
+                // and the diff used to stop at its minimum.
+                let height = ui.available_height();
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(left_width, 0.0),
+                        egui::vec2(left_width, height),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(left_width);
-                            if !self.git_changes_cache.contains_key(&project.id) {
-                                self.request_git_changes(project);
-                            }
-                            if self
-                                .background_tasks
-                                .contains(&BackgroundKey::GitChanges(project.id))
-                            {
-                                ui.label(RichText::new(tr("Git の状態を更新しています…")).weak());
-                            }
-                            // Borrowed, not cloned: the list is drawn every frame. What a
-                            // click changes is done after the loop (change 208).
-                            match self.git_changes_cache.get(&project.id) {
-                                Some(Ok(snapshot)) => {
-                                    let mut toggled = None;
-                                    let mut chosen = None;
-                                    let mut opened = None;
-                                    ui.label(RichText::new(tr("変更されたファイル")).strong());
-                                    if snapshot.files.is_empty() {
-                                        ui.label(
-                                            RichText::new(tr("作業ツリーに変更はありません。"))
-                                                .weak(),
-                                        );
-                                    }
-                                    for file in &snapshot.files {
-                                        ui.horizontal(|ui| {
-                                            let mut ticked =
-                                                self.git_staged_files.get(&project.id).is_some_and(
-                                                    |selected| selected.contains(&file.path),
-                                                );
-                                            if ui
-                                                .checkbox(&mut ticked, "")
-                                                .on_hover_text(tr("次のコミットに含めます"))
-                                                .changed()
-                                            {
-                                                toggled = Some((file.path.clone(), ticked));
-                                            }
-                                            let (mark, colour) =
-                                                git_status_badge(&file.status, palette);
-                                            ui.label(RichText::new(mark).size(12.0).color(colour))
-                                                .on_hover_text(git_status_wording(&file.status));
-                                            if ui
-                                                .selectable_label(
-                                                    self.git_selected_file.as_deref()
-                                                        == Some(file.path.as_str()),
-                                                    &file.path,
-                                                )
-                                                .on_hover_text(tr(
-                                                    "このファイルの差分だけを表示します",
-                                                ))
-                                                .clicked()
-                                            {
-                                                chosen = Some(file.path.clone());
-                                            }
-                                            // Reviewing a change is usually the step before
-                                            // editing it, so the file is one click from the
-                                            // editor rather than a hunt through the tree.
-                                            if icon_button(
-                                                ui,
-                                                palette,
-                                                ICON_EDIT,
-                                                tr("エディタで開く"),
-                                            )
-                                            .clicked()
-                                            {
-                                                opened = Some(PathBuf::from(&file.path));
-                                            }
-                                        });
-                                    }
-                                    let has_files = !snapshot.files.is_empty();
-                                    if let Some((path, ticked)) = toggled {
-                                        self.toggle_staged_file(project.id, &path, ticked);
-                                    }
-                                    if let Some(path) = chosen {
-                                        self.git_selected_file = Some(path);
-                                    }
-                                    if let Some(path) = opened {
-                                        self.open_document(project, path);
-                                    }
-                                    if has_files {
-                                        ui.add_space(SPACE_SM);
-                                        self.ui_commit_box(ui, palette, project);
-                                    }
-                                    ui.add_space(SPACE_SM);
-                                    self.ui_push_row(ui, palette, project);
-                                }
-                                Some(Err(error)) => {
-                                    ui.label(tf!(
-                                        "Git の状態を取得できません: {error}",
-                                        error = error
-                                    ));
-                                }
-                                None => {}
-                            }
+                            self.ui_changed_files(ui, palette, project);
                         },
                     );
                     ui.separator();
-                    let right_width = ui.available_width().max(240.0);
+                    let right_width = ui.available_width().max(160.0);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(right_width, 0.0),
+                        egui::vec2(right_width, height),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(right_width);
@@ -3036,7 +2673,7 @@ impl OperonApp {
                 self.ui_git_diff_view(ui, project, palette);
             }
             GitView::History => {
-                ui.label(RichText::new(tr("最近のコミット")).strong());
+                section_title(ui, palette, tr("最近のコミット"));
                 if !self.git_history_cache.contains_key(&project.id) {
                     self.request_git_history(project);
                 }
@@ -3049,11 +2686,130 @@ impl OperonApp {
                 match self.git_history_cache.get(&project.id).cloned() {
                     Some(Ok(history)) => code_block(ui, &history),
                     Some(Err(error)) => {
-                        ui.label(tf!("Git の履歴を取得できません: {error}", error = error));
+                        let words = tf!("Git の履歴を取得できません: {error}", error = error);
+                        banner(ui, palette, ICON_ATTENTION, palette.danger, &words);
                     }
                     None => {}
                 }
             }
+        }
+    }
+
+    /// The left of 変更ファイル: what changed, and under it the commit box and
+    /// the push row. The list scrolls and the two under it do not, so the
+    /// commit button is in reach however many files there are (change 430).
+    fn ui_changed_files(&mut self, ui: &mut egui::Ui, palette: &Palette, project: &Project) {
+        if !self.git_changes_cache.contains_key(&project.id) {
+            self.request_git_changes(project);
+        }
+        if self
+            .background_tasks
+            .contains(&BackgroundKey::GitChanges(project.id))
+        {
+            ui.label(RichText::new(tr("Git の状態を更新しています…")).weak());
+        }
+        // Borrowed, not cloned: the list is drawn every frame. What a click
+        // changes is done after the loop (change 208).
+        match self.git_changes_cache.get(&project.id) {
+            Some(Ok(snapshot)) => {
+                let mut toggled = None;
+                let mut chosen = None;
+                let mut opened = None;
+                // A row, so that it stands level with the diff's beside it.
+                ui.horizontal(|ui| section_title(ui, palette, tr("変更されたファイル")));
+                if snapshot.files.is_empty() {
+                    ui.label(RichText::new(tr("未コミットの変更はありません。")).weak());
+                }
+                // What stands under the list is as tall as it drew last frame:
+                // a failed commit and a long sentence both change it.
+                let under = ui.scope_id().with("git-under-the-files");
+                let reserved: f32 = ui.data(|data| data.get_temp(under)).unwrap_or(0.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("git-changed-files")
+                    .max_height((ui.available_height() - reserved).max(120.0))
+                    .show(ui, |ui| {
+                        for file in &snapshot.files {
+                            ui.horizontal(|ui| {
+                                let mut ticked = self
+                                    .git_staged_files
+                                    .get(&project.id)
+                                    .is_some_and(|selected| selected.contains(&file.path));
+                                if choice_mark(ui, palette, |ui| ui.checkbox(&mut ticked, ""))
+                                    .on_hover_text(tr("次のコミットに含めます"))
+                                    .changed()
+                                {
+                                    toggled = Some((file.path.clone(), ticked));
+                                }
+                                let (mark, colour) = git_status_badge(&file.status, palette);
+                                ui.label(RichText::new(mark).size(12.0).color(colour))
+                                    .on_hover_text(git_status_wording(&file.status));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        // Reviewing a change is usually the step before editing
+                                        // it, so the file is one click from the editor. First,
+                                        // so a long name gives way to it.
+                                        if icon_button(ui, palette, ICON_EDIT, tr("エディタで開く"))
+                                            .clicked()
+                                        {
+                                            opened = Some(PathBuf::from(&file.path));
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                let selected = self.git_selected_file.as_deref()
+                                                    == Some(file.path.as_str());
+                                                let label =
+                                                    path_label(ui, palette, &file.path, selected);
+                                                if ui
+                                                    .add(
+                                                        egui::Button::selectable(selected, label)
+                                                            .truncate(),
+                                                    )
+                                                    .on_hover_text(format!(
+                                                        "{}\n{}",
+                                                        file.path,
+                                                        tr("このファイルの差分だけを表示します")
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    chosen = Some(file.path.clone());
+                                                }
+                                            },
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                    });
+                let has_files = !snapshot.files.is_empty();
+                if let Some((path, ticked)) = toggled {
+                    self.toggle_staged_file(project.id, &path, ticked);
+                }
+                if let Some(path) = chosen {
+                    self.git_selected_file = Some(path);
+                }
+                if let Some(path) = opened {
+                    self.open_document(project, path);
+                }
+                let top = ui.min_rect().bottom();
+                if has_files {
+                    ui.add_space(SPACE_SM);
+                    self.ui_commit_box(ui, palette, project);
+                }
+                ui.add_space(SPACE_SM);
+                self.ui_push_row(ui, palette, project);
+                let drawn = ui.min_rect().bottom() - top;
+                if (drawn - reserved).abs() > 0.5 {
+                    ui.data_mut(|data| data.insert_temp(under, drawn));
+                    ui.ctx().request_repaint();
+                }
+            }
+            Some(Err(error)) => {
+                let words = tf!("Git の状態を取得できません: {error}", error = error);
+                banner(ui, palette, ICON_ATTENTION, palette.danger, &words);
+            }
+            None => {}
         }
     }
 
@@ -3070,50 +2826,58 @@ impl OperonApp {
             .diff_file_cache
             .get(&key)
             .map(|files| (files.len(), diff_totals(files)));
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("作業ツリーの差分")).strong());
-            if let Some((count, (added, removed))) = totals {
-                ui.label(
-                    RichText::new(tf!("{count} ファイル", count = count))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
-                diff_counts(ui, added, removed, palette);
-            }
-            if file.is_some() && ui.button(tr("すべて表示")).clicked() {
-                self.git_selected_file = None;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let reviewing = self
-                    .background_tasks
-                    .contains(&BackgroundKey::AiDiffReview(project.id));
-                if reviewing {
-                    ui.add_enabled(false, egui::Button::new(tr("AIレビュー中…")));
-                } else if ui.button(tr("AIレビュー")).clicked() {
-                    self.request_ai_diff_review(project);
+        let reviewing = self
+            .background_tasks
+            .contains(&BackgroundKey::AiDiffReview(project.id));
+        let review = if reviewing {
+            tr("AI レビュー中…")
+        } else {
+            tr("AI レビュー")
+        };
+        let mut show_all = false;
+        let review = heading_row(
+            ui,
+            palette,
+            tr("未コミットの差分"),
+            &[review],
+            |ui| {
+                if let Some((count, (added, removed))) = totals {
+                    let files = tf!("{count} ファイル", count = count);
+                    keep_together(ui, text_width(ui, &files, 12.0));
+                    ui.label(RichText::new(files).size(12.0).color(palette.text_muted));
+                    diff_counts(ui, added, removed, palette);
                 }
-            });
-        });
+                show_all = file.is_some() && ui.button(tr("すべて表示")).clicked();
+            },
+            |ui| ui.add_enabled(!reviewing, egui::Button::new(review)),
+        );
+        if show_all {
+            self.git_selected_file = None;
+        }
+        if review.clicked() {
+            self.request_ai_diff_review(project);
+        }
         if let Some(review) = self.diff_ai_review.get(&project.id).cloned() {
             ui.add_space(SPACE_XS);
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr("AIコードレビュー評価"))
-                            .strong()
-                            .color(palette.accent),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            wide_card(ui, palette, |ui| {
+                heading_row(
+                    ui,
+                    palette,
+                    tr("AI コードレビュー評価"),
+                    &[tr("コピー"), tr("閉じる")],
+                    |_| {},
+                    |ui| {
                         if ui.button(tr("閉じる")).clicked() {
                             self.diff_ai_review.remove(&project.id);
                         }
                         if ui.button(tr("コピー")).clicked() {
                             ui.ctx().copy_text(review.clone());
-                            self.notice =
-                                Some(tr("AIレビュー結果をクリップボードにコピーしました。").into());
+                            self.notice_briefly(tr(
+                                "AI レビュー結果をクリップボードにコピーしました。",
+                            ));
                         }
-                    });
-                });
+                    },
+                );
                 egui::ScrollArea::vertical()
                     .id_salt("ai_diff_review_scroll")
                     .max_height(140.0)
@@ -3129,20 +2893,17 @@ impl OperonApp {
             ui.label(RichText::new(tr("差分を読み込んでいます…")).weak());
         }
         if let Some(Err(error)) = self.git_diff_cache.get(&key) {
-            ui.label(tf!("Git の差分を取得できません: {error}", error = error));
+            let words = tf!("Git の差分を取得できません: {error}", error = error);
+            banner(ui, palette, ICON_ATTENTION, palette.danger, &words);
             return;
         }
         let mut hunk_action = None;
         if let Some(files) = self.diff_file_cache.get(&key) {
             let files_fp = self.diff_files_fp(&key, files);
-            // The footer takes a row when there is anything to say, so
-            // the pane above it is measured with that row already spent
+            // The footer takes its rows when there is anything to say, so
+            // the pane above it is measured with them already spent
             // rather than being pushed off the bottom by it.
-            let footer = if self.diff_annotations.count(project.id) > 0 {
-                34.0
-            } else {
-                0.0
-            };
+            let footer = self.diff_comment_footer_height(ui, project.id);
             let height = (ui.available_height() - 6.0 - footer).max(160.0);
             if with_diff_files_fp(files, files_fp, || {
                 diff_pane_with_actions(
@@ -3168,25 +2929,37 @@ impl OperonApp {
     pub(crate) fn ui_worktrees(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
         let mutation_running = self.worktree_mutation_running(project.id);
-        ui.horizontal(|ui| {
-            if icon_button(ui, palette, ICON_REFRESH, tr("更新")).clicked() {
-                self.request_worktrees(project);
-            }
+        let refresh = refresh_row(ui, palette, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(tr(
+                        "別ブランチの作業フォルダで、複数のセッションを並行できます。",
+                    ))
+                    .size(12.5)
+                    .color(palette.text_muted),
+                )
+                .truncate(),
+            );
         });
-        ui.label(tr(
-            "別ブランチの作業フォルダで、複数のセッションを並行できます。",
-        ));
+        if refresh {
+            self.request_worktrees(project);
+        }
         ui.horizontal(|ui| {
+            // The field gives way: the button's words are not folded.
+            let label = tr("worktree を作成");
+            let button = button_width(ui, &format!("{ICON_ADD}  {label}"));
+            let room = ui.available_width() - button - 2.0 * ui.spacing().item_spacing.x;
             ui.add(
                 egui::TextEdit::singleline(&mut self.worktree_branch_input)
                     .hint_text(tr("新しいブランチ名（例: feature/my-change）"))
-                    .desired_width(340.0),
+                    .desired_width(room.min(340.0)),
             );
-            if ui
-                .add_enabled(
-                    !mutation_running,
-                    egui::Button::new(tf!("{ICON_ADD} worktree を作成", ICON_ADD = ICON_ADD)),
-                )
+            let create = ui
+                .add_enabled_ui(!mutation_running, |ui| {
+                    icon_text_button(ui, ICON_ADD, label)
+                })
+                .inner;
+            if create
                 .on_disabled_hover_text(tr("worktree 操作の完了待ち"))
                 .clicked()
             {
@@ -3200,7 +2973,7 @@ impl OperonApp {
             .small()
             .weak(),
         );
-        ui.add_space(10.0);
+        ui.add_space(SPACE_SM);
         if !self.worktree_cache.contains_key(&project.id) {
             self.request_worktrees(project);
         }
@@ -3213,124 +2986,154 @@ impl OperonApp {
         match self.worktree_cache.get(&project.id).cloned() {
             Some(Ok(worktrees)) => {
                 for worktree in worktrees {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(if worktree.is_main {
-                                tf!(
-                                    "{ICON_TREE_MAIN} メインの worktree",
-                                    ICON_TREE_MAIN = ICON_TREE_MAIN
-                                )
-                            } else {
-                                tf!(
-                                    "{ICON_TREE_EXTRA} 追加の worktree",
-                                    ICON_TREE_EXTRA = ICON_TREE_EXTRA
-                                )
-                            });
-                            ui.label(
-                                RichText::new(format!(
-                                    "{ICON_BRANCH} {}",
-                                    worktree
-                                        .branch
-                                        .as_deref()
-                                        .unwrap_or(tr("detached HEAD（ブランチ未設定）"))
-                                ))
-                                .strong()
-                                .size(13.5)
-                                .color(palette.branch),
-                            );
-                            if icon_text_button(ui, ICON_ADD, tr("この場所で新規セッション"))
-                                .clicked()
-                            {
-                                // The project first: selecting a different one
-                                // clears the chosen path.
-                                self.open_project_session_setup(project.id);
-                                if worktree.is_main {
-                                    self.session_path_input.clear();
-                                    self.session_path_project = None;
-                                } else {
-                                    self.session_path_input = worktree.path.display().to_string();
-                                    self.session_path_project = Some(project.id);
-                                }
-                            }
-                            if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示"))
-                                .clicked()
-                            {
-                                let path = worktree.path.clone();
-                                self.request_system_action(tr("Finder で表示"), move || {
-                                    reveal_path(&path)
-                                });
-                            }
-                            ui.menu_button(tr("エディタで開く"), |ui| {
-                                for ide in ExternalIde::ALL {
-                                    if ui.button(ide.label()).clicked() {
-                                        self.open_in_external_ide_action(&worktree.path, ide, None);
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            if !worktree.is_main {
-                                if let Some(ref branch) = worktree.branch {
-                                    if ui.button(tr("main にマージ…")).clicked() {
-                                        self.pending_land_worktree = Some((
-                                            project.id,
-                                            worktree.path.clone(),
-                                            branch.clone(),
-                                        ));
-                                    }
-                                }
-                                if ui.button(tr("削除…")).clicked() {
-                                    self.pending_worktree_removal = Some(worktree.path.clone());
-                                }
-                            }
-                        });
-                        ui.monospace(worktree.path.display().to_string());
+                    wide_card(ui, palette, |ui| {
+                        self.ui_worktree_card(ui, palette, project, &worktree);
                     });
-                    ui.add_space(6.0);
                 }
             }
             Some(Err(error)) => {
-                ui.label(tf!("worktree を取得できません: {error}", error = error));
+                let words = tf!("worktree を取得できません: {error}", error = error);
+                banner(ui, palette, ICON_ATTENTION, palette.danger, &words);
             }
             None => {}
         }
         self.ui_setup_prompt(ui, palette);
-        if let Some(path) = self.pending_worktree_removal.clone() {
-            ui.add_space(10.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(
-                    RichText::new(tr("この worktree を削除しますか？"))
+    }
+
+    /// One worktree: which it is and its branch, with what can be done with it
+    /// at the right end — on a line of its own where the card is too narrow for
+    /// both — and its folder.
+    fn ui_worktree_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        project: &Project,
+        worktree: &Worktree,
+    ) {
+        const ONE_LINE_WIDTH: f32 = 900.0;
+        let name = |ui: &mut egui::Ui| {
+            ui.label(if worktree.is_main {
+                tf!(
+                    "{ICON_TREE_MAIN} メインの worktree",
+                    ICON_TREE_MAIN = ICON_TREE_MAIN
+                )
+            } else {
+                tf!(
+                    "{ICON_TREE_EXTRA} 追加の worktree",
+                    ICON_TREE_EXTRA = ICON_TREE_EXTRA
+                )
+            });
+            let branch = worktree
+                .branch
+                .as_deref()
+                .unwrap_or(tr("detached HEAD（ブランチ未設定）"));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{ICON_BRANCH} {branch}"))
                         .strong()
-                        .color(palette.accent_soft),
-                );
-                ui.label(tr(
-                    "未コミットの変更があると Git が拒否します。ブランチは残ります。",
-                ));
-                ui.monospace(path.display().to_string());
-                ui.horizontal(|ui| {
-                    if ui.button(tr("キャンセル")).clicked() {
-                        self.pending_worktree_removal = None;
-                    }
-                    if ui
-                        .button(RichText::new(tr("worktree を削除")).color(palette.danger))
-                        .clicked()
-                    {
-                        self.remove_worktree(project, &path);
-                    }
+                        .size(13.5)
+                        .color(palette.branch),
+                )
+                .truncate(),
+            );
+        };
+        if ui.available_width() >= ONE_LINE_WIDTH {
+            title_row(
+                ui,
+                |ui| self.ui_worktree_actions(ui, palette, project, worktree),
+                name,
+            );
+        } else {
+            ui.horizontal(name);
+            let right = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+            ui.horizontal(|ui| {
+                ui.with_layout(right, |ui| {
+                    self.ui_worktree_actions(ui, palette, project, worktree);
                 });
             });
+        }
+        ui.monospace(friendly_path(&worktree.path));
+        if self.pending_worktree_removal.as_ref() == Some(&worktree.path) {
+            ui.add_space(SPACE_XS);
+            match delete_question(
+                ui,
+                palette,
+                tr("この worktree を削除しますか？"),
+                tr("未コミットの変更があると Git が拒否します。ブランチは残ります。"),
+                tr("worktree を削除"),
+            ) {
+                Some(true) => self.remove_worktree(project, &worktree.path),
+                Some(false) => self.pending_worktree_removal = None,
+                None => {}
+            }
+        }
+    }
+
+    /// 「外部エディタで開く」 with the editors it can be.
+    fn ui_external_editor_menu(&mut self, ui: &mut egui::Ui, path: &Path, line: Option<usize>) {
+        named_menu(ui, tr("外部エディタで開く"), |ui| {
+            for ide in ExternalIde::ALL {
+                if ui.button(ide.label()).clicked() {
+                    self.open_in_external_ide_action(path, ide, line);
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    /// What can be done with a worktree, drawn from the right.
+    fn ui_worktree_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        project: &Project,
+        worktree: &Worktree,
+    ) {
+        if !worktree.is_main {
+            if verb_button(ui, palette, ICON_DELETE, tr("削除…"), true).clicked() {
+                self.pending_worktree_removal = Some(worktree.path.clone());
+            }
+            if let Some(branch) = &worktree.branch {
+                if ui.button(tr("メインラインにマージ…")).clicked() {
+                    self.pending_land_worktree =
+                        Some((project.id, worktree.path.clone(), branch.clone()));
+                }
+            }
+        }
+        self.ui_external_editor_menu(ui, &worktree.path, None);
+        if icon_button(ui, palette, ICON_FOLDER_OPEN, tr("Finder で表示")).clicked() {
+            let path = worktree.path.clone();
+            self.request_system_action(tr("Finder で表示"), move || reveal_path(&path));
+        }
+        if icon_text_button(ui, ICON_ADD, tr("この場所で新しいセッション")).clicked() {
+            // The project first: selecting a different one clears the chosen
+            // path.
+            self.open_project_session_setup(project.id);
+            if worktree.is_main {
+                self.session_path_input.clear();
+                self.session_path_project = None;
+            } else {
+                self.session_path_input = worktree.path.display().to_string();
+                self.session_path_project = Some(project.id);
+            }
         }
     }
 
     pub(crate) fn ui_pull_requests(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("認証済み GitHub CLI 経由")).small().weak());
-            if icon_button(ui, palette, ICON_REFRESH, tr("更新")).clicked() {
-                self.request_pull_requests(project);
-            }
+        let refresh = refresh_row(ui, palette, |ui| {
+            ui.label(
+                RichText::new(tr("認証済み GitHub CLI 経由"))
+                    .size(12.5)
+                    .color(palette.text_muted),
+            );
         });
+        if refresh {
+            self.request_pull_requests(project);
+        }
         if !self.tools.gh {
-            ui.label(tr("GitHub CLI を利用できません。次のコマンドでインストールしてください: brew install gh"));
+            let words = tr("GitHub CLI を利用できません。次のコマンドでインストールしてください: brew install gh");
+            banner(ui, palette, ICON_ATTENTION, palette.warning, words);
             return;
         }
         if !self.pull_request_cache.contains_key(&project.id) {
@@ -3340,66 +3143,74 @@ impl OperonApp {
             .background_tasks
             .contains(&BackgroundKey::PullRequests(project.id))
         {
-            ui.label(RichText::new(tr("プルリクエストを読み込んでいます…")).weak());
+            ui.label(RichText::new(tr("PR を読み込んでいます…")).weak());
         }
         match self.pull_request_cache.get(&project.id).cloned() {
             Some(Ok(pull_requests)) if pull_requests.is_empty() => {
-                ui.label(RichText::new(tr("オープン中のプルリクエストはありません。")).weak());
+                empty_state(
+                    ui,
+                    palette,
+                    ICON_BRANCH,
+                    tr("オープン中の PR はありません。"),
+                );
             }
             Some(Ok(pull_requests)) => {
                 for pull_request in pull_requests {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("#{}", pull_request.number)).strong());
-                            ui.label(&pull_request.title);
-                            if pull_request.is_draft {
-                                ui.label(
-                                    RichText::new(tr("下書き"))
-                                        .size(12.0)
-                                        .color(palette.text_muted),
-                                );
-                            }
-                            if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("ブラウザで開く"))
-                                .clicked()
-                            {
-                                let url = pull_request.url.clone();
-                                self.request_system_action(
-                                    tr("ブラウザで開く"),
-                                    move || open_url(&url),
-                                );
-                            }
-                        });
+                    wide_card(ui, palette, |ui| {
+                        let open = title_row(
+                            ui,
+                            |ui| icon_button(ui, palette, ICON_WEB, tr("ブラウザで開く")),
+                            |ui| {
+                                let number = format!("#{}", pull_request.number);
+                                ui.label(RichText::new(number).strong());
+                                if pull_request.is_draft {
+                                    ui.label(
+                                        RichText::new(tr("下書き"))
+                                            .size(12.0)
+                                            .color(palette.text_muted),
+                                    );
+                                }
+                                ui.add(egui::Label::new(&pull_request.title).truncate());
+                            },
+                        );
+                        if open.clicked() {
+                            let url = pull_request.url.clone();
+                            self.request_system_action(tr("ブラウザで開く"), move || {
+                                open_url(&url)
+                            });
+                        }
                         let checks = summarize_checks(&pull_request.checks);
-                        ui.horizontal(|ui| {
+                        let checks_ink = if failed_checks(&pull_request.checks) > 0 {
+                            palette.danger
+                        } else {
+                            palette.text
+                        };
+                        let review = pull_request.review_decision.as_deref();
+                        let review_ink = if review == Some("CHANGES_REQUESTED") {
+                            palette.warning
+                        } else {
+                            palette.text
+                        };
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(format!(
                                     "{ICON_BRANCH} {}",
                                     pull_request.head_ref_name
                                 ))
-                                .size(12.5)
+                                .size(12.0)
                                 .color(palette.branch),
                             );
-                            ui.label(
-                                RichText::new(tf!(
-                                    "レビュー: {p0} · チェック: {checks}",
-                                    checks = checks,
-                                    p0 = review_decision_label(
-                                        pull_request.review_decision.as_deref()
-                                    )
-                                ))
-                                .size(12.5)
-                                .color(palette.text),
-                            );
+                            let review = tf!("レビュー: {p0}", p0 = review_decision_label(review));
+                            meta_fact(ui, palette, &review, review_ink);
+                            let checks = tf!("チェック: {checks}", checks = checks);
+                            meta_fact(ui, palette, &checks, checks_ink);
                         });
                     });
-                    ui.add_space(6.0);
                 }
             }
             Some(Err(error)) => {
-                ui.label(tf!(
-                    "プルリクエストを読み込めませんでした: {error}",
-                    error = error
-                ));
+                let words = tf!("PR を読み込めませんでした: {error}", error = error);
+                banner(ui, palette, ICON_ATTENTION, palette.danger, &words);
             }
             None => {}
         }
@@ -3410,13 +3221,11 @@ impl OperonApp {
     pub(crate) fn ui_files(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
         // Read the save shortcut here rather than beside the other global keys,
-        // so that ⌘S only means "save" while there is something open to save.
-        if ui.input_mut(|input| {
-            input.consume_shortcut(&egui::KeyboardShortcut::new(
-                egui::Modifiers::COMMAND,
-                egui::Key::S,
-            ))
-        }) {
+        // so that ⌘S only means "save" while there is something open to save,
+        // and no dialog over it.
+        if !self.dialog_is_open()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+        {
             self.save_active_document();
         }
         if !self.file_cache.contains_key(&project.id) {
@@ -3429,11 +3238,12 @@ impl OperonApp {
         // event both of these exist to notice.
         self.watch_active_document(project);
         let height = (ui.available_height() - 6.0).max(240.0);
+        let tree_width = 268.0_f32.min((ui.available_width() * 0.4).max(200.0));
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(268.0, height),
+                egui::vec2(tree_width, height),
                 egui::Layout::top_down(egui::Align::LEFT),
-                |ui| self.ui_file_tree(ui, project, palette, height),
+                |ui| self.ui_file_tree(ui, project, palette),
             );
             ui.separator();
             let width = ui.available_width();
@@ -3450,28 +3260,27 @@ impl OperonApp {
         ui: &mut egui::Ui,
         project: &Project,
         palette: &'static Palette,
-        height: f32,
     ) {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.file_search)
-                    .hint_text(tr("ファイルを絞り込む"))
-                    .desired_width(196.0),
-            );
-            if icon_button(
-                ui,
-                palette,
-                ICON_REFRESH,
-                tr("ファイル一覧と Git の状態を読み直す"),
-            )
-            .clicked()
-            {
-                self.request_files(project);
-                self.invalidate_project_file_views(project.id);
-                self.file_tree_cache = None;
-                self.file_tree_cache_fp = None;
-            }
-        });
+        let reread = title_row(
+            ui,
+            |ui| {
+                let tooltip = tr("ファイル一覧と Git の状態を読み直す");
+                icon_button(ui, palette, ICON_REFRESH, tooltip).clicked()
+            },
+            |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.file_search)
+                        .hint_text(tr("ファイルを絞り込む"))
+                        .desired_width(f32::INFINITY),
+                );
+            },
+        );
+        if reread {
+            self.request_files(project);
+            self.invalidate_project_file_views(project.id);
+            self.file_tree_cache = None;
+            self.file_tree_cache_fp = None;
+        }
         if self
             .background_tasks
             .contains(&BackgroundKey::Files(project.id))
@@ -3487,7 +3296,7 @@ impl OperonApp {
             return;
         };
         if let Some(warning) = file_scan_warning(scan) {
-            ui.label(RichText::new(warning).size(11.5).color(palette.accent_soft));
+            ui.label(RichText::new(warning).size(11.5).color(palette.warning));
         }
         let filter = self.file_search.to_lowercase();
         let stale = match &self.file_tree_cache {
@@ -3535,8 +3344,8 @@ impl OperonApp {
         let expanded = &self.expanded_directories;
         let mut actions = Vec::new();
         egui::ScrollArea::vertical()
+            .id_salt(("project-file-tree", project.id))
             .auto_shrink([false, false])
-            .max_height(height - 44.0)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 file_tree_rows_cached_with_fp(
@@ -3580,29 +3389,17 @@ impl OperonApp {
         palette: &'static Palette,
         height: f32,
     ) {
+        let top = ui.cursor().top();
         if self.page != Page::Sessions {
             self.ui_editor_tabs(ui, project, palette);
         }
         let Some(document) = self.active_document.clone() else {
-            ui.add_space(28.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(ICON_FILE)
-                        .size(28.0)
-                        .color(palette.text_faint),
-                );
-                ui.label(
-                    RichText::new(tr("左のツリーからファイルを開いてください。"))
-                        .color(palette.text_muted),
-                );
-                ui.label(
-                    RichText::new(tr(
-                        "Markdown はプレビュー、変更されたファイルは差分で開けます。",
-                    ))
-                    .size(12.0)
-                    .color(palette.text_faint),
-                );
-            });
+            let message = format!(
+                "{}\n{}",
+                tr("左のツリーからファイルを開いてください。"),
+                tr("Markdown はプレビュー、変更されたファイルは差分で開けます。")
+            );
+            empty_state(ui, palette, ICON_FILE, &message);
             return;
         };
         if document.project != project.id {
@@ -3623,10 +3420,6 @@ impl OperonApp {
         let loading = self
             .background_tasks
             .contains(&BackgroundKey::FileOpen(document.clone()));
-        let saving = self
-            .background_tasks
-            .contains(&BackgroundKey::FileSave(document.clone()));
-        let modified = self.open_documents[index].modified();
         let read_only = self.open_documents[index].read_only.clone();
         let save_error = self.open_documents[index].save_error.clone();
         let external_change = self.open_documents[index].external_change;
@@ -3656,7 +3449,10 @@ impl OperonApp {
         if !project_rooted && matches!(self.editor_view, EditorView::Diff | EditorView::Annotate) {
             self.editor_view = EditorView::Edit;
         }
-        ui.horizontal(|ui| {
+        // The views and the document's actions share a row while there is room
+        // for both; a narrow pane has the actions on the row below.
+        let one_row = ui.available_width() >= EDITOR_BAR_ONE_ROW;
+        ui.horizontal_wrapped(|ui| {
             for view in [
                 EditorView::Edit,
                 EditorView::Preview,
@@ -3697,103 +3493,56 @@ impl OperonApp {
                     }
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("既定のアプリで開く")).clicked()
-                {
-                    let full = self.open_documents[index].absolute();
-                    self.request_system_action(tr("ファイルを開く"), move || {
-                        open_path(&full)
-                    });
-                }
-                ui.menu_button(tr("外部エディタで開く"), |ui| {
-                    let full = self.open_documents[index].absolute();
-                    let line = self.editor_jump_line.or(self.editor_focus_line).or(Some(1));
-                    for ide in ExternalIde::ALL {
-                        if ui.button(ide.label()).clicked() {
-                            self.open_in_external_ide_action(&full, ide, line);
-                            ui.close();
-                        }
-                    }
+            if one_row {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.ui_editor_actions(ui, palette, project.id, index);
                 });
-                if !is_img
-                    && !loading
-                    && read_only.is_none()
-                    && ui.button(tr("エージェントに送る")).clicked()
-                {
-                    self.send_editor_context_to_agent(project.id, index);
-                }
-                if icon_button(
+            }
+        });
+        if !one_row {
+            let right = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+            ui.horizontal(|ui| {
+                ui.with_layout(right, |ui| {
+                    self.ui_editor_actions(ui, palette, project.id, index);
+                });
+            });
+        }
+        if let Some(error) = &save_error {
+            banner(ui, palette, ICON_ATTENTION, palette.danger, error);
+        }
+        // Under the view switch and above the content, as the save error is:
+        // the two are the same kind of statement about the same document, and
+        // when both are true both are shown — the save error first, because it
+        // is about something the person just tried.
+        if external_change {
+            let words = tr(
+                "このファイルはエディタの外で変更されました。保存すると、その変更を上書きします。",
+            );
+            banner_frame(ui, palette, palette.warning, |ui| {
+                notice_row(
                     ui,
                     palette,
-                    ICON_REFRESH,
-                    tr("ディスクから読み直す（編集内容は破棄されます）"),
-                )
-                .clicked()
-                {
-                    self.reload_document(&document);
-                    self.forget_compare_data(project.id, &path.to_string_lossy());
-                    self.invalidate_open_editor_diff(project.id);
-                }
-                if saving {
-                    ui.label(
-                        RichText::new(tr("保存しています…"))
-                            .size(12.0)
-                            .color(palette.text_muted),
-                    );
-                } else if read_only.is_none()
-                    && viewer.is_none()
-                    && ui
-                        .add_enabled(
-                            modified,
-                            egui::Button::new(tf!("{ICON_SAVE}  保存", ICON_SAVE = ICON_SAVE)),
-                        )
-                        .on_hover_text("⌘S")
-                        .clicked()
-                {
-                    self.save_active_document();
-                }
+                    ICON_ATTENTION,
+                    palette.warning,
+                    words,
+                    true,
+                    None,
+                );
+                banner_actions(ui, |ui| {
+                    if secondary_button(ui, tr("読み直す")).clicked() {
+                        self.reload_document(&document);
+                    }
+                    // The diff of the working tree against the last commit,
+                    // which is where the write that raised this bar is — for a
+                    // document rooted at the project. For one rooted in a
+                    // worktree it would be somebody else's file, so the way in
+                    // is not offered at all.
+                    if project_rooted && secondary_button(ui, tr("差分を見る")).clicked() {
+                        self.editor_view = EditorView::Diff;
+                        self.invalidate_open_editor_diff(project.id);
+                    }
+                });
             });
-        });
-        if let Some(error) = &save_error {
-            egui::Frame::group(ui.style())
-                .fill(palette.diff_removed_bg)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(ICON_ATTENTION).color(palette.diff_removed));
-                        ui.label(RichText::new(error).color(palette.text));
-                    });
-                });
-        }
-        // Under the view switch and above the content, in the frame the save
-        // error already uses: the two are the same kind of statement about the
-        // same document, and when both are true both are shown — the save
-        // error first, because it is about something the person just tried.
-        if external_change {
-            egui::Frame::group(ui.style())
-                .fill(palette.card)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(ICON_ATTENTION).color(palette.warning));
-                        ui.label(
-                            RichText::new(tr(
-                                "このファイルはエディタの外で変更されました。保存すると、その変更を上書きします。",
-                            ))
-                            .color(palette.text),
-                        );
-                        if ui.button(tr("読み直す")).clicked() {
-                            self.reload_document(&document);
-                        }
-                        // The diff of the working tree against the last commit,
-                        // which is where the write that raised this bar is —
-                        // for a document rooted at the project. For one rooted
-                        // in a worktree it would be somebody else's file, so
-                        // the way in is not offered at all.
-                        if project_rooted && ui.button(tr("差分を見る")).clicked() {
-                            self.editor_view = EditorView::Diff;
-                            self.invalidate_open_editor_diff(project.id);
-                        }
-                    });
-                });
         }
         if loading {
             ui.label(
@@ -3804,11 +3553,14 @@ impl OperonApp {
             return;
         }
         if let Some(reason) = read_only {
-            ui.add_space(12.0);
+            ui.add_space(SPACE_MD);
             ui.label(RichText::new(reason).color(palette.text_muted));
             return;
         }
-        let remaining = (height - 84.0).max(120.0);
+        // Measured, because the notices above come and go: with one of them
+        // showing, the last lines of the file lay below the pane.
+        let used = ui.cursor().top() - top;
+        let remaining = (height - used - EDITOR_FRAME - SPACE_XS).max(120.0);
         match self.editor_view {
             EditorView::Edit => match viewer {
                 Some(rows) => self.ui_editor_viewer(ui, index, &rows, palette, remaining),
@@ -3819,6 +3571,7 @@ impl OperonApp {
                     self.ui_editor_image_preview(ui, &document, &image_data, palette, remaining);
                 } else {
                     egui::ScrollArea::vertical()
+                        .id_salt(("document-preview", &document))
                         .auto_shrink([false, false])
                         .max_height(remaining)
                         .show(ui, |ui| {
@@ -3838,6 +3591,60 @@ impl OperonApp {
         }
     }
 
+    /// What can be done with the document in front, drawn from the right.
+    fn ui_editor_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &'static Palette,
+        project: Uuid,
+        index: usize,
+    ) {
+        let open = &self.open_documents[index];
+        let (document, full) = (open.id(), open.absolute());
+        let is_img = is_image(&document.path) || open.image_data.is_some();
+        let (modified, read_only) = (open.modified(), open.read_only.is_some());
+        let editable = !read_only && open.viewer.is_none();
+        let loading = BackgroundKey::FileOpen(document.clone());
+        let saving = BackgroundKey::FileSave(document.clone());
+        if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("既定のアプリで開く")).clicked()
+        {
+            let full = full.clone();
+            self.request_system_action(tr("ファイルを開く"), move || open_path(&full));
+        }
+        let line = self.editor_jump_line.or(self.editor_focus_line).or(Some(1));
+        self.ui_external_editor_menu(ui, &full, line);
+        if !is_img
+            && !read_only
+            && !self.background_tasks.contains(&loading)
+            && ui.button(tr("エージェントに送る")).clicked()
+        {
+            self.send_editor_context_to_agent(project, index);
+        }
+        let reload = tr("ディスクから読み直す（編集内容は破棄されます）");
+        if icon_button(ui, palette, ICON_REFRESH, reload).clicked() {
+            self.reload_document(&document);
+            self.forget_compare_data(project, &document.path.to_string_lossy());
+            self.invalidate_open_editor_diff(project);
+        }
+        if self.background_tasks.contains(&saving) {
+            ui.label(
+                RichText::new(tr("保存しています…"))
+                    .size(12.0)
+                    .color(palette.text_muted),
+            );
+        } else if editable
+            && ui
+                .add_enabled(
+                    modified,
+                    egui::Button::new(tf!("{ICON_SAVE}  保存", ICON_SAVE = ICON_SAVE)),
+                )
+                .on_hover_text("⌘S")
+                .clicked()
+        {
+            self.save_active_document();
+        }
+    }
+
     pub(crate) fn ui_editor_image_preview(
         &mut self,
         ui: &mut egui::Ui,
@@ -3847,14 +3654,12 @@ impl OperonApp {
         height: f32,
     ) {
         let Some(texture) = document_image_texture(ui.ctx(), document, &image_data.bytes) else {
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(tr("画像データを読み込めませんでした。"))
-                        .size(13.5)
-                        .color(palette.text_muted),
-                );
-            });
+            empty_state(
+                ui,
+                palette,
+                ICON_FILE,
+                tr("画像データを読み込めませんでした。"),
+            );
             return;
         };
 
@@ -3876,20 +3681,15 @@ impl OperonApp {
             .auto_shrink([false, false])
             .max_height(height)
             .show(ui, |ui| {
-                ui.add_space(8.0);
+                ui.add_space(SPACE_SM);
                 ui.vertical_centered(|ui| {
-                    egui::Frame::default()
-                        .fill(palette.raised)
-                        .stroke(egui::Stroke::new(1.0_f32, palette.border_subtle))
-                        .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
-                        .inner_margin(egui::Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.add(egui::Image::new((
-                                texture.id(),
-                                egui::vec2(display_w, display_h),
-                            )));
-                        });
-                    ui.add_space(8.0);
+                    card_frame(palette).show(ui, |ui| {
+                        ui.add(egui::Image::new((
+                            texture.id(),
+                            egui::vec2(display_w, display_h),
+                        )));
+                    });
+                    ui.add_space(SPACE_SM);
                     let zoom_pct = (scale * 100.0).round() as i32;
                     let size_kb = image_data.bytes.len().div_ceil(1024);
                     ui.label(
@@ -3944,32 +3744,30 @@ impl OperonApp {
         }
         let jump = jump_line
             .map(|line| (rows.row_of_line(text, line) as f32 * cell.y - height / 3.0).max(0.0));
+        let document = self.open_documents[index].id();
         let cache = &mut self.editor_text_layout_cache.viewer;
-        egui::Frame::new()
-            .fill(palette.inset)
-            .stroke(egui::Stroke::new(1.0_f32, palette.border_subtle))
-            .inner_margin(egui::Margin::same(4))
-            .show(ui, |ui| {
-                // Rows sit directly on one another; `show_rows` counts this
-                // spacing into every row's height.
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut area = egui::ScrollArea::both()
-                    .auto_shrink([false, false])
-                    .max_height(height);
-                if let Some(offset) = jump {
-                    area = area.vertical_scroll_offset(offset);
+        editor_frame(palette).show(ui, |ui| {
+            // Rows sit directly on one another; `show_rows` counts this
+            // spacing into every row's height.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut area = egui::ScrollArea::both()
+                .id_salt(("document-text", document))
+                .auto_shrink([false, false])
+                .max_height(height);
+            if let Some(offset) = jump {
+                area = area.vertical_scroll_offset(offset);
+            }
+            area.show_rows(ui, cell.y, rows.len(), |ui, visible| {
+                ui.set_min_width(width);
+                for row in visible {
+                    let Some(layout) = cache.row_mut(rows, text, language, palette, row) else {
+                        break;
+                    };
+                    let galley = layout.galley_for(ui, palette, f32::INFINITY);
+                    ui.add(egui::Label::new(galley).wrap_mode(egui::TextWrapMode::Extend));
                 }
-                area.show_rows(ui, cell.y, rows.len(), |ui, visible| {
-                    ui.set_min_width(width);
-                    for row in visible {
-                        let Some(layout) = cache.row_mut(rows, text, language, palette, row) else {
-                            break;
-                        };
-                        let galley = layout.galley_for(ui, palette, f32::INFINITY);
-                        ui.add(egui::Label::new(galley).wrap_mode(egui::TextWrapMode::Extend));
-                    }
-                });
             });
+        });
     }
 
     /// The editable pane: a gutter of line numbers beside the text itself.
@@ -4002,14 +3800,14 @@ impl OperonApp {
         // column without a layout having to.
         let digits = lines.to_string().len();
         let gutter = cell.x * digits as f32 + 8.0;
-        let _text_width = (widest as f32 * cell.x + 12.0).max(ui.available_width() - gutter - 24.0);
-        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+        let widest = widest as f32 * cell.x + 12.0;
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
             self.editor_text_layout_cache.galley_for(
                 ui,
                 text.as_str(),
                 language,
                 palette,
-                wrap_width,
+                f32::INFINITY,
             )
         };
         // A jump asked for by a click on a stack trace. Spent by this frame, so
@@ -4022,81 +3820,69 @@ impl OperonApp {
         }
         let jump =
             jump_line.map(|line| (line.saturating_sub(1) as f32 * cell.y - height / 3.0).max(0.0));
-        egui::Frame::new()
-            .fill(palette.inset)
-            .stroke(egui::Stroke::new(1.0_f32, palette.border_subtle))
-            .inner_margin(egui::Margin::same(4))
-            .show(ui, |ui| {
-                let mut area = egui::ScrollArea::both()
-                    .auto_shrink([false, false])
-                    .max_height(height);
-                if let Some(offset) = jump {
-                    area = area.vertical_scroll_offset(offset);
-                }
-                area.show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(gutter, cell.y * lines as f32),
-                            egui::Layout::top_down(egui::Align::RIGHT),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(gutter_galley)
-                                        .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                            },
-                        );
-                        ui.add_space(8.0);
-                        let output =
-                            egui::TextEdit::multiline(&mut self.open_documents[index].buffer)
-                                .code_editor()
-                                .frame(egui::Frame::NONE)
-                                .margin(egui::Margin::ZERO)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(lines)
-                                .layouter(&mut layouter)
-                                .show(ui);
-                        if jump.is_none() && output.response.has_focus() {
-                            if let Some(range) = output.cursor_range {
-                                let char_idx = range.primary.index.0;
-                                let buf = &self.open_documents[index].buffer;
-                                let mut h = std::hash::DefaultHasher::new();
-                                std::hash::Hash::hash(buf, &mut h);
-                                let buf_hash = std::hash::Hasher::finish(&h);
-                                let cursor_line =
-                                    if let Some((cached_hash, cached_idx, cached_line)) =
-                                        self.editor_cursor_line_cache
-                                    {
-                                        if cached_hash == buf_hash && cached_idx == char_idx {
-                                            cached_line
-                                        } else {
-                                            let line = buf
-                                                .chars()
-                                                .take(char_idx)
-                                                .filter(|&c| c == '\n')
-                                                .count()
-                                                + 1;
-                                            self.editor_cursor_line_cache =
-                                                Some((buf_hash, char_idx, line));
-                                            line
-                                        }
-                                    } else {
-                                        let line = buf
-                                            .chars()
-                                            .take(char_idx)
-                                            .filter(|&c| c == '\n')
-                                            .count()
+        let document = self.open_documents[index].id();
+        editor_frame(palette).show(ui, |ui| {
+            let mut area = egui::ScrollArea::both()
+                .id_salt(("document-text", document))
+                .auto_shrink([false, false])
+                .max_height(height);
+            if let Some(offset) = jump {
+                area = area.vertical_scroll_offset(offset);
+            }
+            area.show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(gutter, cell.y * lines as f32),
+                        egui::Layout::top_down(egui::Align::RIGHT),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(gutter_galley)
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                        },
+                    );
+                    ui.add_space(SPACE_SM);
+                    let output = egui::TextEdit::multiline(&mut self.open_documents[index].buffer)
+                        .code_editor()
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .desired_width(widest.max(ui.available_width()))
+                        .desired_rows(lines)
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    if jump.is_none() && output.response.has_focus() {
+                        if let Some(range) = output.cursor_range {
+                            let char_idx = range.primary.index.0;
+                            let buf = &self.open_documents[index].buffer;
+                            let mut h = std::hash::DefaultHasher::new();
+                            std::hash::Hash::hash(buf, &mut h);
+                            let buf_hash = std::hash::Hasher::finish(&h);
+                            let cursor_line = if let Some((cached_hash, cached_idx, cached_line)) =
+                                self.editor_cursor_line_cache
+                            {
+                                if cached_hash == buf_hash && cached_idx == char_idx {
+                                    cached_line
+                                } else {
+                                    let line =
+                                        buf.chars().take(char_idx).filter(|&c| c == '\n').count()
                                             + 1;
-                                        self.editor_cursor_line_cache =
-                                            Some((buf_hash, char_idx, line));
-                                        line
-                                    };
-                                self.editor_focus_line = Some(cursor_line);
-                            }
+                                    self.editor_cursor_line_cache =
+                                        Some((buf_hash, char_idx, line));
+                                    line
+                                }
+                            } else {
+                                let line =
+                                    buf.chars().take(char_idx).filter(|&c| c == '\n').count() + 1;
+                                self.editor_cursor_line_cache = Some((buf_hash, char_idx, line));
+                                line
+                            };
+                            self.editor_focus_line = Some(cursor_line);
                         }
-                    });
+                    }
                 });
             });
+        });
     }
 
     /// The tab strip. Tabs are per project, so switching projects does not
@@ -4129,9 +3915,11 @@ impl OperonApp {
         let mut close = None;
         let mut select = None;
         egui::ScrollArea::horizontal()
+            .id_salt(("document-tabs", project.id))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_XS;
                     for (document, modified, saving, branch) in &documents {
                         let active = self.active_document.as_ref() == Some(document);
                         let path = &document.path;
@@ -4139,62 +3927,50 @@ impl OperonApp {
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_else(|| path.display().to_string());
-                        egui::Frame::new()
-                            .fill(if active { palette.raised } else { palette.card })
-                            .stroke(egui::Stroke::new(
-                                1.0_f32,
-                                if active {
-                                    palette.accent
-                                } else {
-                                    palette.border_subtle
-                                },
-                            ))
-                            .inner_margin(egui::Margin::symmetric(8, 4))
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                let label = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{}  {name}", file_tree_icon(&name)))
-                                            .size(12.5)
-                                            .color(if active {
-                                                palette.text_strong
-                                            } else {
-                                                palette.text
-                                            }),
-                                    )
-                                    .sense(egui::Sense::click()),
+                        tab_frame(ui, palette, active, |ui| {
+                            let label = ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{}  {name}", file_tree_icon(&name)))
+                                        .size(12.0)
+                                        .color(if active {
+                                            palette.text_strong
+                                        } else {
+                                            palette.text
+                                        }),
+                                )
+                                .sense(egui::Sense::click()),
+                            );
+                            if label.on_hover_text(document.absolute_display()).clicked() {
+                                select = Some(document.clone());
+                            }
+                            // Which copy this is. Drawn only for a document
+                            // that is not the project's own, so an ordinary
+                            // tab looks exactly as it did.
+                            if let Some(branch) = branch {
+                                ui.label(
+                                    RichText::new(branch).size(11.5).color(palette.text_muted),
                                 );
-                                if label.on_hover_text(document.absolute_display()).clicked() {
-                                    select = Some(document.clone());
-                                }
-                                // Which copy this is. Drawn only for a document
-                                // that is not the project's own, so an ordinary
-                                // tab looks exactly as it did.
-                                if let Some(branch) = branch {
-                                    ui.label(
-                                        RichText::new(branch).size(11.5).color(palette.text_muted),
-                                    );
-                                }
-                                if *saving {
-                                    ui.label(
-                                        RichText::new(ICON_PENDING)
-                                            .size(11.5)
-                                            .color(palette.text_muted),
-                                    );
-                                } else if *modified {
-                                    ui.label(
-                                        RichText::new(ICON_UNSAVED)
-                                            .size(11.5)
-                                            .color(palette.accent_text),
-                                    )
-                                    .on_hover_text(tr("未保存の変更があります"));
-                                }
-                                if small_icon_button(ui, palette, ICON_CLOSE, tr("タブを閉じる"))
-                                    .clicked()
-                                {
-                                    close = Some(document.clone());
-                                }
-                            });
+                            }
+                            if *saving {
+                                ui.label(
+                                    RichText::new(ICON_PENDING)
+                                        .size(11.5)
+                                        .color(palette.text_muted),
+                                );
+                            } else if *modified {
+                                ui.label(
+                                    RichText::new(ICON_UNSAVED)
+                                        .size(11.5)
+                                        .color(palette.accent_text),
+                                )
+                                .on_hover_text(tr("未保存の変更があります"));
+                            }
+                            if small_icon_button(ui, palette, ICON_CLOSE, tr("タブを閉じる"))
+                                .clicked()
+                            {
+                                close = Some(document.clone());
+                            }
+                        });
                     }
                 });
             });
@@ -4221,99 +3997,113 @@ impl OperonApp {
 
     pub(crate) fn ui_skills(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("スキル"))
-                    .size(15.0)
-                    .strong()
-                    .color(palette.text_strong),
-            );
-            if icon_button(ui, palette, ICON_REFRESH, tr("更新")).clicked() {
-                self.request_skills(project);
-            }
+        let refresh = refresh_row(ui, palette, |ui| {
+            section_title(ui, palette, tr("スキル"));
         });
-        ui.label(tr(
-            "プロジェクトと各エージェントのフォルダで見つかった SKILL.md です。",
-        ));
-        if !self.skill_cache.contains_key(&project.id) {
+        if refresh || !self.skill_cache.contains_key(&project.id) {
             self.request_skills(project);
         }
-        if self
+        ui.label(
+            RichText::new(tr("プロジェクトのフォルダで見つかった SKILL.md です。"))
+                .size(12.5)
+                .color(palette.text_muted),
+        );
+        let searching = self
             .background_tasks
             .contains(&BackgroundKey::Skills(project.id))
-        {
-            ui.label(RichText::new(tr("スキルを検索しています…")).weak());
-        }
-        let skills = self.skill_cache.get(&project.id).cloned();
-        if let Some(warning) = skills.as_ref().and_then(file_scan_warning) {
-            ui.label(RichText::new(warning).small().color(palette.accent_soft));
-        }
-        if skills.as_ref().is_some_and(|scan| scan.paths.is_empty()) {
-            ui.label(RichText::new(tr("SKILL.md は見つかりませんでした。")).weak());
-        }
-        for skill in skills.unwrap_or_default().paths {
-            ui.horizontal(|ui| {
-                ui.label(ICON_SKILL);
-                ui.monospace(skill.display().to_string());
-                if icon_button(ui, palette, ICON_SHOW, tr("「ファイル」タブで開く")).clicked()
-                {
-                    self.selected_file = Some(skill);
-                    self.project_tab = ProjectTab::Files;
-                }
-            });
-        }
+            .then(|| tr("スキルを検索しています…"));
+        let found = self.skill_cache.get(&project.id).cloned();
+        self.ui_found_files(
+            ui,
+            project,
+            ICON_SKILL,
+            found,
+            searching,
+            tr("SKILL.md は見つかりませんでした。"),
+        );
     }
 
     pub(crate) fn ui_rules(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("ルールと指示"))
-                    .size(15.0)
-                    .strong()
-                    .color(palette.text_strong),
-            );
-            if icon_button(ui, palette, ICON_REFRESH, tr("更新")).clicked() {
-                self.request_rules(project);
-            }
+        let refresh = refresh_row(ui, palette, |ui| {
+            section_title(ui, palette, tr("ルールと指示"));
         });
-        if !self.rule_cache.contains_key(&project.id) {
+        if refresh || !self.rule_cache.contains_key(&project.id) {
             self.request_rules(project);
         }
-        if self
+        ui.label(
+            RichText::new(tr(
+                "プロジェクトのフォルダで見つかった、AGENTS.md や CLAUDE.md などの指示ファイルです。",
+            ))
+            .size(12.5)
+            .color(palette.text_muted),
+        );
+        let searching = self
             .background_tasks
             .contains(&BackgroundKey::Rules(project.id))
-        {
-            ui.label(RichText::new(tr("指示ファイルを検索しています…")).weak());
+            .then(|| tr("指示ファイルを検索しています…"));
+        let found = self.rule_cache.get(&project.id).cloned();
+        self.ui_found_files(
+            ui,
+            project,
+            ICON_FILE,
+            found,
+            searching,
+            tr("プロジェクトの指示ファイルは見つかりませんでした。"),
+        );
+    }
+
+    /// The files one section of 「スキル」 found, in one card. `searching` is
+    /// said while a scan runs, `nothing` once it came back empty.
+    fn ui_found_files(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        icon: &str,
+        found: Option<FileScanSnapshot>,
+        searching: Option<&str>,
+        nothing: &str,
+    ) {
+        let palette = self.store.theme.palette();
+        if let Some(searching) = searching {
+            ui.label(RichText::new(searching).color(palette.text_muted));
         }
-        let rules = self.rule_cache.get(&project.id).cloned();
-        if let Some(warning) = rules.as_ref().and_then(file_scan_warning) {
-            ui.label(RichText::new(warning).small().color(palette.accent_soft));
+        let Some(found) = found else {
+            return;
+        };
+        if let Some(warning) = file_scan_warning(&found) {
+            banner(ui, palette, ICON_ATTENTION, palette.warning, &warning);
         }
-        if rules.as_ref().is_some_and(|scan| scan.paths.is_empty()) {
-            ui.label(
-                RichText::new(tr("プロジェクトの指示ファイルは見つかりませんでした。")).weak(),
-            );
+        if found.paths.is_empty() {
+            empty_state(ui, palette, icon, nothing);
+            return;
         }
-        for rule in rules.unwrap_or_default().paths {
-            ui.horizontal(|ui| {
-                ui.label("≡");
-                ui.monospace(rule.display().to_string());
-                if icon_button(ui, palette, ICON_SHOW, tr("「ファイル」タブで開く")).clicked()
-                {
-                    self.selected_file = Some(rule);
-                    self.project_tab = ProjectTab::Files;
-                }
-            });
-        }
+        wide_card(ui, palette, |ui| {
+            for path in found.paths {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let open = icon_button(ui, palette, ICON_EDIT, tr("エディタで開く"));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(icon).color(palette.text_muted));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(path.display().to_string()).monospace(),
+                                )
+                                .truncate(),
+                            );
+                        });
+                        if open.clicked() {
+                            self.open_document(project, path);
+                        }
+                    });
+                });
+            }
+        });
     }
 
     fn ui_sessions(&mut self, ui: &mut egui::Ui) {
         let palette = self.store.theme.palette();
-        ui.horizontal(|ui| {
-            if icon_button(ui, palette, ICON_REFRESH, tr("更新")).clicked() {
-                self.request_session_poll();
-            }
+        let refresh = refresh_row(ui, palette, |ui| {
             for (view, label) in [
                 (SessionView::List, tr("プロジェクト別")),
                 (SessionView::Grid, tr("グリッド")),
@@ -4332,26 +4122,34 @@ impl OperonApp {
                     .desired_width(260.0),
             );
         });
-        ui.horizontal(|ui| {
-            ui.label(tr("ローカル履歴"));
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.transcript_search_input)
-                    .hint_text(tr("Codex と Claude の履歴を検索"))
-                    .desired_width(330.0),
-            );
-            let submit =
-                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if icon_text_button(ui, ICON_SEARCH, tr("履歴を検索"))
-                .on_hover_text(tr("ローカル履歴を全文検索"))
-                .clicked()
-                || submit
-            {
-                self.search_local_transcripts();
-            }
-        });
+        if refresh {
+            self.request_session_poll();
+        }
+        let mut submitted = false;
+        let pressed = title_row(
+            ui,
+            |ui| {
+                icon_text_button(ui, ICON_SEARCH, tr("履歴を検索"))
+                    .on_hover_text(tr("ローカル履歴を全文検索"))
+                    .clicked()
+            },
+            |ui| {
+                ui.label(tr("ローカル履歴"));
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.transcript_search_input)
+                        .hint_text(tr("Claude Code と Codex の履歴を検索"))
+                        .desired_width(f32::INFINITY),
+                );
+                submitted =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            },
+        );
+        if pressed || submitted {
+            self.search_local_transcripts();
+        }
         self.ui_indexed_session_matches(ui);
         if !self.transcript_matches.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(SPACE_SM);
             ui.label(
                 RichText::new(if self.knowledge.session_hits.is_empty() {
                     tr("履歴の一致")
@@ -4362,42 +4160,42 @@ impl OperonApp {
             );
             let transcript_matches = self.transcript_matches.clone();
             egui::ScrollArea::vertical()
+                .id_salt("history-transcripts")
                 .max_height(220.0)
                 .show(ui, |ui| {
                     for transcript in &transcript_matches {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&transcript.provider).small().weak());
-                                if let Some(score) = transcript.score {
-                                    if score < 0.999 {
-                                        let pct = (score * 100.0).round() as u64;
-                                        ui.label(RichText::new(format!("({pct}%)")).small().weak());
-                                    }
-                                }
-                                ui.label(
-                                    RichText::new(
-                                        transcript
-                                            .title
-                                            .as_deref()
-                                            .unwrap_or(&transcript.session_id),
-                                    )
-                                    .strong(),
-                                );
-                                if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("Finder で表示"))
-                                    .clicked()
-                                {
-                                    let path = transcript.path.clone();
-                                    self.request_system_action(tr("Finder で表示"), move || {
-                                        open_path(&path)
-                                    });
-                                }
-                            });
+                        wide_card(ui, palette, |ui| {
+                            let title = transcript.title.as_deref();
+                            let show_file = title_row(
+                                ui,
+                                |ui| {
+                                    icon_button(ui, palette, ICON_FOLDER_OPEN, tr("Finder で表示"))
+                                        .clicked()
+                                },
+                                |ui| {
+                                    let score = transcript.score.filter(|score| *score < 0.999);
+                                    match_source(ui, palette, &transcript.provider, score);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(title.unwrap_or(&transcript.session_id))
+                                                .strong(),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                            if show_file {
+                                let path = transcript.path.clone();
+                                self.request_system_action(tr("Finder で表示"), move || {
+                                    reveal_path(&path)
+                                });
+                            }
                             if transcript.title.is_some() {
                                 ui.label(RichText::new(&transcript.session_id).small().weak());
                             }
                             ui.label(&transcript.snippet);
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(SPACE_XS);
                     }
                 });
         } else if self.transcript_search_input.trim().is_empty() {
@@ -4408,23 +4206,26 @@ impl OperonApp {
                 .background_tasks
                 .contains(&BackgroundKey::KnowledgeSessionSearch)
         {
-            ui.add_space(4.0);
+            ui.add_space(SPACE_XS);
             ui.label(RichText::new(tr("履歴を検索しています…")).weak());
         } else if self.transcript_searched.as_deref() == Some(self.transcript_search_input.trim())
             && self.knowledge.session_hits.is_empty()
         {
-            ui.add_space(4.0);
+            ui.add_space(SPACE_XS);
             ui.label(RichText::new(tr("一致する履歴はありませんでした。")).weak());
             if !self.knowledge.model_ready()
                 || self.store.search_engine_mode == SearchEngineMode::Keyword
             {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tr("💡 意味検索を有効にすると表記揺れも検索できます。"))
-                            .small()
-                            .weak(),
+                        RichText::new(format!(
+                            "{ICON_KNOWLEDGE} {}",
+                            tr("意味検索を有効にすると表記揺れも検索できます。")
+                        ))
+                        .small()
+                        .weak(),
                     );
-                    if ui.link(tr("設定で有効化する")).clicked() {
+                    if quiet_button(ui, palette, tr("設定で有効化する")).clicked() {
                         self.open_settings(SettingsSection::Data);
                     }
                 });
@@ -4462,18 +4263,16 @@ impl OperonApp {
             || projects
                 .iter()
                 .any(|project| project.id == session.project_id && has(&project.name))
-            || has(&session_list_title(
-                session,
-                self.session_prompt_turns
-                    .get(&session.id)
-                    .and_then(|turns| turns.first())
-                    .map(|turn| turn.prompt.as_str()),
-            ))
+            || has(&self.shown_title(session))
     }
 
     fn ui_session_grid(&mut self, ui: &mut egui::Ui) {
         let palette = self.store.theme.palette();
-        ui.label(tr("エージェント一覧"));
+        ui.label(
+            RichText::new(tr("プロジェクト別セッション"))
+                .size(12.5)
+                .color(palette.text_muted),
+        );
         let needle = self.session_search_needle();
         let projects = registered_projects(&self.store.projects)
             .cloned()
@@ -4481,10 +4280,15 @@ impl OperonApp {
         let sessions = self.store.sessions.clone();
         let session_names = sessions
             .iter()
-            .map(|session| (session.id, session.name.clone()))
+            .map(|session| (session.id, self.shown_title(session)))
             .collect::<HashMap<_, _>>();
         if projects.is_empty() {
-            ui.label(RichText::new(tr("プロジェクトはまだありません。")).weak());
+            empty_state(
+                ui,
+                palette,
+                ICON_PROJECT,
+                tr("プロジェクトはまだありません。"),
+            );
             return;
         }
         if self.has_session_filters()
@@ -4494,7 +4298,8 @@ impl OperonApp {
         {
             ui.label(RichText::new(tr("一致するセッションはありません。")).weak());
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let area = egui::ScrollArea::vertical().id_salt("history-grid");
+        area.show(ui, |ui| {
             for project in projects {
                 let mut project_sessions = sessions
                     .iter()
@@ -4509,17 +4314,13 @@ impl OperonApp {
                     continue;
                 }
                 project_sessions.sort_by_key(|session| session.created_at);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
+                wide_card(ui, palette, |ui| {
                     ui.horizontal(|ui| {
+                        self.ui_project_mark(ui, palette, &project);
                         // A long name shares this row with two actions and
                         // the path; it cannot claim their space first.
                         let name_width = ui.available_width() * 0.45;
-                        ui.scope(|ui| {
-                            ui.set_max_width(name_width);
-                            ui.add(
-                                egui::Label::new(RichText::new(&project.name).strong()).truncate(),
-                            );
-                        });
+                        capped_label(ui, name_width, RichText::new(&project.name).strong());
                         // Beside the name, ahead of the path: pinned right, the
                         // cards below widen the scroll area past the view and a
                         // later project's ＋ lands off screen; after the path, a
@@ -4530,27 +4331,17 @@ impl OperonApp {
                         }
                         // The path gets the row less room for the glyph after
                         // it, and truncates past that, so a long one cannot
-                        // push 「プロジェクトを開く」 off screen. The button is
-                        // a glyph no wider than a control is tall, plus its
-                        // padding: wider than its 28px minimum, never less.
-                        let glyph_room = CONTROL_HEIGHT
-                            + 2.0 * ui.spacing().button_padding.x
-                            + ui.spacing().item_spacing.x;
-                        ui.scope(|ui| {
-                            ui.set_max_width((ui.available_width() - glyph_room).max(0.0));
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(project.path_summary()).small().weak(),
-                                )
-                                .truncate(),
-                            );
-                        });
-                        if icon_button(ui, palette, ICON_SHOW, tr("プロジェクトを開く")).clicked()
+                        // push 「プロジェクトを開く」 off screen.
+                        let glyph_room = CONTROL_HEIGHT + ui.spacing().item_spacing.x;
+                        let path = RichText::new(project.path_summary()).small().weak();
+                        capped_label(ui, ui.available_width() - glyph_room, path);
+                        if icon_button(ui, palette, ICON_PROJECT, tr("プロジェクトを開く"))
+                            .clicked()
                         {
                             self.open_project_detail(project.id);
                         }
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(SPACE_XS);
                     if project_sessions.is_empty() && !needle.is_empty() {
                         ui.label(
                             RichText::new(tr("一致するセッションはありません。"))
@@ -4558,34 +4349,37 @@ impl OperonApp {
                                 .weak(),
                         );
                     } else if !project_sessions.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            // A frame places itself at the cursor and never
-                            // wraps, and the right-to-left rows inside a card
-                            // fill whatever width it is offered: unbounded, the
-                            // first card took the whole row and the second
-                            // began past the edge, widening the history. The
-                            // row's own height, so a card is not centred in it
-                            // and slipped half a row down.
-                            let row_height = ui.spacing().interact_size.y;
+                        // A frame places itself at the cursor and never wraps,
+                        // and the rows inside a card fill whatever width it is
+                        // offered, so each is offered a card's. Rows from the
+                        // top, so a short card does not hang in the middle of
+                        // a tall one's row; and a card stacks what is in it,
+                        // whatever the row does: laid out as the row is, its
+                        // lines ran beside each other (change 430).
+                        let row =
+                            egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true);
+                        let stacked = egui::Layout::top_down(egui::Align::LEFT);
+                        let card =
+                            egui::vec2(Self::SESSION_GRID_CARD_WIDTH, ui.spacing().interact_size.y);
+                        // One card tall, or the next row starts under the page.
+                        let rows = egui::vec2(ui.available_width(), card.y);
+                        ui.allocate_ui_with_layout(rows, row, |ui| {
                             for session in project_sessions {
-                                ui.allocate_ui(
-                                    egui::vec2(Self::SESSION_GRID_CARD_WIDTH, row_height),
-                                    |ui| {
-                                        self.session_grid_node(ui, &session, &session_names);
-                                    },
-                                );
+                                ui.allocate_ui_with_layout(card, stacked, |ui| {
+                                    self.session_grid_node(ui, &session, &session_names);
+                                });
                             }
                         });
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(SPACE_SM);
             }
         });
     }
 
     /// One card in the 「グリッド」, frame included: its content keeps the 205px
     /// minimum it always had, and as many as fit share a row.
-    pub(crate) const SESSION_GRID_CARD_WIDTH: f32 = 220.0;
+    pub(crate) const SESSION_GRID_CARD_WIDTH: f32 = 235.0;
 
     fn session_grid_node(
         &mut self,
@@ -4597,35 +4391,32 @@ impl OperonApp {
         let status = self.status_view(session);
         let failed_dependency = blocking_dependency_label(&self.store.sessions, session);
         let mut removal_requested = false;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        card_frame(palette).show(ui, |ui| {
             ui.set_min_width(205.0);
-            ui.horizontal(|ui| {
-                status_chip(ui, &status, 13.5, palette);
-                // Laid out from the right first, so a long title truncates
-                // inside the card instead of widening it.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if small_icon_button(ui, palette, ICON_CLOSE, tr("セッションを削除")).clicked()
-                    {
-                        removal_requested = true;
-                    }
-                    agent_chip(ui, &session.agent, 12.0, palette);
-                    if let Some(account) = self
-                        .accounts
-                        .account_of_session(session.id)
-                        .and_then(|id| self.accounts.get(id))
-                    {
-                        account_chip(ui, palette, account, true);
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(session_title(session)).strong())
-                                .truncate(),
-                        );
-                    });
-                });
+            // The title is what a card is looked for by, so it has the first
+            // line; what the session is and does is the second.
+            removal_requested = title_row(
+                ui,
+                |ui| small_icon_button(ui, palette, ICON_DELETE, tr("セッションを削除")).clicked(),
+                |ui| {
+                    let title = RichText::new(self.shown_title(session)).strong();
+                    ui.add(egui::Label::new(title).truncate());
+                },
+            );
+            ui.horizontal_wrapped(|ui| {
+                agent_chip(ui, &session.agent, 12.0, palette);
+                status_chip(ui, &status, 12.5, palette);
+                if let Some(account) = self
+                    .accounts
+                    .account_of_session(session.id)
+                    .and_then(|id| self.accounts.get(id))
+                {
+                    keep_together(ui, AccountChip::Name.width(ui, account));
+                    account_chip(ui, palette, account, AccountChip::Name);
+                }
             });
             if session.depends_on.is_empty() {
-                ui.label(RichText::new(tr("単独で開始します")).small().weak());
+                ui.label(RichText::new(tr("単独で開始します。")).small().weak());
             } else {
                 let parents = session
                     .depends_on
@@ -4644,7 +4435,7 @@ impl OperonApp {
                 ui.label(
                     RichText::new(tf!("{parent} によりブロック中", parent = parent))
                         .small()
-                        .color(palette.accent_soft),
+                        .color(palette.warning),
                 );
             }
             ui.horizontal(|ui| {
@@ -4668,10 +4459,15 @@ impl OperonApp {
                 {
                     self.close_completed_terminal(session.id);
                 }
-                if let Some(verb) = session_verb(session, self.cancellation_pending(session.id)) {
+                let pending = self.cancellation_pending(session.id);
+                if let Some(verb) = session_verb(session, pending) {
+                    let activity = self.session_activity_for(session.id);
+                    let loud = verb_is_loud(&verb, &session.status, pending, activity);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let response = verb_button(ui, palette, verb.icon, verb.label, verb.danger)
-                            .on_hover_text(verb.hint);
+                        let room = ui.available_width();
+                        let response =
+                            verb_button_in(ui, palette, room, verb.icon, verb.label, loud)
+                                .on_hover_text(verb.hint);
                         if response.clicked() {
                             match verb.action {
                                 SessionVerbAction::Stop => self.stop_session(session.id),
@@ -4691,7 +4487,7 @@ impl OperonApp {
         }
     }
 
-    /// Settings as a list of five sections and the chosen one beside it
+    /// Settings as a list of six sections and the chosen one beside it
     /// (change 094). It was one page, and a person scrolled past the fonts to
     /// find the tool that was missing.
     pub(crate) fn ui_settings(&mut self, ui: &mut egui::Ui) {
@@ -4707,37 +4503,46 @@ impl OperonApp {
                 );
                 ui.add_space(SPACE_SM);
                 for section in SettingsSection::all() {
-                    ui.horizontal(|ui| {
-                        let chosen = self.settings_section == section;
-                        if nav_tab(ui, palette, "", section.label(), chosen).clicked() {
-                            self.settings_section = section;
-                        }
-                        if section == SettingsSection::Agents {
-                            let (word, ink) = if ready {
-                                (tr("準備完了"), palette.success)
-                            } else {
-                                (tr("要対応"), palette.accent_soft)
-                            };
-                            ui.label(RichText::new(word).size(12.0).color(ink));
-                        }
+                    let chosen = self.settings_section == section;
+                    let note = (section == SettingsSection::Agents).then_some(if ready {
+                        (tr("準備完了"), palette.success)
+                    } else {
+                        (tr("要対応"), palette.warning)
                     });
+                    if nav_row(ui, palette, section.label(), note, chosen).clicked() {
+                        self.settings_section = section;
+                    }
                 }
             });
             ui.add_space(SPACE_LG);
             ui.vertical(|ui| {
                 let section = self.settings_section;
+                let mut open_keymap = false;
                 page_header(
                     ui,
                     palette,
                     section.label(),
                     Some(section.summary()),
-                    |_| {},
+                    |ui| {
+                        // The list of chords is long; what changes it stands
+                        // over it, not under its last line.
+                        open_keymap = section == SettingsSection::Keys
+                            && icon_text_button(
+                                ui,
+                                ICON_FOLDER_OPEN,
+                                tr("キー割り当てファイルを開く"),
+                            )
+                            .clicked();
+                    },
                 );
+                if open_keymap {
+                    self.open_keymap_file();
+                }
                 match section {
                     SettingsSection::Appearance => self.ui_settings_appearance(ui, palette),
                     SettingsSection::Agents => self.ui_settings_agents(ui, palette),
                     SettingsSection::Notifications => self.ui_settings_notifications(ui, palette),
-                    SettingsSection::Data => self.ui_settings_data(ui),
+                    SettingsSection::Data => self.ui_settings_data(ui, palette),
                     SettingsSection::Keys => self.ui_settings_keys(ui, palette),
                     SettingsSection::Remote => self.ui_settings_remote(ui, palette),
                 }
@@ -4746,93 +4551,101 @@ impl OperonApp {
     }
 
     fn ui_settings_appearance(&mut self, ui: &mut egui::Ui, palette: &Palette) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        wide_card(ui, palette, |ui| {
             let previous_theme = self.store.theme;
-            let mut theme_changed = false;
-            ui.horizontal(|ui| {
-                ui.label(tr("テーマ"));
-                egui::ComboBox::from_id_salt("app-theme")
-                    .selected_text(self.store.theme.label())
-                    .show_ui(ui, |ui| {
+            setting_row(ui, palette, tr("テーマ"), previous_theme.detail(), |ui| {
+                setting_choice(
+                    ui,
+                    "app-theme",
+                    APPEARANCE_CHOICE_W,
+                    previous_theme.label(),
+                    |ui| {
                         for theme in AppTheme::all() {
-                            theme_changed |= ui
-                                .selectable_value(&mut self.store.theme, theme, theme.label())
-                                .changed();
+                            ui.selectable_value(&mut self.store.theme, theme, theme.label());
                         }
-                    });
-                theme_swatches(ui, self.store.theme.palette());
+                    },
+                );
+                // The words come first: beside the colours a narrow window
+                // left them a column of four characters.
+                if ui.available_width() > 400.0 {
+                    theme_swatches(ui, self.store.theme.palette());
+                }
             });
-            ui.label(
-                RichText::new(self.store.theme.detail())
-                    .small()
-                    .color(palette.text_muted),
-            );
-            if theme_changed && !self.persist() {
+            if self.store.theme != previous_theme && !self.persist() {
                 self.store.theme = previous_theme;
             }
 
             let previous_terminal_font = self.store.terminal_font;
-            let mut font_changed = false;
-            ui.horizontal(|ui| {
-                ui.label(tr("ターミナルとコードのフォント"));
-                egui::ComboBox::from_id_salt("terminal-font")
-                    .selected_text(self.store.terminal_font.label())
-                    .show_ui(ui, |ui| {
-                        for font in [
-                            TerminalFont::SarasaMonoJ,
-                            TerminalFont::SarasaMonoK,
-                            TerminalFont::SarasaTermJ,
-                            TerminalFont::SarasaFixedJ,
-                        ] {
-                            font_changed |= ui
-                                .selectable_value(&mut self.store.terminal_font, font, font.label())
-                                .changed();
-                        }
-                    });
-            });
             // Every Sarasa face is 1:2, so the cell rule belongs to the picker
             // rather than to each of the four entries in it.
-            ui.label(
-                RichText::new(tf!(
-                    "{p0} · ASCII は 1 セル、日本語／韓国語は 2 セル",
-                    p0 = self.store.terminal_font.detail()
-                ))
-                .small()
-                .weak(),
+            let cells = tf!(
+                "{p0} · ASCII は 1 セル、日本語／韓国語は 2 セル",
+                p0 = previous_terminal_font.detail()
             );
-            if font_changed && !self.persist() {
+            setting_row(
+                ui,
+                palette,
+                tr("ターミナルとコードのフォント"),
+                &cells,
+                |ui| {
+                    setting_choice(
+                        ui,
+                        "terminal-font",
+                        APPEARANCE_CHOICE_W,
+                        previous_terminal_font.label(),
+                        |ui| {
+                            for font in [
+                                TerminalFont::SarasaMonoJ,
+                                TerminalFont::SarasaMonoK,
+                                TerminalFont::SarasaTermJ,
+                                TerminalFont::SarasaFixedJ,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.store.terminal_font,
+                                    font,
+                                    font.label(),
+                                );
+                            }
+                        },
+                    );
+                },
+            );
+            if self.store.terminal_font != previous_terminal_font && !self.persist() {
                 self.store.terminal_font = previous_terminal_font;
             }
 
             let previous_language = self.store.language;
-            let mut language_changed = false;
-            ui.horizontal(|ui| {
-                ui.label(tr("言語"));
-                egui::ComboBox::from_id_salt("app-language")
-                    .selected_text(self.store.language.native_label())
-                    .show_ui(ui, |ui| {
-                        for language in Language::all() {
-                            language_changed |= ui
-                                .selectable_value(
+            // Not a description of the choice, as the rows above have: a
+            // language's name says all of it, and it is in the button.
+            setting_row(
+                ui,
+                palette,
+                tr("言語"),
+                tr("画面と通知に使う言語"),
+                |ui| {
+                    setting_choice(
+                        ui,
+                        "app-language",
+                        APPEARANCE_CHOICE_W,
+                        previous_language.native_label(),
+                        |ui| {
+                            for language in Language::all() {
+                                ui.selectable_value(
                                     &mut self.store.language,
                                     language,
                                     language.native_label(),
-                                )
-                                .changed();
-                            if language_changed && language != previous_language {
-                                set_active_language(language);
+                                );
                             }
-                        }
-                    });
-            });
-            ui.label(
-                RichText::new(self.store.language.detail())
-                    .small()
-                    .color(palette.text_muted),
+                        },
+                    );
+                },
             );
-            if language_changed && !self.persist() {
-                self.store.language = previous_language;
-                set_active_language(previous_language);
+            if self.store.language != previous_language {
+                set_active_language(self.store.language);
+                if !self.persist() {
+                    self.store.language = previous_language;
+                    set_active_language(previous_language);
+                }
             }
         });
     }
@@ -4856,37 +4669,32 @@ impl OperonApp {
         .filter(|present| *present)
         .count();
         let mut open_setup: Option<(&'static str, &'static str)> = None;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("ツール")).strong());
-                ui.label(
-                    RichText::new(tf!("{p0}/8 使用可能", p0 = present))
-                        .size(12.5)
-                        .color(if present == 8 {
-                            palette.success
-                        } else {
-                            palette.accent_soft
-                        }),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_text_button(ui, ICON_REFRESH, tr("ツールを再確認"))
+        wide_card(ui, palette, |ui| {
+            let check = title_row(
+                ui,
+                |ui| {
+                    icon_text_button(ui, ICON_REFRESH, tr("ツールを再確認"))
                         .on_hover_text(tr("PATH を再確認"))
                         .clicked()
-                    {
-                        self.request_tool_status();
-                    }
-                });
-            });
+                },
+                |ui| {
+                    section_title(ui, palette, tr("ツール"));
+                    ui.label(
+                        RichText::new(tf!("{p0}/8 使用可能", p0 = present))
+                            .size(12.5)
+                            .color(if present == 8 {
+                                palette.success
+                            } else {
+                                palette.text_muted
+                            }),
+                    );
+                },
+            );
+            if check {
+                self.request_tool_status();
+            }
+            ui.add_space(SPACE_XS);
             for (agent, label, available, setup) in [
-                (
-                    "codex",
-                    "Codex CLI",
-                    tools.codex,
-                    (
-                        tr("Codex のセットアップを開く"),
-                        "https://developers.openai.com/codex/cli/",
-                    ),
-                ),
                 (
                     "claude",
                     "Claude Code",
@@ -4897,8 +4705,17 @@ impl OperonApp {
                     ),
                 ),
                 (
+                    "codex",
+                    "Codex CLI",
+                    tools.codex,
+                    (
+                        tr("Codex のセットアップを開く"),
+                        "https://developers.openai.com/codex/cli/",
+                    ),
+                ),
+                (
                     "gemini",
-                    "Antigravity CLI (agy)",
+                    "Antigravity CLI",
                     tools.antigravity,
                     (
                         tr("Antigravity のセットアップを開く"),
@@ -4916,7 +4733,7 @@ impl OperonApp {
                 ),
                 (
                     "grok",
-                    "Grok Build (grok)",
+                    "Grok Build",
                     tools.grok,
                     (
                         tr("Grok Build のセットアップを開く"),
@@ -4947,57 +4764,46 @@ impl OperonApp {
                     tr("コーディングエージェント"),
                     palette,
                     |ui| {
-                        // Drawn right to left, beside the verdict.
                         if !available && secondary_button(ui, tr("導入手順")).clicked() {
                             open_setup = Some(setup);
                         }
+                    },
+                    |ui| {
                         if let Some(count) = accounts {
-                            ui.label(
-                                RichText::new(tf!("アカウント {p0}", p0 = count))
-                                    .size(12.0)
-                                    .color(palette.text_muted),
-                            );
+                            let accounts = tf!("アカウント {p0}", p0 = count);
+                            meta_fact(ui, palette, &accounts, palette.text_muted);
                         }
-                        if let Some(install) = hook {
-                            match &install.statusline_state {
-                                StatusLineInstallState::Installed => {
-                                    ui.label(
-                                        RichText::new(tr("StatusLine 導入済み"))
-                                            .size(11.5)
-                                            .color(palette.success),
-                                    );
-                                }
-                                StatusLineInstallState::Wrapped(cmd) => {
-                                    ui.label(
-                                        RichText::new(tr("StatusLine ラップ中"))
-                                            .size(11.5)
-                                            .color(palette.success),
-                                    )
-                                    .on_hover_text(cmd);
-                                }
-                                StatusLineInstallState::UserOwned(cmd) => {
-                                    ui.label(
-                                        RichText::new(tr("StatusLine 既存保持"))
-                                            .size(11.5)
-                                            .color(palette.text_muted),
-                                    )
-                                    .on_hover_text(cmd);
-                                }
-                                StatusLineInstallState::BuiltinOnly => {
-                                    ui.label(
-                                        RichText::new(tr("StatusLine 設定済み"))
-                                            .size(11.5)
-                                            .color(palette.success),
-                                    );
-                                }
-                                StatusLineInstallState::Off => {}
+                        let Some(install) = hook else {
+                            return;
+                        };
+                        hook_cell(ui, &install.state, palette);
+                        let (green, muted) = (palette.success, palette.text_muted);
+                        let statusline = match &install.statusline_state {
+                            StatusLineInstallState::Installed => {
+                                Some((tr("StatusLine 導入済み"), green, None))
                             }
-                            hook_cell(ui, &install.state, palette);
-                            // Where the install skipped a registered folder
-                            // that is gone, beside the verdict it qualifies.
-                            for notice in &install.missing_accounts {
-                                ui.label(RichText::new(notice).size(12.0).color(palette.warning));
+                            StatusLineInstallState::Wrapped(command) => {
+                                Some((tr("StatusLine ラップ中"), green, Some(command)))
                             }
+                            StatusLineInstallState::UserOwned(command) => {
+                                Some((tr("StatusLine 既存保持"), muted, Some(command)))
+                            }
+                            StatusLineInstallState::BuiltinOnly => {
+                                Some((tr("StatusLine 設定済み"), green, None))
+                            }
+                            StatusLineInstallState::Off => None,
+                        };
+                        if let Some((word, ink, command)) = statusline {
+                            let fact = meta_fact(ui, palette, word, ink);
+                            if let Some(command) = command {
+                                fact.on_hover_text(command);
+                            }
+                        }
+                        // Where the install skipped a registered folder that
+                        // is gone, under the verdict it qualifies.
+                        for notice in &install.missing_accounts {
+                            ui.end_row();
+                            ui.label(RichText::new(notice).size(12.0).color(palette.warning));
                         }
                     },
                 );
@@ -5014,6 +4820,7 @@ impl OperonApp {
                         ui.monospace("brew install tmux");
                     }
                 },
+                |_| {},
             );
             tool_status_row(
                 ui,
@@ -5023,229 +4830,259 @@ impl OperonApp {
                 tr("worktree・変更内容・履歴の表示"),
                 palette,
                 |_| {},
+                |_| {},
             );
             tool_status_row(
                 ui,
                 None,
                 "GitHub CLI",
                 tools.gh,
-                tr("任意: プルリクエストの詳細"),
+                tr("任意: PR の詳細"),
                 palette,
+                |ui| {
+                    if !tools.gh {
+                        ui.monospace("brew install gh");
+                    }
+                },
                 |_| {},
             );
+            if !tools.tmux || tools.available_agent_count() == 0 {
+                ui.add_space(SPACE_XS);
+                ui.label(
+                    RichText::new(
+                        tr("Finder から起動したアプリは Homebrew・~/.local/bin・~/.cargo/bin も参照します。"),
+                    )
+                    .small()
+                    .color(palette.text_muted),
+                );
+            }
         });
         if let Some((label, url)) = open_setup {
             self.request_system_action(label, move || open_url(url));
         }
-        if !tools.tmux || tools.available_agent_count() == 0 {
-            ui.label(
-                RichText::new(
-                    tr("Finder から起動したアプリは Homebrew・~/.local/bin・~/.cargo/bin も参照します。"),
-                )
-                .small()
-                .weak(),
-            );
-        }
         ui.add_space(SPACE_MD);
         self.ui_agent_accounts(ui, palette);
-        ui.add_space(SPACE_LG);
+        ui.add_space(SPACE_MD);
         self.ui_hooks_setup_card(ui, palette, &tools);
     }
 
     fn ui_settings_notifications(&mut self, ui: &mut egui::Ui, palette: &Palette) {
-        let previous_notifications_enabled = self.store.notifications_enabled;
-        if ui
-            .checkbox(
-                &mut self.store.notifications_enabled,
-                tr("ターンの完了・入力待ち・終了を通知する"),
-            )
+        wide_card(ui, palette, |ui| {
+            let previous_notifications_enabled = self.store.notifications_enabled;
+            if choice_mark(ui, palette, |ui| {
+                ui.checkbox(
+                    &mut self.store.notifications_enabled,
+                    tr("ターンの完了・入力待ち・終了を通知する"),
+                )
+            })
             .changed()
-        {
-            if !self.persist() {
-                self.store.notifications_enabled = previous_notifications_enabled;
-            } else if self.store.notifications_enabled {
-                request_notification_authorization();
+            {
+                if !self.persist() {
+                    self.store.notifications_enabled = previous_notifications_enabled;
+                } else if self.store.notifications_enabled {
+                    request_notification_authorization();
+                }
             }
-        }
-        if !self.store.notifications_enabled {
-            return;
-        }
-        // macOS keeps a switch of its own, and drops what is sent while that
-        // one is off without a word to the person (change 409).
-        ui.add_space(SPACE_SM);
-        if self.notification_permission == Some(false) {
-            // Back from System Settings, the answer may be another one.
-            let returned = ui.input(|input| {
-                input
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::WindowFocused(true)))
-            });
-            if returned {
-                request_notification_authorization();
+            if !self.store.notifications_enabled {
+                return;
             }
-            banner(ui, palette, ICON_ATTENTION, palette.warning, |ui| {
-                ui.label(tr(
-                    "macOS が Operon の通知を許可していないため、通知は表示されません。",
-                ));
-            });
-            ui.add_space(SPACE_SM);
-        } else {
-            ui.label(
-                RichText::new(tr(
-                    "通知が表示されないときは、macOS のシステム設定で Operon の通知を許可してください。",
-                ))
-                .small()
-                .weak(),
-            );
-        }
-        if icon_text_button(ui, ICON_OPEN_EXTERNAL, tr("macOS の通知設定を開く")).clicked()
-        {
-            let url = notification_settings_url(channel());
-            self.request_system_action(tr("macOS の通知設定を開く"), move || {
-                open_url(&url)
-            });
-        }
+            // macOS keeps a switch of its own, and drops what is sent while that
+            // one is off without a word to the person (change 409).
+            if self.notification_permission == Some(false) {
+                // Back from System Settings, the answer may be another one.
+                let returned = ui.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::WindowFocused(true)))
+                });
+                if returned {
+                    request_notification_authorization();
+                }
+                let words =
+                    tr("macOS が Operon の通知を許可していないため、通知は表示されません。");
+                banner(ui, palette, ICON_ATTENTION, palette.warning, words);
+            } else {
+                ui.label(
+                    RichText::new(tr(
+                        "通知が表示されないときは、macOS のシステム設定で Operon の通知を許可してください。",
+                    ))
+                    .small()
+                    .color(palette.text_muted),
+                );
+            }
+            if icon_text_button(ui, ICON_OPEN_EXTERNAL, tr("macOS の通知設定を開く")).clicked()
+            {
+                let url = notification_settings_url(channel());
+                self.request_system_action(tr("macOS の通知設定を開く"), move || {
+                    open_url(&url)
+                });
+            }
+        });
     }
 
-    fn ui_settings_data(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(tr("ローカルデータ")).strong());
-        ui.label(tr(
-            "メタデータはこの Mac に留まります。ソースコードは送信しません。",
-        ));
-        ui.monospace(self.data_file.display().to_string());
-        ui.add_space(SPACE_SM);
-        if icon_text_button(ui, ICON_OPEN_EXTERNAL, tr("データフォルダを表示"))
-            .on_hover_text(tr("Finder で開く"))
-            .clicked()
-        {
-            if let Some(parent) = self.data_file.parent() {
-                let path = parent.to_path_buf();
-                self.request_system_action(tr("Finder で表示"), move || reveal_path(&path));
+    fn ui_settings_data(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        wide_card(ui, palette, |ui| {
+            let show = title_row(
+                ui,
+                |ui| {
+                    icon_text_button(ui, ICON_FOLDER_OPEN, tr("データフォルダを表示"))
+                        .on_hover_text(tr("Finder で表示"))
+                        .clicked()
+                },
+                |ui| section_title(ui, palette, tr("ローカルデータ")),
+            );
+            if show {
+                if let Some(parent) = self.data_file.parent() {
+                    let path = parent.to_path_buf();
+                    self.request_system_action(tr("Finder で表示"), move || reveal_path(&path));
+                }
             }
-        }
-        ui.add_space(18.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(tr("セッションの自動整理")).strong());
             ui.label(
                 RichText::new(tr(
-                    "一定時間使っていないセッションを自動停止し、古い終了済みセッションの記録を Operon から整理します。ピン留め中・作業中・サーバー稼働中のセッションは対象外で、CLI 本体の会話履歴は残ります。",
+                    "記録はこの Mac に保存します。リモート接続をオンにすると、セッションの状態と画面の内容、端末で開いたファイルを暗号化して、ペアリングした端末へ送ります。",
                 ))
                 .small()
-                .weak(),
+                .color(palette.text_muted),
             );
-            ui.add_space(SPACE_SM);
+            ui.monospace(self.data_file.display().to_string());
+        });
+        ui.add_space(SPACE_MD);
+        wide_card(ui, palette, |ui| {
+            section_title(ui, palette, tr("セッションの自動整理"));
+            ui.label(
+                RichText::new(tr(
+                    "一定時間使っていないセッションを自動停止し、古い終了済みセッションの記録を Operon から整理します。ピン留め中・作業中・要対応・未読・サーバー稼働中のセッションは停止せず、CLI 本体の会話履歴は残ります。",
+                ))
+                .small()
+                .color(palette.text_muted),
+            );
+            ui.add_space(SPACE_XS);
             let mut next_idle_hours = self.auto_cleanup.idle_stop_hours;
-            ui.horizontal(|ui| {
-                ui.label(tr("使っていないセッションを自動停止"));
-                egui::ComboBox::from_id_salt("auto-stop-idle-hours")
-                    .selected_text(auto_cleanup::auto_stop_duration_label(next_idle_hours))
-                    .show_ui(ui, |ui| {
-                        for &hours in AUTO_STOP_IDLE_HOUR_OPTIONS {
-                            ui.selectable_value(
-                                &mut next_idle_hours,
-                                hours,
-                                auto_cleanup::auto_stop_duration_label(hours),
-                            );
-                        }
-                    });
-            });
+            title_row(
+                ui,
+                |ui| {
+                    setting_choice(
+                        ui,
+                        "auto-stop-idle-hours",
+                        CLEANUP_CHOICE_W,
+                        &auto_cleanup::auto_stop_duration_label(next_idle_hours),
+                        |ui| {
+                            for &hours in AUTO_STOP_IDLE_HOUR_OPTIONS {
+                                ui.selectable_value(
+                                    &mut next_idle_hours,
+                                    hours,
+                                    auto_cleanup::auto_stop_duration_label(hours),
+                                );
+                            }
+                        },
+                    );
+                },
+                |ui| {
+                    ui.label(RichText::new(tr("使っていないセッションを自動停止")).size(13.5));
+                },
+            );
             let mut next_prune_days = self.auto_cleanup.prune_ended_days;
-            ui.horizontal(|ui| {
-                ui.label(tr("終了済みセッションの記録を自動削除"));
-                egui::ComboBox::from_id_salt("auto-prune-ended-days")
-                    .selected_text(auto_cleanup::auto_prune_duration_label(next_prune_days))
-                    .show_ui(ui, |ui| {
-                        for &days in AUTO_PRUNE_ENDED_DAY_OPTIONS {
-                            ui.selectable_value(
-                                &mut next_prune_days,
-                                days,
-                                auto_cleanup::auto_prune_duration_label(days),
-                            );
-                        }
-                    });
-            });
+            title_row(
+                ui,
+                |ui| {
+                    setting_choice(
+                        ui,
+                        "auto-prune-ended-days",
+                        CLEANUP_CHOICE_W,
+                        &auto_cleanup::auto_prune_duration_label(next_prune_days),
+                        |ui| {
+                            for &days in AUTO_PRUNE_ENDED_DAY_OPTIONS {
+                                ui.selectable_value(
+                                    &mut next_prune_days,
+                                    days,
+                                    auto_cleanup::auto_prune_duration_label(days),
+                                );
+                            }
+                        },
+                    );
+                },
+                |ui| {
+                    ui.label(RichText::new(tr("終了済みセッションの記録を自動削除")).size(13.5));
+                },
+            );
             if next_idle_hours != self.auto_cleanup.idle_stop_hours
                 || next_prune_days != self.auto_cleanup.prune_ended_days
             {
                 self.set_auto_cleanup_policy(next_idle_hours, next_prune_days);
             }
         });
-        ui.add_space(18.0);
-        ui.separator();
-        ui.add_space(8.0);
-        self.ui_model_block(ui);
-
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("ターミナル復旧")).strong());
-            if icon_text_button(ui, ICON_SEARCH, tr("tmux をスキャン"))
-                .on_hover_text(tr("記録が失われた tmux セッションを探す"))
-                .clicked()
-            {
+        ui.add_space(SPACE_MD);
+        wide_card(ui, palette, |ui| self.ui_model_block(ui));
+        ui.add_space(SPACE_MD);
+        wide_card(ui, palette, |ui| {
+            let scan = title_row(
+                ui,
+                |ui| {
+                    icon_text_button(ui, ICON_SEARCH, tr("tmux をスキャン"))
+                        .on_hover_text(tr("記録が失われた tmux セッションを探す"))
+                        .clicked()
+                },
+                |ui| section_title(ui, palette, tr("ターミナル復旧")),
+            );
+            if scan {
                 self.scan_orphaned_tmux_sessions();
             }
-        });
-        let orphaned = self.orphaned_tmux_sessions.clone();
-        for orphan in orphaned {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new(&orphan.name).strong());
+            let orphaned = self.orphaned_tmux_sessions.clone();
+            let has_project = registered_projects(&self.store.projects).next().is_some();
+            if !orphaned.is_empty() && !has_project {
                 ui.label(
-                    RichText::new(orphan.cwd.display().to_string())
+                    RichText::new(tr("引き継ぐ前に、このプロジェクトを登録してください。"))
                         .small()
-                        .weak(),
+                        .color(palette.text_muted),
                 );
-                if registered_projects(&self.store.projects).next().is_some() {
-                    let checking = self
-                        .background_tasks
-                        .contains(&BackgroundKey::RecoveryAdopt(orphan.name.clone()));
-                    if ui
-                        .add_enabled(!checking, egui::Button::new(tr("セッションを引き継ぐ")))
-                        .clicked()
-                    {
-                        self.adopt_orphaned_tmux_session(&orphan);
-                    }
+            }
+            for orphan in orphaned {
+                let checking = self
+                    .background_tasks
+                    .contains(&BackgroundKey::RecoveryAdopt(orphan.name.clone()));
+                let folder = orphan.cwd.display().to_string();
+                let adopt = setting_row(ui, palette, &orphan.name, &folder, |ui| {
+                    let adopt = has_project
+                        && ui
+                            .add_enabled(!checking, egui::Button::new(tr("セッションを引き継ぐ")))
+                            .clicked();
                     if checking {
                         ui.label(
                             RichText::new(tr("プロジェクトを確認しています…"))
                                 .small()
-                                .weak(),
+                                .color(palette.text_muted),
                         );
                     }
-                } else {
-                    ui.label(
-                        RichText::new(tr("引き継ぐ前に、このプロジェクトを登録してください。"))
-                            .small()
-                            .weak(),
-                    );
+                    adopt
+                });
+                if adopt {
+                    self.adopt_orphaned_tmux_session(&orphan);
                 }
-            });
-        }
+            }
+        });
     }
 
-    /// Every chord the window answers to, as the palette draws it. The file is
-    /// how they change, so the one action here opens it.
+    /// Every chord the window answers to, in the face the palette draws them
+    /// in. The file is how they change; the page's header opens it.
     fn ui_settings_keys(&mut self, ui: &mut egui::Ui, palette: &Palette) {
-        egui::Grid::new("settings-keys")
-            .num_columns(2)
-            .spacing(egui::vec2(SPACE_LG, SPACE_SM))
-            .show(ui, |ui| {
-                for action in KEYMAP_ACTIONS {
-                    ui.label(tr(action.label));
-                    let chord = self.keymap.label_for(action.id);
-                    if chord.is_empty() {
-                        ui.label(RichText::new(tr("なし")).color(palette.text_faint));
-                    } else {
-                        ui.monospace(chord);
+        wide_card(ui, palette, |ui| {
+            egui::Grid::new("settings-keys")
+                .num_columns(2)
+                .spacing(egui::vec2(SPACE_XL, SPACE_SM))
+                .show(ui, |ui| {
+                    for action in KEYMAP_ACTIONS {
+                        ui.label(tr(action.label));
+                        let chord = self.keymap.label_for(action.id);
+                        if chord.is_empty() {
+                            ui.label(RichText::new(tr("なし")).color(palette.text_faint));
+                        } else {
+                            ui.label(RichText::new(chord).color(palette.text_strong));
+                        }
+                        ui.end_row();
                     }
-                    ui.end_row();
-                }
-            });
-        ui.add_space(SPACE_MD);
-        if icon_text_button(ui, ICON_OPEN_EXTERNAL, tr("キー割り当てファイルを開く")).clicked()
-        {
-            self.open_keymap_file();
-        }
+                });
+        });
     }
 
     pub(crate) fn ui_terminal_session_tabs(&mut self, ui: &mut egui::Ui) {
@@ -5309,7 +5146,7 @@ impl OperonApp {
         // is worse than one.
         let filtering = self.has_session_filters();
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = SPACE_XS;
             if ui
                 .selectable_label(
                     !self.status_filter.iter().any(|selected| *selected),
@@ -5367,7 +5204,8 @@ impl OperonApp {
         if column_drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let area = egui::ScrollArea::vertical().id_salt("history-column");
+        area.show(ui, |ui| {
             // Held at the column's top or bottom edge, a drag scrolls it, so
             // a row can be taken past what is on screen (change 181).
             let view = ui.clip_rect();
@@ -5440,8 +5278,8 @@ impl OperonApp {
                                 .weak(),
                         );
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(ICON_PROJECT).color(palette.accent_text));
                             let project = &self.store.projects[proj_idx];
+                            self.ui_project_mark(ui, palette, project);
                             // The strongest text in its card: the name used to
                             // be drawn smaller than its own sessions' titles.
                             // It is also the card's grip (change 181).
@@ -5519,28 +5357,31 @@ impl OperonApp {
                     let mut worktree_requested = false;
                     let mut row_choice = None;
                     let status = self.status_view(&candidate);
-                    let title = session_list_title(
-                        &candidate,
-                        self.session_prompt_turns
-                            .get(&candidate.id)
-                            .and_then(|turns| turns.first())
-                            .map(|turn| turn.prompt.as_str()),
-                    );
+                    let activity = self.session_activity_for(candidate.id);
+                    let title = self.shown_title(&candidate);
                     let renaming = self.renaming_session == Some(candidate.id);
                     let mut rename_requested = false;
                     let mut title_clicked = false;
                     let mut rename_finished = None;
-                    let render_restore_options = |ui: &mut egui::Ui, handoff_target: &mut Option<String>| {
-                        if cli_provider_for_agent(&candidate.agent).is_some() {
+                    let render_restore_options = |ui: &mut egui::Ui, handoff_target: &mut Option<String>, icons: bool| {
+                        // The restore refuses every other source.
+                        if matches!(
+                            cli_provider_for_agent(&candidate.agent),
+                            Some(CliProvider::Claude | CliProvider::Codex | CliProvider::Gemini)
+                        ) {
                             ui.separator();
                             for agent in FULL_HISTORY_RESTORE_TARGETS.iter().copied() {
                                 if agent != candidate.agent.as_str() {
-                                    let button = egui::Button::new(handoff_menu_label(
-                                        agent,
-                                        handoff_launches.get(agent),
-                                    ));
+                                    let label = handoff_menu_label(agent, handoff_launches.get(agent));
                                     if ui
-                                        .add_enabled(!is_importing, button)
+                                        .add_enabled_ui(!is_importing, |ui| {
+                                            if icons {
+                                                menu_item(ui, palette, ICON_RESTORE, &label, false)
+                                            } else {
+                                                ui.button(label)
+                                            }
+                                        })
+                                        .inner
                                         .on_hover_text(tf!(
                                             "{p0} へコンパクトな Handoff バンドルで引き継ぎます",
                                             p0 = agent_choice_copy(agent).0
@@ -5558,14 +5399,22 @@ impl OperonApp {
                     // its title all open this one list.
                     let row_menu = |ui: &mut egui::Ui,
                                     choice: &mut Option<SessionRowChoice>,
-                                    handoff_target: &mut Option<String>| {
-                        if let Some(chosen) = session_row_menu(ui, &candidate, cancellation_pending) {
+                                    handoff_target: &mut Option<String>,
+                                    icons: bool| {
+                        if let Some(chosen) = session_row_menu(
+                            ui,
+                            palette,
+                            &candidate,
+                            cancellation_pending,
+                            activity,
+                            icons,
+                        ) {
                             *choice = Some(chosen);
                         }
-                        render_restore_options(ui, handoff_target);
+                        render_restore_options(ui, handoff_target, icons);
                     };
                     let mut menu_used = false;
-                    // The row's `✕` stands where its time does while the
+                    // The row's delete button stands where its time does while the
                     // pointer is on the row or the row is open, so a list of
                     // idle sessions reads as names and ages rather than as a
                     // column of delete buttons. `···` stays put: a menu whose
@@ -5607,37 +5456,29 @@ impl OperonApp {
                                         // The rare actions sit behind the dots,
                                         // pinned to the far right: the pointer
                                         // leaving the row for an open menu turns
-                                        // ✕ and ■ back into the time, and a
+                                        // the two buttons back into the time, and a
                                         // button that moved would carry its menu
                                         // with it.
-                                        let menu_res = menu_custom_button(
-                                            ui,
-                                            egui::Button::new(
-                                                RichText::new(ICON_MORE)
-                                                    .size(14.0)
-                                                    .color(if is_selected {
-                                                        palette.selected_secondary_ink()
-                                                    } else {
-                                                        palette.text_muted
-                                                    }),
-                                            )
-                                            .frame(false)
-                                            .min_size(egui::vec2(CONTROL_HEIGHT_SMALL, CONTROL_HEIGHT_SMALL)),
-                                            |ui| row_menu(ui, &mut row_choice, &mut requested_handoff),
-                                        )
+                                        let dots = RichText::new(ICON_MORE).size(14.0).color(
+                                            if is_selected {
+                                                palette.selected_secondary_ink()
+                                            } else {
+                                                palette.text_muted
+                                            },
+                                        );
+                                        let dots =
+                                            egui::Button::new(dots).stroke(egui::Stroke::NONE);
+                                        let side = CONTROL_HEIGHT_SMALL;
+                                        let menu_res = icon_square(ui, side, dots, |ui, dots| {
+                                            menu_custom_button(ui, dots, |ui| {
+                                                row_menu(ui, &mut row_choice, &mut requested_handoff, false)
+                                            })
+                                        })
                                         .on_hover_text(tr("その他の操作"));
                                         paint_button_focus(ui, &menu_res, palette);
                                         if row_active {
-                                            let close_res = ui.add(
-                                                egui::Button::new(
-                                                    RichText::new(ICON_CLOSE).size(15.0),
-                                                )
-                                                .frame(false)
-                                                .min_size(egui::vec2(CONTROL_HEIGHT_SMALL, CONTROL_HEIGHT_SMALL)),
-                                            );
-                                            paint_button_focus(ui, &close_res, palette);
-                                            if close_res
-                                                .on_hover_text(tr("セッションを削除"))
+                                            let delete = tr("セッションを削除");
+                                            if small_icon_button(ui, palette, ICON_DELETE, delete)
                                                 .clicked()
                                             {
                                                 close_requested = true;
@@ -5655,7 +5496,8 @@ impl OperonApp {
                                                 .flatten()
                                                 .filter(|verb| verb.action == SessionVerbAction::Stop)
                                             {
-                                                if small_icon_button(ui, palette, ICON_STOP, &stop.hint).clicked() {
+                                                let loud = verb_is_loud(&stop, &candidate.status, cancellation_pending, activity);
+                                                if small_verb_icon(ui, palette, ICON_STOP, &stop.hint, loud).clicked() {
                                                     stop_requested = true;
                                                 }
                                             }
@@ -5670,7 +5512,7 @@ impl OperonApp {
                                         ui.add_space(SPACE_XS);
                                         // A scope of its own, keyed by the
                                         // row, so the title keeps its `Id`
-                                        // when hovering swaps the time for ✕:
+                                        // when hovering swaps the time for them:
                                         // a child's `Id` otherwise counts its
                                         // elder siblings, and egui 0.37
                                         // forgets a press on a widget whose
@@ -5681,31 +5523,23 @@ impl OperonApp {
                                                 .scope_id(ui.scope_id().with("session-row-title"))
                                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                                             |ui| {
-                                ui.spacing_mut().item_spacing.x = SPACE_XS + 2.0;
-                                // The status as a dot in its own colour. The
-                                // word is on the line below; the dot is what a
+                                ui.spacing_mut().item_spacing.x = SESSION_MARK_GAP;
+                                // The state's mark in its own colour. The word
+                                // is on the line below; the mark is what a
                                 // glance down the column reads. On the selected
-                                // row the dot is ringed in the selected ink:
-                                // a tone's fill alone can measure under the
-                                // non-text ratio against the selection colour,
-                                // and the ring is what keeps the mark findable
-                                // (change 246).
-                                let (dot, _) = ui.allocate_exact_size(
-                                    egui::vec2(8.0, 8.0),
+                                // row it takes the selected ink: a tone can
+                                // measure under the non-text ratio against the
+                                // selection colour (change 246).
+                                let (mark, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(TAB_STATUS_MARK_SIZE),
                                     egui::Sense::hover(),
                                 );
-                                ui.painter().circle_filled(
-                                    dot.center(),
-                                    4.0,
-                                    palette.status(status.tone),
-                                );
-                                if is_selected {
-                                    ui.painter().circle_stroke(
-                                        dot.center(),
-                                        4.0,
-                                        egui::Stroke::new(1.0_f32, palette.selected_ink()),
-                                    );
-                                }
+                                let ink = if is_selected {
+                                    palette.selected_ink()
+                                } else {
+                                    palette.status(status.tone)
+                                };
+                                status.kind.status_mark().paint(ui.painter(), mark, ink);
                                 if renaming {
                                     let editor = ui.add(
                                         egui::TextEdit::singleline(&mut self.rename_input)
@@ -5767,7 +5601,7 @@ impl OperonApp {
                                     // open nothing.
                                     title.context_menu(|ui| {
                                         menu_used = true;
-                                        row_menu(ui, &mut row_choice, &mut requested_handoff);
+                                        row_menu(ui, &mut row_choice, &mut requested_handoff, true);
                                     });
                                 }
                                             },
@@ -5779,7 +5613,7 @@ impl OperonApp {
                             // takes the selected secondary ink: the muted,
                             // tone, and branch inks measure under AA against
                             // the selection colour, and the state is still
-                            // carried by the word and the ringed dot above
+                            // carried by the word and the mark above
                             // (change 246).
                             let second_ink = if is_selected {
                                 palette.selected_secondary_ink()
@@ -5788,7 +5622,8 @@ impl OperonApp {
                             };
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = SPACE_XS;
-                                ui.add_space(14.0);
+                                // Under the title, past the mark.
+                                ui.add_space(TAB_STATUS_MARK_SIZE + SESSION_MARK_GAP);
                                 if is_selected {
                                     // `agent_chip` with the row's ink for its
                                     // fallback word, spelled out here: the
@@ -5822,7 +5657,6 @@ impl OperonApp {
                                 } else {
                                     agent_chip(ui, &candidate.agent, 10.5, palette);
                                 }
-                                ui.label(RichText::new("·").size(11.5).color(second_ink));
                                 // Four words for fourteen states: which one it
                                 // is, is the hover's to say.
                                 // A working agent also says for how long
@@ -5854,6 +5688,11 @@ impl OperonApp {
                                                 .map(str::to_owned)
                                         })
                                         .unwrap_or_else(|| path.display().to_string());
+                                    if is_selected {
+                                        ui.label(RichText::new("·").size(12.0).color(second_ink));
+                                    } else {
+                                        meta_separator(ui, palette);
+                                    }
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(format!("{ICON_BRANCH} {location}"))
@@ -5897,7 +5736,7 @@ impl OperonApp {
                     // they can be found without knowing the gesture.
                     session_card_response.context_menu(|ui| {
                         menu_used = true;
-                        row_menu(ui, &mut row_choice, &mut requested_handoff);
+                        row_menu(ui, &mut row_choice, &mut requested_handoff, true);
                     });
                     if menu_used {
                         self.pending_history_open = None;
@@ -5980,17 +5819,18 @@ impl OperonApp {
             } else if self.store.sessions.is_empty() {
                 // A person with no sessions is not being filtered, so this
                 // wins over anything the filter would have said.
-                ui.label(RichText::new(tr("セッションはまだありません。プロジェクトから起動してください。")).weak());
+                let words = tr("セッションはまだありません。プロジェクトから起動してください。");
+                empty_state(ui, palette, ICON_SHOW, words);
             } else if filtering {
                 // A list that hides things says so, and says how to stop.
                 // Anything less is a list that has silently lost sessions.
                 if shown == 0 {
                     ui.label(
-                        RichText::new(tr("選んだ状態のセッションはありません"))
+                        RichText::new(tr("絞り込みに一致するセッションはありません。"))
                             .small()
                             .color(palette.text_muted),
                     );
-                    if ui.button(tr("フィルタを解除")).clicked() {
+                    if quiet_button(ui, palette, tr("フィルタを解除")).clicked() {
                         self.clear_session_filters();
                     }
                 } else {
@@ -6024,6 +5864,292 @@ impl OperonApp {
         self.ui_terminal_pane(ui, session, false);
     }
 
+    /// Settled before the header is drawn, because the row runs under the
+    /// buttons on its right instead of stopping at them (change 430). The state
+    /// is always there, as its mark alone in a pane narrower than its word, and
+    /// says how long it has lasted while the title keeps `HEADING_LEAST`. The
+    /// branch is cut short before it goes; the ports and the meter are there
+    /// while the title keeps `HEADING_COMFORT`; and the title takes what they
+    /// leave. Without a title (a split) there are neither ports nor a meter.
+    fn header_room(
+        &self,
+        ui: &egui::Ui,
+        session: &Session,
+        title: Option<&str>,
+        status: &SessionStatusView,
+        timed: &str,
+        width: f32,
+    ) -> HeaderRoom {
+        const HEADING_COMFORT: f32 = 160.0;
+        const BRANCH_LEAST: f32 = 72.0;
+        let palette = self.store.theme.palette();
+        let gap = ui.spacing().item_spacing.x;
+        let dot = text_width(ui, "·", 12.0) + 2.0 * gap;
+        let state = |label: &str| text_width(ui, &format!("{} {label}", status.icon), 12.5);
+        let wanted = title.map_or(0.0, |title| text_width(ui, title, 15.0) + gap);
+        let plain = state(&status.label);
+        let mut spare = width - plain - wanted.min(Self::HEADING_LEAST);
+        let longer = state(timed) - plain;
+        let time = longer <= spare;
+        if time {
+            spare -= longer;
+        }
+        let heading = wanted.min(HEADING_COMFORT);
+        spare -= heading - wanted.min(Self::HEADING_LEAST);
+        let mut take = |wanted: f32, least: f32| {
+            let width = wanted.min(spare - dot);
+            (width >= wanted.min(least)).then(|| {
+                spare -= dot + width;
+                width
+            })
+        };
+        let branch = session.branch.as_ref().and_then(|branch| {
+            let wanted = text_width(ui, &format!("{ICON_BRANCH} {branch}"), 12.0);
+            take(wanted, BRANCH_LEAST)
+        });
+        let mut whole = |width: Option<f32>| {
+            title.is_some() && width.is_some_and(|width| take(width, width).is_some())
+        };
+        let ports = whole(self.session_ports_width(ui, palette, session));
+        let meter = whole(self.session_meter_width(ui, palette, session));
+        HeaderRoom {
+            heading: (heading + spare - gap).max(0.0),
+            word: plain <= width,
+            time,
+            branch,
+            ports,
+            meter,
+        }
+    }
+
+    /// The least a title keeps on the line it shares with the buttons.
+    const HEADING_LEAST: f32 = 120.0;
+
+    /// The least that a header's title and state take on a line (change 430).
+    /// The state counts at least `STATE_LEAST`, which holds every state a
+    /// running agent goes through: the terminal under the header would lose
+    /// and gain a line each time a turn began or ended.
+    fn header_least(ui: &egui::Ui, title: Option<&str>, status: &SessionStatusView) -> f32 {
+        const STATE_LEAST: f32 = 88.0;
+        let title = title.map_or(0.0, |title| {
+            text_width(ui, title, 15.0).min(Self::HEADING_LEAST) + SPACE_SM
+        });
+        let state = text_width(ui, &format!("{} {}", status.icon, status.label), 12.5);
+        title + state.max(STATE_LEAST)
+    }
+
+    /// How wide the header's buttons are, each with the gap before it.
+    fn header_buttons_width(&self, ui: &egui::Ui, session: &Session, split: bool) -> f32 {
+        let verb = session_verb(session, self.cancellation_pending(session.id));
+        let verb = verb.map_or(0.0, |verb| verb_width(ui, verb.icon, verb.label) + SPACE_SM);
+        verb + self.header_icons_width(split)
+    }
+
+    /// The same without the verb.
+    fn header_icons_width(&self, split: bool) -> f32 {
+        let mut width = CONTROL_HEIGHT + SPACE_SM;
+        if split {
+            width += CONTROL_HEIGHT_SMALL + SPACE_SM;
+        }
+        if !self.show_session_inspector {
+            width += CONTROL_HEIGHT + SPACE_SM;
+        }
+        width
+    }
+
+    /// What can be done to a terminal, at the right end of its header. The
+    /// buttons never move as the status changes, because a control that walks
+    /// along the row as a session runs is a control that has to be found again
+    /// each time.
+    fn ui_terminal_header_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        session: &Session,
+        project: Option<&Project>,
+        split: bool,
+    ) {
+        let session_id = session.id;
+        let cancellation_pending = self.cancellation_pending(session_id);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(SPACE_SM);
+            ui.spacing_mut().item_spacing.x = SPACE_SM;
+            // The state verb owns the corner. Its word is visible outright
+            // wherever it fits, and the slot does not move as the status
+            // changes — the verb that lives there is what changes.
+            if let Some(verb) = session_verb(session, cancellation_pending) {
+                let activity = self.session_activity_for(session_id);
+                let loud = verb_is_loud(&verb, &session.status, cancellation_pending, activity);
+                let room = ui.available_width() - self.header_icons_width(split);
+                let response = verb_button_in(ui, palette, room, verb.icon, verb.label, loud)
+                    .on_hover_text(verb.hint);
+                if response.clicked() {
+                    match verb.action {
+                        SessionVerbAction::Stop => self.stop_session(session_id),
+                        SessionVerbAction::Start => self.start_session(session_id),
+                        SessionVerbAction::ResumeNative => {
+                            self.resume_managed_native_session(session_id)
+                        }
+                    }
+                }
+            }
+            if split && small_icon_button(ui, palette, ICON_CLOSE, tr("画面から外す")).clicked()
+            {
+                self.close_pane(session_id);
+            }
+            let _ = more_menu(ui, |ui| {
+                // The pane covers reading and typing. What is left is
+                // what only a real terminal window can do, and the item
+                // says so rather than naming the app twice next to
+                // "ターミナルを表示".
+                if ui
+                    .button(tr("Terminal.app で開く（マウス操作・tmux 操作用）"))
+                    .clicked()
+                {
+                    let tmux_name = session.tmux_name.clone();
+                    self.request_system_action(tr("ターミナルを開く"), move || {
+                        open_tmux(&tmux_name)
+                    });
+                    ui.close();
+                }
+                // Selecting text covers what is on screen. Everything
+                // tmux still holds is more than a drag can reach, so it
+                // gets its own item.
+                if ui.button(tr("表示中のログをすべてコピー")).clicked() {
+                    let text = self.pty_terminals.plain_text(session_id).or_else(|| {
+                        self.terminal_layouts
+                            .get(&session_id)
+                            .map(|lines| terminal_plain_text(lines))
+                    });
+                    if let Some(text) = text {
+                        ui.ctx().copy_text(text);
+                        self.notice_briefly(tr("ターミナルのログをコピーしました。"));
+                    }
+                    ui.close();
+                }
+                if ui.button(tr("今すぐ同期")).clicked() {
+                    self.sync_session_output_now(session_id);
+                    ui.close();
+                }
+                if ui.button(tr("直近のエラーをエージェントに送る")).clicked() {
+                    self.send_recent_terminal_error_to_agent(session_id);
+                    ui.close();
+                }
+                if let Some(ref wt) = session.worktree_path {
+                    ui.separator();
+                    ui.label(RichText::new(tr("外部エディタで開く")).small().weak());
+                    for ide in ExternalIde::ALL {
+                        if ui.button(ide.label()).clicked() {
+                            self.open_in_external_ide_action(wt, ide, None);
+                            ui.close();
+                        }
+                    }
+                }
+                if let (Some(project), Some(ref wt), Some(ref branch)) =
+                    (project, &session.worktree_path, &session.branch)
+                {
+                    // The project's own folder has no worktree to merge.
+                    let linked = wt != &project.path;
+                    if linked || self.tools.gh {
+                        ui.separator();
+                    }
+                    if linked && ui.button(tr("worktree をメインラインにマージ…")).clicked()
+                    {
+                        self.pending_land_worktree = Some((project.id, wt.clone(), branch.clone()));
+                        ui.close();
+                    }
+                    if self.tools.gh && ui.button(tr("PR を作成…")).clicked() {
+                        self.open_pull_request_sheet(project.id, wt.clone(), Some(branch));
+                        ui.close();
+                    }
+                }
+                if let Some(project) = project.filter(|project| project.has_folder()) {
+                    let wt_to_check = session.worktree_path.as_deref().unwrap_or(&project.path);
+                    if let Some(running) = self.running_run_session(wt_to_check) {
+                        ui.separator();
+                        let stop = tr("実行スクリプトを停止");
+                        if ui
+                            .button(RichText::new(stop).color(palette.danger))
+                            .clicked()
+                        {
+                            self.stop_session(running);
+                            ui.close();
+                        }
+                    } else if let Some(script) = self.cached_run_script_for(wt_to_check) {
+                        ui.separator();
+                        if ui
+                            .button(tr("実行スクリプト（.operon/run.sh）を起動…"))
+                            .clicked()
+                        {
+                            let script = script.clone();
+                            self.pending_run_script = Some(PendingRunScript {
+                                project: project.id,
+                                worktree: wt_to_check.to_path_buf(),
+                                script,
+                                changed: false,
+                            });
+                            ui.close();
+                        }
+                    }
+                }
+                if !session_runs_at_home(session, &self.store.projects)
+                    && session.worktree_path.is_some()
+                {
+                    if !self.session_checkpoints.contains_key(&session_id) {
+                        self.refresh_checkpoints(session_id);
+                    }
+                    ui.separator();
+                    ui.label(RichText::new(tr("チェックポイント")).small().weak());
+                    if ui.button(tr("手動チェックポイントを作成")).clicked() {
+                        self.capture_manual_checkpoint(session_id);
+                        ui.close();
+                    }
+                    let checkpoints = self
+                        .session_checkpoints
+                        .get(&session_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    if !checkpoints.is_empty() {
+                        let mut restore_commit = None;
+                        let mut copy_diff_commit = None;
+                        ui.menu_button(tr("チェックポイントへロールバック"), |ui| {
+                            for cp in checkpoints.iter().rev().take(5) {
+                                let label = tf!(
+                                    "{summary}（ターン {turn}）",
+                                    summary = cp.summary,
+                                    turn = cp.turn_index
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui.button(&label).clicked() {
+                                        restore_commit = Some(cp.commit.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button(tr("差分をコピー")).clicked() {
+                                        copy_diff_commit = Some(cp.commit.clone());
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
+                        if let Some(commit) = restore_commit {
+                            self.restore_checkpoint(session_id, &commit);
+                        }
+                        if let Some(commit) = copy_diff_commit {
+                            self.copy_checkpoint_diff(session_id, commit);
+                        }
+                    }
+                }
+            });
+            // A folded side panel is reopened from here; an open one is folded
+            // from its own tab row, next to what it hides.
+            if !self.show_session_inspector
+                && icon_button(ui, palette, ICON_PANEL_SHOW, tr("サイドパネルを表示")).clicked()
+            {
+                self.show_session_inspector = true;
+            }
+        });
+    }
+
     /// One terminal with its header. `split` when it is one of several
     /// (change 226): it then carries a grip and ✕, the focused one is framed,
     /// and only the focused one types, polls for its echo, and resolves paths.
@@ -6038,7 +6164,6 @@ impl OperonApp {
         if focused {
             self.focused_terminal_pane_frame(ui.ctx(), session);
         }
-        let cancellation_pending = self.cancellation_pending(session_id);
         let project = self
             .store
             .projects
@@ -6052,282 +6177,119 @@ impl OperonApp {
         let mut status = self.status_view(session);
         // The open pane's heading says how long its agent has worked
         // (change 278).
-        status.label = self.with_working_time(&status.label, session_id, Instant::now());
-        let title = session_list_title(
-            session,
-            self.session_prompt_turns
-                .get(&session_id)
-                .and_then(|turns| turns.first())
-                .map(|turn| turn.prompt.as_str()),
-        );
-        let activity = self.session_activity_for(session_id);
+        let timed = self.with_working_time(&status.label, session_id, Instant::now());
+        let title = self.shown_title(session);
         // The place, once, small: the header below names the session, so the
         // project is said here and nowhere else in the pane. Each step opens
-        // the column down to it and scrolls there.
-        self.ui_session_crumb(ui, palette, session, &project_name, &title);
-        // The pane's own header, on one line: what you are looking at on the
-        // left, what you can do to it pinned to the right. The actions never
-        // move as the status changes, because a control that walks along the
-        // row as a session runs is a control that has to be found again each
-        // time. The agent and project used to be said twice, in the title and
+        // the column down to it and scrolls there. It and the header start and
+        // end where the terminal's own text does, `SPACE_SM` inside its frame.
+        ui.horizontal(|ui| {
+            ui.add_space(SPACE_SM);
+            self.ui_session_crumb(ui, palette, session, &project_name, &title);
+        });
+        // The pane's own header: what you are looking at on the left, what you
+        // can do to it pinned to the right. On one line while both fit; in a
+        // pane too narrow for that, the buttons take a line of their own (change
+        // 430). The agent and project used to be said twice, in the title and
         // again on a line of their own; the title is the conversation now, so
         // the rest follows it once.
+        let mut one_line = true;
         ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                // The state verb owns the corner. Its word is visible outright,
-                // and the slot does not move as the status changes — the verb
-                // that lives there is what changes.
-                if let Some(verb) = session_verb(session, cancellation_pending) {
-                    let loud = verb_is_loud(&verb, &session.status, cancellation_pending, activity);
-                    let response = verb_button(ui, palette, verb.icon, verb.label, loud)
-                        .on_hover_text(verb.hint);
-                    if response.clicked() {
-                        match verb.action {
-                            SessionVerbAction::Stop => self.stop_session(session_id),
-                            SessionVerbAction::Start => self.start_session(session_id),
-                            SessionVerbAction::ResumeNative => {
-                                self.resume_managed_native_session(session_id)
-                            }
-                        }
-                    }
+            ui.add_space(SPACE_SM);
+            ui.spacing_mut().item_spacing.x = SPACE_SM;
+            if split {
+                let grip = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(ICON_DRAG_HANDLE)
+                                .size(13.5)
+                                .color(palette.text_muted),
+                        )
+                        .selectable(false)
+                        .sense(egui::Sense::click_and_drag()),
+                    )
+                    .on_hover_text(tr("ドラッグして分割位置を変更"));
+                if grip.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                } else if grip.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 }
-                if split && small_icon_button(ui, palette, ICON_CLOSE, tr("画面から外す")).clicked()
-                {
-                    self.close_pane(session_id);
+                if grip.drag_started() {
+                    self.workspace_drag = Some(WorkspaceTab::Session(session_id));
                 }
-                let _ = ui
-                    .menu_button(RichText::new(ICON_MORE).size(16.0), |ui| {
-                        // The pane covers reading and typing. What is left is
-                        // what only a real terminal window can do, and the item
-                        // says so rather than naming the app twice next to
-                        // "ターミナルを表示".
-                        if ui
-                            .button(tr("Terminal.app で開く（マウス操作・tmux 操作用）"))
-                            .clicked()
-                        {
-                            let tmux_name = session.tmux_name.clone();
-                            self.request_system_action(tr("ターミナルを開く"), move || {
-                                open_tmux(&tmux_name)
-                            });
-                            ui.close();
-                        }
-                        // Selecting text covers what is on screen. Everything
-                        // tmux still holds is more than a drag can reach, so it
-                        // gets its own item.
-                        if ui.button(tr("表示中のログをすべてコピー")).clicked() {
-                            let text = self.pty_terminals.plain_text(session_id).or_else(|| {
-                                self.terminal_layouts
-                                    .get(&session_id)
-                                    .map(|lines| terminal_plain_text(lines))
-                            });
-                            if let Some(text) = text {
-                                ui.ctx().copy_text(text);
-                                self.notice_briefly(tr("ターミナルのログをコピーしました。"));
-                            }
-                            ui.close();
-                        }
-                        if ui.button(tr("今すぐ同期")).clicked() {
-                            self.sync_session_output_now(session_id);
-                            ui.close();
-                        }
-                        if ui.button(tr("直近のエラーをエージェントに送る")).clicked()
-                        {
-                            self.send_recent_terminal_error_to_agent(session_id);
-                            ui.close();
-                        }
-                        if let Some(ref wt) = session.worktree_path {
-                            ui.separator();
-                            ui.label(RichText::new(tr("外部エディタで開く")).small().weak());
-                            for ide in ExternalIde::ALL {
-                                if ui.button(ide.label()).clicked() {
-                                    self.open_in_external_ide_action(wt, ide, None);
-                                    ui.close();
-                                }
-                            }
-                        }
-                        if let (Some(project), Some(ref wt), Some(ref branch)) =
-                            (&project, &session.worktree_path, &session.branch)
-                        {
-                            ui.separator();
-                            if ui.button(tr("worktree を main にマージ…")).clicked() {
-                                self.pending_land_worktree =
-                                    Some((project.id, wt.clone(), branch.clone()));
-                                ui.close();
-                            }
-                            if self.tools.gh && ui.button(tr("プルリクエストを作成…")).clicked()
-                            {
-                                self.pending_pr_modal = Some((
-                                    project.id,
-                                    wt.clone(),
-                                    format!("feat: changes from {branch}"),
-                                    String::new(),
-                                    false,
-                                ));
-                                ui.close();
-                            }
-                        }
-                        if let Some(project) =
-                            project.as_ref().filter(|project| project.has_folder())
-                        {
-                            let wt_to_check =
-                                session.worktree_path.as_deref().unwrap_or(&project.path);
-                            if let Some(running) = self.running_run_session(wt_to_check) {
-                                ui.separator();
-                                if ui.button(tr("実行スクリプトを停止")).clicked() {
-                                    self.stop_session(running);
-                                    ui.close();
-                                }
-                            } else if let Some(script) = self.cached_run_script_for(wt_to_check) {
-                                ui.separator();
-                                if ui
-                                    .button(tr("実行スクリプト (.operon/run.sh) を起動…"))
-                                    .clicked()
-                                {
-                                    let script = script.clone();
-                                    self.pending_run_script = Some(PendingRunScript {
-                                        project: project.id,
-                                        worktree: wt_to_check.to_path_buf(),
-                                        script,
-                                    });
-                                    ui.close();
-                                }
-                            }
-                        }
-                        if !session_runs_at_home(session, &self.store.projects)
-                            && session.worktree_path.is_some()
-                        {
-                            if !self.session_checkpoints.contains_key(&session_id) {
-                                self.refresh_checkpoints(session_id);
-                            }
-                            ui.separator();
-                            ui.label(RichText::new(tr("チェックポイント")).small().weak());
-                            if ui.button(tr("手動チェックポイントを作成")).clicked() {
-                                self.capture_checkpoint(session_id, tr("手動作成"));
-                                self.notice_briefly(tr("チェックポイントを作成しました。"));
-                                ui.close();
-                            }
-                            let checkpoints = self
-                                .session_checkpoints
-                                .get(&session_id)
-                                .cloned()
-                                .unwrap_or_default();
-                            if !checkpoints.is_empty() {
-                                let mut restore_commit = None;
-                                let mut copy_diff_commit = None;
-                                ui.menu_button(
-                                    tr("チェックポイントへロールバック"),
-                                    |ui| {
-                                        for cp in checkpoints.iter().rev().take(5) {
-                                            let label =
-                                                format!("{} (Turn {})", cp.summary, cp.turn_index);
-                                            ui.horizontal(|ui| {
-                                                if ui.button(&label).clicked() {
-                                                    restore_commit = Some(cp.commit.clone());
-                                                    ui.close();
-                                                }
-                                                if ui.button(tr("差分")).clicked() {
-                                                    copy_diff_commit = Some(cp.commit.clone());
-                                                    ui.close();
-                                                }
-                                            });
-                                        }
-                                    },
-                                );
-                                if let Some(commit) = restore_commit {
-                                    self.restore_checkpoint(session_id, &commit);
-                                }
-                                if let Some(commit) = copy_diff_commit {
-                                    self.copy_checkpoint_diff(session_id, commit);
-                                }
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text(tr("その他の操作"));
-                // A folded side panel is reopened from here; an open one is
-                // folded from its own tab row, next to what it hides.
-                if !self.show_session_inspector
-                    && icon_button(ui, palette, ICON_FOLDER_OPEN, tr("サイドパネルを表示"))
-                        .clicked()
-                {
-                    self.show_session_inspector = true;
-                }
-                ui.add_space(SPACE_SM);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = SPACE_XS;
-                    if split {
-                        let grip = ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(ICON_DRAG_HANDLE)
-                                        .size(13.5)
-                                        .color(palette.text_muted),
-                                )
-                                .selectable(false)
-                                .sense(egui::Sense::click_and_drag()),
-                            )
-                            .on_hover_text(tr("ドラッグして分割位置を変更"));
-                        if grip.dragged() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                        } else if grip.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-                        }
-                        if grip.drag_started() {
-                            self.workspace_drag = Some(WorkspaceTab::Session(session_id));
-                        }
-                    }
-                    agent_chip(ui, &session.agent, 12.0, palette);
-                    if let Some(account) = self
-                        .accounts
-                        .account_of_session(session_id)
-                        .and_then(|id| self.accounts.get(id))
-                    {
-                        account_chip(ui, palette, account, split);
-                    }
-                    if split {
-                        // The tab already names the session. Keep a narrow
-                        // group's action row bounded instead of repeating it.
-                        status_chip(ui, &status, 12.5, palette);
-                        if let Some(branch) = &session.branch {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(branch).size(12.0).color(palette.branch),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(format!("{project_name} / {branch}"));
-                        }
-                    } else {
-                        let goal = session_display_goal(&session.goal);
-                        let heading = ui.add(
-                            egui::Label::new(
-                                RichText::new(&title)
-                                    .size(15.0)
-                                    .strong()
-                                    .color(palette.text_strong),
-                            )
-                            .truncate(),
-                        );
-                        // Truncated, the label shows the title itself.
-                        if !goal.trim().is_empty() && goal != title {
-                            heading.on_hover_text(goal);
-                        }
-                        status_chip(ui, &status, 12.5, palette);
-                        if let Some(branch) = &session.branch {
-                            meta_separator(ui, palette);
-                            ui.label(
-                                RichText::new(format!("{ICON_BRANCH} {branch}"))
-                                    .size(12.0)
-                                    .color(palette.branch),
-                            );
-                        }
-                        self.ui_session_ports(ui, palette, session);
-                        self.ui_session_meter(ui, palette, session);
-                    }
-                });
+            }
+            agent_chip(ui, &session.agent, 12.0, palette);
+            // In a split the tab already names the session, so a narrow
+            // group's row does not repeat it.
+            let named = (!split).then_some(title.as_str());
+            let account = self
+                .accounts
+                .account_of_session(session_id)
+                .and_then(|id| self.accounts.get(id));
+            let mark = account.map_or(0.0, |account| {
+                AccountChip::Mark.width(ui, account) + SPACE_SM
             });
+            let least = Self::header_least(ui, named, &status);
+            let buttons = self.header_buttons_width(ui, session, split);
+            let mut width = ui.available_width() - SPACE_SM;
+            one_line = mark + least + buttons <= width;
+            if one_line {
+                width -= buttons;
+            }
+            if let Some(account) = account {
+                // Its name goes before the buttons need a line of their own.
+                let most = if split {
+                    AccountChip::Name
+                } else {
+                    AccountChip::NameAndMode
+                };
+                let shown = most.within(ui, account, width - SPACE_SM - least);
+                account_chip(ui, palette, account, shown);
+                width -= shown.width(ui, account) + SPACE_SM;
+            }
+            let room = self.header_room(ui, session, named, &status, &timed, width);
+            if let Some(title) = named {
+                let text = RichText::new(title)
+                    .size(15.0)
+                    .strong()
+                    .color(palette.text_strong);
+                let heading = capped_label(ui, room.heading, text);
+                // Truncated, the label shows the title itself.
+                let goal = session_display_goal(&session.goal);
+                if !goal.trim().is_empty() && goal != title {
+                    heading.on_hover_text(goal);
+                }
+            }
+            if room.time {
+                status.label = timed;
+            }
+            if room.word {
+                status_chip(ui, &status, 12.5, palette);
+            } else {
+                session_status_mark(ui, palette, &status);
+            }
+            if let (Some(branch), Some(width)) = (&session.branch, room.branch) {
+                meta_separator(ui, palette);
+                let text = RichText::new(format!("{ICON_BRANCH} {branch}"))
+                    .size(12.0)
+                    .color(palette.branch);
+                capped_label(ui, width, text).on_hover_text(format!("{project_name} / {branch}"));
+            }
+            if room.ports {
+                self.ui_session_ports(ui, palette, session);
+            }
+            if room.meter {
+                self.ui_session_meter(ui, palette, session);
+            }
+            if one_line {
+                self.ui_terminal_header_buttons(ui, palette, session, project.as_ref(), split);
+            }
         });
+        if !one_line {
+            ui.horizontal(|ui| {
+                self.ui_terminal_header_buttons(ui, palette, session, project.as_ref(), split);
+            });
+        }
         // One rule and nothing either side of it: the terminal is what the
         // header is about, so it starts right under it (change 139).
         hairline(ui, palette);
@@ -6348,10 +6310,9 @@ impl OperonApp {
                     // and therefore share `ui.id`, so anything hashed off it is
                     // one careless key away from colliding with the other pane.
                     let terminal_id = egui::Id::unique(("terminal-pane", session_id));
-                    // Among several, each terminal is already held to its
-                    // minimum by the layout; the floor is the single one's.
-                    let terminal_height =
-                        ui.available_height().max(if split { 0.0 } else { 320.0 });
+                    // No floor: one put the last rows, where the prompt is,
+                    // under the edge of the smallest window (change 430).
+                    let terminal_height = ui.available_height();
                     ui.set_min_width(terminal_w);
                     let cell = terminal_cell_size(ui);
                     if focused {
@@ -6834,7 +6795,14 @@ impl OperonApp {
             && selected.is_some())
         .then_some(has_project);
         self.dock_area = Some(area);
-        let rects = self.dock.rects(area, views);
+        // The terminals ask the columns beside them for their own least width;
+        // a page in their place asks for nothing.
+        let wanted = if project_detail || self.session_library_open {
+            egui::Vec2::ZERO
+        } else {
+            self.workspace.layout.min_size()
+        };
+        let rects = self.dock.rects_beside(area, views, wanted);
         let center = rects.center;
         let mut sidebar =
             rects.edges[DockEdge::Left.index()].unwrap_or_else(|| area.with_max_x(area.left()));
@@ -6929,17 +6897,22 @@ impl OperonApp {
                 self.workspace_column_drag = None;
                 self.finish_layout_drag();
             }
-            if body.button(tr("ターミナルに戻る")).clicked() {
+            let mut body = page_column(&mut body, "history-page");
+            if back_button(&mut body, palette, tr("ターミナルに戻る")).clicked() {
                 self.session_library_open = false;
             }
+            page_header(&mut body, palette, tr("履歴"), None, |_| {});
             self.ui_history_cli_section(&mut body);
             self.ui_sessions(&mut body);
             self.ui_dock_drop(ui, area, palette);
             return;
         }
         // ⌘W and ⌃Tab are `handle_app_shortcuts`'s, through the keymap
-        // (change 272); ⌘S stays with the editor it saves.
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+        // (change 272); ⌘S stays with the editor it saves, and does nothing
+        // under a dialog.
+        if !self.dialog_is_open()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+        {
             if let Some(WorkspaceTab::Document(id)) = self.workspace.active().cloned() {
                 self.active_document = Some(id);
                 self.save_active_document();
@@ -7049,6 +7022,9 @@ impl OperonApp {
                 // one, and grows only to `width`, where the + holds the pane's
                 // right edge and the tabs scroll beneath the clip (change 260).
                 let width = (ui.available_width() - CONTROL_HEIGHT - SPACE_SM).max(0.0);
+                // What each tab's title may take while the tabs still share the
+                // strip: the rest of a tab is its mark, its × and the gaps.
+                let title_cap = (width / tabs.tabs.len().max(1) as f32 - 66.0).clamp(132.0, 240.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, CONTROL_HEIGHT),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -7068,218 +7044,189 @@ impl OperonApp {
                                 for (index, tab) in tabs.tabs.iter().enumerate() {
                                     let (title, hover, dirty) = self.workspace_tab_title(tab);
                                     let active = tabs.active == index;
-                                    let tab_frame = egui::Frame::new()
-                                        .fill(if active { palette.row_selected } else { palette.card })
-                                        .inner_margin(egui::Margin::symmetric(6, 2))
-                                        .show(ui, |ui| {
-                                            // 4px inside, a 24px row rather than the shared
-                                            // 28px one, and the close button at its own 24px
-                                            // rather than grown by the shared padding: with the
-                                            // margin the tab is the 28px strip (change 273).
-                                            ui.spacing_mut().item_spacing.x = SPACE_XS;
-                                            ui.spacing_mut().interact_size.y = CONTROL_HEIGHT_SMALL;
-                                            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-                                            ui.horizontal(|ui| {
-                                                // State wording belongs in the hover, not the tab.
-                                                if let WorkspaceTab::Session(id) = tab {
-                                                    if self.is_session_pinned(*id) {
-                                                        ui.add_sized(
-                                                            egui::vec2(SESSION_PIN_SLOT_W, CONTROL_HEIGHT_SMALL),
-                                                            egui::Label::new(
-                                                                RichText::new(ICON_PIN)
-                                                                    .size(11.5)
-                                                                    .color(if active {
-                                                                        palette.selected_secondary_ink()
-                                                                    } else {
-                                                                        palette.text_muted
-                                                                    }),
-                                                            )
-                                                            .selectable(false),
-                                                        )
-                                                        .on_hover_text(tr("ピン留め中"));
-                                                    }
-                                                    if let Some(session) =
-                                                        self.store.sessions.iter().find(|s| s.id == *id)
-                                                    {
-                                                        let kind = self.session_status_kind_for(session);
-                                                        // One mark: the CLI's, its state a dot on it (change 283).
-                                                        let surface = if active { palette.row_selected } else { palette.card };
-                                                        let session_account = self
-                                                            .accounts
-                                                            .account_of_session(*id)
-                                                            .and_then(|acc_id| self.accounts.get(acc_id));
-                                                        session_badge_with_account(ui, palette, &session.agent, kind, SESSION_MARK_SIZE, surface, session_account).on_hover_ui(
-                                                            |ui| {
-                                                                ui.label(agent_short_label(&session.agent));
-                                                                if let Some(acc) = session_account {
-                                                                    ui.label(acc.menu_label());
-                                                                }
-                                                                let view = session_status_view(
-                                                                    &self.store.sessions,
-                                                                    session,
-                                                                    self.cancellation_pending(*id),
-                                                                    self.session_activity_for(*id),
-                                                                    self.awaiting_first_request.contains(id),
-                                                                );
-                                                                ui.label(&view.label);
-                                                                ui.label(self.with_working_time(
-                                                                    &view.hint,
-                                                                    *id,
-                                                                    Instant::now(),
-                                                                ));
-                                                            },
-                                                        );
-                                                        if let Some(acc) = session_account {
-                                                            let accent = if acc.color == AccountColor::None {
-                                                                if acc.is_api() {
-                                                                    AccountColor::Amber.resolve(palette)
-                                                                } else {
-                                                                    palette.text_muted
-                                                                }
+                                    let tab_response = tab_frame(ui, palette, active, |ui| {
+                                        // State wording belongs in the hover, not the tab.
+                                        if let WorkspaceTab::Session(id) = tab {
+                                            if self.is_session_pinned(*id) {
+                                                ui.add_sized(
+                                                    egui::vec2(SESSION_PIN_SLOT_W, CONTROL_HEIGHT_SMALL),
+                                                    egui::Label::new(
+                                                        RichText::new(ICON_PIN)
+                                                            .size(11.5)
+                                                            .color(if active {
+                                                                palette.selected_secondary_ink()
                                                             } else {
-                                                                acc.color.resolve(palette)
-                                                            };
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    RichText::new(acc.badge_icon())
-                                                                        .size(11.5)
-                                                                        .color(accent),
-                                                                )
-                                                                .selectable(false),
-                                                            )
-                                                            .on_hover_text(acc.menu_label());
-                                                        }
-                                                    }
-                                                }
-                                                let editing = matches!(tab, WorkspaceTab::Session(id)
-                                                    if self.renaming_session == Some(*id) && self.rename_in_workspace_tab);
-                                                if editing {
-                                                    match workspace_session_name_editor(ui, &mut self.rename_input, &mut self.rename_needs_focus, 160.0) {
-                                                        Some(true) => self.commit_session_rename(),
-                                                        Some(false) => self.cancel_session_rename(),
-                                                        None => {}
-                                                    }
-                                                } else {
-                                                let title_color = if active {
-                                                    palette.text_strong
-                                                } else {
-                                                    palette.text
-                                                };
-                                                let title_galley = ui.fonts_mut(|fonts| {
-                                                    fonts.layout_no_wrap(
-                                                        title.clone(),
-                                                        egui::FontId::proportional(12.0),
-                                                        title_color,
+                                                                palette.text_muted
+                                                            }),
                                                     )
-                                                });
-                                                let raw_width = title_galley.size().x;
-                                                let title_width = raw_width.clamp(40.0, 132.0);
-                                                let title_widget: egui::WidgetText =
-                                                    if raw_width <= 132.0 {
-                                                        title_galley.into()
-                                                    } else {
-                                                        RichText::new(&title)
-                                                            .size(12.0)
-                                                            .color(title_color)
-                                                            .into()
-                                                    };
-                                                let mut label = ui.add_sized(
-                                                    egui::vec2(title_width, CONTROL_HEIGHT_SMALL),
-                                                    egui::Label::new(title_widget)
-                                                        .truncate()
-                                                        .halign(egui::Align::Min)
-                                                        .sense(egui::Sense::click_and_drag()),
+                                                    .selectable(false),
+                                                )
+                                                .on_hover_text(tr("ピン留め中"));
+                                            }
+                                            if let Some(session) =
+                                                self.store.sessions.iter().find(|s| s.id == *id)
+                                            {
+                                                let kind = self.session_status_kind_for(session);
+                                                // One mark: the CLI's, its state a dot on it (change 283).
+                                                let surface = if active { palette.row_selected } else { palette.card };
+                                                let session_account = self
+                                                    .accounts
+                                                    .account_of_session(*id)
+                                                    .and_then(|acc_id| self.accounts.get(acc_id));
+                                                session_badge_with_account(ui, palette, &session.agent, kind, SESSION_MARK_SIZE, surface, session_account).on_hover_ui(
+                                                    |ui| {
+                                                        ui.label(agent_short_label(&session.agent));
+                                                        if let Some(acc) = session_account {
+                                                            ui.label(acc.menu_label());
+                                                        }
+                                                        let view = session_status_view(
+                                                            &self.store.sessions,
+                                                            session,
+                                                            self.cancellation_pending(*id),
+                                                            self.session_activity_for(*id),
+                                                            self.awaiting_first_request.contains(id),
+                                                        );
+                                                        ui.label(&view.label);
+                                                        ui.label(self.with_working_time(
+                                                            &view.hint,
+                                                            *id,
+                                                            Instant::now(),
+                                                        ));
+                                                    },
                                                 );
-                                                // A truncated label already shows its
-                                                // full text on hover; add only what it
-                                                // does not say.
-                                                if let Some(hover) = hover {
-                                                    label = label.on_hover_text(hover);
-                                                }
-                                                if let WorkspaceTab::Session(id) = tab {
-                                                    let mut rename = label.double_clicked();
-                                                    let pinned = self.is_session_pinned(*id);
-                                                    let mut toggle_pin = false;
-                                                    let mut close_from_menu = false;
-                                                    label.context_menu(|ui| {
-                                                        if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false).clicked() {
-                                                            rename = true;
-                                                            ui.close();
-                                                        }
-                                                        let (pin_icon, pin) = if pinned { (ICON_UNPIN, tr("ピン留めを外す")) } else { (ICON_PIN, tr("ピン留め")) };
-                                                        if menu_item(ui, palette, pin_icon, pin, false).clicked() {
-                                                            toggle_pin = true;
-                                                            ui.close();
-                                                        }
-                                                        close_from_menu = menu_close_item(ui, palette, pinned);
-                                                    });
-                                                    if close_from_menu {
-                                                        close = Some(tab.clone());
-                                                    }
-                                                    if toggle_pin {
-                                                        self.toggle_session_pin(*id);
-                                                    }
-                                                    if rename {
-                                                        if let Some(session) = self.store.sessions.iter().find(|s|s.id==*id).cloned() {
-                                                            self.begin_session_rename(&session);
-                                                            self.rename_in_workspace_tab = true;
-                                                        }
-                                                    }
-                                                }
-                                                if label.clicked() {
-                                                    chosen = Some(tab.clone());
-                                                }
-                                                if label.drag_started() {
-                                                    self.workspace_drag = Some(tab.clone());
-                                                }
-                                                }
-                                                if dirty {
-                                                    ui.label(
-                                                        RichText::new(ICON_UNSAVED)
-                                                            .color(palette.accent_text),
-                                                    );
-                                                }
-                                                // A pinned session cannot be closed (change 285); its pin
-                                                // sits left of the agent mark (change 321), and × is omitted.
-                                                if !matches!(tab, WorkspaceTab::Session(id) if self.is_session_pinned(*id))
-                                                    && small_icon_button(
-                                                        ui,
-                                                        palette,
-                                                        ICON_CLOSE,
-                                                        tr("タブを閉じる"),
+                                                if let Some(acc) = session_account {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(acc.badge_icon())
+                                                                .size(11.5)
+                                                                .color(acc.ink(palette)),
+                                                        )
+                                                        .selectable(false),
                                                     )
-                                                    .clicked()
-                                                {
-                                                    close = Some(tab.clone());
+                                                    .on_hover_text(acc.menu_label());
                                                 }
-                                            });
-                                        });
-                                    tab_rects.push(tab_frame.response.rect);
-                                    if active {
-                                        if self.workspace_scrolled_active_tabs.get(group)
-                                            != Some(tab)
-                                        {
-                                            tab_frame.response.scroll_to_me(None);
-                                            self.workspace_scrolled_active_tabs
-                                                .insert(*group, tab.clone());
+                                            }
                                         }
-                                        let rect = tab_frame.response.rect;
-                                        ui.painter().line_segment(
-                                            [
-                                                egui::pos2(rect.left(), rect.bottom() - 1.0),
-                                                egui::pos2(rect.right(), rect.bottom() - 1.0),
-                                            ],
-                                            egui::Stroke::new(2.0_f32, palette.accent),
+                                        let editing = matches!(tab, WorkspaceTab::Session(id)
+                                            if self.renaming_session == Some(*id) && self.rename_in_workspace_tab);
+                                        if editing {
+                                            match workspace_session_name_editor(ui, &mut self.rename_input, &mut self.rename_needs_focus, 160.0) {
+                                                Some(true) => self.commit_session_rename(),
+                                                Some(false) => self.cancel_session_rename(),
+                                                None => {}
+                                            }
+                                        } else {
+                                        let title_color = if active {
+                                            palette.text_strong
+                                        } else {
+                                            palette.text
+                                        };
+                                        let title_galley = ui.fonts_mut(|fonts| {
+                                            fonts.layout_no_wrap(
+                                                title.clone(),
+                                                egui::FontId::proportional(12.0),
+                                                title_color,
+                                            )
+                                        });
+                                        let raw_width = title_galley.size().x;
+                                        let title_width = raw_width.min(title_cap);
+                                        let title_widget: egui::WidgetText =
+                                            if raw_width <= title_cap {
+                                                title_galley.into()
+                                            } else {
+                                                RichText::new(&title)
+                                                    .size(12.0)
+                                                    .color(title_color)
+                                                    .into()
+                                            };
+                                        let mut label = ui.add_sized(
+                                            egui::vec2(title_width, CONTROL_HEIGHT_SMALL),
+                                            egui::Label::new(title_widget)
+                                                .truncate()
+                                                .halign(egui::Align::Min)
+                                                .sense(egui::Sense::click_and_drag()),
                                         );
+                                        // A short name starts where a long one
+                                        // does; the room that keeps its tab
+                                        // easy to hit comes after it.
+                                        ui.add_space((40.0 - raw_width).max(0.0));
+                                        // A truncated label already shows its
+                                        // full text on hover; add only what it
+                                        // does not say.
+                                        if let Some(hover) = hover {
+                                            label = label.on_hover_text(hover);
+                                        }
+                                        if let WorkspaceTab::Session(id) = tab {
+                                            let mut rename = label.double_clicked();
+                                            let pinned = self.is_session_pinned(*id);
+                                            let mut toggle_pin = false;
+                                            let mut close_from_menu = false;
+                                            label.context_menu(|ui| {
+                                                if menu_item(ui, palette, ICON_EDIT, tr("名前を変更"), false).clicked() {
+                                                    rename = true;
+                                                    ui.close();
+                                                }
+                                                let (pin_icon, pin) = if pinned { (ICON_UNPIN, tr("ピン留めを外す")) } else { (ICON_PIN, tr("ピン留め")) };
+                                                if menu_item(ui, palette, pin_icon, pin, false).clicked() {
+                                                    toggle_pin = true;
+                                                    ui.close();
+                                                }
+                                                close_from_menu = menu_close_item(ui, palette, pinned);
+                                            });
+                                            if close_from_menu {
+                                                close = Some(tab.clone());
+                                            }
+                                            if toggle_pin {
+                                                self.toggle_session_pin(*id);
+                                            }
+                                            if rename {
+                                                if let Some(session) = self.store.sessions.iter().find(|s|s.id==*id).cloned() {
+                                                    self.begin_session_rename(&session);
+                                                    self.rename_in_workspace_tab = true;
+                                                }
+                                            }
+                                        }
+                                        if label.clicked() {
+                                            chosen = Some(tab.clone());
+                                        }
+                                        if label.drag_started() {
+                                            self.workspace_drag = Some(tab.clone());
+                                        }
+                                        }
+                                        if dirty {
+                                            ui.label(
+                                                RichText::new(ICON_UNSAVED)
+                                                    .color(palette.accent_text),
+                                            );
+                                        }
+                                        // A pinned session cannot be closed (change 285); its pin
+                                        // sits left of the agent mark (change 321), and × is omitted.
+                                        if !matches!(tab, WorkspaceTab::Session(id) if self.is_session_pinned(*id))
+                                            && small_icon_button(
+                                                ui,
+                                                palette,
+                                                ICON_CLOSE,
+                                                tr("タブを閉じる"),
+                                            )
+                                            .clicked()
+                                        {
+                                            close = Some(tab.clone());
+                                        }
+                                    });
+                                    tab_rects.push(tab_response.rect);
+                                    if active
+                                        && self.workspace_scrolled_active_tabs.get(group)
+                                            != Some(tab)
+                                    {
+                                        tab_response.scroll_to_me(None);
+                                        self.workspace_scrolled_active_tabs
+                                            .insert(*group, tab.clone());
                                     }
                                 }
                             });
                         });
                 });
-                let add = ui.scope(|ui| {
-                    ui.spacing_mut().button_padding.x = 0.0;
-                    icon_button(ui, palette, ICON_ADD, tr("ターミナルや AI を起動"))
-                }).inner;
+                let add = icon_button(ui, palette, ICON_ADD, tr("ターミナルや AI を起動"));
                 add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tr("ターミナルや AI を起動")));
                 self.ui_workspace_launch_menu(&add, Some(*group));
             });
@@ -7424,7 +7371,12 @@ impl OperonApp {
                         .find_map(|(id, r)| pane_drop(p, *r).map(|drop| (*id, *r, drop)))
                 });
                 if let Some((id, rect, drop)) = landing {
-                    let fits = self.workspace.can_move_tab(&tab, id, drop, center);
+                    // The room a split has once the columns beside it shrink.
+                    let room = self
+                        .dock
+                        .rects_beside(area, views, egui::Vec2::INFINITY)
+                        .center;
+                    let fits = self.workspace.can_move_tab(&tab, id, drop, room);
                     ui.ctx()
                         .layer_painter(egui::LayerId::new(
                             egui::Order::Foreground,
@@ -7448,7 +7400,7 @@ impl OperonApp {
                     .show(|ui| {
                         ui.label(pane_drop_hint(drop, !fits));
                     });
-                    if released && fits && self.workspace.move_tab(&tab, id, drop, center) {
+                    if released && fits && self.workspace.move_tab(&tab, id, drop, room) {
                         self.go_to_workspace_tab(&tab);
                     }
                 }
@@ -7513,7 +7465,7 @@ impl OperonApp {
         let mut move_to: Option<(Uuid, Uuid)> = None;
         let mut regroup = None;
         if !view_cache.has_any_projects {
-            ui.label(RichText::new(tr("プロジェクトがありません")).weak());
+            ui.label(RichText::new(tr("プロジェクトがありません。")).weak());
             if secondary_button(ui, ColumnAdd::Project.label()).clicked() {
                 column_add = Some(ColumnAdd::Project);
             }
@@ -7595,9 +7547,6 @@ impl OperonApp {
                             ui.spacing_mut().item_spacing.y = SIDEBAR_ROW_GAP;
                             ui.spacing_mut().interact_size.y = CONTROL_HEIGHT_SMALL;
                             let heading = ui.horizontal(|ui| {
-                                // The app's button padding makes a 14px
-                                // icon 25px tall; the heading is 24.
-                                ui.spacing_mut().button_padding = egui::vec2(SPACE_XS, SPACE_XS);
                                 ui.spacing_mut().item_spacing.x = SPACE_XS;
                                 let (icon, tip) = if filtering {
                                     (ICON_DISCLOSURE_OPEN, tr("フィルタ中はすべて表示されます"))
@@ -7733,7 +7682,7 @@ impl OperonApp {
                                                             ui.label(if project.has_folder() {
                                                                 project.path.display().to_string()
                                                             } else {
-                                                                tr("フォルダ未設定 · ホームフォルダ (~) で実行").to_owned()
+                                                                tr("フォルダ未設定 · ホームフォルダ（~）で実行").to_owned()
                                                             });
                                                             ui.label(tr(
                                                                 "ダブルクリックで名前を変更 · ドラッグで並べ替え",
@@ -7841,7 +7790,7 @@ impl OperonApp {
                                     } else {
                                         Color32::TRANSPARENT
                                     })
-                                    .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
+                                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
                                     // A CONTROL_HEIGHT row, its mark under the
                                     // project's name; pinned rows place ICON_PIN
                                     // in the left gutter so marks stay aligned (change 321).
@@ -7906,20 +7855,11 @@ impl OperonApp {
                                                     ui.label(tr(kind.label()));
                                                 });
                                                 if let Some(acc) = session_account {
-                                                    let accent = if acc.color == AccountColor::None {
-                                                        if acc.is_api() {
-                                                            AccountColor::Amber.resolve(palette)
-                                                        } else {
-                                                            palette.text_muted
-                                                        }
-                                                    } else {
-                                                        acc.color.resolve(palette)
-                                                    };
                                                     ui.add(
                                                         egui::Label::new(
                                                             RichText::new(acc.badge_icon())
                                                                 .size(11.5)
-                                                                .color(accent),
+                                                                .color(acc.ink(palette)),
                                                         )
                                                         .selectable(false),
                                                     )
@@ -7983,14 +7923,7 @@ impl OperonApp {
                                     })
                                     .response;
                                 if self.selected_session == Some(id) {
-                                    let x = row.rect.left() + 1.0;
-                                    ui.painter().line_segment(
-                                        [
-                                            egui::pos2(x, row.rect.top() + 2.0),
-                                            egui::pos2(x, row.rect.bottom() - 2.0),
-                                        ],
-                                        egui::Stroke::new(2.0_f32, palette.accent),
-                                    );
+                                    paint_row_mark(ui, row.rect, palette);
                                 }
                                 let row = ui
                                     .interact(
@@ -8118,7 +8051,7 @@ impl OperonApp {
                             }
                             if !any {
                                 ui.label(
-                                    RichText::new(tr("開いているセッションはありません"))
+                                    RichText::new(tr("開いているセッションはありません。"))
                                         .small()
                                         .weak(),
                                 );
@@ -8240,7 +8173,7 @@ impl OperonApp {
         let projects = &self.store.projects;
         unfolded.retain(|id| projects.iter().any(|project| project.id == *id));
         if let Err(error) = save_session_arrangement(&self.data_file, &self.session_arrangement) {
-            self.notice = Some(tf!("並び順を保存できませんでした: {error}", error = error));
+            self.notice_failed(tf!("並び順を保存できませんでした: {error}", error = error));
         }
     }
 
@@ -8252,15 +8185,7 @@ impl OperonApp {
                     .sessions
                     .iter()
                     .find(|s| s.id == *id)
-                    .map(|s| {
-                        session_list_title(
-                            s,
-                            self.session_prompt_turns
-                                .get(id)
-                                .and_then(|turns| turns.first())
-                                .map(|turn| turn.prompt.as_str()),
-                        )
-                    })
+                    .map(|session| self.shown_title(session))
                     .unwrap_or_default();
                 (title, None, false)
             }
@@ -8595,26 +8520,24 @@ impl OperonApp {
     ) {
         if let Some((_msg, _files, error)) = self.last_commit_failure.get(&project.id).cloned() {
             let summary = summarize_commit_failure(&error);
-            ui.add_space(SPACE_XS);
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {}",
-                            ICON_ATTENTION,
-                            tf!("コミット失敗: {summary}", summary = summary)
-                        ))
-                        .color(palette.warning)
-                        .strong(),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr("閉じる")).clicked() {
-                            self.last_commit_failure.remove(&project.id);
-                        }
-                        if ui.button(tr("AI で修正")).clicked() {
-                            self.fix_commit_failure_with_ai(project, ui.ctx());
-                        }
-                    });
+            let words = tf!("コミット失敗: {summary}", summary = summary);
+            banner_frame(ui, palette, palette.danger, |ui| {
+                let close = Some(tr("この通知を閉じる"));
+                if notice_row(
+                    ui,
+                    palette,
+                    ICON_ATTENTION,
+                    palette.danger,
+                    &words,
+                    true,
+                    close,
+                ) {
+                    self.last_commit_failure.remove(&project.id);
+                }
+                banner_actions(ui, |ui| {
+                    if secondary_button(ui, tr("AI で修正")).clicked() {
+                        self.fix_commit_failure_with_ai(project, ui.ctx());
+                    }
                 });
             });
             ui.add_space(SPACE_XS);
@@ -8629,13 +8552,22 @@ impl OperonApp {
                 .desired_width(f32::INFINITY)
                 .hint_text(tr("コミットメッセージ")),
         );
-        ui.horizontal(|ui| {
-            let drafting = self
-                .background_tasks
-                .contains(&BackgroundKey::CommitMessage(project.id));
-            // Both buttons write the same index, so both go dark while either
-            // is working. The word on the button still says which one it is.
-            let busy = OperonApp::git_worktree_busy(&self.background_tasks, project.id);
+        let drafting = self
+            .background_tasks
+            .contains(&BackgroundKey::CommitMessage(project.id));
+        // Both buttons write the same index, so both go dark while either is
+        // working. The word on the button still says which one it is.
+        let busy = OperonApp::git_worktree_busy(&self.background_tasks, project.id);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    selected > 0 && !busy,
+                    egui::Button::new(tf!("{p0} ファイルをコミット", p0 = selected)),
+                )
+                .clicked()
+            {
+                self.record_staged_change(project);
+            }
             // Drawn only when there is something to draw it with. There is
             // nothing to explain from this screen and nothing to fix here.
             if let Some(agent) = commit_message_agent(&self.tools) {
@@ -8648,27 +8580,15 @@ impl OperonApp {
                             tr("AI に書かせる")
                         }),
                     )
+                    .on_hover_text(tf!(
+                        "{p0} が、選んだファイルの差分を読んで書きます",
+                        p0 = agent_short_label(agent)
+                    ))
                     .clicked()
                 {
                     self.draft_commit_message(project);
                 }
-                ui.label(
-                    RichText::new(agent_short_label(agent))
-                        .size(11.5)
-                        .color(palette.text_muted),
-                );
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        selected > 0 && !busy,
-                        egui::Button::new(tf!("{p0} ファイルをコミット", p0 = selected)),
-                    )
-                    .clicked()
-                {
-                    self.record_staged_change(project);
-                }
-            });
         });
     }
 
@@ -8682,50 +8602,46 @@ impl OperonApp {
         let Some(state) = self.upstream_cache.get(&project.id).cloned() else {
             return;
         };
-        ui.horizontal(|ui| {
-            let sentence = match (&state.upstream, state.ahead, state.behind) {
-                (None, _, _) => tr("このブランチは origin にまだありません。").into(),
-                (Some(upstream), 0, 0) => {
-                    tf!("{p0} と同じ状態です。", p0 = upstream)
-                }
-                (Some(upstream), ahead, 0) => tf!(
-                    "{p0} より {p1} コミット先行しています。",
-                    p0 = upstream,
-                    p1 = ahead
-                ),
-                (Some(upstream), 0, behind) => tf!(
-                    "{p0} より {p1} コミット遅れています。",
-                    p0 = upstream,
-                    p1 = behind
-                ),
-                (Some(upstream), ahead, behind) => tf!(
-                    "{p0} より {p1} コミット先行・{p2} コミット遅れています。",
-                    p0 = upstream,
-                    p1 = ahead,
-                    p2 = behind
-                ),
-            };
-            ui.label(RichText::new(sentence).size(12.0).color(palette.text_muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = OperonApp::git_worktree_busy(&self.background_tasks, project.id);
-                let pushable = state.behind == 0 && (state.upstream.is_none() || state.ahead > 0);
-                if ui
-                    .add_enabled(pushable && !running, egui::Button::new(tr("push")))
-                    .clicked()
-                {
-                    self.push_project(project);
-                }
-                if self.tools.gh && ui.button(tr("PR を作成…")).clicked() {
-                    let branch = state.upstream.as_deref().unwrap_or("HEAD");
-                    self.pending_pr_modal = Some((
-                        project.id,
-                        project.path.clone(),
-                        format!("feat: changes from {branch}"),
-                        String::new(),
-                        false,
-                    ));
-                }
-            });
+        let sentence = match (&state.upstream, state.ahead, state.behind) {
+            (None, _, _) => tr("このブランチは origin にまだありません。").into(),
+            (Some(upstream), 0, 0) => {
+                tf!("{p0} と同じ状態です。", p0 = upstream)
+            }
+            (Some(upstream), ahead, 0) => tf!(
+                "{p0} より {p1} コミット先行しています。",
+                p0 = upstream,
+                p1 = ahead
+            ),
+            (Some(upstream), 0, behind) => tf!(
+                "{p0} より {p1} コミット遅れています。",
+                p0 = upstream,
+                p1 = behind
+            ),
+            (Some(upstream), ahead, behind) => tf!(
+                "{p0} より {p1} コミット先行・{p2} コミット遅れています。",
+                p0 = upstream,
+                p1 = ahead,
+                p2 = behind
+            ),
+        };
+        // A line of its own: beside the buttons it had a hundred pixels.
+        ui.label(RichText::new(sentence).size(12.0).color(palette.text_muted));
+        ui.horizontal_wrapped(|ui| {
+            let running = OperonApp::git_worktree_busy(&self.background_tasks, project.id);
+            let pushable = state.behind == 0 && (state.upstream.is_none() || state.ahead > 0);
+            if ui
+                .add_enabled(pushable && !running, egui::Button::new(tr("push")))
+                .clicked()
+            {
+                self.push_project(project);
+            }
+            if self.tools.gh && ui.button(tr("PR を作成…")).clicked() {
+                self.open_pull_request_sheet(
+                    project.id,
+                    project.path.clone(),
+                    state.branch.as_deref(),
+                );
+            }
         });
     }
 
@@ -8757,6 +8673,12 @@ impl OperonApp {
             .unwrap_or_default();
         let turns_count = turns.len();
         let active_turn = self.active_prompt_turn.get(&session_id).copied();
+        let status = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| self.status_view(session));
 
         // The frame, the title, and the count are the side panel's tab now,
         // and the jump to the newest line is on the terminal it scrolls.
@@ -8785,68 +8707,70 @@ impl OperonApp {
                 for (index, turn) in turns.iter().enumerate().rev() {
                     let is_latest = turn.turn == turns_count;
                     let is_selected = active_turn == Some(turn.turn);
-                    let card_fill = if is_selected {
-                        palette.raised
-                    } else if is_latest && !turn.completed {
-                        palette.card
+                    // The last request stands where its session does, so the
+                    // card and the pane's header never disagree (change 430).
+                    let open = status
+                        .as_ref()
+                        .filter(|view| is_latest && turn_is_open(view.kind, turn.completed));
+                    let (mark, word, tone) = open.map_or(
+                        (ICON_STATUS_DONE, tr("完了"), StatusTone::Neutral),
+                        |view| (view.icon, view.label.as_ref(), view.tone),
+                    );
+                    let (fill, edge) = if is_selected {
+                        (palette.row_selected, palette.selection_border)
                     } else {
-                        palette.panel
+                        (palette.panel, palette.border_subtle)
                     };
-                    let card_stroke = if is_selected {
-                        egui::Stroke::new(1.5_f32, palette.selection_border)
-                    } else if is_latest && !turn.completed {
-                        egui::Stroke::new(1.0_f32, palette.accent)
+                    // Muted and tone inks are too faint on the selection
+                    // colour, here as on every selected row.
+                    let (number_ink, detail_ink, state_ink) = if is_selected {
+                        let second = palette.selected_secondary_ink();
+                        (palette.selected_ink(), second, second)
+                    } else if is_latest {
+                        (
+                            palette.accent_text,
+                            palette.text_faint,
+                            palette.status(tone),
+                        )
                     } else {
-                        egui::Stroke::new(1.0_f32, palette.border_subtle)
+                        (palette.text_muted, palette.text_faint, palette.status(tone))
                     };
 
                     let card_response = egui::Frame::default()
-                        .fill(card_fill)
-                        .stroke(card_stroke)
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0_f32, edge))
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let badge_text = tf!("#{p0} ターン", p0 = turn.turn);
-                                ui.label(RichText::new(badge_text).strong().size(12.0).color(
-                                    if is_latest {
-                                        palette.accent
-                                    } else {
-                                        palette.text_muted
-                                    },
-                                ));
-                                let elapsed_secs = turn.timestamp.elapsed().as_secs();
-                                let time_str = if elapsed_secs < 60 {
-                                    format!("{elapsed_secs}s")
-                                } else if elapsed_secs < 3600 {
-                                    format!("{}m", elapsed_secs / 60)
-                                } else {
-                                    format!("{}h", elapsed_secs / 3600)
-                                };
-                                ui.label(
-                                    RichText::new(time_str).size(11.5).color(palette.text_faint),
-                                );
-
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if turn.completed {
-                                            ui.label(
-                                                RichText::new(tr("✓ 完了"))
-                                                    .size(11.5)
-                                                    .color(palette.success),
-                                            );
-                                        } else {
-                                            ui.label(
-                                                RichText::new(tr("● 実行中"))
-                                                    .size(11.5)
-                                                    .color(palette.accent),
-                                            );
-                                        }
-                                    },
-                                );
-                            });
+                            title_row(
+                                ui,
+                                |ui| {
+                                    let state = ui.label(
+                                        RichText::new(format!("{mark} {word}"))
+                                            .size(11.5)
+                                            .color(state_ink),
+                                    );
+                                    if let Some(view) = open {
+                                        state.on_hover_text(&view.hint);
+                                    }
+                                },
+                                |ui| {
+                                    let badge_text = tf!("#{p0} ターン", p0 = turn.turn);
+                                    ui.label(
+                                        RichText::new(badge_text)
+                                            .strong()
+                                            .size(12.0)
+                                            .color(number_ink),
+                                    );
+                                    let sent =
+                                        now().saturating_sub(turn.timestamp.elapsed().as_secs());
+                                    let sent = RichText::new(relative_time(sent))
+                                        .size(11.5)
+                                        .color(detail_ink);
+                                    ui.add(egui::Label::new(sent).truncate());
+                                },
+                            );
 
                             ui.add_space(2.0);
                             let first_line = turn.prompt.lines().next().unwrap_or(&turn.prompt);
@@ -8860,7 +8784,7 @@ impl OperonApp {
                             let reply = turn.reply.as_deref().map(reply_excerpt);
                             reply
                                 .filter(|reply| !reply.is_empty())
-                                .map(|reply| prompt_reply_row(ui, palette, reply))
+                                .map(|reply| prompt_reply_row(ui, palette, reply, is_selected))
                         });
 
                     let card_interact = ui.interact(
@@ -8902,13 +8826,34 @@ impl OperonApp {
     }
 }
 
+/// Whether a session's last request is still open: its agent works on it, waits
+/// for an answer about it or has yet to start. Of a session that is over, only
+/// `completed` tells whether the request was.
+fn turn_is_open(kind: SessionStatusKind, completed: bool) -> bool {
+    match kind {
+        SessionStatusKind::Idle | SessionStatusKind::NotStarted | SessionStatusKind::Done => false,
+        SessionStatusKind::Stopping
+        | SessionStatusKind::Stopped
+        | SessionStatusKind::Failed
+        | SessionStatusKind::Lost
+        | SessionStatusKind::Checking => !completed,
+        _ => true,
+    }
+}
+
 /// The agent's reply in a card of the 会話 panel: where it is, and the shape
 /// behind it to fill while the pointer is over it.
 fn prompt_reply_row(
     ui: &mut egui::Ui,
     palette: &Palette,
     reply: String,
+    is_selected: bool,
 ) -> (egui::Rect, egui::layers::ShapeIdx) {
+    let name_ink = if is_selected {
+        palette.selected_secondary_ink()
+    } else {
+        palette.text_muted
+    };
     ui.add_space(SPACE_XS);
     let behind = ui.painter().add(egui::Shape::Noop);
     let row = egui::Frame::default()
@@ -8916,7 +8861,7 @@ fn prompt_reply_row(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new("AI").size(11.5).color(palette.text_muted));
+            ui.label(RichText::new("AI").size(11.5).color(name_ink));
             let mut job = egui::text::LayoutJob::simple(
                 reply,
                 egui::FontId::proportional(12.0),
@@ -8962,7 +8907,7 @@ pub(crate) fn is_terminal_open_modifier(modifiers: &egui::Modifiers) -> bool {
 
 /// What a session row's menu was asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SessionRowChoice {
+pub(crate) enum SessionRowChoice {
     Rename,
     Worktree,
     MarkUnread,
@@ -8971,270 +8916,61 @@ enum SessionRowChoice {
 }
 
 /// The one list behind a session row's `···` and its right click, so the two
-/// cannot drift apart. 停止 is there only while the session's state verb is
-/// a stop — running, or a stop still landing — the same verb the terminal
-/// header shows.
-fn session_row_menu(
+/// cannot drift apart. `icons` on the right click, as every right-click menu
+/// has them and no `···` does. 停止 is there only while the session's state
+/// verb is a stop — running, or a stop still landing — the same verb the
+/// terminal header shows, and as loud.
+pub(crate) fn session_row_menu(
     ui: &mut egui::Ui,
+    palette: &Palette,
     session: &Session,
     cancellation_pending: bool,
+    activity: Option<AgentActivity>,
+    icons: bool,
 ) -> Option<SessionRowChoice> {
+    let stop = session_verb(session, cancellation_pending)
+        .filter(|verb| verb.action == SessionVerbAction::Stop);
+    let entries = [
+        Some((ICON_EDIT, tr("名前を変更"), SessionRowChoice::Rename, false)),
+        Some((
+            ICON_BRANCH,
+            tr("worktree"),
+            SessionRowChoice::Worktree,
+            false,
+        )),
+        Some((
+            ICON_MARK_UNREAD,
+            tr("未読にする"),
+            SessionRowChoice::MarkUnread,
+            false,
+        )),
+        stop.as_ref().map(|stop| {
+            let loud = verb_is_loud(stop, &session.status, cancellation_pending, activity);
+            (ICON_STOP, stop.label, SessionRowChoice::Stop, loud)
+        }),
+        Some((
+            ICON_DELETE,
+            tr("セッションを削除"),
+            SessionRowChoice::Remove,
+            true,
+        )),
+    ];
     let mut chosen = None;
-    let mut item = |ui: &mut egui::Ui, label: &str, choice| {
-        if ui.button(label).clicked() {
+    for (icon, label, choice, danger) in entries.into_iter().flatten() {
+        let pressed = if icons {
+            menu_item(ui, palette, icon, label, danger).clicked()
+        } else if danger {
+            ui.button(RichText::new(label).color(palette.danger))
+                .clicked()
+        } else {
+            ui.button(label).clicked()
+        };
+        if pressed {
             chosen = Some(choice);
             ui.close();
         }
-    };
-    item(ui, tr("名前を変更"), SessionRowChoice::Rename);
-    item(ui, "worktree", SessionRowChoice::Worktree);
-    item(ui, tr("未読にする"), SessionRowChoice::MarkUnread);
-    if let Some(stop) = session_verb(session, cancellation_pending)
-        .filter(|verb| verb.action == SessionVerbAction::Stop)
-    {
-        item(ui, stop.label, SessionRowChoice::Stop);
     }
-    item(ui, tr("セッションを削除"), SessionRowChoice::Remove);
     chosen
-}
-
-/// A one-line label cut short at `max_width` rather than at whatever width is
-/// left, for a row that has more than one label to fit.
-fn capped_label(ui: &mut egui::Ui, max_width: f32, text: RichText) {
-    ui.scope(|ui| {
-        ui.set_max_width(max_width);
-        ui.add(egui::Label::new(text).truncate());
-    });
-}
-
-/// One number on the 概要 tab, under what it counts. A string, because a
-/// count still loading is 「—」 rather than a zero that is not true yet.
-pub(crate) fn overview_tile(ui: &mut egui::Ui, palette: &Palette, title: &str, value: &str) {
-    card_frame(palette).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.label(RichText::new(title).size(12.0).color(palette.text_muted));
-        ui.label(
-            RichText::new(value)
-                .size(20.0)
-                .strong()
-                .color(palette.text_strong),
-        );
-    });
-}
-
-impl OperonApp {
-    pub(crate) fn ui_land_worktree_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
-        let Some((project_id, worktree_path, branch)) = self.pending_land_worktree.clone() else {
-            return;
-        };
-        let Some(project) = self
-            .store
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .cloned()
-        else {
-            self.pending_land_worktree = None;
-            return;
-        };
-
-        let mut open = true;
-        egui::Window::new(tr("worktree を main にマージ"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([520.0, 240.0])
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(tr("現在の worktree の変更を main ブランチにマージします。"))
-                        .strong(),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr("マージ元:"));
-                    ui.monospace(&branch);
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr("マージ先:"));
-                    let base_name = self.cached_land_worktree_base(&project);
-                    ui.monospace(base_name);
-                });
-                ui.add_space(8.0);
-                ui.checkbox(
-                    &mut self.land_auto_cleanup,
-                    tr("マージ成功後に worktree とブランチを自動で削除する"),
-                );
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("キャンセル")).clicked() {
-                        self.pending_land_worktree = None;
-                        self.cached_land_base = None;
-                    }
-                    if ui
-                        .button(
-                            RichText::new(tr("マージを実行する"))
-                                .strong()
-                                .color(palette.accent_soft),
-                        )
-                        .clicked()
-                    {
-                        self.land_worktree(
-                            &project,
-                            &worktree_path,
-                            &branch,
-                            self.land_auto_cleanup,
-                        );
-                    }
-                });
-            });
-        if !open {
-            self.pending_land_worktree = None;
-            self.cached_land_base = None;
-        }
-    }
-
-    pub(crate) fn ui_create_pr_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
-        let Some((project_id, worktree_path, mut title, mut body, mut draft)) =
-            self.pending_pr_modal.clone()
-        else {
-            return;
-        };
-        let Some(project) = self
-            .store
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .cloned()
-        else {
-            self.pending_pr_modal = None;
-            return;
-        };
-
-        let mut open = true;
-        egui::Window::new(tr("プルリクエストを作成"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([560.0, 320.0])
-            .show(ctx, |ui| {
-                ui.label(tr("タイトル:"));
-                ui.add(egui::TextEdit::singleline(&mut title).desired_width(f32::INFINITY));
-                ui.add_space(6.0);
-                ui.label(tr("説明:"));
-                ui.add(
-                    egui::TextEdit::multiline(&mut body)
-                        .desired_rows(6)
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("AI でドラフト生成")).clicked() {
-                        if let Ok(diff) = git_working_tree_diff(&worktree_path, None) {
-                            if !diff.is_empty() {
-                                body = tf!(
-                                    "## 概要\n\nAIエージェントによる変更内容:\n\n{diff_summary}",
-                                    diff_summary = truncate_chars(&diff, 500)
-                                );
-                            }
-                        }
-                    }
-                    ui.checkbox(&mut draft, tr("下書き (Draft PR) として作成"));
-                });
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("キャンセル")).clicked() {
-                        self.pending_pr_modal = None;
-                    }
-                    if ui
-                        .button(
-                            RichText::new(tr("PR を作成する"))
-                                .strong()
-                                .color(palette.accent_soft),
-                        )
-                        .clicked()
-                    {
-                        self.create_pull_request(&project, &worktree_path, &title, &body, draft);
-                    }
-                });
-            });
-        if !open {
-            self.pending_pr_modal = None;
-        } else if let Some(ref mut modal) = self.pending_pr_modal {
-            modal.2 = title;
-            modal.3 = body;
-            modal.4 = draft;
-        }
-    }
-
-    pub(crate) fn ui_run_script_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
-        let Some(pending) = self.pending_run_script.clone() else {
-            return;
-        };
-        let mut open = true;
-        egui::Window::new(tr("実行スクリプトの確認"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([520.0, 300.0])
-            .show(ctx, |ui| {
-                ui.label(RichText::new(tr(".operon/run.sh を実行しようとしています。")).strong());
-                ui.label(tr("内容を確認して実行を承認してください:"));
-                ui.add_space(6.0);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(140.0)
-                        .show(ui, |ui| {
-                            for line in &pending.script.preview {
-                                ui.monospace(line);
-                            }
-                        });
-                });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("キャンセル")).clicked() {
-                        self.pending_run_script = None;
-                    }
-                    if ui
-                        .button(
-                            RichText::new(tr("承認して実行"))
-                                .strong()
-                                .color(palette.accent_soft),
-                        )
-                        .clicked()
-                    {
-                        match crate::git::setup::decide_run_script_run(&pending.worktree, &pending.script.digest) {
-                            crate::git::setup::SetupRunDecision::Run(script) => {
-                                self.run_approved_script(pending.project, &pending.worktree, &script);
-                                self.pending_run_script = None;
-                            }
-                            crate::git::setup::SetupRunDecision::Changed(script) => {
-                                self.notice = Some(tf!(
-                                    "{p0} の内容が変わったため実行しませんでした。もう一度確認してください。",
-                                    p0 = RUN_SCRIPT_RELATIVE_PATH
-                                ));
-                                self.pending_run_script = Some(PendingRunScript {
-                                    script,
-                                    ..pending
-                                });
-                            }
-                            crate::git::setup::SetupRunDecision::Unreadable => {
-                                self.notice = Some(tf!(
-                                    "{p0} を読み直せませんでした。実行していません。",
-                                    p0 = RUN_SCRIPT_RELATIVE_PATH
-                                ));
-                                self.pending_run_script = None;
-                            }
-                        }
-                    }
-                });
-            });
-        if !open {
-            self.pending_run_script = None;
-        }
-    }
 }
 
 impl OperonApp {
@@ -9302,9 +9038,9 @@ impl OperonApp {
                         .entry(project.id)
                         .or_default()
                         .insert(diff_file.path.clone());
-                    self.notice = Some(tr("ハンクをステージしました。").into());
+                    self.notice_briefly(tr("ハンクをステージしました。"));
                 } else {
-                    self.notice = Some(tr("ハンクの変更を破棄しました。").into());
+                    self.notice_briefly(tr("ハンクの変更を破棄しました。"));
                     let rel = PathBuf::from(&diff_file.path);
                     let ids: Vec<DocumentId> = self
                         .open_documents
@@ -9321,7 +9057,7 @@ impl OperonApp {
                 self.request_git_diff(project, key.1.clone());
             }
             Err(error) => {
-                self.notice = Some(tf!("ハンクを操作できませんでした: {error}", error = error))
+                self.notice_failed(tf!("ハンクを操作できませんでした: {error}", error = error))
             }
         }
     }

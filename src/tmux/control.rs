@@ -429,7 +429,7 @@ fn without_controls(text: &str) -> String {
 }
 
 fn agents_list_row(entry: &AgentEntry, own: bool) -> String {
-    let mark = if own { tr(" (自分)") } else { "" };
+    let mark = if own { tr("（自分）") } else { "" };
     format!(
         "{}  {:<8}  {:<8}  {}  {}{}\n",
         short_id(entry.id),
@@ -529,14 +529,20 @@ fn agents_send(
         return fail(AGENTS_EXIT_TARGET, tr("自分自身には送信できません。"));
     }
     let busy = |state: &str| {
-        fail(
-            AGENTS_EXIT_BUSY,
+        let why = if state == AGENT_STATE_WORKING {
             tf!(
                 "{name} は作業中のため送信しません（状態: {state}）。",
                 name = entry.name,
                 state = state
-            ),
-        )
+            )
+        } else {
+            tf!(
+                "{name} は今は指示を受け付けられないため送信しません（状態: {state}）。",
+                name = entry.name,
+                state = state
+            )
+        };
+        fail(AGENTS_EXIT_BUSY, why)
     };
     // Free to take an instruction: after a turn, or before the first one.
     if entry.state != AGENT_STATE_IDLE && entry.state != AGENT_STATE_NOT_STARTED {

@@ -11,8 +11,8 @@ pub(crate) fn working_time_label(worked: Duration) -> Option<String> {
     let minutes = worked.as_secs() / 60;
     match minutes {
         0 => None,
-        1..=59 => Some(tf!("{p0}分", p0 = minutes)),
-        _ => Some(tf!("{p0}時間", p0 = minutes / 60)),
+        1..=59 => Some(tf!("{p0} 分", p0 = minutes)),
+        _ => Some(tf!("{p0} 時間", p0 = minutes / 60)),
     }
 }
 

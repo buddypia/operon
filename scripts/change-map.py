@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 
 DOC_BYTES = 256 * 1024
+MODULE_HEAD_BYTES = 4 * 1024
 IMAGE_BYTES = 2 * 1024 * 1024
 FEATURES = 64
 DOCS_PER_CHANGE = 40
@@ -149,23 +150,22 @@ def template_statuses(root):
     return []
 
 
-def module_descriptions(root):
-    """`src/<name>.rs` — what CLAUDE.md's module map says it is."""
-    text, _ = read_text(root / "CLAUDE.md")
+def module_lines(root):
+    """Every source file that opens with a `//!` comment, with the comment's
+    first sentence."""
+    root = Path(root)
     found = {}
-    lines = (text or "").splitlines()
-    for index, line in enumerate(lines):
-        match = re.match(r"^\s*- `src/([\w]+)(?:\.rs|/)`[^—]*— (.+)$", line)
-        if not match or match.group(1) in found:
-            continue
-        # The entry runs on over indented lines; its first sentence is enough.
-        said = match.group(2)
-        for more in lines[index + 1:index + 6]:
-            if not more.startswith("    ") or more.lstrip().startswith("- "):
+    for path in sorted(root.glob("src/**/*.rs")):
+        text, _ = read_text(path, MODULE_HEAD_BYTES)
+        said = []
+        for line in (text or "").splitlines():
+            if not line.startswith("//!") or line.strip() == "//!":
                 break
-            said += " " + more.strip()
-        said = re.sub(r"`", "", said).strip()
-        found[match.group(1)] = re.split(r"(?<=\.)\s", said, maxsplit=1)[0]
+            said.append(line[3:].strip())
+        if said:
+            said = re.sub(r"`", "", " ".join(said))
+            found[path.relative_to(root).as_posix()] = re.split(
+                r"(?<=\.)\s", said, maxsplit=1)[0]
     return found
 
 
@@ -661,26 +661,6 @@ def capped(entries, ceiling, noun):
         noun, len(entries), ceiling)
 
 
-def module_lines(root):
-    """Every `src/` path the module map of CLAUDE.md names, with the sentence
-    that names it."""
-    text, _ = read_text(Path(root) / "CLAUDE.md")
-    text = text or ""
-    start = text.find("## Shape of this codebase")
-    end = text.find("## Policies", start)
-    found = {}
-    if start < 0:
-        return found
-    for line in text[start:end if end > 0 else len(text)].splitlines():
-        for token in re.findall(r"`(src/[^`]+)`", line):
-            if token in found:
-                continue
-            after = line.split("`" + token + "`", 1)[1]
-            said = re.sub(r"`", "", after).strip(" —-,:")
-            found[token] = re.split(r"(?<=\.)\s", said, maxsplit=1)[0]
-    return found
-
-
 def read_domains(root, features):
     out = {"domains": [], "domains_error": "", "domains_notice": ""}
     text, error = read_flat_file(root, "domains.yaml", "ドメインの定義を読めません")
@@ -1114,7 +1094,7 @@ def build(root, backlog=None):
     backlog = backlog or {"asked": False, "items": [], "total": 0, "error": "", "notice": ""}
     counts = {group: sum(1 for c in ordered if c["group"] == group) for group in GROUP_ORDER}
     counts["total"] = len(ordered)
-    descriptions = module_descriptions(root)
+    abouts = module_lines(root)
     filed = {}
     for change in ordered:
         for area in change["areas"]:
@@ -1122,7 +1102,8 @@ def build(root, backlog=None):
     last = ("docs", "dependencies", "unfiled")
     areas = [
         {"name": area, "label": AREA_LABELS.get(area, area),
-         "description": descriptions.get(area, ""), "changes": names}
+         "description": abouts.get("src/%s.rs" % area)
+         or abouts.get("src/%s/mod.rs" % area, ""), "changes": names}
         for area, names in sorted(
             filed.items(), key=lambda item: (item[0] in last, -len(item[1]), item[0]))
     ]

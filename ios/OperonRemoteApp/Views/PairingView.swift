@@ -16,7 +16,7 @@ struct PairingView: View {
                             .accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Mac と接続")
+                        Text("Mac とペアリング")
                             .font(.title2.bold())
                         Label("エンドツーエンド暗号化", systemImage: "lock.fill")
                             .font(.caption.weight(.medium))
@@ -25,7 +25,7 @@ struct PairingView: View {
                 }
                 .padding(.top, 12)
 
-                Text("Mac の Operon で **設定 → リモート接続** を開き、**ペアリング QR を表示** を押します。")
+                Text("Mac の Operon で **設定 › リモート接続** を開き、**モバイルからのリモート接続を有効にする** をオンにして **ペアリング QR を表示** を押します。")
                     .font(.body)
                     .foregroundStyle(OperonPalette.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -33,14 +33,11 @@ struct PairingView: View {
                 Button {
                     manager.showingScanner = true
                 } label: {
-                    Label("QRコードをスキャンして接続", systemImage: "qrcode.viewfinder")
+                    Label("QR コードを読み取って接続", systemImage: "qrcode.viewfinder")
                         .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, minHeight: 36)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(OperonPalette.accent)
-                .foregroundStyle(OperonPalette.bgWindow)
+                .buttonStyle(.prominentTarget)
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("またはリンクを手動入力")
@@ -51,33 +48,19 @@ struct PairingView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.caption.monospaced())
-                        .padding(10)
-                        .background(OperonPalette.bgWindow)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(OperonPalette.border, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .operonField()
 
-                    TextField("デバイス名 (例: iPhone)", text: $deviceName)
-                        .padding(10)
-                        .background(OperonPalette.bgWindow)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(OperonPalette.border, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    TextField("端末名（例: iPhone）", text: $deviceName)
+                        .operonField()
 
                     Button {
                         manager.pairFromUri(pairUri, deviceName: deviceName)
                     } label: {
                         Text("リンクで接続")
                             .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 36)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(OperonPalette.accent)
+                    .buttonStyle(.target)
                     .disabled(pairUri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .operonCard()
@@ -88,8 +71,8 @@ struct PairingView: View {
                     statusBanner(manager.phase.label, color: OperonPalette.warning)
                 } else if case .error(let msg) = manager.phase {
                     statusBanner(msg, color: OperonPalette.danger)
-                } else if case .revoked(let reason) = manager.phase {
-                    statusBanner("接続が取り消されました: \(reason)", color: OperonPalette.danger)
+                } else if case .revoked = manager.phase {
+                    statusBanner("Mac 側でこの端末の接続が取り消されました。新しい QR コードを読み取って、もう一度ペアリングしてください。", color: OperonPalette.danger)
                 }
             }
             .frame(maxWidth: 520, alignment: .leading)
