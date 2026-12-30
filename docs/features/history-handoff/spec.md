@@ -96,3 +96,4 @@
 - Change 346: adds `src/transcript.rs::transcript_file_stamp` so background session polls can check transcript growth for hung-CLI detection without filesystem I/O in draw-path modules.
 - Change 416: crash recovery searches across expanded linked worktrees and non-`$HOME` subdirectories, prioritizes Claude registry `tmux` matches, removes the 160-file cap on Codex ID lookup, and reads OpenCode SQLite defensively in read-only mode.
 - Change 427: `prompt_transcript_file_stamp` lets background prompt-turn hydration check transcript growth without reading the full file on every poll.
+- Change 438: `SpokenTranscript` in `src/history.rs` reads what the two sides said for the 会話 panel of the terminal pane. A restore and a handoff read as before: `TRANSCRIPT_VOCABULARY` still carries tool results and summaries across.
