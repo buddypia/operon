@@ -1,0 +1,40 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+# Measured by hand with git 2.98.0, stopping it at moments spread over its run.
+# Left behind by SIGKILL and by SIGTERM: `add` 17 of 18 and 0 of 18; `pack-refs
+# --all --prune` 33 of 40 and 14 of 66 — one empty lock per ref among them, the
+# shape of the one that was found. `status` 10 of 468 on SIGTERM, every one made
+# at most 1.4 ms before the signal but one, and 0 of 173 with
+# GIT_OPTIONAL_LOCKS=0. What stopped the git that left the one that was found is
+# not known.
+digest: "ac71851201283b76"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked exec_435_a_stopped_git_leaves_no_lock_behind
+  - F2 empirical-test :: cargo test --locked exec_435_every_stop_lets_the_whole_group_clean_up
+  - F3 empirical-test :: cargo test --locked git_435_asking_for_the_status_never_writes_the_index
+  - F4 empirical-test :: cargo test --locked git_435_no_maintenance_runs_inside_a_commit_or_a_merge
+  - I1 empirical-test :: cargo test --locked exec_435_a_group_that_will_not_end_is_killed
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/435-killed-git-leaves-locks/mutations.py
