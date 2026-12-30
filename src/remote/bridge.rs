@@ -1630,6 +1630,7 @@ pub(crate) fn execute_remote_command_with_redaction(
         | RemoteCommand::SetSessionArchived { request_id, .. }
         | RemoteCommand::StopSession { request_id, .. }
         | RemoteCommand::RestartSession { request_id, .. }
+        | RemoteCommand::RenameSession { request_id, .. }
         | RemoteCommand::RefreshUsage { request_id }
         | RemoteCommand::RefreshModels { request_id } => (
             vec![RemoteEvent::CommandResult {
@@ -2092,6 +2093,9 @@ fn answer_workspace_request(
         }
         RemoteWorkspaceAction::RestartSession { session_id } => {
             ("restart_session", session_id.to_string())
+        }
+        RemoteWorkspaceAction::RenameSession { session_id, .. } => {
+            ("rename_session", session_id.to_string())
         }
         RemoteWorkspaceAction::RefreshUsage => ("refresh_usage", "usage".to_owned()),
         RemoteWorkspaceAction::RefreshModels => ("refresh_models", "models".to_owned()),
