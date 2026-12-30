@@ -22,7 +22,7 @@
 #
 # There is no field for a finding nobody reproduced, and no verdict. A worry
 # that cannot be turned into a failing test is not evidence of anything.
-digest: "7cf20c06bfc98f57"
+digest: "ecd669436f6789a5"
 
 obligations:
   # An open CLI tab with no conversation comes back after macOS was forced down.

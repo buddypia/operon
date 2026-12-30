@@ -818,6 +818,9 @@ Tap ⌘ to show or hide shortcuts and arrow keys. The Mac keeps its own
 filters and expanded rows.
 With full control, swipe left on a row to archive it. This also closes the
 tab on the Mac. If the tab is pinned, unpin it on the Mac first.
+To rename or stop a session, tap the tab you are on, or touch and hold another tab
+or a row in the list. The **…** menu has the same actions. Renaming needs a Mac app
+that has this feature too.
 
 **Kill switch** disconnects every device at once, and **Revoke** removes one. The
 **Remote audit log** lists what was done remotely. **Automatically redact secrets

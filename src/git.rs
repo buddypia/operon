@@ -20,11 +20,28 @@ pub(crate) use setup::*;
 ///
 /// `no_git_command_in_the_crate_can_inherit_the_session_repository` fails on a
 /// raw git `Command` built anywhere under `src/` but here.
+///
+/// `GIT_OPTIONAL_LOCKS=0` keeps `git status` a read (change 435). It otherwise
+/// saves what it learnt about the files into the index, behind the same
+/// `index.lock` a commit needs: Operon asks for it over and over beside an
+/// agent's own git, and one stopped just after it made the lock leaves it
+/// there. A command that writes still takes the locks it needs, and so does
+/// `git diff`, for a moment at its end, when only a file's time has changed:
+/// the setting that stops that also lists such files as changed.
 pub(crate) fn git_command(path: &Path) -> Command {
     let mut command = on_command_path(Command::new("git"));
-    forget_inherited_repository(&mut command).current_dir(path);
+    forget_inherited_repository(&mut command)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(path);
     command
 }
+
+/// Given to a git that ends by starting `git maintenance run --auto`, which
+/// packs the refs — one lock file each — before it returns and so inside this
+/// command's deadline (change 435). A deadline that lands there leaves locks
+/// even when git is asked to end, and reports a commit or a merge that is
+/// already made as a failure. The agents' and the person's own git still do it.
+const WITHOUT_AUTO_MAINTENANCE: [&str; 2] = ["-c", "maintenance.auto=false"];
 
 /// Strips every variable that would point a git — this one, or one a child
 /// process spawns — at the session's repository instead of the one it was
@@ -2168,6 +2185,7 @@ pub(crate) fn git_record_staged(path: &Path, message: &str) -> Result<String> {
     command
         .args(["-C"])
         .arg(path)
+        .args(WITHOUT_AUTO_MAINTENANCE)
         .args(["commit", "-m", message]);
     let output = run_command_with_timeout(&mut command, Duration::from_secs(60))?;
     if output.status.success() {
@@ -2576,7 +2594,9 @@ pub(crate) fn git_land_worktree(
         .trim()
         .to_owned();
     let mut merge_cmd = git_command(project);
-    merge_cmd.args(["merge", "--no-ff", "--no-edit", "--", branch]);
+    merge_cmd
+        .args(WITHOUT_AUTO_MAINTENANCE)
+        .args(["merge", "--no-ff", "--no-edit", "--", branch]);
     // A timeout or a spawn error is a failed merge too: either can leave
     // `MERGE_HEAD` behind, so it takes the same undo as a non-zero exit.
     let failure = match run_command_with_timeout(&mut merge_cmd, Duration::from_secs(60)) {

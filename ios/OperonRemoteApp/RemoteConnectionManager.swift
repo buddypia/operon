@@ -237,6 +237,11 @@ final class RemoteConnectionManager: ObservableObject {
         archivedSessionIds.contains(sessionId)
     }
 
+    /// Whether the Mac would take a session's rename, archive or stop now.
+    var canManageSessions: Bool {
+        phase.isOnline && permissionMode.allowsFullControl
+    }
+
     func setArchived(
         _ archived: Bool,
         sessionId: String,
@@ -338,6 +343,17 @@ final class RemoteConnectionManager: ObservableObject {
             }
         }) {
             .restartSession(requestId: $0, sessionId: sessionId)
+        }
+    }
+
+    /// An empty name is refused by the Mac, which keeps the previous one.
+    func renameSession(_ sessionId: String, to name: String) {
+        sendWorkspaceCommand(completion: { [weak self] result in
+            if case .failure(let error) = result {
+                self?.lastCommandError = error.message
+            }
+        }) {
+            .renameSession(requestId: $0, sessionId: sessionId, name: name)
         }
     }
 
