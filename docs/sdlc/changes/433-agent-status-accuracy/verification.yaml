@@ -22,7 +22,7 @@
 #
 # There is no field for a finding nobody reproduced, and no verdict. A worry
 # that cannot be turned into a failing test is not evidence of anything.
-digest: "ba652761465b371d"
+digest: "10acf35ac6d9a397"
 
 obligations:
   - F1 empirical-test :: cargo test --locked status_433_writing_to_a_working_agent_does_not_end_its_turn
@@ -73,4 +73,5 @@ obligations:
   - F46 empirical-test :: cargo test --locked status_433_a_claude_conversation_in_the_background_stays_with_its_pane
   - F47 empirical-test :: cargo test --locked status_433_a_folded_choice_is_read_to_its_end
   - F48 empirical-test :: cargo test --locked status_433_typing_while_it_works_does_not_move_the_row
+  - F49 empirical-test :: cargo test --locked status_433_the_agents_pane_is_told_by_what_runs_in_it
   - I1 empirical-mutation :: python3 docs/sdlc/changes/433-agent-status-accuracy/mutations.py

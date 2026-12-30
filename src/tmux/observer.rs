@@ -49,7 +49,7 @@ impl PolledSession {
 /// pane with something running in it, or the first, which is the one the
 /// session was started with. A CLI asked for a single answer is no more than
 /// something running.
-fn agents_pane<'a>(
+pub(crate) fn agents_pane<'a>(
     session: &PolledSession,
     panes: &'a TmuxPanes,
     processes: &HashMap<String, String>,

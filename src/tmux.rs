@@ -1287,8 +1287,10 @@ pub(crate) fn launch_stored_session(
 /// it, and this string reaches tmux as one shell line. Run scripts and plain
 /// terminals carry a person's own shell on purpose and are not agent launches.
 pub(crate) fn stored_launch_command(session: &Session, project_path: &Path) -> UiResult<String> {
+    // A CLI typed into a terminal has no command of its own, and its kind is
+    // not always the name it runs by: Antigravity's is `agy` (change 436).
     let command = if session.agent_command.is_empty() {
-        &session.agent
+        agent_binary(&session.agent)
     } else {
         &session.agent_command
     };

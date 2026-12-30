@@ -156,6 +156,25 @@ pub(crate) enum LaunchFocus {
     Keep,
 }
 
+/// Whether a launch hands the session's request to its CLI. An automatic start
+/// on a new conversation withholds it (change 436): the request may have been
+/// carried out before the terminal went away, and nobody asked for it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchRequest {
+    Send,
+    Withhold,
+}
+
+impl LaunchRequest {
+    /// The session as its launch is given it. The stored record is not this copy.
+    pub(crate) fn given(self, mut session: Session) -> Session {
+        if self == Self::Withhold {
+            session.goal.clear();
+        }
+        session
+    }
+}
+
 /// What `prepare_native_resume` found: a conversation to reopen, or an ID
 /// whose transcript was never written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -408,6 +427,17 @@ enum RecoveryOutcome {
     PersistFailed,
     Resumed,
     FallbackShell,
+    FreshConversation,
+}
+
+/// The sessions a batch brought back as something other than what they were,
+/// by name, for the toasts that say so.
+#[derive(Debug, Default)]
+struct ReplacedSessions {
+    /// Reopened as a plain terminal.
+    shells: Vec<String>,
+    /// The same CLI on a new conversation (change 436).
+    fresh: Vec<String>,
 }
 
 /// The registered folder a stored session launches against, for the gate in
@@ -900,17 +930,18 @@ impl OperonApp {
         let ended_at = crate::now();
         let lost_ids: Vec<Uuid> = sessions.iter().map(|(id, _)| *id).collect();
         for id in lost_ids {
+            self.record_terminal_capture_missing(id);
             self.record_session_ended_now(id, ended_at);
         }
         let _ = self.persist();
         self.save_auto_cleanup_if_dirty();
         let mut persistent_notice = self.store_retry_pending;
-        let mut fallback_names = Vec::new();
+        let mut replaced = ReplacedSessions::default();
         let (_, restored_names) =
-            self.restore_forced_batch(sessions, now, &mut persistent_notice, &mut fallback_names);
+            self.restore_forced_batch(sessions, now, &mut persistent_notice, &mut replaced);
         if !persistent_notice && !self.store_retry_pending {
             self.emit_hung_restore_toast(&restored_names);
-            self.emit_fallback_shell_toast(&fallback_names);
+            self.emit_replaced_toasts(&replaced);
         }
     }
 
@@ -1052,6 +1083,18 @@ impl OperonApp {
         self.session_has_a_tab(session.id)
             && is_interactive_terminal_session(session)
             && cli_provider_for_agent(&session.agent).is_none()
+            && queued_dependency_count(&self.store.sessions, session.id) == 0
+    }
+
+    /// Whether an open CLI tab with no conversation to reopen may start its CLI
+    /// again on a new one (change 436). Only when its terminal is gone, as every
+    /// one is after macOS itself went down: the tab would show nothing but that
+    /// it ended. A dead pane still holds what the CLI said last, so it stays.
+    pub(crate) fn can_start_fresh_conversation(&self, session: &Session) -> bool {
+        self.terminal_capture_missing.contains(&session.id)
+            && self.session_is_open(session.id)
+            && cli_provider_for_agent(&session.agent)
+                .is_some_and(|provider| self.tools.missing_session_tools(provider).is_empty())
             && queued_dependency_count(&self.store.sessions, session.id) == 0
     }
 
@@ -1449,6 +1492,7 @@ impl OperonApp {
             // Rolling back to `Active` would ask for a resize or capture every
             // frame; stay `Lost` and retry the save.
             session.status = SessionStatus::Lost;
+            self.record_terminal_capture_missing(session_id);
             self.record_session_ended_now(session_id, crate::now());
             self.save_auto_cleanup_if_dirty();
             if !self.persist() {
@@ -1500,14 +1544,9 @@ impl OperonApp {
             .find(|session| session.id == session_id)
             .is_some_and(|session| self.can_attempt_session_relaunch(session));
         if can_try_relaunch {
-            let saved_notice = self.notice.take();
-            let attempt = self.relaunch_lost_session_attempt(session_id);
-            if self.notice.is_some() {
-                self.brief_notice = None;
-                *persistent_notice = true;
-            } else {
-                self.notice = saved_notice;
-            }
+            let attempt = self.attempt_keeping_notice(persistent_notice, |app| {
+                app.relaunch_lost_session_attempt(session_id)
+            });
             match attempt {
                 RelaunchAttempt::Launched => {
                     self.record_auto_restore(session_id, now);
@@ -1524,27 +1563,121 @@ impl OperonApp {
             .iter()
             .find(|session| session.id == session_id)
             .is_some_and(|session| self.can_fallback_open_tab_to_shell(session));
-        if can_fallback {
-            let saved_notice = self.notice.take();
-            let attempt = self.reopen_exited_session_as_shell_attempt(session_id);
-            if self.notice.is_some() {
-                self.brief_notice = None;
-                *persistent_notice = true;
-            } else {
-                self.notice = saved_notice;
+        let can_start_fresh = !can_fallback
+            && self
+                .store
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .is_some_and(|session| self.can_start_fresh_conversation(session));
+        let (attempt, outcome) = if can_fallback {
+            let attempt = self.attempt_keeping_notice(persistent_notice, |app| {
+                app.reopen_exited_session_as_shell_attempt(session_id)
+            });
+            (attempt, RecoveryOutcome::FallbackShell)
+        } else if can_start_fresh {
+            let attempt = self.attempt_keeping_notice(persistent_notice, |app| {
+                app.start_fresh_conversation_attempt(
+                    session_id,
+                    LaunchFocus::Keep,
+                    LaunchRequest::Withhold,
+                )
+            });
+            (attempt, RecoveryOutcome::FreshConversation)
+        } else {
+            return RecoveryOutcome::NotRecovered;
+        };
+        match attempt {
+            RelaunchAttempt::Launched => {
+                self.record_auto_restore(session_id, now);
+                outcome
             }
-            match attempt {
-                RelaunchAttempt::Launched => {
-                    self.record_auto_restore(session_id, now);
-                    return RecoveryOutcome::FallbackShell;
-                }
-                RelaunchAttempt::PersistFailed => return RecoveryOutcome::PersistFailed,
-                RelaunchAttempt::LaunchRefused | RelaunchAttempt::ConversationUnavailable => {
-                    return RecoveryOutcome::NotRecovered;
-                }
+            RelaunchAttempt::PersistFailed => RecoveryOutcome::PersistFailed,
+            RelaunchAttempt::LaunchRefused | RelaunchAttempt::ConversationUnavailable => {
+                RecoveryOutcome::NotRecovered
             }
         }
-        RecoveryOutcome::NotRecovered
+    }
+
+    /// Runs one automatic attempt and leaves the notice on screen as it was,
+    /// unless the attempt raised one of its own, which then stays.
+    fn attempt_keeping_notice(
+        &mut self,
+        persistent_notice: &mut bool,
+        attempt: impl FnOnce(&mut Self) -> RelaunchAttempt,
+    ) -> RelaunchAttempt {
+        let saved_notice = self.notice.take();
+        let attempt = attempt(self);
+        if self.notice.is_some() {
+            self.brief_notice = None;
+            *persistent_notice = true;
+        } else {
+            self.notice = saved_notice;
+        }
+        attempt
+    }
+
+    /// Starts a CLI session whose conversation cannot be reopened on a new one:
+    /// the same record, tab, kind and launch options (change 436). A CLI that
+    /// names its own conversations keeps the recorded ID until it reports the
+    /// new one. Rolls the record back when the launch is refused or cannot be
+    /// persisted.
+    fn start_fresh_conversation_attempt(
+        &mut self,
+        session_id: Uuid,
+        focus: LaunchFocus,
+        request: LaunchRequest,
+    ) -> RelaunchAttempt {
+        let Some(session) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+        else {
+            return RelaunchAttempt::LaunchRefused;
+        };
+        let Some(provider) = cli_provider_for_agent(&session.agent) else {
+            return RelaunchAttempt::ConversationUnavailable;
+        };
+        let project_launch_dir = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == session.project_id)
+            .and_then(Project::launch_directory)
+            .filter(|path| path.is_dir());
+        let previous_store = self.store.clone();
+        if let Some(stored) = self
+            .store
+            .sessions
+            .iter_mut()
+            .find(|stored| stored.id == session_id)
+        {
+            let (command, conversation) =
+                fresh_launch_command(&stored.agent, &stored.agent_command, Uuid::new_v4());
+            if conversation.is_some() {
+                stored.native_session_id = conversation;
+                stored.native_session_path = None;
+                stored.native_session_cwd = None;
+            } else if stored.native_session_id.is_none() {
+                stored.native_session_id =
+                    native_session_id_from_agent_command(provider, &stored.agent_command);
+            }
+            stored.agent_command = command;
+            if stored
+                .worktree_path
+                .as_deref()
+                .is_none_or(|path| !path.is_dir())
+                && project_launch_dir.is_some()
+            {
+                stored.worktree_path = project_launch_dir;
+            }
+        }
+        let attempt = self.launch_session_record_with(session_id, focus, request);
+        if attempt != RelaunchAttempt::Launched {
+            self.store = previous_store;
+        }
+        attempt
     }
 
     fn emit_startup_relaunch_toast(&mut self, count: usize) {
@@ -1570,6 +1703,25 @@ impl OperonApp {
         }
     }
 
+    fn emit_replaced_toasts(&mut self, replaced: &ReplacedSessions) {
+        self.emit_fallback_shell_toast(&replaced.shells);
+        self.emit_fresh_conversation_toast(&replaced.fresh);
+    }
+
+    fn emit_fresh_conversation_toast(&mut self, names: &[String]) {
+        match names {
+            [] => {}
+            [name] => self.notice_briefly(tf!(
+                "再開できる会話がなかったため、新しい会話で開き直しました: {name}",
+                name = name
+            )),
+            many => self.notice_briefly(tf!(
+                "再開できる会話がなかったため、{count} 件を新しい会話で開き直しました。",
+                count = many.len()
+            )),
+        }
+    }
+
     fn emit_fallback_shell_toast(&mut self, names: &[String]) {
         match names {
             [] => {}
@@ -1589,7 +1741,7 @@ impl OperonApp {
         ids: Vec<Uuid>,
         now: Instant,
         persistent_notice: &mut bool,
-        fallback_names: &mut Vec<String>,
+        replaced: &mut ReplacedSessions,
     ) -> HashSet<Uuid> {
         let mut started = HashSet::new();
         for id in ids {
@@ -1607,7 +1759,11 @@ impl OperonApp {
                 }
                 RecoveryOutcome::FallbackShell => {
                     self.lost_tabs_on_load.remove(&id);
-                    fallback_names.push(name);
+                    replaced.shells.push(name);
+                }
+                RecoveryOutcome::FreshConversation => {
+                    self.lost_tabs_on_load.remove(&id);
+                    replaced.fresh.push(name);
                 }
                 RecoveryOutcome::NotRecovered => {
                     self.lost_tabs_on_load.remove(&id);
@@ -1623,7 +1779,7 @@ impl OperonApp {
         sessions: Vec<(Uuid, String)>,
         now: Instant,
         persistent_notice: &mut bool,
-        fallback_names: &mut Vec<String>,
+        replaced: &mut ReplacedSessions,
     ) -> (HashSet<Uuid>, Vec<String>) {
         let mut restored_ids = HashSet::new();
         let mut restored_names = Vec::new();
@@ -1633,9 +1789,8 @@ impl OperonApp {
                     restored_ids.insert(id);
                     restored_names.push(name);
                 }
-                RecoveryOutcome::FallbackShell => {
-                    fallback_names.push(name);
-                }
+                RecoveryOutcome::FallbackShell => replaced.shells.push(name),
+                RecoveryOutcome::FreshConversation => replaced.fresh.push(name),
                 RecoveryOutcome::NotRecovered | RecoveryOutcome::PersistFailed => {}
             }
         }
@@ -1651,12 +1806,11 @@ impl OperonApp {
         now: Instant,
         persistent_notice: &mut bool,
     ) -> HashSet<Uuid> {
-        let mut fallback_names = Vec::new();
-        let started =
-            self.relaunch_remembered_batch(ids, now, persistent_notice, &mut fallback_names);
+        let mut replaced = ReplacedSessions::default();
+        let started = self.relaunch_remembered_batch(ids, now, persistent_notice, &mut replaced);
         if !*persistent_notice && !self.store_retry_pending {
             self.emit_startup_relaunch_toast(started.len());
-            self.emit_fallback_shell_toast(&fallback_names);
+            self.emit_replaced_toasts(&replaced);
         }
         started
     }
@@ -1671,12 +1825,12 @@ impl OperonApp {
         now: Instant,
         persistent_notice: &mut bool,
     ) -> HashSet<Uuid> {
-        let mut fallback_names = Vec::new();
+        let mut replaced = ReplacedSessions::default();
         let (restored_ids, restored_names) =
-            self.restore_forced_batch(sessions, now, persistent_notice, &mut fallback_names);
+            self.restore_forced_batch(sessions, now, persistent_notice, &mut replaced);
         if !*persistent_notice && !self.store_retry_pending {
             self.emit_forced_restore_toast(&restored_names);
-            self.emit_fallback_shell_toast(&fallback_names);
+            self.emit_replaced_toasts(&replaced);
         }
         restored_ids
     }
@@ -1751,25 +1905,17 @@ impl OperonApp {
                 self.notice = saved_notice;
             }
         }
-        let mut fallback_names = Vec::new();
-        let mut relaunched_ids = self.relaunch_remembered_batch(
-            relaunch,
-            now,
-            &mut persistent_notice,
-            &mut fallback_names,
-        );
-        let (forced_ids, forced_names) = self.restore_forced_batch(
-            forced_restore,
-            now,
-            &mut persistent_notice,
-            &mut fallback_names,
-        );
+        let mut replaced = ReplacedSessions::default();
+        let mut relaunched_ids =
+            self.relaunch_remembered_batch(relaunch, now, &mut persistent_notice, &mut replaced);
+        let (forced_ids, forced_names) =
+            self.restore_forced_batch(forced_restore, now, &mut persistent_notice, &mut replaced);
         let startup_count = relaunched_ids.len();
         relaunched_ids.extend(forced_ids);
         if !persistent_notice && !self.store_retry_pending {
             self.emit_startup_relaunch_toast(startup_count);
             self.emit_forced_restore_toast(&forced_names);
-            self.emit_fallback_shell_toast(&fallback_names);
+            self.emit_replaced_toasts(&replaced);
         }
         if changed && self.store.notifications_enabled {
             for (id, name) in completed {
@@ -1793,8 +1939,8 @@ impl OperonApp {
     /// same tab, the same tmux name. A CLI reopens its conversation through
     /// the checks the manual 「再開」 makes, with the options it was launched
     /// with; a plain terminal opens a shell in its folder. A conversation
-    /// whose transcript was never written is not started fresh by itself —
-    /// that would send its first request again — and keeps its 「再試行」.
+    /// whose transcript was never written is `ConversationUnavailable`, which
+    /// `recover_session_or_fallback_shell` answers with a new one.
     /// Which sessions come here — Lost or Failed at the first look, never one
     /// the person exited — is `apply_session_poll`'s decision alone.
     #[cfg(test)]
@@ -1843,8 +1989,6 @@ impl OperonApp {
             return RelaunchAttempt::ConversationUnavailable;
         };
         let workspace = self.session_workspace_path(&session);
-        let has_saved_id = session.native_session_id.is_some()
-            || native_session_id_from_agent_command(provider, &session.agent_command).is_some();
         let (native_id, path, cwd) =
             match self.resolve_or_recover_native_session(&session, provider, &workspace) {
                 Ok(Some(NativeResume::Ready {
@@ -1856,13 +2000,12 @@ impl OperonApp {
                 Ok(Some(NativeResume::NoTranscript)) | Ok(None) => {
                     return RelaunchAttempt::ConversationUnavailable;
                 }
+                // Not the same as having none (change 436): there may be one
+                // that could not be read or told from another, and a new
+                // conversation in its place would lose the way back to it.
                 Err(notice) => {
                     self.notice = Some(notice);
-                    return if has_saved_id {
-                        RelaunchAttempt::LaunchRefused
-                    } else {
-                        RelaunchAttempt::ConversationUnavailable
-                    };
+                    return RelaunchAttempt::LaunchRefused;
                 }
             };
         let project_launch_dir = self
@@ -2076,7 +2219,11 @@ impl OperonApp {
                 // Not `start_session`: for a stopped session with an ID
                 // that hands it straight back here, until the stack runs
                 // out (change 270).
-                self.launch_session_record(source_id, LaunchFocus::Bring);
+                self.start_fresh_conversation_attempt(
+                    source_id,
+                    LaunchFocus::Bring,
+                    LaunchRequest::Send,
+                );
                 return;
             }
             Ok(NativeResume::Ready {
