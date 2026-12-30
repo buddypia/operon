@@ -294,7 +294,8 @@ navigable with the wheel or the right-edge scrollbar, and **Latest** jumps to th
 newest line. The side panel opens to the right of the
 terminal (fold it with its arrow or ⌥⌘B, reopen with **Show side panel** or
 ⌥⌘B) and has three tabs: **Files**, **Conversation**
-(the requests you have sent), and **Changes**. Each tab, and the session
+(your requests and the AI's last reply to each; click either to go to it in
+the terminal), and **Changes**. Each tab, and the session
 list's heading, has a grip (⠿): drag it to the left, right, top, or bottom edge
 of the workspace to dock that panel there on its own, or right-click the grip
 to choose an edge; **Change panel placement** does the same from a button.

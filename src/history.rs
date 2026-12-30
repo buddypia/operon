@@ -1061,6 +1061,148 @@ pub(crate) fn read_transcript_conversation(
     Err(tf!("この会話は {TRANSCRIPT_FILE_LINE_LIMIT} 件を超える記録を含むため、Operon は一度に復元できません。", TRANSCRIPT_FILE_LINE_LIMIT = TRANSCRIPT_FILE_LINE_LIMIT))
 }
 
+/// One request of a conversation, and the last thing the agent said to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SpokenTurn {
+    pub(crate) prompt: String,
+    pub(crate) reply: Option<String>,
+}
+
+/// The newest turns of a transcript, read on from where the last read ended:
+/// a transcript only grows, and one of a long session is hundreds of MB.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SpokenTranscript {
+    path: PathBuf,
+    read_to: u64,
+    pub(crate) turns: Vec<SpokenTurn>,
+}
+
+impl SpokenTranscript {
+    /// Reads what `path` has gained, or all of it when it is another file than
+    /// the last one or no longer has a line end where that read stopped.
+    pub(crate) fn read_on(mut self, path: &Path, provider: CliProvider) -> std::io::Result<Self> {
+        let mut reader = BufReader::new(fs::File::open(path)?);
+        let goes_on = self.path == path && self.read_to > 0 && {
+            let mut end = [0];
+            reader.seek(SeekFrom::Start(self.read_to - 1))?;
+            reader.read_exact(&mut end).is_ok() && end == *b"\n"
+        };
+        if !goes_on {
+            reader.seek(SeekFrom::Start(0))?;
+            self = Self {
+                path: path.to_owned(),
+                ..Self::default()
+            };
+        }
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let read = reader.read_until(b'\n', &mut line)?;
+            let record = serde_json::from_slice::<serde_json::Value>(&line);
+            // The last line may still be being written.
+            if read == 0 || (record.is_err() && !line.ends_with(b"\n")) {
+                return Ok(self);
+            }
+            self.read_to += read as u64;
+            if let Some((role, text)) = record.ok().and_then(|it| transcript_speech(it, provider)) {
+                self.add(role, &text);
+            }
+        }
+    }
+
+    fn add(&mut self, role: &str, text: &str) {
+        let kept = |text: &str| -> String { text.trim().chars().take(PROMPT_TURN_CHARS).collect() };
+        if role == "user" {
+            let prompt = kept(&original_task_from_session_goal(text));
+            if !prompt.is_empty() {
+                if self.turns.len() >= PROMPT_TURNS_KEPT {
+                    self.turns.remove(0);
+                }
+                self.turns.push(SpokenTurn {
+                    prompt,
+                    reply: None,
+                });
+            }
+        } else if let Some(turn) = self.turns.last_mut() {
+            turn.reply = Some(kept(text));
+        }
+    }
+}
+
+/// How a text block starts that a CLI wrote into the person's message: the note
+/// of an interruption, a command run with `!`, and what Codex puts before the
+/// first request and around an image. A restore carries these across.
+const NOT_SAID_BY_THE_PERSON: [&str; 7] = [
+    "[Request interrupted by user",
+    "<bash-input>",
+    "<bash-stdout>",
+    "<bash-stderr>",
+    "# AGENTS.md instructions",
+    "<image name=",
+    "</image>",
+];
+
+/// What the person or the agent said in one record: no tool call, no result of
+/// one, no reasoning, and no summary the CLI wrote in the person's place. Those
+/// are conversation to a restore, so `TRANSCRIPT_VOCABULARY` does not tell them
+/// apart, and Claude Code records a tool's result as the person's.
+fn transcript_speech(
+    mut value: serde_json::Value,
+    provider: CliProvider,
+) -> Option<(&'static str, String)> {
+    let is = |value: &serde_json::Value, field: &str, wanted: &[&str]| {
+        let found = value.get(field).and_then(serde_json::Value::as_str);
+        found.is_some_and(|found| wanted.contains(&found))
+    };
+    let was_said = |text: &str| {
+        let text = text.trim_start();
+        !NOT_SAID_BY_THE_PERSON
+            .iter()
+            .any(|start| text.starts_with(start))
+            && !(provider == CliProvider::Codex && is_codex_session_setup_message(text))
+    };
+    let content = match provider {
+        CliProvider::Claude => {
+            if !is(&value, "type", &["user", "assistant"])
+                || value.get("isCompactSummary") == Some(&serde_json::Value::Bool(true))
+            {
+                return None;
+            }
+            value.pointer_mut("/message/content")?
+        }
+        CliProvider::Codex => {
+            let payload = value.get("payload")?;
+            if !is(&value, "type", &["response_item"])
+                || !is(payload, "type", &["message"])
+                || !is(payload, "role", &["user", "assistant"])
+            {
+                return None;
+            }
+            value.pointer_mut("/payload/content")?
+        }
+        CliProvider::Gemini => {
+            if !is(&value, "type", &["USER_INPUT", "PLANNER_RESPONSE"]) {
+                return None;
+            }
+            let record = value.as_object_mut()?;
+            record.remove("thinking");
+            record.remove("tool_calls");
+            record.get_mut("content")?
+        }
+        CliProvider::OpenCode | CliProvider::Grok => return None,
+    };
+    match content {
+        serde_json::Value::Array(blocks) => blocks.retain(|block| {
+            is(block, "type", &["text", "input_text", "output_text"])
+                && block["text"].as_str().is_some_and(was_said)
+        }),
+        content => {
+            content.as_str().filter(|text| was_said(text))?;
+        }
+    }
+    transcript_value_turn(&value, provider)
+}
+
 /// Returns `(modified, len)` for an existing regular transcript file, or `None`
 /// if it cannot be stat'd or is not a file.
 pub(crate) fn prompt_transcript_file_stamp(
