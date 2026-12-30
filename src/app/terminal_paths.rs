@@ -169,6 +169,29 @@ pub(crate) fn terminal_file_kind_badge(
     }
 }
 
+/// Open `path` with its default macOS app, falling back to revealing it in
+/// Finder when launching fails for an existing file (for example when no app is
+/// registered for an unknown extension, dotfile, or extensionless file).
+pub(crate) fn open_path_with_finder_fallback<O, R>(
+    path: &Path,
+    open_default: O,
+    reveal_in_finder: R,
+) -> Result<()>
+where
+    O: FnOnce(&Path) -> Result<()>,
+    R: FnOnce(&Path) -> Result<()>,
+{
+    match open_default(path) {
+        Ok(()) => Ok(()),
+        Err(err) if path.exists() => reveal_in_finder(path).with_context(|| format!("{err:#}")),
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) fn open_path_or_reveal(path: &Path) -> Result<()> {
+    open_path_with_finder_fallback(path, open_path, reveal_path)
+}
+
 /// Whether the menu goes away this frame: a row was chosen, Escape was
 /// pressed, or the primary button went down somewhere other than the menu.
 pub(crate) fn terminal_path_menu_closes(
@@ -394,7 +417,7 @@ impl OperonApp {
             TerminalPathAction::OpenWithDefaultApp => {
                 let owned = path.to_path_buf();
                 self.request_system_action(tr("既定のアプリで開く"), move || {
-                    open_path(&owned)
+                    open_path_or_reveal(&owned)
                 });
                 self.notice = Some(tr("既定のアプリで開いています…").into());
             }
