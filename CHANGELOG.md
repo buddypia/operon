@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **iPhone and iPad** — The … menu of a session is down to the file list, rename, archive and stop, so the last item is no longer out of reach. What it dropped is in the ＋ menu, the session name at the top and the key list (change 434).
 
 ### Fixed
+- After macOS is forced to restart, a CLI tab with no conversation to resume opens again on a new conversation instead of staying on 「このセッションのターミナルは終了しているため、表示できる出力はありません。」 (change 436). It keeps its launch options, and your first request is not sent again. A conversation whose last line was cut in the middle of a character can be resumed as well.
 - **iPhone and iPad** — With line wrapping off, scrolling the terminal to the right shows the rest of each line instead of a black screen (change 432).
 - **iPhone and iPad** — A phone can start an agent whose permission-skipping options you already agreed to on the Mac with 「理解したうえで起動する」, and the + menu starts it without asking again (change 437). Until now only the options pinned with 「この設定を毎回使う」 counted, and those are for one agent. A different mode, switch or argument is still asked about on the Mac.
 - A git command that Operon stops, because it took too long or wrote too much, no longer leaves a lock file such as `index.lock` in your repository, where it made every later git command fail with “File exists” (change 435). Operon's status checks also stop taking that lock, and its commits and merges no longer wait for git's automatic maintenance.
