@@ -294,7 +294,8 @@ esac
         r#"#!{HOOK_SHELL}
 # Operon agent status hook — generated file, rewritten on every launch.
 # Reports this pane's agent state to the Operon that started it. Never fails,
-# never blocks: every path exits 0 and the post is capped at 1.5 seconds.
+# never blocks: every path exits 0 and the post is capped at 1.5 seconds. The
+# empty Expect keeps curl from waiting a second before a large body.
 if [ -n "$1" ]; then
   export {HOOK_EVENT_ENV}="$1"
 fi
@@ -341,11 +342,11 @@ while [ -n "$rest" ]; do
       ;;
   esac
 done
-printf '{{"source":"{source}","session":"%s","token":"%s","event":"%s","cwd":"%s","payload":%s}}' \
-  "${HOOK_SESSION_ENV}" "${HOOK_LAUNCH_ENV}" "${HOOK_EVENT_ENV}" "$cwd" "$payload" \
+printf '{{"source":"{source}","session":"%s","token":"%s","event":"%s","ppid":%s,"cwd":"%s","payload":%s}}' \
+  "${HOOK_SESSION_ENV}" "${HOOK_LAUNCH_ENV}" "${HOOK_EVENT_ENV}" "$PPID" "$cwd" "$payload" \
   | curl -sS -X POST --unix-socket "${HOOK_SOCKET_ENV}" http://localhost/hook \
       --connect-timeout 0.5 --max-time 1.5 \
-      -H 'Content-Type: application/json' \
+      -H 'Content-Type: application/json' -H 'Expect:' \
       --data-binary @- >/dev/null 2>&1 || :
 exit 0
 "#
@@ -3127,8 +3128,13 @@ pub(crate) struct HookEvent {
     pub(crate) event: String,
     pub(crate) cwd: Option<String>,
     pub(crate) payload: serde_json::Value,
+    /// The processes the script ran under, nearest first; empty when they could
+    /// not be followed all the way up.
+    pub(crate) ancestors: Vec<HookAncestor>,
 }
 
+/// Reads what a script posted. The script is still waiting for the answer, so
+/// the processes above it are looked up here, while they are there to be seen.
 pub(crate) fn parse_hook_envelope(body: &[u8]) -> Option<HookEvent> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let source = value.get("source")?.as_str()?;
@@ -3167,6 +3173,12 @@ pub(crate) fn parse_hook_envelope(body: &[u8]) -> Option<HookEvent> {
             .get("payload")
             .cloned()
             .unwrap_or(serde_json::Value::Null),
+        ancestors: value
+            .get("ppid")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok())
+            .map(|parent| hook_chain(source, parent))
+            .unwrap_or_default(),
     })
 }
 
@@ -3327,6 +3339,22 @@ pub(crate) struct HookReading {
     pub(crate) tool_call: Option<u64>,
     /// A PostToolUse or PostToolUseFailure: the call has ended.
     pub(crate) tool_finished: bool,
+    /// Sent by a subagent or a teammate. All it can say about the turn on
+    /// screen is that a question of its own has stopped it (change 433).
+    pub(crate) child: bool,
+    /// The person sent a prompt, so no question is left on screen.
+    pub(crate) prompted: bool,
+    /// The event opens a turn, whatever came before it.
+    pub(crate) turn_started: bool,
+    /// The turn's answer is out: a Stop, not a notice that the CLI sits idle.
+    pub(crate) turn_ended: bool,
+    /// The answer is out, and agents the turn started keep working (Claude).
+    pub(crate) background: bool,
+    /// An answer is out, and something the turn started keeps running that may
+    /// be anything from a tool to a development server (Antigravity).
+    pub(crate) turn_paused: bool,
+    /// The end of a step, which Antigravity also reports after the Stop.
+    pub(crate) step_ended: bool,
 }
 
 pub(crate) fn payload_string(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
@@ -3339,14 +3367,57 @@ pub(crate) fn payload_string(payload: &serde_json::Value, keys: &[&str]) -> Opti
     })
 }
 
+/// The conversation an event is about.
+pub(crate) fn hook_conversation(payload: &serde_json::Value) -> Option<String> {
+    payload_string(
+        payload,
+        &[
+            "session_id",
+            "sessionId",
+            "session",
+            "conversationId",
+            "conversation_id",
+        ],
+    )
+}
+
+/// Whether a subagent or a teammate sent this. Their events carry the child's
+/// id; the lead's never do.
+pub(crate) fn is_child_event(payload: &serde_json::Value) -> bool {
+    payload.get("agent_id").is_some_and(|id| !id.is_null())
+}
+
 /// Whether a `SessionStart` opens a conversation with nothing in it yet. Claude
-/// Code and Codex both name the reason in `source`, in the same words; any
-/// other reason, or none, has history behind it or says nothing (change 308).
+/// Code and Codex both name the reason in `source`, in the same words, and Grok
+/// Build says `new`; any other reason, or none, has history behind it or says
+/// nothing (change 308).
 fn starts_a_new_conversation(payload: &serde_json::Value) -> bool {
     matches!(
         payload_string(payload, &["source"]).as_deref(),
-        Some("startup" | "clear")
+        Some("startup" | "clear" | "new")
     )
+}
+
+/// Whether a `SessionStart` comes from the middle of a turn: the conversation
+/// was compacted to make room, and goes on.
+fn continues_after_compaction(payload: &serde_json::Value) -> bool {
+    payload_string(payload, &["source"]).as_deref() == Some("compact")
+}
+
+/// Whether a Claude `Stop` leaves agents of its own at work, which wake the
+/// conversation again when they finish. A shell or a monitor left running does
+/// not count: a development server runs for as long as the terminal does.
+fn leaves_agents_working(payload: &serde_json::Value) -> bool {
+    let Some(tasks) = payload.get("background_tasks").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    tasks.iter().any(|task| {
+        let is = |key: &str| task.get(key).and_then(serde_json::Value::as_str);
+        matches!(
+            is("type"),
+            Some("subagent" | "workflow" | "teammate" | "cloud session")
+        ) && is("status").is_none_or(|status| status == "running")
+    })
 }
 
 /// Whether a tool name is the one a CLI uses to put a question to the person.
@@ -3367,11 +3438,21 @@ pub(crate) fn is_question_tool(tool: Option<&str>, names: &[&str]) -> bool {
 const CLAUDE_CONTINUATION_PREFIX: &str =
     "This session is being continued from a previous conversation";
 
+/// A background agent or workflow that reports back opens a turn with this.
+const CLAUDE_TASK_NOTIFICATION_PREFIX: &str = "<task-notification>";
+
 pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
     let payload = &event.payload;
-    // A subagent's or teammate's events carry the child's id; the lead's never
-    // do. A child must not own the row its parent is drawn on.
-    if payload.get("agent_id").is_some_and(|id| !id.is_null()) {
+    // A child must not own the row its parent is drawn on. Its tool events are
+    // read for the one thing that stops both: a question put to the person.
+    let child = is_child_event(payload);
+    if child
+        && !(event.source == CliProvider::Claude
+            && matches!(
+                event.event.as_str(),
+                "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest"
+            ))
+    {
         return None;
     }
     let tool = payload_string(payload, &["tool_name", "name"]).or_else(|| {
@@ -3379,16 +3460,7 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
             .get("toolCall")
             .and_then(|call| payload_string(call, &["name", "toolName", "tool_name"]))
     });
-    let session_id = payload_string(
-        payload,
-        &[
-            "session_id",
-            "sessionId",
-            "session",
-            "conversationId",
-            "conversation_id",
-        ],
-    );
+    let session_id = hook_conversation(payload);
     let transcript_path = payload_string(payload, &["transcript_path", "transcriptPath"]);
     let last_message = payload_string(payload, &["last_assistant_message", "lastAssistantMessage"])
         .map(|message| message.chars().take(HOOK_LAST_MESSAGE_MAX_CHARS).collect());
@@ -3401,6 +3473,9 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
                 .zip(payload.get("tool_input"))
                 .map(|(name, input)| {
                     use std::hash::{Hash, Hasher};
+                    // A question comes back with its answers written into the
+                    // same input.
+                    let input = input.get("questions").unwrap_or(input);
                     let mut hasher = std::collections::hash_map::DefaultHasher::new();
                     name.hash(&mut hasher);
                     input.to_string().hash(&mut hasher);
@@ -3414,6 +3489,14 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
     };
     let tool_finished = matches!(event.source, CliProvider::Claude | CliProvider::Codex)
         && matches!(event.event.as_str(), "PostToolUse" | "PostToolUseFailure");
+    let prompted = event.event == "UserPromptSubmit"
+        && !payload_string(payload, &["prompt"])
+            .is_some_and(|prompt| prompt.starts_with(CLAUDE_TASK_NOTIFICATION_PREFIX));
+    let turn_started =
+        prompted || event.source == CliProvider::Gemini && event.event == "PreInvocation";
+    let background = event.source == CliProvider::Claude
+        && event.event == "Stop"
+        && leaves_agents_working(payload);
     let activity = match event.source {
         CliProvider::Claude => match event.event.as_str() {
             "UserPromptSubmit" => {
@@ -3432,6 +3515,7 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
                 }
             }
             "PermissionRequest" => AgentActivity::AwaitingInput,
+            "Stop" if background => AgentActivity::Working,
             "Stop" | "StopFailure" => AgentActivity::Idle,
             "SessionStart" => {
                 let source = payload_string(payload, &["source"]).unwrap_or_default();
@@ -3462,6 +3546,7 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
             }
             "PermissionRequest" => AgentActivity::AwaitingInput,
             "Stop" => AgentActivity::Idle,
+            "SessionStart" if continues_after_compaction(payload) => return None,
             "SessionStart" => {
                 boundary = true;
                 new_conversation = starts_a_new_conversation(payload);
@@ -3506,7 +3591,7 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
             "Notification" => {
                 let kind =
                     payload_string(payload, &["notification_type", "type"]).unwrap_or_default();
-                if kind.contains("permission") {
+                if kind.contains("permission") || kind.contains("elicitation") {
                     AgentActivity::AwaitingInput
                 } else if kind.contains("idle") {
                     AgentActivity::Idle
@@ -3515,6 +3600,7 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
                 }
             }
             "Stop" | "StopFailure" => AgentActivity::Idle,
+            "SessionStart" if continues_after_compaction(payload) => return None,
             "SessionStart" => {
                 boundary = true;
                 new_conversation = starts_a_new_conversation(payload);
@@ -3541,10 +3627,35 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
         tool_use_id,
         tool_call,
         tool_finished,
+        child,
+        prompted,
+        turn_started,
+        turn_ended: activity == AgentActivity::Idle
+            && matches!(event.event.as_str(), "Stop" | "StopFailure"),
+        background,
+        turn_paused: event.source == CliProvider::Gemini
+            && event.event == "Stop"
+            && activity == AgentActivity::Working,
+        step_ended: event.source == CliProvider::Gemini
+            && matches!(event.event.as_str(), "PostInvocation" | "PostToolUse"),
     })
 }
 
-/// One managed session's state as its hooks last reported it.
+/// How the person hears that a turn is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnEnd {
+    /// From the CLI's Stop. A screen that goes idle before one has come shows
+    /// a turn the person interrupted, and that is not announced (change 340).
+    Stop,
+    /// From whichever comes first, a Stop or the screen: the hooks said nothing
+    /// of this turn, or have already given its answer.
+    StopOrScreen,
+    /// They have heard, or there was nothing to hear.
+    Told,
+}
+
+/// One managed session's state as its hooks last reported it, and as the screen
+/// has corrected it since (change 433).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HookStatus {
     pub(crate) activity: AgentActivity,
@@ -3559,15 +3670,66 @@ pub(crate) struct HookStatus {
     /// events inside one turn keep the turn's start, so a notification is keyed
     /// to the turn rather than to whichever tool ran last.
     pub(crate) started_at: Instant,
+    /// When an event last bore this state out.
     pub(crate) received_at: Instant,
+    /// When the screen last did, of a turn at work. A command can run for longer
+    /// than any event is trusted, and a question be answered after that.
+    pub(crate) seen_at_work: Option<Instant>,
     /// The transcript `agy` said it had finished. A bookkeeping tool event
     /// arriving after that Stop must not turn the row yellow again.
     pub(crate) completed_transcript: Option<String>,
     /// The last tool-call ids reported, newest last, at most
     /// `HOOK_SEEN_TOOL_IDS_MAX`.
     pub(crate) seen_tool_ids: Vec<String>,
-    /// While awaiting input, the call that is waiting (`HookReading::tool_call`).
+    /// The call that is waiting for an answer (`HookReading::tool_call`). It
+    /// outlives the wait until the call ends, so that the same question seen
+    /// again is not announced again.
     pub(crate) awaiting_call: Option<u64>,
+    /// That call is a subagent's: nothing its parent does answers it.
+    pub(crate) awaiting_child: bool,
+    /// The person has been told of a question the screen has not shown yet.
+    /// Work that goes on beside it can take the row back before the first look,
+    /// and the question is still the one they know of.
+    pub(crate) asked_unseen: bool,
+    /// The answer is out and the agents the turn started keep working, so the
+    /// composer on screen does not mean the work is over.
+    pub(crate) background: bool,
+    pub(crate) end: TurnEnd,
+    /// The screen has shown this state too. Until it has, another one may only
+    /// be a frame the CLI has not drawn over yet.
+    pub(crate) shown: bool,
+    /// What the screen says instead, and on how many polls in a row.
+    pub(crate) screen_says: Option<(AgentActivity, u8)>,
+}
+
+impl HookStatus {
+    /// A state nothing else is known about, such as one read off the screen
+    /// before the first event.
+    pub(crate) fn of(activity: AgentActivity, now: Instant) -> Self {
+        Self {
+            activity,
+            boundary: false,
+            new_conversation: false,
+            tool: None,
+            last_message: None,
+            started_at: now,
+            received_at: now,
+            seen_at_work: None,
+            completed_transcript: None,
+            seen_tool_ids: Vec::new(),
+            awaiting_call: None,
+            awaiting_child: false,
+            asked_unseen: false,
+            background: false,
+            end: if activity == AgentActivity::Idle {
+                TurnEnd::Told
+            } else {
+                TurnEnd::Stop
+            },
+            shown: false,
+            screen_says: None,
+        }
+    }
 }
 
 pub(crate) fn apply_hook_reading(
@@ -3575,48 +3737,99 @@ pub(crate) fn apply_hook_reading(
     reading: HookReading,
     now: Instant,
 ) -> (HookStatus, Option<ActivityNotice>) {
-    // `agy` emits a tool event after the Stop that ended a turn. Recognised by
-    // the transcript it names, and only for `agy`: for the others the same
-    // transcript is simply the next turn of the same conversation.
-    if let Some(settled) = previous.filter(|status| {
-        reading.source == CliProvider::Gemini
-            && reading.activity == AgentActivity::Working
-            && reading.transcript_path.is_some()
-            && status.completed_transcript == reading.transcript_path
-    }) {
-        let mut unchanged = settled.clone();
-        unchanged.received_at = now;
-        return (unchanged, None);
-    }
-    // A late tool event must not reopen a turn after Stop (change 301).
-    if let Some(waiting) = previous.filter(|status| is_late_tool_event(status, &reading)) {
-        let mut unchanged = waiting.clone();
-        unchanged.received_at = now;
+    let ends_wait = previous.is_some_and(|status| ends_awaited_call(status, &reading));
+    if let Some(standing) = previous.filter(|status| leaves_state_standing(status, &reading)) {
+        let mut unchanged = standing.clone();
+        // An event turned away does not bear the state out, and must not put
+        // off the screen that may say otherwise.
+        if unchanged.activity == reading.activity {
+            unchanged.received_at = now;
+        }
+        unchanged.background |= reading.background;
+        if ends_wait {
+            unchanged.awaiting_call = None;
+            unchanged.awaiting_child = false;
+            unchanged.asked_unseen = false;
+        }
         remember_tool_id(&mut unchanged.seen_tool_ids, reading.tool_use_id.as_deref());
         return (unchanged, None);
     }
-    let same_activity = previous.is_some_and(|status| status.activity == reading.activity);
+    // While a question is on screen, other work goes on beside it: a parallel
+    // call, or the agent in front of the one that asks. So an event that does
+    // not answer it counts as one poll that saw work, and the next poll decides.
+    let beside = |status: &&HookStatus| {
+        status.activity == AgentActivity::AwaitingInput
+            && status.shown
+            && reading.activity == AgentActivity::Working
+            && !(ends_wait || reading.prompted)
+    };
+    if let Some(standing) = previous.filter(beside) {
+        let mut unchanged = standing.clone();
+        unchanged.screen_says = Some((AgentActivity::Working, 1));
+        if reading.turn_paused {
+            unchanged.end = TurnEnd::StopOrScreen;
+        }
+        remember_tool_id(&mut unchanged.seen_tool_ids, reading.tool_use_id.as_deref());
+        return (unchanged, None);
+    }
+    let before = previous.map(|status| status.activity);
+    let same_activity = before == Some(reading.activity);
     let started_at = match previous {
         Some(status) if same_activity => status.started_at,
         _ => now,
     };
-    let notice = if reading.boundary {
-        None
-    } else {
-        activity_notice(previous.map(|status| status.activity), reading.activity)
+    let untold = previous.is_some_and(|status| status.end != TurnEnd::Told);
+    // Something has said since the last poll that work went on, so what is asked
+    // now is another question, and not the one on screen that was answered.
+    let asked_again = previous.is_some_and(|status| {
+        matches!(status.screen_says, Some((AgentActivity::Working, _)))
+            && (reading.tool_call.is_none() || reading.tool_call != status.awaiting_call)
+    });
+    let notice = match (before, reading.activity) {
+        _ if reading.boundary => None,
+        // Only a turn that ran to its end sends a Stop. The answer to a
+        // question can be all that came before it, and the screen can have
+        // gone idle first.
+        (Some(AgentActivity::AwaitingInput), AgentActivity::Idle) if reading.turn_ended => {
+            Some(ActivityNotice::Finished)
+        }
+        (Some(AgentActivity::Idle), AgentActivity::Idle) if reading.turn_ended && untold => {
+            Some(ActivityNotice::Finished)
+        }
+        (Some(AgentActivity::AwaitingInput), AgentActivity::AwaitingInput) if asked_again => {
+            Some(ActivityNotice::NeedsInput)
+        }
+        // An event is news even when nothing was known before it. A screen
+        // read for the first time is not.
+        (None, AgentActivity::AwaitingInput) => Some(ActivityNotice::NeedsInput),
+        (before, activity) => activity_notice(before, activity),
     };
     let mut seen_tool_ids = previous
         .map(|status| status.seen_tool_ids.clone())
         .unwrap_or_default();
     remember_tool_id(&mut seen_tool_ids, reading.tool_use_id.as_deref());
-    let awaiting_call = reading
-        .tool_call
-        .filter(|_| reading.activity == AgentActivity::AwaitingInput);
-    let completed_transcript = if reading.activity == AgentActivity::Idle {
-        reading.transcript_path.clone()
-    } else {
-        previous.and_then(|status| status.completed_transcript.clone())
+    let (awaiting_call, awaiting_child, asked_unseen) = match reading.activity {
+        AgentActivity::AwaitingInput => (reading.tool_call, reading.child, true),
+        AgentActivity::Working if !reading.turn_started && !ends_wait => previous
+            .map(|status| {
+                (
+                    status.awaiting_call,
+                    status.awaiting_child,
+                    status.asked_unseen,
+                )
+            })
+            .unwrap_or_default(),
+        _ => (None, false, false),
     };
+    let completed_transcript = match reading.activity {
+        AgentActivity::Idle => reading.transcript_path.clone(),
+        _ if reading.turn_started => None,
+        _ => previous.and_then(|status| status.completed_transcript.clone()),
+    };
+    let paused = previous.is_some_and(|status| status.end == TurnEnd::StopOrScreen);
+    // A child's question interrupts what its parent was doing, and its answer
+    // goes back to that.
+    let parent = previous.filter(|_| reading.child);
     (
         HookStatus {
             activity: reading.activity,
@@ -3624,7 +3837,7 @@ pub(crate) fn apply_hook_reading(
             new_conversation: reading.new_conversation,
             tool: reading.tool.or_else(|| {
                 previous
-                    .filter(|_| same_activity)
+                    .filter(|_| same_activity && !reading.background)
                     .and_then(|status| status.tool.clone())
             }),
             last_message: reading
@@ -3632,22 +3845,67 @@ pub(crate) fn apply_hook_reading(
                 .or_else(|| previous.and_then(|status| status.last_message.clone())),
             started_at,
             received_at: now,
+            seen_at_work: None,
             completed_transcript,
             seen_tool_ids,
             awaiting_call,
+            awaiting_child,
+            asked_unseen,
+            background: parent.map_or(reading.background, |status| status.background),
+            end: match reading.activity {
+                AgentActivity::Idle => TurnEnd::Told,
+                _ if reading.turn_paused || reading.step_ended && paused => TurnEnd::StopOrScreen,
+                _ => TurnEnd::Stop,
+            },
+            shown: false,
+            screen_says: None,
         },
         notice,
     )
 }
 
+/// Whether this is the end of the call the person was asked about.
+fn ends_awaited_call(status: &HookStatus, reading: &HookReading) -> bool {
+    reading.tool_finished
+        && reading.tool_call.is_some()
+        && reading.tool_call == status.awaiting_call
+}
+
+/// Whether an event changes nothing about the state it meets.
+fn leaves_state_standing(status: &HookStatus, reading: &HookReading) -> bool {
+    // `agy` emits a tool event after the Stop that ended a turn. Recognised by
+    // the transcript it names, and only for `agy`: for the others the same
+    // transcript is simply the next turn of the same conversation. For `agy` it
+    // is that too, and the prompt that opens the turn says so (change 433).
+    let bookkeeping = reading.source == CliProvider::Gemini
+        && reading.activity == AgentActivity::Working
+        && !reading.turn_started
+        && reading.transcript_path.is_some()
+        && status.completed_transcript == reading.transcript_path;
+    // A late tool event must not reopen a turn after Stop (change 301).
+    if bookkeeping || is_late_tool_event(status, reading) {
+        return true;
+    }
+    let waiting = status.activity == AgentActivity::AwaitingInput;
+    if reading.child {
+        return reading.activity != AgentActivity::AwaitingInput
+            && !(waiting && ends_awaited_call(status, reading));
+    }
+    waiting
+        && status.awaiting_child
+        && reading.activity == AgentActivity::Working
+        && !reading.turn_started
+}
+
 /// Whether a Claude tool post lost the race to a state that came after it.
 ///
-/// While idle: a call already seen before the turn ended. While awaiting
-/// input: the PreToolUse of the very call that is waiting — Claude starts its
-/// PermissionRequest hooks right behind it, and that payload carries no id,
-/// so the pair is matched by name and input — or a different call already
-/// seen. The waiting call's own end always passes, and a call never seen turns
-/// the row working: a turn continued after a blocked Stop is working.
+/// While idle, or with nothing but its background agents at work: a call
+/// already seen before the turn ended. While awaiting input: the PreToolUse of
+/// the very call that is waiting — Claude starts its PermissionRequest hooks
+/// right behind it, and that payload carries no id, so the pair is matched by
+/// name and input — or a different call already seen. The waiting call's own end
+/// always passes, and a call never seen turns the row working: a turn continued
+/// after a blocked Stop is working.
 fn is_late_tool_event(previous: &HookStatus, reading: &HookReading) -> bool {
     let Some(id) = reading.tool_use_id.as_deref() else {
         return false;
@@ -3674,7 +3932,7 @@ fn is_late_tool_event(previous: &HookStatus, reading: &HookReading) -> bool {
                 seen
             }
         }
-        AgentActivity::Working => false,
+        AgentActivity::Working => previous.background && seen,
     }
 }
 
@@ -3689,41 +3947,125 @@ fn remember_tool_id(seen: &mut Vec<String>, id: Option<&str>) {
     seen.push(id.to_owned());
 }
 
-/// Whether a reported state still outranks what the screen says.
+/// Whether a reported state still speaks for the session. A question stands
+/// until it is answered, however long that takes: the person may be out.
 pub(crate) fn hook_status_is_fresh(status: &HookStatus, now: Instant) -> bool {
-    now.saturating_duration_since(status.received_at)
-        < Duration::from_secs(HOOK_STALE_AFTER_SECONDS)
+    status.activity == AgentActivity::AwaitingInput
+        || now.saturating_duration_since(
+            status
+                .seen_at_work
+                .map_or(status.received_at, |seen| seen.max(status.received_at)),
+        ) < Duration::from_secs(HOOK_STALE_AFTER_SECONDS)
 }
 
-/// Whether the screen has shown that a turn the hooks opened is over, though
-/// no hook said so (change 340). Claude Code sends no `Stop` when the person
-/// interrupts a turn, so the hooks' Working would otherwise outrank an idle
-/// prompt for half an hour. Only a Working the hooks have been quiet about for
-/// a while counts, and only when the screen reads idle as many polls in a row
-/// as it needs to settle there. The tracker is left settled on idle, so the
-/// screen takes over without announcing a turn end nobody waited for.
-pub(crate) fn hooked_turn_ended_on_screen(
-    tracker: &mut ActivityTracker,
-    status: &HookStatus,
-    screen: AgentActivity,
+/// Settles what the hooks last said against what the screen shows (change 433).
+///
+/// The hooks know first and know exactly, but not everything reaches them:
+/// Claude Code sends no Stop when the person interrupts a turn (change 340) and
+/// nothing when they answer a permission prompt, and Antigravity CLI does not
+/// report its own at all. So a screen that keeps saying something else is
+/// believed, once it has said so on enough polls in a row — and, where a frame
+/// not yet drawn over could look the same, once the hooks have been quiet for a
+/// while. A screen that covers the part that would tell counts for nothing.
+/// `agent` is the CLI the session runs.
+pub(crate) fn correct_hook_status(
+    status: &mut HookStatus,
+    agent: &str,
+    screen: ScreenState,
     now: Instant,
-) -> bool {
-    let quiet = now.saturating_duration_since(status.received_at)
-        >= Duration::from_secs(HOOK_WORKING_SCREEN_GRACE_SECONDS);
-    if status.activity != AgentActivity::Working || !quiet || screen != AgentActivity::Idle {
-        tracker.candidate = None;
-        return false;
+) -> Option<ActivityNotice> {
+    let was = status.activity;
+    // With the question answered, the agents the turn left behind work on.
+    let resumed =
+        status.background && was == AgentActivity::AwaitingInput && screen == ScreenState::Ready;
+    let seen = match screen {
+        _ if resumed => AgentActivity::Working,
+        ScreenState::Working => AgentActivity::Working,
+        ScreenState::Asking => AgentActivity::AwaitingInput,
+        ScreenState::Ready => AgentActivity::Idle,
+        ScreenState::Hidden | ScreenState::Unknown => return None,
+    };
+    let grace = Duration::from_secs(HOOK_SCREEN_GRACE_SECONDS);
+    let quiet = now.saturating_duration_since(status.received_at) >= grace;
+    if seen == was {
+        if was == AgentActivity::Working {
+            status.seen_at_work = Some(now);
+        }
+        // Right after a turn its own row can still be up, and that says nothing
+        // of the agents it left behind.
+        status.shown |= quiet || !status.background || was != AgentActivity::Working;
+        // At work, so the question is not up any more.
+        status.asked_unseen &= was != AgentActivity::Working;
+        status.screen_says = None;
+        return None;
     }
-    let seen = match tracker.candidate {
-        Some((AgentActivity::Idle, seen)) => seen.saturating_add(1),
+    let credible = match (was, seen) {
+        // A CLI puts no question on screen that it has not asked.
+        (AgentActivity::Working, AgentActivity::AwaitingInput) => true,
+        // Agents left behind are missed on screen only where they were seen.
+        (AgentActivity::Working, _) => quiet && (status.shown || !status.background),
+        (AgentActivity::Idle, _) => quiet,
+        (AgentActivity::AwaitingInput, _) => quiet || status.shown,
+    };
+    if !credible {
+        status.screen_says = None;
+        return None;
+    }
+    let polls = match status.screen_says {
+        Some((activity, polls)) if activity == seen => polls.saturating_add(1),
         _ => 1,
     };
-    tracker.candidate = Some((AgentActivity::Idle, seen));
-    if seen < ACTIVITY_CONFIRMATIONS {
-        return false;
+    if polls < ACTIVITY_CONFIRMATIONS {
+        status.screen_says = Some((seen, polls));
+        return None;
     }
-    tracker.settled = Some(AgentActivity::Idle);
-    true
+    let was_shown = std::mem::replace(&mut status.shown, !resumed);
+    let ran_for = now.saturating_duration_since(status.started_at);
+    status.screen_says = None;
+    status.activity = seen;
+    status.started_at = now;
+    status.boundary = false;
+    status.new_conversation = false;
+    status.tool = None;
+    status.seen_at_work = (seen == AgentActivity::Working).then_some(now);
+    match seen {
+        AgentActivity::Working => {
+            // A spinner left over from the turn just announced is not another
+            // turn. One that starts after the screen had gone idle is. Codex's
+            // events can go astray, so there the screen tells when it is over.
+            // With another CLI, work that brings no Stop was called off or was
+            // no turn: a `/compact`, a command behind `!`.
+            if status.end == TurnEnd::Told && was_shown {
+                status.end = if agent == CliProvider::Codex.agent() {
+                    TurnEnd::StopOrScreen
+                } else {
+                    TurnEnd::Stop
+                };
+            }
+            status.completed_transcript = None;
+            status.asked_unseen = false;
+            None
+        }
+        AgentActivity::AwaitingInput => {
+            let known = status.awaiting_call.is_some() || status.asked_unseen;
+            (!known).then_some(ActivityNotice::NeedsInput)
+        }
+        AgentActivity::Idle => {
+            status.awaiting_call = None;
+            status.awaiting_child = false;
+            status.asked_unseen = false;
+            status.background = false;
+            // A turn this short, which no event spoke of, was called off before
+            // the CLI had reported it.
+            let finished = was == AgentActivity::Working
+                && status.end == TurnEnd::StopOrScreen
+                && ran_for >= grace;
+            if finished {
+                status.end = TurnEnd::Told;
+            }
+            finished.then_some(ActivityNotice::Finished)
+        }
+    }
 }
 
 /// One of Claude's usage windows, as its status line reports it.

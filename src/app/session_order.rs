@@ -1136,13 +1136,21 @@ impl OperonApp {
 
     /// Which state a session is in, without the words.
     pub(crate) fn session_status_kind_for(&self, session: &Session) -> SessionStatusKind {
-        session_status_kind(
+        let kind = session_status_kind(
             &self.store.sessions,
             session,
             self.cancellation_pending(session.id),
             self.session_activity_for(session.id),
             self.awaiting_first_request.contains(&session.id),
-        )
+        );
+        if kind != SessionStatusKind::Running {
+            return kind;
+        }
+        match self.terminal_front_for(session) {
+            Some(TerminalFront::Shell) => SessionStatusKind::AtPrompt,
+            Some(TerminalFront::Command) => SessionStatusKind::RunningCommand,
+            Some(TerminalFront::Cli) | None => kind,
+        }
     }
 
     /// Whether a session belongs in a group: the one rule of the filter and of
@@ -1349,10 +1357,16 @@ impl OperonApp {
     /// What a pinned row says under its project line: the words that ended the
     /// agent's turn, or that it is waiting on a permission or an answer.
     pub(crate) fn session_attention_line(&self, session_id: Uuid) -> Option<&str> {
-        let status = self.fresh_hook_status(session_id)?;
-        match status.activity {
-            AgentActivity::AwaitingInput => Some(tr("許可または回答を待っています")),
-            AgentActivity::Idle => status
+        match self.session_activity_for(session_id)? {
+            // A session that ended on a question waits for nothing any more.
+            AgentActivity::AwaitingInput => self
+                .store
+                .sessions
+                .iter()
+                .any(|session| session.id == session_id && session.status == SessionStatus::Active)
+                .then(|| tr("許可または回答を待っています")),
+            AgentActivity::Idle => self
+                .fresh_hook_status(session_id)?
                 .last_message
                 .as_deref()
                 .map(str::trim)
@@ -1476,16 +1490,11 @@ impl OperonApp {
     /// The state to show for a session, including the live agent activity the
     /// poller has settled on.
     pub(crate) fn status_view(&self, session: &Session) -> SessionStatusView {
-        let mut view = session_status_view(
-            &self.store.sessions,
-            session,
-            self.cancellation_pending(session.id),
-            self.session_activity_for(session.id),
-            self.awaiting_first_request.contains(&session.id),
-        );
+        let kind = self.session_status_kind_for(session);
+        let mut view = session_status_view(&self.store.sessions, session, kind);
         if let Some(tool) = self
             .fresh_hook_status(session.id)
-            .filter(|status| status.activity == AgentActivity::Working)
+            .filter(|_| kind == SessionStatusKind::Working)
             .and_then(|status| status.tool.as_deref())
         {
             view.hint = tf!("{p0} を実行中", p0 = tool);

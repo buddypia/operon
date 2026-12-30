@@ -25,7 +25,7 @@ const $ = (id) => document.getElementById(id);
 
 // The Mac's grouping and words for a session's state (SessionStatusKind).
 const NEEDS_YOU = new Set(["waiting", "blocked", "failed", "lost"]);
-const STATE_IDS = { idle: "stateIdle", "not-started": "stateNotStarted" };
+const STATE_IDS = { idle: "stateIdle", "not-started": "stateNotStarted", "at-prompt": "stateIdle" };
 const stateLabel = (token) => t(NEEDS_YOU.has(token) ? "stateNeedsYou" : STATE_IDS[token] || "stateRunning");
 // Output nobody has read asks for its reader too, whatever the session does now.
 const needsYou = (s) => s.unread || NEEDS_YOU.has(s.state);

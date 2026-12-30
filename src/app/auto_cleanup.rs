@@ -192,9 +192,11 @@ impl OperonApp {
                 continue;
             }
             let kind = self.session_status_kind_for(session);
-            let is_plain = matches!(session.agent.as_str(), "terminal" | "existing terminal");
-            if is_plain {
-                if kind != SessionStatusKind::Running {
+            // A terminal whose CLI has gone is a shell like any other: it ends
+            // only once it is found to hold nothing else.
+            let at_prompt = kind == SessionStatusKind::AtPrompt;
+            if at_prompt || is_plain_terminal(&session.agent) {
+                if !at_prompt && kind != SessionStatusKind::Running {
                     continue;
                 }
                 let Some(last) = self

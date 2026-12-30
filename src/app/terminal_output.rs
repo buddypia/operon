@@ -1886,8 +1886,7 @@ impl OperonApp {
         let Some(s) = self.store.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
-        let is_agent = s.agent != "terminal" && s.status == SessionStatus::Active;
-        let (tid, tmux) = if is_agent {
+        let (tid, tmux) = if self.has_an_agent(s) {
             (s.id, s.tmux_name.clone())
         } else if let Some(t) = self.diff_comment_target(s.project_id) {
             (t.id, t.tmux_name.clone())
@@ -1897,8 +1896,8 @@ impl OperonApp {
             );
             return;
         };
-        if self.session_activity_for(tid) == Some(AgentActivity::Working) {
-            self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
+        if let Some(refusal) = self.agent_send_refusal(tid) {
+            self.notice = Some(refusal.into());
             return;
         }
         let text = format!("```\n{err_block}\n```");

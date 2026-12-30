@@ -1,12 +1,16 @@
 use crate::prelude::*;
 use crate::*;
 
+pub(crate) mod activity;
 pub(crate) mod connection;
 pub(crate) mod control;
+pub(crate) mod hook_owner;
 pub(crate) mod hooks;
 pub(crate) mod observer;
+pub(crate) use activity::*;
 pub(crate) use connection::*;
 pub(crate) use control::*;
+pub(crate) use hook_owner::*;
 pub(crate) use hooks::*;
 pub(crate) use observer::*;
 
@@ -167,7 +171,8 @@ fn parse_tmux_observation_lines<'a>(lines: impl IntoIterator<Item = &'a str>) ->
 /// stays whole.
 pub(crate) const TMUX_PANES_FORMAT: &str = "#{window_active}\t#{pane_dead}\t#{pane_dead_status}\t\
      #{pane_tty}\t#{window_activity}\t#{pane_id}:#{pane_active}:#{pane_width}x#{pane_height}:\
-     #{history_size}:#{cursor_x},#{cursor_y}:#{alternate_on}\t#{pane_current_path}\t#{session_name}";
+     #{history_size}:#{cursor_x},#{cursor_y}:#{alternate_on}\t#{pane_pid}\t#{pane_current_path}\t\
+     #{session_name}";
 
 /// Every session's panes, read with one `tmux list-panes -a` (change 344).
 /// The session poll used to run `list-panes -t <name>` for each session every
@@ -176,20 +181,43 @@ pub(crate) const TMUX_PANES_FORMAT: &str = "#{window_active}\t#{pane_dead}\t#{pa
 /// answers for all of them.
 pub(crate) struct TmuxPanes {
     sessions: HashMap<String, SessionPanes>,
+    /// Every pane of a session with a program still in it, whichever window it
+    /// is in.
+    live: HashMap<String, Vec<LivePane>>,
     /// What every session reads as when the listing itself failed.
     failed: Option<TmuxState>,
 }
 
-/// The panes of one session's current window.
+/// One pane with a program still in it (change 433).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LivePane {
+    /// tmux's own name for it: `%12`.
+    pub(crate) id: String,
+    /// The process it was started with.
+    pub(crate) pid: u32,
+    /// Its terminal device, as `ps -t` takes it.
+    pub(crate) device: String,
+}
+
+impl TmuxPanes {
+    fn failed(state: TmuxState) -> Self {
+        Self {
+            sessions: HashMap::new(),
+            live: HashMap::new(),
+            failed: Some(state),
+        }
+    }
+}
+
+/// What one session's panes say together.
 struct SessionPanes {
-    /// `pane_dead\tpane_dead_status` of each.
+    /// `pane_dead\tpane_dead_status` of each pane of the current window.
     dead: Vec<String>,
     /// Precomputed observation across `dead` so repeated lookups avoid re-parsing.
     observation: TmuxObservation,
-    /// The first pane's terminal device.
-    device: String,
-    /// The first pane's live working directory.
+    /// The live working directory of the current window's first pane.
     cwd: Option<PathBuf>,
+    /// Of every window, since the agent can be in another than the current one.
     mark: PaneMark,
 }
 
@@ -201,19 +229,18 @@ impl Default for SessionPanes {
                 state: TmuxState::Gone,
                 exit_status: None,
             },
-            device: String::new(),
             cwd: None,
             mark: PaneMark::default(),
         }
     }
 }
 
-/// Everything the listing says that moves when a window's screen does (change
+/// Everything the listing says that moves when a session's screen does (change
 /// 381). Two equal marks, the later one asked for after the second of
 /// `last_output` was over, are the same screen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PaneMark {
-    /// The second anything in the window last wrote, by tmux's clock.
+    /// The second anything in the session last wrote, by tmux's clock.
     pub(crate) last_output: Option<u64>,
     /// Each pane's size, history, cursor and screen.
     pub(crate) shape: String,
@@ -228,10 +255,7 @@ pub(crate) fn tmux_panes() -> TmuxPanes {
             &String::from_utf8_lossy(&output.stdout),
             &String::from_utf8_lossy(&output.stderr),
         ),
-        Err(_) => TmuxPanes {
-            sessions: HashMap::new(),
-            failed: Some(TmuxState::Unknown),
-        },
+        Err(_) => TmuxPanes::failed(TmuxState::Unknown),
     }
 }
 
@@ -240,44 +264,48 @@ pub(crate) fn tmux_panes() -> TmuxPanes {
 /// session gone, a permission error is every session unknown.
 pub(crate) fn tmux_panes_result(success: bool, stdout: &str, stderr: &str) -> TmuxPanes {
     if !success {
-        return TmuxPanes {
-            sessions: HashMap::new(),
-            failed: Some(tmux_error_state(stderr)),
-        };
+        return TmuxPanes::failed(tmux_error_state(stderr));
     }
     let mut sessions: HashMap<String, SessionPanes> = HashMap::new();
+    let mut live: HashMap<String, Vec<LivePane>> = HashMap::new();
     for line in stdout.lines() {
-        let fields: Vec<&str> = line.trim_end_matches('\r').splitn(8, '\t').collect();
+        let fields: Vec<&str> = line.trim_end_matches('\r').splitn(9, '\t').collect();
         // tmux gives up on a line it has spent 100 ms on, as it does on a busy
         // machine, and prints what it has. Passed over, the session on it would
         // read as gone and a running agent be started again (change 381).
-        let whole = <[&str; 8]>::try_from(fields).ok();
-        let Some([active, dead, status, device, last_output, shape, cwd, name]) =
+        let whole = <[&str; 9]>::try_from(fields).ok();
+        let Some([active, dead, status, device, last_output, shape, pid, cwd, name]) =
             whole.filter(|[.., name]| !name.is_empty())
         else {
-            return TmuxPanes {
-                sessions: HashMap::new(),
-                failed: Some(TmuxState::Unknown),
-            };
+            return TmuxPanes::failed(TmuxState::Unknown);
         };
+        // The device of a pane whose program has gone can be another pane's.
+        let device = pane_device(device).filter(|_| dead != "1");
+        if let (Some(device), Ok(pid)) = (device, pid.parse()) {
+            live.entry(name.to_owned()).or_default().push(LivePane {
+                id: shape.split(':').next().unwrap_or_default().to_owned(),
+                pid,
+                device: device.to_owned(),
+            });
+        }
+        let entry = sessions.entry(name.to_owned()).or_default();
+        entry.mark.last_output = entry.mark.last_output.max(last_output.parse().ok());
+        entry.mark.shape.push_str(shape);
+        entry.mark.shape.push(' ');
         if active != "1" {
             continue;
         }
-        let entry = sessions.entry(name.to_owned()).or_default();
         if entry.dead.is_empty() {
-            entry.device = device.to_owned();
             entry.cwd = (!cwd.is_empty()).then(|| PathBuf::from(cwd));
-            entry.mark.last_output = last_output.parse().ok();
         }
         entry.dead.push(format!("{dead}\t{status}"));
-        entry.mark.shape.push_str(shape);
-        entry.mark.shape.push(' ');
     }
     for panes in sessions.values_mut() {
         panes.observation = parse_tmux_observation_lines(panes.dead.iter().map(String::as_str));
     }
     TmuxPanes {
         sessions,
+        live,
         failed: None,
     }
 }
@@ -309,15 +337,14 @@ impl TmuxPanes {
         }
     }
 
-    /// The terminal device of the session's first pane, as `pane_device`
-    /// reads it.
-    pub(crate) fn device(&self, name: &str) -> Option<&str> {
-        pane_device(&self.sessions.get(name)?.device)
-    }
-
     /// The live working directory of the session's first pane.
     pub(crate) fn cwd(&self, name: &str) -> Option<&Path> {
         self.sessions.get(name)?.cwd.as_deref()
+    }
+
+    /// The session's panes with a program still in them, in tmux's order.
+    pub(crate) fn live(&self, name: &str) -> &[LivePane] {
+        self.live.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// What to compare a later listing with to tell whether the session's
@@ -517,7 +544,7 @@ pub(crate) fn parse_ps_cpu_centis(raw: &str) -> Option<u64> {
     total_secs.checked_mul(100)?.checked_add(centis)
 }
 
-fn parse_extended_ps_rows(
+pub(crate) fn parse_extended_ps_rows(
     listing: &str,
 ) -> impl Iterator<Item = (u32, u32, u32, u32, &str, u64, &str)> {
     listing.lines().filter_map(|line| {
@@ -549,6 +576,75 @@ pub(crate) struct AdoptedCliObservation {
     pub(crate) started_at: Option<u64>,
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) native_session_id: Option<String>,
+    /// Started for one answer, or as a server: see `cli_runs_once`.
+    pub(crate) runs_once: bool,
+}
+
+/// The options people put before a prompt that take no value. Any other is taken
+/// to have one, as Codex's `-c` does.
+const BARE_OPTIONS: [&str; 9] = [
+    "--continue",
+    "--verbose",
+    // Claude Code and Antigravity CLI.
+    "--dangerously-skip-permissions",
+    // Codex.
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--full-auto",
+    "--search",
+    "--yolo",
+    // Grok Build and OpenCode.
+    "--always-approve",
+    "--auto",
+];
+
+/// Whether the arguments of a CLI's process ask it for one answer, or for a
+/// server, rather than for a conversation on the terminal (change 433). `ps`
+/// prints them without their quotes, so nothing counts past the first word that
+/// can be neither an option nor the value of one: it may be the prompt.
+pub(crate) fn cli_runs_once(provider: CliProvider, args: &str) -> bool {
+    // The options and the commands that do, and the options whose words open a
+    // conversation.
+    let (options, commands, opens): (&[&str], &[&str], &[&str]) = match provider {
+        CliProvider::Claude => (&["-p", "--print"], &[], &[]),
+        CliProvider::Gemini => (
+            &["-p", "--print", "--prompt"],
+            &[],
+            &["-i", "--prompt-interactive"],
+        ),
+        CliProvider::Grok => (
+            &["-p", "--single", "--prompt-file", "--prompt-json"],
+            &[],
+            &[],
+        ),
+        CliProvider::Codex => (
+            &[],
+            &["exec", "e", "app-server", "exec-server", "mcp-server"],
+            &[],
+        ),
+        CliProvider::OpenCode => (
+            &[],
+            &["run", "serve", "service", "acp"],
+            &["-p", "--prompt"],
+        ),
+    };
+    let mut after_option = false;
+    for word in args.split_whitespace().skip(1) {
+        let name = word.split('=').next().unwrap_or(word);
+        if options.contains(&name) || commands.contains(&word) {
+            return true;
+        }
+        if opens.contains(&name) {
+            return false;
+        }
+        if word.starts_with('-') {
+            let bare =
+                BARE_OPTIONS.contains(&name) || name == "-c" && provider != CliProvider::Codex;
+            after_option = name == word && !bare;
+        } else if !std::mem::take(&mut after_option) {
+            return false;
+        }
+    }
+    false
 }
 
 /// Parses macOS `ps -o etime=` strings (`[[DD-]HH:]MM:SS`) into elapsed seconds.
@@ -599,6 +695,7 @@ pub(crate) fn inspect_foreground_cli_process(
         started_at: None,
         cwd: pane_cwd.map(Path::to_path_buf),
         native_session_id: None,
+        runs_once: false,
     };
     let pid_str = pid.to_string();
     let mut raw_args: Option<String> = None;
@@ -615,6 +712,7 @@ pub(crate) fn inspect_foreground_cli_process(
                     }
                     let args = args.trim();
                     obs.native_session_id = native_session_id_from_process_args(provider, args);
+                    obs.runs_once = cli_runs_once(provider, args);
                     if provider == CliProvider::Codex {
                         raw_args = Some(args.to_owned());
                     }
@@ -658,6 +756,53 @@ pub(crate) fn parse_foreground_cli_from_extended(listing: &str) -> Option<CliPro
     parse_foreground_cli_pid_from_extended(listing).map(|(provider, _)| provider)
 }
 
+/// The CLI a process is, going by the name `ps` prints for it.
+fn cli_by_executable(comm: &str) -> Option<CliProvider> {
+    let executable = comm.trim_end().rsplit('/').next()?;
+    [
+        CliProvider::Claude,
+        CliProvider::Codex,
+        CliProvider::Gemini,
+        CliProvider::OpenCode,
+        CliProvider::Grok,
+    ]
+    .into_iter()
+    .find(|provider| provider.executable() == executable)
+}
+
+/// What has a terminal's foreground (change 433), the least telling first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TerminalFront {
+    /// A shell, waiting at its prompt.
+    Shell,
+    /// A command that is not an agent CLI.
+    Command,
+    /// An agent CLI.
+    Cli,
+}
+
+/// What the foreground process group (`pgid == tpgid`) of a terminal's device
+/// is. The shell the person types into has that group to itself: a job gets one
+/// of its own, and a script shares its shell's with whatever it runs. `cli` is
+/// a process known to be a CLI by something other than its name, for one
+/// installed through npm runs as `node`. `None` when no such group is listed.
+pub(crate) fn terminal_front(listing: &str, cli: Option<u32>) -> Option<TerminalFront> {
+    let mut front = None;
+    for (pid, _, pgid, tpgid, stat, _, comm) in parse_extended_ps_rows(listing) {
+        if pgid != tpgid || stat.starts_with('Z') {
+            continue;
+        }
+        if cli == Some(pid) || cli_by_executable(comm).is_some() {
+            return Some(TerminalFront::Cli);
+        }
+        if !is_shell_name(comm) {
+            front = Some(TerminalFront::Command);
+        }
+        front = front.or(Some(TerminalFront::Shell));
+    }
+    front
+}
+
 /// Summarises the OS state, cumulative CPU time, and active child presence of
 /// the foreground process group (`pgid == tpgid`) on a pane's terminal device.
 pub(crate) fn parse_pane_process_health(listing: &str) -> Option<PaneProcessHealth> {
@@ -686,16 +831,7 @@ pub(crate) fn parse_pane_process_health(listing: &str) -> Option<PaneProcessHeal
         // A non-frozen descendant inside the foreground group (such as a tool
         // call running cargo/pytest/sleep) signals a real running turn, not a
         // deadlocked CLI.
-        let executable = comm.rsplit('/').next().unwrap_or(comm);
-        let is_cli = [
-            CliProvider::Claude,
-            CliProvider::Codex,
-            CliProvider::Gemini,
-            CliProvider::OpenCode,
-            CliProvider::Grok,
-        ]
-        .iter()
-        .any(|provider| provider.executable() == executable);
+        let is_cli = cli_by_executable(comm).is_some();
         if ppid != pid && fg_pids.contains(&ppid) && !is_cli && !is_stopped && !is_zombie {
             has_active_child = true;
         }
@@ -721,6 +857,22 @@ const IDLE_SHELLS: [&str; 9] = [
     "zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu",
 ];
 
+/// More shells a person can have made their own (change 433). A terminal at one
+/// of their prompts reads as idle, but is not ended for it.
+const OTHER_SHELLS: [&str; 5] = ["pwsh", "elvish", "xonsh", "mksh", "yash"];
+
+/// The name of a program without its folder or a login shell's leading `-`.
+fn shell_name(comm: &str) -> &str {
+    let executable = comm.rsplit('/').next().unwrap_or(comm);
+    executable.strip_prefix('-').unwrap_or(executable)
+}
+
+/// Whether a process goes by a shell's name.
+pub(crate) fn is_shell_name(comm: &str) -> bool {
+    let name = shell_name(comm);
+    IDLE_SHELLS.contains(&name) || OTHER_SHELLS.contains(&name)
+}
+
 /// Whether a pane's terminal device holds nothing but a shell waiting at its
 /// prompt (change 365): one process on the device, a shell, leading the
 /// foreground group and not stopped. A command in the foreground, a job in the
@@ -734,9 +886,10 @@ pub(crate) fn pane_holds_only_an_idle_shell(listing: &str) -> bool {
     let Some((pid, _, pgid, tpgid, stat, _, comm)) = parse_extended_ps_rows(only).next() else {
         return false;
     };
-    let executable = comm.rsplit('/').next().unwrap_or(comm);
-    let shell = executable.strip_prefix('-').unwrap_or(executable);
-    pid == pgid && pgid == tpgid && !stat.starts_with(['T', 'Z']) && IDLE_SHELLS.contains(&shell)
+    pid == pgid
+        && pgid == tpgid
+        && !stat.starts_with(['T', 'Z'])
+        && IDLE_SHELLS.contains(&shell_name(comm))
 }
 
 /// The process that started the tmux client `client`, read from the processes
@@ -848,17 +1001,7 @@ fn select_foreground_cli_with_pid<'a>(
             if pgid != tpgid {
                 return None;
             }
-            let executable = comm.trim_end().rsplit('/').next()?;
-            let provider = [
-                CliProvider::Claude,
-                CliProvider::Codex,
-                CliProvider::Gemini,
-                CliProvider::OpenCode,
-                CliProvider::Grok,
-            ]
-            .into_iter()
-            .find(|provider| provider.executable() == executable);
-            Some((pid, ppid, provider))
+            Some((pid, ppid, cli_by_executable(comm)))
         })
         .collect::<Vec<_>>();
     let named_parent = |mut pid: u32| {
@@ -1957,38 +2100,18 @@ pub(crate) fn tmux_capture_visible_screen(name: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-pub(crate) fn tmux_capture_screen(name: &str) -> Result<String> {
+/// The screen of a pane, or of the one in front of the session named.
+pub(crate) fn tmux_capture_screen(target: &str) -> Result<String> {
     // The visible screen only. Scrollback would keep an interrupt hint from a
     // turn that ended minutes ago on record, so every later poll would still
     // read as a running turn and the session would never report finishing.
     let mut command = tmux_command();
-    command.args(["capture-pane", "-p", "-t", name]);
+    command.args(["capture-pane", "-p", "-t", target]);
     let output = run_tmux(&mut command, Duration::from_secs(20))?;
     if !output.status.success() {
         return Err(anyhow!(String::from_utf8_lossy(&output.stderr).to_string()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
-}
-
-/// Read the agent's run state from the visible tmux screen.
-///
-/// The markers are the ones the supported CLIs print today: Codex CLI and
-/// Claude Code offer `esc to interrupt` while a turn runs, Antigravity CLI
-/// offers `esc to cancel`. A screen that is neither running nor blocked on a
-/// prompt counts as idle, so a CLI that renames its hint goes quiet instead of
-/// announcing completions that did not happen.
-pub(crate) fn detect_agent_activity(screen: &str) -> AgentActivity {
-    let tail = agent_status_tail(screen);
-    // Running wins over the prompt shapes: a CLI drops its interrupt hint
-    // before it can be waiting on an answer, so an agent that merely printed a
-    // numbered list mid-turn is still working rather than asking for input.
-    if is_agent_working(&tail) {
-        AgentActivity::Working
-    } else if is_agent_input_prompt(&tail) {
-        AgentActivity::AwaitingInput
-    } else {
-        AgentActivity::Idle
-    }
 }
 
 /// The bottom lines of the screen, where every supported CLI draws its footer.
@@ -2001,13 +2124,19 @@ pub(crate) fn agent_status_tail(screen: &str) -> String {
     lines[lines.len().saturating_sub(ACTIVITY_STATUS_TAIL_LINES)..].join("\n")
 }
 
+/// Whether these rows hold a hint a CLI shows only while a turn runs.
+///
+/// `esc to cancel` alone is not one: it stops a turn in Antigravity CLI and
+/// closes a question or a menu in every other (change 433).
 pub(crate) fn is_agent_working(tail: &str) -> bool {
     let lowercase = tail.to_ascii_lowercase();
     let interrupt_hint = [
         // Codex CLI: `• Working (7s • esc to interrupt)`.
         "esc to interrupt",
-        // Antigravity CLI replaces `? for shortcuts` with this while working.
-        "esc to cancel",
+        // Gemini CLI and its forks: `⠏ Thinking... (esc to cancel, 5s)`, and
+        // Copilot CLI: `Thinking (Esc to cancel · 312 B)`.
+        "(esc to cancel, ",
+        "(esc to cancel · ",
         "ctrl+c to interrupt",
         // OpenCode's footer while a turn runs (no "to").
         "esc interrupt",
@@ -2022,16 +2151,16 @@ pub(crate) fn is_agent_working(tail: &str) -> bool {
 /// Claude Code runs a turn under `✻ Moonwalking… (7s · thinking with xhigh
 /// effort)` and offers no interrupt hint there. The verb is picked at random
 /// per turn and the suffix varies, so match the one stable part: an ellipsis
-/// followed by an elapsed-seconds counter. Its finished line — `✻ Crunched for
-/// 21s` — has no parenthesized counter and so does not match.
+/// followed by an elapsed-time counter, `7s` or `1m 2s`. Its finished line —
+/// `✻ Crunched for 21s` — has no parenthesized counter and so does not match.
 pub(crate) fn has_running_turn_timer(tail: &str) -> bool {
     tail.lines().any(|line| {
         line.split("… (").skip(1).any(|rest| {
-            let seconds = rest
+            let digits = rest
                 .chars()
                 .take_while(|character| character.is_ascii_digit())
                 .count();
-            seconds > 0 && rest[seconds..].starts_with('s')
+            digits > 0 && rest[digits..].starts_with(['s', 'm', 'h'])
         })
     })
 }

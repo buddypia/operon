@@ -343,8 +343,8 @@ Other actions:
 New tabs opened with **+** or ⌘T start at the registered project root. To reuse the current session folder, enable folder inheritance under **Worktree & branch sync** in Settings.
 
 Each session tab and left-column row leads with its CLI's mark, with its state as
-a small badge on the mark's corner (a running terminal shows none). The **+** right
-after the last tab asks what to start — a terminal or one of the agents — and
+a small badge on the mark's corner (a plain terminal waiting at its prompt shows
+none). The **+** right after the last tab asks what to start — a terminal or one of the agents — and
 ⌘T opens a plain terminal directly. In the **+** menu, the row of an agent that takes a
 model also shows the model used last (**Default** if there is none): press the name to
 start with it, or press the model to choose another and start. ⇧⌘] and ⇧⌘[, or ⌃Tab and
@@ -411,7 +411,7 @@ Live and actionable sessions carry one of three status groups, with a hover that
 | Label | Meaning |
 | --- | --- |
 | **Needs you** | Waiting for an answer, exited abnormally without an automatic restore, stopped because a prerequisite failed, or said something you have not seen yet (unread) |
-| **Running** | Starting, working, stopping, or queued |
+| **Running** | Starting, working, stopping, or queued, or a terminal in which a command runs |
 | **Idle** | Finished its turn; ready for your next request |
 
 **Needs you** lies over the other two: an unread session whose agent is idle or
@@ -422,7 +422,15 @@ Among idle sessions, a Claude Code or Codex session that has started but not yet
 received its first request reads **Not started**, and its status mark shows a
 centred dot instead of the pause bars. Sending the first request ends it, and a
 `/clear` that starts a new conversation brings it back. A resumed conversation
-stays **Idle**.
+stays **Idle**. Grok Build does the same. Some versions of Codex do not say that
+they have started until the first request, and read **Idle** until then.
+
+A terminal without an agent goes by what it has in front: **Idle** while the
+shell waits at its prompt, **Running** while a command runs. Start a CLI in it and
+it shows that agent's state; leave the CLI and it goes back. A CLI asked for one
+answer, such as `claude -p`, counts as a command. The end of a command sends no
+notification. When a session's tmux window is split, or has another one beside it,
+the state is that of the pane the agent is in.
 
 Completed or cancelled sessions show **Exited normally** or **Stopped** on their own
 records in **History** (or on a pinned/reopened tab). When an interactive CLI or
@@ -527,11 +535,14 @@ not survive a restart.
   it off. Each tool row shows **Hook installed**, **Hook not installed**, or
   **Hook failed**; hover for the reason.
 - **Screen reading.** Without hooks, or when a hook report is older than 30
-  minutes, Operon reads the bottom lines of the terminal to tell a working
-  agent from one blocked on a question. One exception: when a hook still says
-  working but has been quiet for 15 seconds and the screen reads idle twice in a
-  row, the screen takes over without a notification (Claude Code reports no end
-  for an interrupted turn).
+  minutes, Operon reads what each CLI draws around its input box — the row of the
+  running turn above it, the key hints below it, a question in its place — to tell
+  a working agent from one blocked on a question. Typing to an agent while it works
+  does not change its state. Claude Code holds a question back while there is a draft
+  in its input box: the session reads **Needs you** all the same, and the question
+  appears once you send or clear the draft. With hooks on, a screen that keeps
+  saying something else still corrects them, because a CLI does not report
+  everything: an interrupted turn, for one, or a permission you have answered.
 
 **Auto-approve the folder-trust prompt on first launch** (same section) answers
 only the CLI's "do you trust this folder" question; it approves nothing else.
@@ -613,18 +624,20 @@ sessions of its project. Every managed session has Operon's executable in
   current directory, or the project whose git worktree that directory is in.
 - `send` types one line (at most 4,000 characters) and Enter only into an agent that has
   finished its turn (`idle`) or has not been given its first request yet
-  (`not-started`). The screen is captured again just before typing, and a running turn
-  or a prompt on it stops the send. Line breaks and control characters are refused, and
-  a session cannot send to itself.
+  (`not-started`). The screen is captured again just before typing, and a running turn,
+  a prompt, or a menu over the input box stops the send. So does a terminal that waits
+  at the shell's prompt (`at-prompt`). Line breaks and control characters are refused,
+  and a session cannot send to itself.
 - `wait` returns as soon as the state is the one asked for. A state the
   session was already in counts once it has been left — so `send` then `wait`
-  waits for the turn the send started — or after it has held for 5 seconds.
+  waits for the turn the send started — or after it has held for 9 seconds.
 - These limits are guardrails, not a security boundary: a command names its
   own session and folder. Allowing an agent to run `agents send` lets it
   prompt the other agents of the project, with their permissions.
 - Exit codes: `0` done, `1` tmux failed, `2` no such session / not a project /
-  ended, `3` Operon is not running, `4` wait timed out, `5` the target cannot take an
-  instruction now, `64` usage.
+  ended / no agent in it (`at-prompt`), `3` Operon is not running, `4` wait timed out,
+  `5` the target cannot take an instruction now (it is working or waiting for an answer,
+  say) or shows something over its input box, `64` usage.
 - The states are the ones the window shows, written to `agents.json` beside
   the local index on a change and every 15 seconds while Operon runs, and
   removed when it quits. A file older than 60 seconds counts as Operon not

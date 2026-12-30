@@ -18,6 +18,27 @@ pub(crate) enum AgentSend {
 }
 
 impl OperonApp {
+    /// Whether a running session has an agent in it to read what is sent. A
+    /// shell would run the text, and a command take it as its input.
+    pub(crate) fn has_an_agent(&self, session: &Session) -> bool {
+        session.status == SessionStatus::Active
+            && !is_plain_terminal(&session.agent)
+            && self.terminal_front_for(session).is_none()
+    }
+
+    /// Why nothing can be sent to this agent now. Mid-turn is exactly when a
+    /// paste gets cut in half, and the Enter after it answers a question that
+    /// is up.
+    pub(crate) fn agent_send_refusal(&self, session_id: Uuid) -> Option<&'static str> {
+        match self.session_activity_for(session_id)? {
+            AgentActivity::Working => Some(tr("エージェントの応答が終わるまで待ってください。")),
+            AgentActivity::AwaitingInput => {
+                Some(tr("エージェントが回答を待っています。先に答えてください。"))
+            }
+            AgentActivity::Idle => None,
+        }
+    }
+
     /// Pastes the text into the session's pane and presses Enter, off the
     /// frame: a pane under load used to hold the window for up to tmux's five
     /// seconds. `text` is built off the frame too, for a prompt that reads

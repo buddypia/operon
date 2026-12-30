@@ -34,10 +34,10 @@ impl OperonApp {
         self.store.projects.iter().find(|project| project.id == id)
     }
 
-    /// Who may be chosen: that project's sessions in アイドル — an agent that
-    /// has finished its turn or has not been asked anything yet (change 308) —
-    /// which only a running terminal's can be. An agent that
-    /// works, waits on a prompt, or has ended is left alone.
+    /// Who may be chosen: that project's agents in アイドル — one that has
+    /// finished its turn or has not been asked anything yet (change 308). An
+    /// agent that works, waits on a prompt, or has ended is left alone, and so
+    /// is a terminal with no agent in it, whose shell would run the line.
     pub(crate) fn broadcast_targets(&self) -> Vec<Uuid> {
         let Some(project) = self.broadcast_project().map(|project| project.id) else {
             return Vec::new();
@@ -47,8 +47,7 @@ impl OperonApp {
             .iter()
             .filter(|session| {
                 session.project_id == project
-                    && self.session_status_kind_for(session).group()
-                        == Some(SessionStatusGroup::Free)
+                    && self.session_status_kind_for(session).takes_a_request()
             })
             .map(|session| session.id)
             .collect()

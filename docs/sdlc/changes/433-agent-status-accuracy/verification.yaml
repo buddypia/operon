@@ -1,0 +1,77 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "7e4bf121d9ee9e44"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked status_433_writing_to_a_working_agent_does_not_end_its_turn
+  - F2 empirical-test :: cargo test --locked status_433_antigravity_works_again_on_the_next_request
+  - F3 empirical-test :: cargo test --locked status_433_a_terminal_follows_what_runs_in_it
+  - F4 empirical-test :: cargo test --locked status_433_the_process_in_front_of_a_terminal_is_told_apart
+  - F5 empirical-test :: cargo test --locked status_433_the_next_cli_in_a_terminal_starts_afresh
+  - F6 empirical-test :: cargo test --locked status_433_a_question_on_screen_is_not_a_turn
+  - F7 empirical-test :: cargo test --locked status_433_a_conversation_that_quotes_the_markers_is_idle
+  - F8 empirical-test :: cargo test --locked status_433_a_subagents_question_reaches_the_person
+  - F9 empirical-test :: cargo test --locked status_433_an_answered_question_goes_back_to_work
+  - F10 empirical-test :: cargo test --locked status_433_a_permission_given_or_refused_is_seen_on_the_screen
+  - F11 empirical-test :: cargo test --locked status_433_the_screen_corrects_what_the_hooks_left_wrong
+  - F12 empirical-test :: cargo test --locked status_433_a_turn_is_not_over_while_its_agents_work
+  - F13 empirical-test :: cargo test --locked status_433_work_left_behind_ends_where_the_screen_ends_it
+  - F14 empirical-test :: cargo test --locked status_433_a_turn_sent_back_by_a_stop_hook_works_again
+  - F15 empirical-test :: cargo test --locked status_433_a_nested_agent_leaves_the_session_alone
+  - F16 empirical-test :: cargo test --locked status_433_a_codex_turn_goes_to_the_session_that_shows_it
+  - F17 empirical-test :: cargo test --locked status_433_each_cli_names_its_starts_and_questions_its_own_way
+  - F18 empirical-test :: cargo test --locked status_433_a_long_draft_does_not_hide_the_turn
+  - F19 empirical-test :: cargo test --locked status_433_codex_is_read_past_what_stands_over_its_composer
+  - F20 empirical-test :: cargo test --locked status_433_only_an_agent_at_rest_is_written_to
+  - F21 empirical-test :: cargo test --locked status_433_a_session_its_agent_has_left_is_not_published_as_running
+  - F22 empirical-test :: cargo test --locked status_433_a_list_over_the_composer_is_not_the_end_of_a_turn
+  - F23 empirical-test :: cargo test --locked status_433_a_panel_leaves_the_conversation_over_it
+  - F24 empirical-test :: cargo test --locked status_433_a_command_of_ones_own_in_claude_is_work
+  - F25 empirical-test :: cargo test --locked status_433_a_question_heard_of_and_then_seen_is_announced_once
+  - F26 empirical-test :: cargo test --locked status_433_work_that_was_called_off_is_not_announced
+  - F27 empirical-test :: cargo test --locked status_433_the_poll_reads_the_pane_the_cli_is_in
+  - F28 empirical-test :: cargo test --locked status_433_a_cli_in_another_pane_waits_for_the_one_before
+  - F29 empirical-test :: cargo test --locked status_433_only_the_cli_on_screen_speaks_for_its_session
+  - F30 empirical-test :: cargo test --locked status_433_a_session_in_a_worktree_is_not_in_the_project_folder
+  - F31 empirical-test :: cargo test --locked status_433_the_question_after_an_answered_one_is_announced
+  - F32 empirical-test :: cargo test --locked status_433_a_cli_asked_for_one_answer_is_a_command
+  - F33 empirical-test :: cargo test --locked status_433_a_question_behind_a_draft_still_waits
+  - F34 empirical-test :: cargo test --locked status_433_scrolling_back_does_not_end_a_turn
+  - F35 empirical-test :: cargo test --locked status_433_a_request_that_is_sent_again_is_work
+  - F36 empirical-test :: cargo test --locked status_433_what_a_small_pane_leaves_out_is_not_the_end_of_a_turn
+  - F37 empirical-test :: cargo test --locked status_433_agents_left_at_work_can_be_out_of_view
+  - F38 empirical-test :: cargo test --locked status_433_codex_asks_before_it_starts_in_a_narrow_pane
+  - F39 empirical-test :: cargo test --locked status_433_opencode_is_read_in_a_narrow_pane
+  - F40 empirical-test :: cargo test --locked status_433_a_phone_cannot_allow_what_it_refuses
+  - F41 empirical-test :: cargo test --locked status_433_a_menu_is_told_by_its_keys_and_not_by_what_it_lists
+  - F42 empirical-test :: cargo test --locked status_433_a_quoted_notice_holds_no_question
+  - F43 empirical-test :: cargo test --locked status_433_a_turn_that_does_not_move_is_a_turn
+  - F44 empirical-test :: cargo test --locked status_433_the_list_of_sessions_is_not_the_end_of_a_turn
+  - F45 empirical-test :: cargo test --locked status_433_a_long_turn_is_not_forgotten_while_the_screen_shows_it
+  - F46 empirical-test :: cargo test --locked status_433_a_claude_conversation_in_the_background_stays_with_its_pane
+  - F47 empirical-test :: cargo test --locked status_433_a_folded_choice_is_read_to_its_end
+  - F48 empirical-test :: cargo test --locked status_433_typing_while_it_works_does_not_move_the_row
+  - F49 empirical-test :: cargo test --locked status_433_the_agents_pane_is_told_by_what_runs_in_it
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/433-agent-status-accuracy/mutations.py

@@ -46,7 +46,7 @@ enum OperonPalette {
         case "stopping", "waiting", "blocked", "queued": return warning
         case "starting", "ready": return info
         case "working", "running": return success
-        case "idle", "not-started": return calm
+        case "idle", "not-started", "at-prompt": return calm
         case "failed": return danger
         case "lost": return sand
         default: return textFaint

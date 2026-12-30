@@ -514,7 +514,7 @@ pub(crate) fn extract_agent_digest(
     }
 
     let messages = extract_messages(agent, &lines);
-    let pending_prompt = extract_pending_prompt(&lines, state);
+    let pending_prompt = extract_pending_prompt(agent, &lines, state);
     let activity_line = extract_activity_line(&lines, state);
     let waiting_summary = build_waiting_summary(state, pending_prompt.as_ref(), &messages);
 
@@ -587,7 +587,7 @@ fn awaits_answer(state: &str) -> bool {
     state.eq_ignore_ascii_case("waiting") || state.eq_ignore_ascii_case("blocked")
 }
 
-fn extract_pending_prompt(lines: &[&str], state: &str) -> Option<PendingPromptDto> {
+fn extract_pending_prompt(agent: &str, lines: &[&str], state: &str) -> Option<PendingPromptDto> {
     let rows = prompt_rows(lines);
     if let Some(menu) = open_menu(rows) {
         return Some(menu.into_prompt(rows));
@@ -595,7 +595,13 @@ fn extract_pending_prompt(lines: &[&str], state: &str) -> Option<PendingPromptDt
     if !awaits_answer(state) {
         return None;
     }
-    extract_yes_no_prompt(rows).or_else(|| numbered_menu(rows).map(|menu| menu.into_prompt(rows)))
+    // What is numbered over a composer at rest is an answer, however late the
+    // session is said to wait.
+    let at_rest = crate::read_screen_state(agent, &rows.join("\n")) == crate::ScreenState::Ready;
+    open_yes_no(agent, rows).or_else(|| {
+        let menu = numbered_menu(rows).filter(|_| !at_rest)?;
+        Some(menu.into_prompt(rows))
+    })
 }
 
 /// A list of choices as the CLI has it on screen: every option in screen
@@ -604,6 +610,8 @@ struct ScreenMenu {
     first_row: usize,
     last_row: usize,
     labels: Vec<String>,
+    /// What each option answers.
+    answers: Vec<Option<MenuAnswer>>,
     cursor: Option<usize>,
 }
 
@@ -667,15 +675,33 @@ fn open_menu(rows: &[&str]) -> Option<ScreenMenu> {
 }
 
 /// `❯ 1. Yes` / `  2. No`: the lowest run of numbered rows, counted from 1.
+///
+/// A narrow pane folds an option, and what it allows can be in the rest of it:
+///
+/// ```text
+/// ❯ 1. Yes, clear context (12% used) and
+///      use auto mode
+/// ```
 fn numbered_menu(rows: &[&str]) -> Option<ScreenMenu> {
+    let column = |line: &str| {
+        let before = |c: &char| c.is_whitespace() || "│┃║❯›>●▸".contains(*c);
+        line.chars().take_while(before).count()
+    };
+    let hangs_under = |row: usize| {
+        let rest = rows[row + 1..].iter();
+        rest.take_while(|line| !line.trim().is_empty() && column(line) > column(rows[row]))
+            .count()
+    };
     let mut block: Vec<(usize, usize, String, bool)> = Vec::new();
     for (row, line) in rows.iter().enumerate().rev() {
         let Some((number, label, selected)) = parse_numbered_option(line) else {
             continue;
         };
         if let Some((next_row, next_number, ..)) = block.last() {
-            // At most 2 rows of blank or explanation between two options.
-            if next_row - row > 3 || number + 1 != *next_number {
+            // At most 2 rows of blank or explanation between two options, or
+            // any number that hang under the first.
+            let near = next_row - row <= 3 || row + 1 + hangs_under(row) >= *next_row;
+            if !near || number + 1 != *next_number {
                 break;
             }
         }
@@ -692,6 +718,17 @@ fn numbered_menu(rows: &[&str]) -> Option<ScreenMenu> {
         first_row: block[0].0,
         last_row: block[block.len() - 1].0,
         cursor: single_cursor(block.iter().map(|(.., selected)| *selected)),
+        answers: block
+            .iter()
+            .map(|(row, _, label, _)| {
+                let rest = &rows[row + 1..=row + hangs_under(*row)];
+                let rest = rest
+                    .iter()
+                    .take_while(|line| parse_numbered_option(line).is_none());
+                let rest = rest.map(|line| strip_box_sides(line.trim()));
+                menu_answer(&rest.fold(label.clone(), |said, line| said + " " + &line))
+            })
+            .collect(),
         labels: block.into_iter().map(|(_, _, label, _)| label).collect(),
     })
 }
@@ -753,6 +790,7 @@ fn plain_menu(rows: &[&str]) -> Option<ScreenMenu> {
         first_row,
         last_row,
         cursor: single_cursor(options.iter().map(|(.., selected)| *selected)),
+        answers: answers.into_iter().map(Some).collect(),
         labels: options.into_iter().map(|(_, label, _)| label).collect(),
     })
 }
@@ -811,7 +849,15 @@ fn menu_answer(label: &str) -> Option<MenuAnswer> {
 /// `y` and `n` answer only a `(y/n)` question. In a list they are ignored, and
 /// the Enter behind them confirmed whatever the cursor was on: 「拒否」 could
 /// approve, and 「承認」 could choose `No, exit` (change 396).
+///
+/// Nor do they answer a list drawn in a way nothing here can count: the servers
+/// Claude Code finds in a folder, OpenCode's `Allow once   Always allow   Reject`.
+/// There the Enter behind 「拒否」 allowed it (change 433).
+///
+/// While a draft holds a question back, Claude Code draws the list with no
+/// cursor and gives it no keys: a digit went into the draft.
 pub(crate) fn approval_inputs(
+    agent: &str,
     screen: &str,
     state: &str,
     action: ApprovalAction,
@@ -827,21 +873,24 @@ pub(crate) fn approval_inputs(
     }
 
     let plain = strip_ansi_codes(screen);
+    let waiting = awaits_answer(state);
+    if crate::draft_holds_question(&plain, waiting) {
+        return Err(crate::tr(
+            "入力欄に下書きが残っています。送信するか消してから、もう一度お試しください",
+        ));
+    }
     let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
     let rows = prompt_rows(&lines);
-    let asks_yes_no = extract_yes_no_prompt(rows).is_some();
+    let asks_yes_no = open_yes_no(agent, rows).is_some();
     let asked = !asks_yes_no && is_agent_input_prompt(&rows.join("\n"));
     // The digest offers a list `open_menu` turns down only to a session that is
     // waiting, so only there is a choice from one still a choice. Elsewhere it
     // is a request that was sent, and the Enter would reach the composer.
-    let offered = choice.is_some() && awaits_answer(state);
+    let offered = choice.is_some() && waiting;
     let menu = open_menu(rows).or_else(|| numbered_menu(rows).filter(|_| asked || offered));
     let target = match (&menu, choice) {
         (Some(menu), Some(choice)) => (choice < menu.labels.len()).then_some(choice),
-        (Some(menu), None) => menu
-            .labels
-            .iter()
-            .position(|label| menu_answer(label) == wanted),
+        (Some(menu), None) => menu.answers.iter().position(|answer| *answer == wanted),
         (None, _) => None,
     };
     if let (Some(menu), Some(target)) = (&menu, target) {
@@ -852,14 +901,21 @@ pub(crate) fn approval_inputs(
             "その選択肢はもう画面にありません。いまの画面を確かめてください。",
         ));
     }
-    if menu.is_some() || asked {
-        // Every list closes on Escape without choosing.
-        return if action == ApprovalAction::Deny {
-            Ok(ApprovalAction::Escape.to_terminal_inputs())
-        } else {
+    let on_screen = || crate::read_screen_state(agent, &plain) == crate::ScreenState::Asking;
+    if menu.is_some() || asked || !asks_yes_no && on_screen() {
+        // Every list closes on Escape without choosing, but for the one in which
+        // Codex offers a newer model.
+        let confirms = crate::last_paragraph(rows).contains("enter/esc confirm");
+        return if action != ApprovalAction::Deny {
             Err(crate::tr(
                 "どれが承認か判断できません。画面の選択肢から選んでください。",
             ))
+        } else if confirms {
+            Err(crate::tr(
+                "この質問に「拒否」はありません。画面の選択肢から選んでください",
+            ))
+        } else {
+            Ok(ApprovalAction::Escape.to_terminal_inputs())
         };
     }
     Ok(action.to_terminal_inputs())
@@ -928,6 +984,24 @@ fn extract_prompt_context(tail: &[&str], first_option_idx: usize) -> (String, Op
     (truncate_chars(&title, 140), detail)
 }
 
+fn offers_yes_no(row: &str) -> bool {
+    let row = row.to_ascii_lowercase();
+    ["(y/n)", "[y/n]", "(yes/no)", "[yes/no]"]
+        .iter()
+        .any(|offer| row.contains(offer))
+}
+
+/// The `(y/n)` that is waiting for an answer now. Where the screen asks something
+/// without it as well, it is part of the command that is asked about, and an `n`
+/// would do nothing there but let the Enter behind it allow that command.
+fn open_yes_no(agent: &str, rows: &[&str]) -> Option<PendingPromptDto> {
+    let rest = rows.iter().filter(|row| !offers_yes_no(row)).copied();
+    let rest = rest.collect::<Vec<_>>().join("\n");
+    let quoted = crate::read_screen_state(agent, &rest) == crate::ScreenState::Asking;
+    let last = rows.len().saturating_sub(1);
+    extract_yes_no_prompt(&rows[if quoted { last } else { 0 }..])
+}
+
 fn extract_yes_no_prompt(tail: &[&str]) -> Option<PendingPromptDto> {
     let check_start = tail.len().saturating_sub(12);
     for (rel_idx, line) in tail[check_start..].iter().enumerate().rev() {
@@ -935,12 +1009,7 @@ fn extract_yes_no_prompt(tail: &[&str]) -> Option<PendingPromptDto> {
         if trimmed.is_empty() {
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        let is_yn = lower.contains("(y/n)")
-            || lower.contains("[y/n]")
-            || lower.contains("(yes/no)")
-            || lower.contains("[yes/no]");
-        if is_yn {
+        if offers_yes_no(trimmed) {
             let abs_idx = check_start + rel_idx;
             let (_, detail) = extract_prompt_context(tail, abs_idx);
             return Some(PendingPromptDto {
@@ -976,7 +1045,8 @@ fn extract_activity_line(lines: &[&str], state: &str) -> Option<String> {
         if trimmed.is_empty() || is_screen_rule(trimmed) {
             continue;
         }
-        if is_agent_working(trimmed) {
+        // Antigravity CLI names what it is doing behind a braille spinner.
+        if is_agent_working(trimmed) || trimmed.starts_with(crate::is_braille) {
             return Some(truncate_chars(trimmed, MAX_SUMMARY_CHARS));
         }
     }

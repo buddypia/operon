@@ -375,7 +375,7 @@ button:disabled {
   background: rgba(120, 175, 255, 0.18);
   color: var(--info);
 }
-.state-pill:is([data-state="idle"], [data-state="not-started"]) {
+.state-pill:is([data-state="idle"], [data-state="not-started"], [data-state="at-prompt"]) {
   background: rgba(126, 196, 176, 0.18);
   color: var(--calm);
 }

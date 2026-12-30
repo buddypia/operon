@@ -7079,19 +7079,9 @@ impl OperonApp {
                                                         if let Some(acc) = session_account {
                                                             ui.label(acc.menu_label());
                                                         }
-                                                        let view = session_status_view(
-                                                            &self.store.sessions,
-                                                            session,
-                                                            self.cancellation_pending(*id),
-                                                            self.session_activity_for(*id),
-                                                            self.awaiting_first_request.contains(id),
-                                                        );
+                                                        let view = self.status_view(session);
                                                         ui.label(&view.label);
-                                                        ui.label(self.with_working_time(
-                                                            &view.hint,
-                                                            *id,
-                                                            Instant::now(),
-                                                        ));
+                                                        ui.label(&view.hint);
                                                     },
                                                 );
                                                 if let Some(acc) = session_account {
@@ -7939,20 +7929,10 @@ impl OperonApp {
                                         if let Some(session) =
                                             self.store.sessions.iter().find(|s| s.id == id)
                                         {
-                                            let view = session_status_view(
-                                                &self.store.sessions,
-                                                session,
-                                                self.cancellation_pending(id),
-                                                self.session_activity_for(id),
-                                                self.awaiting_first_request.contains(&id),
-                                            );
+                                            let view = self.status_view(session);
                                             ui.label(&title);
                                             ui.label(&view.label);
-                                            ui.label(self.with_working_time(
-                                                &view.hint,
-                                                id,
-                                                Instant::now(),
-                                            ));
+                                            ui.label(&view.hint);
                                         } else {
                                             ui.label(&title);
                                         }
@@ -8827,11 +8807,16 @@ impl OperonApp {
 }
 
 /// Whether a session's last request is still open: its agent works on it, waits
-/// for an answer about it or has yet to start. Of a session that is over, only
-/// `completed` tells whether the request was.
+/// for an answer about it or has yet to start. No agent is left to work on it
+/// in a terminal back at its shell or on a command (change 433). Of a session
+/// that is over, only `completed` tells whether the request was.
 fn turn_is_open(kind: SessionStatusKind, completed: bool) -> bool {
     match kind {
-        SessionStatusKind::Idle | SessionStatusKind::NotStarted | SessionStatusKind::Done => false,
+        SessionStatusKind::Idle
+        | SessionStatusKind::NotStarted
+        | SessionStatusKind::AtPrompt
+        | SessionStatusKind::RunningCommand
+        | SessionStatusKind::Done => false,
         SessionStatusKind::Stopping
         | SessionStatusKind::Stopped
         | SessionStatusKind::Failed
@@ -9112,8 +9097,8 @@ impl OperonApp {
         let msg = format_code_context_for_agent(&doc.path, start, end, &snippet, None);
         if let Some(target) = self.diff_comment_target(project_id) {
             let (tid, tmux) = (target.id, target.tmux_name.clone());
-            if self.session_activity_for(tid) == Some(AgentActivity::Working) {
-                self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
+            if let Some(refusal) = self.agent_send_refusal(tid) {
+                self.notice = Some(refusal.into());
                 return;
             }
             self.send_to_agent(tid, tmux, AgentSend::CodeContext, move || msg);
