@@ -53153,6 +53153,7 @@ impl SessionTreeTestFixture {
             vec![PromptTurn {
                 turn: 1,
                 prompt: "Initial prompt for test".into(),
+                reply: None,
                 timestamp: Instant::now(),
                 line: 0,
                 completed: true,
@@ -53163,6 +53164,7 @@ impl SessionTreeTestFixture {
             vec![PromptTurn {
                 turn: 1,
                 prompt: "Worktree prompt for test".into(),
+                reply: None,
                 timestamp: Instant::now(),
                 line: 0,
                 completed: true,
@@ -103638,6 +103640,7 @@ fn search_310_app(root: &Path) -> (OperonApp, Uuid, Uuid) {
         vec![PromptTurn {
             turn: 1,
             prompt: "\nログイン画面の余白を直して\n二行目の補足".to_owned(),
+            reply: None,
             timestamp: Instant::now(),
             line: 0,
             completed: true,
@@ -134214,6 +134217,7 @@ fn side_panel_tabs_393(width: f32) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect
             .map(|turn| PromptTurn {
                 turn,
                 prompt: format!("request {turn}"),
+                reply: None,
                 timestamp: Instant::now(),
                 line: turn,
                 completed: true,
@@ -138128,7 +138132,7 @@ fn jump_402_a_card_moves_the_cli_in_its_pane() {
         }));
         assert_eq!(
             app.notice.as_deref(),
-            Some("この入力は、CLI の画面に残っている会話にありません。")
+            Some("このメッセージは、CLI の画面に残っている会話にありません。")
         );
         app.pty_terminals.shutdown_all();
         fs::remove_dir_all(&root).ok();
@@ -145871,7 +145875,7 @@ fn history_jump_427_show_prompt_turn_timeline_and_prompt_sent_hydration() {
         app.show_prompt_turn(id, 1);
         assert_eq!(
             app.notice.as_deref(),
-            Some("この入力は、CLI の画面に残っている会話にありません。")
+            Some("このメッセージは、CLI の画面に残っている会話にありません。")
         );
 
         // 5. Live normal-screen pane records `pending_prompt_scroll`.
@@ -147051,12 +147055,18 @@ fn history_jump_427_finish_prompt_turns_hydrated_ignores_closed_session() {
     app.background_tasks
         .insert(BackgroundKey::PromptTurnsHydrate(missing_id));
 
+    let mut spoken = SpokenTranscript::default();
+    spoken.turns.push(SpokenTurn {
+        prompt: "stale prompt".to_owned(),
+        reply: None,
+    });
     app.finish_prompt_turns_hydrated(
         missing_id,
         Some(root.join("missing.jsonl")),
         Some(128),
         None,
-        Some(vec!["stale prompt".to_owned()]),
+        spoken,
+        true,
     );
 
     assert!(!app
@@ -147626,6 +147636,447 @@ fn remote_429_ios_mobile_ux_wiring() {
             "missing `{expected}` in SelectableTextViews.swift"
         );
     }
+}
+
+// --- change 438: the 会話 panel has what the two sides said, and goes there --
+
+/// One JSON record a line, as every CLI writes its transcript.
+fn transcript_438(records: &[serde_json::Value]) -> String {
+    records.iter().map(|record| format!("{record}\n")).collect()
+}
+
+fn claude_438(role: &str, content: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"type": role, "message": {"role": role, "content": content}})
+}
+
+fn spoken_438(
+    root: &Path,
+    provider: CliProvider,
+    records: &[serde_json::Value],
+) -> Vec<(String, String)> {
+    let path = root.join(format!("{}.jsonl", provider.agent()));
+    fs::write(&path, transcript_438(records)).unwrap();
+    let spoken = SpokenTranscript::default()
+        .read_on(&path, provider)
+        .unwrap();
+    let turns = spoken.turns.into_iter();
+    turns
+        .map(|turn| (turn.prompt, turn.reply.unwrap_or_default()))
+        .collect()
+}
+
+/// Claude Code records a tool's result as the person's, so the panel listed
+/// every one as a request. Nothing is listed that neither side said.
+#[test]
+fn timeline_438_only_what_the_two_said_is_listed() {
+    let root = temporary_directory("timeline-438-said");
+    let text = |text: &str| serde_json::json!([{"type": "text", "text": text}]);
+    let flagged = |flag: &str, mut record: serde_json::Value| {
+        record[flag] = true.into();
+        record
+    };
+    let claude = [
+        claude_438("assistant", text("before any request")),
+        claude_438("user", "直してください".into()),
+        claude_438(
+            "assistant",
+            serde_json::json!([{"type": "thinking", "thinking": "hmm"}]),
+        ),
+        claude_438("assistant", text("調べます。")),
+        claude_438(
+            "assistant",
+            serde_json::json!([{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]),
+        ),
+        claude_438(
+            "user",
+            serde_json::json!([{"type": "tool_result", "content": "file1.rs"}]),
+        ),
+        claude_438(
+            "user",
+            serde_json::json!([{"type": "tool_result", "content": text("file2.rs")}]),
+        ),
+        claude_438("assistant", text("**直しました。**\n\n詳細です。")),
+        flagged("isMeta", claude_438("user", "a skill's text".into())),
+        flagged(
+            "isSidechain",
+            claude_438("assistant", text("a subagent's words")),
+        ),
+        flagged(
+            "isCompactSummary",
+            claude_438("user", "This session is being continued".into()),
+        ),
+        claude_438("user", text("[Request interrupted by user for tool use]")),
+        claude_438("user", "<bash-input>ls</bash-input>".into()),
+        claude_438(
+            "user",
+            "<bash-stdout>out</bash-stdout><bash-stderr></bash-stderr>".into(),
+        ),
+        claude_438("user", "<task-notification>done</task-notification>".into()),
+        serde_json::json!({"type": "a-kind-nobody-knows", "content": "odd"}),
+        claude_438(
+            "user",
+            serde_json::json!([
+                {"type": "image", "source": {}},
+                {"type": "text", "text": "この画像を見て"},
+                {"type": "text", "text": "<system-reminder>be brief</system-reminder>"},
+            ]),
+        ),
+    ];
+    assert_eq!(
+        spoken_438(&root, CliProvider::Claude, &claude),
+        [
+            (
+                "直してください".into(),
+                "**直しました。**\n\n詳細です。".into()
+            ),
+            ("この画像を見て".into(), String::new()),
+        ]
+    );
+
+    let item = |payload: serde_json::Value| serde_json::json!({"type": "response_item", "payload": payload});
+    let message = |role: &str, kind: &str, texts: &[&str]| {
+        let content: Vec<_> = texts
+            .iter()
+            .map(|text| serde_json::json!({"type": kind, "text": text}))
+            .collect();
+        item(serde_json::json!({"type": "message", "role": role, "content": content}))
+    };
+    let codex = [
+        message(
+            "user",
+            "input_text",
+            &[
+                "# AGENTS.md instructions for /tmp\n\n<INSTRUCTIONS>",
+                "<environment_context>zsh</environment_context>",
+            ],
+        ),
+        message("developer", "input_text", &["the harness"]),
+        message(
+            "user",
+            "input_text",
+            &[
+                "<image name=[Image #1] path=\"/a.png\">",
+                "</image>",
+                "fix the login",
+            ],
+        ),
+        item(serde_json::json!({"type": "reasoning", "summary": [{"text": "hmm"}]})),
+        message("assistant", "output_text", &["Looking."]),
+        item(serde_json::json!({"type": "function_call", "name": "shell", "arguments": "{}"})),
+        item(serde_json::json!({"type": "function_call_output", "output": "ok"})),
+        message("assistant", "output_text", &["Fixed the login."]),
+        item(serde_json::json!({"type": "custom_tool_call_output", "output": "late"})),
+    ];
+    assert_eq!(
+        spoken_438(&root, CliProvider::Codex, &codex),
+        [("fix the login".into(), "Fixed the login.".into())]
+    );
+
+    let gemini = [
+        serde_json::json!({
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>draw a cat</USER_REQUEST><USER_SETTINGS_CHANGE>x</USER_SETTINGS_CHANGE>",
+        }),
+        serde_json::json!({
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "content": "Here is the cat.",
+            "thinking": "a cat",
+            "tool_calls": [{"name": "draw", "args": {}}],
+        }),
+        serde_json::json!({"source": "MODEL", "type": "GENERIC", "content": "cat.png written"}),
+        serde_json::json!({
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "view", "args": {}}],
+        }),
+    ];
+    assert_eq!(
+        spoken_438(&root, CliProvider::Gemini, &gemini),
+        [("draw a cat".into(), "Here is the cat.".into())]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A transcript is read on from where it had ended, once a line is complete,
+/// and from its start when the file is no longer the one that was read.
+#[test]
+fn timeline_438_a_transcript_is_read_on_as_it_grows() {
+    let root = temporary_directory("timeline-438-grows");
+    let path = root.join("claude.jsonl");
+    let said = |spoken: &SpokenTranscript| -> Vec<(String, Option<String>)> {
+        let turns = spoken.turns.iter().cloned();
+        turns.map(|turn| (turn.prompt, turn.reply)).collect()
+    };
+    let read_on = |spoken: SpokenTranscript| spoken.read_on(&path, CliProvider::Claude).unwrap();
+    let first = transcript_438(&[claude_438("user", "one".into())]);
+    let answer = transcript_438(&[
+        claude_438("assistant", "first".into()),
+        claude_438("user", "two".into()),
+    ]);
+    let (half, rest) = answer.split_at(20);
+
+    fs::write(&path, format!("{first}{half}")).unwrap();
+    let spoken = read_on(SpokenTranscript::default());
+    assert_eq!(said(&spoken), [("one".into(), None)]);
+
+    // What was read is not read again: it is no longer there to be read.
+    let blank = " ".repeat(first.len() - 1) + "\n";
+    fs::write(&path, format!("{blank}{half}{rest}")).unwrap();
+    let spoken = read_on(spoken);
+    let both = [("one".into(), Some("first".into())), ("two".into(), None)];
+    assert_eq!(said(&spoken), both);
+    assert_eq!(said(&read_on(spoken.clone())), both);
+
+    // Rewritten, and longer than before.
+    let other = transcript_438(&[claude_438("user", "x".repeat(2_000).into())]);
+    fs::write(&path, other).unwrap();
+    let rewritten = read_on(spoken);
+    assert_eq!(said(&rewritten), [("x".repeat(PROMPT_TURN_CHARS), None)]);
+
+    let many: Vec<_> = (0..PROMPT_TURNS_KEPT + 3)
+        .map(|turn| claude_438("user", format!("request {turn}").into()))
+        .collect();
+    fs::write(&path, transcript_438(&many)).unwrap();
+    let spoken = read_on(SpokenTranscript::default());
+    assert_eq!(spoken.turns.len(), PROMPT_TURNS_KEPT);
+    assert_eq!(spoken.turns[0].prompt, "request 3");
+    assert!(SpokenTranscript::default()
+        .read_on(&root.join("gone.jsonl"), CliProvider::Claude)
+        .is_err());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The first line of a message is known by its start, however the CLI drew its
+/// Markdown and wherever the pane broke it.
+#[test]
+fn timeline_438_a_message_is_known_by_its_first_line() {
+    let reply =
+        "```rust\n```\n## **結論**: `foo` は正しく動いています。次の段階へ進めます。\n- 一つ目";
+    let start = ReplyStart::new(reply).unwrap();
+    for shown in [
+        "⏺ 結論: foo は正しく動いています。次の段階へ進めます。",
+        "• ## 結論: foo は正しく動いています。次の段階へ進めます。",
+        "  結論: foo は正しく動いて",
+        "⏺ 結論: foo は正しく動いています。次の段階へ進めます。      Jump to bottom (click) ↓",
+    ] {
+        assert!(start.is_shown_in(shown), "{shown}");
+    }
+    for other in [
+        "",
+        "⏺",
+        "⏺ 結論:",
+        "- 一つ目",
+        "❯ 結論: foo は正しく動いています。次の段階へ進めます。",
+    ] {
+        assert!(!start.is_shown_in(other), "{other}");
+    }
+    assert!(!ReplyStart::new("はい")
+        .unwrap()
+        .is_shown_in("はいはい、それで"));
+    assert!(ReplyStart::new("---\n***\n").is_none());
+    assert_eq!(
+        reply_excerpt("## 結論\n\n---\n- **一つ目**\n"),
+        "結論 - 一つ目"
+    );
+}
+
+/// The row of an answer in `TURNS_438` where its last message begins.
+const REPLIES_438: [(usize, usize); 6] = [(0, 30), (3, 8), (4, 2), (8, 60), (12, 40), (13, 0)];
+
+/// A reply is found in every CLI that keeps its conversation itself, however
+/// long the answer above and below it, and nothing but the mouse is sent.
+#[test]
+fn timeline_438_a_full_screen_cli_goes_to_the_reply() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        for (rows_per_notch, lag) in [(1, 0), (2, 1), (3, 0)] {
+            let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+            (cli.rows_per_notch, cli.lag) = (rows_per_notch, lag);
+            for (turn, row) in REPLIES_438 {
+                let drawn = format!("  answer {turn}, row {row}");
+                let line = cli.lines.iter().position(|(text, _)| *text == drawn);
+                // Every reply begins alike: only its turn tells which it is.
+                cli.lines[line.unwrap()].0 = "⏺ 完了しました。変更点は次のとおりです。".into();
+            }
+            let order = REPLIES_438.into_iter().rev().chain(REPLIES_438);
+            for (turn, row) in order {
+                let prompts: Vec<&str> = cli.listed.iter().map(String::as_str).collect();
+                let jump = PromptJump::new(provider, &prompts, Some(turn)).unwrap();
+                let jump = jump.with_reply("**完了しました。**変更点は次のとおりです。\n- a");
+                let (landed, _) = cli.follow(jump);
+                let sent = cli.lines.iter().position(|(_, it)| *it == Some(turn));
+                let over = TURNS_402[turn].0.lines().count() + 1;
+                let line = sent.unwrap() + over + row;
+                assert!(cli.lines[line].0.starts_with('⏺'));
+                let shown = line.checked_sub(cli.top).filter(|row| *row < cli.view());
+                assert!(
+                    landed && shown.is_some(),
+                    "{provider:?} at {rows_per_notch}: reply {turn} {landed} {} {}",
+                    line,
+                    cli.top
+                );
+                assert!(
+                    shown.unwrap() <= 12 || cli.top + 6 >= cli.end(),
+                    "{provider:?} at {rows_per_notch}: reply {turn} in row {shown:?}"
+                );
+            }
+            // One the CLI does not show leads to its prompt.
+            for turn in [4, 8, 13] {
+                let prompts: Vec<&str> = cli.listed.iter().map(String::as_str).collect();
+                let jump = PromptJump::new(provider, &prompts, Some(turn)).unwrap();
+                assert!(cli.follow(jump.with_reply("nowhere to be seen")).0);
+                assert!(cli.shown_at(turn).is_some(), "{provider:?}: {turn}");
+            }
+        }
+    }
+}
+
+/// The same in a real pane, from the panel to the CLI.
+#[test]
+fn timeline_438_a_reply_moves_the_cli_in_its_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("timeline-438-pane");
+    let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+    let id = session.id;
+    for (turn, reply) in [(57, "answer 57, row 20"), (30, "answer 30, row 35")] {
+        app.session_prompt_turns.get_mut(&id).unwrap()[turn].reply = Some(reply.into());
+        app.show_prompt_reply(id, turn);
+        shown_402(&app, id, |rows| {
+            let at = rows.iter().position(|row| row.trim() == reply);
+            at.is_some_and(|at| at <= 4)
+        });
+    }
+    let record = fs::read_to_string(&record).unwrap();
+    assert!(record.lines().all(|line| line == "click"), "{record}");
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+/// From the transcript to the card: the reply is drawn under its request, no
+/// tool result is, a click on either goes to it, and what the agent says next
+/// takes the reply's place.
+#[test]
+fn timeline_438_a_card_has_the_request_and_the_reply() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("timeline-438-card");
+        let path = root.join("claude.jsonl");
+        let answer = |text: &str| {
+            claude_438(
+                "assistant",
+                serde_json::json!([{"type": "text", "text": text}]),
+            )
+        };
+        let result = || {
+            claude_438(
+                "user",
+                serde_json::json!([{"type": "tool_result", "content": "file1.rs"}]),
+            )
+        };
+        let mut records = vec![
+            claude_438("user", "最初の依頼".into()),
+            answer("調べます。"),
+            result(),
+            answer("**完了しました。**"),
+            claude_438("user", "次の依頼".into()),
+            result(),
+            answer("**完了しました。**"),
+        ];
+        fs::write(&path, transcript_438(&records)).unwrap();
+
+        let mut app = test_app(root.join("store.json"));
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Exited);
+        session.agent = "claude".to_owned();
+        session.native_session_path = Some(path.clone());
+        let id = session.id;
+        app.store.sessions.push(session);
+        let screen = [
+            "❯ 最初の依頼",
+            "⏺ 調べます。",
+            "  ⎿  file1.rs",
+            "⏺ 完了しました。",
+            "❯ 次の依頼",
+            "  ⎿  file1.rs",
+            "⏺ 完了しました。",
+            "❯ ",
+        ];
+        app.set_session_output(id, screen.join("\n"), None);
+        let hydrate = |app: &mut OperonApp| {
+            let key = BackgroundKey::PromptTurnsHydrate(id);
+            // A read that is under way keeps the next one from starting.
+            wait_for_background_task(app, &key, PATIENCE_381);
+            app.prompt_hydration_stamps
+                .entry(id)
+                .or_default()
+                .last_transcript_probe = None;
+            app.sync_prompt_turns_from_sources(id);
+            wait_for_background_task(app, &key, PATIENCE_381);
+        };
+        hydrate(&mut app);
+        let listed = |app: &OperonApp| -> Vec<(String, Option<String>)> {
+            let turns = app.session_prompt_turns[&id].iter().cloned();
+            turns.map(|turn| (turn.prompt, turn.reply)).collect()
+        };
+        let done = || Some("**完了しました。**".to_owned());
+        assert_eq!(
+            listed(&app),
+            [("最初の依頼".into(), done()), ("次の依頼".into(), done())]
+        );
+
+        let palette = app.store.theme.palette();
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let click = |app: &mut OperonApp, label: &str, nth: usize| {
+            let mut at = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 600.0),
+                    )),
+                    ..Default::default()
+                };
+                if let (Some(pos), Some(pressed)) = (at, pressed) {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let output = ctx.run_ui(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.ui_prompt_timeline(ui, palette, id);
+                    });
+                });
+                assert!(drawn_text_rects(&output, |text| text.contains("file1.rs")
+                    || text.contains("Tool"))
+                .is_empty());
+                let labels = drawn_text_rects(&output, |text| text == label);
+                at = at.or(labels.get(nth).map(egui::Rect::center));
+            }
+            assert!(at.is_some(), "{label} was not drawn");
+            app.terminal_search[&id].scroll_to
+        };
+        // The newest turn is on top.
+        assert_eq!(click(&mut app, "完了しました。", 1), Some(3));
+        assert_eq!(app.active_prompt_turn.get(&id), Some(&1));
+        assert_eq!(click(&mut app, "完了しました。", 0), Some(6));
+        assert_eq!(app.active_prompt_turn.get(&id), Some(&2));
+        assert_eq!(click(&mut app, "最初の依頼", 0), Some(0));
+        assert_eq!(click(&mut app, "次の依頼", 0), Some(4));
+
+        // A reply that is not on the screen leads to its request.
+        records.extend([result(), answer("追加で確認しました。")]);
+        fs::write(&path, transcript_438(&records)).unwrap();
+        hydrate(&mut app);
+        assert_eq!(listed(&app)[1].1.as_deref(), Some("追加で確認しました。"));
+        assert_eq!(click(&mut app, "追加で確認しました。", 0), Some(4));
+        fs::remove_dir_all(&root).ok();
+    });
 }
 
 #[test]
