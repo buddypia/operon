@@ -239,7 +239,19 @@ impl OperonApp {
         let group_id = self.project_group(project.id).map(|g| g.id);
         self.accounts
             .validate_launch_account(project.id, group_id, agent, account)?;
-        let acknowledged = pinned.is_some_and(|pin| pin.acknowledged);
+        // The pin's own consent, or a tick the sheet remembers for this exact
+        // combination (change 437): the pin is for one CLI, and a paired phone
+        // has no sheet to be asked on.
+        let acknowledged = pinned.is_some_and(|pin| pin.acknowledged)
+            || self.recent_agent_settings.acknowledged.iter().any(|ack| {
+                ack.covers(
+                    agent,
+                    &settings.mode,
+                    &settings.flags,
+                    "",
+                    &settings.extra_args,
+                )
+            });
         if !acknowledged
             && launch_needs_acknowledgement(
                 agent,
