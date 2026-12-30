@@ -62,6 +62,8 @@ pub(crate) struct PaneFacts {
     pub(crate) launched: Option<Instant>,
     /// The first process of every pane. Empty until a poll has listed them.
     pub(crate) pids: Vec<u32>,
+    /// The pane the agent is in, where the session has more than one.
+    pub(crate) pane: Option<String>,
     /// The CLI seen in front of a terminal, and its process.
     pub(crate) cli: Option<(CliProvider, u32)>,
     /// What a terminal has in front when that is not a CLI.

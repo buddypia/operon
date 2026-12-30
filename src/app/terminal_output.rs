@@ -1886,10 +1886,10 @@ impl OperonApp {
         let Some(s) = self.store.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
-        let (tid, tmux) = if self.has_an_agent(s) {
-            (s.id, s.tmux_name.clone())
+        let tid = if self.has_an_agent(s) {
+            s.id
         } else if let Some(t) = self.diff_comment_target(s.project_id) {
-            (t.id, t.tmux_name.clone())
+            t.id
         } else {
             self.notice = Some(
                 tr("このプロジェクトで動いているエージェントのセッションがありません。").into(),
@@ -1901,7 +1901,7 @@ impl OperonApp {
             return;
         }
         let text = format!("```\n{err_block}\n```");
-        self.send_to_agent(tid, tmux, AgentSend::TerminalError, move || text);
+        self.send_to_agent(tid, AgentSend::TerminalError, move || text);
     }
 
     #[allow(clippy::too_many_arguments)]

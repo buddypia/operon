@@ -418,19 +418,21 @@ Live and actionable sessions carry one of three status groups, with a hover that
 still working is counted and listed under **Needs you** and under its own group
 as well.
 
-Among idle sessions, a Claude Code or Codex session that has started but not yet
+Among idle sessions, a Claude Code, Codex or OpenCode session that has started but not yet
 received its first request reads **Not started**, and its status mark shows a
 centred dot instead of the pause bars. Sending the first request ends it, and a
-`/clear` that starts a new conversation brings it back. A resumed conversation
+`/clear` (`/new` in OpenCode) that starts a new conversation brings it back. A resumed conversation
 stays **Idle**. Grok Build does the same. Some versions of Codex do not say that
 they have started until the first request, and read **Idle** until then.
 
 A terminal without an agent goes by what it has in front: **Idle** while the
 shell waits at its prompt, **Running** while a command runs. Start a CLI in it and
 it shows that agent's state; leave the CLI and it goes back. A CLI asked for one
-answer, such as `claude -p`, counts as a command. The end of a command sends no
+answer, such as `claude -p`, or run for something other than a conversation, such as
+`claude mcp list` or `codex login`, counts as a command. The end of a command sends no
 notification. When a session's tmux window is split, or has another one beside it,
-the state is that of the pane the agent is in.
+the state is that of the pane the agent is in, and what you send to the agent goes to
+that pane. Once that pane has ended, the state is that of what is left.
 
 Completed or cancelled sessions show **Exited normally** or **Stopped** on their own
 records in **History** (or on a pinned/reopened tab). When an interactive CLI or
@@ -491,9 +493,11 @@ view while another application is in front; the badge goes when nobody waits.
 
 A waiting row whose terminal is running also has a one-line reply field. Type
 there and press Enter: the words, then Enter, are typed into that session's
-terminal, and the screen stays where it was — "yes" answers a question, "2"
-picks a prompt's second option. Open the session instead when the question
-needs reading. A reply left half typed is dropped when the session stops
+terminal, and the screen stays where it was. When the question has a list of
+choices, `yes`, `no` or a number such as `2` picks that choice; other words are
+not sent, because the Enter behind them would confirm whichever choice is
+highlighted. A reply that was not sent stays in the field, with the reason in a
+notice. Open the session instead when the question needs reading. A reply left half typed is dropped when the session stops
 waiting.
 
 To tell idle agents of the current project the same thing, open the command
@@ -504,7 +508,9 @@ an agent that has only just started also counts as idle, and a line meant for
 others would become its first instruction. Tick the ones to tell, or
 **Choose all** for all of them; one line, then Enter, is typed into each ticked session. A
 session that becomes idle while the sheet is open appears unticked. Agents that
-are working or waiting on a prompt are left alone, even when ticked.
+are working or waiting on a prompt are left alone, even when ticked. Operon looks at
+each screen again just before it types; an agent that turns out to be busy, asking, or
+behind a menu is left out, and the notice names it and says why.
 
 A session whose agent is working says for how long once a minute has passed:
 "Running · 12 min" in the heading of its open pane and on its row in the per-project
@@ -528,7 +534,9 @@ not survive a restart.
   you registered. Unless you choose otherwise under **StatusLine settings**, it also
   puts a status-line reader into `statusLine` of Claude Code's `settings.json` and of
   Antigravity's `~/.gemini/antigravity-cli/settings.json`, when you have no status line
-  of your own there. OpenCode has no hook; its state is read from the screen. The CLI
+  of your own there. OpenCode gets a small plugin instead,
+  `~/.config/opencode/plugins/operon-status/tui.js`, which does nothing outside Operon.
+  An OpenCode that was already open may need to be started again. The CLI
   then reports working, waiting, and finished itself. Your existing entries are
   preserved, and turning the switch off removes exactly what Operon added. While it is
   on, **Re-sync** sets the entries up again and **Remove all** does the same as turning
@@ -542,7 +550,8 @@ not survive a restart.
   in its input box: the session reads **Needs you** all the same, and the question
   appears once you send or clear the draft. With hooks on, a screen that keeps
   saying something else still corrects them, because a CLI does not report
-  everything: an interrupted turn, for one, or a permission you have answered.
+  everything: an interrupted turn, for one, or a permission you have answered. A turn
+  you stop goes to **Idle** without a notification.
 
 **Auto-approve the folder-trust prompt on first launch** (same section) answers
 only the CLI's "do you trust this folder" question; it approves nothing else.
@@ -619,9 +628,9 @@ sessions of its project. Every managed session has Operon's executable in
 
 - `ID` is the 8-character id `list` prints; any prefix of at least 4 that
   names one session works.
-- Only the caller's own project is visible: the project of the session named
-  in `$OPERON_SESSION`, else the registered project folder nearest above the
-  current directory, or the project whose git worktree that directory is in.
+- Only the caller's own project is visible: the project of the session that shows
+  the caller's conversation, else of the one named in `$OPERON_SESSION`, else the
+  registered project folder nearest above the current directory, or the project whose git worktree that directory is in.
 - `send` types one line (at most 4,000 characters) and Enter only into an agent that has
   finished its turn (`idle`) or has not been given its first request yet
   (`not-started`). The screen is captured again just before typing, and a running turn,

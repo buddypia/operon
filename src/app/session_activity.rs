@@ -25,6 +25,15 @@ impl OperonApp {
         self.pane_facts.get(&session.id)?.front
     }
 
+    /// Where what is sent to a session's agent goes, as tmux takes it: the pane
+    /// the agent is in, or that of a session with only one.
+    pub(crate) fn agent_target(&self, session: &Session) -> String {
+        match self.pane_facts.get(&session.id).map(|facts| &facts.pane) {
+            Some(Some(pane)) => pane_target(&session.tmux_name, pane),
+            _ => session.tmux_name.clone(),
+        }
+    }
+
     /// Drops everything known about what a session's CLI is doing, for that CLI
     /// is not there any more. What reopens its conversation stays.
     pub(crate) fn forget_cli_state(&mut self, session_id: Uuid) {
@@ -44,6 +53,7 @@ impl OperonApp {
                 continue;
             }
             facts.pids = reading.pids;
+            facts.pane = reading.pane;
             // No answer about the processes is no news of them.
             let Some(front) = reading.front else {
                 continue;
@@ -286,9 +296,12 @@ impl OperonApp {
             let recorded = session.and_then(|session| session.native_session_id.as_ref());
             recorded.is_none_or(|recorded| *recorded == conversation)
         };
+        // A server started outside Operon names no session, and tells of the
+        // conversations the person has outside it as well.
+        let outside = event.session.is_empty();
         let shows = match (&known[..], &sessions[..]) {
             ([id], _) => Some(*id),
-            ([], [id]) if may_show(id) => Some(*id),
+            ([], [id]) if !outside && may_show(id) => Some(*id),
             _ => None,
         };
         if let Some(id) = shows {
@@ -349,9 +362,26 @@ impl OperonApp {
         sessions.map(|session| session.id).collect()
     }
 
+    /// Whether the last request on a session's screen is the prompt an event
+    /// tells of. A screen breaks a line where its column runs out, and only the
+    /// first paragraph of a long one is read off it.
+    fn shows_prompt(&self, id: Uuid, event: &HookEvent) -> bool {
+        let letters = |text: &str| text.split_whitespace().collect::<String>();
+        let preview = self.session_previews.get(&id);
+        let shown = preview.and_then(|preview| preview.request.as_deref());
+        let (Some(shown), Some(prompt)) = (shown, hook_prompt(&event.payload)) else {
+            return false;
+        };
+        let in_part = shown.ends_with('…') || prompt.trim().contains('\n');
+        let shown = letters(shown.trim_end_matches('…'));
+        let prompt = letters(prompt);
+        !shown.is_empty() && (shown == prompt || in_part && prompt.starts_with(&shown))
+    }
+
     /// Gives each stray turn to the session whose screen went to work after it
-    /// began, once that has been the only one for `ACTIVITY_CONFIRMATIONS`
-    /// polls. Two that begin together in one folder cannot be told apart, and
+    /// began: at once where the screen shows its prompt and no other's does, or
+    /// when it has been the only one for `ACTIVITY_CONFIRMATIONS` polls. Two that
+    /// begin together in one folder with one prompt cannot be told apart, and
     /// are left to their screens.
     pub(crate) fn settle_stray_turns(&mut self, screens: &[(Uuid, ScreenState)], now: Instant) {
         if self.stray_turns.is_empty() {
@@ -370,18 +400,27 @@ impl OperonApp {
             });
             shown && !told
         };
-        let mut found: Vec<(String, Option<Uuid>)> = Vec::new();
+        let mut found: Vec<(String, Option<Uuid>, bool)> = Vec::new();
         for (conversation, turn) in &self.stray_turns {
             let mut working = self.server_sessions_for(&turn.prompt);
             working.retain(|id| !turn.busy.contains(id) && at_work(id));
-            let only = match working[..] {
-                [id] => Some(id),
+            let mut asked = working.clone();
+            asked.retain(|id| self.shows_prompt(*id, &turn.prompt));
+            let outside = turn.prompt.session.is_empty();
+            let only = match (&asked[..], &working[..]) {
+                ([id], _) => Some(*id),
+                ([], [id]) if !outside => Some(*id),
                 _ => None,
             };
-            found.push((conversation.clone(), only));
+            found.push((conversation.clone(), only, asked.len() == 1));
         }
-        for (conversation, only) in &found {
-            let rivals = found.iter().filter(|(_, id)| id == only).count();
+        for (conversation, only, asked) in &found {
+            // A turn that is only the last one left does not stand in the way of
+            // the one whose prompt is there to read.
+            let rival = |(_, id, by_prompt): &&(String, Option<Uuid>, bool)| {
+                id == only && by_prompt >= asked
+            };
+            let rivals = found.iter().filter(rival).count();
             let Some(turn) = self.stray_turns.get_mut(conversation) else {
                 continue;
             };
@@ -394,7 +433,7 @@ impl OperonApp {
                 _ => 1,
             };
             turn.shown_by = Some((id, polls));
-            if polls < ACTIVITY_CONFIRMATIONS {
+            if polls < ACTIVITY_CONFIRMATIONS && !asked {
                 continue;
             }
             if let Some(turn) = self.stray_turns.remove(conversation) {
@@ -412,6 +451,15 @@ impl OperonApp {
         let facts = self.pane_facts.entry(session_id).or_default();
         if !child && facts.heard(&event) {
             self.forget_cli_state(session_id);
+        }
+        let repeated = is_repeated_event(&event);
+        if repeated {
+            let said = normalise_hook_event(&event).map(|reading| reading.activity);
+            let standing = self.hook_status.get_mut(&session_id);
+            if let Some(status) = standing.filter(|status| Some(status.activity) == said) {
+                status.received_at = Instant::now();
+                return;
+            }
         }
         let workspace_hint = extract_hook_workspace_hint(&event);
         if event.event == "CwdChanged" {
@@ -438,13 +486,7 @@ impl OperonApp {
 
         // Record user prompt turns for session timeline navigation
         if reading.turn_started {
-            let prompt = event
-                .payload
-                .get("prompt")
-                .and_then(|p| p.as_str())
-                .or_else(|| event.payload.get("user_prompt").and_then(|p| p.as_str()))
-                .or_else(|| event.payload.get("query").and_then(|p| p.as_str()));
-            if let Some(prompt) = prompt {
+            if let Some(prompt) = hook_prompt(&event.payload) {
                 self.record_prompt_turn(session_id, prompt.to_string());
             }
         } else if reading.activity == AgentActivity::Idle {
@@ -479,7 +521,8 @@ impl OperonApp {
             },
         );
         self.hook_status.insert(session_id, status);
-        let Some(notice) = notice else {
+        // Heard late, after a restart: the person has been told, or was there.
+        let Some(notice) = notice.filter(|_| !repeated) else {
             return;
         };
         // The mark is not the notification: it is what is left when the
