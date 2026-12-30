@@ -468,9 +468,10 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                 });
             }
             RenderedBlock::Quote(spans) => {
-                ui.add_space(4.0);
+                ui.add_space(SPACE_XS);
                 egui::Frame::new()
                     .fill(palette.card)
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
                     .inner_margin(egui::Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         markdown_line_cached(
@@ -496,6 +497,7 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                 egui::Frame::new()
                     .fill(palette.inset)
                     .stroke(egui::Stroke::new(1.0_f32, palette.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         if !language.is_empty() {
@@ -527,11 +529,11 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                     });
             }
             RenderedBlock::Rule => {
-                ui.add_space(8.0);
+                ui.add_space(SPACE_SM);
                 ui.separator();
             }
             RenderedBlock::Table { header, rows } => {
-                ui.add_space(8.0);
+                ui.add_space(SPACE_SM);
                 let total_cells: usize = rows.iter().map(Vec::len).sum();
                 if slot.table_cells.len() != total_cells {
                     slot.table_cells.resize_with(total_cells, || None);

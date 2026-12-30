@@ -112,13 +112,7 @@ impl OperonApp {
                 Some(AgentEntry {
                     id: session.id,
                     project_id: session.project_id,
-                    name: session_list_title(
-                        session,
-                        self.session_prompt_turns
-                            .get(&session.id)
-                            .and_then(|turns| turns.first())
-                            .map(|turn| turn.prompt.as_str()),
-                    ),
+                    name: self.shown_title(session),
                     agent: session.agent.clone(),
                     branch: session.branch.clone(),
                     folder,

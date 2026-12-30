@@ -1450,12 +1450,16 @@ pub(crate) fn monospace_cell_size(ui: &egui::Ui) -> egui::Vec2 {
     ui.fonts_mut(|fonts| egui::vec2(fonts.glyph_width(&font, ' '), fonts.row_height(&font)))
 }
 
+/// The columns and rows tmux is told a pane of `viewport` has. At least the 36
+/// columns the narrowest pane shows (`DOCK_CENTER_MIN_W`): the least was 40,
+/// and such a pane cut the end off every full line (change 430).
 pub(crate) fn terminal_grid_size(viewport: egui::Vec2, cell: egui::Vec2) -> (u16, u16) {
     // The pane draws each captured line as one row without re-wrapping it, so
     // the columns tmux wraps at have to be columns this viewport can show.
     // A small safety margin prevents a wrapped right-most glyph from causing
-    // TUI status bars to jump between two rows while the window is resized.
-    let columns = ((viewport.x - 20.0) / cell.x).floor().clamp(40.0, 400.0) as u16;
+    // TUI status bars to jump between two rows while the window is resized,
+    // and the last column stays clear of the strip the scroll bar is on.
+    let columns = ((viewport.x - 28.0) / cell.x).floor().clamp(36.0, 400.0) as u16;
     let rows = ((viewport.y - 20.0) / cell.y).floor().clamp(12.0, 160.0) as u16;
     (columns, rows)
 }
@@ -2275,7 +2279,7 @@ pub(crate) fn terminal_plain_text(lines: &[LayoutJob]) -> String {
 /// characters, so a measured ASCII advance is the cell width and a CJK
 /// character occupies precisely two columns.
 pub(crate) fn terminal_cell_size(ui: &egui::Ui) -> egui::Vec2 {
-    let font = FontId::monospace(15.0);
+    let font = FontId::monospace(MONOSPACE_SIZE);
     ui.fonts_mut(|fonts| egui::vec2(fonts.glyph_width(&font, ' '), fonts.row_height(&font)))
 }
 

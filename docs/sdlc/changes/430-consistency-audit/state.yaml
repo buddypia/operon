@@ -1,0 +1,18 @@
+# Change 430. 文書・UI/UX・機能・デザインの整合
+
+state:
+  route: "modify"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "approved"
+  features: "home needs-you session-column terminal-pane session-lifecycle status-detection agents-cli history-handoff project-list project-overview git-changes diff-notes worktrees files-editor knowledge new-session palette settings keybindings local-data app-shell"
+  remaining: "filed"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

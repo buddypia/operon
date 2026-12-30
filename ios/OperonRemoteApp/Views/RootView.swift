@@ -45,7 +45,6 @@ struct RootView: View {
             } else {
                 workspace
                     .environmentObject(router)
-                    .tint(OperonPalette.accent)
             }
 
             if scenePhase != .active {
@@ -87,6 +86,7 @@ struct RootView: View {
                 }
             }
         }
+        .tint(OperonPalette.accent)
     }
 
     @ViewBuilder
@@ -130,7 +130,7 @@ struct RootView: View {
                 .foregroundStyle(OperonPalette.accent)
             Text("Operon Remote はロックされています")
                 .font(.headline)
-                .foregroundStyle(OperonPalette.text)
+                .foregroundStyle(OperonPalette.textStrong)
             if let biometricError {
                 Text(biometricError)
                     .font(.footnote)
@@ -144,10 +144,9 @@ struct RootView: View {
                 Label("Face ID / パスコードで解除", systemImage: "lock.open")
                     .fontWeight(.semibold)
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
+                    .frame(minHeight: 36)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(OperonPalette.accent)
+            .buttonStyle(.prominentTarget)
         }
         .padding()
     }
@@ -161,7 +160,7 @@ struct RootView: View {
                     .foregroundStyle(OperonPalette.accent)
                 Text("Operon Remote")
                     .font(.headline)
-                    .foregroundStyle(OperonPalette.text)
+                    .foregroundStyle(OperonPalette.textStrong)
             }
         }
         .accessibilityHidden(true)
@@ -170,12 +169,12 @@ struct RootView: View {
     private func authenticateBiometrics() {
         let context = LAContext()
         var authError: NSError?
-        let reason = "Operon Remoteへのアクセスを保護します。"
+        let reason = "Operon Remote へのアクセスを保護します。"
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
             // Fail closed: never unlock when biometric/passcode protection is enabled
             // and device authentication cannot be evaluated.
             biometricError = authError?.localizedDescription
-                ?? "デバイス認証を利用できません。iOSの「設定」でパスコードまたはFace IDを有効にしてください。"
+                ?? "デバイス認証を利用できません。iOS の「設定」でパスコードまたは Face ID を有効にしてください。"
             isUnlocked = false
             return
         }

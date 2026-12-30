@@ -52,7 +52,7 @@ features:
     screen: home
     domain: sessions
     summary: 動いているセッション、あなたを待っているもの、最近のセッション、プロジェクトごとの開始ボタンを一覧するページ。
-    paths: src/app/meter_view.rs src/app/screens.rs src/app.rs
+    paths: src/app/meter_view.rs src/app/screens.rs src/app.rs src/app/session_order.rs
     keywords: home ホーム
     manual: 2. 基本概念
     image: 01-home.png
@@ -61,8 +61,8 @@ features:
     title: 要対応
     screen: session
     domain: sessions
-    summary: 回答待ち・異常終了・前提失敗のセッションを先頭に固定し、その場で返信し、Dock とツールバーで知らせる。
-    paths: src/app/waiting_reply.rs src/app/dock_badge.rs src/app/toast.rs src/app/relaunch.rs src/app/screens.rs src/app.rs
+    summary: 回答待ち・異常終了・前提が壊れて止まっている・未読のセッションを先頭に固定し、その場で返信し、Dock とツールバーで知らせる。
+    paths: src/app/waiting_reply.rs src/app/dock_badge.rs src/app/toast.rs src/app/relaunch.rs src/app/screens.rs src/app.rs src/app/session_order.rs src/tmux.rs src/sys.rs
     keywords: waiting 要対応 attention reply notification toast badge unread needs-you
     manual: 状態
     image: 02-needs-you.png
@@ -71,8 +71,8 @@ features:
     title: セッション一覧
     screen: session
     domain: sessions
-    summary: プロジェクトごとの稼働中セッションを、対応する順に並べ、状態や CLI で絞り込み、ピン留めと並べ替えができる左列。
-    paths: src/app/session_order.rs src/app/column_add.rs src/app/project_groups.rs src/app/project_appearance.rs src/app/session_crumb.rs src/app/project_rename.rs src/ui/session_tree.rs src/ui/widgets.rs src/app/screens.rs src/app.rs
+    summary: プロジェクトごとの開いているセッションを、ピン留め・手で並べた順・作成順に並べ、状態や CLI で絞り込み、ピン留めと並べ替えができる左列。
+    paths: src/app/session_order.rs src/app/column_add.rs src/app/project_groups.rs src/app/project_appearance.rs src/app/session_crumb.rs src/app/project_rename.rs src/ui/session_tree.rs src/ui/widgets.rs src/app/screens.rs src/app.rs src/app/launch_menu.rs src/config.rs src/ui/dialog.rs
     keywords: column pin sidebar session-order sessions 一覧 filter search group グループ crumb 現在地
     manual: 状態
     image: 07-split.png
@@ -82,7 +82,7 @@ features:
     screen: session
     domain: sessions
     summary: セッションのターミナルをタブと最大 4 分割で表示し、入力・検索・パスのリンク・ポート表示・パネルの配置ができる。
-    paths: src/ui/terminal.rs src/terminal/ src/app/terminal_output.rs src/app/terminal_paths.rs src/app/agent_send.rs src/app/launch_menu.rs src/app/relaunch.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs
+    paths: src/ui/terminal.rs src/terminal/ src/app/terminal_output.rs src/app/terminal_paths.rs src/app/agent_send.rs src/app/launch_menu.rs src/app/relaunch.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs src/app/ports_view.rs src/files.rs src/models.rs src/sys.rs src/config.rs
     keywords: terminal pane tab split dock panel scrollback ime port ターミナル
     manual: ターミナルペイン
     image: 03-session-claude.png
@@ -92,7 +92,7 @@ features:
     screen: session
     domain: sessions
     summary: セッションを停止・再試行・会話 ID から再開・削除・順番待ちにし、アプリを再起動しても tmux の作業を失わない。
-    paths: src/tmux.rs src/app/relaunch.rs src/app/idle_stop.rs src/app/auto_cleanup.rs src/cli.rs src/ui/session_tree.rs src/app/screens.rs src/app.rs
+    paths: src/tmux.rs src/app/relaunch.rs src/app/idle_stop.rs src/app/auto_cleanup.rs src/cli.rs src/ui/session_tree.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/agents.rs src/ui/dialog.rs
     keywords: stop retry resume restart tmux queue lifecycle relaunch idle unused 停止 再試行 再開 一括停止
     manual: 停止・再試行・再開・閉じる
 
@@ -101,7 +101,7 @@ features:
     screen: session
     domain: sessions
     summary: CLI のフックと画面の読み取りで、各セッションの作業中・待機・完了を判定し、作業時間と通知につなぐ。
-    paths: src/tmux/hooks.rs src/tmux.rs src/tmux/connection.rs src/tmux/observer.rs src/meter.rs src/meter/plan_usage.rs src/app/meter_view.rs src/app/account_usage.rs src/app/working_time.rs src/app/agent_snapshot.rs src/app.rs
+    paths: src/tmux/hooks.rs src/tmux.rs src/tmux/connection.rs src/tmux/observer.rs src/meter.rs src/meter/plan_usage.rs src/app/meter_view.rs src/app/account_usage.rs src/app/working_time.rs src/app/agent_snapshot.rs src/app.rs src/app/session_order.rs src/app/terminal_output.rs src/config.rs
     keywords: hook status idle working state detection 状態 notification
     manual: 状態の取得元
 
@@ -110,7 +110,7 @@ features:
     screen: cli
     domain: agents
     summary: セッション内のエージェントが同じプロジェクトの他のセッションを一覧・閲覧・送信・待機できる CLI と、アイドル中への一斉送信。
-    paths: src/tmux/control.rs src/app/broadcast.rs src/app/agent_snapshot.rs
+    paths: src/tmux/control.rs src/app/broadcast.rs src/app/agent_snapshot.rs src/config.rs src/ui/dialog.rs
     keywords: agents-cli broadcast operon-agents agent-to-agent control
     manual: エージェントがエージェントに指示する
 
@@ -118,8 +118,8 @@ features:
     title: 履歴と CLI をまたぐ Handoff
     screen: session
     domain: agents
-    summary: 過去の会話を検出して再開し、Claude Code・Codex・Antigravity のどれにでも引き継ぐ。履歴の全文検索もある。
-    paths: src/history.rs src/cli.rs src/transcript.rs src/app/screens.rs src/app.rs
+    summary: Claude Code・Codex・Antigravity の過去の会話を検出して再開し、OpenCode・Grok Build を含むどの CLI にも引き継ぐ。履歴の全文検索もある。
+    paths: src/history.rs src/cli.rs src/transcript.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/agents/settings.rs src/ui/dialog.rs
     keywords: handoff history transcript restore codex claude antigravity shared-session archive 履歴
     manual: 6. CLI をまたぐ Handoff
 
@@ -128,7 +128,7 @@ features:
     screen: projects
     domain: code
     summary: 手元のフォルダをプロジェクトとして追加・スキャン・削除し、一覧から開く。初回は不足している準備を案内する。
-    paths: src/app/folder_picker.rs src/app/pathless_project.rs src/app/launch_projects.rs src/app/project_rename.rs src/app/project_appearance.rs src/models.rs src/app/screens.rs src/app.rs
+    paths: src/app/folder_picker.rs src/app/pathless_project.rs src/app/launch_projects.rs src/app/project_rename.rs src/app/project_appearance.rs src/models.rs src/app/screens.rs src/app.rs src/git.rs src/config.rs src/ui/dialog.rs
     keywords: project projects プロジェクト scan add onboarding first-launch
     manual: プロジェクトを追加する
 
@@ -137,7 +137,7 @@ features:
     screen: projects
     domain: code
     summary: プロジェクトの概要タブと、スキルや指示ファイルを一覧するエージェント設定タブ。
-    paths: src/files.rs src/app/screens.rs src/app.rs
+    paths: src/files.rs src/app/screens.rs src/app.rs src/app/pathless_project.rs
     keywords: overview skills rules instructions 概要
     manual: ファイルとエディタ
 
@@ -146,7 +146,7 @@ features:
     screen: projects
     domain: code
     summary: 変更ファイルの差分を見て選んだものだけをコミットし、AI レビューと PR の作成・一覧ができる。
-    paths: src/git.rs src/ui/diff.rs src/app/screens.rs src/app.rs
+    paths: src/git.rs src/ui/diff.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/ui/session_tree.rs src/app/agent_send.rs src/config.rs src/ui/dialog.rs
     keywords: git diff commit push pr pull-request review 変更 差分
     manual: 変更
     image: 04-diff.png
@@ -156,7 +156,7 @@ features:
     screen: projects
     domain: code
     summary: 差分の行にメモを書き、まとめてエージェントに送る。2 つの状態の差を比較バーで確かめる。
-    paths: src/git/comments.rs src/app/compare.rs src/ui/diff.rs src/app.rs
+    paths: src/git/comments.rs src/app/compare.rs src/ui/diff.rs src/app.rs src/git.rs src/app/agent_send.rs src/config.rs
     keywords: comment note compare annotation メモ 注釈
     manual: diff へのメモ
 
@@ -164,9 +164,9 @@ features:
     title: worktree とセットアップ
     screen: projects
     domain: code
-    summary: branch ごとの worktree を作り、main にマージし、セットアップと実行スクリプトを確認のうえで動かし、チェックポイントで戻せる。
-    paths: src/git.rs src/git/setup.rs src/git/ports.rs src/app/ports_view.rs src/app/screens.rs src/app.rs src/config.rs
-    keywords: worktree checkpoint setup run-script merge ports worktree
+    summary: branch ごとの worktree を作り、メインラインにマージし、セットアップと実行スクリプトを確認のうえで動かし、チェックポイントで戻せる。
+    paths: src/git.rs src/git/setup.rs src/git/ports.rs src/app/ports_view.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/config.rs src/ui/dialog.rs
+    keywords: worktree checkpoint setup run-script merge ports
     manual: worktree
 
   - id: files-editor
@@ -174,7 +174,7 @@ features:
     screen: projects
     domain: code
     summary: プロジェクトのツリー、内蔵エディタ、Markdown 表示、画像プレビュー。ディスク上の変更を黙って上書きしない。
-    paths: src/files.rs src/markdown.rs src/ui/files.rs src/ui/syntax.rs src/ui/markdown_view.rs src/app/compare.rs src/app/screens.rs src/app.rs
+    paths: src/files.rs src/markdown.rs src/ui/files.rs src/ui/syntax.rs src/ui/markdown_view.rs src/app/compare.rs src/app/screens.rs src/app.rs src/git.rs src/app/terminal_paths.rs src/app/agent_send.rs src/ui/session_tree.rs src/config.rs
     keywords: editor file files markdown syntax highlight tree viewer image エディタ ファイル
     manual: ファイルとエディタ
 
@@ -182,8 +182,8 @@ features:
     title: ナレッジ
     screen: projects
     domain: knowledge
-    summary: 会話から決定・手順・注意点のメモを作り、一覧とマップで見て、エージェントにも検索させる。
-    paths: src/knowledge.rs src/knowledge/embed.rs src/knowledge/map.rs src/app/knowledge.rs src/ui/knowledge_map.rs
+    summary: 会話から決定・原因・手順・注意点・事実のメモを作り、一覧とマップで見て、エージェントにも検索させる。
+    paths: src/knowledge.rs src/knowledge/embed.rs src/knowledge/map.rs src/app/knowledge.rs src/ui/knowledge_map.rs src/app.rs src/app/screens.rs src/tmux/hooks.rs src/config.rs
     keywords: knowledge embedding map memo ナレッジ
     manual: 7. ナレッジ
 
@@ -192,7 +192,7 @@ features:
     screen: new-session
     domain: agents
     summary: エージェント・依頼・作業場所・詳しい設定を選んでセッションを起動する。危険な設定には確認を求める。
-    paths: src/agents.rs src/agents/models.rs src/agents/settings.rs src/app/launch_menu.rs src/app/model_picker.rs src/app/launch_projects.rs src/app/screens.rs src/app.rs
+    paths: src/agents.rs src/agents/models.rs src/agents/settings.rs src/app/launch_menu.rs src/app/model_picker.rs src/app/launch_projects.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/meter.rs src/config.rs src/ui/dialog.rs
     keywords: launch new-session sheet agent flag template issue parallel 起動 dangerous
     manual: セッションを起動する
     image: 06-new-session.png
@@ -202,7 +202,7 @@ features:
     screen: palette
     domain: shell
     summary: セッション・プロジェクト・ファイル・シンボル・操作を 1 つの入力欄から探して開く。
-    paths: src/files.rs src/app/keymap.rs src/app/screens.rs src/app.rs
+    paths: src/files.rs src/app/keymap.rs src/app/screens.rs src/app.rs src/config.rs src/ui/dialog.rs
     keywords: palette ⌘k search command 検索
     manual: 8. キーボードショートカット
     image: 05-palette.png
@@ -212,7 +212,7 @@ features:
     screen: settings
     domain: shell
     summary: 外観・言語・エージェントの状態とアカウント・通知・データと復旧・リモート接続を設定する。
-    paths: src/agents/accounts.rs src/config.rs src/app/keymap.rs src/app/screens.rs src/app.rs src/remote.rs src/remote/
+    paths: src/agents/accounts.rs src/config.rs src/app/keymap.rs src/app/screens.rs src/app.rs src/remote.rs src/remote/ src/store.rs
     shared: src/theme.rs src/i18n.rs src/i18n_tables.rs src/glyphs.rs
     keywords: settings theme language i18n account appearance font 設定 palette-color
     manual: 9. 設定と表示言語
@@ -222,7 +222,7 @@ features:
     screen: settings
     domain: shell
     summary: ショートカットの一覧と、keybindings.json による変更。
-    paths: src/app/keymap.rs src/app/screens.rs src/app.rs
+    paths: src/app/keymap.rs src/app/screens.rs src/app.rs src/app/dialogs.rs src/app/terminal_output.rs src/config.rs
     keywords: keybinding keymap shortcut keys ショートカット
     manual: 8. キーボードショートカット
 
@@ -231,7 +231,7 @@ features:
     screen: app
     domain: data
     summary: セッションとプロジェクトの記録を端末内に安全に保存し、移行し、失われた tmux セッションを探し直せる。
-    paths: src/store.rs src/handoff.rs src/models.rs src/config.rs src/sys.rs src/app.rs
+    paths: src/store.rs src/handoff.rs src/models.rs src/config.rs src/sys.rs src/app.rs src/tmux.rs src/app/screens.rs
     keywords: store migration persist schema lock data durability index 保存
     manual: 10. データの保存場所とプライバシー
 
@@ -240,7 +240,7 @@ features:
     screen: app
     domain: shell
     summary: 起動・PATH・フォント・ウィンドウ・単一起動ロックと、全画面が共有する描画部品。
-    paths: src/main.rs src/font_fallback.rs src/text_input.rs src/sys.rs src/app/toast.rs src/app/panicked_job.rs src/app.rs src/app/screens.rs
+    paths: src/main.rs src/font_fallback.rs src/text_input.rs src/sys.rs src/app/toast.rs src/app/panicked_job.rs src/app.rs src/app/topbar.rs src/app/screens.rs src/app/dialogs.rs src/ui/dialog.rs src/app/account_usage.rs src/app/launch_projects.rs src/app/meter_view.rs src/app/working_time.rs src/config.rs
     shared: src/prelude.rs src/util.rs src/exec.rs src/ui/mod.rs src/ui/widgets.rs src/tests.rs
     keywords: startup path font window widget bundle shell
     manual: 11. トラブルシューティング

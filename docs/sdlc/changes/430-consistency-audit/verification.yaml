@@ -1,0 +1,76 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "272d897a0bb8f1ff"
+
+# The findings stand in the order of the goals of plan.md. A name that ends in
+# `_` runs every test of its family; the family is one finding seen on several
+# parts or in several languages.
+obligations:
+  # Goal 1: one set of parts.
+  - F1 empirical-test :: cargo test --locked design_430_
+  - F2 empirical-test :: cargo test --locked buttons_430_
+  - F3 empirical-test :: cargo test --locked icons_430_
+  - F4 empirical-test :: cargo test --locked choices_430_
+  - F5 empirical-test :: cargo test --locked dialog_430_every_dialog_has_one_width_and_one_place
+  - F6 empirical-test :: cargo test --locked settings_430_
+  - F7 empirical-test :: cargo test --locked tabs_430_
+  - F8 empirical-test :: cargo test --locked menu_430_
+  # Goal 2: the smallest window, in three languages.
+  - F9 empirical-test :: cargo test --locked layout_430_
+  - F10 empirical-test :: cargo test --locked terminal_430_
+  - F11 empirical-test :: cargo test --locked split_430_
+  - F12 empirical-test :: cargo test --locked overlap_430_
+  - F13 empirical-test :: cargo test --locked editor_430_
+  - F14 empirical-test :: cargo test --locked usage_430_
+  # Goal 3: one word, one order, one title, one count, one colour.
+  - F15 empirical-test :: cargo test --locked agents_430_
+  - F16 empirical-test :: cargo test --locked titles_430_
+  - F17 empirical-test :: cargo test --locked counts_430_
+  - F18 empirical-test :: cargo test --locked words_430_
+  - F19 empirical-test :: cargo test --locked states_430_
+  - F20 empirical-test :: cargo test --locked clients_430_
+  - F21 empirical-test :: cargo test --locked changes_430_
+  # Goal 4: a failure is told as one, and nothing is claimed before it is known.
+  - F22 empirical-test :: cargo test --locked failure_430_
+  - F23 empirical-test :: cargo test --locked notice_430_
+  - F24 empirical-test :: cargo test --locked remote_430_
+  - F25 empirical-test :: cargo test --locked compare_430_
+  - F26 empirical-test :: cargo test --locked checkpoint_430_
+  - F27 empirical-test :: cargo test --locked git_430_
+  # Goal 5: what is lost asks first, and a stop is red.
+  - F28 empirical-test :: cargo test --locked account_430_
+  - F29 empirical-test :: cargo test --locked notes_430_
+  - F30 empirical-test :: cargo test --locked launch_430_
+  - F31 empirical-test :: cargo test --locked verb_430_
+  # Goal 6: the dialog in front takes the keys, and an answer finds its own.
+  - F32 empirical-test :: cargo test --locked dialog_430_
+  # Goal 7: the status hooks.
+  - F33 empirical-test :: cargo test --locked hooks_430_
+  # Goal 8: the documents say what the app paints and offers.
+  - F34 empirical-test :: cargo test --locked design_md_documents_exactly_what_the_app_paints
+  - F35 empirical-test :: cargo test --locked docs_
+  # Goal 9 is held by relay/tests, which the relay job of CI runs.
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/430-consistency-audit/mutations.py
+  - I2 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break

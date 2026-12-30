@@ -37,7 +37,7 @@ terms:
 
   - id: needs-you
     term: 要対応
-    meaning: 回答待ち、前提が止まってブロック中のもの、タブが開いたままの異常終了・ターミナルが消えたセッション、それに未読のセッションをまとめた状態のグループ。一覧の先頭に待ちの長い順で固定され、Dock とツールバーで知らされる。
+    meaning: 回答待ち、前提が止まってブロック中のもの、タブが開いたままの異常終了・ターミナルが消えたセッション、それに未読のセッションをまとめた状態のグループ。履歴の一覧の先頭に待ちの長い順で固定され、Dock とツールバーで知らされる。
     feature: needs-you
     en: needs you
     ui: 要対応のセッションを見る
@@ -147,7 +147,7 @@ terms:
     meaning: ターミナルが動いている要対応の行にある 1 行の入力欄。Enter で、その文字と Enter がセッションのターミナルに打ち込まれる。
     feature: needs-you
     en: waiting reply
-    ui: 返信を入力して Enter | 返信を送りました
+    ui: 返信を入力して Enter | 返信を送りました。
     code: send_waiting_reply reply_enter_sends
     see: waiting needs-you
 
@@ -329,7 +329,7 @@ terms:
 
   - id: toolbar
     term: ツールバー
-    meaning: ウィンドウ上端の細い帯。ページの切り替え、検索・操作、新しいセッション、設定、待っているセッションがあれば要対応の件数を置く。
+    meaning: ウィンドウ上端の細い帯。ページの切り替え、検索・操作、新しいセッション、設定、AI プランの残量、リモートを有効にしていればスマホ連携の状態、待っているセッションがあれば要対応の件数を置く。
     feature: app-shell
     en: toolbar
     ui: ツールバー
@@ -338,16 +338,16 @@ terms:
 
   - id: settings
     term: 設定
-    meaning: 外観・エージェント・通知・データと復旧・キー割り当ての 5 つのセクションを持つページ。⌘, で開く。
+    meaning: 外観・エージェント・通知・データと復旧・キー割り当て・リモート接続の 6 つのセクションを持つページ。⌘, で開く。
     feature: settings
     en: Settings
-    ui: 外観 | データと復旧
+    ui: 外観 | データと復旧 | リモート接続
     code: Page::Settings
     see: theme language keybinding notification
 
   - id: agent
     term: エージェント
-    meaning: セッションの中で動く AI コーディングツールのことです。Claude Code・Codex CLI・Antigravity のほか、自分で決めた任意のコマンドも選べます。
+    meaning: セッションの中で動く AI コーディングツールのことです。Claude Code・Codex CLI・Antigravity・OpenCode・Grok Build のほか、自分で決めた任意のコマンドも選べます。
     feature: new-session
     en: agent
     ui: エージェント
@@ -357,7 +357,7 @@ terms:
 
   - id: claude-code
     term: Claude Code
-    meaning: Anthropic のエージェント CLI です。起動時にアカウントを選べ、ナレッジの題名がセッション開始時に渡されます。
+    meaning: Anthropic のエージェント CLI です。起動時にアカウントを選べ、状態検知のフックがオンならナレッジの題名がセッション開始時に渡されます。
     feature: new-session
     en: Claude Code
     ui: Claude Code
@@ -384,7 +384,7 @@ terms:
 
   - id: custom-command
     term: 任意のコマンド
-    meaning: 既定の 3 つのエージェント以外を、自分で書いた起動コマンドで動かす選択です。危険なフラグを含む場合は、確認にチェックを入れるまで起動できません。
+    meaning: 組み込みの 5 つのエージェント以外を、自分で書いた起動コマンドで動かす選択です。危険なフラグを含む場合は、確認にチェックを入れるまで起動できません。
     feature: new-session
     en: custom command
     ui: 別のコマンドを使う | 起動コマンド（必須）
@@ -446,7 +446,7 @@ terms:
 
   - id: parallel-launch
     term: 並走
-    meaning: 同じ依頼を 2〜3 のエージェントに同時に渡し、それぞれ専用の新しい worktree と branch で動かして結果を見比べる起動方法です。Git のプロジェクトでだけ使えます。
+    meaning: 同じ依頼を 2 つ以上のエージェントに同時に渡し、それぞれ専用の新しい worktree と branch で動かして結果を見比べる起動方法です。Git のプロジェクトでだけ使えます。
     feature: new-session
     en: parallel launch
     ui: 複数エージェントで並走
@@ -463,8 +463,8 @@ terms:
 
   - id: account
     term: アカウント
-    meaning: Claude Code と Codex CLI で、登録した別のログイン先を選んで起動する仕組みです。会話を再開するときは、その会話を始めたアカウントで開き直します。
-    feature: agents-cli
+    meaning: エージェントの CLI を、この Mac とは別のログインや API キーで起動する仕組みです。会話を再開するときは、その会話を始めたアカウントで開き直します。
+    feature: settings
     en: account
     ui: アカウント
     code: AgentAccount AgentAccounts SessionAccount register_account
@@ -482,7 +482,7 @@ terms:
 
   - id: native-resume
     term: ネイティブ再開
-    meaning: その CLI が自分で持つ会話 ID を指定して、元の会話をそのまま開き直すことです。会話 ID は記憶されず、起動後に消えます。
+    meaning: その CLI が自分で持つ会話 ID を指定して、元の会話をそのまま開き直すことです。指定した会話 ID はそのセッションに記録され、入力欄は起動すると空になります。
     feature: new-session
     en: native resume
     ui: 再開する会話 ID（任意）
@@ -499,7 +499,7 @@ terms:
 
   - id: broadcast
     term: 一斉送信
-    meaning: コマンドパレットから開くシートで、手の空いているエージェントを選び、同じ 1 行をまとめて送る機能です。作業中や待ち中のエージェントには届きません。
+    meaning: ⌘K の検索・操作から開くシートで、手の空いているエージェントを選び、同じ 1 行をまとめて送る機能です。作業中や待ち中のエージェントには届きません。
     feature: agents-cli
     en: broadcast
     ui: アイドル中のエージェントへ送信 | すべて選択
@@ -553,7 +553,7 @@ terms:
 
   - id: local-history
     term: ローカル履歴
-    meaning: 最近の Codex と Claude の会話記録（transcript）を全文検索できる、履歴ページの一覧です。記録の中の種類は分類表で判定します。
+    meaning: 最近の Claude Code と Codex の会話記録（transcript）を全文検索できる、履歴ページの一覧です。記録の中の種類は分類表で判定します。
     feature: history-handoff
     en: local history
     ui: ローカル履歴
@@ -599,7 +599,7 @@ terms:
     see: knowledge
 
   - id: knowledge-map
-    term: 知識の地図
+    term: マップ
     meaning: ナレッジタブの「マップ」表示で、意味の近いメモを近くに並べた 2D の図です。グループごとに囲み、点の形が種類、大きさが参照の多さ、濃さが鮮度を表します。
     feature: knowledge
     en: knowledge map
@@ -610,7 +610,7 @@ terms:
 
   - id: knowledge-search
     term: ナレッジ検索
-    meaning: `Operon knowledge search` コマンドで、エージェントがナレッジを検索する機能です。順位付けした一致を返し、題名と検索方法はセッション開始時にも渡されます。
+    meaning: `"$OPERON_EXECUTABLE" knowledge search` コマンドで、エージェントがナレッジを検索する機能です。順位付けした一致を返し、状態検知のフックがオンなら、Claude Code と Codex にはセッション開始時にも題名と検索方法が渡されます。
     feature: knowledge
     en: knowledge search
     code: KnowledgeHit
@@ -692,18 +692,18 @@ terms:
     meaning: プロジェクトを Operon の一覧から外す操作。ファイル・ブランチ・worktree は残り、実行中のセッションがあるときや worktree の操作中は行えません。
     feature: project-list
     en: remove project
-    ui: Operon から削除
+    ui: プロジェクトを削除… | Operon から削除
     code: remove_project
     avoid: 登録解除
     see: project
 
   - id: overview
     term: 概要
-    meaning: プロジェクトを開いたとき最初に出るタブ。そのプロジェクトの状態をタイルで一目で見せます。
+    meaning: プロジェクトの詳細の一番左のタブ。そのプロジェクトの状態をタイルで一目で見せます。
     feature: project-overview
     en: overview
     ui: 概要
-    code: ui_overview overview_tile ProjectTab
+    code: ui_overview number_tile ProjectTab
     see: project agent-settings
 
   - id: agent-settings
@@ -735,7 +735,7 @@ terms:
 
   - id: changes
     term: 変更ファイル
-    meaning: 変更タブの最初のビューで、左に変更されたファイルの一覧、右に選んだファイルの diff を出す。次のコミットに含めるファイルにチェックを入れます。
+    meaning: 変更タブの最初のビューで、左に変更されたファイルの一覧、右に未コミットの diff を出し、ファイルを選ぶとそのファイルだけになる。次のコミットに含めるファイルにチェックを入れます。
     feature: git-changes
     en: changed files
     ui: 変更ファイル
@@ -764,7 +764,7 @@ terms:
 
   - id: commit
     term: コミット
-    meaning: チェックを入れたファイルだけをステージし直して Git に記録する操作。force push は持たず、ハンク単位の選択が index に残っているときは拒否します。
+    meaning: チェックを入れたファイルだけをステージし直して Git に記録する操作。force push は持たず、ターミナルなどで作った一部だけの staging が残っているときは拒否します（Operon の「ステージ」で入れたハンクは保ちます）。
     feature: git-changes
     en: commit
     ui: ファイルをコミット
@@ -781,18 +781,18 @@ terms:
     see: commit
 
   - id: ai-review
-    term: AIレビュー
+    term: AI レビュー
     meaning: ローカルのエージェント CLI に diff のレビューを頼む操作。結果はクリップボードへコピーでき、一定時間で打ち切られます。
     feature: git-changes
     en: AI review
-    ui: AIレビュー | AIレビューを実行しています
+    ui: AI レビュー | AI レビューを実行しています
     code: request_ai_diff_review ai_diff_review_prompt clean_generated_ai_review
     avoid: レビュー依頼
     see: diff
 
   - id: pull-request
     term: PR
-    meaning: GitHub の pull request。変更タブから gh で作成でき、PR タブにはオープン中のものがレビューと CI チェックの要約付きで並びます。
+    meaning: GitHub の pull request。変更タブや、branch の分かるセッションのターミナルのメニューから gh で作成でき、PR タブにはオープン中のものがレビューと CI チェックの要約付きで並びます。
     feature: git-changes
     en: pull request
     ui: PR を作成
@@ -803,15 +803,15 @@ terms:
     term: diff へのメモ
     meaning: 差分の変更後の行に書くメモ。ディスクに保存されて再起動後も残り、まとめて 1 通のメッセージにして、そのプロジェクトで動くエージェントへ送れます。
     feature: diff-notes
-    en: diff comment
+    en: diff note
     ui: この行について書く | セッションにまとめて送る | 行が変わっています
-    code: DiffComment DiffCommentStore send_diff_comments save_diff_comments
+    code: DiffComment DiffCommentStore DiffAnnotations send_diff_comments save_diff_comments
     avoid: 行コメント
     see: diff
 
   - id: compare-bar
     term: 比較バー
-    meaning: エディタで開いたファイルの上に出るバー。HEAD やほかのリビジョンとローカルの状態を比べて差を確かめます。
+    meaning: エディタの「差分」表示の上に出るバー。HEAD やほかのリビジョンとローカルの状態を比べて差を確かめます。
     feature: diff-notes
     en: compare bar
     ui: HEAD とローカルを比較 | 比較:
@@ -824,7 +824,7 @@ terms:
     feature: diff-notes
     en: annotate
     ui: 注釈
-    code: ui_editor_annotate DiffAnnotations
+    code: ui_editor_annotate git_blame
     see: compare-bar
 
   - id: worktree
@@ -832,14 +832,14 @@ terms:
     meaning: 同じリポジトリを別の branch でもう 1 つチェックアウトしたもの。複数のセッションが互いのファイルに触れずに並行して作業できます。
     feature: worktrees
     en: worktree
-    ui: この場所で新規セッション
+    ui: この場所で新しいセッション
     code: Worktree list_worktrees create_worktree remove_worktree
     avoid: ワーキングツリー
     see: mainline merge
 
   - id: mainline
     term: メインライン
-    meaning: worktree を作る元になるプロジェクトの本流の branch。origin/HEAD、なければ origin/main などの順に検出し、どれを使ったかを表示します。
+    meaning: worktree を作る元になる、プロジェクトの基準の branch。origin/HEAD、なければ origin/main などの順に検出し、どれを使ったかを表示します。
     feature: worktrees
     en: mainline
     ui: メインラインブランチを検出できませんでした
@@ -851,7 +851,7 @@ terms:
     meaning: worktree の branch をローカルでメインラインへ git merge --no-ff で取り込む操作。未コミットの変更や実行中のセッションがあると拒否し、競合したときは取り消します。
     feature: worktrees
     en: land worktree
-    ui: main にマージ
+    ui: メインラインにマージ
     code: land_worktree git_land_worktree ui_land_worktree_modal
     see: worktree mainline
 
@@ -884,7 +884,7 @@ terms:
 
   - id: checkpoint
     term: チェックポイント
-    meaning: worktree のセッションで依頼を送るたびに、index に触れず記録するスナップショット。手動でも作れ、最新の数件から diff のコピーやロールバックができます。
+    meaning: セッションの作業フォルダ（ホームフォルダは除く）を、依頼を送るたびに index に触れず記録するスナップショット。手動でも作れ、最新の数件から diff のコピーやロールバックができます。
     feature: worktrees
     en: checkpoint
     ui: 手動チェックポイントを作成 | チェックポイントへロールバック
@@ -894,7 +894,7 @@ terms:
 
   - id: port
     term: ポート
-    meaning: セッションの worktree で待ち受けているローカルのポート。稼働中の件数を示し、持ち主を確かめられたものだけ停止できます。
+    meaning: セッションの作業フォルダやプロジェクト内のほかの場所で待ち受けているローカルのポート。稼働中のものを示し、持ち主を確かめられたものだけ停止できます。
     feature: worktrees
     en: listening port
     ui: ポートを停止 | ポート稼働中
@@ -953,7 +953,7 @@ terms:
     feature: files-editor
     en: external editor
     ui: 外部エディタで開く
-    code: ExternalEditor open_in_external_editor
+    code: ExternalEditor ExternalIde open_in_external_editor open_in_external_ide_action
     see: editor
 
   - id: send-to-agent

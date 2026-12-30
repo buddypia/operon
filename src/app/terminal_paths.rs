@@ -397,14 +397,12 @@ impl OperonApp {
                 self.request_system_action(tr("ブラウザで開く"), move || {
                     open_html_in_browser(&owned)
                 });
-                self.notice = Some(tr("ブラウザで開いています…").into());
             }
             TerminalPathAction::PlayVideo => {
                 let owned = path.to_path_buf();
                 self.request_system_action(tr("動画ソフトで再生"), move || {
                     open_path(&owned)
                 });
-                self.notice = Some(tr("動画ソフトで開いています…").into());
             }
             TerminalPathAction::PlayAudio => {
                 let owned = path.to_path_buf();
@@ -412,14 +410,12 @@ impl OperonApp {
                     tr("オーディオプレーヤーで再生"),
                     move || open_path(&owned),
                 );
-                self.notice = Some(tr("オーディオプレーヤーで開いています…").into());
             }
             TerminalPathAction::OpenWithDefaultApp => {
                 let owned = path.to_path_buf();
                 self.request_system_action(tr("既定のアプリで開く"), move || {
                     open_path_or_reveal(&owned)
                 });
-                self.notice = Some(tr("既定のアプリで開いています…").into());
             }
             TerminalPathAction::PreviewInOperon => {
                 if let Some((project, root, relative)) =
@@ -462,7 +458,7 @@ impl OperonApp {
             }
             TerminalPathAction::CopyPath => {
                 ctx.copy_text(path.display().to_string());
-                self.notice = Some(tr("パスをコピーしました。").into());
+                self.notice_briefly(tr("パスをコピーしました。"));
             }
         }
     }
@@ -493,7 +489,7 @@ impl OperonApp {
             }
             TerminalPathMenuChoice::CopyPath => {
                 ctx.copy_text(path.display().to_string());
-                self.notice = Some(tr("パスをコピーしました。").into());
+                self.notice_briefly(tr("パスをコピーしました。"));
             }
         }
     }
@@ -537,7 +533,7 @@ impl OperonApp {
         let mut chosen = None;
         let frame = egui::Frame::window(ui.style())
             .fill(palette.raised)
-            .stroke(egui::Stroke::new(1.0_f32, palette.border_strong))
+            .stroke(egui::Stroke::new(1.0_f32, palette.border))
             .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
             .inner_margin(egui::Margin::same(SPACE_SM as i8));
         let mut window = egui::Window::new(tr("パスの操作"))
@@ -810,7 +806,7 @@ impl OperonApp {
             }) {
             Some(pair) => pair,
             None => {
-                self.notice = Some(tr("このセッションのプロジェクトが見つかりません。").into());
+                self.notice_failed(tr("このセッションのプロジェクトが見つかりません。"));
                 return None;
             }
         };
@@ -884,7 +880,7 @@ impl OperonApp {
         };
 
         let Some(resolved) = resolved else {
-            self.notice = Some(tf!("ファイルが見つかりません: {p0}", p0 = path));
+            self.notice_failed(tf!("ファイルが見つかりません: {p0}", p0 = path));
             return None;
         };
 
@@ -911,7 +907,7 @@ impl OperonApp {
             }) {
             Some(pair) => pair,
             None => {
-                self.notice = Some(tr("このセッションのプロジェクトが見つかりません。").into());
+                self.notice_failed(tr("このセッションのプロジェクトが見つかりません。"));
                 return None;
             }
         };

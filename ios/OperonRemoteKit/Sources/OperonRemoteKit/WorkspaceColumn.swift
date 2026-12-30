@@ -13,10 +13,18 @@ public enum WorkspaceStatus: CaseIterable, Sendable {
         case .idle: return bucket == .done || bucket == .notStarted
         }
     }
+
+    /// How many of `sessions` are in each status. The tiles and the project
+    /// and group headings all count with this.
+    public static func counts(of sessions: [RemoteSessionEntry]) -> [WorkspaceStatus: Int] {
+        Dictionary(uniqueKeysWithValues: allCases.map { status in
+            (status, sessions.filter(status.includes).count)
+        })
+    }
 }
 
 public enum WorkspaceAgent: String, CaseIterable, Sendable {
-    case codex, claude, gemini, opencode, grok, other
+    case claude, codex, gemini, opencode, grok, other
 
     public init(_ agent: String) {
         self = Self(rawValue: agent) ?? .other
@@ -75,9 +83,7 @@ public struct WorkspaceColumn: Sendable {
     public init(projects: [RemoteProjectEntry], groups: [RemoteGroupEntry],
                 openSessions: [RemoteSessionEntry], filter: WorkspaceFilter) {
         let chosen = openSessions.filter(filter.includesAgent)
-        counts = Dictionary(uniqueKeysWithValues: WorkspaceStatus.allCases.map { status in
-            (status, chosen.filter(status.includes).count)
-        })
+        counts = WorkspaceStatus.counts(of: chosen)
         let matches = chosen.filter(filter.matches)
         let byProject = Dictionary(grouping: matches, by: \.project_id)
         sessions = byProject
@@ -114,7 +120,7 @@ public extension RemoteSessionEntry {
         let elapsed = date.timeIntervalSince1970 - Double(start)
         guard elapsed >= 60 else { return nil }
         let minutes = Int(elapsed / 60)
-        return minutes < 60 ? "\(minutes)分" : "\(minutes / 60)時間"
+        return minutes < 60 ? "\(minutes) 分" : "\(minutes / 60) 時間"
     }
 }
 

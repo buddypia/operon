@@ -29,10 +29,10 @@ struct AccountUsageStrip: View {
                         .foregroundStyle(OperonPalette.text)
                         .padding(.horizontal, 10)
                         .frame(minHeight: 44)
-                        .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .background(OperonPalette.control, in: RoundedRectangle(cornerRadius: OperonRadius.control, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(OperonPalette.border, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: OperonRadius.control, style: .continuous)
+                                .strokeBorder(OperonPalette.borderSubtle, lineWidth: 1)
                         }
                         .contentShape(Rectangle())
                     }
@@ -72,9 +72,9 @@ private struct UsageStripChip: View {
             .font(.caption.weight(.medium))
             .padding(.horizontal, 9)
             .frame(minHeight: 44)
-            .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: OperonRadius.control, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: OperonRadius.control, style: .continuous)
                     .strokeBorder(accent.opacity(0.32), lineWidth: 1)
             }
             .contentShape(Rectangle())
@@ -88,7 +88,7 @@ private struct UsageStripChip: View {
         if let w5 = entry.fiveHour, let w7 = entry.sevenDay {
             windowSegment(label: "5h", window: w5, isWeekly: false, stale: stale)
             Rectangle()
-                .fill(OperonPalette.border)
+                .fill(OperonPalette.borderSubtle)
                 .frame(width: 1, height: 14)
             windowSegment(label: "7d", window: w7, isWeekly: true, stale: stale)
         } else if let w5 = entry.fiveHour {
@@ -133,7 +133,7 @@ private struct UsageStripChip: View {
 
     private var divider: some View {
         Rectangle()
-            .fill(OperonPalette.border)
+            .fill(OperonPalette.borderSubtle)
             .frame(width: 1, height: 14)
     }
 
@@ -151,7 +151,8 @@ private struct UsageStripChip: View {
             if let resetsAt = window.resetsAt, resetsAt > nowEpoch {
                 HStack(spacing: 2) {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 9, weight: .semibold))
+                        .fontWeight(.semibold)
+                        .imageScale(.small)
                     Text(AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: isWeekly))
                         .monospacedDigit()
                 }
@@ -169,7 +170,7 @@ private struct MiniUsageBar: View {
     var body: some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 2)
-                .fill(OperonPalette.border)
+                .fill(OperonPalette.borderSubtle)
             RoundedRectangle(cornerRadius: 2)
                 .fill(color)
                 .frame(width: max(0, 18 * CGFloat(remaining / 100.0)))
@@ -179,7 +180,7 @@ private struct MiniUsageBar: View {
     }
 }
 
-/// Interactive detail sheet mirroring Mac's AI Plan & Usage popover.
+/// Interactive detail sheet mirroring the Mac's AI plan & usage popover.
 struct AccountUsageSheet: View {
     @EnvironmentObject private var manager: RemoteConnectionManager
     @Environment(\.dismiss) private var dismiss
@@ -212,7 +213,7 @@ struct AccountUsageSheet: View {
                                 HStack(spacing: 6) {
                                     tabPill(
                                         agent: nil,
-                                        title: "すべて (\(entries.count))",
+                                        title: "すべて \(entries.count)",
                                         selected: effectiveSelection == nil
                                     ) {
                                         selectedId = nil
@@ -220,7 +221,7 @@ struct AccountUsageSheet: View {
                                     ForEach(entries) { entry in
                                         let duplicates = entries.filter { $0.canonicalAgent == entry.canonicalAgent }.count > 1
                                         let title = duplicates
-                                            ? "\(agentLabel(entry.agent)) (\(entry.name))"
+                                            ? "\(agentLabel(entry.agent))（\(entry.name)）"
                                             : agentLabel(entry.agent)
                                         tabPill(
                                             agent: entry.agent,
@@ -308,18 +309,18 @@ struct AccountUsageSheet: View {
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(selected ? OperonPalette.text : OperonPalette.textMuted)
+            .foregroundStyle(selected ? OperonPalette.textStrong : OperonPalette.textMuted)
             .padding(.horizontal, 10)
-            .frame(minHeight: 36)
+            .frame(minHeight: 44)
             .background(selected ? OperonPalette.rowSelected : OperonPalette.bgCard,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: OperonRadius.control, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(selected ? OperonPalette.accent : OperonPalette.border,
-                                  lineWidth: selected ? 1.5 : 1)
+                RoundedRectangle(cornerRadius: OperonRadius.control, style: .continuous)
+                    .strokeBorder(selected ? OperonPalette.selectionBorder : OperonPalette.borderSubtle)
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -340,11 +341,11 @@ private struct AccountUsageDetailCard: View {
             }
             metadataSection
             if entry.hasTokenBreakdown {
-                Divider().background(OperonPalette.border)
+                Divider().background(OperonPalette.borderSubtle)
                 tokenBreakdownSection
             }
         }
-        .operonCard(borderColor: highlighted ? OperonPalette.accent : OperonPalette.border)
+        .operonCard(borderColor: highlighted ? OperonPalette.selectionBorder : OperonPalette.borderSubtle)
     }
 
     private func header(stale: Bool) -> some View {
@@ -391,10 +392,10 @@ private struct AccountUsageDetailCard: View {
         .foregroundStyle(OperonPalette.text)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .background(OperonPalette.bgElevated, in: RoundedRectangle(cornerRadius: 5))
+        .background(OperonPalette.control, in: RoundedRectangle(cornerRadius: OperonRadius.control))
         .overlay {
-            RoundedRectangle(cornerRadius: 5)
-                .strokeBorder(OperonPalette.border, lineWidth: 1)
+            RoundedRectangle(cornerRadius: OperonRadius.control)
+                .strokeBorder(OperonPalette.borderSubtle, lineWidth: 1)
         }
     }
 
@@ -420,7 +421,7 @@ private struct AccountUsageDetailCard: View {
                 }
             }
             if stale {
-                Label("古い値の可能性があります", systemImage: "exclamationmark.triangle")
+                Label("古い値の可能性があります。", systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(OperonPalette.warning)
             }
@@ -461,7 +462,7 @@ private struct AccountUsageDetailCard: View {
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 3.5)
-                        .fill(OperonPalette.border)
+                        .fill(OperonPalette.borderSubtle)
                     RoundedRectangle(cornerRadius: 3.5)
                         .fill(color)
                         .frame(width: max(0, proxy.size.width * CGFloat(remaining / 100.0)))
@@ -567,7 +568,7 @@ private struct AccountUsageDetailCard: View {
                     Text("期間")
                     Text("入力 / 出力")
                     Text("キャッシュ").gridColumnAlignment(.trailing)
-                    Text(entry.isApi ? "推定コスト" : "API換算").gridColumnAlignment(.trailing)
+                    Text(entry.isApi ? "推定コスト" : "API 換算").gridColumnAlignment(.trailing)
                 }
                 .font(.caption2)
                 .foregroundStyle(OperonPalette.textMuted)
@@ -589,7 +590,7 @@ private struct AccountUsageDetailCard: View {
                             Image(systemName: "play.circle.fill")
                                 .font(.caption2)
                                 .foregroundStyle(OperonPalette.success)
-                            Text("実行中 (\(entry.activeSessions))")
+                            Text("実行中 \(entry.activeSessions)")
                                 .foregroundStyle(OperonPalette.textMuted)
                         }
                         Text(AccountUsageFormat.compactTokens(entry.activeTokens))
@@ -680,7 +681,7 @@ struct AgentLaunchUsageSubtitle: View {
         if let w5 = entry.fiveHour {
             let pct = Int(w5.remainingPercent(at: nowEpoch).rounded())
             if let resetsAt = w5.resetsAt, resetsAt > nowEpoch {
-                parts.append("5h 残\(pct)% (↻\(AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: false)))")
+                parts.append("5h 残\(pct)%（↻\(AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: false))）")
             } else {
                 parts.append("5h 残\(pct)%")
             }
@@ -688,7 +689,7 @@ struct AgentLaunchUsageSubtitle: View {
         if let w7 = entry.sevenDay {
             let pct = Int(w7.remainingPercent(at: nowEpoch).rounded())
             if let resetsAt = w7.resetsAt, resetsAt > nowEpoch {
-                parts.append("7d 残\(pct)% (↻\(AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: true)))")
+                parts.append("7d 残\(pct)%（↻\(AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: true))）")
             } else {
                 parts.append("7d 残\(pct)%")
             }

@@ -37,6 +37,9 @@ enum RadialMenuAction: Identifiable, Equatable {
         }
     }
 
+    /// The fan has room for the short caption only; VoiceOver reads the screen's name.
+    var spokenTitle: String { self == .detail ? "会話と差分" : title }
+
     var systemImage: String {
         switch self {
         case .dpad: return "dpad.fill"
@@ -45,17 +48,6 @@ enum RadialMenuAction: Identifiable, Equatable {
         case .directKeyboard: return "keyboard"
         case .detail: return "doc.text.magnifyingglass"
         case .display: return "textformat.size"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .dpad: return OperonPalette.accent
-        case .keys: return OperonPalette.info
-        case .slash: return OperonPalette.accent
-        case .directKeyboard: return OperonPalette.warning
-        case .detail: return OperonPalette.info
-        case .display: return OperonPalette.textMuted
         }
     }
 }
@@ -67,21 +59,19 @@ struct RadialActionFAB: View {
     let toggle: () -> Void
 
     var body: some View {
+        let selected = isOpen || hasActiveCard
         Button(action: toggle) {
             ZStack {
                 Circle()
-                    .fill(isOpen || hasActiveCard ? OperonPalette.accent : OperonPalette.bgElevated)
+                    .fill(selected ? OperonPalette.rowSelected : OperonPalette.control)
                     .frame(width: 44, height: 44)
                     .overlay {
                         Circle()
-                            .strokeBorder(
-                                isOpen || hasActiveCard ? OperonPalette.accent.opacity(0.9) : OperonPalette.textMuted.opacity(0.3),
-                                lineWidth: 1
-                            )
+                            .strokeBorder(selected ? OperonPalette.selectionBorder : OperonPalette.borderSubtle)
                     }
                 Image(systemName: "plus")
                     .font(.system(size: 19, weight: .bold))
-                    .foregroundStyle(isOpen || hasActiveCard ? OperonPalette.bgWindow : OperonPalette.text)
+                    .foregroundStyle(selected ? OperonPalette.textStrong : OperonPalette.text)
                     .rotationEffect(.degrees(isOpen ? 45 : 0))
             }
             .contentShape(Circle())
@@ -94,18 +84,20 @@ struct RadialActionFAB: View {
 /// Native-feeling quarter-circle fan menu anchored to the bottom-trailing thumb area.
 struct RadialActionOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var heightClass
     let actions: [RadialMenuAction]
     let onSelect: (RadialMenuAction) -> Void
     let onDismiss: () -> Void
     @State private var expanded = false
 
-    private let radius: CGFloat = 148
-    private let startDegrees: Double = 172
-    private let endDegrees: Double = 94
+    /// Far enough that the caption of one of five clears the circle below it.
+    private let radius: CGFloat = 190
+    private let startDegrees: Double = 180
+    private let endDegrees: Double = 90
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            Color.black.opacity(expanded ? 0.45 : 0)
+            OperonPalette.scrim.opacity(expanded ? 0.5 : 0)
                 .ignoresSafeArea()
                 .onTapGesture(perform: onDismiss)
 
@@ -120,14 +112,15 @@ struct RadialActionOverlay: View {
                                 .font(.system(size: 17, weight: .semibold))
                                 .foregroundStyle(OperonPalette.text)
                                 .frame(width: 46, height: 46)
-                                .background(OperonPalette.bgElevated, in: Circle())
+                                .background(OperonPalette.control, in: Circle())
                                 .overlay {
                                     Circle()
-                                        .strokeBorder(action.tint.opacity(0.65), lineWidth: 1.25)
+                                        .strokeBorder(OperonPalette.border)
                                 }
-                                .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                                .shadow(color: OperonPalette.scrim.opacity(0.4), radius: 6, y: 2)
                             Text(action.title)
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
+                                .dynamicTypeSize(...DynamicTypeSize.xLarge)
                                 .foregroundStyle(OperonPalette.text)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
@@ -145,7 +138,7 @@ struct RadialActionOverlay: View {
                                 .delay(Double(index) * 0.02),
                         value: expanded
                     )
-                    .accessibilityLabel(action.title)
+                    .accessibilityLabel(action.spokenTitle)
                 }
             }
             .padding(.trailing, 30)
@@ -163,6 +156,10 @@ struct RadialActionOverlay: View {
     }
 
     private func fanOffset(index: Int, count: Int) -> CGSize {
+        // On its side the phone is not tall enough for the quarter circle.
+        if heightClass == .compact {
+            return CGSize(width: -64 * CGFloat(count - 1 - index), height: 0)
+        }
         guard count > 1 else {
             return CGSize(width: 0, height: -radius)
         }
@@ -197,6 +194,8 @@ struct FloatingNavigationPadCard: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.body)
                         .foregroundStyle(OperonPalette.textMuted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("方向キーを閉じる")
@@ -206,14 +205,15 @@ struct FloatingNavigationPadCard: View {
                 NavigationPad(hasSideways: hasSideways, press: onNavigate)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        quickButton("Space", .space, OperonPalette.accent)
-                        quickButton("Esc", .escape, OperonPalette.textMuted)
-                        quickButton("^C", .ctrlC, OperonPalette.danger)
+                        quickButton("Space", .space)
+                        quickButton("Esc", .escape)
                     }
                     HStack(spacing: 6) {
-                        quickButton("Tab", .tab, OperonPalette.textMuted)
-                        quickButton("⇧Tab", .backTab, OperonPalette.accent)
+                        quickButton("Tab", .tab)
+                        quickButton("⇧Tab", .backTab)
                     }
+                    quickButton("^C", .ctrlC, OperonPalette.danger)
+                        .accessibilityLabel("中断（Ctrl+C）")
                     if canRemoteScroll {
                         HStack(spacing: 6) {
                             Button {
@@ -223,8 +223,7 @@ struct FloatingNavigationPadCard: View {
                                     .font(.caption.weight(.semibold))
                             }
                             .buttonRepeatBehavior(.enabled)
-                            .buttonStyle(.bordered)
-                            .tint(OperonPalette.info)
+                            .buttonStyle(.target)
 
                             Button {
                                 onRemoteScroll(-5)
@@ -233,8 +232,7 @@ struct FloatingNavigationPadCard: View {
                                     .font(.caption.weight(.semibold))
                             }
                             .buttonRepeatBehavior(.enabled)
-                            .buttonStyle(.bordered)
-                            .tint(OperonPalette.info)
+                            .buttonStyle(.target)
 
                             Button {
                                 onScrollToBottom()
@@ -242,8 +240,7 @@ struct FloatingNavigationPadCard: View {
                                 Image(systemName: "arrow.down.to.line")
                                     .font(.caption.weight(.semibold))
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(OperonPalette.accent)
+                            .buttonStyle(.target)
                             .accessibilityLabel("最新へ")
                         }
                     }
@@ -255,17 +252,23 @@ struct FloatingNavigationPadCard: View {
         .padding(10)
         .background(OperonPalette.bgCard)
         .overlay(alignment: .top) {
-            Rectangle().fill(OperonPalette.bgElevated).frame(height: 1)
+            Rectangle().fill(OperonPalette.borderSubtle).frame(height: 1)
         }
     }
 
-    private func quickButton(_ title: String, _ action: ApprovalAction, _ tint: Color) -> some View {
-        Button(title) {
+    private func quickButton(
+        _ title: String,
+        _ action: ApprovalAction,
+        _ tint: Color = OperonPalette.textMuted
+    ) -> some View {
+        Button {
             onQuickKey(action, title)
+        } label: {
+            // Beside the pad there is little room, and a key name must not wrap.
+            Text(title).lineLimit(1).fixedSize()
         }
         .font(.caption.weight(.semibold))
-        .buttonStyle(.bordered)
-        .tint(tint)
+        .buttonStyle(.target(tint))
     }
 }
 
@@ -290,6 +293,8 @@ struct FloatingDisplayCard: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.body)
                         .foregroundStyle(OperonPalette.textMuted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("表示設定を閉じる")
@@ -302,7 +307,7 @@ struct FloatingDisplayCard: View {
                     } label: {
                         Image(systemName: "minus.magnifyingglass")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.target)
                     .accessibilityLabel("文字を小さく")
 
                     Text("\(Int(fontSize.rounded()))pt")
@@ -315,14 +320,13 @@ struct FloatingDisplayCard: View {
                     } label: {
                         Image(systemName: "plus.magnifyingglass")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.target)
                     .accessibilityLabel("文字を大きく")
                 }
 
-                Toggle("折り返し", isOn: $wrapLines)
-                    .toggleStyle(.button)
+                Button("折り返し") { wrapLines.toggle() }
                     .font(.caption.weight(.semibold))
-                    .tint(OperonPalette.accent)
+                    .buttonStyle(.target(selected: wrapLines))
 
                 Spacer()
             }
@@ -332,15 +336,14 @@ struct FloatingDisplayCard: View {
                     Label("出力をコピー", systemImage: "doc.on.doc")
                         .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.target)
                 .disabled(!canCopy || !hasOutput)
 
                 Button(action: onOpenDetail) {
                     Label("会話と差分", systemImage: "doc.text.magnifyingglass")
                         .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.bordered)
-                .tint(OperonPalette.info)
+                .buttonStyle(.target)
 
                 Spacer()
             }
@@ -348,7 +351,7 @@ struct FloatingDisplayCard: View {
         .padding(10)
         .background(OperonPalette.bgCard)
         .overlay(alignment: .top) {
-            Rectangle().fill(OperonPalette.bgElevated).frame(height: 1)
+            Rectangle().fill(OperonPalette.borderSubtle).frame(height: 1)
         }
     }
 }

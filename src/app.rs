@@ -9,6 +9,7 @@ pub(crate) mod broadcast;
 pub(crate) mod column_add;
 pub(crate) use column_add::*;
 pub(crate) mod compare;
+pub(crate) mod dialogs;
 pub(crate) use compare::*;
 pub(crate) mod dock_badge;
 pub(crate) mod folder_picker;
@@ -37,6 +38,7 @@ pub(crate) use project_rename::*;
 pub(crate) mod terminal_output;
 pub(crate) mod terminal_paths;
 pub(crate) mod toast;
+pub(crate) mod topbar;
 pub(crate) mod waiting_reply;
 pub(crate) mod working_time;
 
@@ -111,6 +113,7 @@ pub(crate) enum BackgroundKey {
     PullRequests(Uuid),
     Files(Uuid),
     WorktreeFiles(PathBuf),
+    WorktreeChanges(PathBuf),
     FileOpen(DocumentId),
     FileSave(DocumentId),
     FileWatch(DocumentId),
@@ -134,7 +137,7 @@ pub(crate) enum BackgroundKey {
     NativeSessionResolution(Uuid),
     WorktreeMutation(Uuid),
     LandWorktree(Uuid),
-    CreatePullRequest(Uuid),
+    CreatePullRequest(PathBuf),
     FetchIssues(Uuid),
     GitMutation(Uuid),
     CommitMessage(Uuid),
@@ -234,9 +237,7 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 #[derive(Debug)]
 pub(crate) enum BackgroundResult {
-    HooksApplied {
-        installs: Vec<HookInstall>,
-    },
+    HooksApplied(HookApply),
     CodexStatusLineApplied {
         result: UiResult<usize>,
     },
@@ -302,6 +303,10 @@ pub(crate) enum BackgroundResult {
     WorktreeFiles {
         root: PathBuf,
         scan: FileScanSnapshot,
+    },
+    WorktreeChanges {
+        root: PathBuf,
+        result: UiResult<GitChangesSnapshot>,
     },
     FileOpened {
         document: DocumentId,
@@ -450,6 +455,7 @@ pub(crate) enum BackgroundResult {
     },
     PullRequestCreated {
         project_id: Uuid,
+        worktree: PathBuf,
         result: UiResult<String>,
     },
     IssuesFetched {
@@ -471,6 +477,8 @@ pub(crate) enum BackgroundResult {
     SystemAction {
         id: Uuid,
         action: String,
+        /// What the person reads once it has answered.
+        done: String,
         result: UiResult<()>,
     },
     Notification {
@@ -604,7 +612,6 @@ pub(crate) struct OperonApp {
     pub(crate) status_filter: [bool; 3],
     pub(crate) agent_filter: [bool; 6],
     pub(crate) git_selected_file: Option<String>,
-    pub(crate) selected_file: Option<PathBuf>,
     pub(crate) workspace_scan_input: String,
     pub(crate) goal_input: String,
     pub(crate) session_name_input: String,
@@ -804,6 +811,9 @@ pub(crate) struct OperonApp {
     /// keyboard is on stands for "where it was dropped".
     pub(crate) terminal_drop_target: Option<Uuid>,
     pub(crate) command_palette_open: bool,
+    /// What had the keyboard when the first of the open dialogs opened, itself
+    /// `None` when nothing did (change 430).
+    pub(crate) keyboard_before_dialog: Option<Option<egui::Id>>,
     pub(crate) command_selection: usize,
     pub(crate) command_palette_needs_focus: bool,
     pub(crate) command_search: String,
@@ -817,6 +827,9 @@ pub(crate) struct OperonApp {
     /// `NOTICE_TOAST_SECONDS`; a notice that replaced it is a different text and
     /// is never cleared by this timer.
     pub(crate) brief_notice: Option<(String, Instant)>,
+    /// The last thing that was tried and did not work. While `notice` still
+    /// holds this text it is drawn in the danger colour (change 430).
+    pub(crate) failed_notice: Option<String>,
     /// The keys this session answers to, read once at startup. Every shortcut
     /// below is a lookup in here rather than a literal, so the palette can draw
     /// the chord the frame loop is actually listening for.
@@ -914,8 +927,8 @@ pub(crate) struct OperonApp {
     pub(crate) folder_picker: Option<FolderPicker>,
     /// The pathless-project creation sheet, while it shows (change 410).
     pub(crate) pathless_project_sheet: Option<PathlessProjectSheet>,
-    /// The picker's order and hidden-folder choice, kept while the
-    /// application runs (change 328).
+    /// The picker's order and hidden-folder choice, saved in the store
+    /// (change 346).
     pub(crate) folder_picker_view: FolderPickerView,
     /// The reply being typed on each 要対応 row (change 279); never stored.
     pub(crate) waiting_reply_drafts: HashMap<Uuid, String>,
@@ -930,6 +943,8 @@ pub(crate) struct OperonApp {
     pub(crate) hook_launch_tokens: HashMap<Uuid, String>,
     pub(crate) hook_installs: Vec<HookInstall>,
     pub(crate) hook_settings: HookSettings,
+    /// Whether the hooks were asked for again while a pass was running.
+    pub(crate) hook_apply_again: bool,
     pub(crate) hooks_enabled: bool,
     pub(crate) hook_files_preview_open: bool,
     pub(crate) hooks_started: bool,
@@ -1146,6 +1161,12 @@ pub(crate) struct OperonApp {
     /// path. Prevents collision with `file_cache` (which holds project roots
     /// keyed by `project_id`).
     pub(crate) session_file_cache: HashMap<PathBuf, FileScanSnapshot>,
+    /// What Git says has changed in each of those worktrees, and when it said
+    /// so.
+    pub(crate) worktree_changes_cache: HashMap<PathBuf, (Instant, UiResult<GitChangesSnapshot>)>,
+    /// The mark of each changed path in those answers. Made with the answer and
+    /// not with the frame: a folder can hold thousands of untracked files.
+    pub(crate) worktree_badge_cache: HashMap<PathBuf, HashMap<String, String>>,
     /// Cached file tree structure for the active root in session view. Avoids
     /// re-running `build_file_tree` on thousands of paths every frame (60 FPS).
     /// Held as `(root, visible, hidden)`: the top-level entries whose name
@@ -1157,9 +1178,15 @@ pub(crate) struct OperonApp {
     pub(crate) last_commit_failure: HashMap<Uuid, (String, Vec<String>, String)>,
     pub(crate) pending_land_worktree: Option<(Uuid, PathBuf, String)>,
     pub(crate) land_auto_cleanup: bool,
-    pub(crate) pending_pr_modal: Option<(Uuid, PathBuf, String, String, bool)>,
+    pub(crate) pending_pull_request: Option<dialogs::PullRequestDraft>,
     pub(crate) cached_github_issues: HashMap<Uuid, Vec<GitHubIssue>>,
     pub(crate) session_checkpoints: HashMap<Uuid, Vec<Checkpoint>>,
+    /// The account 「このアカウントを削除」 was pressed for. Its row asks once
+    /// more, because the API key in Keychain goes with it (change 430).
+    pub(crate) account_delete_armed: Option<Uuid>,
+    /// Sessions whose next captured checkpoint was asked for by hand, so its
+    /// outcome is said. One taken as a prompt is sent stays quiet (change 430).
+    pub(crate) manual_checkpoints: HashSet<Uuid>,
     pub(crate) pending_run_script: Option<PendingRunScript>,
     pub(crate) cached_land_base: Option<(Uuid, String)>,
     pub(crate) cached_run_script: Option<(PathBuf, Instant, Option<SetupScript>)>,
@@ -1246,6 +1273,7 @@ impl OperonApp {
         }
         // The login shell's PATH could not be read (change 327): said once, so a
         // CLI found missing afterwards has its cause beside it.
+        let failed = app.failed_notice.is_some() || command_path_notice.is_some();
         if let Some(path_notice) = command_path_notice {
             app.notice = Some(match app.notice {
                 Some(existing) => format!("{path_notice} {existing}"),
@@ -1257,6 +1285,9 @@ impl OperonApp {
                 Some(existing) => format!("{migration_notice} {existing}"),
                 None => migration_notice,
             });
+        }
+        if failed {
+            app.failed_notice.clone_from(&app.notice);
         }
         app.number_legacy_session_names();
         app
@@ -1283,7 +1314,7 @@ impl OperonApp {
         let (rescued_comments, rescued_comments_path) = load_diff_comments_reporting(&data_file);
         if let Some(rescued) = rescued_comments_path {
             let warning = tf!(
-                "レビューのコメントファイルを読めなかったため、{path} に退避しました。コメントは空から始まります。",
+                "レビューのメモファイルを読めなかったため、{path} に退避しました。メモは空から始まります。",
                 path = rescued.display()
             );
             notice = Some(match notice {
@@ -1305,8 +1336,8 @@ impl OperonApp {
             Ok(recovered) => store.pending_cancellations.extend(recovered),
             Err(error) => {
                 let warning = tf!(
-                    "キャンセル復旧用メタデータを読み取れなかったため、上書きしていません: {error}",
-                    error = error
+                    "停止復旧用メタデータを読み取れなかったため、上書きしていません: {error}",
+                    error = format!("{error:#}")
                 );
                 notice = Some(match notice {
                     Some(existing) => format!("{existing} {warning}"),
@@ -1433,7 +1464,6 @@ impl OperonApp {
             status_filter: [false; 3],
             agent_filter: [false; 6],
             git_selected_file: None,
-            selected_file: None,
             workspace_scan_input: String::new(),
             goal_input: String::new(),
             session_name_input: String::new(),
@@ -1551,6 +1581,7 @@ impl OperonApp {
             last_terminal_input: None,
             terminal_drop_target: None,
             command_palette_open: false,
+            keyboard_before_dialog: None,
             command_selection: 0,
             command_palette_needs_focus: false,
             command_search: String::new(),
@@ -1558,6 +1589,8 @@ impl OperonApp {
             tools,
             meter: MeterSnapshot::default(),
             meter_jobs: meter_view::MeterJobs::default(),
+            // Everything said so far is about a file that could not be read.
+            failed_notice: notice.clone(),
             notice,
             brief_notice: None,
             keymap,
@@ -1615,6 +1648,7 @@ impl OperonApp {
             hook_launch_tokens: HashMap::new(),
             hook_installs: Vec::new(),
             hook_settings,
+            hook_apply_again: false,
             hooks_enabled,
             hook_files_preview_open: false,
             hooks_started: false,
@@ -1700,15 +1734,19 @@ impl OperonApp {
             session_hidden_expanded: false,
             hovered_session_row: None,
             session_file_cache: HashMap::new(),
+            worktree_changes_cache: HashMap::new(),
+            worktree_badge_cache: HashMap::new(),
             session_file_tree_cache: None,
             unread_hold: None,
             diff_ai_review: HashMap::new(),
             last_commit_failure: HashMap::new(),
             pending_land_worktree: None,
             land_auto_cleanup: true,
-            pending_pr_modal: None,
+            pending_pull_request: None,
             cached_github_issues: HashMap::new(),
             session_checkpoints: HashMap::new(),
+            account_delete_armed: None,
+            manual_checkpoints: HashSet::new(),
             pending_run_script: None,
             cached_land_base: None,
             cached_run_script: None,
@@ -1739,6 +1777,7 @@ impl OperonApp {
         let (layout, aside) = load_workspace_layout_reporting(&app.data_file);
         if let Some(aside) = aside {
             app.notice = with_set_aside_notice(app.notice.take(), &aside);
+            app.failed_notice.clone_from(&app.notice);
         }
         app.restore_workspace_layout(&layout);
         app.reopen_exited_workspace_tabs_on_load();
@@ -1886,7 +1925,6 @@ impl OperonApp {
             self.pending_session_close = None;
             self.selected_session = None;
             self.session_library_open = false;
-            self.selected_file = None;
             self.git_selected_file = None;
             self.editor_focus_line = None;
             self.active_document = None;
@@ -1904,25 +1942,62 @@ impl OperonApp {
         action: impl Into<String>,
         job: impl FnOnce() -> Result<()> + Send + 'static,
     ) {
+        let action = action.into();
+        let done = tf!("「{action}」を実行しました。", action = action);
+        self.request_system_action_saying(action, done, job);
+    }
+
+    /// The same, for an action whose own words say more than that it was done.
+    /// Set as a notice beside the request they would be gone the moment the
+    /// system answers (change 430).
+    pub(crate) fn request_system_action_saying(
+        &mut self,
+        action: impl Into<String>,
+        done: impl Into<String>,
+        job: impl FnOnce() -> Result<()> + Send + 'static,
+    ) {
         let id = Uuid::new_v4();
         let action = action.into();
+        let done = done.into();
         let result_action = action.clone();
         self.spawn_background(BackgroundKey::SystemAction(id), move || {
             BackgroundResult::SystemAction {
                 id,
                 action: result_action,
-                result: job().map_err(|error| error.to_string()),
+                done,
+                // The notice names the action, so only the reason is missing.
+                result: job().map_err(|error| error.root_cause().to_string()),
             }
         });
         self.notice = Some(format!("{action}…"));
     }
 
     /// A success that only needs to be seen: drawn as a toast and gone after
-    /// `NOTICE_TOAST_SECONDS`. A failure goes through `notice` and stays.
+    /// `NOTICE_TOAST_SECONDS`. What is under way, what has to be done first and
+    /// an answer to read go through `notice` and stay; so does a failure, which
+    /// goes through `notice_failed`.
     pub(crate) fn notice_briefly(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.brief_notice = Some((text.clone(), Instant::now()));
         self.notice = Some(text);
+    }
+
+    /// Something was tried and did not work: stays until it is closed, in the
+    /// danger colour (change 430).
+    pub(crate) fn notice_failed(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.failed_notice = Some(text.clone());
+        self.notice = Some(text);
+    }
+
+    /// The mark of a notice that stays, and the colour of that mark and of the
+    /// edge around it.
+    pub(crate) fn notice_tone(&self, palette: &Palette) -> (&'static str, Color32) {
+        if notice_is_failure(&self.notice, &self.failed_notice) {
+            (ICON_ATTENTION, palette.danger)
+        } else {
+            (ICON_NOTICE, palette.info)
+        }
     }
 
     /// Clears the notice once its brief time is up, and says how long is left
@@ -1987,7 +2062,7 @@ impl OperonApp {
                 true
             }
             Err(error) => {
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "データを保存できませんでした。直前の変更は適用されていません: {error}",
                     error = error
                 ));
@@ -2011,7 +2086,7 @@ impl OperonApp {
             }
             Err(error) => {
                 self.store_retry_pending = true;
-                self.notice = Some(tf!("{external_effect}が、ローカルのメタデータを保存できませんでした。Operon が自動的に再試行します。アプリを開いたままにするか、再起動後にターミナル復旧を使ってください。エラー: {error}", error = error, external_effect = external_effect));
+                self.notice_failed(tf!("{external_effect}が、ローカルのメタデータを保存できませんでした。Operon が自動的に再試行します。アプリを開いたままにするか、再起動後にターミナル復旧を使ってください。エラー: {error}", error = format!("{error:#}"), external_effect = external_effect));
             }
         }
     }
@@ -2024,14 +2099,14 @@ impl OperonApp {
             Ok(WriteOutcome::Durable) => {
                 self.store_retry_pending = false;
                 self.durability_warning = None;
-                self.notice = Some(tr("保留していたセッションのメタデータを保存しました。").into());
+                self.notice_briefly(tr("保留していたセッションのメタデータを保存しました。"));
             }
             Ok(WriteOutcome::CommittedButNotSynced(error)) => {
                 let warning = tf!("セッションのメタデータを再度書き込みましたが、ディスクに保存されたかはまだ確認できていません。Operon が再試行します。エラー: {error}", error = error);
                 self.durability_warning = Some(warning);
             }
             Err(error) => {
-                self.notice = Some(tf!("セッションのメタデータはまだ保存待ちです。Operon が再試行します。エラー: {error}", error = error));
+                self.notice_failed(tf!("セッションのメタデータはまだ保存待ちです。Operon が再試行します。エラー: {error}", error = format!("{error:#}")));
             }
         }
     }
@@ -2087,25 +2162,9 @@ impl OperonApp {
     pub(crate) fn process_background_results(&mut self) {
         while let Ok(result) = self.background_receiver.try_recv() {
             match result {
-                BackgroundResult::HooksApplied { installs } => {
+                BackgroundResult::HooksApplied(applied) => {
                     self.background_tasks.remove(&BackgroundKey::HookApply);
-                    // Only a failure is worth interrupting for: a CLI that is
-                    // simply not installed is a row in Settings, not a notice.
-                    if let Some(failure) =
-                        installs.iter().find_map(|install| match &install.state {
-                            HookInstallState::Failed(error) => {
-                                Some((install.provider.label(), error.clone()))
-                            }
-                            _ => None,
-                        })
-                    {
-                        self.notice = Some(tf!(
-                            "{p0} のフックを登録できませんでした: {error}",
-                            p0 = failure.0,
-                            error = failure.1
-                        ));
-                    }
-                    self.hook_installs = installs;
+                    self.finish_hook_apply(applied);
                 }
                 BackgroundResult::CodexStatusLineApplied { result } => {
                     self.background_tasks
@@ -2121,11 +2180,11 @@ impl OperonApp {
                         }
                         Ok(_) => {
                             self.notice_briefly(tr(
-                                "Codex CLI の status_line はすでに設定済みです。",
+                                "Codex CLI の status_line は既に設定済みです。",
                             ));
                         }
                         Err(error) => {
-                            self.notice = Some(tf!(
+                            self.notice_failed(tf!(
                                 "Codex CLI の設定を更新できませんでした: {error}",
                                 error = error
                             ));
@@ -2254,6 +2313,21 @@ impl OperonApp {
                     self.session_file_tree_cache = None;
                     self.session_filter_results = None;
                 }
+                BackgroundResult::WorktreeChanges { root, result } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::WorktreeChanges(root.clone()));
+                    match &result {
+                        Ok(snapshot) => {
+                            self.worktree_badge_cache
+                                .insert(root.clone(), git_status_badges_of(snapshot));
+                        }
+                        Err(_) => {
+                            self.worktree_badge_cache.remove(&root);
+                        }
+                    }
+                    self.worktree_changes_cache
+                        .insert(root, (Instant::now(), result));
+                }
                 BackgroundResult::FileOpened { document, result } => {
                     self.background_tasks
                         .remove(&BackgroundKey::FileOpen(document.clone()));
@@ -2323,7 +2397,7 @@ impl OperonApp {
                     if announce || scan.truncated || scan.unreadable_entries > 0 {
                         self.notice = Some(if scan.truncated || scan.unreadable_entries > 0 {
                             tf!(
-                                "スキャンの上限内で、このマシンの Codex・Claude・Antigravity のセッションを {count} 件見つけました。一部の履歴は省略されています{unreadable}。",
+                                "スキャンの上限内で、この Mac の Claude Code・Codex・Antigravity のセッションを {count} 件見つけました。一部の履歴は省略されています{unreadable}。",
                                 count = count,
                                 unreadable = if scan.unreadable_entries > 0 {
                                     tf!("（{unreadable_entries} 件のエントリを読み取れませんでした）", unreadable_entries = scan.unreadable_entries)
@@ -2363,7 +2437,7 @@ impl OperonApp {
                         .remove(&BackgroundKey::KnowledgeSearch);
                     match result {
                         Ok(hits) => self.knowledge.hits = Some((project_id, query, hits)),
-                        Err(error) => self.notice = Some(error),
+                        Err(error) => self.notice_failed(error),
                     }
                 }
                 BackgroundResult::IndexedSessionsSearched { result } => {
@@ -2371,7 +2445,7 @@ impl OperonApp {
                         .remove(&BackgroundKey::KnowledgeSessionSearch);
                     match result {
                         Ok(hits) => self.knowledge.session_hits = hits,
-                        Err(error) => self.notice = Some(error),
+                        Err(error) => self.notice_failed(error),
                     }
                 }
                 BackgroundResult::ModelChecked { key, state } => self.apply_model_state(key, state),
@@ -2383,7 +2457,7 @@ impl OperonApp {
                     self.transcript_searched = Some(query.clone());
                     self.notice = Some(if scan.truncated || scan.unreadable_entries > 0 {
                         tf!(
-                            "検索の上限内で “{query}” に一致するローカル履歴を {count} 件見つけました（{files} ファイル、{mebibytes} MiB、{lines} 行を走査）。一部の履歴は省略されています{unreadable}。",
+                            "検索の上限内で「{query}」に一致するローカル履歴を {count} 件見つけました（{files} ファイル、{mebibytes} MiB、{lines} 行を走査）。一部の履歴は省略されています{unreadable}。",
                             query = query,
                             count = count,
                             files = scan.scanned_files,
@@ -2397,7 +2471,7 @@ impl OperonApp {
                         )
                     } else {
                         tf!(
-                            "“{query}” に一致するローカル履歴を {count} 件見つけました。",
+                            "「{query}」に一致するローカル履歴を {count} 件見つけました。",
                             count = count,
                             query = query
                         )
@@ -2478,18 +2552,17 @@ impl OperonApp {
                                 .filter(|p| p.session_id == session_id)
                             {
                                 progress.failure = Some(error.clone());
-                                progress.dismissed = false;
                             }
                             if self.persist() {
                                 self.record_session_ended_now(session_id, now());
                                 self.save_auto_cleanup_if_dirty();
-                                self.notice = Some(tf!(
+                                self.notice_failed(tf!(
                                     "セッションを開始できませんでした: {error}",
                                     error = error
                                 ));
                             } else {
                                 self.store = previous_store;
-                                self.notice = Some(tf!("セッションを開始できませんでした: {error}。失敗状態を保存できなかったため、改めて確認します。", error = error));
+                                self.notice_failed(tf!("セッションを開始できませんでした: {error}。失敗状態を保存できなかったため、改めて確認します。", error = error));
                             }
                         }
                     }
@@ -2547,18 +2620,17 @@ impl OperonApp {
                                 .filter(|p| p.session_id == session_id)
                             {
                                 progress.failure = Some(error.clone());
-                                progress.dismissed = false;
                             }
                             if self.persist() {
                                 self.record_session_ended_now(session_id, now());
                                 self.save_auto_cleanup_if_dirty();
-                                self.notice = Some(tf!(
+                                self.notice_failed(tf!(
                                     "空のターミナルを開始できませんでした: {error}",
                                     error = error
                                 ));
                             } else {
                                 self.store = previous_store;
-                                self.notice = Some(tf!("空のターミナルを開始できませんでした: {error}。失敗状態を保存できなかったため、改めて確認します。", error = error));
+                                self.notice_failed(tf!("空のターミナルを開始できませんでした: {error}。失敗状態を保存できなかったため、改めて確認します。", error = error));
                             }
                         }
                     }
@@ -2598,8 +2670,8 @@ impl OperonApp {
                                 session.status = SessionStatus::Cancelled;
                             }
                             self.persist_external_transition(
-                                tr("セッションをキャンセルしました。"),
-                                tr("tmux セッションはキャンセルされました"),
+                                tr("セッションを停止しました。"),
+                                tr("tmux セッションは停止されました"),
                             );
                             self.record_session_ended_now(session_id, now());
                             self.save_auto_cleanup_if_dirty();
@@ -2630,8 +2702,8 @@ impl OperonApp {
                                     .pending_cancellations
                                     .retain(|pending| *pending != session_id);
                                 self.persist_external_transition(
-                                    tr("セッションをキャンセルしました。"),
-                                    tr("tmux セッションはキャンセルされました"),
+                                    tr("セッションを停止しました。"),
+                                    tr("tmux セッションは停止されました"),
                                 );
                                 self.record_session_ended_now(session_id, now());
                                 self.save_auto_cleanup_if_dirty();
@@ -2648,9 +2720,9 @@ impl OperonApp {
                             // saying it would is a surprise.
                             if remove_requested {
                                 self.remove_after_close.insert(session_id);
-                                self.notice = Some(tf!("セッションが停止したか確認できませんでした: {error}。削除は保留中です。もう一度「停止」を実行すると、停止を確かめてから記録を削除します。", error = error));
+                                self.notice_failed(tf!("セッションが停止したか確認できませんでした: {error}。削除は保留中です。もう一度「停止」を実行すると、停止を確かめてから記録を削除します。", error = error));
                             } else {
-                                self.notice = Some(tf!("セッションが停止したか確認できませんでした: {error}。保存済みのキャンセル指示は保留のままです。もう一度「停止」を実行してください。", error = error));
+                                self.notice_failed(tf!("セッションが停止したか確認できませんでした: {error}。保存済みの停止指示は保留のままです。もう一度「停止」を実行してください。", error = error));
                             }
                         }
                     }
@@ -2688,7 +2760,7 @@ impl OperonApp {
                             &project, &source, &target, &note, imported,
                         ),
                         Err(error) => {
-                            self.notice = Some(tf!("会話全履歴を復元できませんでした。元の CLI セッションは変更されていません: {error}", error = error));
+                            self.notice_failed(tf!("会話全履歴を復元できませんでした。元の CLI セッションは変更されていません: {error}", error = error));
                         }
                     }
                 }
@@ -2730,8 +2802,8 @@ impl OperonApp {
                                 continue;
                             }
                             if self.persist() {
-                                self.notice = Some(tf!(
-                                    "ネイティブ再開の準備ができました: {p0}",
+                                self.notice_briefly(tf!(
+                                    "会話 ID から再開できるようになりました: {p0}",
                                     p0 = native_resume_display(native.provider, &native.native_id)
                                 ));
                                 if let Some(stamp) =
@@ -2742,10 +2814,8 @@ impl OperonApp {
                                 self.sync_prompt_turns_from_sources(session_id);
                             } else {
                                 self.store = previous_store;
-                                self.notice = Some(
-                                    tr("ネイティブ再開 ID は見つかりましたが、まだ保存できていません。Operon がローカル履歴から再検出します。")
-                                        .into(),
-                                );
+                                self.notice_failed(
+                                    tr("会話 ID は見つかりましたが、まだ保存できていません。Operon がローカル履歴から再検出します。"));
                             }
                         }
                         Err(error) => {
@@ -2755,7 +2825,7 @@ impl OperonApp {
                             }) {
                                 continue;
                             }
-                            self.notice = Some(tf!("新しいネイティブセッションをまだ特定できません: {error}。「ローカル CLI セッションを検出」から ID を指定して再開してください。", error = error));
+                            self.notice_failed(tf!("新しいネイティブセッションをまだ特定できません: {error}。「ローカル CLI セッションを検出」から ID を指定して再開してください。", error = error));
                         }
                     }
                 }
@@ -2793,7 +2863,7 @@ impl OperonApp {
                             {
                                 self.reconcile_observed_tmux_gone(session_id, Instant::now());
                             } else {
-                                self.notice = Some(tf!(
+                                self.notice_failed(tf!(
                                     "ターミナルに入力を送れませんでした: {error}",
                                     error = error
                                 ));
@@ -2827,7 +2897,7 @@ impl OperonApp {
                             if tmux_error_state(&error) == TmuxState::Gone {
                                 self.reconcile_observed_tmux_gone(session_id, Instant::now());
                             } else {
-                                self.notice = Some(tf!(
+                                self.notice_failed(tf!(
                                     "ターミナルのサイズを変更できませんでした: {error}",
                                     error = error
                                 ));
@@ -2859,19 +2929,16 @@ impl OperonApp {
                         if remove_requested {
                             self.remove_session_record(session_id);
                         } else if failed_session {
-                            self.notice = Some(
-                                tr("古いターミナルを停止しました。失敗したセッションを再試行できます。")
-                                    .into(),
-                            );
+                            self.notice_briefly(
+                                tr("古いターミナルを停止しました。失敗したセッションを再試行できます。"));
                         } else {
-                            self.notice =
-                                Some(tr("ターミナルを閉じました。記録は残しています。").into());
+                            self.notice_briefly(tr("ターミナルを閉じました。記録は残しています。"));
                         }
                     } else if let Err(error) = result {
                         if remove_requested {
                             self.remove_after_close.insert(session_id);
                         }
-                        self.notice = Some(tf!(
+                        self.notice_failed(tf!(
                             "ターミナルを閉じられませんでした: {error}",
                             error = error
                         ));
@@ -2900,7 +2967,17 @@ impl OperonApp {
                             attributed.port.pid != port.pid || attributed.port.port != port.port
                         });
                     }
-                    self.notice = Some(port_stop_notice(&port, &outcome));
+                    let said = port_stop_notice(&port, &outcome);
+                    match outcome {
+                        PortStopOutcome::Stopped => self.notice_briefly(said),
+                        PortStopOutcome::NotListening | PortStopOutcome::Refused => {
+                            self.notice = Some(said);
+                        }
+                        PortStopOutcome::StillListening
+                        | PortStopOutcome::Unconfirmed
+                        | PortStopOutcome::Unverified
+                        | PortStopOutcome::Failed(_) => self.notice_failed(said),
+                    }
                 }
                 BackgroundResult::UpstreamRead { project_id, result } => {
                     self.background_tasks
@@ -2939,8 +3016,10 @@ impl OperonApp {
                                     error.clone(),
                                 ),
                             );
-                            self.notice =
-                                Some(tf!("コミットできませんでした: {error}", error = error));
+                            self.notice_failed(tf!(
+                                "コミットできませんでした: {error}",
+                                error = error
+                            ));
                         }
                     }
                 }
@@ -2953,8 +3032,10 @@ impl OperonApp {
                             self.notice_briefly(tr("push しました。"));
                         }
                         Err(error) => {
-                            self.notice =
-                                Some(tf!("push できませんでした: {error}", error = error));
+                            self.notice_failed(tf!(
+                                "push できませんでした: {error}",
+                                error = error
+                            ));
                         }
                     }
                 }
@@ -2968,7 +3049,7 @@ impl OperonApp {
                             self.commit_messages.insert(project_id, drafted);
                         }
                         Err(error) => {
-                            self.notice = Some(tf!(
+                            self.notice_failed(tf!(
                                 "コミットメッセージを書けませんでした: {error}",
                                 error = error
                             ));
@@ -2981,11 +3062,13 @@ impl OperonApp {
                     match result {
                         Ok(reviewed) => {
                             self.diff_ai_review.insert(project_id, reviewed);
-                            self.notice_briefly(tr("AIレビューが完了しました。"));
+                            self.notice_briefly(tr("AI レビューが完了しました。"));
                         }
                         Err(error) => {
-                            self.notice =
-                                Some(tf!("AIレビューに失敗しました: {error}", error = error));
+                            self.notice_failed(tf!(
+                                "AI レビューに失敗しました: {error}",
+                                error = error
+                            ));
                         }
                     }
                 }
@@ -3005,23 +3088,23 @@ impl OperonApp {
                             // something more useful: either the block that asks,
                             // or the sentence saying the setup is running.
                             let destination = created.destination.clone();
-                            self.notice = Some(if self.selected_project == Some(project_id) {
-                                tf!(
+                            if self.selected_project == Some(project_id) {
+                                self.notice_briefly(tf!(
                                     "worktree {p0} を {p1} から作成し、次のセッション用に選択しました。",
                                     p0 = created.branch,
                                     p1 = created.base
-                                )
+                                ));
                             } else {
-                                tf!(
+                                self.notice = Some(tf!(
                                     "worktree {p0} を {p1} から作成しました。使うにはプロジェクトを開き直してください。",
                                     p0 = created.branch,
                                     p1 = created.base
-                                )
-                            });
+                                ));
+                            }
                             self.offer_setup(project_id, &destination);
                         }
                         Err(error) => {
-                            self.notice = Some(tf!(
+                            self.notice_failed(tf!(
                                 "worktree を作成できませんでした: {error}",
                                 error = error
                             ));
@@ -3045,12 +3128,12 @@ impl OperonApp {
                             }
                             self.pending_worktree_removal = None;
                             self.worktree_cache.remove(&project_id);
-                            self.notice = Some(
-                                tr("worktree を削除しました。Git ブランチは残しています。").into(),
-                            );
+                            self.notice_briefly(tr(
+                                "worktree を削除しました。Git ブランチは残しています。",
+                            ));
                         }
                         Err(error) => {
-                            self.notice = Some(tf!(
+                            self.notice_failed(tf!(
                                 "worktree を削除できませんでした: {error}",
                                 error = error
                             ));
@@ -3081,26 +3164,39 @@ impl OperonApp {
                                     count = land.commits_merged
                                 )
                             };
-                            self.notice = Some(msg);
+                            self.notice_briefly(msg);
                         }
                         Err(error) => {
-                            self.notice = Some(tf!("マージに失敗しました: {error}", error = error));
+                            self.notice_failed(tf!("マージに失敗しました: {error}", error = error));
                         }
                     }
                 }
-                BackgroundResult::PullRequestCreated { project_id, result } => {
+                BackgroundResult::PullRequestCreated {
+                    project_id,
+                    worktree,
+                    result,
+                } => {
+                    // The sheet on screen can be another worktree's by now.
+                    let sheet = self
+                        .pending_pull_request
+                        .take_if(|sheet| sheet.worktree == worktree);
                     self.background_tasks
-                        .remove(&BackgroundKey::CreatePullRequest(project_id));
-                    self.pending_pr_modal = None;
+                        .remove(&BackgroundKey::CreatePullRequest(worktree));
                     match result {
                         Ok(url) => {
                             self.pull_request_cache.remove(&project_id);
-                            self.notice =
-                                Some(tf!("プルリクエストを作成しました: {url}", url = url));
+                            self.notice = Some(tf!("PR を作成しました: {url}", url = url));
                         }
                         Err(error) => {
-                            self.notice =
-                                Some(tf!("PRの作成に失敗しました: {error}", error = error));
+                            let error = tf!("PR の作成に失敗しました: {error}", error = error);
+                            // Kept open, so what was typed can be sent again.
+                            if let Some(mut sheet) = sheet {
+                                sheet.error = Some(error);
+                                self.pending_pull_request = Some(sheet);
+                                self.notice = None;
+                            } else {
+                                self.notice_failed(error);
+                            }
                         }
                     }
                 }
@@ -3112,8 +3208,10 @@ impl OperonApp {
                             self.cached_github_issues.insert(project_id, issues);
                         }
                         Err(error) => {
-                            self.notice =
-                                Some(tf!("Issue の取得に失敗しました: {error}", error = error));
+                            self.notice_failed(tf!(
+                                "Issue の取得に失敗しました: {error}",
+                                error = error
+                            ));
                         }
                     }
                 }
@@ -3126,7 +3224,7 @@ impl OperonApp {
                     self.refresh_agent_models();
                     if let Some(notice) = path_notice {
                         self.brief_notice = None;
-                        self.notice = Some(notice);
+                        self.notice_failed(notice);
                     } else {
                         self.notice_briefly(tr("ローカルツールの検出結果を更新しました。"));
                     }
@@ -3156,7 +3254,7 @@ impl OperonApp {
                             ));
                         }
                         Err(error) => {
-                            self.notice = Some(tf!(
+                            self.notice_failed(tf!(
                                 "復旧可能なターミナルを検索できませんでした: {error}",
                                 error = error
                             ));
@@ -3185,10 +3283,9 @@ impl OperonApp {
                                 .iter()
                                 .any(|project| project.id == project_id)
                             {
-                                self.notice = Some(
-                                    tr("復旧が完了する前に、対象のプロジェクトが削除されました。")
-                                        .into(),
-                                );
+                                self.notice_failed(tr(
+                                    "復旧が完了する前に、対象のプロジェクトが削除されました。",
+                                ));
                                 continue;
                             }
                             let previous_store = self.store.clone();
@@ -3223,30 +3320,33 @@ impl OperonApp {
                             self.orphaned_tmux_sessions
                                 .retain(|candidate| candidate.name != orphan.name);
                             self.sync_prompt_turns_from_sources(adopted_id);
-                            self.notice = Some(
-                                tr("ターミナルセッションをこのプロジェクトに復旧しました。").into(),
-                            );
+                            self.notice_briefly(tr(
+                                "ターミナルセッションをこのプロジェクトに復旧しました。",
+                            ));
                         }
                         Err(error) => {
-                            self.notice = Some(tf!(
+                            self.notice_failed(tf!(
                                 "ターミナルを復旧できませんでした: {error}",
                                 error = error
                             ));
                         }
                     }
                 }
-                BackgroundResult::SystemAction { id, action, result } => {
+                BackgroundResult::SystemAction {
+                    id,
+                    action,
+                    done,
+                    result,
+                } => {
                     self.background_tasks
                         .remove(&BackgroundKey::SystemAction(id));
                     match result {
-                        Ok(()) => self.notice_briefly(tf!("{action}: 完了", action = action)),
-                        Err(error) => {
-                            self.notice = Some(tf!(
-                                "{action}: 失敗 {error}",
-                                action = action,
-                                error = error
-                            ))
-                        }
+                        Ok(()) => self.notice_briefly(done),
+                        Err(error) => self.notice_failed(tf!(
+                            "「{action}」に失敗しました: {error}",
+                            action = action,
+                            error = error
+                        )),
                     }
                 }
                 BackgroundResult::Notification { id, result } => {
@@ -3256,8 +3356,10 @@ impl OperonApp {
                     // because it usually means notifications are switched off
                     // for scripting in System Settings.
                     if let Err(error) = result {
-                        self.notice =
-                            Some(tf!("通知を送信できませんでした: {error}", error = error));
+                        self.notice_failed(tf!(
+                            "通知を送信できませんでした: {error}",
+                            error = error
+                        ));
                     }
                 }
                 BackgroundResult::CheckpointCaptured {
@@ -3267,12 +3369,26 @@ impl OperonApp {
                 } => {
                     self.background_tasks
                         .remove(&BackgroundKey::CheckpointCapture(session_id, turn));
-                    // A list not read yet is left unread: seeding it with this
-                    // one would hide the refs already in the repository.
-                    if let (Ok(checkpoint), Some(list)) =
-                        (result, self.session_checkpoints.get_mut(&session_id))
-                    {
-                        list.push(checkpoint);
+                    let manual = self.manual_checkpoints.remove(&session_id);
+                    match result {
+                        Ok(checkpoint) => {
+                            // A list not read yet is left unread: seeding it with
+                            // this one would hide the refs already in the
+                            // repository.
+                            if let Some(list) = self.session_checkpoints.get_mut(&session_id) {
+                                list.push(checkpoint);
+                            }
+                            if manual {
+                                self.notice_briefly(tr("チェックポイントを作成しました。"));
+                            }
+                        }
+                        Err(error) if manual => {
+                            self.notice_failed(tf!(
+                                "チェックポイントを作成できませんでした: {error}",
+                                error = error
+                            ));
+                        }
+                        Err(_) => {}
                     }
                 }
                 BackgroundResult::CheckpointsLoaded { session_id, result } => {
@@ -3306,8 +3422,10 @@ impl OperonApp {
                             }
                         }
                         Err(error) => {
-                            self.notice =
-                                Some(tf!("差分をコピーできませんでした: {error}", error = error));
+                            self.notice_failed(tf!(
+                                "差分をコピーできませんでした: {error}",
+                                error = error
+                            ));
                         }
                     }
                 }
@@ -3334,11 +3452,11 @@ impl OperonApp {
                         Ok(()) => {
                             self.invalidate_project_file_views(project_id);
                             self.invalidate_project_diff_views(project_id);
-                            self.notice = Some(tr("チェックポイントを復元しました。").into());
+                            self.notice_briefly(tr("チェックポイントへロールバックしました。"));
                         }
                         Err(e) => {
-                            self.notice = Some(tf!(
-                                "チェックポイントを復元できませんでした: {error}",
+                            self.notice_failed(tf!(
+                                "チェックポイントへロールバックできませんでした: {error}",
                                 error = e
                             ));
                         }
@@ -3353,7 +3471,7 @@ impl OperonApp {
                 BackgroundResult::JobPanicked { key, message } => {
                     self.background_tasks.remove(&key);
                     self.release_panicked_job(&key, &message);
-                    self.notice = Some(tf!(
+                    self.notice_failed(tf!(
                         "バックグラウンドの処理が途中で止まりました。もう一度実行できます: {error}",
                         error = message
                     ));
@@ -3369,20 +3487,10 @@ impl OperonApp {
         let project_id = project.id;
         let path = project.path.clone();
         self.spawn_background(BackgroundKey::GitChanges(project_id), move || {
-            let result = (|| {
-                let status = git_output(&path, &["status", "--short", "--branch"])
-                    .map_err(|error| error.to_string())?;
-                let porcelain = git_output(
-                    &path,
-                    &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-                )
-                .map_err(|error| error.to_string())?;
-                Ok(GitChangesSnapshot {
-                    status,
-                    files: parse_porcelain_changed_files(&porcelain),
-                })
-            })();
-            BackgroundResult::GitChanges { project_id, result }
+            BackgroundResult::GitChanges {
+                project_id,
+                result: read_git_changes(&path),
+            }
         });
     }
 
@@ -3401,12 +3509,8 @@ impl OperonApp {
         );
         match &result {
             Ok(snapshot) => {
-                let badge_map: HashMap<String, String> = snapshot
-                    .files
-                    .iter()
-                    .map(|file| (file.path.clone(), file.status.clone()))
-                    .collect();
-                self.git_status_badge_cache.insert(project_id, badge_map);
+                self.git_status_badge_cache
+                    .insert(project_id, git_status_badges_of(snapshot));
                 self.ensure_staged_selection(project_id, &snapshot.files);
             }
             Err(_) => {
@@ -3507,7 +3611,7 @@ impl OperonApp {
                 document,
                 known: asked,
                 result: read_file_for_editing_if_changed(&root, &path, &known)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| format!("{error:#}")),
             }
         });
     }
@@ -3683,7 +3787,7 @@ impl OperonApp {
         self.spawn_background(BackgroundKey::PullRequests(project_id), move || {
             BackgroundResult::PullRequests {
                 project_id,
-                result: list_pull_requests(&path).map_err(|error| error.to_string()),
+                result: list_pull_requests(&path).map_err(|error| format!("{error:#}")),
             }
         });
     }
@@ -3850,7 +3954,7 @@ impl OperonApp {
         self.spawn_background(BackgroundKey::FileOpen(document.clone()), move || {
             BackgroundResult::FileOpened {
                 document,
-                result: read_file_for_editing(&root, &path).map_err(|error| error.to_string()),
+                result: read_file_for_editing(&root, &path).map_err(|error| format!("{error:#}")),
             }
         });
     }
@@ -3946,7 +4050,7 @@ impl OperonApp {
                 document,
                 result: save_project_file(&root, &path, &expected, &contents)
                     .map(|()| contents)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| format!("{error:#}")),
             }
         });
     }
@@ -3966,7 +4070,7 @@ impl OperonApp {
                 // The save only got here by proving the file still held what
                 // this editor read, so nothing outside it is unaccounted for.
                 open.external_change = false;
-                self.notice = Some(tf!("{p0} を保存しました。", p0 = named));
+                self.notice_briefly(tf!("{p0} を保存しました。", p0 = named));
                 // What was just written is a change git can show, so the two
                 // views of it stop agreeing the moment the save lands.
                 self.invalidate_project_file_views(document.project);
@@ -4125,12 +4229,7 @@ impl OperonApp {
         if let Some(map) = self.git_status_badge_cache.get(&project_id) {
             Cow::Borrowed(map)
         } else if let Some(Ok(snapshot)) = self.git_changes_cache.get(&project_id) {
-            let map: HashMap<String, String> = snapshot
-                .files
-                .iter()
-                .map(|file| (file.path.clone(), file.status.clone()))
-                .collect();
-            Cow::Owned(map)
+            Cow::Owned(git_status_badges_of(snapshot))
         } else {
             static EMPTY: std::sync::LazyLock<HashMap<String, String>> =
                 std::sync::LazyLock::new(HashMap::new);
@@ -4435,27 +4534,28 @@ impl OperonApp {
             if startup_relaunching {
                 relaunch.push(id);
             } else if forced_restoring {
-                forced_restore.push((id, self.store.sessions[idx].name.clone()));
+                forced_restore.push((id, self.shown_title(&self.store.sessions[idx])));
             } else if !first_look && can_auto_restore {
                 // Inside its pause: tried again when the pause is over, or
                 // past the last retry, left stopped and said so (change 326).
-                let name = self.store.sessions[idx].name.clone();
+                let name = self.shown_title(&self.store.sessions[idx]);
                 self.schedule_auto_restore(id, &name, poll_now);
             }
             if let Some(next) = next {
                 previous_store.get_or_insert_with(|| self.store.clone());
+                let name = self.shown_title(&self.store.sessions[idx]);
                 let session = &mut self.store.sessions[idx];
                 if next == SessionStatus::Exited {
                     if !reopen_shell
                         || !matches!(session.agent.as_str(), "terminal" | "existing terminal")
                     {
-                        completed.push((id, session.name.clone()));
+                        completed.push((id, name));
                     }
                     if !reopen_shell && !self.setup_sessions.contains(&id) {
                         exited_ids.push(id);
                     }
                 } else if next == SessionStatus::Failed {
-                    failed.push((id, session.name.clone()));
+                    failed.push((id, name));
                 } else if next == SessionStatus::Cancelled {
                     completed_cancellations.push(id);
                 }
@@ -4603,7 +4703,8 @@ impl OperonApp {
             let Some(session) = self.store.sessions.iter().find(|session| session.id == id) else {
                 continue;
             };
-            let body = activity_notification_body(notice, &session.name, &session.agent);
+            let body =
+                activity_notification_body(notice, &self.shown_title(session), &session.agent);
             self.note_session_activity_change(id);
             bodies.push((id, body));
         }
@@ -4653,7 +4754,7 @@ impl OperonApp {
                 self.hook_events = Some(events);
             }
             Err(error) => {
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "フック受信ソケットを開けませんでした: {error}",
                     error = error
                 ));
@@ -4666,6 +4767,12 @@ impl OperonApp {
     pub(crate) fn request_hook_apply(&mut self, enabled: bool) {
         self.hooks_enabled = enabled;
         self.hook_settings.enabled = enabled;
+        // One pass at a time. It works from the settings and accounts of its
+        // start, so what is asked for meanwhile is done by another after it.
+        if self.background_tasks.contains(&BackgroundKey::HookApply) {
+            self.hook_apply_again = true;
+            return;
+        }
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return;
         };
@@ -4678,7 +4785,7 @@ impl OperonApp {
         let desired = self.hook_settings.clone();
         self.spawn_background(BackgroundKey::HookApply, move || {
             let command_path = current_command_path();
-            let (installs, _) = apply_hooks_with_settings(
+            BackgroundResult::HooksApplied(apply_hooks_with_settings(
                 &data_file,
                 &home,
                 &socket,
@@ -4686,34 +4793,36 @@ impl OperonApp {
                 &desired,
                 &accounts,
                 command_path.as_deref(),
-            );
-            BackgroundResult::HooksApplied { installs }
+            ))
         });
     }
 
-    /// The identity the next launch of this session carries into its pane.
-    /// `None` while the mechanism is off, which is what stops the scripts from
-    /// posting at all: they exit as soon as the session variable is missing.
+    /// The identity the next launch of this session carries into its pane:
+    /// which session it is and which Operon started it, and only while the
+    /// status hooks are on, the token and the address its events go to. `None`
+    /// for a session that is not there.
     pub(crate) fn mint_hook_environment(&mut self, session_id: Uuid) -> Option<HookEnvironment> {
         // Every launch passes here, hooks on or off: a new process starts no
         // conversation until its CLI says so.
         self.awaiting_first_request.remove(&session_id);
-        if !self.hooks_enabled {
-            return None;
-        }
         let session = self
             .store
             .sessions
             .iter()
             .find(|session| session.id == session_id)?;
-        let launch_token = Uuid::new_v4().simple().to_string();
-        self.hook_launch_tokens
-            .insert(session_id, launch_token.clone());
-        // A new launch is a new turn's worth of evidence; whatever the previous
-        // process last said about this session is no longer about this process.
-        self.hook_status.remove(&session_id);
+        let mut launch_token = String::new();
+        if self.hooks_enabled {
+            launch_token = Uuid::new_v4().simple().to_string();
+            self.hook_launch_tokens
+                .insert(session_id, launch_token.clone());
+            // A new launch is a new turn's worth of evidence; whatever the
+            // previous process last said about this session is no longer about
+            // this process.
+            self.hook_status.remove(&session_id);
+        }
         Some(HookEnvironment {
             session: session.tmux_name.clone(),
+            reports: self.hooks_enabled,
             launch_token,
             endpoint: hook_endpoint_path(&self.data_file),
             socket: hook_socket_path(&self.data_file),
@@ -4840,7 +4949,7 @@ impl OperonApp {
         else {
             return;
         };
-        let body = activity_notification_body(notice, &session.name, &session.agent);
+        let body = activity_notification_body(notice, &self.shown_title(session), &session.agent);
         self.send_notification(session_id, body);
     }
 
@@ -4938,7 +5047,7 @@ impl OperonApp {
             BackgroundResult::Notification {
                 id,
                 result: send_macos_notification(APP_NAME, &body, session)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| error.root_cause().to_string()),
             }
         });
     }
@@ -4975,7 +5084,7 @@ impl OperonApp {
             return;
         };
         if session.status != SessionStatus::Queued {
-            self.notice = Some(tr("キャンセルできるのは待機中のセッションだけです。").into());
+            self.notice = Some(tr("キャンセルできるのは順番待ちのセッションだけです。").into());
             return;
         }
         session.status = SessionStatus::Cancelled;
@@ -4986,7 +5095,7 @@ impl OperonApp {
         self.record_session_ended_now(session_id, now());
         self.save_auto_cleanup_if_dirty();
         self.clear_cancelled_unread_and_close_tab(session_id);
-        self.notice = Some(tr("キュー内のセッションをキャンセルしました。").into());
+        self.notice_briefly(tr("順番待ちのセッションをキャンセルしました。"));
     }
 
     pub(crate) fn request_cli_sessions(&mut self, project: &Project, announce: bool) {
@@ -5101,7 +5210,9 @@ impl OperonApp {
         self.terminal_resize_changed_at
             .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
         self.pending_project_removal = None;
-        self.notice = Some(tr("プロジェクトの記録を削除しました。ファイルは残っています。").into());
+        self.notice_briefly(tr(
+            "プロジェクトの記録を削除しました。ファイルは残っています。",
+        ));
     }
 
     pub(crate) fn launch_session(&mut self) {
@@ -5164,7 +5275,7 @@ impl OperonApp {
             }
         };
         let Some(base_dir) = project.launch_directory() else {
-            self.notice = Some(tr("ホームフォルダが見つかりません").into());
+            self.notice_failed(tr("ホームフォルダが見つかりません。"));
             return;
         };
         let path_input = if project.has_folder() {
@@ -5281,7 +5392,7 @@ impl OperonApp {
         self.session_path_input.clear();
         self.session_path_project = None;
         if should_queue {
-            self.notice = Some(tr("依存セッションの完了までキューに入れました。").into());
+            self.notice_briefly(tr("前提のセッションが完了するまで順番待ちにしました。"));
         } else {
             self.launch_progress = Some(LaunchProgress {
                 session_id: id,
@@ -5290,9 +5401,7 @@ impl OperonApp {
                 agent: self.selected_agent.clone(),
                 agent_command: agent_command.clone(),
                 goal: user_goal.clone(),
-                started_at: Instant::now(),
                 failure: None,
-                dismissed: true,
             });
             self.start_session(id);
         }
@@ -5339,7 +5448,7 @@ impl OperonApp {
             return;
         }
         let Some(base_dir) = project.launch_directory() else {
-            self.notice = Some(tr("ホームフォルダが見つかりません").into());
+            self.notice_failed(tr("ホームフォルダが見つかりません。"));
             return;
         };
         let effective_path_input = if project.has_folder() { path_input } else { "" };
@@ -5394,9 +5503,7 @@ impl OperonApp {
             agent: "terminal".into(),
             agent_command: String::new(),
             goal: String::new(),
-            started_at: Instant::now(),
             failure: None,
-            dismissed: true,
         });
         self.select_session(id);
         self.page = Page::Sessions;
@@ -5405,7 +5512,7 @@ impl OperonApp {
             let result = (|| {
                 if !is_allowed_session_path(&project_path, &worktree_path) {
                     return Err(
-                        tr("作業ディレクトリが、このプロジェクトのメインフォルダでも Git worktree でもありません。")
+                        tr("作業フォルダが、このプロジェクトのメインフォルダでも Git worktree でもありません。")
                             .into(),
                     );
                 }
@@ -5415,7 +5522,7 @@ impl OperonApp {
                 start_empty_tmux_session(
                     &tmux_name,
                     &worktree_path,
-                    &hook_variables(hook_environment.as_ref()),
+                    &session_variables(hook_environment.as_ref(), &[]),
                 )
                     .map_err(|error| error.to_string())?;
                 Ok(git_branch(&worktree_path).ok())
@@ -5436,7 +5543,7 @@ impl OperonApp {
         match keep_approved_script(&self.data_file, script) {
             Ok(approved) => Some(setup_command(&script.path, &approved)),
             Err(error) => {
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "承認した内容を保存できなかったため実行しませんでした: {error}",
                     error = format!("{error:#}")
                 ));
@@ -5530,7 +5637,7 @@ impl OperonApp {
                 &tmux_name,
                 &wt,
                 &cmd,
-                &hook_variables(hook_environment.as_ref()),
+                &session_variables(hook_environment.as_ref(), &[]),
             )
             .map(|_| None)
             .map_err(|e| e.to_string());
@@ -5579,7 +5686,7 @@ impl OperonApp {
         }
         if worktree_has_reserved_session(&self.store.sessions, path) {
             self.notice = Some(
-                tr("この worktree を削除する前に、使用中および待機中のセッションをすべて停止・完了・キャンセルしてください。")
+                tr("この worktree を削除する前に、使用中および順番待ちのセッションをすべて停止・完了・キャンセルしてください。")
                     .into(),
             );
             return;
@@ -5644,7 +5751,7 @@ impl OperonApp {
         }
         if landing_blocked_by_session(&self.store.sessions, project.id, worktree_path) {
             self.notice = Some(
-                tr("この worktree またはメイン作業ツリーで動作中・待機中のセッションがあります。停止・完了・キャンセルしてからマージしてください。")
+                tr("この worktree またはメインの worktree で実行中・順番待ちのセッションがあります。停止・完了・キャンセルしてからマージしてください。")
                     .into(),
             );
             return;
@@ -5666,7 +5773,7 @@ impl OperonApp {
                 .map_err(|e| e.to_string());
             BackgroundResult::WorktreeLanded { project_id, result }
         });
-        self.notice = Some(tr("worktree を main にマージしています…").into());
+        self.notice = Some(tr("worktree をメインラインにマージしています…").into());
     }
 
     pub(crate) fn create_pull_request(
@@ -5677,10 +5784,8 @@ impl OperonApp {
         body: &str,
         draft: bool,
     ) {
-        if self
-            .background_tasks
-            .contains(&BackgroundKey::CreatePullRequest(project.id))
-        {
+        let key = BackgroundKey::CreatePullRequest(worktree_path.to_path_buf());
+        if self.background_tasks.contains(&key) {
             self.notice = Some(tr("PR の作成が既に実行中です。").into());
             return;
         }
@@ -5690,12 +5795,16 @@ impl OperonApp {
         let title_str = title.to_owned();
         let body_str = body.to_owned();
 
-        self.spawn_background(BackgroundKey::CreatePullRequest(project_id), move || {
+        self.spawn_background(key, move || {
             let result = git_create_pull_request(&wt_path, &title_str, &body_str, draft)
                 .map_err(|e| e.to_string());
-            BackgroundResult::PullRequestCreated { project_id, result }
+            BackgroundResult::PullRequestCreated {
+                project_id,
+                worktree: wt_path,
+                result,
+            }
         });
-        self.notice = Some(tr("プルリクエストを作成しています…").into());
+        self.notice = Some(tr("PR を作成しています…").into());
     }
 
     pub(crate) fn fetch_github_issues(&mut self, project: &Project) {
@@ -5743,6 +5852,13 @@ impl OperonApp {
                     .map_err(|e| e.to_string()),
             },
         );
+    }
+
+    /// 「手動チェックポイントを作成」. One already being taken for this turn is
+    /// the checkpoint asked for, so it is what gets reported.
+    pub(crate) fn capture_manual_checkpoint(&mut self, session_id: Uuid) {
+        self.manual_checkpoints.insert(session_id);
+        self.capture_checkpoint(session_id, tr("手動作成"));
     }
 
     pub(crate) fn restore_checkpoint(&mut self, session_id: Uuid, commit_sha: &str) {
@@ -5829,7 +5945,8 @@ impl OperonApp {
                 .iter()
                 .map(|project| (project.path.clone(), false))
                 .collect();
-            let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            let normalize =
+                |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
             let result = session_path_owner(&roots, &orphan.cwd)
                 .and_then(|owner| {
                     let owner = normalize(owner);
@@ -5839,7 +5956,7 @@ impl OperonApp {
                 })
                 .map(|project| (project.id, git_branch(&orphan.cwd).ok()))
                 .ok_or_else(|| {
-                    tr("先に、このターミナルの作業ディレクトリを含むプロジェクトを登録してください。")
+                    tr("先に、このターミナルの作業フォルダを含むプロジェクトを登録してください。")
                         .to_owned()
                 });
             BackgroundResult::OrphanAdopted { orphan, result }
@@ -5870,7 +5987,7 @@ impl OperonApp {
         });
         self.search_indexed_sessions_for(&query);
         self.notice = Some(tf!(
-            "“{query}” をローカル履歴から検索しています…",
+            "「{query}」をローカル履歴から検索しています…",
             query = query
         ));
     }
@@ -6037,7 +6154,7 @@ impl OperonApp {
         let transcript = match full_history_restore_transcript(source) {
             Ok(transcript) => transcript,
             Err(error) => {
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "この会話のローカル履歴ファイルを読めないため復元できません: {error}",
                     error = error
                 ));
@@ -6046,7 +6163,7 @@ impl OperonApp {
         };
         let Ok(destination) = full_history_restore_destination(target) else {
             self.notice = Some(
-                tr("会話全履歴の復元先として選べるのは Codex CLI・Claude Code・Antigravity CLI です。")
+                tr("会話全履歴の復元先として選べるのは Claude Code・Codex・Antigravity・OpenCode・Grok Build です。")
                     .into(),
             );
             return;
@@ -6196,7 +6313,7 @@ impl OperonApp {
         });
         if !self.persist() {
             self.store = previous_store;
-            self.notice = Some(match imported.native_session_id.as_deref() {
+            self.notice_failed(match imported.native_session_id.as_deref() {
                 Some(native_session_id) => tf!("復元先 {p0} は作成されましたが、Operon の記録に保存できませんでした。手動で {p1} を実行できます。", p0 = imported.provider.label(), p1 = imported.provider.native_resume_command(native_session_id)),
                 None => tf!("復元用 {p0} セッションは準備されましたが、Operon の記録に保存できませんでした。", p0 = imported.provider.label()),
             });
@@ -6205,7 +6322,7 @@ impl OperonApp {
         self.handoff_note_input.clear();
         let handoff_notice = match imported.reused_bundle_created_at {
             Some(created_at) => tf!(
-                "{source} の会話 {source_conversation} の Handoff バンドル（作成: {created}）を再利用し、{destination} の新規セッションを起動しています…{breakdown}",
+                "{source} の会話 {source_conversation} の Handoff バンドル（作成: {created}）を再利用し、{destination} の新しいセッションを起動しています…{breakdown}",
                 source = source.provider.label(),
                 source_conversation = source.native_id,
                 created = relative_time(created_at),
@@ -6213,7 +6330,7 @@ impl OperonApp {
                 breakdown = restore_classification_notice(&imported.classification),
             ),
             None => tf!(
-                "{source} の会話 {source_conversation} から Handoff バンドル（直近 {records} ターン）を作成し、{destination} の新規セッションを起動しています…{breakdown}",
+                "{source} の会話 {source_conversation} から Handoff バンドル（直近 {records} ターン）を作成し、{destination} の新しいセッションを起動しています…{breakdown}",
                 source = source.provider.label(),
                 source_conversation = source.native_id,
                 records = imported.imported_records,
@@ -6246,8 +6363,9 @@ impl OperonApp {
             return;
         };
         let Some(source_provider) = cli_provider_for_agent(&source.agent) else {
-            self.notice =
-                Some(tr("復元できるのは Codex・Claude・Antigravity のセッションだけです。").into());
+            self.notice = Some(
+                tr("復元できるのは Claude Code・Codex・Antigravity のセッションだけです。").into(),
+            );
             return;
         };
         let Some(project) = self
@@ -6257,8 +6375,9 @@ impl OperonApp {
             .find(|project| project.id == source.project_id)
             .cloned()
         else {
-            self.notice =
-                Some(tr("このセッションのプロジェクトは利用できなくなっています。").into());
+            self.notice_failed(tr(
+                "このセッションのプロジェクトは利用できなくなっています。",
+            ));
             return;
         };
         // Current managed Claude launches reserve this ID before the terminal
@@ -6334,7 +6453,7 @@ impl OperonApp {
             match recovered {
                 Ok(session) => session,
                 Err(error) => {
-                    self.notice = Some(tf!("{p0} の会話履歴の自動復旧に失敗しました。元の会話は変更されていません: {error}", error = error, p0 = source_provider.label()));
+                    self.notice_failed(tf!("{p0} の会話履歴の自動復旧に失敗しました。元の会話は変更されていません: {error}", error = error, p0 = source_provider.label()));
                     return;
                 }
             }
@@ -6351,7 +6470,7 @@ impl OperonApp {
                     .map(|session| session.native_id.clone())
             })
         else {
-            self.notice = Some(tf!("このセッションの {label} 会話IDを復元できませんでした。「ローカル CLI セッションを検出」から該当する {label} 会話を選んで復元してください。", label = source_provider.label()));
+            self.notice_failed(tf!("このセッションの {label} 会話 ID を復元できませんでした。「ローカル CLI セッションを検出」から該当する {label} 会話を選んで復元してください。", label = source_provider.label()));
             return;
         };
         let native_session_path = source
@@ -6370,10 +6489,9 @@ impl OperonApp {
                 )
             });
         let Some(native_session_path) = native_session_path else {
-            self.notice = Some(
-                tr("元のネイティブ会話ログが見つかりません。完全復元ではログの全記録が必要です。")
-                    .into(),
-            );
+            self.notice_failed(tr(
+                "元のネイティブ会話ログが見つかりません。完全復元ではログの全記録が必要です。",
+            ));
             return;
         };
         // Restoring the wrong conversation is indistinguishable from a restore
@@ -6394,7 +6512,7 @@ impl OperonApp {
                     Ok(Some(corrected)) => (corrected.native_id, corrected.path),
                     Ok(None) => (native_session_id, native_session_path),
                     Err(error) => {
-                        self.notice = Some(tf!("このセッションの実際の Claude 会話を特定できませんでした。元の会話は変更されていません: {error}", error = error));
+                        self.notice_failed(tf!("このセッションの実際の Claude 会話を特定できませんでした。元の会話は変更されていません: {error}", error = error));
                         return;
                     }
                 }
@@ -6425,7 +6543,7 @@ impl OperonApp {
                 provider: source_provider,
                 native_id: native_session_id.clone(),
                 id: native_session_id,
-                title: Some(session_title(&source)),
+                title: Some(self.shown_title(&source)),
                 // A terminal launched without a goal has no message of its own.
                 // Leave it unset so the restore reads the conversation's own
                 // transcript instead of carrying an empty string through.
@@ -6515,6 +6633,7 @@ impl OperonApp {
             && !self.worktree_mutation_running(project.id)
             && self.launch_input_error().is_none()
             && (!dangerous_mode || self.launch_acknowledged())
+            && self.unaccepted_arena_agent().is_none()
     }
 
     /// Why the typed arguments or the conversation ID cannot launch, if they
@@ -6659,32 +6778,22 @@ impl OperonApp {
         if self.pending_session_close != Some(session_id) {
             return;
         }
-        // Inside the selected row this sentence sits on the selection
-        // colour, where the soft brand ink measures under AA in every theme;
-        // it takes the selected secondary ink there (change 246).
         let palette = self.store.theme.palette();
-        let ink = if self.selected_session == Some(session_id) {
-            palette.selected_secondary_ink()
-        } else {
-            palette.accent_soft
-        };
-        ui.label(
-            RichText::new(tr(
-                "実行中のセッションを削除しますか？ 停止後に一覧から取り除きます。",
-            ))
-            .small()
-            .color(ink),
-        );
-        ui.horizontal(|ui| {
-            if secondary_button(ui, tr("キャンセル")).clicked() {
-                self.pending_session_close = None;
-            }
-            if secondary_button(ui, tr("削除")).clicked() {
+        match delete_question(
+            ui,
+            palette,
+            tr("実行中のセッションを削除しますか？"),
+            tr("停止後に一覧から取り除きます。"),
+            tr("削除"),
+        ) {
+            Some(true) => {
                 self.pending_session_close = None;
                 self.remove_after_close.insert(session_id);
                 self.stop_session(session_id);
             }
-        });
+            Some(false) => self.pending_session_close = None,
+            None => {}
+        }
     }
 
     pub(crate) fn dependencies_finished(&self, dependencies: &[Uuid]) -> bool {
@@ -6781,7 +6890,7 @@ impl OperonApp {
         self.renaming_session = Some(session.id);
         // Seed the editor with what the list shows, not the raw stored name:
         // a legacy record still carries the old internal wording.
-        self.rename_input = session_title(session);
+        self.rename_input = self.shown_title(session);
         self.rename_in_workspace_tab = false;
         self.rename_needs_focus = true;
     }
@@ -6857,7 +6966,7 @@ impl OperonApp {
         if should_resume_native {
             if tmux_observation(&session.tmux_name).state == TmuxState::Alive {
                 self.notice = Some(
-                    tr("古いターミナルがまだ動作しています。ネイティブ会話を再開する前に、停止してください。")
+                    tr("古いターミナルがまだ動いています。「残ったターミナルを閉じる」を実行してから、もう一度「会話 ID から再開」を選んでください。")
                         .into(),
                 );
                 return;
@@ -6904,7 +7013,7 @@ impl OperonApp {
         };
         if self.worktree_mutation_running(session.project_id) {
             self.notice = Some(if session.status == SessionStatus::Queued {
-                tr("実行中の worktree 操作が完了するまで、準備できたセッションはキューに残ります。")
+                tr("実行中の worktree 操作が完了するまで、準備できたセッションは順番待ちのままです。")
                     .into()
             } else {
                 tr("worktree 操作の完了を待ってください。").into()
@@ -6983,9 +7092,7 @@ impl OperonApp {
             .as_mut()
             .filter(|p| p.session_id == session_id)
         {
-            progress.started_at = Instant::now();
             progress.failure = None;
-            progress.dismissed = true;
         } else {
             let project_name = self
                 .store
@@ -7004,9 +7111,7 @@ impl OperonApp {
                 agent: session.agent.clone(),
                 agent_command: session.agent_command.clone(),
                 goal: session.goal.clone(),
-                started_at: Instant::now(),
                 failure: None,
-                dismissed: true,
             });
         }
         if focus == LaunchFocus::Bring {
@@ -7060,9 +7165,8 @@ impl OperonApp {
             return;
         };
         if session.status != SessionStatus::Active {
-            self.notice = Some(
-                tr("停止できるのは、実行中またはキャンセル保留中のセッションだけです。").into(),
-            );
+            self.notice =
+                Some(tr("停止できるのは、実行中または停止保留中のセッションだけです。").into());
             return;
         }
         if self
@@ -7184,24 +7288,22 @@ impl OperonApp {
                 self.durability_warning = None;
             } else {
                 self.store_retry_pending = true;
-                self.durability_warning = Some(tf!("キャンセル指示の復旧コピーは 1 つ保存されましたが、複製の修復が必要です。停止しても安全です。Operon が自動的に再試行します。{write_details}", write_details = write_details));
+                self.durability_warning = Some(tf!("停止指示の復旧コピーは 1 つ保存されましたが、複製の修復が必要です。停止しても安全です。Operon が自動的に再試行します。{write_details}", write_details = write_details));
             }
             return true;
         }
 
         if recovery_was_committed {
             self.store_retry_pending = true;
-            self.durability_warning = Some(tf!("キャンセル指示は書き込まれましたが、どちらの復旧コピーもディスクへの保存を確認できていません。Operon が自動的に再試行し、tmux は動作したままになります。{write_details}", write_details = write_details));
-            self.notice = Some(
-                tr("キャンセル復旧の情報を保存できたか確認できていないため、tmux は変更していません。Operon を開いたままにし、警告が消えてからもう一度「停止」を選んでください。")
-                    .into(),
-            );
+            self.durability_warning = Some(tf!("停止指示は書き込まれましたが、どちらの復旧コピーもディスクへの保存を確認できていません。Operon が自動的に再試行し、tmux は動作したままになります。{write_details}", write_details = write_details));
+            self.notice_failed(
+                tr("停止復旧の情報を保存できたか確認できていないため、tmux は変更していません。Operon を開いたままにし、警告が消えてからもう一度「停止」を選んでください。"));
             return false;
         }
 
         self.store = previous_store;
-        self.notice = Some(tf!(
-            "キャンセル指示を保存できなかったため、tmux は変更していません: {write_details}",
+        self.notice_failed(tf!(
+            "停止指示を保存できなかったため、tmux は変更していません: {write_details}",
             write_details = write_details
         ));
         false
@@ -7238,7 +7340,7 @@ impl OperonApp {
         self.spawn_background(BackgroundKey::TerminalClose(session_id), move || {
             let result = match tmux_observation(&tmux_name).state {
                 TmuxState::Alive if !stop_running_terminal => Err(tr(
-                    "そのターミナルはまだ実行中です。代わりに「停止」を使ってください。",
+                    "そのターミナルはまだ実行中です。ターミナルを開いて終了してから、もう一度閉じてください。",
                 )
                 .into()),
                 TmuxState::Alive | TmuxState::Dead => {
@@ -7276,7 +7378,7 @@ impl OperonApp {
         }
         let dependent_count = queued_dependency_count(&self.store.sessions, session_id);
         if dependent_count > 0 {
-            self.notice = Some(tf!("このセッションに依存している待機中のセッションが {dependent_count} 件あります。先にそれらを開始または削除してください。", dependent_count = dependent_count));
+            self.notice = Some(tf!("このセッションに依存している順番待ちのセッションが {dependent_count} 件あります。先にそれらを開始または削除してください。", dependent_count = dependent_count));
             return;
         }
         let previous_store = self.store.clone();
@@ -7289,8 +7391,9 @@ impl OperonApp {
         }
         self.cleanup_removed_session_state(session_id);
         self.save_auto_cleanup_if_dirty();
-        self.notice =
-            Some(tr("セッションの記録を削除しました。ファイルと worktree は残っています。").into());
+        self.notice_briefly(tr(
+            "セッションの記録を削除しました。ファイルと worktree は残っています。",
+        ));
     }
 
     pub(crate) fn cleanup_removed_session_state(&mut self, session_id: Uuid) {
@@ -7456,10 +7559,10 @@ impl eframe::App for OperonApp {
         // of its own, so they belong here rather than in `logic`.
         self.handle_terminal_search_keys(ctx);
         self.handle_app_shortcuts(ctx);
-        if self.command_palette_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            self.close_command_palette();
-        } else if self.usage_popover_open && ctx.input(|input| input.key_pressed(egui::Key::Escape))
-        {
+        // Taken here, before a terminal draws: the popover does not hold the
+        // keyboard, so the agent would read the Esc that closes it as well. A
+        // dialog that opened over it closes it by itself (`ui_dialogs`).
+        if self.usage_popover_open && !self.dialog_is_open() && take_escape(ctx) {
             self.usage_popover_open = false;
         }
         // The pane drawn last frame; this frame's panes name it again.
@@ -7488,7 +7591,7 @@ impl eframe::App for OperonApp {
                 egui::Order::Foreground,
                 egui::Id::unique("folder-drop-overlay"),
             ));
-            painter.rect_filled(rect, 8.0, palette.scrim);
+            painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_WINDOW), palette.scrim);
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -7503,24 +7606,12 @@ impl eframe::App for OperonApp {
                     tr("フォルダをドロップしてプロジェクトを追加")
                 },
                 egui::FontId::proportional(20.0),
-                palette.accent_soft,
+                palette.on_scrim,
             );
         }
         self.ui_brief_notice_toast(ctx, palette);
         self.ui_account_usage_popover(ctx, palette);
-        self.ui_command_palette(ctx);
-        self.ui_launch_sheet(ctx);
-        self.ui_folder_picker(ctx);
-        self.ui_pathless_project_sheet(ctx);
-        self.ui_broadcast_sheet(ctx);
-        self.ui_idle_stop_sheet(ctx);
-        self.ui_appearance_picker(ctx);
-        self.ui_restore_modal(ctx);
-        self.ui_launch_modal(ctx);
-        self.ui_land_worktree_modal(ctx, palette);
-        self.ui_create_pr_modal(ctx, palette);
-        self.ui_run_script_modal(ctx, palette);
-        self.ui_port_stop_modal(ctx, palette);
+        self.ui_dialogs(ctx, palette);
         self.sync_visible_sessions_and_streams(focused);
     }
 
@@ -7585,33 +7676,18 @@ impl OperonApp {
                         // terminals.
                         if !self.page.has_session_column() {
                             if let Some(warning) = self.durability_warning.as_deref() {
-                                banner(ui, palette, ICON_ATTENTION, palette.warning, |ui| {
-                                    ui.label(RichText::new(warning).size(13.5).color(palette.text));
-                                });
+                                banner(ui, palette, ICON_ATTENTION, palette.warning, warning);
                                 ui.add_space(SPACE_SM);
                             }
                             // A brief notice is a toast, drawn over the window's
                             // corner after the page, and takes no row here.
                             let brief = notice_is_brief(&self.notice, &self.brief_notice);
                             let mut dismissed = false;
+                            let (icon, tone) = self.notice_tone(palette);
                             if let Some(notice) = self.notice.as_deref().filter(|_| !brief) {
-                                banner(ui, palette, ICON_NOTICE, palette.info, |ui| {
-                                    ui.label(RichText::new(notice).size(13.5).color(palette.text));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if small_icon_button(
-                                                ui,
-                                                palette,
-                                                ICON_CLOSE,
-                                                tr("この通知を閉じる"),
-                                            )
-                                            .clicked()
-                                            {
-                                                dismissed = true;
-                                            }
-                                        },
-                                    );
+                                dismissed = banner_frame(ui, palette, tone, |ui| {
+                                    let close = Some(tr("この通知を閉じる"));
+                                    notice_row(ui, palette, icon, tone, notice, true, close)
                                 });
                                 ui.add_space(SPACE_SM);
                             }
@@ -7629,7 +7705,12 @@ impl OperonApp {
                         } else if full_width {
                             self.ui_terminal_workspace(ui);
                         } else {
+                            // Home, and each settings section, scrolls by
+                            // itself: one is not opened where another was left.
+                            let shown =
+                                (self.page == Page::Settings).then_some(self.settings_section);
                             egui::ScrollArea::vertical()
+                                .id_salt(("page", shown))
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
@@ -7682,10 +7763,16 @@ pub(crate) fn notice_is_brief(notice: &Option<String>, brief: &Option<(String, I
     matches!((notice, brief), (Some(shown), Some((text, _))) if shown == text)
 }
 
-/// Whether the session header's verb keeps its red hover wash. Only the stop of
-/// a running session whose agent is idle gives it up: nothing is being
-/// interrupted. 「停止中…」 and a resume that carries a dangerous launch flag
-/// keep theirs, because their red is the warning.
+/// Whether the notice on screen is the last thing that did not work, told the
+/// way `notice_is_brief` tells its own: what replaced it is not.
+pub(crate) fn notice_is_failure(notice: &Option<String>, failed: &Option<String>) -> bool {
+    matches!((notice, failed), (Some(shown), Some(text)) if shown == text)
+}
+
+/// Whether a session's verb is drawn in red. Only the stop of a running session
+/// whose agent is idle is not: nothing is being interrupted. 「停止中…」 and a
+/// resume that carries a dangerous launch flag are, because their red is the
+/// warning.
 pub(crate) fn verb_is_loud(
     verb: &SessionVerb,
     status: &SessionStatus,
@@ -7727,7 +7814,7 @@ pub(crate) fn session_verb(session: &Session, cancellation_pending: bool) -> Opt
         SessionStatus::Queued => Some(SessionVerb {
             icon: ICON_START,
             label: tr("今すぐ開始"),
-            hint: tr("待機中のセッションを今開始します").into(),
+            hint: tr("順番待ちのセッションを今開始します").into(),
             danger: false,
             action: SessionVerbAction::Start,
         }),
@@ -7808,7 +7895,7 @@ pub(crate) fn resolve_session_path(project_path: &Path, input: &str) -> UiResult
         PathBuf::from(input.trim())
     };
     if !candidate.is_dir() {
-        return Err(tr("選択した作業ディレクトリが存在しません。").into());
+        return Err(tr("選択した作業フォルダが存在しません。").into());
     }
     Ok(candidate.canonicalize().unwrap_or(candidate))
 }
@@ -7829,7 +7916,7 @@ pub(crate) fn resolve_selected_session_path(
 ) -> UiResult<PathBuf> {
     if !input.trim().is_empty() && selected_for_project != Some(project_id) {
         return Err(
-            tr("その作業ディレクトリは別のプロジェクト用に選択されています。worktree を選び直してください。")
+            tr("その作業フォルダは別のプロジェクト用に選択されています。worktree を選び直してください。")
                 .into(),
         );
     }
@@ -7916,9 +8003,9 @@ pub(crate) struct OpenDocument {
     pub(crate) viewer: Option<Arc<ViewerRows>>,
 }
 
-/// What an agent CLI or terminal launch is doing while it prepares in the background.
-/// Present on screen as `ui_launch_modal` until the launch finishes, errors, or is
-/// dismissed to run in the background.
+/// What an agent CLI or terminal was launched with, kept until it runs. The
+/// terminal it opened shows it starting; only a launch that did not start is
+/// spelled out over it, by `ui_launch_modal`.
 #[derive(Debug, Clone)]
 pub(crate) struct LaunchProgress {
     pub(crate) session_id: Uuid,
@@ -7927,22 +8014,7 @@ pub(crate) struct LaunchProgress {
     pub(crate) agent: String,
     pub(crate) agent_command: String,
     pub(crate) goal: String,
-    pub(crate) started_at: Instant,
     pub(crate) failure: Option<String>,
-    pub(crate) dismissed: bool,
-}
-
-pub(crate) fn launch_progress_title(progress: &LaunchProgress) -> String {
-    if progress.failure.is_some() {
-        tr("セッションの起動に失敗しました").into()
-    } else if progress.agent == "terminal" {
-        tr("ターミナルを起動しています…").into()
-    } else {
-        tf!(
-            "{agent} セッションを起動しています…",
-            agent = agent_choice_copy(&progress.agent).0
-        )
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8121,7 +8193,7 @@ impl GitView {
 }
 
 /// The settings page's six sections, in the order its left list draws them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsSection {
     Appearance,
     Agents,
@@ -8158,8 +8230,8 @@ impl SettingsSection {
             Self::Appearance => tr("テーマ、フォント、表示言語"),
             Self::Agents => tr("起動に必要なツールと、状態の検知方法"),
             Self::Notifications => tr("セッションの状態が変わったときの通知"),
-            Self::Data => tr("この Mac に保存されるデータと、失われた端末の復旧"),
-            Self::Keys => tr("ショートカットの一覧。変更はファイルで行います"),
+            Self::Data => tr("この Mac に保存されるデータと、失われたターミナルの復旧"),
+            Self::Keys => tr("ファイルで変更できるショートカットの一覧"),
             Self::Remote => tr("モバイルからの安全な E2EE リモートアクセス"),
         }
     }
@@ -8193,7 +8265,7 @@ impl ProjectTab {
         match self {
             Self::Overview => tr("概要"),
             Self::Git => tr("変更"),
-            Self::Worktrees => "worktree",
+            Self::Worktrees => tr("worktree"),
             Self::PullRequests => "PR",
             Self::Files => tr("ファイル"),
             Self::AgentSettings => tr("エージェント設定"),
@@ -8243,7 +8315,7 @@ impl OperonApp {
 }
 
 impl OperonApp {
-    /// The choices made inside 「3. 詳しい設定（任意）」, in the order that
+    /// The choices made inside 「詳しい設定（任意）」, in the order that
     /// section draws them, each already translated.
     ///
     /// Only what differs from the default. A header that listed its defaults
@@ -8335,8 +8407,8 @@ impl OperonApp {
     }
 
     /// Put the keymap where a person can edit it: write the defaults if there
-    /// is nothing there, then open the folder. Never overwrites a file — the
-    /// keymap is theirs once it exists.
+    /// is nothing there, then show the file in Finder. Never overwrites a file —
+    /// the keymap is theirs once it exists.
     ///
     /// The write happens on a click rather than in the frame's own work, and it
     /// is one small file. It is still the only `fs` call reachable from a
@@ -8345,19 +8417,17 @@ impl OperonApp {
         let path = keymap_path();
         match write_default_keymap() {
             Ok(created) => {
-                let folder = path
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| path.clone());
-                self.request_system_action(tr("Finder で表示"), move || reveal_path(&folder));
-                self.notice = Some(if created {
-                    tr("キー割り当てファイルを作成しました。").into()
+                let done = if created {
+                    tr("キー割り当てファイルを作成しました。")
                 } else {
-                    tr("キー割り当てファイルの場所を開きました。").into()
+                    tr("キー割り当てファイルの場所を開きました。")
+                };
+                self.request_system_action_saying(tr("Finder で表示"), done, move || {
+                    reveal_path(&path)
                 });
             }
             Err(error) => {
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "キー割り当てファイルを作成できませんでした: {error}",
                     error = error
                 ));
@@ -8399,7 +8469,7 @@ impl OperonApp {
             .collect::<Vec<_>>();
         self.accounts.prune(&live);
         if let Err(error) = save_agent_accounts(&self.data_file, &self.accounts) {
-            self.notice = Some(tf!(
+            self.notice_failed(tf!(
                 "アカウントの記録を保存できませんでした: {error}",
                 error = error
             ));
@@ -8411,279 +8481,6 @@ impl OperonApp {
         self.command_search.clear();
         self.command_selection = 0;
         self.palette_cache.invalidate();
-    }
-}
-
-impl OperonApp {
-    /// The restore window: the only job in this app a person waits on.
-    ///
-    /// Every other background task finishes inside a frame or two and reports
-    /// into the notice banner. A full-history restore does not — it reads a
-    /// whole conversation and writes it back out in another CLI's format — and
-    /// a one-line banner asking somebody to wait is a line they will scroll
-    /// past. So this takes the window the way ⌘K does, and answers the three
-    /// things people ask of a restore: which conversation is being read, where
-    /// it is going, and whether it is costing anything.
-    ///
-    /// Dismissing it closes the window and nothing else. The import is a
-    /// background thread either way, and its result still arrives in the
-    /// banner — so the button says that rather than pretending to cancel.
-    pub(crate) fn ui_restore_modal(&mut self, ctx: &egui::Context) {
-        let Some(progress) = self.restore_progress.clone() else {
-            return;
-        };
-        let palette = self.store.theme.palette();
-        let screen = ctx.content_rect();
-        let mut dismissed = false;
-        // The veil, sensing clicks so the page behind it is genuinely out of
-        // reach. Unlike the palette's, a click on it does not close anything:
-        // a stray click should not end a wait a person meant to sit through.
-        egui::Area::new(egui::Id::unique("restore-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, palette.scrim);
-            });
-        if !self.command_palette_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            dismissed = true;
-        }
-        egui::Area::new(egui::Id::unique("restore-modal"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(
-                screen.center().x - 260.0,
-                screen.top() + screen.height() * 0.22,
-            ))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_WINDOW))
-                    .inner_margin(egui::Margin::same(18))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_width(520.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = SPACE_SM;
-                            ui.add(egui::Spinner::new().size(15.0).color(palette.accent));
-                            ui.label(
-                                RichText::new(restore_progress_title(&progress))
-                                    .size(15.0)
-                                    .strong()
-                                    .color(palette.text_strong),
-                            );
-                        });
-                        ui.add_space(SPACE_SM);
-                        // The conversation by name, because a project can hold
-                        // several that opened with the same request and the ID
-                        // is the only thing that tells them apart.
-                        plumbing_row(
-                            ui,
-                            palette,
-                            tr("復元元の会話 ID"),
-                            &progress.source_conversation,
-                        );
-                        plumbing_row(ui, palette, tr("復元先"), progress.destination.label());
-                        ui.add_space(SPACE_SM);
-                        ui.label(
-                            RichText::new(tr("復元元の最後の依頼"))
-                                .size(11.5)
-                                .color(palette.text_faint),
-                        );
-                        ui.label(
-                            RichText::new(truncate_chars(&progress.last_user_message, 220))
-                                .size(12.5)
-                                .color(palette.text),
-                        );
-                        ui.add_space(SPACE_MD);
-                        hairline(ui, palette);
-                        ui.add_space(SPACE_SM);
-                        // Two rows, not one: the sentence and the button used to
-                        // share a horizontal layout and overlapped at this
-                        // width. `restore_progress_footer` owns that geometry
-                        // and is the only place it is written.
-                        let (_status, action) = restore_progress_footer(
-                            ui,
-                            palette,
-                            progress.started_at.elapsed().as_secs(),
-                        );
-                        if action
-                            .on_hover_text(tr(
-                                "この表示だけ閉じます。復元は続き、結果は通知に出ます。",
-                            ))
-                            .clicked()
-                        {
-                            dismissed = true;
-                        }
-                    });
-            });
-        if dismissed {
-            self.restore_progress = None;
-        }
-    }
-
-    /// The modal tracking active CLI agent or terminal launch progress.
-    ///
-    /// Presents the target folder path, the executing CLI command and model,
-    /// an animated spinner, and real-time elapsed seconds. When the launch fails,
-    /// it transitions to a clear diagnostic error card with recovery options.
-    /// Dismissing the modal allows the launch to continue in the background.
-    pub(crate) fn ui_launch_modal(&mut self, ctx: &egui::Context) {
-        let Some(progress) = self.launch_progress.clone() else {
-            return;
-        };
-        if progress.dismissed {
-            return;
-        }
-        let palette = self.store.theme.palette();
-        let screen = ctx.content_rect();
-        let mut close_modal = false;
-        let mut dismiss_to_background = false;
-        let mut retry_session = false;
-        let mut open_settings = false;
-
-        egui::Area::new(egui::Id::unique("launch-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, palette.scrim);
-            });
-
-        if !self.command_palette_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            if progress.failure.is_some() {
-                close_modal = true;
-            } else {
-                dismiss_to_background = true;
-            }
-        }
-
-        egui::Area::new(egui::Id::unique("launch-modal"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(
-                screen.center().x - 260.0,
-                screen.top() + screen.height() * 0.20,
-            ))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_WINDOW))
-                    .inner_margin(egui::Margin::same(18))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_width(520.0);
-                        let is_failure = progress.failure.is_some();
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = SPACE_SM;
-                            if is_failure {
-                                ui.label(
-                                    RichText::new(ICON_ATTENTION)
-                                        .size(16.0)
-                                        .color(palette.danger),
-                                );
-                            } else {
-                                ui.add(egui::Spinner::new().size(15.0).color(palette.accent));
-                            }
-                            ui.label(
-                                RichText::new(launch_progress_title(&progress))
-                                    .size(15.0)
-                                    .strong()
-                                    .color(if is_failure {
-                                        palette.danger
-                                    } else {
-                                        palette.text_strong
-                                    }),
-                            );
-                        });
-                        ui.add_space(SPACE_SM);
-
-                        let folder_display = friendly_path(&progress.worktree_path);
-                        plumbing_row(ui, palette, tr("作業フォルダ"), &folder_display);
-                        if !progress.project_name.is_empty() {
-                            plumbing_row(ui, palette, tr("プロジェクト"), &progress.project_name);
-                        }
-                        if progress.agent != "terminal" {
-                            let agent_label = agent_choice_copy(&progress.agent).0;
-                            plumbing_row(ui, palette, tr("エージェント"), agent_label);
-                        }
-                        if !progress.agent_command.is_empty() {
-                            plumbing_row(ui, palette, tr("起動コマンド"), &progress.agent_command);
-                        }
-
-                        if !progress.goal.trim().is_empty() {
-                            ui.add_space(SPACE_SM);
-                            ui.label(
-                                RichText::new(tr("依頼内容"))
-                                    .size(11.5)
-                                    .color(palette.text_faint),
-                            );
-                            ui.label(
-                                RichText::new(truncate_chars(&progress.goal, 200))
-                                    .size(12.5)
-                                    .color(palette.text),
-                            );
-                        }
-
-                        ui.add_space(SPACE_MD);
-                        hairline(ui, palette);
-                        ui.add_space(SPACE_SM);
-
-                        if let Some(error) = &progress.failure {
-                            ui.label(
-                                RichText::new(error)
-                                    .size(12.5)
-                                    .color(palette.danger),
-                            );
-                            ui.add_space(SPACE_MD);
-                            ui.horizontal(|ui| {
-                                if ui.button(tr("閉じる")).clicked() {
-                                    close_modal = true;
-                                }
-                                if ui.button(tr("再試行")).clicked() {
-                                    retry_session = true;
-                                }
-                                if (error.contains("tmux") || error.contains("PATH"))
-                                    && ui.button(tr("設定を開く")).clicked()
-                                {
-                                    open_settings = true;
-                                }
-                            });
-                        } else {
-                            let (_status, action) = launch_progress_footer(
-                                ui,
-                                palette,
-                                progress.started_at.elapsed().as_secs(),
-                            );
-                            if action
-                                .on_hover_text(tr(
-                                    "この表示だけ閉じます。起動はバックグラウンドで続き、完了するとターミナルが開きます。",
-                                ))
-                                .clicked()
-                            {
-                                dismiss_to_background = true;
-                            }
-                        }
-                    });
-            });
-
-        if dismiss_to_background {
-            if let Some(p) = self.launch_progress.as_mut() {
-                p.dismissed = true;
-            }
-        }
-        if close_modal {
-            self.launch_progress = None;
-        }
-        if open_settings {
-            self.launch_progress = None;
-            self.open_settings(SettingsSection::Agents);
-        }
-        if retry_session {
-            let session_id = progress.session_id;
-            self.launch_progress = None;
-            self.start_session(session_id);
-        }
     }
 }
 
@@ -8715,6 +8512,9 @@ pub(crate) enum PaletteScore {
     Anywhere,
 }
 
+/// One row of the ⌘K palette. The group is what the row is filed under and is
+/// searched along with the label, so typing a project's name finds it whether
+/// the person was thinking "project" or thinking of the name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaletteEntry {
     pub(crate) kind: PaletteKind,
@@ -8835,7 +8635,7 @@ impl OperonApp {
                 return;
             }
             SetupRunDecision::Unreadable => {
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "{p0} を読み直せませんでした。実行していません。",
                     p0 = SETUP_SCRIPT_RELATIVE_PATH
                 ));
@@ -8845,7 +8645,7 @@ impl OperonApp {
         if pending.remember {
             approve_setup(&mut self.setup_trust, pending.project, &script.digest);
             if let Err(error) = save_setup_trust(&self.data_file, &self.setup_trust) {
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "この内容を今後許可する設定を保存できませんでした: {error}",
                     error = error
                 ));
@@ -8912,7 +8712,7 @@ impl OperonApp {
                     &tmux_name,
                     &worktree,
                     &command,
-                    &hook_variables(hook_environment.as_ref()),
+                    &session_variables(hook_environment.as_ref(), &[]),
                 )
                 .map_err(|error| error.to_string())?;
                 Ok(git_branch(&worktree).ok())
@@ -8931,43 +8731,35 @@ impl OperonApp {
         let Some(pending) = self.pending_setup.clone() else {
             return;
         };
-        ui.add_space(10.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.add_space(SPACE_SM);
+        card_frame(palette).show(ui, |ui| {
             ui.label(
                 RichText::new(tr("このリポジトリのセットアップを実行しますか？"))
                     .strong()
-                    .color(palette.accent_soft),
+                    .color(palette.text_strong),
             );
             ui.label(tf!(
                 "{p0} はリポジトリに入っているシェルスクリプトです。専用のセッションで実行され、途中で止められます。",
                 p0 = SETUP_SCRIPT_RELATIVE_PATH
             ));
-            ui.add_space(6.0);
-            for line in &pending.script.preview {
-                ui.monospace(line);
-            }
-            if pending.script.total_lines > pending.script.preview.len() {
-                ui.label(
-                    RichText::new(tf!("… 全 {p0} 行", p0 = pending.script.total_lines))
-                        .small()
-                        .color(palette.text_muted),
-                );
-            }
-            ui.add_space(6.0);
+            ui.add_space(SPACE_XS);
+            script_preview(ui, palette, &pending.script);
+            ui.add_space(SPACE_XS);
             let mut remember = pending.remember;
-            if ui
-                .checkbox(&mut remember, tr("内容が変わるまで、今後は確認しない"))
+            if choice_mark(ui, palette, |ui| ui
+                .checkbox(&mut remember, tr("内容が変わるまで、今後は確認しない")))
                 .changed()
             {
                 if let Some(pending) = self.pending_setup.as_mut() {
                     pending.remember = remember;
                 }
             }
+            ui.add_space(SPACE_XS);
             ui.horizontal(|ui| {
-                if ui.button(tr("実行しない")).clicked() {
+                if secondary_button(ui, tr("実行しない")).clicked() {
                     self.pending_setup = None;
                 }
-                if ui.button(tr("実行する")).clicked() {
+                if icon_text_button(ui, ICON_START, tr("実行する")).clicked() {
                     self.accept_pending_setup();
                 }
             });
@@ -8989,10 +8781,7 @@ impl OperonApp {
             comments: self.diff_annotations.comments.clone(),
         };
         if let Err(error) = save_diff_comments(&self.data_file, &store) {
-            self.notice = Some(tf!(
-                "コメントを保存できませんでした: {error}",
-                error = error
-            ));
+            self.notice_failed(tf!("メモを保存できませんでした: {error}", error = error));
         }
     }
 
@@ -9033,13 +8822,13 @@ impl OperonApp {
         }
         let annotated = self.annotated_diff_comments(project, true);
         if annotated.is_empty() {
-            self.notice = Some(tr("送信する未解決のコメントがありません。").into());
+            self.notice = Some(tr("送信する未解決のメモがありません。").into());
             return;
         }
         let message = diff_comment_message(&annotated);
         if message.len() > DIFF_COMMENT_MESSAGE_MAX_BYTES {
             self.notice = Some(tf!(
-                "コメントが大きすぎて一度に送れません（{p0} 件、上限 {p1} バイト）。分けて送ってください。",
+                "メモが大きすぎて一度に送れません（{p0} 件、上限 {p1} バイト）。分けて送ってください。",
                 p0 = annotated.len(),
                 p1 = DIFF_COMMENT_MESSAGE_MAX_BYTES
             ));
@@ -9090,8 +8879,19 @@ impl OperonApp {
         }
         let markdown = format_diff_comments_markdown(&annotated);
         ctx.copy_text(markdown);
-        self.notice =
-            Some(tr("レビューメモを Markdown 形式でクリップボードにコピーしました。").into());
+        self.notice_briefly(tr(
+            "レビューメモを Markdown 形式でクリップボードにコピーしました。",
+        ));
+    }
+
+    /// How tall the footer under the review pane drew last, for the pane above
+    /// to leave it: one row or several, and a question while it asks one.
+    pub(crate) fn diff_comment_footer_height(&self, ui: &egui::Ui, project: Uuid) -> f32 {
+        if self.diff_annotations.count(project) == 0 {
+            return 0.0;
+        }
+        let drawn = ui.data(|data| data.get_temp(diff_comment_footer_id(ui)));
+        drawn.unwrap_or(CONTROL_HEIGHT + 2.0 * SPACE_SM)
     }
 
     /// The footer under the review pane. Not drawn when there is nothing to
@@ -9104,55 +8904,115 @@ impl OperonApp {
     ) {
         let total = self.diff_annotations.count(project);
         if total == 0 {
+            // The last note was taken away under the question, which would come
+            // back unasked with the next note.
+            if self.diff_annotations.confirm_clear == Some(project) {
+                self.diff_annotations.confirm_clear = None;
+            }
             return;
         }
         let unresolved = self.diff_annotations.count_unresolved(project);
         let sent = self.diff_annotations.count_sent(project);
         let resolved = self.diff_annotations.count_resolved(project);
+        let count_text = if resolved > 0 || sent > 0 {
+            tf!(
+                "{ICON_COMMENT} {p0} 件（未解決 {p1}、送信済 {p2}、解決済 {p3}）",
+                ICON_COMMENT = ICON_COMMENT,
+                p0 = total,
+                p1 = unresolved,
+                p2 = sent,
+                p3 = resolved
+            )
+        } else {
+            tf!(
+                "{ICON_COMMENT} {p0} 件",
+                ICON_COMMENT = ICON_COMMENT,
+                p0 = total
+            )
+        };
+        let (send, copy, clear_resolved, clear_all) = (
+            tr("セッションにまとめて送る"),
+            tr("Markdown をコピー"),
+            tr("解決済みを消去"),
+            tr("すべて消す…"),
+        );
+        let mut offered = vec![send, copy];
+        if resolved > 0 {
+            offered.push(clear_resolved);
+        }
+        offered.push(clear_all);
 
-        ui.separator();
-        ui.horizontal(|ui| {
-            let count_text = if resolved > 0 || sent > 0 {
-                tf!(
-                    "{ICON_COMMENT} {p0} 件（未解決 {p1}、送信済 {p2}、解決済 {p3}）",
-                    ICON_COMMENT = ICON_COMMENT,
-                    p0 = total,
-                    p1 = unresolved,
-                    p2 = sent,
-                    p3 = resolved
-                )
-            } else {
-                tf!(
-                    "{ICON_COMMENT} {p0} 件",
-                    ICON_COMMENT = ICON_COMMENT,
-                    p0 = total
-                )
-            };
+        let top = ui.min_rect().bottom();
+        hairline(ui, palette);
+        let count = |ui: &mut egui::Ui| {
             ui.label(
-                RichText::new(count_text)
+                RichText::new(&count_text)
                     .size(12.5)
                     .color(palette.text_muted),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(tr("セッションにまとめて送る")).clicked() {
-                    self.send_diff_comments(project);
-                }
-                if ui.button(tr("Markdownをコピー")).clicked() {
-                    self.copy_diff_comments_markdown(project, ui.ctx());
-                }
-                if resolved > 0 && ui.button(tr("解決済みを消去")).clicked() {
-                    self.diff_annotations.clear_resolved(project);
-                    self.diff_comments_dirty = true;
-                    self.persist_diff_comments();
-                }
-                if ui.button(tr("すべて消す")).clicked() {
-                    self.diff_annotations.clear_project(project);
-                    self.diff_comments_dirty = true;
-                    self.persist_diff_comments();
-                }
-            });
-        });
+        };
+        let press = |ui: &mut egui::Ui| {
+            offered.iter().fold(None, |pressed, label| {
+                let button = if [clear_resolved, clear_all].contains(label) {
+                    danger_button(ui, palette, label)
+                } else {
+                    secondary_button(ui, *label)
+                };
+                pressed.or(button.clicked().then_some(*label))
+            })
+        };
+        // Measured first: from the right end the buttons ran on over the count
+        // in a side panel (change 430).
+        let around = 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+        let buttons: f32 = offered
+            .iter()
+            .map(|label| text_width(ui, label, 13.5) + around)
+            .sum();
+        let pressed = if text_width(ui, &count_text, 12.5) + buttons <= ui.available_width() {
+            title_row(ui, press, count)
+        } else {
+            count(ui);
+            ui.horizontal_wrapped(press).inner
+        };
+        if pressed == Some(send) {
+            self.send_diff_comments(project);
+        } else if pressed == Some(copy) {
+            self.copy_diff_comments_markdown(project, ui.ctx());
+        } else if pressed == Some(clear_resolved) {
+            self.diff_annotations.clear_resolved(project);
+            self.diff_comments_dirty = true;
+            self.persist_diff_comments();
+        } else if pressed == Some(clear_all) {
+            self.diff_annotations.confirm_clear = Some(project);
+        }
+        if self.diff_annotations.confirm_clear == Some(project) {
+            let answer = delete_question(
+                ui,
+                palette,
+                tr("このプロジェクトのメモをすべて消しますか？"),
+                &tf!("{p0} 件のメモを消します。元に戻せません。", p0 = total),
+                tr("すべて消す"),
+            );
+            if answer.is_some() {
+                self.diff_annotations.confirm_clear = None;
+            }
+            if answer == Some(true) {
+                self.diff_annotations.clear_project(project);
+                self.diff_comments_dirty = true;
+                self.persist_diff_comments();
+            }
+        }
+        let drawn = ui.min_rect().bottom() - top;
+        let id = diff_comment_footer_id(ui);
+        if ui.data(|data| data.get_temp(id)) != Some(drawn) {
+            ui.data_mut(|data| data.insert_temp(id, drawn));
+            ui.ctx().request_repaint();
+        }
     }
+}
+
+fn diff_comment_footer_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("diff-comment-footer")
 }
 
 /// Choosing what goes in, saying what it was, and sending it.
@@ -9343,7 +9203,7 @@ impl OperonApp {
             .background_tasks
             .contains(&BackgroundKey::AiDiffReview(project.id))
         {
-            self.notice = Some(tr("AIレビュー中…").into());
+            self.notice = Some(tr("AI レビュー中…").into());
             return;
         }
         let project_id = project.id;
@@ -9382,7 +9242,7 @@ impl OperonApp {
             })();
             BackgroundResult::AiDiffReview { project_id, result }
         });
-        self.notice = Some(tr("AIレビューを実行しています…").into());
+        self.notice = Some(tr("AI レビューを実行しています…").into());
     }
 
     /// Fix git commit failure by providing failure diagnosis and prompt to the active agent session or clipboard.
@@ -9440,9 +9300,9 @@ pub(crate) fn attention_wait_label(waited: Duration) -> String {
     if minutes == 0 {
         tr("たった今").to_owned()
     } else if minutes < 60 {
-        tf!("{p0}分", p0 = minutes)
+        tf!("{p0} 分", p0 = minutes)
     } else {
-        tf!("{p0}時間", p0 = minutes / 60)
+        tf!("{p0} 時間", p0 = minutes / 60)
     }
 }
 

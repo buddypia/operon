@@ -9,30 +9,31 @@ struct OwnerLoginView: View {
     @State private var isSubmitting: Bool = false
     @State private var errorMessage: String?
 
+    private var isLocked: Bool { challenge.locked || challenge.misconfigured }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if challenge.locked || challenge.misconfigured {
+                    if isLocked {
                         VStack(alignment: .leading, spacing: 10) {
-                            Label("リレーは現在ロックされています (503)", systemImage: "lock.shield.fill")
+                            Label("リレーは現在ロックされています（503）", systemImage: "lock.shield.fill")
                                 .font(.headline)
                                 .foregroundStyle(OperonPalette.danger)
-                            Text("本人専用リレーとしてアクセスが停止されています。Mac側の `relay/` ディレクトリで `npm run auth:set-password` を実行してオーナーパスワードを設定すると解除されます。")
+                            Text("本人専用リレーとしてアクセスが停止されています。Mac 側の `relay/` フォルダで `npm run auth:set-password` を実行してオーナーパスワードを設定すると解除されます。")
                                 .font(.subheadline)
                                 .foregroundStyle(OperonPalette.textMuted)
                             Button("ロック状態を再確認") {
                                 manager.recheckLockStatus()
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(OperonPalette.accent)
+                            .buttonStyle(.prominentTarget)
                         }
                         .operonCard(borderColor: OperonPalette.danger.opacity(0.6))
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             Label("オーナー認証が必要です", systemImage: "person.badge.key.fill")
                                 .font(.headline)
-                                .foregroundStyle(OperonPalette.text)
+                                .foregroundStyle(OperonPalette.textStrong)
                             Text(challenge.relayOrigin)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(OperonPalette.textMuted)
@@ -42,13 +43,7 @@ struct OwnerLoginView: View {
                                 .onSubmit {
                                     submitLogin()
                                 }
-                                .padding(12)
-                                .background(OperonPalette.bgWindow)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .stroke(OperonPalette.border, lineWidth: 1)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .operonField()
 
                             if let errorMessage {
                                 Text(errorMessage)
@@ -62,16 +57,14 @@ struct OwnerLoginView: View {
                                 HStack {
                                     if isSubmitting {
                                         ProgressView()
-                                            .tint(.black)
+                                            .tint(OperonPalette.onAccent)
                                     }
                                     Text(isSubmitting ? "サインイン中…" : "サインイン")
                                         .fontWeight(.semibold)
                                 }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, minHeight: 36)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(OperonPalette.accent)
+                            .buttonStyle(.prominentTarget)
                             .disabled(isSubmitting || password.isEmpty)
                         }
                         .operonCard()
@@ -80,11 +73,11 @@ struct OwnerLoginView: View {
                 .padding()
             }
             .background(OperonPalette.bgWindow)
-            .navigationTitle("リレー ログイン")
+            .navigationTitle("リレーにサインイン")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("閉じる") {
+                ToolbarItem(placement: isLocked ? .confirmationAction : .cancellationAction) {
+                    Button(isLocked ? "閉じる" : "キャンセル") {
                         password = ""
                         manager.authChallenge = nil
                     }
@@ -99,7 +92,7 @@ struct OwnerLoginView: View {
     private func submitLogin() {
         guard !isSubmitting, !password.isEmpty else { return }
         guard password.count <= RelayAuthClient.maxPasswordLength else {
-            errorMessage = "パスワードが長すぎます（最大\(RelayAuthClient.maxPasswordLength)文字）"
+            errorMessage = "パスワードが長すぎます（最大 \(RelayAuthClient.maxPasswordLength) 文字）。"
             password = ""
             return
         }

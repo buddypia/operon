@@ -94,7 +94,7 @@ pub(crate) struct Palette {
     pub(crate) code_bg: Color32,
 
     // Brand and status.
-    /// The brand orange as a fill — buttons, the mark behind white text.
+    /// The brand orange as a fill — buttons and marks. `on_accent` is the text on it.
     pub(crate) accent: Color32,
     /// The brand orange as text or an icon on a surface. On light backgrounds
     /// the fill orange has nowhere near enough contrast to be read, so the two
@@ -279,7 +279,7 @@ pub(crate) const LIGHT_PALETTE: Palette = Palette {
     accent: Color32::from_rgb(225, 112, 26),
     accent_text: Color32::from_rgb(169, 73, 15),
     accent_soft: Color32::from_rgb(138, 83, 16),
-    on_accent: Color32::from_rgb(255, 252, 248),
+    on_accent: Color32::from_rgb(26, 16, 4),
     info: Color32::from_rgb(31, 95, 191),
     success: Color32::from_rgb(11, 112, 79),
     calm: Color32::from_rgb(46, 106, 90),
@@ -408,8 +408,8 @@ pub(crate) const HIGH_CONTRAST_PALETTE: Palette = Palette {
     ],
 };
 
-/// Relative luminance per WCAG 2.1, which is what both `readable_text_on` and
-/// the contrast tests are built out of.
+/// Relative luminance per WCAG 2.1, which is what both `AccountColor::resolve`
+/// and the contrast tests are built out of.
 ///
 /// `Color32` is premultiplied, so this is only meaningful for an opaque
 /// colour: a translucent one would be measured as the fraction of itself it
@@ -445,17 +445,6 @@ pub(crate) fn contrast_ratio(foreground: Color32, background: Color32) -> f32 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
-/// Ink for a button whose fill is a vendor's colour rather than the theme's.
-/// A Codex teal and a Claude terracotta cannot share one label colour, and
-/// neither can the same teal across a light and a dark theme.
-pub(crate) fn readable_text_on(fill: Color32, palette: &Palette) -> Color32 {
-    if contrast_ratio(palette.on_accent, fill) >= contrast_ratio(palette.text_strong, fill) {
-        palette.on_accent
-    } else {
-        palette.text_strong
-    }
-}
-
 impl Palette {
     /// Hands egui the same table the drawing code reads from, so a plain
     /// `ui.button` and a hand-coloured `RichText` cannot disagree about what
@@ -473,7 +462,10 @@ impl Palette {
         visuals.hyperlink_color = self.link;
         visuals.warn_fg_color = self.warning;
         visuals.error_fg_color = self.danger;
-        visuals.window_stroke = egui::Stroke::new(1.0_f32, self.border_subtle);
+        // The ink of `RichText::weak` and of a field's hint. Left unset, egui
+        // dims the text ink by 40%, which on paper measures under AA.
+        visuals.weak_text_color = Some(self.text_muted);
+        visuals.window_stroke = egui::Stroke::new(1.0_f32, self.border);
         visuals.window_corner_radius = egui::CornerRadius::same(RADIUS_WINDOW);
         visuals.menu_corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
         visuals.selection.bg_fill = self.selection;
@@ -712,8 +704,8 @@ impl TerminalFont {
         match self {
             Self::SarasaMonoJ => tr("日本語優先"),
             Self::SarasaMonoK => tr("韓国語優先"),
-            Self::SarasaTermJ => tr("日本語優先・ターミナル向け（合字あり）"),
-            Self::SarasaFixedJ => tr("日本語優先・プログラミング向け（合字なし）"),
+            Self::SarasaTermJ => tr("日本語優先 · ターミナル向け（合字あり）"),
+            Self::SarasaFixedJ => tr("日本語優先 · プログラミング向け（合字なし）"),
         }
     }
 
@@ -960,6 +952,44 @@ impl ProjectColor {
         }
     }
 }
+
+impl AccountColor {
+    /// The account's colour as ink, on the page and on its own chip. The hue is
+    /// the project preset of the same name, moved towards the strongest text
+    /// only as far as this theme needs for it to be read (change 430).
+    pub(crate) fn resolve(self, palette: &Palette) -> Color32 {
+        let hue = match self {
+            Self::None => return palette.text_muted,
+            Self::Blue => ProjectColor::Blue,
+            Self::Green => ProjectColor::Green,
+            Self::Amber => ProjectColor::Amber,
+            Self::Purple => ProjectColor::Purple,
+            Self::Coral => ProjectColor::Coral,
+            Self::Teal => ProjectColor::Teal,
+        };
+        let Some((r, g, b)) = hue.rgb() else {
+            return palette.text_muted;
+        };
+        let raw = Color32::from_rgb(r, g, b);
+        let readable = |ink: Color32| {
+            [palette.panel, palette.card, palette.raised]
+                .into_iter()
+                .all(|surface| {
+                    let chip = blend_over(surface, ink, ACCOUNT_CHIP_TINT);
+                    contrast_ratio(ink, surface) >= 4.5 && contrast_ratio(ink, chip) >= 4.5
+                })
+        };
+        (0..=20)
+            .map(|step| blend_over(raw, palette.text_strong, step as f32 * 0.05))
+            .find(|ink| readable(*ink))
+            .unwrap_or(palette.text_strong)
+    }
+}
+
+/// How much of an account's colour fills the chip its name stands on.
+pub(crate) const ACCOUNT_CHIP_TINT: f32 = 0.12;
+/// How much of it is in the chip's outline.
+pub(crate) const ACCOUNT_CHIP_EDGE: f32 = 0.45;
 
 fn relative_luma(r: u8, g: u8, b: u8) -> f32 {
     let channel = |v: u8| {

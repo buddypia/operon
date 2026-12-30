@@ -106,7 +106,7 @@ final class SecurityHardeningTests: XCTestCase {
             )
             XCTFail("Expected redirect refusal")
         } catch let error as RelayAuthError {
-            XCTAssertEqual(error, .serverError("Unexpected HTTP redirect"))
+            XCTAssertEqual(error, .serverError("リレーが別の URL へ転送しようとしたため、中止しました。"))
         } catch {
             XCTFail("Unexpected error: \(error)")
         }

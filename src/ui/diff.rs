@@ -1,6 +1,8 @@
-use crate::prelude::*;
 use crate::*;
 use std::hash::{Hash, Hasher};
+
+/// What the bar under two columns scrolls: nothing to see, so a point tall.
+const DIFF_SIDE_BAR_EXTENT: f32 = 1.0;
 
 #[derive(Default)]
 struct DiffRowsState {
@@ -368,23 +370,22 @@ pub(crate) fn diff_row_is_change(files: &[DiffFile], row: &DiffRow) -> bool {
 /// rows.len() + 1`, so the height of row `i` is `offsets[i + 1] - offsets[i]`
 /// and the total is the last entry — one shape, no special case for the end.
 ///
-/// A note is as tall as it drew last frame (`note_height`), and
-/// `DIFF_COMMENT_ROW_LINES` lines before it has been drawn once.
+/// `own_height` names the rows that are not one line tall: a hunk header with
+/// its buttons, and a note as tall as it drew last frame. A note that has not
+/// been drawn yet takes `DIFF_COMMENT_ROW_LINES` lines.
 pub(crate) fn diff_row_offsets(
     rows: &[DiffRow],
     line_height: f32,
-    note_height: &dyn Fn(usize, usize) -> Option<f32>,
+    own_height: &dyn Fn(&DiffRow) -> Option<f32>,
 ) -> Vec<f32> {
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     let mut cursor = 0.0;
     for row in rows {
         offsets.push(cursor);
-        cursor += match *row {
-            DiffRow::Comment(file, line) => {
-                note_height(file, line).unwrap_or(line_height * DIFF_COMMENT_ROW_LINES)
-            }
+        cursor += own_height(row).unwrap_or(match row {
+            DiffRow::Comment(_, _) => line_height * DIFF_COMMENT_ROW_LINES,
             _ => line_height,
-        };
+        });
     }
     offsets.push(cursor);
     offsets
@@ -409,29 +410,40 @@ pub(crate) fn diff_visible_rows(offsets: &[f32], top: f32, bottom: f32) -> std::
 /// The label above a file's hunks: the count of what changed, in the two inks
 /// that mean added and removed.
 pub(crate) fn diff_counts(ui: &mut egui::Ui, added: usize, removed: usize, palette: &Palette) {
+    draw_words(ui, &diff_count_words(added, removed, palette), 12.0);
+}
+
+fn diff_count_words(added: usize, removed: usize, palette: &Palette) -> Vec<(String, Color32)> {
+    let mut words = Vec::new();
     if added > 0 {
-        ui.label(
-            RichText::new(format!("+{added}"))
-                .size(12.0)
-                .color(palette.diff_added),
-        );
+        words.push((format!("+{added}"), palette.diff_added));
     }
     if removed > 0 {
         // A minus sign rather than a hyphen: this is a count, and it is read
         // next to a `+`.
-        ui.label(
-            RichText::new(format!("−{removed}"))
-                .size(12.0)
-                .color(palette.diff_removed),
-        );
+        words.push((format!("−{removed}"), palette.diff_removed));
     }
-    if added == 0 && removed == 0 {
-        ui.label(
-            RichText::new(tr("内容の変更なし"))
-                .size(12.0)
-                .color(palette.text_faint),
-        );
+    if words.is_empty() {
+        words.push((tr("内容の変更なし").to_owned(), palette.text_faint));
     }
+    words
+}
+
+/// Words of different inks beside each other, each in one piece.
+fn draw_words(ui: &mut egui::Ui, words: &[(String, Color32)], size: f32) {
+    for (word, ink) in words {
+        keep_together(ui, text_width(ui, word, size));
+        ui.label(RichText::new(word).size(size).color(*ink));
+    }
+}
+
+/// What `draw_words` takes after something else on the same line.
+fn words_width(ui: &egui::Ui, words: &[(String, Color32)], size: f32) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    words
+        .iter()
+        .map(|(word, _)| gap + text_width(ui, word, size))
+        .sum()
 }
 
 /// User action triggered on a single hunk header row inside the diff pane.
@@ -660,6 +672,26 @@ fn diff_pane_with_view_cached(
         cell.y.to_bits(),
     );
 
+    // A hunk header is as tall as the buttons it carries. On a row one line
+    // tall they reached over the code under it (change 430).
+    let own_height = |note_heights: &HashMap<String, HashMap<(Uuid, usize), f32>>,
+                      row: &DiffRow| match *row {
+        DiffRow::Comment(file, line) => {
+            let number = files[file].lines[line].new_number?;
+            note_heights
+                .get(files[file].path.as_str())?
+                .get(&(project, number))
+                .copied()
+        }
+        DiffRow::Line(file, line) | DiffRow::Pair(file, Some(line), _)
+            if editable
+                && files[file].lines[line].kind == DiffLineKind::Hunk
+                && !files[file].path.is_empty() =>
+        {
+            Some(cell.y.max(CONTROL_HEIGHT_SMALL + SPACE_XS))
+        }
+        _ => None,
+    };
     let local_rows;
     let local_change_rows;
     let local_offsets;
@@ -694,13 +726,8 @@ fn diff_pane_with_view_cached(
                 .map(|row| diff_row_is_change(files, row))
                 .collect();
             rc.change_rows = change_block_starts(&changed_rows);
-            rc.offsets = diff_row_offsets(&rc.rows, cell.y, &|file, line| {
-                let number = files[file].lines[line].new_number?;
-                annotations
-                    .note_heights
-                    .get(files[file].path.as_str())?
-                    .get(&(project, number))
-                    .copied()
+            rc.offsets = diff_row_offsets(&rc.rows, cell.y, &|row| {
+                own_height(&annotations.note_heights, row)
             });
             rc.total_height = rc.offsets.last().copied().unwrap_or(0.0);
             rc.widest = files.iter().map(|file| file.widest).max().unwrap_or(0);
@@ -727,13 +754,8 @@ fn diff_pane_with_view_cached(
             .map(|row| diff_row_is_change(files, row))
             .collect();
         local_change_rows = change_block_starts(&changed_rows);
-        local_offsets = diff_row_offsets(&local_rows, cell.y, &|file, line| {
-            let number = files[file].lines[line].new_number?;
-            annotations
-                .note_heights
-                .get(files[file].path.as_str())?
-                .get(&(project, number))
-                .copied()
+        local_offsets = diff_row_offsets(&local_rows, cell.y, &|row| {
+            own_height(&annotations.note_heights, row)
         });
         let total_h = local_offsets.last().copied().unwrap_or(0.0);
         let max_w = files.iter().map(|file| file.widest).max().unwrap_or(0);
@@ -762,7 +784,11 @@ fn diff_pane_with_view_cached(
     // two columns would carry the right column out of sight.
     let mut height = height;
     let mut column_shift = 0.0;
+    // How far the columns can move, when their longest line is wider than one.
+    let mut reach = 0.0_f32;
+    let shift_id = ui.scope_id().with("diff-side-by-side-shift");
     let half = (ui.available_width() / 2.0).floor();
+    let row_gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
     let content_width = if side_by_side {
         let label_strip = cell.y + 6.0;
         let (strip, _) =
@@ -787,17 +813,20 @@ fn diff_pane_with_view_cached(
         );
         height = (height - label_strip).max(cell.y);
         let needed = (DIFF_GUTTER_COLUMNS + 2 + widest) as f32 * cell.x + 16.0;
-        let id = ui.scope_id().with("diff-side-by-side-shift");
+        reach = (needed - half).max(0.0);
+        if reach > 0.0 {
+            height = (height - DIFF_SIDE_BAR_EXTENT - ui.spacing().scroll.bar_width).max(cell.y);
+        }
         let pane = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(half * 2.0, height));
         let delta = if ui.rect_contains_pointer(pane) {
             ui.input(|input| input.smooth_scroll_delta.x)
         } else {
             0.0
         };
-        let stored: f32 = ui.data(|data| data.get_temp(id)).unwrap_or(0.0);
-        column_shift = (stored - delta).clamp(0.0, (needed - half).max(0.0));
+        let stored: f32 = ui.data(|data| data.get_temp(shift_id)).unwrap_or(0.0);
+        column_shift = (stored - delta).clamp(0.0, reach);
         if column_shift != stored {
-            ui.data_mut(|data| data.insert_temp(id, column_shift));
+            ui.data_mut(|data| data.insert_temp(shift_id, column_shift));
         }
         half * 2.0
     } else {
@@ -807,12 +836,13 @@ fn diff_pane_with_view_cached(
     let mut opened = None;
     let mut changed = false;
 
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let area = if side_by_side {
-        egui::ScrollArea::vertical()
-    } else {
-        egui::ScrollArea::both()
+    // One file's diff keeps its own place, and all of them together another:
+    // a file picked from the list opened as far down as the last one was read.
+    let shown = match files {
+        [file] => Some(file.path.as_str()),
+        _ => None,
     };
+    let area = egui::ScrollArea::new([!side_by_side, true]).id_salt(("diff-rows", project, shown));
     // A step to a change puts its first row a few lines below the top, so the
     // context above it stays in view.
     let area = match view
@@ -984,8 +1014,12 @@ fn diff_pane_with_view_cached(
                             Some(from) => format!("{from} → {}", file.path),
                             None => file.path.clone(),
                         };
-                        row.label(RichText::new(name).size(12.5).color(palette.text_strong));
-                        diff_counts(&mut row, file.added, file.removed, palette);
+                        // The counts stay in the pane beside a long path.
+                        let counts = diff_count_words(file.added, file.removed, palette);
+                        let end = rect.right().min(ui.clip_rect().right()) - 6.0;
+                        let room = end - row.cursor().left() - words_width(&row, &counts, 12.0);
+                        capped_path(&mut row, room, &name, 12.5, palette.text_strong);
+                        draw_words(&mut row, &counts, 12.0);
                         if response.clicked() {
                             toggled = Some(file.path.clone());
                         }
@@ -1011,48 +1045,42 @@ fn diff_pane_with_view_cached(
                                 egui::Stroke::new(1.0_f32, palette.border_subtle),
                             );
                         }
-                        if let Some(galley) = lookup_galley((file_idx, line_idx, 0i8)) {
-                            ui.painter().galley(
-                                rect.min + egui::vec2(8.0, 0.0),
-                                galley,
-                                palette.text,
-                            );
-                        }
-                        if editable && line.kind == DiffLineKind::Hunk && !path.is_empty() {
+                        // What stands at the right end stays in sight when the
+                        // longest line is wider than the pane.
+                        let shown = rect.with_max_x(rect.right().min(ui.clip_rect().right()));
+                        let offers = editable && line.kind == DiffLineKind::Hunk;
+                        let buttons = (offers && !path.is_empty()).then(|| {
                             diff_hunk_buttons(
                                 ui,
-                                rect,
+                                shown,
                                 palette,
                                 path,
                                 file_idx,
                                 line_idx,
                                 hunk_action,
-                            );
-                        }
+                            )
+                        });
                         // Only a line that exists after the change can carry a
                         // note: a removed line has no line number on the side
                         // the agent would go looking at.
-                        if let Some(number) = line.new_number.filter(|_| editable) {
-                            let response = ui.interact(
-                                rect,
-                                ui.scope_id().with(("diff-line", path, number)),
-                                egui::Sense::click(),
-                            );
-                            if response.hovered()
+                        let line_row = line.new_number.filter(|_| editable).map(|number| {
+                            let id = ui.scope_id().with(("diff-line", path, number));
+                            (number, ui.interact(rect, id, egui::Sense::click()))
+                        });
+                        let marked = line_row.as_ref().is_some_and(|(number, response)| {
+                            response.hovered()
                                 || response.has_focus()
-                                || annotations.shows_row(project, path, number)
-                            {
-                                ui.painter().text(
-                                    rect.right_center() - egui::vec2(8.0, 0.0),
-                                    egui::Align2::RIGHT_CENTER,
-                                    ICON_COMMENT,
-                                    egui::FontId::proportional(12.0),
-                                    if annotations.find(project, path, number).is_some() {
-                                        palette.accent_soft
-                                    } else {
-                                        palette.text_muted
-                                    },
-                                );
+                                || annotations.shows_row(project, path, *number)
+                        });
+                        let end = buttons
+                            .or_else(|| marked.then(|| shown.right() - DIFF_NOTE_MARK_WIDTH));
+                        if let Some(galley) = lookup_galley((file_idx, line_idx, 0i8)) {
+                            paint_diff_words(ui, rect, galley, end, palette);
+                        }
+                        if let Some((number, response)) = line_row {
+                            if marked {
+                                let noted = annotations.find(project, path, number).is_some();
+                                paint_note_mark(ui, shown, noted, palette);
                             }
                             if let Some(stroke) = focus_stroke(response.has_focus(), palette) {
                                 ui.painter().rect_stroke(
@@ -1086,14 +1114,8 @@ fn diff_pane_with_view_cached(
                                     egui::Stroke::new(1.0_f32, palette.border_subtle),
                                 );
                             }
-                            if let Some(galley) = lookup_galley((file_idx, at, -1i8)) {
-                                ui.painter().galley(
-                                    rect.min + egui::vec2(8.0, 0.0),
-                                    galley,
-                                    palette.text,
-                                );
-                            }
-                            if editable && line.kind == DiffLineKind::Hunk {
+                            let offers = editable && line.kind == DiffLineKind::Hunk;
+                            let buttons = (offers && !file.path.is_empty()).then(|| {
                                 diff_hunk_buttons(
                                     ui,
                                     rect,
@@ -1102,7 +1124,10 @@ fn diff_pane_with_view_cached(
                                     file_idx,
                                     at,
                                     hunk_action,
-                                );
+                                )
+                            });
+                            if let Some(galley) = lookup_galley((file_idx, at, -1i8)) {
+                                paint_diff_words(ui, rect, galley, buttons, palette);
                             }
                             continue;
                         }
@@ -1124,6 +1149,21 @@ fn diff_pane_with_view_cached(
                                 2i8,
                             ),
                         ];
+                        // A note belongs to the line as it is now: the right
+                        // column's.
+                        let new_side = halves[1].0;
+                        let number = right
+                            .and_then(|at| file.lines[at].new_number)
+                            .filter(|_| editable);
+                        let line_row = number.map(|number| {
+                            let id = ui.scope_id().with(("diff-line", &file.path, number));
+                            (number, ui.interact(new_side, id, egui::Sense::click()))
+                        });
+                        let marked = line_row.as_ref().is_some_and(|(number, response)| {
+                            response.hovered()
+                                || response.has_focus()
+                                || annotations.shows_row(project, &file.path, *number)
+                        });
                         for (side, at, side_tag) in halves {
                             let Some(at) = at else {
                                 ui.painter().rect_filled(side, 0.0, palette.raised);
@@ -1140,8 +1180,15 @@ fn diff_pane_with_view_cached(
                                 _ => {}
                             }
                             if let Some(galley) = lookup_galley((file_idx, at, side_tag)) {
+                                // The words end before the mark of a note.
+                                let mark = if marked && side == new_side {
+                                    DIFF_NOTE_MARK_WIDTH + SPACE_SM
+                                } else {
+                                    0.0
+                                };
+                                let words = side.with_max_x(side.right() - mark);
                                 ui.painter()
-                                    .with_clip_rect(side.intersect(ui.clip_rect()))
+                                    .with_clip_rect(words.intersect(ui.clip_rect()))
                                     .galley(
                                         side.min + egui::vec2(8.0 - column_shift, 0.0),
                                         galley,
@@ -1154,37 +1201,14 @@ fn diff_pane_with_view_cached(
                             rect.y_range(),
                             egui::Stroke::new(1.0_f32, palette.border_subtle),
                         );
-                        // A note belongs to the line as it is now: the right
-                        // column's.
-                        let number = right
-                            .and_then(|at| file.lines[at].new_number)
-                            .filter(|_| editable);
-                        if let Some(number) = number {
-                            let side = halves[1].0;
-                            let response = ui.interact(
-                                side,
-                                ui.scope_id().with(("diff-line", &file.path, number)),
-                                egui::Sense::click(),
-                            );
-                            if response.hovered()
-                                || response.has_focus()
-                                || annotations.shows_row(project, &file.path, number)
-                            {
-                                ui.painter().text(
-                                    side.right_center() - egui::vec2(8.0, 0.0),
-                                    egui::Align2::RIGHT_CENTER,
-                                    ICON_COMMENT,
-                                    egui::FontId::proportional(12.0),
-                                    if annotations.find(project, &file.path, number).is_some() {
-                                        palette.accent_soft
-                                    } else {
-                                        palette.text_muted
-                                    },
-                                );
+                        if let Some((number, response)) = line_row {
+                            if marked {
+                                let noted = annotations.find(project, &file.path, number);
+                                paint_note_mark(ui, new_side, noted.is_some(), palette);
                             }
                             if let Some(stroke) = focus_stroke(response.has_focus(), palette) {
                                 ui.painter().rect_stroke(
-                                    side,
+                                    new_side,
                                     0.0,
                                     stroke,
                                     egui::StrokeKind::Inside,
@@ -1208,6 +1232,13 @@ fn diff_pane_with_view_cached(
                             .editing
                             .as_ref()
                             .is_some_and(|(open, at)| open == path && *at == number);
+                        // As wide as the pane, and in it however far the lines
+                        // are scrolled sideways: beside a line longer than the
+                        // pane a note's words and buttons were out of sight.
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(origin.x + viewport.min.x, rect.top()),
+                            egui::vec2(content_width.min(viewport.width()), rect.height()),
+                        );
                         ui.painter().rect_filled(
                             rect.shrink2(egui::vec2(8.0, 2.0)),
                             4.0,
@@ -1233,60 +1264,63 @@ fn diff_pane_with_view_cached(
                                 .find(project, path, number)
                                 .map(|c| (c.body.clone(), c.resolved))
                         };
-                        note.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tf!(
-                                    "{ICON_COMMENT} {p0}:{p1}",
-                                    ICON_COMMENT = ICON_COMMENT,
-                                    p0 = path,
-                                    p1 = number
-                                ))
-                                .size(11.5)
-                                .color(palette.text_muted),
-                            );
-                            if comment_sent {
-                                ui.label(
-                                    RichText::new(format!("[{}]", tr("送信済み")))
-                                        .size(11.5)
-                                        .color(palette.accent),
-                                );
-                            }
-                            if comment_resolved {
-                                ui.label(
-                                    RichText::new(format!("[{}]", tr("解決済み")))
-                                        .size(11.5)
-                                        .color(palette.success),
-                                );
-                            }
-                            if stale {
-                                ui.label(
-                                    RichText::new(tr("行が変わっています"))
-                                        .size(11.5)
-                                        .color(palette.warning),
-                                );
-                            }
-                            // The note's buttons sit on its header line, so the
-                            // body below can take the whole width and wrap.
-                            if let Some((_, is_resolved)) = &reading {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if secondary_button(ui, tr("削除")).clicked() {
-                                            changed |= annotations.remove(project, path, number);
-                                        }
-                                        let toggle_label = if *is_resolved {
-                                            tr("再開")
-                                        } else {
-                                            tr("解決")
-                                        };
-                                        if secondary_button(ui, toggle_label).clicked() {
-                                            changed |=
-                                                annotations.toggle_resolved(project, path, number);
-                                        }
-                                    },
-                                );
-                            }
+                        let states: Vec<(String, Color32)> = [
+                            comment_sent
+                                .then(|| (format!("[{}]", tr("送信済み")), palette.accent_text)),
+                            comment_resolved
+                                .then(|| (format!("[{}]", tr("解決済み")), palette.success)),
+                            stale.then(|| (tr("行が変わっています").to_owned(), palette.warning)),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                        // The note's buttons sit on its header line, so the
+                        // body below can take the whole width and wrap.
+                        let verbs = reading.as_ref().map(|(_, resolved)| {
+                            let settle = if *resolved {
+                                tr("再開")
+                            } else {
+                                tr("解決")
+                            };
+                            (tr("削除"), settle)
                         });
+                        let gap = note.spacing().item_spacing.x;
+                        let buttons = verbs.map_or(0.0, |(delete, settle)| {
+                            2.0 * gap + button_width(&note, delete) + button_width(&note, settle)
+                        });
+                        let mark = text_width(&note, ICON_COMMENT, 11.5) + gap;
+                        let room = note.available_width() - buttons - mark;
+                        let states_width = words_width(&note, &states, 11.5);
+                        // What has become of the note goes under the line it is
+                        // about when the two do not fit beside the buttons.
+                        let beside = room - states_width >= DIFF_NOTE_PLACE_LEAST;
+                        title_row(
+                            &mut note,
+                            |ui| {
+                                let Some((delete, settle)) = verbs else {
+                                    return;
+                                };
+                                if danger_button(ui, palette, delete).clicked() {
+                                    changed |= annotations.remove(project, path, number);
+                                }
+                                if secondary_button(ui, settle).clicked() {
+                                    changed |= annotations.toggle_resolved(project, path, number);
+                                }
+                            },
+                            |ui| {
+                                let quiet = palette.text_muted;
+                                ui.label(RichText::new(ICON_COMMENT).size(11.5).color(quiet));
+                                let place = format!("{path}:{number}");
+                                let width = if beside { room - states_width } else { room };
+                                capped_path(ui, width, &place, 11.5, quiet);
+                                if beside {
+                                    draw_words(ui, &states, 11.5);
+                                }
+                            },
+                        );
+                        if !beside && !states.is_empty() {
+                            note.horizontal_wrapped(|ui| draw_words(ui, &states, 11.5));
+                        }
                         if editing {
                             let editor = note.add(
                                 egui::TextEdit::multiline(&mut annotations.draft)
@@ -1305,10 +1339,10 @@ fn diff_pane_with_view_cached(
                                     .collect();
                             }
                             note.horizontal(|ui| {
-                                if ui.button(tr("削除")).clicked() {
+                                if danger_button(ui, palette, tr("削除")).clicked() {
                                     changed |= annotations.remove(project, path, number);
                                 }
-                                if ui.button(tr("保存")).clicked() {
+                                if secondary_button(ui, tr("保存")).clicked() {
                                     changed |= annotations.save(
                                         project,
                                         path,
@@ -1348,6 +1382,10 @@ fn diff_pane_with_view_cached(
                 }
             }
         });
+    if reach > 0.0 {
+        diff_side_bar(ui, project, half * 2.0, reach, column_shift, shift_id);
+    }
+    ui.spacing_mut().item_spacing.y = row_gap;
     if let Some(path) = toggled {
         if !collapsed.remove(&path) {
             collapsed.insert(path);
@@ -1362,7 +1400,88 @@ fn diff_pane_with_view_cached(
     }
 }
 
+/// The mark of a note and the space after it, at the right end of its line.
+const DIFF_NOTE_MARK_WIDTH: f32 = 20.0;
+
+/// The least room for the file and line a note is about, beside its state.
+const DIFF_NOTE_PLACE_LEAST: f32 = 96.0;
+
+/// The mark at the right end of a line that has a note (`noted`) or can take
+/// one.
+fn paint_note_mark(ui: &egui::Ui, row: egui::Rect, noted: bool, palette: &Palette) {
+    ui.painter().text(
+        row.right_center() - egui::vec2(SPACE_SM, 0.0),
+        egui::Align2::RIGHT_CENTER,
+        ICON_COMMENT,
+        egui::FontId::proportional(12.0),
+        if noted {
+            palette.accent_soft
+        } else {
+            palette.text_muted
+        },
+    );
+}
+
+/// Paints the words of a row as wide as the pane. When buttons or the mark of a
+/// note stand at its right end, `end` is where they begin and the words stop
+/// before them: they ran on under both (change 430).
+fn paint_diff_words(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    mut galley: Arc<egui::Galley>,
+    end: Option<f32>,
+    palette: &Palette,
+) {
+    let left = rect.left() + 8.0;
+    if let Some(room) = end.map(|end| (end - SPACE_SM - left).max(0.0)) {
+        if galley.size().x > room {
+            let mut job = (*galley.job).clone();
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        }
+    }
+    let top = rect.top() + (rect.height() - galley.size().y) / 2.0;
+    ui.painter()
+        .galley(egui::pos2(left, top), galley, palette.text);
+}
+
+/// The bar under two columns whose longest line is wider than one of them. One
+/// offset moves both, so neither the area the rows are in nor a bar under each
+/// column can carry it, and without a bar nothing said the lines went on
+/// (change 430). It always shows its handle: the pointer has nothing else here
+/// to pass over that would bring it up.
+fn diff_side_bar(
+    ui: &mut egui::Ui,
+    project: Uuid,
+    width: f32,
+    reach: f32,
+    shift: f32,
+    shift_id: egui::Id,
+) {
+    let page = ui.spacing().scroll;
+    let bar = &mut ui.spacing_mut().scroll;
+    bar.dormant_handle_opacity = page.active_handle_opacity;
+    bar.floating_allocated_width = page.bar_width;
+    let moved = egui::ScrollArea::horizontal()
+        .id_salt(("diff-side-bar", project))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .max_width(width)
+        .horizontal_scroll_offset(shift)
+        .show(ui, |ui| {
+            ui.allocate_space(egui::vec2(width + reach, DIFF_SIDE_BAR_EXTENT));
+        })
+        .state
+        .clamped_offset()
+        .x;
+    ui.spacing_mut().scroll = page;
+    if (moved - shift).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(shift_id, moved));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// The stage and discard buttons at the right end of a hunk header row.
+/// Returns where they begin.
 fn diff_hunk_buttons(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -1371,46 +1490,48 @@ fn diff_hunk_buttons(
     file_index: usize,
     hunk_line_index: usize,
     hunk_action: &mut Option<DiffHunkAction>,
-) {
+) -> f32 {
     let mut hunk_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("diff-hunk-actions", path, hunk_line_index))
             .max_rect(rect.shrink2(egui::vec2(6.0, 1.0)))
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    hunk_ui.spacing_mut().item_spacing.x = 6.0;
-    if hunk_ui
-        .add(
-            egui::Button::new(RichText::new(tr("破棄")).size(11.5).color(palette.danger))
-                .fill(palette.raised)
-                .stroke(egui::Stroke::new(1.0_f32, palette.border_subtle)),
-        )
-        .on_hover_text(tr("このハンクの変更を破棄します"))
-        .clicked()
-    {
+    hunk_ui.spacing_mut().item_spacing.x = SPACE_XS;
+    hunk_ui.spacing_mut().interact_size.y = CONTROL_HEIGHT_SMALL;
+    hunk_ui.spacing_mut().button_padding = egui::vec2(SPACE_SM, SPACE_XS / 2.0);
+    let mut button = |label: &str, ink: Color32, hint: &str| {
+        hunk_ui
+            .add(
+                egui::Button::new(RichText::new(label).size(12.0).color(ink))
+                    .fill(palette.raised)
+                    .stroke(egui::Stroke::new(1.0_f32, palette.border_subtle))
+                    .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL)),
+            )
+            .on_hover_text(hint)
+            .clicked()
+    };
+    if button(
+        tr("破棄"),
+        palette.danger,
+        tr("このハンクの変更を破棄します"),
+    ) {
         *hunk_action = Some(DiffHunkAction::Discard {
             file_index,
             hunk_line_index,
         });
     }
-    if hunk_ui
-        .add(
-            egui::Button::new(
-                RichText::new(tr("ステージ"))
-                    .size(11.5)
-                    .color(palette.accent),
-            )
-            .fill(palette.raised)
-            .stroke(egui::Stroke::new(1.0_f32, palette.border_subtle)),
-        )
-        .on_hover_text(tr("このハンクをステージします"))
-        .clicked()
-    {
+    if button(
+        tr("ステージ"),
+        palette.text,
+        tr("このハンクをステージします"),
+    ) {
         *hunk_action = Some(DiffHunkAction::Stage {
             file_index,
             hunk_line_index,
         });
     }
+    hunk_ui.min_rect().left()
 }
 
 /// Lay out one side of a side-by-side row: that side's line number and the

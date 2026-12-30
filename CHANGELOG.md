@@ -7,19 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Hardened remote access (change 424). Signing out now revokes the session, the relay accepts only known Web Push services and tightens its origin, size and header checks, the Mac refuses to add system or credential folders from a remote device and redacts more kinds of secrets, and the iPhone app no longer follows redirects and keeps its app-lock setting in the Keychain. If you host a relay, redeploy it, and rebuild the iPhone app.
+
 ### Added
+- The mobile web app speaks Japanese, English and Korean, as the browser asks, and can be installed with its own icon (change 430). If you host a relay, redeploy it.
 - Create projects by name without a physical folder from the first-launch screen, session column, group menu, new-session sheet, and folder picker. Sessions run in `~` with folder/Git scanning disabled and auto-approve turned off, and a real folder can be linked later via 「フォルダを関連付け…」 (change 410).
-- **iPhone and iPad** — With full control, rename, archive, stop or restart a session from its tab: tap the tab you are on, or touch and hold another tab or a row in the list. Renaming needs this version on the Mac as well (change 434).
+- Unused sessions are stopped, and old ended session records removed, automatically (change 423). **This is on by default**: sessions idle for 24 hours are stopped, and records of sessions that ended more than 7 days ago are removed, including ones that ended before this update. Pinned, working, waiting, unread and server-running sessions and sessions a queued session waits for are not stopped, nor are open sessions that cannot be resumed; each CLI's conversation history, your worktrees and your files are not touched. Change or turn off both in Settings → Data and recovery → Automatic session cleanup.
+- **Mac**: a plain click or a right-click on a file path in the terminal opens a menu that fits the file type (change 427): open HTML in the browser, play video and audio, preview images and Markdown in Operon, open code in Operon, show the file in Finder or copy its path. ⌘-click still opens the path in the editor at its line. A file outside the session's project is not offered to Operon's own editor or preview.
+- **iPhone, iPad and web client**: preview the files of a session's folder, from a path tapped in the terminal or from the file list (change 427). Code, images, PDF, HTML, audio and video open on the phone, end-to-end encrypted, also with read-only permission. Files outside the folder and sensitive files such as `.env` and private keys are refused, secrets in text are masked unless you turned that off, text is limited to 512 KiB and other files to 16 MiB, and the Mac records reads in its audit log. If you host a relay, redeploy it, and rebuild the iPhone app.
+- **iPhone and iPad**: see the Mac's AI plan usage, with the official CLI icons, and refresh it from the phone (change 421).
+- **iPhone and iPad**: search and run each CLI's slash commands from a command sheet, and type Space, Shift+Enter and more control keys (change 422).
+- **iPhone and iPad**: select and copy terminal output, conversations, approval prompts and diffs, and paste multiple lines without running them one by one. In the web client, live output no longer overwrites a selection in the terminal (change 420).
+- **iPhone and iPad**: a fan menu for actions, a slimmer keyboard layout, a searchable model picker, two-finger scrolling of full-screen CLIs, older terminal history, and the group and project of each session (change 429).
+- **iPhone and iPad**: with full control, rename, archive, stop or restart a session from its tab: tap the tab you are on, or touch and hold another tab or a row in the list. Renaming needs this version on the Mac as well (change 434).
 
 ### Changed
-- **iPhone and iPad** — The … menu of a session is down to the file list, rename, archive and stop, so the last item is no longer out of reach. What it dropped is in the ＋ menu, the session name at the top and the key list (change 434).
+- **Mac**: every sheet and confirmation has the same shape, with Cancel on the left of the action and Esc or the cross to close it. A click outside does not close one, except the appearance picker and the ⌘K palette, and the terminal behind gets no keys. Delete buttons show a trash can, and what deletes or stops something at work is red wherever it stands. The terminal's right-click menu shows an icon for each entry, and deleting an account or clearing every diff note asks first (change 430).
+- **Mac**: notices, warnings and failures have one shape, with a cross that closes them. A failure is red, says why it failed and stays until you close it; what went well and needs nothing more fades after four seconds (change 430).
+- **Mac**: the same action has the same icon on every page, and selected rows, tabs and chips look alike (change 430).
+- **Mac**: a session has the same title and an account the same colour everywhere, the agents are listed in the order Claude Code, Codex, Antigravity, OpenCode, Grok Build, and on the Conversation panel a latest request that is still open shows the session's state, as the header does (change 430).
+- **Mac**: the toolbar's AI plan usage says how much of a quota is left at every width. In a narrower window it leaves details out instead of showing other figures (change 430).
+- **iPhone and iPad**: buttons and keys are at least 44 points, colour is kept for what means something, each session state has the colour it has on the Mac, and a sheet closes from the same corner everywhere (change 430).
+- **iPhone and iPad**: the ··· menu of a session is down to the file list, rename, archive and stop, so the last item is no longer out of reach. What it dropped is in the ＋ menu, the session name at the top and the key list (change 434).
+- The Mac app, the mobile web app and the documents use the same words for the same things, for example "Merge into mainline…" and "PR" (change 430).
+- Jumping to one of your prompts from the Conversation panel finds it more reliably (change 427): the panel also lists prompts read from the CLI's transcript and prompts sent from a phone, older history is read before the pane scrolls to it, and a repeated request goes to the right occurrence.
+- The toolbar's AI plan usage shows both the 5-hour and the 7-day windows with the weekly reset time, starts with a Plan pill, and opens a clearer popover with account tabs and a token table (changes 411, 417).
+- Faster drawing of the terminal, syntax highlighting, Markdown, diffs and the knowledge map (change 415).
 
 ### Fixed
-- **iPhone and iPad** — With line wrapping off, scrolling the terminal to the right shows the rest of each line instead of a black screen (change 432).
-- **iPhone and iPad** — A phone can start an agent whose permission-skipping options you already agreed to on the Mac with 「理解したうえで起動する」, and the + menu starts it without asking again (change 437). Until now only the options pinned with 「この設定を毎回使う」 counted, and those are for one agent. A different mode, switch or argument is still asked about on the Mac.
+- **iPhone and iPad**: with line wrapping off, scrolling the terminal to the right shows the rest of each line instead of a black screen (change 432).
+- **iPhone and iPad**: a phone can start an agent whose permission-skipping options you already agreed to on the Mac with 「理解したうえで起動する」, and the + menu starts it without asking again (change 437). Until now only the options pinned with 「この設定を毎回使う」 counted, and those are for one agent. A different mode, switch or argument is still asked about on the Mac.
 - A git command that Operon stops, because it took too long or wrote too much, no longer leaves a lock file such as `index.lock` in your repository, where it made every later git command fail with “File exists” (change 435). Operon's status checks also stop taking that lock, and its commits and merges no longer wait for git's automatic maintenance.
+- The mobile web app no longer forgets its pairing when the Mac quits or remote access is switched off, shows terminal output without colour codes, leaves out sessions archived on the Mac, and says why the Mac refused a command. While it is reconnecting, the buttons that ask something of the Mac cannot be pressed and what you typed stays; a message sent then used to vanish. Once it is back, an open terminal and an open session's details are read again. An unread session counts as Needs you there too, and removing the pairing asks first. Its Fit 80×24 button, which resized the pane on the Mac, is gone (change 430).
+- With status hooks off, a session Operon starts still gets `OPERON_SESSION` and `OPERON_EXECUTABLE`, so the `agents` and `knowledge search` commands work from it (change 430).
+- A checkpoint made by hand says whether it was saved (change 430).
+- **Mac**: switching the status hooks off removes everything Operon had added to Codex's `config.toml`, also when another hook preference was changed in between, and switching them twice in a row ends with what you chose last (change 430).
+- **Mac**: **Open the key bindings file** in Settings shows the file itself, selected, in Finder, and the notice that says whether it was just made no longer disappears at once (change 430).
+- **Mac**: in a narrow window the toolbar, a terminal's header, a project's heading, the editor's bar and the notes' buttons shorten or fold instead of running over each other, and the last rows of a terminal, where the prompt is, stay inside the window (change 430).
+- **Mac**: terminals side by side show each line to its end, and the columns beside them narrow to make room for a split instead of refusing it (change 430).
+- **Mac**: a long line in the editor stays beside its line number and scrolls sideways instead of wrapping, and long lines of a side-by-side diff scroll in both columns together (change 430).
+- **iPhone**: the items of the fan menu no longer overlap (change 430).
+- **iPhone and iPad**: the 会話と差分 (conversation and diff) sheet of a session waits for the Mac's answer instead of saying at once that nothing has changed, and one opened while the Mac was out of reach is filled in when it is back (change 430).
+- **Mac**: the answer to a pull request you asked for appears only in the sheet of the worktree it was made from (change 430).
+- **Mac**: beside a session that runs in a worktree, the Changes tab lists the changes of that worktree instead of the project's own folder (change 430).
+- **Mac, iPhone and iPad**: the counts on a project's heading follow the same rule as the status tiles, so an unread session that is idle counts as both Needs you and Idle (change 430).
 - Switching to a session's tab puts the keyboard in its terminal, so you can type straight away (change 412). This covers a click on the tab, ⇧⌘] / ⇧⌘[, ⌃Tab, closing or reopening a tab, and opening a session from Home, the history or the command palette. Until now the terminal had to be clicked first.
 - Operon says when macOS refuses its notifications, and Settings → Notifications opens the page of System Settings that allows them (change 409). Until now it showed no sign of the refusal, and the only notifications left to click came from elsewhere, such as a hook of the CLI, which cannot open the session.
+- Opening Operon a second time, for example by clicking a notification, hands over to the running app instead of saying it is already open (change 413).
+- After a crash or a forced restart, sessions that moved to a worktree resume their conversation, and plain terminals reopen in the folder they were in (change 416).
+- Antigravity's quota and reset time no longer flicker between old and new readings (change 426).
+- **iPhone**: a session that ends returns you to the session list (change 418), full-screen CLIs scroll and trailing blank lines are gone (change 419), and live output no longer resets the horizontal scroll position (change 425).
 
 ## [0.3.0] - 2026-12-27
 

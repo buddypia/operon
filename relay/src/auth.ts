@@ -374,15 +374,91 @@ export async function clientIpHash(request: Request): Promise<string> {
   return hex;
 }
 
-export function renderLoginHtml(): string {
+export type PageLanguage = "ja" | "en" | "ko";
+
+/** The reader's most wanted language among the three, else Japanese. */
+export function pageLanguage(request: Request): PageLanguage {
+  const wanted = (request.headers.get("Accept-Language") ?? "")
+    .split(",")
+    .map((entry) => {
+      const [tag, ...parameters] = entry.trim().toLowerCase().split(";");
+      const q = parameters.map((p) => p.trim()).find((p) => p.startsWith("q="));
+      return { primary: tag.trim().split("-")[0], weight: q ? Number(q.slice(2)) : 1 };
+    })
+    .filter((entry) => entry.weight > 0)
+    .sort((a, b) => b.weight - a.weight);
+  for (const { primary } of wanted) {
+    if (primary === "ja" || primary === "en" || primary === "ko") {
+      return primary;
+    }
+  }
+  return "ja";
+}
+
+// The Worker's own two pages. The app's words are in public/i18n.js, which this
+// build does not reach.
+const PAGE_WORDS = {
+  ja: {
+    signInTitle: "サインイン",
+    ownerRequired: "オーナー認証が必要です",
+    locked: "ロック中",
+    signInHeading: "リレーにサインイン",
+    signInText: "このリレーはオーナー認証で保護されています。オーナーパスワードを入力してください。",
+    password: "オーナーパスワード",
+    passwordHint: "オーナーパスワードを入力してください。",
+    signIn: "サインイン",
+    accessLocked: "アクセスがロックされています (503)",
+    lockedHeading: "リレーはロックされています",
+    misconfigured: "オーナー認証の設定が不足しているか、正しくありません。",
+    noPassword: "オーナーパスワードを設定するまでロックされます。",
+    howToUnlock:
+      "手元の <code>relay/</code> で <code>npm run auth:set-password</code> を実行して、パスワードを設定してください。",
+  },
+  en: {
+    signInTitle: "Sign in",
+    ownerRequired: "Owner sign-in required",
+    locked: "Locked",
+    signInHeading: "Sign in to your relay",
+    signInText: "This relay is protected. Enter your owner password.",
+    password: "Owner password",
+    passwordHint: "Enter your owner password.",
+    signIn: "Sign in",
+    accessLocked: "Access locked (503)",
+    lockedHeading: "Relay is locked",
+    misconfigured: "Owner authentication is incomplete or invalid.",
+    noPassword: "Locked until you set an owner password.",
+    howToUnlock:
+      "Run <code>npm run auth:set-password</code> in your local <code>relay/</code> directory to set the password.",
+  },
+  ko: {
+    signInTitle: "로그인",
+    ownerRequired: "소유자 인증 필요",
+    locked: "잠김",
+    signInHeading: "릴레이에 로그인",
+    signInText: "이 릴레이는 소유자 인증으로 보호됩니다. 소유자 비밀번호를 입력하세요.",
+    password: "소유자 비밀번호",
+    passwordHint: "소유자 비밀번호를 입력하세요.",
+    signIn: "로그인",
+    accessLocked: "접근이 잠겼습니다 (503)",
+    lockedHeading: "릴레이가 잠겨 있습니다",
+    misconfigured: "소유자 인증 설정이 없거나 올바르지 않습니다.",
+    noPassword: "소유자 비밀번호를 설정할 때까지 잠깁니다.",
+    howToUnlock:
+      "로컬 <code>relay/</code> 디렉터리에서 <code>npm run auth:set-password</code>를 실행해 비밀번호를 설정하세요.",
+  },
+} as const;
+
+export function renderLoginHtml(lang: PageLanguage): string {
+  const words = PAGE_WORDS[lang];
   return `<!DOCTYPE html>
-<html lang="ja">
+<html lang="${lang}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1B1B1B">
-  <title>Operon Remote — Owner Sign In</title>
+  <title>Operon Remote — ${words.signInTitle}</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="/icon-192.png">
 </head>
 <body>
   <div class="app-shell">
@@ -391,23 +467,21 @@ export function renderLoginHtml(): string {
         <span class="brand-dot" data-state="offline"></span>
         <div>
           <div class="brand-title">Operon Remote</div>
-          <div class="brand-sub">Owner authentication required</div>
+          <div class="brand-sub">${words.ownerRequired}</div>
         </div>
       </div>
-      <span class="mode-badge">Locked</span>
+      <span class="mode-badge warning">${words.locked}</span>
     </header>
     <main class="panel stack">
       <section class="card stack">
-        <h1>Sign in to your relay</h1>
-        <p class="muted">
-          This personal relay is protected by owner authentication. Enter your owner password to access your Operon dashboard or pair a device.
-        </p>
+        <h1>${words.signInHeading}</h1>
+        <p class="muted">${words.signInText}</p>
         <form id="login-form" class="stack">
           <label class="field">
-            <span>Owner password</span>
-            <input id="login-password" type="password" autocomplete="current-password" required autofocus placeholder="Enter owner password">
+            <span>${words.password}</span>
+            <input id="login-password" type="password" autocomplete="current-password" required autofocus placeholder="${words.passwordHint}">
           </label>
-          <button type="submit" class="btn-primary" id="login-submit">Sign In</button>
+          <button type="submit" class="btn-primary" id="login-submit">${words.signIn}</button>
         </form>
         <p class="error-banner hidden" id="login-error"></p>
       </section>
@@ -418,17 +492,16 @@ export function renderLoginHtml(): string {
 </html>`;
 }
 
-export function renderLockedHtml(reason?: string): string {
-  const detail = reason
-    ? "Owner authentication configuration is incomplete or invalid."
-    : "Owner lock is active until you set an owner password from your local terminal.";
+export function renderLockedHtml(reason: string | undefined, lang: PageLanguage): string {
+  const words = PAGE_WORDS[lang];
+  const detail = reason ? words.misconfigured : words.noPassword;
   return `<!DOCTYPE html>
-<html lang="ja">
+<html lang="${lang}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1B1B1B">
-  <title>Operon Remote — Locked</title>
+  <title>Operon Remote — ${words.locked}</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -438,16 +511,16 @@ export function renderLockedHtml(reason?: string): string {
         <span class="brand-dot" data-state="error"></span>
         <div>
           <div class="brand-title">Operon Remote</div>
-          <div class="brand-sub">Access locked (503)</div>
+          <div class="brand-sub">${words.accessLocked}</div>
         </div>
       </div>
-      <span class="mode-badge">Locked</span>
+      <span class="mode-badge locked">${words.locked}</span>
     </header>
     <main class="panel stack">
       <section class="card stack">
-        <h1>Relay is locked</h1>
+        <h1>${words.lockedHeading}</h1>
         <p class="muted">${detail}</p>
-        <p class="muted">Run <code>npm run auth:set-password</code> in your local <code>relay/</code> directory to configure your owner password and unlock access.</p>
+        <p class="muted">${words.howToUnlock}</p>
       </section>
     </main>
   </div>

@@ -1,0 +1,481 @@
+//! The dialogs that only ask or only wait: the restore and launch cards, and
+//! what is asked before a merge, a pull request and a run script (change 430).
+//! A sheet with a form of its own is beside what it fills in: `broadcast`,
+//! `idle_stop`, `folder_picker`, `pathless_project`, `project_appearance`,
+//! `ports_view`, and the launch sheet and the palette in `screens`. Every one
+//! of them is drawn with `src/ui/dialog.rs`.
+
+use crate::*;
+
+/// What the pull request sheet holds until GitHub has taken it.
+#[derive(Debug, Clone)]
+pub(crate) struct PullRequestDraft {
+    pub(crate) project: Uuid,
+    pub(crate) worktree: PathBuf,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) draft: bool,
+    /// Why the last press did nothing. The sheet stays with what was typed.
+    pub(crate) error: Option<String>,
+}
+
+impl OperonApp {
+    /// Whether a dialog that holds typed text, or a question, is open. No
+    /// shortcut and no notification changes the page under one: it would throw
+    /// the text away, or answer for something else.
+    pub(crate) fn dialog_holds_answer(&self) -> bool {
+        self.launch_sheet_open
+            || self.broadcast_sheet.is_some()
+            || self.idle_stop_sheet.is_some()
+            || self.folder_picker.is_some()
+            || self.pathless_project_sheet.is_some()
+            || self.appearance.picker.is_some()
+            || self.pending_land_worktree.is_some()
+            || self.pending_pull_request.is_some()
+            || self.pending_run_script.is_some()
+            || self.pending_port_stop.is_some()
+    }
+
+    pub(crate) fn dialog_is_open(&self) -> bool {
+        self.dialog_holds_answer()
+            || self.command_palette_open
+            || self.restore_progress.is_some()
+            || self.launch_failed()
+    }
+
+    /// Whether a launch that did not start is on screen, waiting to be read.
+    pub(crate) fn launch_failed(&self) -> bool {
+        self.launch_progress
+            .as_ref()
+            .is_some_and(|progress| progress.failure.is_some())
+    }
+
+    /// Every dialog that is open, over the page. Which of them is in front, and
+    /// takes the keys, is the one that opened last (`dialog_in_front`).
+    ///
+    /// A dialog takes the keyboard from the window behind it, so the terminal
+    /// or field that had it when the first one opened gets it back once the
+    /// last one is gone.
+    pub(crate) fn ui_dialogs(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let keyboard = ctx.memory(|memory| memory.focused());
+        // The usage card holds no keyboard and would lie over the veil.
+        if self.dialog_is_open() {
+            self.usage_popover_open = false;
+        }
+        self.ui_command_palette(ctx);
+        self.ui_launch_sheet(ctx);
+        self.ui_folder_picker(ctx);
+        self.ui_pathless_project_sheet(ctx);
+        self.ui_broadcast_sheet(ctx);
+        self.ui_idle_stop_sheet(ctx);
+        self.ui_appearance_picker(ctx);
+        self.ui_restore_modal(ctx);
+        self.ui_launch_modal(ctx);
+        self.ui_land_worktree_modal(ctx, palette);
+        self.ui_create_pr_modal(ctx, palette);
+        self.ui_run_script_modal(ctx, palette);
+        self.ui_port_stop_modal(ctx, palette);
+        if self.dialog_is_open() {
+            self.keyboard_before_dialog.get_or_insert(keyboard);
+        } else if let Some(before) = self.keyboard_before_dialog {
+            // egui holds the keyboard for a dialog one pass longer than the
+            // dialog is drawn, and would take it back at once.
+            if ctx.memory(|memory| memory.top_modal_layer().is_some()) {
+                ctx.request_repaint();
+                return;
+            }
+            self.keyboard_before_dialog = None;
+            if let Some(id) = before {
+                if self.terminal_focus_request.is_none() {
+                    ctx.memory_mut(|memory| {
+                        if memory.focused().is_none() {
+                            memory.request_focus(id);
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// The restore window: the only job in this app a person waits on.
+    ///
+    /// Every other background task finishes inside a frame or two and reports
+    /// into the notice banner. A full-history restore does not — it reads a
+    /// whole conversation and writes it back out in another CLI's format — and
+    /// a one-line banner asking somebody to wait is a line they will scroll
+    /// past. So this takes the window the way ⌘K does, and answers the three
+    /// things people ask of a restore: which conversation is being read, where
+    /// it is going, and whether it is costing anything.
+    ///
+    /// Dismissing it closes the window and nothing else. The import is a
+    /// background thread either way, and its result still arrives in the
+    /// banner — so the button says that rather than pretending to cancel.
+    pub(crate) fn ui_restore_modal(&mut self, ctx: &egui::Context) {
+        let Some(progress) = self.restore_progress.clone() else {
+            return;
+        };
+        let palette = self.store.theme.palette();
+        let mut dismissed = dialog_escape(ctx, "restore-modal");
+        dialog(ctx, palette, "restore-modal", DIALOG_WIDTH, |ui| {
+            dialog_title(
+                ui,
+                palette,
+                DialogMark::Working,
+                &restore_progress_title(&progress),
+                |_| {},
+            );
+            ui.add_space(SPACE_SM);
+            // The conversation by name, because a project can hold several that
+            // opened with the same request and the ID is the only thing that
+            // tells them apart.
+            plumbing_row(
+                ui,
+                palette,
+                tr("復元元の会話 ID"),
+                &progress.source_conversation,
+            );
+            plumbing_row(ui, palette, tr("復元先"), progress.destination.label());
+            ui.add_space(SPACE_SM);
+            dialog_quote(
+                ui,
+                palette,
+                tr("復元元の最後の依頼"),
+                &progress.last_user_message,
+            );
+            dialog_rule(ui, palette);
+            // Two rows, not one: the sentence and the button used to share a
+            // horizontal layout and overlapped at this width.
+            // `restore_progress_footer` owns that geometry and is the only
+            // place it is written.
+            let (_status, action) =
+                restore_progress_footer(ui, palette, progress.started_at.elapsed().as_secs());
+            dismissed |= action
+                .on_hover_text(tr("この表示だけ閉じます。復元は続き、結果は通知に出ます。"))
+                .clicked();
+        });
+        if dismissed {
+            self.restore_progress = None;
+        }
+    }
+
+    /// A launch that did not start: what was to run, where, and why it did not,
+    /// with another try. One that is starting is shown by the terminal it
+    /// opened, and nothing covers that.
+    pub(crate) fn ui_launch_modal(&mut self, ctx: &egui::Context) {
+        let Some(progress) = self.launch_progress.clone() else {
+            return;
+        };
+        let Some(error) = &progress.failure else {
+            return;
+        };
+        let palette = self.store.theme.palette();
+        let mut close = dialog_escape(ctx, "launch-modal");
+        let mut retry = false;
+        let mut open_settings = false;
+        dialog(ctx, palette, "launch-modal", DIALOG_WIDTH, |ui| {
+            let title = tr("セッションの起動に失敗しました");
+            close |= dialog_title(ui, palette, DialogMark::Failed, title, |_| {});
+            ui.add_space(SPACE_SM);
+            plumbing_row(
+                ui,
+                palette,
+                tr("作業フォルダ"),
+                &friendly_path(&progress.worktree_path),
+            );
+            if !progress.project_name.is_empty() {
+                plumbing_row(ui, palette, tr("プロジェクト"), &progress.project_name);
+            }
+            if progress.agent != "terminal" {
+                let agent = agent_choice_copy(&progress.agent).0;
+                plumbing_row(ui, palette, tr("エージェント"), agent);
+            }
+            if !progress.agent_command.is_empty() {
+                plumbing_row(ui, palette, tr("起動コマンド"), &progress.agent_command);
+            }
+            if !progress.goal.trim().is_empty() {
+                ui.add_space(SPACE_SM);
+                dialog_quote(ui, palette, tr("依頼内容"), &progress.goal);
+            }
+            ui.add_space(SPACE_SM);
+            banner(ui, palette, ICON_ATTENTION, palette.danger, error);
+            dialog_rule(ui, palette);
+            let missing_tool = error.contains("tmux") || error.contains("PATH");
+            let (settings, (again, closed)) = dialog_buttons(
+                ui,
+                |ui| missing_tool && quiet_button(ui, palette, tr("設定を開く")).clicked(),
+                |ui| {
+                    (
+                        primary_button(ui, palette, ICON_START, tr("再試行")).clicked(),
+                        secondary_button(ui, tr("閉じる")).clicked(),
+                    )
+                },
+            );
+            open_settings = settings;
+            retry = again;
+            close |= closed;
+        });
+        if retry {
+            self.launch_progress = None;
+            self.start_session(progress.session_id);
+        } else if open_settings {
+            self.launch_progress = None;
+            self.open_settings(SettingsSection::Agents);
+        } else if close {
+            self.launch_progress = None;
+        }
+    }
+
+    /// Asked before a worktree's branch is merged into the mainline. The answer
+    /// closes it, and what became of the merge is a notice.
+    pub(crate) fn ui_land_worktree_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let Some((project_id, worktree, branch)) = self.pending_land_worktree.clone() else {
+            return;
+        };
+        let project = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .cloned();
+        let Some(project) = project else {
+            self.pending_land_worktree = None;
+            return;
+        };
+        let base = self.cached_land_worktree_base(&project);
+        let mut close = dialog_escape(ctx, "land-worktree");
+        let mut land = false;
+        dialog(ctx, palette, "land-worktree", DIALOG_WIDTH, |ui| {
+            let title = tr("worktree をメインラインにマージ");
+            close |= dialog_title(ui, palette, DialogMark::Plain, title, |_| {});
+            ui.add_space(SPACE_SM);
+            ui.label(tr("現在の worktree の変更をメインラインにマージします。"));
+            ui.add_space(SPACE_SM);
+            plumbing_row(ui, palette, tr("マージ元"), &branch);
+            plumbing_row(ui, palette, tr("マージ先"), &base);
+            ui.add_space(SPACE_SM);
+            choice_mark(ui, palette, |ui| {
+                ui.checkbox(
+                    &mut self.land_auto_cleanup,
+                    tr("マージ成功後に worktree とブランチを自動で削除する"),
+                )
+            });
+            dialog_rule(ui, palette);
+            let (_, (pressed, cancelled)) = dialog_buttons(
+                ui,
+                |_| {},
+                |ui| {
+                    (
+                        primary_button(ui, palette, ICON_BRANCH, tr("マージを実行")).clicked(),
+                        secondary_button(ui, tr("キャンセル")).clicked(),
+                    )
+                },
+            );
+            land = pressed;
+            close |= cancelled;
+        });
+        if land || close {
+            self.pending_land_worktree = None;
+            self.cached_land_base = None;
+        }
+        if land {
+            self.land_worktree(&project, &worktree, &branch, self.land_auto_cleanup);
+        }
+    }
+
+    /// Opens the pull request sheet for the branch checked out in `worktree`.
+    /// `branch` gives its title a start.
+    pub(crate) fn open_pull_request_sheet(
+        &mut self,
+        project: Uuid,
+        worktree: PathBuf,
+        branch: Option<&str>,
+    ) {
+        let title = branch
+            .map(|branch| branch.strip_prefix("origin/").unwrap_or(branch))
+            .map(|branch| format!("feat: changes from {branch}"))
+            .unwrap_or_default();
+        self.pending_pull_request = Some(PullRequestDraft {
+            project,
+            worktree,
+            title,
+            body: String::new(),
+            draft: false,
+            error: None,
+        });
+    }
+
+    pub(crate) fn ui_create_pr_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let Some(mut sheet) = self.pending_pull_request.take() else {
+            return;
+        };
+        let project = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == sheet.project)
+            .cloned();
+        let Some(project) = project else {
+            return;
+        };
+        let creating = self
+            .background_tasks
+            .contains(&BackgroundKey::CreatePullRequest(sheet.worktree.clone()));
+        let mut close = dialog_escape(ctx, "create-pull-request");
+        let mut insert_diff = false;
+        let mut create = false;
+        dialog(ctx, palette, "create-pull-request", DIALOG_WIDTH, |ui| {
+            let title = tr("PR を作成");
+            close |= dialog_title(ui, palette, DialogMark::Plain, title, |_| {});
+            ui.add_space(SPACE_SM);
+            ui.label(tr("タイトル"));
+            ui.add(egui::TextEdit::singleline(&mut sheet.title).desired_width(f32::INFINITY));
+            ui.add_space(SPACE_XS);
+            ui.label(tr("説明"));
+            // A long diff scrolls here instead of pushing the buttons out of
+            // the window.
+            dialog_body(ui, f32::INFINITY, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut sheet.body)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.add_space(SPACE_XS);
+            choice_mark(ui, palette, |ui| {
+                ui.checkbox(&mut sheet.draft, tr("下書きとして作成"))
+            });
+            if creating {
+                ui.label(RichText::new(tr("PR を作成しています…")).color(palette.text_muted));
+            } else if let Some(error) = &sheet.error {
+                ui.add_space(SPACE_XS);
+                banner(ui, palette, ICON_ATTENTION, palette.danger, error);
+            }
+            dialog_rule(ui, palette);
+            let ready = !creating && !sheet.title.trim().is_empty();
+            let (inserted, (pressed, cancelled)) = dialog_buttons(
+                ui,
+                |ui| quiet_button(ui, palette, tr("差分を説明に入れる")).clicked(),
+                |ui| {
+                    let label = tr("PR を作成");
+                    let create = ui
+                        .add_enabled_ui(ready, |ui| {
+                            primary_button(ui, palette, ICON_BRANCH, label).clicked()
+                        })
+                        .inner;
+                    // Closing the sheet does not take back what GitHub was
+                    // already asked for.
+                    let leave = if creating {
+                        tr("閉じる")
+                    } else {
+                        tr("キャンセル")
+                    };
+                    (create, secondary_button(ui, leave).clicked())
+                },
+            );
+            insert_diff = inserted;
+            create = pressed;
+            close |= cancelled;
+        });
+        if close {
+            return;
+        }
+        if insert_diff {
+            sheet.error = match git_branch_diff(&sheet.worktree) {
+                Ok(diff) if diff.trim().is_empty() => {
+                    Some(tr("メインラインとの差分はありません。").into())
+                }
+                Ok(diff) => {
+                    if !sheet.body.trim().is_empty() {
+                        sheet.body.push_str("\n\n");
+                    }
+                    sheet.body.push_str(&tf!(
+                        "## 概要\n\n変更内容:\n\n{diff_summary}",
+                        diff_summary = truncate_chars(&diff, 500)
+                    ));
+                    None
+                }
+                Err(error) => Some(tf!("差分を取得できません: {error}", error = error)),
+            };
+        }
+        if create {
+            sheet.error = None;
+            self.create_pull_request(
+                &project,
+                &sheet.worktree,
+                &sheet.title,
+                &sheet.body,
+                sheet.draft,
+            );
+        }
+        self.pending_pull_request = Some(sheet);
+    }
+
+    /// Asked before `.operon/run.sh` runs, over the first lines of the exact
+    /// bytes that would run: a file that changed since is asked about again.
+    pub(crate) fn ui_run_script_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let Some(pending) = self.pending_run_script.clone() else {
+            return;
+        };
+        let mut close = dialog_escape(ctx, "run-script");
+        let mut run = false;
+        dialog(ctx, palette, "run-script", DIALOG_WIDTH, |ui| {
+            let title = tr("実行スクリプトの確認");
+            close |= dialog_title(ui, palette, DialogMark::Plain, title, |_| {});
+            ui.add_space(SPACE_SM);
+            if pending.changed {
+                ui.label(
+                    RichText::new(tf!(
+                        "{p0} の内容が変わったため実行しませんでした。もう一度確認してください。",
+                        p0 = RUN_SCRIPT_RELATIVE_PATH
+                    ))
+                    .color(palette.warning),
+                );
+            } else {
+                ui.label(tr(".operon/run.sh を実行しようとしています。"));
+                ui.label(tr("内容を確認してから承認してください。"));
+            }
+            ui.add_space(SPACE_SM);
+            dialog_body(ui, f32::INFINITY, |ui| {
+                script_preview(ui, palette, &pending.script);
+            });
+            dialog_rule(ui, palette);
+            let (_, (pressed, cancelled)) = dialog_buttons(
+                ui,
+                |_| {},
+                |ui| {
+                    (
+                        primary_button(ui, palette, ICON_START, tr("承認して実行")).clicked(),
+                        secondary_button(ui, tr("キャンセル")).clicked(),
+                    )
+                },
+            );
+            run = pressed;
+            close |= cancelled;
+        });
+        if !run {
+            if close {
+                self.pending_run_script = None;
+            }
+            return;
+        }
+        self.pending_run_script = None;
+        match crate::git::setup::decide_run_script_run(&pending.worktree, &pending.script.digest) {
+            crate::git::setup::SetupRunDecision::Run(script) => {
+                self.run_approved_script(pending.project, &pending.worktree, &script);
+            }
+            crate::git::setup::SetupRunDecision::Changed(script) => {
+                self.pending_run_script = Some(PendingRunScript {
+                    script,
+                    changed: true,
+                    ..pending
+                });
+            }
+            crate::git::setup::SetupRunDecision::Unreadable => {
+                self.notice_failed(tf!(
+                    "{p0} を読み直せませんでした。実行していません。",
+                    p0 = RUN_SCRIPT_RELATIVE_PATH
+                ));
+            }
+        }
+    }
+}

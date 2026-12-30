@@ -330,6 +330,9 @@ fn file_tree_rows_borrowed(
     }
 }
 
+/// A folder's caret, whose glyph is as wide as it is tall.
+const TREE_CARET_SIZE: f32 = 11.5;
+
 #[allow(clippy::too_many_arguments)]
 fn paint_file_tree_entry(
     ui: &mut egui::Ui,
@@ -351,8 +354,12 @@ fn paint_file_tree_entry(
         let mut icon_clicked = false;
         if is_dir {
             let chevron_res = ui.add(
-                egui::Label::new(RichText::new(icon).size(11.5).color(palette.text_faint))
-                    .sense(egui::Sense::click()),
+                egui::Label::new(
+                    RichText::new(icon)
+                        .size(TREE_CARET_SIZE)
+                        .color(palette.text_faint),
+                )
+                .sense(egui::Sense::click()),
             );
             let folder_res = ui.add(
                 egui::Label::new(
@@ -373,7 +380,7 @@ fn paint_file_tree_entry(
             // A file's row lines up with the name of a directory beside it
             // rather than with its caret, so the column of names stays a
             // column.
-            ui.add_space(13.0);
+            ui.add_space(TREE_CARET_SIZE + ui.spacing().item_spacing.x);
             let file_res = ui.add(
                 egui::Label::new(RichText::new(icon).size(13.5).color(palette.text_muted))
                     .sense(egui::Sense::click()),
@@ -384,14 +391,29 @@ fn paint_file_tree_entry(
         }
         let selected = !is_dir
             && active.is_some_and(|active| active.project == project && active.path == path);
-        let response = ui.selectable_label(
-            selected,
-            RichText::new(name).size(12.5).color(if selected {
-                palette.text_strong
-            } else {
-                palette.text
-            }),
-        );
+        // The letter after the name keeps its place, and a name longer than the
+        // tree is cut short: it widened the tree, and the editor beside it
+        // went out of the window (change 430).
+        let badge = badge.map(|status| (status, git_status_badge(status, palette)));
+        let badge_room = badge.map_or(0.0, |(_, (mark, _))| {
+            ui.spacing().item_spacing.x + text_width(ui, mark, 11.5)
+        });
+        let room = (ui.available_width() - badge_room).max(0.0);
+        let whole = 2.0 * ui.spacing().button_padding.x + text_width(ui, name, 12.5) <= room;
+        let text = RichText::new(name).size(12.5).color(if selected {
+            palette.text_strong
+        } else {
+            palette.text
+        });
+        let mut response = ui
+            .scope(|ui| {
+                ui.set_max_width(room);
+                ui.add(egui::Button::selectable(selected, text).truncate())
+            })
+            .inner;
+        if !whole {
+            response = response.on_hover_text(name);
+        }
         if response.clicked() || icon_clicked {
             actions.push(if is_dir {
                 FileTreeAction::Toggle(path.to_path_buf())
@@ -402,8 +424,7 @@ fn paint_file_tree_entry(
         // The badge is the whole reason the editor knows about git: it is
         // how a person spots, without opening anything, which files the
         // agent that just finished actually touched.
-        if let Some(status) = badge {
-            let (mark, colour) = git_status_badge(status, palette);
+        if let Some((status, (mark, colour))) = badge {
             ui.label(RichText::new(mark).size(11.5).color(colour))
                 .on_hover_text(git_status_wording(status));
         }

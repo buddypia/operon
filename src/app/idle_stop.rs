@@ -140,12 +140,12 @@ impl OperonApp {
                     "{p0} 件のセッションを停止しました。履歴から再開できます。",
                     p0 = stopped.len() + settled
                 ),
-                tr("tmux セッションはキャンセルされました"),
+                tr("tmux セッションは停止されました"),
             );
         }
         if let Some(error) = failure {
-            self.notice = Some(tf!(
-                "一部のセッションが停止したか確認できませんでした: {error}。保存済みのキャンセル指示は保留のままです。もう一度「停止」を実行してください。",
+            self.notice_failed(tf!(
+                "一部のセッションが停止したか確認できませんでした: {error}。保存済みの停止指示は保留のままです。もう一度「停止」を実行してください。",
                 error = error
             ));
         }
@@ -164,17 +164,7 @@ impl OperonApp {
             return;
         };
         let palette = self.store.theme.palette();
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("idle-stop-sheet-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, palette.scrim);
-            });
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            return;
-        }
+        let mut close = dialog_escape(ctx, "idle-stop-sheet");
         let now = now();
         let targets = self.idle_stop_targets(now);
         let ticked = targets
@@ -182,101 +172,66 @@ impl OperonApp {
             .filter(|(id, _)| sheet.chosen.contains(id))
             .count();
         let every_chosen = !targets.is_empty() && ticked == targets.len();
-        let mut close = false;
         let mut stop = false;
         // Applied after the rows are drawn, which borrow the sessions.
         let mut toggled = None;
         let mut choose_all = None;
-        const WIDTH: f32 = 520.0;
-        egui::Area::new(egui::Id::unique("idle-stop-sheet"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(
-                screen.center().x - WIDTH / 2.0 - SPACE_LG,
-                screen.top() + screen.height() * 0.1,
-            ))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_WINDOW))
-                    .inner_margin(egui::Margin::same(SPACE_LG as i8))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_width(WIDTH);
-                        ui.label(
-                            RichText::new(tr("使っていないセッションを停止"))
-                                .size(16.0)
-                                .strong()
-                                .color(palette.text_strong),
-                        );
-                        ui.add_space(SPACE_XS);
-                        ui.label(
-                            RichText::new(tr(
-                                "最後の応答から 24 時間以上たった Claude Code と Codex のセッションです。停止すると Mac の負担が減り、会話は履歴から再開できます。ピン留めしたセッションと、サーバーが動いているセッションは含みません。",
-                            ))
+        dialog(ctx, palette, "idle-stop-sheet", DIALOG_WIDTH, |ui| {
+            let title = tr("使っていないセッションを停止");
+            close |= dialog_title(ui, palette, DialogMark::Plain, title, |_| {});
+            ui.add_space(SPACE_SM);
+            ui.label(tr(
+                "最後の応答から 24 時間以上たった Claude Code と Codex のセッションです。停止すると Mac の負担が減り、会話は履歴から再開できます。ピン留めしたセッションと、サーバーが動いているセッションは含みません。",
+            ));
+            ui.add_space(SPACE_SM);
+            if targets.is_empty() {
+                ui.label(
+                    RichText::new(tr("停止できるセッションはありません。"))
+                        .color(palette.text_strong),
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tf!("選択 {p0} / {p1} 件", p0 = ticked, p1 = targets.len()))
                             .color(palette.text_muted),
-                        );
-                        ui.add_space(SPACE_SM);
-                        if targets.is_empty() {
-                            ui.label(
-                                RichText::new(tr("停止できるセッションはありません"))
-                                    .color(palette.text_strong),
-                            );
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if every_chosen {
+                            tr("選択を解除")
                         } else {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(tf!(
-                                        "選択 {p0} / {p1} 件",
-                                        p0 = ticked,
-                                        p1 = targets.len()
-                                    ))
-                                    .color(palette.text_muted),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let label = if every_chosen {
-                                            tr("選択を解除")
-                                        } else {
-                                            tr("すべて選択")
-                                        };
-                                        if quiet_button(ui, palette, label).clicked() {
-                                            choose_all = Some(!every_chosen);
-                                        }
-                                    },
-                                );
-                            });
+                            tr("すべて選択")
+                        };
+                        if trailing_quiet_button(ui, palette, label).clicked() {
+                            choose_all = Some(!every_chosen);
                         }
-                        let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-                        egui::ScrollArea::vertical()
-                            .id_salt("idle-stop-sessions")
-                            .auto_shrink([false, true])
-                            .max_height(
-                                (screen.height() * 0.8 - 200.0)
-                                    .min(row * IDLE_STOP_VISIBLE_ROWS as f32),
-                            )
-                            .show(ui, |ui| {
-                                for (id, last) in &targets {
-                                    if self.ui_idle_stop_row(ui, palette, &sheet, *id, *last) {
-                                        toggled = Some(*id);
-                                    }
-                                }
-                            });
-                        ui.add_space(SPACE_SM);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_enabled_ui(ticked > 0, |ui| {
-                                stop = primary_button(
-                                    ui,
-                                    palette,
-                                    ICON_STOP,
-                                    &tf!("{p0} 件を停止", p0 = ticked),
-                                )
-                                .clicked();
-                            });
-                            close = secondary_button(ui, tr("キャンセル")).clicked();
-                        });
                     });
+                });
+            }
+            let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+            dialog_body(ui, row * IDLE_STOP_VISIBLE_ROWS as f32, |ui| {
+                for (id, last) in &targets {
+                    if self.ui_idle_stop_row(ui, palette, &sheet, *id, *last) {
+                        toggled = Some(*id);
+                    }
+                }
             });
+            dialog_rule(ui, palette);
+            let label = tf!("{p0} 件を停止", p0 = ticked);
+            let (_, (pressed, cancelled)) = dialog_buttons(
+                ui,
+                |_| {},
+                |ui| {
+                    let stop = ui
+                        .add_enabled_ui(ticked > 0, |ui| {
+                            danger_button(ui, palette, &label).clicked()
+                        })
+                        .inner;
+                    (stop, secondary_button(ui, tr("キャンセル")).clicked())
+                },
+            );
+            stop = pressed;
+            close |= cancelled;
+        });
         if close || (stop && self.stop_idle_sessions(&sheet.chosen, now) > 0) {
             return;
         }
@@ -315,23 +270,17 @@ impl OperonApp {
             .find(|project| project.id == session.project_id)
             .map(|project| project.name.as_str())
             .unwrap_or_default();
-        let title = session_list_title(
-            session,
-            self.session_prompt_turns
-                .get(&id)
-                .and_then(|turns| turns.first())
-                .map(|turn| turn.prompt.as_str()),
-        );
+        let title = self.shown_title(session);
         ui.horizontal(|ui| {
             let mut ticked = sheet.chosen.contains(&id);
-            let boxed = ui.checkbox(&mut ticked, "").changed();
+            let boxed = choice_mark(ui, palette, |ui| ui.checkbox(&mut ticked, "")).changed();
             agent_chip(ui, &session.agent, 12.0, palette);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{project} · {}", relative_time(last)))
-                        .size(11.5)
-                        .color(palette.text_muted),
-                );
+                let quiet = |text: &str| RichText::new(text).size(11.5).color(palette.text_muted);
+                ui.label(quiet(&relative_time(last)));
+                meta_separator(ui, palette);
+                let room = ui.available_width() * 0.4;
+                capped_label(ui, room, quiet(project));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(
                         egui::Label::new(title)

@@ -44,3 +44,11 @@ export class ConnectionWatch {
 export function closeEndsPairing(code, reason) {
   return code === 4001 && reason === "Client access revoked";
 }
+
+/**
+ * The same for the Mac's "revoked" event, which it also sends when it only
+ * closes the connection (shutdown, kill switch, disabled, another relay).
+ */
+export function eventEndsPairing(reason) {
+  return reason === "revoked";
+}

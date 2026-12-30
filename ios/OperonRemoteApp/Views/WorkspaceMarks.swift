@@ -96,7 +96,7 @@ struct AgentMark: View {
                     .clipShape(shape)
                     .overlay {
                         if spec.needsDarkSurfaceBorder {
-                            shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+                            shape.strokeBorder(OperonPalette.textStrong.opacity(0.18), lineWidth: 0.75)
                         }
                     }
             } else {
@@ -175,8 +175,7 @@ extension RemoteProjectEntry {
 extension SessionStatusBucket {
     var label: String {
         switch self {
-        case .waiting: return "承認待ち"
-        case .error: return "エラー"
+        case .waiting, .error: return "要対応"
         case .working: return "実行中"
         case .done: return "アイドル"
         case .notStarted: return "未開始"
@@ -197,17 +196,8 @@ extension SessionStatusBucket {
 extension RemoteSessionEntry {
     var bucket: SessionStatusBucket { SessionStatusBucket(state: state) }
 
-    var stateLabel: String {
-        switch state {
-        case "blocked": return "要対応"
-        case "starting": return "起動中"
-        case "stopping": return "停止中"
-        case "queued": return "順番待ち"
-        case "checking": return "確認中"
-        case "lost": return "切断"
-        default: return bucket.label
-        }
-    }
+    /// The word of its group, as on the Mac; the colour tells the state.
+    var stateLabel: String { bucket.label }
 }
 
 /// Only a turn actually in progress moves. A plain shell marked "running"
@@ -231,9 +221,9 @@ struct SessionMark: View {
                         }
                     }
                     .font(.system(size: side * 0.66, weight: .bold))
-                    .foregroundStyle(OperonPalette.bgWindow)
+                    .foregroundStyle(OperonPalette.onAccent)
                     .frame(width: side, height: side)
-                    .background(OperonPalette.bucketColor(session.bucket), in: Circle())
+                    .background(OperonPalette.stateColor(session.state), in: Circle())
                     .overlay { Circle().stroke(OperonPalette.bgWindow, lineWidth: 1.5) }
                     .offset(x: 3, y: 3)
                 }

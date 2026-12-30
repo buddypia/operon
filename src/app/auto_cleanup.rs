@@ -85,9 +85,9 @@ pub(crate) fn auto_stop_duration_label(hours: u64) -> String {
     if hours == 0 {
         tr("オフ").to_owned()
     } else if hours <= 24 || !hours.is_multiple_of(24) {
-        tf!("{p0}時間", p0 = hours)
+        tf!("{p0} 時間", p0 = hours)
     } else {
-        tf!("{p0}日", p0 = hours / 24)
+        tf!("{p0} 日", p0 = hours / 24)
     }
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn auto_prune_duration_label(days: u64) -> String {
     if days == 0 {
         tr("オフ").to_owned()
     } else {
-        tf!("{p0}日", p0 = days)
+        tf!("{p0} 日", p0 = days)
     }
 }
 
@@ -321,15 +321,15 @@ impl OperonApp {
         if total > 0 {
             self.persist_external_transition(
                 &tf!(
-                    "使っていないセッション {p0} 件を自動停止しました。履歴から再開できます。",
+                    "使っていないセッション {p0} 件を自動停止しました。会話のあるセッションは履歴から再開できます。",
                     p0 = total
                 ),
-                tr("tmux セッションはキャンセルされました"),
+                tr("tmux セッションは停止されました"),
             );
         }
         if let Some(error) = failure {
-            self.notice = Some(tf!(
-                "一部のセッションが停止したか確認できませんでした: {error}。保存済みのキャンセル指示は保留のままです。もう一度「停止」を実行してください。",
+            self.notice_failed(tf!(
+                "一部のセッションが停止したか確認できませんでした: {error}。保存済みの停止指示は保留のままです。もう一度「停止」を実行してください。",
                 error = error
             ));
         }
@@ -507,7 +507,7 @@ impl OperonApp {
             Err(error) => {
                 self.auto_cleanup.idle_stop_hours = previous.0;
                 self.auto_cleanup.prune_ended_days = previous.1;
-                self.notice = Some(tf!(
+                self.notice_failed(tf!(
                     "データを保存できませんでした。直前の変更は適用されていません: {error}",
                     error = error
                 ));

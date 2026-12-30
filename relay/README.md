@@ -9,9 +9,25 @@ Self-hostable zero-knowledge relay and mobile Progressive Web App for [Operon](.
 
 ---
 
+## The Mobile Web App
+
+The page shows the sessions open on your Mac (archived ones are left out), with the Mac's state words, and can read their output, preview files of the session folder, answer prompts and send instructions, and, with Full control, send keys and text to the terminal. It speaks Japanese, English and Korean, chosen from the browser's language (Japanese otherwise); the sign-in and locked pages follow the request's `Accept-Language`.
+
+What a paired device may do is the Mac's **Permission mode** (Operon → **Settings → Remote access**). The Mac checks every command:
+
+| Permission mode | Commands it accepts |
+| --- | --- |
+| Read-only | `get_snapshot`, `get_session_detail`, `subscribe_terminal`, `unsubscribe_terminal`, `get_terminal_history`, `get_waiting_inbox`, `refresh_usage`, `refresh_models`, `read_remote_file`, `list_session_files`, `ping` |
+| Chat & approve (default) | the above, and `send_prompt`, `send_approval`, `scroll_terminal` |
+| Full control | the above, and `send_raw_input`, `resize_terminal`, `create_session`, `create_group`, `add_project`, `set_session_archived`, `stop_session`, `restart_session` |
+
+The web app does not offer every command in the table: it sends no resize, scroll, older-history, waiting-inbox, usage, model or workspace commands.
+
+---
+
 ## Prerequisites
 
-- Node.js 22+
+- Node.js 22.18 or later (the tests import TypeScript files directly)
 - A Cloudflare account (Workers Free tier works for personal single-host use)
 
 Install dependencies:
@@ -58,7 +74,7 @@ DO_NOT_TRACK=1 npx cf deploy --dry-run --prebuilt
 
 To lock the relay site (`/` and all dashboard assets, `/api/*`, and `/ws/client/*`) so **only you** can open or pair with your Worker URL:
 
-1. Run the interactive setup script from your local terminal (password input is masked; secrets are uploaded directly via `cf workers secrets bulk-edit --file` and never placed on CLI argv):
+1. Run the interactive setup script from your local terminal (password input is masked and the password needs at least 12 characters; secrets are uploaded directly via `cf workers secrets bulk-edit --file` and never placed on CLI argv):
 
 ```sh
 cd relay
@@ -67,7 +83,7 @@ npm run auth:set-password
 ```
 
 2. This generates a salted PBKDF2-SHA256 hash (`100,000` iterations, `SITE_AUTH_PASSWORD_HASH`) and a 256-bit HMAC session signing secret (`SITE_AUTH_SESSION_SECRET`), removes `SITE_AUTH_LOCKED`, and enables:
-   - **Fail-closed static asset & API gating** (`runWorkerFirst: true` in `cloudflare.config.ts`) — unauthenticated requests to `/index.html`, `/app.js`, `/crypto.js`, `/sw.js`, `/manifest.webmanifest`, `/api/health`, `/api/push/*`, and `/ws/client/*` receive `401`.
+   - **Fail-closed static asset & API gating** (`runWorkerFirst: true` in `cloudflare.config.ts`) — unauthenticated requests to `/index.html`, `/app.js`, `/crypto.js`, `/sw.js`, `/manifest.webmanifest`, `/api/health`, `/api/push/*`, and `/ws/client/*` receive `401`. Only what the sign-in page and the home-screen icon need is public: `/styles.css`, `/login.js`, `/i18n.js`, `/icon-192.png`, `/icon-512.png`, and `/apple-touch-icon.png`.
    - **`HttpOnly; Secure; SameSite=Strict` `__Host-operon_session` cookies** for browsers, and optional `Authorization: Bearer <sessionToken>` for native mobile apps logging in with `X-Operon-Client: native`.
    - **Durable Object brute-force lockout** (`__auth_gate__`): 5 failed logins per IP (or 20 globally) within 15 minutes triggers a `429` lockout for 15 minutes.
    - **Strict `RELAY_DEPLOY_TOKEN` requirement**: while owner authentication is active, `/ws/host/*` fails closed (`403`) unless `RELAY_DEPLOY_TOKEN` is configured and matched via `X-Operon-Relay-Token`.
@@ -87,7 +103,7 @@ npx cf workers secrets update RELAY_DEPLOY_TOKEN --worker operon-remote-relay --
 
 ### 3. Zero-Payload Web Push Wakeup (VAPID)
 
-When configured, the host sends `control.push_notify` metadata when a session awaits approval, errors, or finishes; the Worker sends an **empty payloadless Web Push tickle** so mobile browsers wake up the PWA without ever sending task content through Apple/Google/Mozilla push services.
+When configured, the host sends a `push_wakeup` frame with the waiting count whenever the number of sessions that need you rises; the Worker sends an **empty payloadless Web Push tickle** so mobile browsers wake up the PWA without ever sending task content through Apple/Google/Mozilla push services.
 
 Generate an ECDSA P-256 VAPID keypair locally with OpenSSL or Node, then upload secrets (`cf` asks for each value):
 
