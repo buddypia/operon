@@ -57,20 +57,20 @@ terms:
 
   - id: busy
     term: 実行中
-    meaning: 起動中・作業中・停止処理中・順番待ちのセッションをまとめた状態のグループ。ホームのタイルと一覧の絞り込みに使う。
+    meaning: 起動中・作業中・停止処理中・順番待ちのセッションと、コマンドが動いているターミナルをまとめた状態のグループ。ホームのタイルと一覧の絞り込みに使う。
     feature: status-detection
     en: busy
     ui: 実行中
-    code: SessionStatusGroup::Busy
+    code: SessionStatusGroup::Busy SessionStatusKind::RunningCommand
     see: idle needs-you working-time
 
   - id: idle
     term: アイドル
-    meaning: ターンを終え、次の依頼を出せる状態のグループ。まだ最初の依頼を受けていないものも含む。
+    meaning: ターンを終え、次の依頼を出せる状態のグループ。まだ最初の依頼を受けていないものと、プロンプトで待っていて何も動いていないターミナルも含む。
     feature: status-detection
     en: free
     ui: アイドル
-    code: SessionStatusGroup::Free SessionStatusKind::Idle
+    code: SessionStatusGroup::Free SessionStatusKind::Idle SessionStatusKind::AtPrompt
     avoid: 休止
     see: not-started busy
 
@@ -303,7 +303,7 @@ terms:
 
   - id: hook
     term: フック
-    meaning: 各エージェント CLI の設定に Operon が加える小さな項目。CLI 自身が作業中・待機・完了を報告するので、状態を画面の読み取りより確かに検知できる。
+    meaning: 各エージェント CLI の設定に Operon が加える小さな項目（OpenCode ではプラグイン）。CLI 自身が作業中・待機・完了を報告するので、状態を画面の読み取りより確かに検知できる。
     feature: status-detection
     en: hook
     ui: 状態を検知

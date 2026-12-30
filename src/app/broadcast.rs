@@ -2,6 +2,7 @@
 //! (changes 282 and 306): the sheet the command palette opens, who may be
 //! chosen, and the send.
 
+use crate::app::agent_send::message_agent;
 use crate::app::waiting_reply::reply_enter_sends;
 use crate::*;
 
@@ -34,10 +35,10 @@ impl OperonApp {
         self.store.projects.iter().find(|project| project.id == id)
     }
 
-    /// Who may be chosen: that project's sessions in アイドル — an agent that
-    /// has finished its turn or has not been asked anything yet (change 308) —
-    /// which only a running terminal's can be. An agent that
-    /// works, waits on a prompt, or has ended is left alone.
+    /// Who may be chosen: that project's agents in アイドル — one that has
+    /// finished its turn or has not been asked anything yet (change 308). An
+    /// agent that works, waits on a prompt, or has ended is left alone, and so
+    /// is a terminal with no agent in it, whose shell would run the line.
     pub(crate) fn broadcast_targets(&self) -> Vec<Uuid> {
         let Some(project) = self.broadcast_project().map(|project| project.id) else {
             return Vec::new();
@@ -47,8 +48,7 @@ impl OperonApp {
             .iter()
             .filter(|session| {
                 session.project_id == project
-                    && self.session_status_kind_for(session).group()
-                        == Some(SessionStatusGroup::Free)
+                    && self.session_status_kind_for(session).takes_a_request()
             })
             .map(|session| session.id)
             .collect()
@@ -62,31 +62,62 @@ impl OperonApp {
         targets
     }
 
-    /// Types `text` and Enter into every recipient's terminal and says how
-    /// many it reached. Nothing is sent, and nothing said, for an empty text
-    /// or with nobody chosen and idle.
+    /// Hands `text` to every recipient's agent, off the frame. Nothing is sent
+    /// for an empty text, with nobody chosen and idle, or while another is
+    /// still on its way. How many it was sent to.
     pub(crate) fn send_broadcast(&mut self, text: &str, chosen: &[Uuid]) -> usize {
-        let text = text.trim();
-        if text.is_empty() {
+        let text = text.trim().to_owned();
+        let recipients = self.broadcast_recipients(chosen);
+        let of_recipients = |session: &&Session| recipients.contains(&session.id);
+        let sessions = self.store.sessions.iter().filter(of_recipients);
+        let to: Vec<_> = sessions
+            .map(|session| {
+                let target = self.agent_target(session);
+                (self.shown_title(session), session.agent.clone(), target)
+            })
+            .collect();
+        let count = to.len();
+        if text.is_empty()
+            || count == 0
+            || self.background_tasks.contains(&BackgroundKey::Broadcast)
+        {
             return 0;
         }
-        let targets = self.broadcast_recipients(chosen);
-        for session_id in &targets {
-            self.queue_terminal_input(
-                *session_id,
-                vec![
-                    TerminalInput::Text(text.to_owned()),
-                    TerminalInput::Key("Enter".into()),
-                ],
-            );
+        #[cfg(test)]
+        for id in &recipients {
+            self.handed_to_agents.push((*id, text.clone()));
         }
-        if !targets.is_empty() {
-            self.notice_briefly(tf!(
-                "{p0} 件のエージェントに送信しました。",
-                p0 = targets.len()
-            ));
+        self.spawn_background(BackgroundKey::Broadcast, move || {
+            let sent = to.into_iter().map(|(name, agent, target)| {
+                let result = message_agent(&agent, &target, text.clone());
+                (name, result)
+            });
+            BackgroundResult::BroadcastSent(sent.collect())
+        });
+        count
+    }
+
+    /// Says how many agents the broadcast reached, and which ones not and why.
+    pub(crate) fn finish_broadcast(&mut self, sent: Vec<(String, UiResult<()>)>) {
+        self.background_tasks.remove(&BackgroundKey::Broadcast);
+        let all = sent.len();
+        let missed: Vec<String> = sent
+            .into_iter()
+            .filter_map(|(name, result)| {
+                let error = result.err()?;
+                Some(format!("{name} ({error})"))
+            })
+            .collect();
+        let reached = all - missed.len();
+        if missed.is_empty() {
+            self.notice_briefly(tf!("{p0} 件のエージェントに送信しました。", p0 = reached));
+            return;
         }
-        targets.len()
+        self.notice_failed(tf!(
+            "{p0} 件のエージェントに送信しました。送信できなかったエージェント: {names}",
+            p0 = reached,
+            names = missed.join("、")
+        ));
     }
 
     pub(crate) fn ui_broadcast_sheet(&mut self, ctx: &egui::Context) {

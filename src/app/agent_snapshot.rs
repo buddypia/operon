@@ -117,6 +117,15 @@ impl OperonApp {
                     branch: session.branch.clone(),
                     folder,
                     tmux_name: session.tmux_name.clone(),
+                    pane: self
+                        .pane_facts
+                        .get(&session.id)
+                        .and_then(|facts| facts.pane.clone()),
+                    conversation: self
+                        .pane_facts
+                        .get(&session.id)
+                        .and_then(|facts| facts.owner.as_ref()?.conversation.clone())
+                        .or_else(|| session.native_session_id.clone()),
                     state: state.to_owned(),
                     working_since: (state == AGENT_STATE_WORKING)
                         .then(|| self.working_since_epoch.get(&session.id).copied())

@@ -26,11 +26,69 @@ pub(crate) struct PolledSession {
     pub(crate) agent: String,
     /// Opened as a plain terminal, so a CLI started in it by hand is adopted.
     pub(crate) from_terminal: bool,
+    /// The process its hooks speak for, when that is known.
+    pub(crate) cli_pid: Option<u32>,
     pub(crate) transcript: Option<PathBuf>,
     /// Believed to be in the middle of a turn, so its processes are asked for
     /// on every poll: whether they are still using the CPU is what tells a long
     /// turn from a frozen one.
     pub(crate) working: bool,
+}
+
+impl PolledSession {
+    /// Whether its screen is an agent's: a plain terminal and a script have no
+    /// turn to finish and no conversation to quote.
+    fn shows_an_agent(&self) -> bool {
+        !is_plain_terminal(&self.agent) && self.agent != RUN_SCRIPT_AGENT
+    }
+}
+
+/// The pane a session's agent is in: the person can split its window, or open
+/// another one beside it (change 433). The CLI its hooks speak for comes first,
+/// then one of the session's own kind, then any. Where there is none, it is a
+/// pane with something running in it, or the first, which is the one the
+/// session was started with. A CLI asked for a single answer is no more than
+/// something running.
+pub(crate) fn agents_pane<'a>(
+    session: &PolledSession,
+    panes: &'a TmuxPanes,
+    processes: &HashMap<String, String>,
+) -> Option<&'a LivePane> {
+    let live = panes.live(&session.tmux_name);
+    if let [only] = live {
+        return Some(only);
+    }
+    let rank = |pane: &&LivePane| {
+        let listing = processes.get(&pane.device).map_or("", String::as_str);
+        let (front, own) = pane_front(session, listing);
+        let kind = parse_foreground_cli_pid_from_extended(listing)
+            .is_some_and(|(provider, _)| provider.agent() == session.agent);
+        (front, own, kind)
+    };
+    // Of equals, `max_by_key` takes the last.
+    live.iter().rev().max_by_key(rank)
+}
+
+/// What a pane has in front, and whether the CLI its session's hooks speak for
+/// is in it.
+fn pane_front(session: &PolledSession, listing: &str) -> (Option<TerminalFront>, bool) {
+    let mut rows = parse_extended_ps_rows(listing);
+    let own = rows.any(|(pid, ..)| session.cli_pid == Some(pid));
+    let once = parse_foreground_cli_pid_from_extended(listing)
+        .is_some_and(|(provider, pid)| asked_for_one_answer(provider, pid));
+    let front = if once && !own {
+        Some(TerminalFront::Command)
+    } else {
+        terminal_front(listing, session.cli_pid)
+    };
+    (front, own)
+}
+
+/// How a pane of a session is named to tmux. Asked for with its session, one
+/// that has gone or is another session's is an error, and nothing is read or
+/// typed in its place.
+pub(crate) fn pane_target(tmux_name: &str, pane: &str) -> String {
+    format!("{tmux_name}:.{pane}")
 }
 
 /// One terminal on screen.
@@ -47,7 +105,7 @@ pub(crate) struct ShownTerminal {
 /// What one screen said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScreenReading {
-    pub(crate) activity: AgentActivity,
+    pub(crate) state: ScreenState,
     pub(crate) preview: ConversationPreview,
     pub(crate) hash: u64,
 }
@@ -55,7 +113,7 @@ pub(crate) struct ScreenReading {
 impl ScreenReading {
     fn of(agent: &str, screen: &str) -> Self {
         Self {
-            activity: detect_agent_activity(screen),
+            state: read_screen_state(agent, screen),
             preview: read_conversation_preview(agent, screen),
             hash: screen_content_hash(screen),
         }
@@ -74,11 +132,27 @@ pub(crate) struct SessionReading {
     pub(crate) cli: Option<CliProvider>,
     pub(crate) cli_pid: Option<u32>,
     pub(crate) adopted_cli: Option<AdoptedCliObservation>,
+    pub(crate) front: Option<TerminalFront>,
     pub(crate) pane_cwd: Option<PathBuf>,
     pub(crate) process: Option<PaneProcessHealth>,
+    /// The pane its agent is in, while there is more than one.
+    pub(crate) pane: Option<String>,
+    /// The first process of every pane, as of the last poll.
+    pub(crate) pids: Vec<u32>,
+    /// Has had more than one pane since it was launched, so that the one its
+    /// agent was in can end and leave another.
+    pub(crate) split: bool,
+    /// The agent of a split session has been seen to be gone.
+    pub(crate) left: bool,
 }
 
 impl SessionReading {
+    /// Whether the session has more than one pane, or had: one that is launched
+    /// again has none of the processes it had.
+    fn was_split(&self, pids: &[u32]) -> bool {
+        self.split && self.pids.iter().any(|pid| pids.contains(pid))
+    }
+
     /// Whether nothing can have changed since. Output in the very second the
     /// reading began may have come after it, so that second does not count.
     pub(crate) fn stands(&self, agent: &str, mark: &PaneMark, now: u64) -> bool {
@@ -91,13 +165,31 @@ impl SessionReading {
     }
 }
 
+/// The processes one poll found in a session's panes (change 433).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaneReading {
+    /// When the poll began: what happened after that, it may not have seen.
+    pub(crate) at: Instant,
+    /// The first process of every pane.
+    pub(crate) pids: Vec<u32>,
+    /// The CLI in front of a terminal, and its process.
+    pub(crate) cli: Option<(CliProvider, u32)>,
+    /// What a terminal has in front, in whichever pane that says the most, when
+    /// its processes could be listed. Of an agent's session, only once its agent
+    /// has gone and left another pane behind.
+    pub(crate) front: Option<TerminalFront>,
+    /// The pane the agent is in, where that is not the only one.
+    pub(crate) pane: Option<String>,
+}
+
 /// Everything one poll found.
 #[derive(Debug, Default)]
 pub(crate) struct SessionReadings {
     pub(crate) states: Vec<(Uuid, TmuxObservation)>,
-    pub(crate) activities: Vec<(Uuid, AgentActivity)>,
+    pub(crate) activities: Vec<(Uuid, ScreenState)>,
     pub(crate) previews: Vec<(Uuid, ConversationPreview)>,
     pub(crate) clis: Vec<(Uuid, AdoptedCliObservation)>,
+    pub(crate) panes: Vec<(Uuid, PaneReading)>,
     pub(crate) pane_cwds: Vec<(Uuid, PathBuf)>,
     pub(crate) last_outputs: Vec<(Uuid, u64)>,
     pub(crate) hang_samples: Vec<(Uuid, HangSample)>,
@@ -124,7 +216,20 @@ impl SessionObserver {
     /// session gets a full answer each time, remembered or new: callers count
     /// agreeing readings, and drop what a poll stops mentioning.
     pub(crate) fn observe(&self, sessions: &[PolledSession], panes: &TmuxPanes) -> SessionReadings {
+        self.observe_by(sessions, panes, devices_processes, read_screens)
+    }
+
+    /// `observe`, with what runs on each device and what each screen shows as
+    /// `list` and `read` say.
+    pub(crate) fn observe_by(
+        &self,
+        sessions: &[PolledSession],
+        panes: &TmuxPanes,
+        list: impl FnOnce(&[&str]) -> HashMap<String, String>,
+        read: impl FnOnce(&[(&PolledSession, &str)]) -> HashMap<Uuid, ScreenReading>,
+    ) -> SessionReadings {
         let started = now();
+        let began = Instant::now();
         let mut remembered = std::mem::take(&mut *self.lock());
         let mut found = SessionReadings::default();
         let mut alive: Vec<(&PolledSession, PaneMark, Option<SessionReading>)> = Vec::new();
@@ -141,20 +246,6 @@ impl SessionObserver {
                 .is_some_and(|last| last.stands(&session.agent, mark, started))
         };
 
-        // A plain terminal has no agent turn to finish and no conversation to
-        // quote, so its screen is never read. Every managed agent's is, whether
-        // or not notifications are on: the session list shows both readings,
-        // and a status nobody can see is a status that cannot be trusted.
-        let unread: Vec<&PolledSession> = alive
-            .iter()
-            .filter(|(session, mark, last)| {
-                session.agent != "terminal" && !stands(session, mark, last)
-            })
-            .map(|(session, ..)| *session)
-            .collect();
-        let mut screens = read_screens(&unread);
-        found.screens_read = screens.len();
-
         // Both the CLI a person started by hand (change 271) and whether a CLI
         // has frozen (change 346, #10) are read off the processes on a device.
         let devices: Vec<&str> = alive
@@ -168,9 +259,27 @@ impl SessionObserver {
                 (session.from_terminal || is_cli)
                     && (session.working || frozen || !stands(session, mark, last))
             })
-            .filter_map(|(session, ..)| panes.device(&session.tmux_name))
+            .flat_map(|(session, ..)| panes.live(&session.tmux_name))
+            .map(|pane| pane.device.as_str())
             .collect();
-        let processes = devices_processes(&devices);
+        let processes = list(&devices);
+
+        // Every managed agent's screen is read, whether or not notifications
+        // are on: the session list shows both readings, and a status nobody can
+        // see is a status that cannot be trusted.
+        let unread: Vec<(&PolledSession, &str)> = alive
+            .iter()
+            .filter(|(session, mark, last)| {
+                session.shows_an_agent() && !stands(session, mark, last)
+            })
+            .map(|(session, ..)| {
+                let pane = agents_pane(session, panes, &processes);
+                let target = pane.map_or(&session.tmux_name, |pane| &pane.id);
+                (*session, target.as_str())
+            })
+            .collect();
+        let mut screens = read(&unread);
+        found.screens_read = screens.len();
 
         let mut kept = HashMap::with_capacity(alive.len());
         for (session, mark, last) in alive {
@@ -187,24 +296,40 @@ impl SessionObserver {
                 cli: None,
                 cli_pid: None,
                 adopted_cli: None,
+                front: None,
                 pane_cwd: None,
                 process: None,
+                pane: None,
+                pids: Vec::new(),
+                split: false,
+                left: false,
             });
+            let live = panes.live(&session.tmux_name);
+            reading.pids = live.iter().map(|pane| pane.pid).collect();
+            let before = last
+                .as_ref()
+                .filter(|last| last.was_split(&reading.pids))
+                .map(|last| (last.pane.clone(), last.left));
+            reading.split = live.len() > 1 || before.is_some();
+            let (pane_before, left_before) = before.unwrap_or_default();
             let pane_cwd = panes.cwd(&session.tmux_name);
             let prev_pane_cwd = last.as_ref().and_then(|r| r.pane_cwd.as_deref());
             let pane_cwd_changed = prev_pane_cwd != pane_cwd;
             reading.pane_cwd = pane_cwd.map(Path::to_path_buf);
-            if matches!(session.agent.as_str(), "terminal" | "existing terminal")
-                && pane_cwd_changed
-            {
+            if is_plain_terminal(&session.agent) && pane_cwd_changed {
                 if let Some(cwd) = pane_cwd {
                     found.pane_cwds.push((session.id, cwd.to_path_buf()));
                 }
             }
-            if let Some(listing) = panes
-                .device(&session.tmux_name)
-                .and_then(|device| processes.get(device))
-            {
+            let pane = agents_pane(session, panes, &processes);
+            let listed = pane.and_then(|pane| Some((pane, processes.get(&pane.device)?)));
+            // Not asked for, or not answered: what was known of it stands.
+            if listed.is_none() {
+                let still = |id: &String| live.len() > 1 && live.iter().any(|pane| pane.id == *id);
+                reading.pane = pane_before.filter(still);
+                reading.left = left_before;
+            }
+            if let Some((pane, listing)) = listed {
                 let detected = session
                     .from_terminal
                     .then(|| parse_foreground_cli_pid_from_extended(listing))
@@ -227,23 +352,79 @@ impl SessionObserver {
                         reading.adopted_cli = None;
                     }
                 }
+                let (front, _) = pane_front(session, listing);
+                reading.pane = match front {
+                    Some(TerminalFront::Cli) => true,
+                    // An agent whose program is not known for one.
+                    Some(TerminalFront::Command) => session.shows_an_agent(),
+                    _ => false,
+                }
+                .then(|| pane.id.clone())
+                .filter(|_| live.len() > 1);
+                reading.front = if session.from_terminal {
+                    terminal_front(listing, session.cli_pid)
+                } else {
+                    // A shell is what an agent leaves in the other half of a
+                    // split. A command may be the agent itself, unless it has
+                    // been seen to go.
+                    let told =
+                        |front: &TerminalFront| *front != TerminalFront::Command || left_before;
+                    front.filter(told).filter(|_| reading.split)
+                };
+                reading.left = !session.from_terminal
+                    && matches!(
+                        reading.front,
+                        Some(TerminalFront::Shell | TerminalFront::Command)
+                    );
                 reading.process = parse_pane_process_health(listing);
             }
-            if reading.screen.is_none() && session.agent != "terminal" {
+            let answered = reading.screen.is_some();
+            if !answered && session.shows_an_agent() {
                 // tmux did not answer for this screen. What it said last is
-                // still the best answer, and it is asked again next time.
+                // still the best answer to show, and it is asked again next
+                // time. It is not a second reading that agrees with the first.
                 reading.at = 0;
                 reading.screen = last
                     .filter(|last| last.agent == session.agent)
                     .and_then(|last| last.screen);
             }
-            if let Some(obs) = reading.adopted_cli.clone() {
-                found.clis.push((session.id, obs));
+            // One started for a single answer is a command like any other,
+            // unless its own hooks have already spoken for the terminal.
+            let mut front = reading.front;
+            let adopted = reading
+                .adopted_cli
+                .as_ref()
+                .filter(|cli| !cli.runs_once || cli.pid == session.cli_pid);
+            match adopted {
+                Some(cli) => found.clis.push((session.id, cli.clone())),
+                None if reading.adopted_cli.is_some() => front = Some(TerminalFront::Command),
+                None => {}
             }
+            found.panes.push((
+                session.id,
+                PaneReading {
+                    at: began,
+                    pids: reading.pids.clone(),
+                    cli: reading.cli.zip(reading.cli_pid),
+                    front,
+                    pane: reading.pane.clone(),
+                },
+            ));
+            // What is on screen says nothing about the session's own CLI while
+            // something else is in front.
+            let own = !matches!(front, Some(TerminalFront::Shell | TerminalFront::Command))
+                && adopted.is_none_or(|cli| cli.provider.agent() == session.agent);
             if let Some(screen) = &reading.screen {
-                found.activities.push((session.id, screen.activity));
                 found.previews.push((session.id, screen.preview.clone()));
-                if cli_provider_for_agent(&session.agent).is_some() {
+                if own {
+                    let state = if answered {
+                        screen.state
+                    } else {
+                        ScreenState::Hidden
+                    };
+                    found.activities.push((session.id, state));
+                }
+                if own && cli_provider_for_agent(&session.agent).is_some() {
                     found.hang_samples.push((
                         session.id,
                         HangSample {
@@ -348,10 +529,11 @@ impl SessionObserver {
     }
 }
 
-/// The visible screen of each session, read as its own CLI draws it.
-fn read_screens(sessions: &[&PolledSession]) -> HashMap<Uuid, ScreenReading> {
-    let read = |session: &PolledSession| {
-        let screen = tmux_capture_screen(&session.tmux_name).ok()?;
+/// The visible screen of each session, in the pane named beside it, read as its
+/// own CLI draws it.
+fn read_screens(sessions: &[(&PolledSession, &str)]) -> HashMap<Uuid, ScreenReading> {
+    let read = |&(session, pane): &(&PolledSession, &str)| {
+        let screen = tmux_capture_screen(pane).ok()?;
         Some((session.id, ScreenReading::of(&session.agent, &screen)))
     };
     let mut screens = HashMap::with_capacity(sessions.len());

@@ -48,6 +48,8 @@ pub(crate) struct RemotePublished {
     // Uploads have unique names. Keep only the small, re-encoded previews of
     // the ones still loaded, so a terminal update never resizes them again.
     pub(crate) thumbnails: HashMap<String, Option<String>>,
+    /// The sessions that waited for the person at the last look, and since when.
+    pub(crate) waiting: HashMap<Uuid, Instant>,
     /// Tracks `AgentModelCatalog::revision` so newly discovered models flush immediately.
     pub(crate) model_revision: u64,
 }
@@ -94,6 +96,8 @@ impl OperonApp {
                 self.remote_published = RemotePublished {
                     snapshot: serde_json::to_string(&snapshot).ok(),
                     model_revision: self.agent_models.revision(),
+                    // A new connection is no news about who waits.
+                    waiting: std::mem::take(&mut self.remote_published.waiting),
                     ..Default::default()
                 };
                 self.remote_bridge = Some(RemoteBridgeHandle::start(
@@ -197,6 +201,7 @@ impl OperonApp {
         }
         self.remote_published.at = Some(now);
         let layout = self.remote_layout();
+        let wakeup = self.remote_wakeup();
         let Some(bridge) = &self.remote_bridge else {
             return;
         };
@@ -212,11 +217,23 @@ impl OperonApp {
             bridge.send(BridgeControl::UpdateLayout(layout.clone()));
             self.remote_published.layout = Some(layout);
         }
-        let waiting_count = self.attention_order.len();
-        if waiting_count > self.remote_last_waiting_count {
-            bridge.send(BridgeControl::NotifyWaiting(waiting_count));
+        if let Some(waiting) = wakeup {
+            bridge.send(BridgeControl::NotifyWaiting(waiting));
         }
-        self.remote_last_waiting_count = waiting_count;
+    }
+
+    /// How many sessions wait, when one of them began to since the last look.
+    /// The number alone does not say so: it stays where it was when another was
+    /// answered in between, or when the same one was and asks again.
+    pub(crate) fn remote_wakeup(&mut self) -> Option<usize> {
+        let (told, waiting) = (&mut self.remote_published.waiting, &self.attention_since);
+        let begun = waiting
+            .iter()
+            .any(|(id, since)| told.get(id) != Some(since));
+        if begun || told.len() != waiting.len() {
+            told.clone_from(waiting);
+        }
+        begun.then_some(waiting.len())
     }
 
     /// The column as a remote client draws it (change 358): groups with their

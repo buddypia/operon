@@ -1,6 +1,7 @@
 //! Text Operon hands to an agent's pane on a click: review notes, a commit
-//! failure, a code excerpt, a terminal error (change 342). tmux runs off the
-//! frame, as typed input does; the notice waits for its answer.
+//! failure, a code excerpt, a terminal error (change 342), a reply from a row
+//! and a broadcast (change 440). tmux runs off the frame, as typed input does;
+//! the notice waits for its answer.
 
 use crate::*;
 
@@ -15,10 +16,58 @@ pub(crate) enum AgentSend {
     CommitFix,
     CodeContext,
     TerminalError,
+    /// What the person wrote in the row of a session that waits.
+    Reply {
+        text: String,
+    },
+}
+
+/// Hands `text` to the agent in `target`, unless its screen, looked at now,
+/// shows that it would not reach the composer: what the click went by is up to
+/// a poll old.
+pub(crate) fn message_agent(agent: &str, target: &str, text: String) -> UiResult<()> {
+    let screen = tmux_capture_screen(target).map_err(|error| error.to_string())?;
+    if let Some(withheld) = withholds_message(agent, &screen) {
+        return Err(withheld_reason(withheld).to_owned());
+    }
+    let input = [
+        TerminalInput::Text(text),
+        TerminalInput::Key("Enter".into()),
+    ];
+    tmux_send_input(target, &input).map_err(|error| error.to_string())
+}
+
+fn withheld_reason(withheld: Withheld) -> &'static str {
+    match withheld {
+        Withheld::Working => tr("エージェントの応答が終わるまで待ってください。"),
+        Withheld::Asking => tr("エージェントが回答を待っています。先に答えてください。"),
+        Withheld::Covered => {
+            tr("エージェントの画面に入力欄が出ていません。画面を確かめてください。")
+        }
+    }
 }
 
 impl OperonApp {
-    /// Pastes the text into the session's pane and presses Enter, off the
+    /// Whether a running session has an agent in it to read what is sent. A
+    /// shell would run the text, and a command take it as its input.
+    pub(crate) fn has_an_agent(&self, session: &Session) -> bool {
+        session.status == SessionStatus::Active
+            && !is_plain_terminal(&session.agent)
+            && self.terminal_front_for(session).is_none()
+    }
+
+    /// Why nothing can be sent to this agent now. Mid-turn is exactly when a
+    /// paste gets cut in half, and the Enter after it answers a question that
+    /// is up.
+    pub(crate) fn agent_send_refusal(&self, session_id: Uuid) -> Option<&'static str> {
+        match self.session_activity_for(session_id)? {
+            AgentActivity::Working => Some(withheld_reason(Withheld::Working)),
+            AgentActivity::AwaitingInput => Some(withheld_reason(Withheld::Asking)),
+            AgentActivity::Idle => None,
+        }
+    }
+
+    /// Pastes the text into the agent's pane and presses Enter, off the
     /// frame: a pane under load used to hold the window for up to tmux's five
     /// seconds. `text` is built off the frame too, for a prompt that reads
     /// git. A second click while one send to the pane is in flight is the
@@ -26,21 +75,18 @@ impl OperonApp {
     pub(crate) fn send_to_agent(
         &mut self,
         session_id: Uuid,
-        tmux_name: String,
         sent: AgentSend,
         text: impl FnOnce() -> String + Send + 'static,
     ) {
-        let send = move || {
-            let input = [
-                TerminalInput::Text(text()),
-                TerminalInput::Key("Enter".into()),
-            ];
-            let result = tmux_send_input(&tmux_name, &input).map_err(|error| error.to_string());
-            BackgroundResult::AgentInputSent {
-                session_id,
-                sent,
-                result,
-            }
+        let mut sessions = self.store.sessions.iter();
+        let Some(session) = sessions.find(|session| session.id == session_id) else {
+            return;
+        };
+        let (agent, target) = (session.agent.clone(), self.agent_target(session));
+        let send = move || BackgroundResult::AgentInputSent {
+            session_id,
+            sent,
+            result: message_agent(&agent, &target, text()),
         };
         self.spawn_background(BackgroundKey::AgentSend(session_id), send);
     }
@@ -56,7 +102,7 @@ impl OperonApp {
         self.background_tasks
             .remove(&BackgroundKey::AgentSend(session_id));
         if let Err(error) = result {
-            self.notice_failed(match sent {
+            let said = match sent {
                 AgentSend::DiffComments { .. } => {
                     tf!("メモを送れませんでした: {error}", error = error)
                 }
@@ -69,7 +115,12 @@ impl OperonApp {
                 AgentSend::TerminalError => {
                     tf!("エラーを送れませんでした: {error}", error = error)
                 }
-            });
+                AgentSend::Reply { text } => {
+                    self.keep_waiting_reply(session_id, text);
+                    tf!("返信を送れませんでした: {error}", error = error)
+                }
+            };
+            self.notice_failed(said);
             return;
         }
         let said = match sent {
@@ -84,6 +135,7 @@ impl OperonApp {
             }
             AgentSend::CodeContext => tr("コード文脈をエージェントに送りました。").to_owned(),
             AgentSend::TerminalError => tr("直近のエラーをエージェントに送りました。").to_owned(),
+            AgentSend::Reply { .. } => tr("返信を送りました。").to_owned(),
         };
         self.notice_briefly(said);
     }

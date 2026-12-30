@@ -1,4 +1,6 @@
-use crate::remote::agent_view::{approval_inputs, extract_agent_digest, redact_remote_secrets};
+use crate::remote::agent_view::{
+    approval_inputs, extract_agent_digest, redact_remote_secrets, reply_inputs,
+};
 use crate::remote::config::*;
 use crate::remote::crypto::*;
 use crate::remote::protocol::*;
@@ -1319,7 +1321,7 @@ pub(crate) fn execute_remote_command_with_redaction(
                 );
             };
             let capped_lines = (*tail_lines).clamp(1, REMOTE_MAX_TAIL_LINES);
-            let capture = target_host.capture_with_cursor(&entry.tmux_name).ok();
+            let capture = target_host.capture_with_cursor(&entry.target()).ok();
             let (preview, tail) = if let Some(cap) = capture {
                 let sanitized = maybe_redact(&cap.output, redact_secrets);
                 // The parser reads a line by its first glyph, and a coloured
@@ -1377,7 +1379,7 @@ pub(crate) fn execute_remote_command_with_redaction(
                 message: None,
                 created_id: None,
             }];
-            if let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) {
+            if let Ok(cap) = target_host.capture_with_cursor(&entry.target()) {
                 let sanitized = maybe_redact(&cap.output, redact_secrets);
                 let prepared = prepare_sanitized_terminal_output_with_meta(&sanitized);
                 let alternate_screen = cap.cursor.is_some_and(|c| c.mouse.alternate);
@@ -1417,7 +1419,7 @@ pub(crate) fn execute_remote_command_with_redaction(
                     None,
                 );
             };
-            match target_host.capture_with_cursor(&entry.tmux_name) {
+            match target_host.capture_with_cursor(&entry.target()) {
                 Ok(cap) => {
                     let (output, has_more, omitted_lines, total_lines) =
                         prepare_terminal_history_chunk(&cap.output, redact_secrets, *before_line);
@@ -1497,13 +1499,13 @@ pub(crate) fn execute_remote_command_with_redaction(
                     device_name,
                 );
             };
-            let result = target_host.send_input(
-                &entry.tmux_name,
-                &[
-                    TerminalInput::Text(trimmed.to_owned()),
-                    TerminalInput::Key("Enter".to_owned()),
-                ],
-            );
+            let result = target_host
+                .capture_with_cursor(&entry.target())
+                .and_then(|screen| {
+                    reply_inputs(&entry.agent, &screen.output, &entry.state, trimmed)
+                        .map_err(|reason| anyhow!(reason))
+                })
+                .and_then(|inputs| target_host.send_input(&entry.target(), &inputs));
             command_outcome_with_audit(
                 request_id,
                 *session_id,
@@ -1530,12 +1532,12 @@ pub(crate) fn execute_remote_command_with_redaction(
             };
             // Read again now: the screen the client chose from may be gone.
             let result = target_host
-                .capture_with_cursor(&entry.tmux_name)
+                .capture_with_cursor(&entry.target())
                 .and_then(|screen| {
-                    approval_inputs(&screen.output, &entry.state, *action)
+                    approval_inputs(&entry.agent, &screen.output, &entry.state, *action)
                         .map_err(|reason| anyhow!(reason))
                 })
-                .and_then(|inputs| target_host.send_input(&entry.tmux_name, &inputs));
+                .and_then(|inputs| target_host.send_input(&entry.target(), &inputs));
             command_outcome_with_audit(
                 request_id,
                 *session_id,
@@ -1604,7 +1606,7 @@ pub(crate) fn execute_remote_command_with_redaction(
                     );
                 }
                 let result =
-                    target_host.send_input(&entry.tmux_name, &[TerminalInput::Paste(cleaned)]);
+                    target_host.send_input(&entry.target(), &[TerminalInput::Paste(cleaned)]);
                 return command_outcome_with_audit(
                     request_id,
                     *session_id,
@@ -1616,7 +1618,7 @@ pub(crate) fn execute_remote_command_with_redaction(
                 );
             }
             let inputs = raw_input_to_terminal_inputs(data);
-            let result = target_host.send_input(&entry.tmux_name, &inputs);
+            let result = target_host.send_input(&entry.target(), &inputs);
             command_outcome_with_audit(
                 request_id,
                 *session_id,
@@ -1689,7 +1691,7 @@ pub(crate) fn execute_remote_command_with_redaction(
                     None,
                 );
             };
-            let event = match target_host.capture_with_cursor(&entry.tmux_name) {
+            let event = match target_host.capture_with_cursor(&entry.target()) {
                 Ok(cap) => {
                     let inputs = cap
                         .cursor
@@ -1704,7 +1706,7 @@ pub(crate) fn execute_remote_command_with_redaction(
                             created_id: None,
                         }
                     } else {
-                        match target_host.send_input(&entry.tmux_name, &inputs) {
+                        match target_host.send_input(&entry.target(), &inputs) {
                             Ok(()) => RemoteEvent::CommandResult {
                                 request_id: request_id.clone(),
                                 ok: true,
@@ -1939,7 +1941,7 @@ fn poll_subscribed_terminals(
         let Some(entry) = resolve_session_tmux(&rt.snapshot, session_id) else {
             continue;
         };
-        let Ok(cap) = target_host.capture_with_cursor(&entry.tmux_name) else {
+        let Ok(cap) = target_host.capture_with_cursor(&entry.target()) else {
             continue;
         };
         let sanitized = maybe_redact(&cap.output, rt.settings.redact_secrets);
@@ -2016,7 +2018,7 @@ pub(crate) fn build_waiting_inbox(
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "Workspace".to_owned());
         let digest = target_host
-            .capture_with_cursor(&entry.tmux_name)
+            .capture_with_cursor(&entry.target())
             .ok()
             .and_then(|cap| {
                 let sanitized = maybe_redact(&cap.output, redact_secrets);

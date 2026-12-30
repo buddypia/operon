@@ -44,6 +44,12 @@ pub(crate) struct AgentEntry {
     pub(crate) branch: Option<String>,
     pub(crate) folder: PathBuf,
     pub(crate) tmux_name: String,
+    /// The pane the agent is in, where the session has more than one: `%12`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pane: Option<String>,
+    /// The conversation it shows, which a command an agent runs is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conversation: Option<String>,
     pub(crate) state: String,
     /// Unix epoch seconds when the current `working` turn began (change 345).
     /// Stored as a start timestamp rather than elapsed seconds so the snapshot
@@ -56,11 +62,24 @@ pub(crate) struct AgentEntry {
     pub(crate) context_percent: Option<u8>,
 }
 
+impl AgentEntry {
+    /// Where its screen is read and what is sent to it goes, as tmux takes it.
+    pub(crate) fn target(&self) -> String {
+        match &self.pane {
+            Some(pane) => pane_target(&self.tmux_name, pane),
+            None => self.tmux_name.clone(),
+        }
+    }
+}
+
 pub(crate) const AGENT_STATE_IDLE: &str = "idle";
 pub(crate) const AGENT_STATE_WAITING: &str = "waiting";
 pub(crate) const AGENT_STATE_WORKING: &str = "working";
 /// Up, at its prompt, and not yet given a first request (change 308).
 pub(crate) const AGENT_STATE_NOT_STARTED: &str = "not-started";
+/// The terminal waits at the shell's prompt, where the agent has left it or
+/// none was started: nothing there takes an instruction (change 433).
+pub(crate) const AGENT_STATE_AT_PROMPT: &str = "at-prompt";
 
 /// The word a state is published as, or `None` for the two that belong to
 /// history rather than to the workspace.
@@ -72,7 +91,8 @@ pub(crate) fn agent_state_token(kind: SessionStatusKind) -> Option<&'static str>
         SessionStatusKind::Waiting => AGENT_STATE_WAITING,
         SessionStatusKind::Idle => AGENT_STATE_IDLE,
         SessionStatusKind::NotStarted => AGENT_STATE_NOT_STARTED,
-        SessionStatusKind::Running => "running",
+        SessionStatusKind::AtPrompt => AGENT_STATE_AT_PROMPT,
+        SessionStatusKind::Running | SessionStatusKind::RunningCommand => "running",
         SessionStatusKind::Blocked => "blocked",
         SessionStatusKind::Ready => "ready",
         SessionStatusKind::Queued => "queued",
@@ -114,17 +134,20 @@ pub(crate) trait AgentHost {
     /// One wait between looks at the snapshot.
     fn pause(&mut self);
     /// The visible screen only: what the agent is showing right now.
-    fn visible_screen(&mut self, tmux_name: &str) -> Result<String>;
+    fn visible_screen(&mut self, target: &str) -> Result<String>;
     /// The last `lines` lines of screen and scrollback.
-    fn tail(&mut self, tmux_name: &str, lines: usize) -> Result<String>;
+    fn tail(&mut self, target: &str, lines: usize) -> Result<String>;
     /// `text` and Enter, typed into the terminal.
-    fn send(&mut self, tmux_name: &str, text: &str) -> Result<()>;
+    fn send(&mut self, target: &str, text: &str) -> Result<()>;
 }
 
 /// Who is asking: the managed terminal named in `HOOK_SESSION_ENV`, if any,
 /// and the directory the command was run in.
 pub(crate) struct AgentCaller {
     pub(crate) tmux_name: Option<String>,
+    /// The conversation that Codex CLI and Claude Code each say it is run in.
+    pub(crate) codex: Option<String>,
+    pub(crate) claude: Option<String>,
     pub(crate) directory: PathBuf,
 }
 
@@ -147,14 +170,14 @@ impl AgentHost for LiveAgentHost {
         thread::sleep(Duration::from_secs(1));
     }
 
-    fn visible_screen(&mut self, tmux_name: &str) -> Result<String> {
-        tmux_capture_screen(tmux_name)
+    fn visible_screen(&mut self, target: &str) -> Result<String> {
+        tmux_capture_screen(target)
     }
 
-    fn tail(&mut self, tmux_name: &str, lines: usize) -> Result<String> {
+    fn tail(&mut self, target: &str, lines: usize) -> Result<String> {
         let mut command = tmux_command();
         let start = format!("-{lines}");
-        command.args(["capture-pane", "-p", "-J", "-S", &start, "-t", tmux_name]);
+        command.args(["capture-pane", "-p", "-J", "-S", &start, "-t", target]);
         let limited = run_command_with_output_limit(
             &mut command,
             Duration::from_secs(10),
@@ -169,9 +192,9 @@ impl AgentHost for LiveAgentHost {
         Ok(String::from_utf8_lossy(&limited.output.stdout).to_string())
     }
 
-    fn send(&mut self, tmux_name: &str, text: &str) -> Result<()> {
+    fn send(&mut self, target: &str, text: &str) -> Result<()> {
         tmux_send_input(
-            tmux_name,
+            target,
             &[
                 TerminalInput::Text(text.to_owned()),
                 TerminalInput::Key("Enter".into()),
@@ -183,10 +206,11 @@ impl AgentHost for LiveAgentHost {
 /// The entry `src/main.rs` calls when the first argument is
 /// `AGENTS_CLI_SUBCOMMAND`. Opens no window and takes no lock.
 pub(crate) fn run_agents_cli(arguments: &[String]) -> i32 {
+    let said = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
     let caller = AgentCaller {
-        tmux_name: std::env::var(HOOK_SESSION_ENV)
-            .ok()
-            .filter(|name| !name.is_empty()),
+        tmux_name: said(HOOK_SESSION_ENV),
+        codex: said("CODEX_THREAD_ID"),
+        claude: said("CLAUDE_CODE_SESSION_ID"),
         directory: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     };
     let mut host = LiveAgentHost {
@@ -256,17 +280,43 @@ fn fresh_snapshot(host: &mut dyn AgentHost) -> Result<AgentSnapshot, CliOutcome>
     }
 }
 
+/// The session the command was run in: the one that shows the conversation the
+/// command was told of, else the one whose terminal is named.
+///
+/// The name is that of the pane a CLI was started in. Codex CLI runs the
+/// commands of all its panes from one server, which was started in one of them
+/// (change 440), so what it runs goes by the name only where nothing speaks
+/// against it.
+fn caller_session<'a>(caller: &AgentCaller, snapshot: &'a AgentSnapshot) -> Option<&'a AgentEntry> {
+    let mut told = [&caller.codex, &caller.claude].into_iter().flatten();
+    let shown = |conversation: &String| {
+        let mut entries = snapshot.sessions.iter();
+        entries.find(|entry| entry.conversation.as_ref() == Some(conversation))
+    };
+    if let Some(entry) = told.find_map(shown) {
+        return Some(entry);
+    }
+    let name = caller.tmux_name.as_ref()?;
+    let mut entries = snapshot.sessions.iter();
+    let named = entries.find(|entry| &entry.tmux_name == name)?;
+    let kind = cli_provider_for_agent(&named.agent);
+    let from_server = caller.codex.is_some() && matches!(kind, None | Some(CliProvider::Codex));
+    let elsewhere = || {
+        let project = folder_project(caller, snapshot);
+        project.is_some_and(|project| project != named.project_id)
+    };
+    let another = from_server && (named.conversation.is_some() || elsewhere());
+    (!another).then_some(named)
+}
+
 /// The caller's project: its own session's, else the nearest registered
 /// folder at or above where it stands.
 fn caller_project(caller: &AgentCaller, snapshot: &AgentSnapshot) -> Option<Uuid> {
-    if let Some(entry) = caller.tmux_name.as_ref().and_then(|name| {
-        snapshot
-            .sessions
-            .iter()
-            .find(|entry| &entry.tmux_name == name)
-    }) {
-        return Some(entry.project_id);
-    }
+    let own = caller_session(caller, snapshot).map(|entry| entry.project_id);
+    own.or_else(|| folder_project(caller, snapshot))
+}
+
+fn folder_project(caller: &AgentCaller, snapshot: &AgentSnapshot) -> Option<Uuid> {
     let projects: Vec<Project> = snapshot
         .projects
         .iter()
@@ -374,7 +424,8 @@ fn agents_list(
         [flag] if flag == "--json" => true,
         _ => return fail(AGENTS_EXIT_USAGE, agents_usage()),
     };
-    let is_self = |entry: &AgentEntry| caller.tmux_name.as_deref() == Some(&entry.tmux_name);
+    let own = caller_session(caller, snapshot).map(|entry| entry.id);
+    let is_self = |entry: &AgentEntry| own == Some(entry.id);
     let sessions: Vec<&AgentEntry> = snapshot
         .sessions
         .iter()
@@ -474,7 +525,7 @@ fn agents_read(
         Ok(entry) => entry,
         Err(outcome) => return outcome,
     };
-    match host.tail(&entry.tmux_name, lines) {
+    match host.tail(&entry.target(), lines) {
         Ok(text) => {
             let text: String = strip_terminal_escapes(&text)
                 .chars()
@@ -486,6 +537,19 @@ fn agents_read(
         }
         Err(error) => terminal_failure(&error),
     }
+}
+
+/// There is nobody to hand anything to, or to wait for.
+fn ended(entry: &AgentEntry) -> CliOutcome {
+    let message = if entry.state == AGENT_STATE_AT_PROMPT {
+        tf!(
+            "{name} ではエージェントが動いていません。",
+            name = entry.name
+        )
+    } else {
+        tf!("{name} は終了しました。", name = entry.name)
+    };
+    fail(AGENTS_EXIT_TARGET, message)
 }
 
 fn agents_send(
@@ -525,7 +589,7 @@ fn agents_send(
         Ok(entry) => entry,
         Err(outcome) => return outcome,
     };
-    if caller.tmux_name.as_deref() == Some(entry.tmux_name.as_str()) {
+    if caller_session(caller, snapshot).is_some_and(|own| own.id == entry.id) {
         return fail(AGENTS_EXIT_TARGET, tr("自分自身には送信できません。"));
     }
     let busy = |state: &str| {
@@ -544,6 +608,9 @@ fn agents_send(
         };
         fail(AGENTS_EXIT_BUSY, why)
     };
+    if entry.state == AGENT_STATE_AT_PROMPT {
+        return ended(entry);
+    }
     // Free to take an instruction: after a turn, or before the first one.
     if entry.state != AGENT_STATE_IDLE && entry.state != AGENT_STATE_NOT_STARTED {
         return busy(&entry.state);
@@ -551,15 +618,24 @@ fn agents_send(
     // The snapshot can be a second old, or older if the window stalled: the
     // screen right now has the last word on whether a turn has begun. It can
     // only withhold a send, never grant one the snapshot did not.
-    match host.visible_screen(&entry.tmux_name) {
-        Ok(screen) => match detect_agent_activity(&screen) {
-            AgentActivity::Working => return busy(AGENT_STATE_WORKING),
-            AgentActivity::AwaitingInput => return busy(AGENT_STATE_WAITING),
-            AgentActivity::Idle => {}
+    match host.visible_screen(&entry.target()) {
+        Ok(screen) => match withholds_message(&entry.agent, &screen) {
+            Some(Withheld::Working) => return busy(AGENT_STATE_WORKING),
+            Some(Withheld::Asking) => return busy(AGENT_STATE_WAITING),
+            Some(Withheld::Covered) => {
+                return fail(
+                    AGENTS_EXIT_BUSY,
+                    tf!(
+                        "{name} の画面に入力欄が出ていないため送信しません。",
+                        name = entry.name
+                    ),
+                )
+            }
+            None => {}
         },
         Err(error) => return terminal_failure(&error),
     }
-    match host.send(&entry.tmux_name, text) {
+    match host.send(&entry.target(), text) {
         Ok(()) => succeed(tf!("{name} に送信しました。", name = entry.name)),
         Err(error) => terminal_failure(&error),
     }
@@ -645,11 +721,11 @@ fn agents_wait(
                 state = current.state
             ));
         }
-        if matches!(current.state.as_str(), "failed" | "lost") {
-            return fail(
-                AGENTS_EXIT_TARGET,
-                tf!("{name} は終了しました。", name = current.name),
-            );
+        if matches!(
+            current.state.as_str(),
+            "failed" | "lost" | AGENT_STATE_AT_PROMPT
+        ) {
+            return ended(&current);
         }
         if host.now() >= deadline {
             if until.reached(&current.state) {
